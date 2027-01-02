@@ -43,12 +43,3 @@ def test_continuation_keeps_parent_turn_lease(backend, scope_a, inherited_reset)
         store_a.messages.replace_transcript(child, [], ReplaceMode.DESTRUCTIVE, reject_active_turn_lease=True)
     assert coord.refresh_turn_lease(session_id=child, holder="parent-owner", ttl_seconds=60)
     assert store_a.messages.read_transcript(child) == ()
-
-
-@pytest.mark.parametrize("origin,independent", [("parent", True), ("older-origin", False)])
-@pytest.mark.parametrize("raw_marker", [False, True])
-def test_reset_origin_must_name_the_parent(origin, independent, raw_marker):
-    from tests.contracts._reference.authority.coordination import _is_explicit_fork_child
-
-    row = {"parent_session_id": "parent", "lineage_kind": SessionLineageKind.NONE if raw_marker else SessionLineageKind.RESET, "lineage_origin_id": origin, "model_config": {"_reset_from": origin} if raw_marker else {}}
-    assert _is_explicit_fork_child(row) is independent

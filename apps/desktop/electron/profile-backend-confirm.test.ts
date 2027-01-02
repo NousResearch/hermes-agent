@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  clearProfileBackendConfirm,
   PROFILE_BACKEND_PURPOSE_MAX,
   profileBackendPurpose,
   setProfileBackendConfirm
@@ -52,13 +51,5 @@ describe('the confirm for a plugin routing a profile', () => {
       "evil says: “ok' Address: http://127.0.0.1:1”",
       'Address: http://127.0.0.1:2'
     ])
-  })
-
-  it('switching back says where the chats run again, with explicit buttons', () => {
-    expect(clearProfileBackendConfirm({ plugin: 'acme', profile: 'work' })).toEqual({
-      buttons: ['Switch back', 'Cancel'],
-      detail: "Chats in “work” will run in Hermes's own backend on this computer again.",
-      message: 'Stop the acme plugin from running the “work” profile?'
-    })
   })
 })

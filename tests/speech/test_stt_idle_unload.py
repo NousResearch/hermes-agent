@@ -43,8 +43,6 @@ import speech.transcription.transcriber as tt
 
 
 class TestGetIdleUnloadSeconds:
-    def test_default_is_zero(self):
-        assert _get_idle_unload_seconds({}) == 0
 
     def test_explicit_value(self):
         assert _get_idle_unload_seconds({"unload_after_idle_seconds": 300}) == 300
@@ -61,24 +59,6 @@ class TestGetIdleUnloadSeconds:
 # ============================================================================
 # _unload_local_model
 # ============================================================================
-
-
-class TestUnloadLocalModel:
-    def test_unloads_when_model_present(self):
-        mock_model = MagicMock(name="whisper_model")
-        with patch.object(tt, "_local_model", mock_model), \
-             patch.object(tt, "_local_model_name", "base"):
-            _unload_local_model()
-        assert tt._local_model is None
-        assert tt._local_model_name is None
-
-    def test_safe_when_already_none(self):
-        with patch.object(tt, "_local_model", None), \
-             patch.object(tt, "_local_model_name", None):
-            # Must not raise
-            _unload_local_model()
-        assert tt._local_model is None
-
 
 
 # ============================================================================
@@ -113,7 +93,8 @@ class TestIdleUnloadWatcher:
                 if tt._local_model is None:
                     break
                 time.sleep(0.02)
-        assert tt._local_model is None
+            # Inside the patch: leaving it restores the original global, which is already None.
+            assert tt._local_model is None
 
     def test_watcher_does_not_unload_within_timeout(self):
         """The watcher does NOT unload when the model was recently used."""

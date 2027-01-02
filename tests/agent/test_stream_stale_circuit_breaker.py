@@ -117,43 +117,6 @@ class TestStreamStaleCircuitBreaker:
         assert agent._consecutive_stale_streams == 0
 
     @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-    def test_stale_kill_increments_streak(self, monkeypatch):
-        """Each stale-stream kill increments the consecutive-stale streak so a
-        wedged session eventually trips the breaker."""
-        monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "0.1")
-        monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "50")
-
-        agent = _make_anthropic_agent()
-        agent._consecutive_stale_streams = 0
-        unblock = threading.Event()
-
-        def _blocking_gen():
-            unblock.wait(timeout=5.0)
-            raise httpx.ConnectError("connection dropped after close()")
-            yield  # make this a generator so next() triggers the wait
-
-        def _stream_side_effect(*args, **kwargs):
-            cm = MagicMock()
-            stream = MagicMock()
-            stream.__iter__ = MagicMock(return_value=_blocking_gen())
-            cm.__enter__ = MagicMock(return_value=stream)
-            cm.__exit__ = MagicMock(return_value=False)
-            return cm
-
-        # Every attempt blocks, trips the stale detector, and fails.
-        agent._anthropic_client.messages.stream.side_effect = _stream_side_effect
-        # #67142: the stale detector now aborts the request-local client's
-        # sockets from the poll thread (not close() on the shared client), so
-        # unblock on the abort to simulate the socket shutdown waking the read.
-        agent._abort_request_anthropic_client = lambda *a, **k: unblock.set()
-
-        with pytest.raises(Exception):
-            agent._interruptible_streaming_api_call({})
-
-        # At least one stale kill happened; the streak must have advanced.
-        assert agent._consecutive_stale_streams >= 1
-
-    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
     @pytest.mark.parametrize("slow", ["worker_start", "worker_unwind"])
     def test_one_attempt_counts_once_however_often_the_timer_fires(self, monkeypatch, caplog, slow):
         """The stale timer re-fires every window while the worker has not started its

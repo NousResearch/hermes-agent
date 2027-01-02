@@ -18,7 +18,7 @@ import * as http from 'node:http'
 import { connect, createServer, type Server as NetServer } from 'node:net'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -26,6 +26,7 @@ import {
   type CoreSandbox,
   createCoreSandbox,
   DESKTOP_ROOT,
+  launchCoreChromium,
   REPO_ROOT,
   sandboxProcesses,
   writeProviderHome
@@ -325,7 +326,7 @@ test('Webapp MCP OAuth completes through the serving gateway public callback on 
     expect(started.code, started.output).toBe(0)
     forwarder = await forward('127.0.0.2', port)
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const context = await browser.newContext({ viewport: { height: 860, width: 1280 } })
     const page = await context.newPage()
 

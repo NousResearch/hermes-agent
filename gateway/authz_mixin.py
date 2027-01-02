@@ -40,6 +40,7 @@ _GROUP_USER_ENV = {Platform.TELEGRAM: "TELEGRAM_GROUP_ALLOWED_USERS"}
 from gateway.platforms._shared import decode_json_list_literal as _decode_json_list_literal
 from gateway.platforms._shared import extra_or_secret as _extra_or_secret
 from gateway.platforms._shared import platform_gate_env as _auth_env
+from gateway.platforms.access_policy_mixin import GroupAccessGrants, group_sender_entries
 
 
 def _space_has_thread_of_another_profile(routes, space: str, profile: str) -> bool:
@@ -456,6 +457,9 @@ class GatewayAuthorizationMixin:
             return adapter
         # ``getattr``: test fixtures build bare SimpleNamespace sources without ``profile``.
         platform, profile = getattr(source, "platform", None), getattr(source, "profile", None)
+        # A lent room turn on a gateway with no api_server platform (gateway/room_link_listener.py).
+        if platform is Platform.API_SERVER and (room_link := getattr(self, "room_link_adapter", None)) is not None:
+            return room_link
         # A pinned identity NAMES the receiving bot (live or restored from ``transport_profile``).
         # If that bot has no adapter right now it is offline: fail closed rather than fall through to
         # the runtime profile's bot — that fallthrough is the "restored lane answers from the wrong
@@ -649,22 +653,36 @@ class GatewayAuthorizationMixin:
         if not platform or not chat_id:
             return False
         groups = self._adapter_setting(platform, "_groups", "groups", profile)
-        if not isinstance(groups, dict):
+        return bool(group_sender_entries(groups, str(chat_id)))
+
+    def _group_access_grant(self, source, adapter_profile) -> Optional[str]:
+        """The receiving bot's own rule for this chat (``GroupAccessGrants.group_access_grant``), read
+        live: a fact about the settings, so it also holds where adapter delegation is off. Bots are
+        admitted by ``allow_bots`` only."""
+        adapter = self._authorization_adapter(source.platform, adapter_profile)
+        if getattr(source, "is_bot", False) or not isinstance(adapter, GroupAccessGrants):
+            return None
+        return adapter.group_access_grant(source)
+
+    def _config_user_list_permits(self, source, user_id, adapter_profile) -> bool:
+        """Whether config.yaml's user list (``allowed_users`` / ``allow_from``), the twin of the
+        ``<PLATFORM>_ALLOWED_USERS`` env list, leaves *user_id* in. True when neither was ever set: one that is
+        set but empty (its last person was revoked) leaves nobody in. The caller has found no env entries."""
+        from gateway.platforms._shared import get_scoped_secret
+        adapter = self._authorization_adapter(source.platform, adapter_profile)
+        extra = _adapter_config_extra(adapter)
+        env_names = (authz_field(source.platform.value, "allowed_users_env", _registry_entry(source.platform)),
+                     "GATEWAY_ALLOWED_USERS")
+        if any(name and get_scoped_secret(name, None) is not None for name in env_names):
             return False
-        chat_id_str = str(chat_id)
-        group_cfg = groups.get(chat_id_str)
-        if not isinstance(group_cfg, dict):
-            lowered = chat_id_str.lower()
-            group_cfg = next(
-                (v for k, v in groups.items() if isinstance(k, str) and k.lower() == lowered and isinstance(v, dict)),
-                groups.get("*"),
-            )
-        if not isinstance(group_cfg, dict):
-            return False
-        sender_allow = group_cfg.get("allow_from") or group_cfg.get("allowFrom")
-        if isinstance(sender_allow, str):
-            return bool(sender_allow.strip())
-        return isinstance(sender_allow, (list, tuple, set)) and any(str(item).strip() for item in sender_allow)
+        listed = {str(item).strip() for item in getattr(adapter, "_allow_from", None) or ()}.union(
+            *(_coerce_allow_set(extra.get(key)) for key in ("allow_from", "allowFrom", "allowed_users")))
+        if not listed:
+            return all(extra.get(key) is None for key in ("allow_from", "allowFrom", "allowed_users"))
+        if "*" in listed or _principal_matches_allowlist(source, user_id, listed):
+            return True
+        matches = getattr(adapter, "_entry_matches", None)  # the platform's own spelling of an ID
+        return callable(matches) and bool(matches(listed, user_id))
 
     def _pairing_store_for(self, source: SessionSource):
         """Per-profile PairingStore for a source; the global ``self.pairing_store`` serves unstamped
@@ -974,12 +992,19 @@ class GatewayAuthorizationMixin:
         if pairing_store is not None and pairing_store.is_approved(source.platform.value if source.platform else "", user_id):
             return True
 
+        group_grant = self._group_access_grant(source, adapter_profile) if is_group else None
+        if group_grant == "sender":
+            return True
+
         platform_allowlist = _auth_env(platform_allow_env)
         group_user_allowlist = _auth_env(_GROUP_USER_ENV.get(source.platform, "")) if is_group_or_forum else ""
         group_chat_allowlist = _auth_env(_group_chat_env(source.platform, entry)) if is_group_or_forum else ""
         global_allowlist = _auth_env("GATEWAY_ALLOWED_USERS")
 
         if not (platform_allowlist or group_user_allowlist or group_chat_allowlist or global_allowlist):
+            # A listed group admits its members; a user allowlist, when set, still decides who.
+            if group_grant == "chat" and self._config_user_list_permits(source, user_id, adapter_profile):
+                return True
             # No env allowlist: own-policy adapters gate at intake (see _own_policy_authorizes).
             if allow_adapter_delegation and self._adapter_flag(source.platform, "enforces_own_access_policy", adapter_profile):
                 verdict = self._own_policy_authorizes(source, user_id, is_group, adapter_profile)

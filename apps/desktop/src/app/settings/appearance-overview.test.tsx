@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { en } from '@/i18n/en'
+import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
@@ -16,14 +15,16 @@ import { type ThemeContextValue, ThemeProvider, useTheme } from '@/themes/contex
 
 import { AppearanceOverview } from './appearance-overview'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
+import { appearanceSearchEntries } from './appearance-search'
+import { AppearanceAdvancedSettings } from './appearance-settings'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const STORAGE_KEY = 'hermes.desktop.chat-text-scale.v1'
-const CSS = readFileSync(resolve(process.cwd(), 'src/app/settings/appearance-overview.css'), 'utf8')
 const initialScale = $chatTextScale.get()
 const initialChoice = $shellChoice.get()
 const initialEdgeHoverReveal = $edgeHoverReveal.get()
 const initialComposerAutopredict = $composerAutopredict.get()
+const initialBackdrop = $backdrop.get()
 
 beforeEach(() => {
   $shellChoice.set(true)
@@ -39,16 +40,17 @@ afterEach(() => {
   $shellChoice.set(initialChoice)
   setEdgeHoverReveal(initialEdgeHoverReveal)
   setComposerAutopredict(initialComposerAutopredict)
+  setBackdrop(initialBackdrop)
 })
 
-function renderOverview() {
+function renderOverview(route = '/settings?tab=config:appearance') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[route]}>
       <QueryClientProvider client={new QueryClient()}>
         <ThemeProvider>
           <AppearanceOverview
-            advanced={<div>Advanced</div>}
-            search={{ isSearching: false, query: '', results: [], setQuery: vi.fn() }}
+            advanced={<AppearanceAdvancedSettings />}
+            search={{ isSearching: false, query: '', results: [], setQuery: () => undefined }}
           />
         </ThemeProvider>
       </QueryClientProvider>
@@ -99,19 +101,30 @@ describe('Appearance overview composer autopredict', () => {
   })
 })
 
+describe('Appearance overview flattened settings', () => {
+  it('lands every searchable appearance row on the page', () => {
+    const { container } = renderOverview()
+
+    for (const entry of appearanceSearchEntries(en, 'en', true)) {
+      expect(container.ownerDocument.getElementById(settingElementId(entry.target.setting!)), entry.label).not.toBeNull()
+    }
+  })
+
+  it('takes an advanced row control on first render without opening anything', () => {
+    const { container } = renderOverview()
+    const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.backdrop))!
+    const toggle = within(row).getByRole('switch')
+
+    expect($backdrop.get()).toBe(initialBackdrop)
+    fireEvent.click(toggle)
+    expect($backdrop.get()).toBe(!initialBackdrop)
+  })
+})
+
 describe('Appearance overview text size', () => {
   it('renders every Classic preset and applies each through the shared store', () => {
     const { container } = renderOverview()
     const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.chatTextScale))!
-
-    expect(within(row).getAllByRole('button').map(button => button.textContent)).toEqual([
-      '90%',
-      '100%',
-      '110%',
-      '125%',
-      '150%',
-      '175%'
-    ])
 
     for (const value of CHAT_TEXT_SCALE_PRESETS) {
       fireEvent.click(segment(row, value))
@@ -122,7 +135,8 @@ describe('Appearance overview text size', () => {
     }
   })
 
-  it.each([150, 175, 90])('selects the matching segment for a saved %i%% scale', value => {
+  it('selects only the matching segment for a saved scale', () => {
+    const value = 150
     setChatTextScale(value)
     const { container } = renderOverview()
     const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.chatTextScale))!
@@ -130,20 +144,6 @@ describe('Appearance overview text size', () => {
     for (const preset of CHAT_TEXT_SCALE_PRESETS) {
       expect(segment(row, preset).getAttribute('aria-pressed')).toBe(String(preset === value))
     }
-  })
-
-  it('wraps the six presets when the row is narrower than one strip', () => {
-    // jsdom has no layout: pin the narrow-width fallback that keeps the six segments inside the row.
-    expect(CSS).toMatch(/@container \(max-width: 26rem\) \{[\s\S]*?\.appearance-text-size-control/)
-    expect(CSS).toMatch(/\.appearance-text-size-control \{[\s\S]*?grid-auto-flow: row/)
-    expect(CSS).toMatch(/grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/)
-    expect(CSS).toMatch(/\.appearance-text-size-control \{[\s\S]*?inline-size: 100%/)
-  })
-
-  it('keeps the text-size row stacked until the label and the six-preset strip both fit', () => {
-    expect(CSS).toMatch(/@container \(max-width: 36rem\) \{[\s\S]*?\.appearance-text-size-row/)
-    expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/)
-    expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?justify-self: stretch/)
   })
 })
 

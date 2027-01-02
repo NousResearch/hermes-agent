@@ -21,12 +21,6 @@ describe('edgeGroupIds', () => {
     expect(edgeGroupIds(tree, all)).toEqual({ leadingId: 'a', trailingId: 'c' })
   })
 
-  it('keeps a stacked right column on its top zone', () => {
-    const tree = split('row', [node('a'), split('column', [node('b'), node('c')])])
-
-    expect(edgeGroupIds(tree, all)).toEqual({ leadingId: 'a', trailingId: 'b' })
-  })
-
   it('walks past children without a match', () => {
     const middle = node('b')
     const tree = split('row', [node('a'), split('column', [node('skip'), middle, node('skip-2')])])

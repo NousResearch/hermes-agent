@@ -24,7 +24,7 @@ import * as fs from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   backendProcesses,
@@ -33,6 +33,7 @@ import {
   type CoreSandbox,
   createCoreSandbox,
   DESKTOP_ROOT,
+  launchCoreChromium,
   recordWebSockets,
   REPO_ROOT,
   sandboxProcesses,
@@ -184,7 +185,7 @@ test("a Webapp reaches a saved gateway through its own, with that gateway's save
     gateways.push(mini)
     const ancestry = path.join(mini.sandbox.root, 'tool-ancestry.txt')
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 820 },

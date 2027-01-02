@@ -108,7 +108,8 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
                 session["_auto_continue_scheduled"] = False  # a real user prompt beat us; it clears the marker
                 return
             session["running"] = True
-            session["_notif_turn_claim"] = claim = object()  # the exception release below frees only this claim
+            # The exception release below frees only this claim.
+            session["_turn_claim"] = claim = TurnClaim()  # ty: ignore[unresolved-reference]  # synthesized: no user one-shots
             session["last_active"] = time.time()
         # Ownership admission BEFORE message.start: a sibling backend sharing this HERMES_HOME may have written the
         # marker and still be mid-turn. Leave the marker so a later resume retries.
@@ -120,10 +121,9 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
                 session["running"] = False
                 session["_auto_continue_scheduled"] = False
             return
-        with session["history_lock"]:
-            # Marker inputs read back by _run_prompt_submit: attempt count (crash breaker) and the ORIGINAL prompt (no
-            # nested notes). Set here, not at schedule time, so a bail above leaves nothing for a racing user turn.
-            session["_auto_continue_attempt"], session["_auto_continue_prompt"] = attempt, marker["prompt"]
+        # Marker inputs read back by _run_prompt_submit: attempt count (crash breaker) and the ORIGINAL prompt (no
+        # nested notes). On this turn's claim, so neither a bail above nor a Stop leaves them for another turn.
+        claim.auto_continue = (attempt, marker["prompt"])
         try:
             from gateway.warning_notifications import render_notification
             diagnostic = marker.get("notification_category") == "diagnostic"
@@ -160,10 +160,10 @@ def _has_reply_target(display_metadata: object) -> bool:
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
                     display_metadata: dict | None = None, automatic: bool = False,
-                    goal_resume: str | None = None) -> dict | None:
+                    goal_resume: str | None = None, hud_turn: bool = False) -> dict | None:
     """Queue a message for the next turn. Text-only arrivals share a slot and merge losslessly (like the
     consecutive-user merge in ``repair_message_sequence``); image-bearing, authored and quote-reply ones stay
-    separate envelopes so attachment chronology, the sender and the reply target survive. ``transport`` is
+    separate envelopes so attachment chronology, the sender and the reply target survive, as do HUD and app prompts. ``transport`` is
     pinned so the drained turn streams to its sender. Returns the envelope dict the text landed in (the
     merged head on a merge) so the caller can attach durable state to it; None when the text was dropped as
     a duplicate."""
@@ -180,12 +180,14 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
     queued = {"text": text, "transport": transport, **({"image_paths": image_paths} if image_paths else {}),
               **({"_automatic": True} if automatic else {}),
               **({"goal_resume": goal_resume} if goal_resume else {}),
+              **({"_hud_turn": True} if hud_turn else {}),
               **({"turn_author": turn_author} if turn_author else {}),
               **({"_queued_display_metadata": dict(display_metadata)} if display_metadata else {})}
     existing = session.get("queued_prompt")
     if (existing and text_only and not turn_author and not display_metadata
             and not goal_resume and not existing.get("goal_resume")
             and bool(existing.get("_automatic")) == automatic
+            and bool(existing.get("_hud_turn")) == hud_turn
             and not existing.get("_queued_display_metadata")
             and isinstance(existing.get("text"), str)
             and not existing.get("image_paths") and not existing.get("turn_author")
@@ -271,7 +273,7 @@ def _interrupt_busy_session(sid: str, session: dict, agent: Any) -> None:
     def interrupt() -> None:
         try:
             with contextlib.suppress(Exception):
-                agent.interrupt() if use_agent else _get_compute_host_supervisor().interrupt(sid)
+                agent.interrupt() if use_agent else _get_compute_host_supervisor().interrupt(sid, stop=False)
         finally:
             with session["history_lock"]:
                 session["_busy_interrupt_pending"] = False
@@ -441,7 +443,7 @@ def _deactivate_accept_time_row(session: dict, early: dict) -> None:
 
 def _ac_claim_batch(session: dict) -> list[dict]:
     """Pop every waiting envelope from the queue head, FIFO, up to the first one from a different
-    author or carrying a quote target: one drained turn answers the whole backlog, but a turn runs as
+    author or window (HUD or app), or carrying a quote target: one drained turn answers the whole backlog, but a turn runs as
     exactly one sender (``turn_author`` drives bot-chain hops and attribution) and one reply envelope
     (the batch's display metadata would otherwise land on an unrelated prompt), so either change ends
     the batch and the rest stays queued for the next pop. Caller holds turn admission."""
@@ -449,9 +451,9 @@ def _ac_claim_batch(session: dict) -> list[dict]:
     if entries and _has_reply_target(entries[0].get("_queued_display_metadata")):
         batch = entries[:1]
     else:
-        author = entries[0].get("turn_author") if entries else None
+        author, hud = (entries[0].get("turn_author"), entries[0].get("_hud_turn")) if entries else (None, None)
         cut = next((i for i, e in enumerate(entries)
-                    if e.get("turn_author") != author
+                    if e.get("turn_author") != author or e.get("_hud_turn") != hud
                     or _has_reply_target(e.get("_queued_display_metadata"))), len(entries))
         batch = entries[:cut]
     _ac_set_queue(session, entries[len(batch):])
@@ -527,7 +529,8 @@ def _replace_batch_user_rows(session: dict, batch: list[dict], text: Any, displa
 
 def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any, queued: bool = False,
                         turn_author: dict | None = None, display_kind: str | None = None,
-                        display_metadata: dict | None = None, goal_resume: str | None = None) -> dict | None:
+                        display_metadata: dict | None = None, goal_resume: str | None = None,
+                        hud_turn: bool = False) -> dict | None:
     """Apply ``display.busy_input_mode`` to a mid-turn prompt instead of rejecting it (rejection made clients busy-retry
     and drop sends): ``interrupt`` (default) → redirect, falling back to hard interrupt + queue; ``queue`` → queue only;
     ``steer`` → inject after the current atomic action. ``queued=True`` (client queue drain) forces queue mode: a "run
@@ -580,7 +583,8 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
                 session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author,
-                                   display_metadata=display_metadata, automatic=bool(display_kind), goal_resume=goal_resume)
+                                   display_metadata=display_metadata, automatic=bool(display_kind), goal_resume=goal_resume,
+                                   hud_turn=hud_turn)
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a
         # backend restart cannot lose it. Lives on the envelope, never the shared session slot.
         if envelope is not None:
@@ -601,17 +605,20 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
     return _ok(rid, {"status": "queued"})
 
 
-def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
+def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | None = None) -> bool:
     """Fire every queued next-turn prompt as ONE turn if any is waiting and the session is idle (FIFO, split only
     at a sender change). True when dispatched: the caller skips lower-priority follow-ups this cycle (the user's
-    message wins)."""
+    message wins). ``unready_error``: why the agent is still missing (a build wait that gave up), the error the
+    admission gate ends the turn with if it is."""
     with _session_turn_admission(session) as admitted:
         if not admitted or session.get("_closing") or not session.get("queued_prompt") or session.get("running"):
             return False
         queue_generation = int(session.get("_queued_prompt_generation", 0))
         batch = _ac_claim_batch(session)
         session["running"] = True
-        session["_notif_turn_claim"] = claim = object()  # the exception release below frees only this claim
+        # The exception release below frees only this claim.
+        session["_turn_claim"] = claim = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
+        claim.unready_error = unready_error
         # Each queuer's transport is pinned so the drained turn reaches every client that sent part of it — but
         # ATTACHED, not rebound: a mid-turn prompt from a second client used to silence the first for the
         # whole drained turn. A peer that disconnected while its prompt sat in the queue is skipped: the
@@ -633,8 +640,9 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     batch, texts = _ac_resolve_batch(session, batch)
     if not batch:
         _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
-        return _drain_queued_prompt(rid, sid, session)  # a different sender may still be queued
+        return _drain_queued_prompt(rid, sid, session, unready_error=unready_error)  # a different sender may still be queued
     text = _ac_batch_text(texts)
+    human_text = text
     # Results that arrived while the user waited ride the same turn, labelled as the messaging gateway labels a
     # mixed batch. Not into a bot sender's turn (``turn_author``) nor a compute host (its registry is remote).
     notes, settle_notes = (None, None) if use_compute_host or batch[0].get("turn_author") else _notif_take_for_turn(
@@ -644,14 +652,16 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
         text = _ac_batch_text([user, f"[Internal notification, not user input]\n{notes}"])
     kinds = {e.get("_queued_display_kind") for e in batch}
     display_kind = kinds.pop() if len(kinds) == 1 else None
-    kwargs: dict = {"queued_prompt_generation": queue_generation}
+    kwargs: dict = {}
+    if display_kind:
+        kwargs["display_kind"] = display_kind
     # Mixed batches keep every item in the model input, but only user text can answer a paused goal.
     kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
-    metadata = [e["_queued_display_metadata"] for e in batch if e.get("_queued_display_metadata")]
-    if metadata and all(entry == metadata[0] for entry in metadata):
-        kwargs["display_metadata"] = metadata[0]
+    from session_rules.voice_transcripts import merged_batch_display_metadata
+    if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
+        kwargs["display_metadata"] = metadata
     # Re-place the accept-time rows (if any) at the transcript END before the turn's rows follow
     # them, and slot the dispatching batch's fresh row for adoption. EVERY still-queued envelope is
     # re-placed in acceptance order: a later-accepted prompt's row must never sit behind while an
@@ -659,6 +669,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     # prompt before the earlier one. Under history_lock so a concurrent submit can't interleave
     # its own row write between the re-append and the deactivation.
     with session["history_lock"]:
+        session["hud_turn"] = bool(batch[0].get("_hud_turn"))  # one batch, one window
         dispatch_row = _replace_batch_user_rows(session, batch, text, display_kind,
                                                 kwargs.get("display_metadata"))
         still_queued = (([session["queued_prompt"]] if session.get("queued_prompt") else [])
@@ -676,8 +687,11 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     dispatch_failed = accepted = False
     try:
         if not use_compute_host:
-            accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
-        elif (resp := _submit_prompt_to_compute_host(rid, sid, session, text, **kwargs)).get("error"):
+            if notes is not None:
+                claim.start_text = human_text  # message.start shows the user's words, not the notes
+            accepted = _run_prompt_submit(rid, sid, session, text, user_prompt=True, **kwargs, **author_kwargs)
+        elif (resp := _submit_prompt_to_compute_host(
+                rid, sid, session, text, queued_prompt_generation=queue_generation, **kwargs)).get("error"):
             with session["history_lock"]:
                 session["running"] = False
                 _clear_inflight_turn(session)
@@ -709,7 +723,8 @@ def _inflight_snapshot(session: dict) -> dict | None:
     if isinstance(display_kind := turn.get("display_kind"), str) and display_kind:
         snapshot["display_kind"] = display_kind
     if isinstance(display_metadata := turn.get("display_metadata"), dict):
-        snapshot["display_metadata"] = dict(display_metadata)
+        from tui_gateway.display_bounds import bounded_display_metadata  # model-only speech stays off resume
+        snapshot["display_metadata"] = bounded_display_metadata(display_metadata)
     raw_offsets = turn.get("correction_offsets") or []
     correction_pairs = [(str(c), raw_offsets[i] if i < len(raw_offsets) else None)
                         for i, c in enumerate(turn.get("corrections") or []) if str(c).strip()]

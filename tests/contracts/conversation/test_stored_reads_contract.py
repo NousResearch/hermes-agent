@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptView, Watermark
 from persistence.conversation.sessions import NewSession, SessionLineageKind, SessionOrder, SessionQuery, SessionWindow
@@ -70,6 +72,15 @@ def test_a_snapshot_sees_a_write_that_leaves_the_transcript_alone(backend, scope
         store.state_meta.set("stored-reads:key", "one")
         if not consistent.pinned:
             assert consistent() is False
+
+
+def test_a_pinned_only_snapshot_claims_one_generation_only_when_pinned(backend, scope_a):
+    store, _ = _store(backend, scope_a, "q1", "a1")
+    with store.messages.read_snapshot(pinned_only=True) as consistent:
+        assert store.messages.display_count(S) == 2
+        assert consistent() is consistent.pinned
+        with store.messages.read_snapshot() as nested:
+            assert nested.pinned is consistent.pinned
 
 
 def test_a_snapshot_without_a_write_is_consistent(backend, scope_a):
@@ -242,6 +253,68 @@ def test_picker_facts_read_roots_segments_and_the_last_shown_reply(backend, scop
     segment = facts.segments[S]
     assert (segment.preview, segment.pinned) == ("the first prompt", True) and segment.last_active is not None
     assert facts.last_replies == {S: "the reply", SessionId("stored-reads-quiet"): None}
+
+
+@pytest.mark.parametrize("content, metadata, preview", [
+    ("[IMPORTANT: scheduled job]\n\nSum up my inbox", {"job_prompt": "Sum up my inbox"}, "Sum up my inbox"),
+    ("[screenshot] what is this", {"typed_ask": "what is this"}, "[screenshot] what is this"),
+])
+def test_a_preview_shows_a_scheduled_jobs_own_prompt(backend, scope_a, content, metadata, preview):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cron"))
+    store.messages.append(S, NewMessage(role="user", content=content, timestamp=ts(1), display_metadata=metadata))
+    assert store.sessions.previews_for([S]) == {S: preview}
+    (entry,) = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5))
+    assert entry.preview == preview
+
+
+def test_latest_outcomes_read_the_newest_of_a_reply_a_failed_turn_and_a_refusal(backend, scope_a):
+    store, _ = _store(backend, scope_a, "send it", "Report sent.")
+    quiet = SessionId("stored-reads-quiet")
+    _store(backend, scope_a, "just asked", session_id=quiet)
+
+    def latest():
+        return store.sessions.latest_outcomes([S, quiet, SessionId("stored-reads-none")])
+
+    assert latest() == {S: "Report sent."}
+    store.messages.append(S, NewMessage(role="user", content="and Tuesday's", timestamp=ts(5)))
+    assert latest() == {S: "Report sent."}
+    store.messages.append(S, NewMessage(role="assistant", content="Not completed.", display_kind="failed_turn",
+                                        display_metadata={"error": "HTTP 500 raw detail"}, timestamp=ts(6)))
+    assert latest() == {S: "Not completed."}
+    assert store.sessions.picker_session_facts([], [], [S]).last_replies == {S: "Report sent."}
+    store.messages.append(S, NewMessage(role="user", content="again", timestamp=ts(7)))
+    store.messages.append(S, NewMessage(role="assistant", content="Tuesday's is sent.", timestamp=ts(8)))
+    assert latest() == {S: "Tuesday's is sent."}
+    store.messages.append(S, NewMessage(role="user", content="something refused", timestamp=ts(9)))
+    assert store.messages.retain_refused_turn_for_display(S, notice="Refused by the filter.")
+    assert latest() == {S: "Refused by the filter."}
+
+
+def test_latest_outcomes_skip_the_text_beside_tool_calls_however_many(backend, scope_a):
+    store, _ = _store(backend, scope_a, "send it", "Report sent.", "and Tuesday's")
+    for i in range(9):
+        store.messages.append(S, NewMessage(role="assistant", content=f"Let me fetch part {i}", timestamp=ts(10 + i), tool_calls=[
+            {"id": f"c{i}", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]))
+    assert store.sessions.latest_outcomes([S]) == {S: "Report sent."}
+    assert store.sessions.picker_session_facts([], [], [S]).last_replies == {S: "Let me fetch part 8"}
+
+
+def test_latest_outcomes_fall_back_over_compression_only(backend, scope_a):
+    store, _ = _store(backend, scope_a, "send it", "Report sent.")
+    carried = [NewMessage(role="user", content="and Tuesday's", timestamp=ts(3))]
+    tip, last = SessionId("stored-reads-tip"), SessionId("stored-reads-last")
+    for parent, child in ((S, tip), (tip, last)):
+        store.lineage.publish_compression_child(parent, CompressionChild(session_id=child, source="cli"), carried,
+                                                require_compression_lease=False)
+    forks = {marker: SessionId(f"stored-reads{marker}") for marker in ("_branched_from", "_delegate_from", "_reset_from")}
+    for marker, sid in forks.items():
+        store.sessions.create(NewSession(session_id=sid, source="cli", parent_session_id=S, model_config={marker: str(S)}))
+    tool = SessionId("stored-reads-tool")
+    store.sessions.create(NewSession(session_id=tool, source="tool", parent_session_id=S))
+    assert store.sessions.latest_outcomes([S, last, tool, *forks.values()]) == {S: "Report sent.", last: "Report sent."}
+    store.messages.append(last, NewMessage(role="assistant", content="Tuesday's is sent.", timestamp=ts(4)))
+    assert store.sessions.latest_outcomes([last]) == {last: "Tuesday's is sent."}
 
 
 def test_picker_last_reply_shows_a_tool_calling_reply_the_transcript_shows(backend, scope_a):

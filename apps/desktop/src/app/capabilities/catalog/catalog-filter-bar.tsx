@@ -15,7 +15,7 @@ import {
 } from '@/lib/icons'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { type CatalogKind, catalogLabel } from './catalog-data'
+import { type CatalogKind, catalogLabel, type CatalogViewKind } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 import type { CatalogFacets } from './catalog-query'
 import {
@@ -28,6 +28,7 @@ import { CatalogCategoryFacet } from './skills-category-menu'
 interface CatalogFilterBarProps {
   kind: CatalogKind
   sources: string[]
+  sourceLabels?: Record<string, string>
   categories: ReadonlyArray<readonly [string, { label: string; count: number }]>
   tags: FacetRow[]
   facets: CatalogFacets
@@ -47,6 +48,9 @@ interface CatalogFilterBarProps {
 /** Chips shown before the rest collapse behind "+N"; a selected chip always shows. */
 const VISIBLE_CHIPS = 3
 
+const sourceFacetLabel = (value: string, tierLabel: string | undefined, sourceLabels?: Record<string, string>) =>
+  tierLabel ?? sourceLabels?.[value] ?? catalogLabel(value)
+
 /** The popover's "Sort by" field. The redesigned toolbar hides it because Sort owns its own icon
  *  control (HADESK-624). */
 function FilterSortField({ control, label }: { control: ReactNode; label: string }) {
@@ -62,13 +66,14 @@ interface CatalogFacetFieldsProps {
   categories: CatalogFilterBarProps['categories']
   facets: CatalogFacets
   grouping: SkillCategoryGrouping | null
-  kind: CatalogKind
+  kind: CatalogViewKind
   onCategory: CatalogFilterBarProps['onCategory']
   onInstalled: () => void
   onSource: CatalogFilterBarProps['onSource']
   onTag: CatalogFilterBarProps['onTag']
   resultCount: number
   showInstalledToggle?: boolean
+  sourceLabels?: Record<string, string>
   sources: string[]
   tags: FacetRow[]
 }
@@ -86,6 +91,7 @@ function CatalogFacetFields({
   onTag,
   resultCount,
   showInstalledToggle = true,
+  sourceLabels,
   sources,
   tags
 }: CatalogFacetFieldsProps) {
@@ -113,7 +119,7 @@ function CatalogFacetFields({
   }, [grouping, categories])
   const sourceRows = sources.map(value => ({
     value,
-    label: tierLabel(value) ?? catalogLabel(value),
+    label: sourceFacetLabel(value, tierLabel(value), sourceLabels),
     values: [value] as readonly string[]
   }))
 
@@ -214,7 +220,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
   }, [grouping, props.categories])
   const sourceRows = props.sources.map(value => ({
     value,
-    label: tierLabel(value) ?? catalogLabel(value),
+    label: sourceFacetLabel(value, tierLabel(value), props.sourceLabels),
     values: [value] as readonly string[]
   }))
   const rows = mode === 'categories' ? categoryRows : sourceRows
@@ -362,6 +368,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
                   onSource={props.onSource}
                   onTag={props.onTag}
                   resultCount={props.resultCount}
+                  sourceLabels={props.sourceLabels}
                   sources={props.sources}
                   tags={props.tags}
                 />
@@ -439,7 +446,7 @@ interface CatalogToolbarProps {
   /** The tab's management actions while a category drill-down owns the header (HADESK-624). */
   headerActions?: ReactNode
   installedCount: number
-  kind: CatalogKind
+  kind: CatalogViewKind
   onCategory: CatalogFilterBarProps['onCategory']
   onClear: () => void
   /** Drops an explicit sort back to the kind's browse default (the sort chip's `×`). */
@@ -458,10 +465,19 @@ interface CatalogToolbarProps {
   sortActive: boolean
   sortLabel: string
   sortMenu: ReactNode
+  sourceLabels?: Record<string, string>
   sources: string[]
   tags: FacetRow[]
   updateAllRunning?: boolean
   updateCount: number
+}
+
+function quickFilterState(kind: CatalogViewKind, facets: CatalogFacets, chipCount: number, updateCount: number) {
+  const hasQuickFilter = facets.installedOnly || facets.updatesOnly
+  const addedOnly = kind === 'agents' && facets.installedOnly && chipCount === 0
+  const showUpdates = updateCount > 0 || facets.updatesOnly
+  const quick: QuickFilter = facets.updatesOnly ? 'updates' : facets.installedOnly ? 'installed' : 'all'
+  return { hasQuickFilter, addedOnly, showUpdates, quick }
 }
 
 /** The redesigned catalog's toolbar (HADESK-624): search and the quick filters on the left, the
@@ -490,6 +506,7 @@ export function CatalogToolbar({
   sortActive,
   sortLabel,
   sortMenu,
+  sourceLabels,
   sources,
   tags,
   updateAllRunning,
@@ -498,11 +515,10 @@ export function CatalogToolbar({
   const { t } = useI18n()
   const c = t.catalog
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const searchLabel = kind === 'agents' ? t.simplifiedAgents.searchAgents : kind === 'plugins' ? c.searchPlugins : c.searchSkills
   const tiers = kind === 'plugins'
   const facetLabel = (value: string) =>
-    tiers
-      ? (c.tierLabels[value as keyof typeof c.tierLabels] ?? catalogLabel(value))
-      : catalogLabel(value)
+    sourceFacetLabel(value, tiers ? c.tierLabels[value as keyof typeof c.tierLabels] : undefined, sourceLabels)
 
   // A merged skills category folds several raw keys; the badge counts the points the user picked,
   // not the keys behind them (the same rule as the classic bar's).
@@ -525,9 +541,7 @@ export function CatalogToolbar({
     sortChip: c.sortedBy(sortLabel)
   })
 
-  const hasQuickFilter = facets.installedOnly || facets.updatesOnly
-  const showUpdates = updateCount > 0 || facets.updatesOnly
-  const quick: QuickFilter = facets.updatesOnly ? 'updates' : facets.installedOnly ? 'installed' : 'all'
+  const { hasQuickFilter, addedOnly, showUpdates, quick } = quickFilterState(kind, facets, chips.length, updateCount)
   const setQuick = (next: QuickFilter) => {
     if (facets.installedOnly !== (next === 'installed')) {
       onInstalled()
@@ -542,12 +556,12 @@ export function CatalogToolbar({
     <div className="catalog-toolbar" data-catalog-toolbar>
       <div className="catalog-toolbar-main">
         <SearchField
-          aria-label={kind === 'plugins' ? c.searchPlugins : c.searchSkills}
+          aria-label={searchLabel}
           containerClassName="catalog-toolbar-search"
           escapeClears
           hints={searchHints}
           onChange={value => onQueryChange?.(value)}
-          placeholder={kind === 'plugins' ? c.searchPlugins : c.searchSkills}
+          placeholder={searchLabel}
           value={query ?? ''}
           variant="box"
         />
@@ -560,7 +574,7 @@ export function CatalogToolbar({
                 id: 'installed',
                 label: (
                   <>
-                    {c.installed}{' '}
+                    {kind === 'agents' ? c.added : c.installed}{' '}
                     <span className="catalog-count">{installedCount}</span>
                   </>
                 )
@@ -615,9 +629,11 @@ export function CatalogToolbar({
               <div className="flex max-h-[min(60vh,28rem)] flex-col gap-4 overflow-y-auto" data-catalog-expanded-filters>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm font-medium">{c.filters}</span>
-                  <Button onClick={onClear} size="inline" variant="text">
-                    {c.clearFilters}
-                  </Button>
+                  {!addedOnly && (
+                    <Button onClick={onClear} size="inline" variant="text">
+                      {c.clearFilters}
+                    </Button>
+                  )}
                 </div>
                 <CatalogFacetFields
                   categories={categories}
@@ -630,6 +646,7 @@ export function CatalogToolbar({
                   onTag={onTag}
                   resultCount={resultCount}
                   showInstalledToggle={false}
+                  sourceLabels={sourceLabels}
                   sources={sources}
                   tags={tags}
                 />
@@ -641,7 +658,7 @@ export function CatalogToolbar({
         {headerActions ? <div className="catalog-row-actions">{headerActions}</div> : null}
         {actions ? <div className="catalog-row-actions">{actions}</div> : null}
       </div>
-      {(chips.length > 0 || hasQuickFilter) && (
+      {!addedOnly && (chips.length > 0 || hasQuickFilter) && (
         <div className="catalog-constraints" data-catalog-constraints>
           {chips.map(chip => (
             <span className="catalog-chip" key={chip.key}>

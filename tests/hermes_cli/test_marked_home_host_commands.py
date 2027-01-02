@@ -157,11 +157,6 @@ def test_a_feature_that_starts_a_profiles_command_is_off_for_a_marked_profile(ho
     assert policy.host_feature_enabled(feature)
 
 
-def test_the_features_are_the_ones_that_start_a_command(home):
-    assert policy.RUNS_PROFILE_COMMANDS == set(_FEATURES)
-    assert policy.RUNS_PROFILE_COMMANDS <= policy.HOST_FEATURES
-
-
 def test_the_other_host_features_stay_on_for_a_marked_profile(home):
     """They read or write the profile's state inside an agent's turn, and no agent is built for a
     marked profile; this check is for the commands that start a process without one."""

@@ -6,6 +6,7 @@ import { $apiRequestScope } from '@/api/client'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { $cronJobs } from '@/store/cron'
 import { bindDesktopMetrics, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
+import { clearEditorialNotices, setEditorialNotices } from '@/store/editorial-notices'
 import { $firstTimeSplash } from '@/store/first-time-splash'
 import { $globalNavCollapsed } from '@/store/global-nav'
 import { $guidanceLedger } from '@/store/guidance-ledger'
@@ -75,6 +76,7 @@ beforeEach(() => {
   $guidanceLedger.set({})
   $traySeen.set([])
   $trayCleared.set([])
+  clearEditorialNotices()
   $renameSplash.set(null)
   $firstTimeSplash.set(null)
   $itemIndex.set({})
@@ -88,6 +90,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   resetDesktopMetricsForTests()
+  vi.unstubAllGlobals()
 })
 
 describe('the rename splash in the shell', () => {
@@ -217,7 +220,7 @@ describe('the rename splash in the shell', () => {
 })
 
 describe('the notifications tray', () => {
-  it('lights the bell once the splash is seen, and reopens the splash from its entry', () => {
+  it('lights the bell once the splash is seen, reopens the splash from its entry, and reads it only on action', () => {
     renderShell()
     const bell = screen.getByRole('button', { name: copy.tray.title })
     expect(bell.getAttribute('aria-description')).toBeNull()
@@ -227,14 +230,35 @@ describe('the notifications tray', () => {
 
     fireEvent.click(bell)
     const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    expect(within(tray).getByRole('heading', { name: copy.tray.fromHermes })).toBeTruthy()
     const entry = within(tray).getByRole('article')
     expect(within(entry).getByText(copy.renameItem.title)).toBeTruthy()
-    expect(within(entry).getByText(copy.tray.newBadge)).toBeTruthy()
-    expect(bell.getAttribute('aria-description')).toBeNull()
+    expect(entry.hasAttribute('data-unread')).toBe(true)
+    expect(within(entry).getByText(copy.tray.unread)).toBeTruthy()
+    // Opening is not reading: the bell keeps its news until the row's action runs.
+    expect(bell.getAttribute('aria-description')).toBe(copy.tray.unseen)
 
     fireEvent.click(within(entry).getByRole('button', { name: copy.renameItem.action }))
     expect($renameSplash.get()).toBe('reopened')
     expect(splash()).not.toBeNull()
+  })
+
+  it('keeps a row read across a reopen once its action ran', () => {
+    renderShell()
+    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+
+    fireEvent.click(bell)
+    const entry = within(screen.getByRole('dialog', { name: copy.tray.title })).getByRole('article')
+    fireEvent.click(within(entry).getByRole('button', { name: copy.renameItem.action }))
+    expect(bell.getAttribute('aria-description')).toBeNull()
+
+    fireEvent.click(bell)
+    const reopened = within(screen.getByRole('dialog', { name: copy.tray.title })).getByRole('article')
+    expect(reopened.hasAttribute('data-unread')).toBe(false)
+    expect(within(reopened).queryByText(copy.tray.unread)).toBeNull()
+    // The action keeps its destination and its label, as a tertiary underlined link.
+    expect(within(reopened).getByRole('button', { name: copy.renameItem.action })).toBeTruthy()
   })
 
   it('carries the open state on the bell while its tray is open, and drops it on close', () => {
@@ -251,19 +275,6 @@ describe('the notifications tray', () => {
     expect(bell.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('carries the open state on the collapsed bell icon too', () => {
-    $globalNavCollapsed.set(true)
-    renderShell()
-    const bell = screen.getByRole('button', { name: copy.tray.title })
-    expect(bell.getAttribute('aria-expanded')).toBe('false')
-
-    fireEvent.click(bell)
-    expect(bell.getAttribute('aria-expanded')).toBe('true')
-
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(bell.getAttribute('aria-expanded')).toBe('false')
-  })
-
   it('announces a newer deployed build with a way to load it now', () => {
     renderShell()
     act(() => $newVersionReady.set(true))
@@ -274,29 +285,7 @@ describe('the notifications tray', () => {
     expect(within(entry).getByRole('button', { name: copy.newVersion.refresh })).toBeTruthy()
   })
 
-  it('reopens the introduction from its own button, and Mark all read clears the New marks', () => {
-    renderShell()
-    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
-    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
-
-    const tray = screen.getByRole('dialog', { name: copy.tray.title })
-    expect(within(tray).getByText(copy.tray.footnote)).toBeTruthy()
-    expect(
-      precedes(
-        within(tray).getByRole('button', { name: copy.tray.markAllRead }),
-        within(tray).getByRole('button', { name: copy.tray.openIntroduction })
-      )
-    ).toBe(true)
-    fireEvent.click(within(tray).getByRole('button', { name: copy.tray.markAllRead }))
-    expect(within(tray).queryByText(copy.tray.newBadge)).toBeNull()
-    expect(within(tray).queryByRole('button', { name: copy.tray.markAllRead })).toBeNull()
-
-    fireEvent.click(within(tray).getByRole('button', { name: copy.tray.openIntroduction }))
-    expect($renameSplash.get()).toBe('reopened')
-    expect(splash()).not.toBeNull()
-  })
-
-  it('dismisses a notification from its row: it leaves the tray, while the introduction\'s button stays', () => {
+  it('reopens the introduction from its own button, and Mark all read demotes every row and disables itself', () => {
     renderShell()
     act(() => {
       $guidanceLedger.set({ renameSplash: 'seen' })
@@ -305,17 +294,19 @@ describe('the notifications tray', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
 
     const tray = screen.getByRole('dialog', { name: copy.tray.title })
-    expect(within(tray).getAllByRole('article')).toHaveLength(2)
+    expect(within(tray).getByText(copy.tray.notifications(2))).toBeTruthy()
+    expect(within(tray).getAllByRole('article').every(card => card.hasAttribute('data-unread'))).toBe(true)
+    const markAll = within(tray).getByRole('button', { name: copy.tray.markAllRead })
+    expect(markAll.hasAttribute('disabled')).toBe(false)
 
-    const intro = within(tray).getByText(copy.renameItem.title).closest('article')!
-    fireEvent.click(within(intro).getByRole('button', { name: copy.tray.dismiss }))
-    expect(within(tray).queryByText(copy.renameItem.title)).toBeNull()
-    // The row is gone, but its button stands for it: the introduction stays one click away.
-    expect(within(tray).getByRole('button', { name: copy.tray.openIntroduction })).toBeTruthy()
-    expect(within(tray).getAllByRole('article')).toHaveLength(1)
+    fireEvent.click(markAll)
+    expect(within(tray).getAllByRole('article').every(card => !card.hasAttribute('data-unread'))).toBe(true)
+    expect(within(tray).queryByText(copy.tray.unread)).toBeNull()
+    expect(within(tray).getByRole('button', { name: copy.tray.markAllRead }).hasAttribute('disabled')).toBe(true)
 
-    fireEvent.click(within(tray).getByRole('button', { name: copy.tray.dismiss }))
-    expect(within(tray).getByText(copy.tray.empty)).toBeTruthy()
+    fireEvent.click(within(tray).getByRole('button', { name: copy.tray.openIntroduction }))
+    expect($renameSplash.get()).toBe('reopened')
+    expect(splash()).not.toBeNull()
   })
 
   it('still reopens the introduction from its button once its row is cleared and nothing is listed', () => {
@@ -325,7 +316,7 @@ describe('the notifications tray', () => {
 
     const tray = screen.getByRole('dialog', { name: copy.tray.title })
     const intro = within(tray).getByText(copy.renameItem.title).closest('article')!
-    fireEvent.click(within(intro).getByRole('button', { name: copy.tray.dismiss }))
+    fireEvent.click(within(intro).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) }))
 
     // The splash's row is cleared to an empty tray: the way back must not go with it.
     expect(within(tray).queryByText(copy.renameItem.title)).toBeNull()
@@ -360,6 +351,150 @@ describe('the notifications tray', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
 
     expect(screen.getByText(copy.tray.empty)).toBeTruthy()
+  })
+
+  it('renders CMS editorial cards with metadata and a safe external action', () => {
+    const openExternal = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal })
+    setEditorialNotices([
+      {
+        category: 'article',
+        cta: { destination: 'https://hermesagent.com/blog/guide', external: true, label: 'Read the guide' },
+        headline: 'A field guide to agents',
+        id: 'guide',
+        publishedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        sourceLabel: 'Hermes blog',
+        summary: 'How to put an agent to work.',
+        section: 'from-hermes'
+      },
+      { category: 'mystery', headline: 'Something else', id: 'mystery' }
+    ])
+    renderShell()
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+
+    const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    const guide = within(tray).getByText('A field guide to agents').closest('article')!
+    expect(within(guide).getByText('Hermes blog')).toBeTruthy()
+    expect(guide.querySelector('time')?.textContent).toBeTruthy()
+
+    fireEvent.click(within(guide).getByRole('button', { name: /Read the guide/ }))
+    expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/blog/guide')
+    // The action reads the card where it stands: no need to reopen to see it demoted.
+    expect(guide.hasAttribute('data-unread')).toBe(false)
+
+    // An unknown editorial type still gets a card.
+    expect(within(tray).getByText('Something else').closest('article')).not.toBeNull()
+
+    // The action read the card: a reopen shows it read, with its label kept.
+    fireEvent.click(within(tray).getByRole('button', { name: copy.tray.closeTray }))
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+    const reopened = within(screen.getByRole('dialog', { name: copy.tray.title }))
+      .getByText('A field guide to agents')
+      .closest('article')!
+    expect(reopened.hasAttribute('data-unread')).toBe(false)
+    expect(within(reopened).getByRole('button', { name: /Read the guide/ }).textContent).toContain(
+      copy.tray.opensInNewTab
+    )
+  })
+
+  it('files an editorial card under the section it was authored for', () => {
+    setEditorialNotices([
+      { category: 'update', headline: 'A new engine', id: 'engine', section: 'app-updates' },
+      { category: 'article', headline: 'A field guide', id: 'guide', section: 'from-hermes' }
+    ])
+    renderShell()
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+
+    const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    const updates = tray.querySelector<HTMLElement>('section[data-section="app-updates"]')!
+    const hermes = tray.querySelector<HTMLElement>('section[data-section="from-hermes"]')!
+    expect(within(updates).getByText('A new engine')).toBeTruthy()
+    expect(within(updates).queryByText('A field guide')).toBeNull()
+    expect(within(hermes).getByText('A field guide')).toBeTruthy()
+    expect(within(hermes).queryByText('A new engine')).toBeNull()
+  })
+
+  it('dismisses one card without reading its neighbour, and announces the new total', () => {
+    renderShell()
+    act(() => {
+      $guidanceLedger.set({ renameSplash: 'seen' })
+      $newVersionReady.set(true)
+    })
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+
+    const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    const intro = within(tray).getByText(copy.renameItem.title).closest('article')!
+    fireEvent.click(within(intro).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) }))
+
+    const update = within(tray).getByText(copy.newVersion.title).closest('article')!
+    expect(update.hasAttribute('data-unread')).toBe(true)
+    expect(tray.querySelector('[data-slot="tray-announcer"]')?.textContent).toBe(copy.tray.notifications(1))
+    expect(window.document.activeElement).toBe(tray.querySelector('[data-slot="tray-scroll"]'))
+  })
+
+  it('gives the close control its tooltip, with Escape closing the tip first', () => {
+    renderShell()
+    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+
+    const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    const close = within(tray).getByRole('button', { name: copy.tray.closeTray })
+    vi.useFakeTimers()
+    fireEvent.pointerMove(close, { pointerType: 'mouse' })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(screen.getByRole('tooltip').textContent).toContain(copy.tray.closeTray)
+    vi.useRealTimers()
+
+    fireEvent.keyDown(close, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(screen.getByRole('dialog', { name: copy.tray.title })).toBeTruthy()
+
+    fireEvent.keyDown(close, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
+  })
+
+  it('clears the bell dot and the unread count the moment an unread row is dismissed', () => {
+    renderShell()
+    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-description')).toBe(copy.tray.unseen)
+    expect(window.document.querySelector('[data-slot="nav-unread-count"]')).not.toBeNull()
+
+    fireEvent.click(bell)
+    const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    const intro = within(tray).getByText(copy.renameItem.title).closest('article')!
+    fireEvent.click(within(intro).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) }))
+
+    // Dismissing answers the news: the bell drops its dot and its count without waiting for the
+    // row's action to run.
+    expect(bell.getAttribute('aria-description')).toBeNull()
+    expect(window.document.querySelector('[data-slot="nav-unread-count"]')).toBeNull()
+    expect(within(tray).queryByText(copy.renameItem.title)).toBeNull()
+  })
+
+  it('sends the first Escape to a card’s open tooltip and the second to the tray', () => {
+    renderShell()
+    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+    const card = screen.getByText(copy.renameItem.title).closest('article')!
+    const dismiss = within(card).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) })
+
+    vi.useFakeTimers()
+    fireEvent.pointerMove(dismiss, { pointerType: 'mouse' })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(screen.getByRole('tooltip').textContent).toContain(copy.tray.dismissNotification)
+    vi.useRealTimers()
+
+    fireEvent.keyDown(dismiss, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(screen.getByRole('dialog', { name: copy.tray.title })).toBeTruthy()
+
+    fireEvent.keyDown(dismiss, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
   })
 })
 

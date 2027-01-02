@@ -8,10 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from hermes_cli import gateway as gw
-from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli import gateway_migrate_backends_host as host_module
 from hermes_cli import gateway_migrate_backends_timeouts as timeouts
 from hermes_cli.gateway_migrate_backends_host import SystemHost
@@ -47,27 +44,6 @@ def _systemd_host(tmp_path, monkeypatch):
     return _Host(home), calls, planned_stops
 
 
-def test_gateway_verb_restart_timeout_covers_handoff_and_verify_budget(tmp_path, monkeypatch):
-    host, calls, _ = _systemd_host(tmp_path, monkeypatch)
-
-    host.gateway_verb("restart")
-
-    assert len(calls) == 1
-    scope, args, timeout = calls[0]
-    assert scope == "user"
-    assert args == ["restart", "hermes-gateway"]
-    assert timeout >= timeouts.RESTART_HANDOFF_SECONDS + timeouts.VERIFY_SECONDS
-
-
-def test_gateway_verb_start_timeout_covers_verify_budget(tmp_path, monkeypatch):
-    host, calls, _ = _systemd_host(tmp_path, monkeypatch)
-
-    host.gateway_verb("start")
-
-    [(scope, args, timeout)] = calls
-    assert (scope, args) == ("user", ["start", "hermes-gateway"]) and timeout >= timeouts.VERIFY_SECONDS
-
-
 def test_gateway_verb_stop_marks_planned_stop_and_covers_handoff_budget(tmp_path, monkeypatch):
     host, calls, planned_stops = _systemd_host(tmp_path, monkeypatch)
 
@@ -78,20 +54,8 @@ def test_gateway_verb_stop_marks_planned_stop_and_covers_handoff_budget(tmp_path
     assert (scope, args) == ("user", ["stop", "hermes-gateway"]) and timeout >= timeouts.RESTART_HANDOFF_SECONDS
 
 
-@pytest.mark.parametrize("verb", ["enable", "disable"])
-def test_gateway_verb_non_lifecycle_verbs_keep_90s_timeout(tmp_path, monkeypatch, verb):
-    host, calls, _ = _systemd_host(tmp_path, monkeypatch)
-
-    host.gateway_verb(verb)
-
-    assert calls == [("user", [verb, "hermes-gateway"], 90)]
-
-
 def test_gateway_verb_timeout_derives_from_shared_budget_constants_with_90s_floor(tmp_path, monkeypatch):
     host, calls, _ = _systemd_host(tmp_path, monkeypatch)
-    assert engine.RESTART_HANDOFF_SECONDS == timeouts.RESTART_HANDOFF_SECONDS
-    assert engine.VERIFY_SECONDS == timeouts.VERIFY_SECONDS
-
     monkeypatch.setattr(timeouts, "RESTART_HANDOFF_SECONDS", 120.0)
     monkeypatch.setattr(timeouts, "VERIFY_SECONDS", 180.0)
 

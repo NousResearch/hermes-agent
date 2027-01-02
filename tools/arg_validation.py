@@ -15,6 +15,7 @@ import json
 import logging
 from typing import Any, Callable, Optional
 
+from tools.arg_coercion import broken_json_arg_error, looks_like_broken_json
 from tools.registry import ToolEntry, registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -98,8 +99,22 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     valid = ", ".join(properties) or "none"
     unwrap = (" Do not wrap the arguments in an \"arguments\" field (that shape is only for tool_call);"
               " pass each one at the top level." if "arguments" in unknown else "")
-    return tool_error(f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
-                      f"Valid parameters: {valid}.{unwrap}")
+    message = (f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
+               f"Valid parameters: {valid}.{unwrap}")
+    return tool_error(message, error_type="invalid_arguments") if entry.strict_args else tool_error(message)
+
+
+def _broken_json_refusal(entry: ToolEntry, args: Any) -> Optional[str]:
+    """Refusal naming the parse error when a structured argument arrived as broken JSON text."""
+    params = entry.schema.get("parameters")
+    if (not isinstance(params, dict) or not isinstance(args, dict)
+            or not any(looks_like_broken_json(value) for value in args.values())):
+        return None
+    if entry.dynamic_schema_overrides is not None:
+        # Judge the arguments the model was offered, not only the registered ones.
+        params = _served_parameters(entry, {**params, "properties": params.get("properties") or {}}) or params
+    broken = broken_json_arg_error(params, args)
+    return tool_error(f"{broken} The tool was NOT invoked.") if broken else None
 
 
 def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str], list[str], str]:
@@ -110,6 +125,8 @@ def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str
         return refusal, [], ""
     if entry is None:
         return None, [], ""
+    if (refusal := _broken_json_refusal(entry, args)) is not None:
+        return refusal, [], ""
     params = _closed_parameters(entry)
     if params is None or not isinstance(args, dict):
         return None, [], ""

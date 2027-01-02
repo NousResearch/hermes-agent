@@ -1,10 +1,13 @@
 """Exact scheduled identities, independent of mutable jobs.json dispatch stamps, plus the
 profile-local stale-schedule catch-up counter marker."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone, UTC
 import hashlib
 import logging
 import os
 import secrets
+import sqlite3
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -102,10 +105,59 @@ def scheduled_instant(value):
         return None
 
 
+# The due scan's one executions.db connection (#133883): an open per job recreates and deletes the
+# -wal/-shm files and re-runs the pragmas and schema each time. Thread-local; only a scan sets it.
+_scan_ledger = threading.local()
+
+_OCCURRENCE_QUERY = ("SELECT id, finished_at, claimed_at FROM executions "
+                     "WHERE job_id=? AND scheduled_instant=? AND status='completed'")
+
+
+@contextmanager
+def shared_ledger_connection():
+    """Let every ``completed_occurrence()`` call inside this block reuse one read connection,
+    opened by the first lookup (a scan with nothing to look up opens none) and closed on exit."""
+    _scan_ledger.active, _scan_ledger.conn = True, None
+    try:
+        yield
+    finally:
+        _scan_ledger.active = False
+        _close_scan_ledger()
+
+
+def _close_scan_ledger():
+    from cron.executions import _lock
+
+    conn, _scan_ledger.conn = _scan_ledger.conn, None
+    if conn is not None:
+        with _lock:
+            conn.close()
+
+
+def _completed_rows(job_id, instant):
+    """The occurrence rows for one job, on the scan's shared connection when a scan is running."""
+    from cron.executions import _connect, _lock, _transaction
+
+    if not getattr(_scan_ledger, "active", False):
+        with _transaction() as conn:
+            return conn.execute(_OCCURRENCE_QUERY, (job_id, instant)).fetchall()
+    with _lock:
+        # Autocommit SELECT: each lookup reads the latest committed state, like a fresh connection.
+        if _scan_ledger.conn is not None:
+            try:
+                return _scan_ledger.conn.execute(_OCCURRENCE_QUERY, (job_id, instant)).fetchall()
+            except sqlite3.Error:
+                # A completion that cannot be read lets its slot run again, so a connection that
+                # broke mid-scan is replaced and only a fresh one's failure counts.
+                logger.debug("Reopening the due scan's ledger connection", exc_info=True)
+                _close_scan_ledger()
+        _scan_ledger.conn = _connect()
+        return _scan_ledger.conn.execute(_OCCURRENCE_QUERY, (job_id, instant)).fetchall()
+
+
 def completed_occurrence(job, instant):
     """Unknown/failed/pruned attempts cannot prove completion: keep them eligible."""
     from cron.constants import FIRE_CLAIM_SKEW_SECONDS
-    from cron.executions import _transaction
 
     instant = scheduled_instant(instant)
     if instant is None:
@@ -113,12 +165,7 @@ def completed_occurrence(job, instant):
     # A skewed early fire (see claim_job_for_fire) legitimately completes just before its slot.
     earliest_real = datetime.fromisoformat(instant) - timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)
     try:
-        with _transaction() as conn:
-            rows = conn.execute(
-                "SELECT id, finished_at, claimed_at FROM executions "
-                "WHERE job_id=? AND scheduled_instant=? "
-                "AND status='completed'", (str(job['id']), instant)
-            ).fetchall()
+        rows = _completed_rows(str(job['id']), instant)
         for row in rows:
             completed_at = scheduled_instant(row["finished_at"] or row["claimed_at"])
             # Legacy or malformed timestamps remain proof; only positively identified poison

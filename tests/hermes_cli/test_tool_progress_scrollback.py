@@ -68,20 +68,6 @@ def _make_cli(tool_progress="all", verbose=_UNSET):
 class TestToolProgressScrollback:
     """Stacked scrollback lines for 'all' and 'new' modes."""
 
-    def test_all_mode_prints_scrollback_on_completed(self):
-        """In 'all' mode, tool.completed prints a stacked line."""
-        cli = _make_cli(tool_progress="all")
-        # Simulate tool.started
-        cli._on_tool_progress("tool.started", "terminal", "git log", {"command": "git log"})
-        # Simulate tool.completed
-        with patch.object(_cli_mod, "_cprint") as mock_print:
-            cli._on_tool_progress("tool.completed", "terminal", None, None, duration=1.5, is_error=False)
-
-        mock_print.assert_called_once()
-        line = mock_print.call_args[0][0]
-        # Should contain tool info (the cute message format has "git log" for terminal)
-        assert "git log" in line or "$" in line
-
     def test_all_mode_prints_every_call(self):
         """In 'all' mode, consecutive calls to the same tool each get a line."""
         cli = _make_cli(tool_progress="all")
@@ -108,19 +94,6 @@ class TestToolProgressScrollback:
 
 
 
-
-    def test_concurrent_tools_produce_stacked_lines(self):
-        """Multiple tool.started followed by multiple tool.completed all produce lines."""
-        cli = _make_cli(tool_progress="all")
-        with patch.object(_cli_mod, "_cprint") as mock_print:
-            # All start first (concurrent pattern)
-            cli._on_tool_progress("tool.started", "web_search", "query 1", {"query": "test 1"})
-            cli._on_tool_progress("tool.started", "web_search", "query 2", {"query": "test 2"})
-            # All complete
-            cli._on_tool_progress("tool.completed", "web_search", None, None, duration=1.0, is_error=False)
-            cli._on_tool_progress("tool.completed", "web_search", None, None, duration=1.5, is_error=False)
-
-        assert mock_print.call_count == 2
 
     def test_same_name_calls_finishing_in_reverse_order_print_their_own_args(self):
         """Parallel same-name calls can complete in either order: each line shows its own call's

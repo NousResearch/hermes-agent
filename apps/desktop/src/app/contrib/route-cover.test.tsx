@@ -1,12 +1,17 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { MemoryRouter, Route, useNavigate } from 'react-router'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 
 import { KeptChatRoutes, LayoutTreeCover } from './route-cover'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 let go: (to: string) => void = () => undefined
 
@@ -107,4 +112,110 @@ it('flips usePaneVisible to false while covered by an overlay or workspace page'
 
   act(() => go('/s1'))
   expect(screen.getByText('chat').dataset.visible).toBe('true')
+})
+
+/** The chat with a draft in a rich box, on `/s1`. `onShow` runs as app code does when the chat is back. */
+function renderDraft(onShow: () => void = () => undefined) {
+  function Draft() {
+    const visible = usePaneVisible()
+
+    useLayoutEffect(() => {
+      if (visible) {
+        onShow()
+      }
+    }, [visible])
+
+    return (
+      <div aria-label="Composer" contentEditable suppressContentEditableWarning tabIndex={0}>
+        half a draft
+      </div>
+    )
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/s1']}>
+      <Navigator />
+      <LayoutTreeCover>
+        <KeptChatRoutes
+          chat={<Route element={<Draft />} path="/:sessionId" />}
+          pages={<Route element={<p>Library</p>} path="/artifacts" />}
+        />
+      </LayoutTreeCover>
+    </MemoryRouter>
+  )
+
+  return { draft: composer().firstChild!, selection: window.document.getSelection()! }
+}
+
+// Left there, Chromium looks for a place to draw it past every element of the covering page, each frame.
+describe.each(['/settings', '/artifacts'])('text caret and selection of a chat under %s', to => {
+  const stay = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
+
+  beforeEach(() => vi.useFakeTimers())
+
+  it.each([
+    ['caret', 5, 5],
+    ['selected text', 5, 7],
+    ['text selected backwards', 7, 5]
+  ])('takes the %s out, and has it back before the chat can be focused', (_, start, end) => {
+    const seen: unknown[] = []
+
+    const { draft, selection } = renderDraft(() => {
+      const { anchorNode, anchorOffset, focusOffset } = window.document.getSelection()!
+
+      seen.push([anchorNode, anchorOffset, focusOffset])
+    })
+
+    selection.setBaseAndExtent(draft, start, draft, end)
+    act(() => go(to))
+    stay(1_000)
+    expect(selection.rangeCount).toBe(0)
+
+    seen.length = 0
+    act(() => go('/s1'))
+    expect(seen).toEqual([[draft, start, end]])
+  })
+
+  it('puts it back while the chat still cannot take focus', () => {
+    const { draft, selection } = renderDraft()
+    const inert: boolean[] = []
+    const addRange = selection.addRange.bind(selection)
+
+    selection.collapse(draft, 5)
+    act(() => go(to))
+    stay(1_000)
+
+    vi.spyOn(selection, 'addRange').mockImplementation(range => {
+      inert.push(Boolean(composer().closest('[inert]')))
+      addRange(range)
+    })
+    act(() => go('/s1'))
+
+    expect(inert).toEqual([true])
+    expect(composer().closest('[inert]')).toBeNull()
+  })
+
+  it('does not undo a selection made on the page meanwhile', () => {
+    const { draft, selection } = renderDraft()
+
+    selection.collapse(draft, 5)
+    act(() => go(to))
+    stay(1_000)
+    selection.collapse(window.document.body, 0)
+    act(() => go('/s1'))
+
+    expect(selection.anchorNode).toBe(window.document.body)
+  })
+
+  it('leaves it alone on a visit too short to matter', () => {
+    const { draft, selection } = renderDraft()
+
+    selection.collapse(draft, 5)
+    act(() => go(to))
+    stay(100)
+    act(() => go('/s1'))
+    stay(1_000)
+
+    expect([selection.anchorNode, selection.anchorOffset]).toEqual([draft, 5])
+  })
 })

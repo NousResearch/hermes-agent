@@ -336,6 +336,9 @@ def run_git(git_cmd: Sequence[str], args: Sequence[str], **kwargs) -> subprocess
     env = dict(os.environ if kwargs.get("env") is None else kwargs["env"])
     for key in _GIT_LOCATION_ENV:
         env.pop(key, None)
+    # The updater reads git's stderr by English phrases (update_cmd_git._FETCH_FAILURE_RULES), so a
+    # translated git must answer in English. LANGUAGE picks only the message catalog: LC_CTYPE stays.
+    env["LANGUAGE"] = "C"
     kwargs["env"] = env
     argv = git_argv(git_cmd, args)
     mutator = is_local_mutator(argv[1:])

@@ -24,7 +24,7 @@ import * as fs from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -32,6 +32,7 @@ import {
   type CoreSandbox,
   createCoreSandbox,
   DESKTOP_ROOT,
+  launchCoreChromium,
   REPO_ROOT,
   sandboxProcesses,
   writeProviderHome
@@ -251,7 +252,7 @@ test('remote-only profile card shows unpinned chats at rest while This device is
     const miniToken = fs.readFileSync(path.join(mini.sandbox.hermesHome, 'webapp', 'session-token'), 'utf8').trim()
     expect(miniToken.length).toBeGreaterThan(20)
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const context = await browser.newContext({ viewport: { width: 1280, height: 820 } })
     const page = await context.newPage()
 

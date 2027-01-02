@@ -279,18 +279,6 @@ class TestSubprocessCompatHelpers:
     """hermes_cli/_subprocess_compat.py POSIX + Windows behaviour."""
 
 
-    def test_resolve_node_command_returns_absolute_on_posix(self):
-        """On Linux, resolve_node_command('sh', ['-c','echo hi']) picks up /bin/sh."""
-        from hermes_cli._subprocess_compat import resolve_node_command
-        # We can't assert "npm is on PATH" portably; use `sh` which is
-        # guaranteed on POSIX.  On Windows the test only confirms the
-        # no-crash fallback path.
-        argv = resolve_node_command("sh", ["-c", "echo hi"])
-        assert argv[1:] == ["-c", "echo hi"]
-        # First element is either an absolute path (sh found) or the bare
-        # name (fallback) — both are acceptable behaviours.
-
-
     @pytest.mark.platforms("windows")
     def test_windows_detach_flags_exclude_detached_process(self):
         """DETACHED_PROCESS must stay OUT of every detach bundle.

@@ -272,6 +272,7 @@ class ScopedProvMemoryProvider(MemoryProvider):
 
         home = get_hermes_home()
         (home / ".env").write_text("SCOPEDPROV_API_KEY=launch-key\n", encoding="utf-8")
+        (home / "config.yaml").write_text("plugins:\n  enabled: [scopedprov]\n", encoding="utf-8")
         plugin_dir = home / "plugins" / "scopedprov"
         plugin_dir.mkdir(parents=True)
         (plugin_dir / "__init__.py").write_text(self._SCOPEDPROV_INIT, encoding="utf-8")
@@ -350,6 +351,292 @@ class TestPairingEndpoints:
         assert PairingStore().is_approved("telegram", "work-1") is False
         assert "work-1" not in [row["user_id"] for row in global_view["approved"]]
         assert "global-1" in [row["user_id"] for row in global_view["pending"]]
+
+    @pytest.mark.parametrize("via", ["request_id", "code"])
+    def test_grant_and_revoke_edit_only_the_named_profiles_allowlist(self, monkeypatch, via):
+        """#77490: the allowlist mirror of a named profile's grant went into the root ``.env``, which
+        let the user into the default profile too. A revoke clears that profile's live bot only."""
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        def allowed(home):
+            return next(line.partition("=")[2].strip("'\"") for line in (home / ".env").read_text().splitlines()
+                        if line.startswith("TELEGRAM_ALLOWED_USERS="))
+
+        def bot(*users):
+            return SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids=set(users))
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "config.yaml").write_text("{}\n")  # identity marker
+        (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=111,333\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,333")
+        root_bot, work_bot = bot("111", "333"), bot("222", "333")
+        runner = SimpleNamespace(adapters={"telegram": root_bot}, _profile_adapters={"work": {"telegram": work_bot}},
+                                 _primary_profile_name="default")
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+        code = PairingStore(profile="work").generate_code("telegram", "333", "Eve")
+        pending = self.client.get("/api/pairing?profile=work").json()["pending"]
+        target = {"code": code} if via == "code" else {"request_id": pending[0]["request_id"]}
+
+        r = self.client.post("/api/pairing/approve", json={"platform": "telegram", "profile": "work", **target})
+        assert r.status_code == 200, r.text
+        assert (allowed(root), allowed(work)) == ("111,333", "222,333")
+
+        r = self.client.post("/api/pairing/revoke",
+                             json={"platform": "telegram", "user_id": "333", "profile": "work"})
+        assert r.status_code == 200, r.text
+        assert (allowed(root), allowed(work)) == ("111,333", "222")
+        assert (root_bot._allowed_user_ids, work_bot._allowed_user_ids) == ({"111", "333"}, {"222"})
+
+    def test_grant_and_revoke_without_a_profile_edit_the_dashboards_own_allowlist(self, monkeypatch):
+        import os
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        env = get_hermes_home() / ".env"
+        env.write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+        bot = SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids={"111", "444"})
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: SimpleNamespace(
+            adapters={"telegram": bot}, _profile_adapters={}, _primary_profile_name="default"))
+        code = PairingStore().generate_code("telegram", "444", "Dan")
+
+        assert self.client.post("/api/pairing/approve", json={"platform": "telegram", "code": code}).status_code == 200
+        assert "111,444" in env.read_text() and os.environ["TELEGRAM_ALLOWED_USERS"] == "111,444"
+        assert self.client.post("/api/pairing/revoke",
+                                json={"platform": "telegram", "user_id": "444"}).status_code == 200
+        assert "444" not in env.read_text() and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+        assert bot._allowed_user_ids == {"111"}
+
+        # A user only the running process still lists is cleared from the live bot too.
+        PairingStore()._approve_user("telegram", "555", "")
+        env.write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,555")
+        bot._allowed_user_ids.add("555")
+        assert self.client.post("/api/pairing/revoke",
+                                json={"platform": "telegram", "user_id": "555"}).status_code == 200
+        assert bot._allowed_user_ids == {"111"} and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+    @staticmethod
+    def _telegram_bot(*users):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids=set(users))
+
+    @staticmethod
+    def _run_gateway(monkeypatch, primary, **secondary):
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+
+        runner = SimpleNamespace(adapters={"telegram": primary}, _primary_profile_name="default",
+                                 _profile_adapters={name: {"telegram": bot} for name, bot in secondary.items()})
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+
+    @staticmethod
+    def _allowed(home):
+        for line in (home / ".env").read_text().splitlines():
+            if line.startswith("TELEGRAM_ALLOWED_USERS="):
+                return line.partition("=")[2].strip("'\"")
+        return None
+
+    def _approve(self, user_id, profile=None):
+        from gateway.pairing import PairingStore
+
+        code = PairingStore(profile=profile).generate_code("telegram", user_id, "")
+        r = self.client.post("/api/pairing/approve", json={"platform": "telegram", "code": code, "profile": profile})
+        assert r.status_code == 200, r.text
+
+    def _revoke(self, user_id, profile=None):
+        r = self.client.post("/api/pairing/revoke",
+                             json={"platform": "telegram", "user_id": user_id, "profile": profile})
+        assert r.status_code == 200, r.text
+
+    @pytest.mark.parametrize("profile", ["default", "current"])
+    def test_revoke_naming_the_launch_profile_clears_a_user_only_the_process_lists(self, monkeypatch, profile):
+        import os
+
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        (get_hermes_home() / ".env").write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,555")
+        bot = self._telegram_bot("111", "555")
+        self._run_gateway(monkeypatch, bot)
+        PairingStore()._approve_user("telegram", "555", "")
+
+        self._revoke("555", profile)
+        assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111" and bot._allowed_user_ids == {"111"}
+
+    @pytest.mark.parametrize(("process", "saved", "left"), [
+        ("111", "111,444", "111"),
+        (None, "111,444", "111"),
+        ("*,222", "111,444", "111"),  # entries the operator took out of the file stay out
+        ("111", "${OWNER_ID},444", "111"),
+    ])
+    def test_revoke_clears_a_user_only_the_env_file_lists(self, monkeypatch, process, saved, left):
+        """``hermes pairing approve`` in another process adds the user to ``.env`` only."""
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        PairingStore()._approve_user("telegram", "444", "")
+        monkeypatch.setenv("OWNER_ID", "111")
+        monkeypatch.delenv("TELEGRAM_ALLOWED_USERS", raising=False)
+        if process:
+            monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", process)
+        (get_hermes_home() / ".env").write_text(f"TELEGRAM_ALLOWED_USERS={saved}\n")
+
+        self._revoke("444", "default")
+        assert self._allowed(get_hermes_home()) == left
+
+    def test_revoke_keeps_entries_the_settings_page_removed_out(self, monkeypatch):
+        from hermes_constants import get_hermes_home
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=111,222\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,222")
+        assert self.client.get("/api/messaging/platforms?profile=work").status_code == 200  # serves two profiles now
+        self._approve("444")
+        assert self.client.put("/api/env", json={"key": "TELEGRAM_ALLOWED_USERS", "value": "111,444"}).status_code == 200
+
+        self._revoke("444")
+        assert self._allowed(root) == "111"
+
+    def test_revoke_of_a_user_named_through_a_template_holds(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        PairingStore()._approve_user("telegram", "111", "")
+        monkeypatch.setenv("OWNER_ID", "111")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,444")
+        (get_hermes_home() / ".env").write_text("TELEGRAM_ALLOWED_USERS=${OWNER_ID},444\n")
+
+        self._revoke("111")
+        assert self._allowed(get_hermes_home()) == "444"
+
+    @pytest.mark.parametrize("profile", [None, "default"])
+    @pytest.mark.parametrize("others", ["111", ""])
+    def test_launch_revoke_holds_once_another_profile_is_served(self, monkeypatch, profile, others):
+        """The process env and the frozen launch env must follow the change, or the next grant (or, for
+        the last user, the launch profile's own scope) brings the revoked user back."""
+        import os
+
+        from hermes_constants import get_hermes_home
+        from tui_gateway.launch_profile_policy import launch_secret_scope
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        listed = ",".join(filter(None, [others, "444"]))
+        (root / ".env").write_text(f"TELEGRAM_ALLOWED_USERS={listed}\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", listed)
+        self._approve("444", profile)
+        self._approve("333", "work")  # from here on the process serves several profiles
+        assert os.environ["TELEGRAM_ALLOWED_USERS"] == listed
+
+        self._revoke("444", profile)
+        assert launch_secret_scope(root).get("TELEGRAM_ALLOWED_USERS", "") == others
+        self._approve("555", profile)
+        assert self._allowed(root) == (f"{others},555" if others else "")
+        assert self._allowed(work) == "222,333"
+
+    def test_overlapping_changes_of_a_named_profile_keep_the_revoke(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        work = get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        self._approve("333", "work")
+        approve_code = PairingStore.approve_code
+
+        def approve_after_a_revoke(store, platform, code):
+            self._revoke("333", "work")  # lands after this request entered its scope
+            return approve_code(store, platform, code)
+
+        monkeypatch.setattr(PairingStore, "approve_code", approve_after_a_revoke)
+        self._approve("444", "work")
+        assert self._allowed(work) == "222,444"
+
+    def test_overlapping_changes_of_a_named_profile_keep_the_approval(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        work = get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        self._approve("333", "work")
+        revoke = PairingStore.revoke
+
+        def revoke_after_an_approval(store, platform, user_id):
+            self._approve("444", "work")  # lands after this request entered its scope
+            return revoke(store, platform, user_id)
+
+        monkeypatch.setattr(PairingStore, "revoke", revoke_after_an_approval)
+        self._revoke("333", "work")
+        assert self._allowed(work) == "222,444"
+
+    @pytest.mark.platforms("posix")  # creating a symlink needs a privilege on Windows
+    @pytest.mark.parametrize("launched", [False, True])
+    def test_revoke_reaches_the_bot_of_a_linked_profile_folder(self, monkeypatch, tmp_path, launched):
+        from hermes_constants import get_hermes_home
+
+        root, real = get_hermes_home(), tmp_path / "elsewhere"
+        real.mkdir()
+        (real / "config.yaml").write_text("{}\n")
+        (real / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        (root / "profiles").mkdir(exist_ok=True)
+        (root / "profiles" / "work").symlink_to(real)
+        root_bot, work_bot = self._telegram_bot("333"), self._telegram_bot("222", "333")
+        self._run_gateway(monkeypatch, root_bot, work=work_bot)
+        if launched:
+            monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+            monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "222")
+        profile = None if launched else "work"
+        self._approve("333", profile)
+
+        self._revoke("333", profile)
+        assert self._allowed(real) == "222"
+        assert (root_bot._allowed_user_ids, work_bot._allowed_user_ids) == ({"333"}, {"222"})
+
+    @pytest.mark.parametrize(("home", "primary", "reached"), [
+        ("other", "default", True),           # a launch home that is no profile folder
+        ("other", "custom", True),            # the same on a single-profile gateway
+        ("profiles/work", "work", True),      # a single-profile gateway of a named profile
+        ("profiles/work", "default", False),  # a launch profile with no bot of its own
+    ])
+    def test_revoke_reaches_the_primary_bots_only_for_their_own_profile(self, monkeypatch, tmp_path, home, primary,
+                                                                       reached):
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+
+        root = tmp_path / ".hermes"
+        launch = root / home
+        launch.mkdir(parents=True)
+        (launch / "config.yaml").write_text("{}\n")
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+        monkeypatch.setenv("HERMES_HOME", str(launch))
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+        bot = self._telegram_bot("111", "444")
+        self._run_gateway(monkeypatch, bot)
+        gateway_run._gateway_runner_ref()._primary_profile_name = primary
+        PairingStore()._approve_user("telegram", "444", "")
+
+        self._revoke("444")
+        assert bot._allowed_user_ids == ({"111"} if reached else {"111", "444"})
 
     def test_unknown_profile_is_rejected(self):
         assert self.client.get("/api/pairing?profile=ghost").status_code == 404
@@ -1034,7 +1321,7 @@ class TestToolsConfigEndpoints:
         self.client, self.header = _client()
 
 
-    def test_save_env_writes_key_and_validates_allowlist(self):
+    def test_save_env_writes_key_and_validates_allowlist(self, monkeypatch):
         from hermes_cli.config import get_env_value
 
         cfg = self.client.get("/api/tools/toolsets/web/config").json()
@@ -1049,6 +1336,11 @@ class TestToolsConfigEndpoints:
         if not key:
             pytest.skip("no env-var-bearing web provider in this build")
 
+        # The real save publishes the key into os.environ, and a non-credential key
+        # (FIRECRAWL_API_URL) is not blanked per test. Record an undo first: delenv of an
+        # absent key records none, so the value would outlive this test.
+        monkeypatch.setenv(key, "unset")
+        monkeypatch.delenv(key)
         r = self.client.put(
             "/api/tools/toolsets/web/env", json={"env": {key: "test-secret-123"}}
         )
@@ -1383,3 +1675,70 @@ class TestSkillHubUpdatesEndpoint:
         assert r.status_code == 200
         assert r.json() == {"updates": [
             {"name": "gif-search", "identifier": "official/gifs/gif-search", "source": "official"}]}
+
+
+class TestSkillHubUpdateEndpoint:
+    @pytest.fixture(autouse=True)
+    def _setup(self, _isolate_hermes_home, monkeypatch):
+        import hermes_cli.web_server_gateway as gw
+
+        self.client, _ = _client()
+        self.calls = []
+
+        class _Proc:
+            pid = 4242
+
+        def fake_spawn(argv, name):
+            self.calls.append((list(argv), name))
+            return _Proc()
+
+        monkeypatch.setattr(gw, "_spawn_hermes_action", fake_spawn)
+
+    def test_named_update_targets_one_skill(self):
+        r = self.client.post("/api/skills/hub/update-one", json={"name": "anatomy"})
+        assert r.status_code == 200
+        argv, name = self.calls[-1]
+        assert argv[-4:] == ["skills", "update", "--", "anatomy"]
+        assert name == r.json()["name"] and name.startswith("skills-update-anatomy-")
+
+    @pytest.mark.parametrize("valid", ["数据分析", "café", "a b", "a..b"])
+    def test_hub_supported_unicode_and_spaced_names_succeed(self, valid):
+        r = self.client.post("/api/skills/hub/update-one", json={"name": valid})
+        assert r.status_code == 200
+        argv, _ = self.calls[-1]
+        assert argv[-4:] == ["skills", "update", "--", valid]
+
+    def test_the_bulk_route_updates_everything(self):
+        r = self.client.post("/api/skills/hub/update", json={})
+        assert r.status_code == 200
+        argv, name = self.calls[-1]
+        assert argv[-2:] == ["skills", "update"]
+        assert name == "skills-update"
+
+    @pytest.mark.parametrize("bad", ["--force", "-f", "   ", "", "../bad", "a/b", "a:b", "--profile=researcher", "a\nb"])
+    def test_invalid_name_is_rejected_without_spawning(self, bad):
+        r = self.client.post("/api/skills/hub/update-one", json={"name": bad})
+        assert r.status_code == 400
+        assert self.calls == []
+
+
+def test_skill_rows_carry_the_recorded_hub_name(_isolate_hermes_home):
+    """Update and uninstall know a hub install by its folder, which its SKILL.md may not declare."""
+    import json
+
+    from hermes_constants import get_hermes_home
+
+    skills = get_hermes_home() / "skills"
+    folders = {"field-notes": "Field Notes", "one/notes": "Journal", "two/diary": "Journal", "mine": "own-skill"}
+    for folder, declared in folders.items():
+        (skills / folder).mkdir(parents=True)
+        (skills / folder / "SKILL.md").write_text(f"---\nname: {declared}\ndescription: d\n---\n\n{folder}\n")
+    installed = {path.rsplit("/", 1)[-1]: {"install_path": path} for path in ("field-notes", "one/notes", "two/diary")}
+    (skills / ".hub").mkdir()
+    (skills / ".hub" / "lock.json").write_text(json.dumps(
+        {"version": 1, "installed": {**installed, "gone": {"install_path": "gone"}, "bad": {"install_path": "../bad"}}}))
+
+    rows = {row["path"]: row for row in _client()[0].get("/api/skills").json()}
+    recorded = {folder: rows[str(skills / folder)]["hub_name"] for folder in folders}
+    assert recorded == {"field-notes": "field-notes", "one/notes": "notes", "two/diary": "diary", "mine": None}
+    assert rows[str(skills / "two/diary")]["provenance"] == "hub"

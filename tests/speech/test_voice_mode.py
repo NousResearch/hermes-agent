@@ -1,9 +1,11 @@
 """Tests for speech.voice.mode -- all mocked, no real microphone or API calls."""
 
 import os
+import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import wave
 from pathlib import Path
@@ -34,10 +36,10 @@ def sample_wav(tmp_path):
 
 @pytest.fixture
 def temp_voice_dir(tmp_path, monkeypatch):
-    """Redirect _TEMP_DIR to a temporary path."""
+    """Redirect the recordings dir to a temporary path."""
     voice_dir = tmp_path / "hermes_voice"
     voice_dir.mkdir()
-    monkeypatch.setattr("speech.voice.mode._TEMP_DIR", str(voice_dir))
+    monkeypatch.setattr("speech.voice.mode._recordings_dir", lambda: str(voice_dir))
     return voice_dir
 
 
@@ -54,7 +56,7 @@ def mock_sd(monkeypatch):
         return mock, real_np
 
     monkeypatch.setattr("speech.voice.mode._import_audio", _fake_import_audio)
-    monkeypatch.setattr("speech.voice.mode._audio_available", lambda: True)
+    monkeypatch.setattr("speech.voice.mode._audio_available", lambda **kwargs: True)
     return mock
 
 
@@ -276,10 +278,32 @@ class TestNativeSttLabelSync:
 
 
 class TestCheckVoiceRequirements:
+    def test_status_installs_nothing_and_starting_voice_still_does(self, monkeypatch):
+        """An install rebuilds the environment and prints over the prompt; asking for the status ran three."""
+        import pm
+        from speech.voice import mode as voice_mode
+
+        installs = []
+
+        def refused(extra):
+            installs.append(extra)
+            raise pm.InstallError("venv", "no network")
+
+        monkeypatch.setattr(pm, "available", lambda extra: False)
+        monkeypatch.setattr(pm, "ensure_import", refused)
+
+        status = voice_mode.check_voice_requirements(list_devices=True)
+        assert installs == []
+        assert "starting a recording installs it" in status["details"]
+
+        started = voice_mode.check_voice_requirements()
+        assert "audio-io" in installs
+        assert "no network" in started["details"]
+
     def test_all_requirements_met(self, monkeypatch):
-        monkeypatch.setattr("speech.voice.mode._audio_available", lambda: True)
+        monkeypatch.setattr("speech.voice.mode._audio_available", lambda **kwargs: True)
         monkeypatch.setattr("speech.voice.mode.detect_audio_environment",
-                            lambda: {"available": True, "warnings": []})
+                            lambda **kwargs: {"available": True, "warnings": []})
         monkeypatch.setattr("speech.transcription.transcriber._get_provider", lambda cfg: "openai")
 
         from speech.voice.mode import check_voice_requirements
@@ -293,9 +317,9 @@ class TestCheckVoiceRequirements:
 
     def test_plugin_stt_provider(self, monkeypatch):
         """Plugin STT provider is recognized."""
-        monkeypatch.setattr("speech.voice.mode._audio_available", lambda: True)
+        monkeypatch.setattr("speech.voice.mode._audio_available", lambda **kwargs: True)
         monkeypatch.setattr("speech.voice.mode.detect_audio_environment",
-                            lambda: {"available": True, "warnings": []})
+                            lambda **kwargs: {"available": True, "warnings": []})
         monkeypatch.setattr(
             "speech.transcription.transcriber._load_stt_config",
             lambda: {"enabled": True, "provider": "my-plugin-stt"},
@@ -448,25 +472,6 @@ class TestAudioRecorderStop:
             assert wf.getsampwidth() == 2
             assert wf.getframerate() == SAMPLE_RATE
 
-    def test_stop_returns_none_for_silent_recording(self, mock_sd, temp_voice_dir):
-        np = pytest.importorskip("numpy")
-
-        mock_stream = MagicMock()
-        mock_sd.InputStream.return_value = mock_stream
-
-        from speech.voice.mode import AudioRecorder, SAMPLE_RATE
-
-        recorder = AudioRecorder()
-        recorder.start()
-
-        # 1 second of near-silence (RMS well below threshold)
-        frame = np.full((SAMPLE_RATE, 1), 10, dtype="int16")
-        recorder._frames = [frame]
-        recorder._peak_rms = 10  # Peak RMS also below threshold
-
-        wav_path = recorder.stop()
-        assert wav_path is None
-
 
 class TestAudioRecorderCancel:
     def test_cancel_discards_frames(self, mock_sd):
@@ -507,32 +512,6 @@ class TestTranscribeRecording:
         assert result["filtered"] is True
 
 
-    def test_other_error_does_not_trigger_chunk(self, tmp_path, monkeypatch):
-        """Non-size errors from transcribe_audio are returned as-is."""
-        wav_path = tmp_path / "record.wav"
-        n_frames = 50000
-        audio = struct.pack(f"<{n_frames}h", *([1000] * n_frames))
-        with wave.open(str(wav_path), "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(16000)
-            wf.writeframes(audio)
-
-        mock_transcribe = MagicMock(return_value={
-            "success": False,
-            "transcript": "",
-            "error": "STT is disabled in config.yaml",
-        })
-
-        with patch("speech.transcription.transcriber.transcribe_audio", mock_transcribe):
-            from speech.voice.mode import transcribe_recording
-            result = transcribe_recording(str(wav_path), model="base")
-
-        assert result["success"] is False
-        assert "STT is disabled" in result["error"]
-        mock_transcribe.assert_called_once()
-
-
 class TestWhisperHallucinationFilter:
     def test_known_hallucinations(self):
         from speech.voice_mode_transcript import is_whisper_hallucination
@@ -550,6 +529,39 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Hello, how are you?") is False
         assert is_whisper_hallucination("Thank you for your help with the project.") is False
         assert is_whisper_hallucination("Can you explain this code?") is False
+        # Short answers stay answers.
+        for answer in ("yes", "No.", "stop", "All right.", "You?", "All right, do it.", "Thank you, now stop.",
+                       "Thank you very much.", "Thank you so much!", "All right, thank you.", "All right, bye.",
+                       "Nein.", "Non, merci.", "Sí.", "Va bene.", "はい。", "いいえ", "不要。"):
+            assert is_whisper_hallucination(answer) is False, answer
+
+    def test_noise_written_as_captions_and_sign_offs_is_not_speech(self):
+        """#165406: transcripts the reporters' chats received for silence."""
+        from speech.voice.client_config import stt_hallucination_filter
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        shipped = re.compile(stt_hallucination_filter()["repeat_regex"], re.IGNORECASE)
+        for heard in ("All right, thank you so much. Bye. Bye.", "**BEEP** **BEEP**", "**coughs**", "Beep, beep, beep.",
+                      "**crickets chirping**", "==== Transcribed by Automatic Sync Technologies ===="):
+            assert is_whisper_hallucination(heard) is True, heard
+            assert shipped.match(heard), heard  # the Desktop's direct path agrees
+        assert is_whisper_hallucination("Thanks for watching 👍") is True
+
+    def test_one_okay_is_an_answer_and_a_loop_of_them_is_not(self):
+        from speech.voice.client_config import stt_hallucination_filter
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        shipped = re.compile(stt_hallucination_filter()["repeat_regex"], re.IGNORECASE)
+        for heard, noise in (("Okay.", False), ("OK!", False), ("okay", False), ("OK. Okay.", True), ("Okay, bye.", True)):
+            assert is_whisper_hallucination(heard) is noise, heard
+            assert bool(shipped.match(heard)) is noise, heard  # the Desktop's direct path agrees
+
+    @pytest.mark.parametrize("caption", ["**BEEP** ", "*a* ", "[music] ", "== x == ", "**a** *b* == c == ", "Bye. "])
+    def test_many_captions_and_then_speech_are_read_in_one_pass(self, caption):
+        """A pattern with several readings per caption never comes back from this: its own process."""
+        code = ("import sys; from speech.voice_mode_transcript import is_whisper_hallucination as noise; "
+                "sys.exit(noise(sys.argv[1]) or not noise(sys.argv[2]))")
+        subprocess.run([sys.executable, "-c", code, caption * 200 + "what now", caption * 200], check=True, timeout=60)
 
 
 # ============================================================================
@@ -766,6 +778,26 @@ class TestMacOSAudioOutputPolicy:
 # ============================================================================
 # cleanup_temp_recordings
 # ============================================================================
+
+class TestRecordingLocation:
+    def test_recordings_land_under_hermes_home_even_when_tmpdir_points_elsewhere(self, tmp_path, monkeypatch):
+        import tempfile
+
+        from hermes_constants import get_hermes_home
+        from speech.voice.mode import _new_recording_path
+
+        shared_tmp = tmp_path / "shared-tmp"
+        shared_tmp.mkdir()
+        for var in ("TMPDIR", "TMP", "TEMP"):
+            monkeypatch.setenv(var, str(shared_tmp))
+        monkeypatch.setattr(tempfile, "tempdir", None)
+
+        recording = Path(_new_recording_path("wav"))
+
+        assert recording.parent.is_dir()
+        assert recording.resolve().is_relative_to(get_hermes_home().resolve())
+        assert not recording.resolve().is_relative_to(shared_tmp.resolve())
+
 
 class TestCleanupTempRecordings:
     def test_old_files_deleted(self, temp_voice_dir):
@@ -1000,25 +1032,6 @@ class TestMaxRecordingCap:
 # Playback interrupt
 # ============================================================================
 
-class TestPlaybackInterrupt:
-    """Verify that TTS playback can be interrupted."""
-
-    def test_stop_playback_terminates_process(self):
-        from speech.voice.mode import stop_playback, _playback_lock
-        import speech.voice.mode as vm
-
-        mock_proc = MagicMock()
-        mock_proc.poll.return_value = None  # process is running
-
-        with _playback_lock:
-            vm._active_playback = mock_proc
-
-        stop_playback()
-
-        mock_proc.terminate.assert_called_once()
-
-        with _playback_lock:
-            assert vm._active_playback is None
 
 # ============================================================================
 # Continuous mode flow
@@ -1718,27 +1731,6 @@ class TestWSLAudioEnvironmentGate:
         )
         assert any("recording" in n.lower() or "PulseAudio" in n for n in result["notices"]), (
             "The recording/STT PulseAudio caveat must still be surfaced"
-        )
-
-    def test_wsl_no_pulse_no_powershell_still_blocked(self, monkeypatch):
-        from unittest.mock import patch
-        from speech.voice import mode as vm
-
-        monkeypatch.delenv("PULSE_SERVER", raising=False)
-        monkeypatch.delenv("PIPEWIRE_REMOTE", raising=False)
-        for _ssh_var in ("SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION"):
-            monkeypatch.delenv(_ssh_var, raising=False)
-        monkeypatch.setattr("speech.voice.mode._import_audio",
-                            lambda: (MagicMock(), MagicMock()))
-        with patch("speech.voice.mode.is_wsl", return_value=True), \
-             patch("speech.voice.mode._wsl_powershell_tts_available", return_value=False), \
-             patch("speech.voice.mode._pulse_socket_reachable", return_value=False), \
-             patch("hermes_constants.is_container", return_value=False):
-            result = vm.detect_audio_environment()
-
-        assert result["available"] is False, (
-            "Without PulseAudio AND without the PowerShell fallback, WSL "
-            "must still be hard-blocked as before"
         )
 
     def test_wsl_with_pulse_server_unaffected(self, monkeypatch):

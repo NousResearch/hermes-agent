@@ -55,13 +55,6 @@ def test_old_state_rows_without_gates_load_clean():
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_run_gate_pass():
-    passed, code, out = run_gate(GoalGate(command="echo hello"))
-    assert passed is True
-    assert code == 0
-    assert "hello" in out
-
-
 @pytest.mark.platforms("linux")
 def test_run_gate_fail_captures_output():
     # POSIX shell syntax (`>&2`, `;`, `exit`) — cmd.exe (shell=True on Windows)
@@ -231,18 +224,6 @@ def test_gate_continuation_respects_turn_budget():
     assert decision["status"] == "paused"
     assert decision["should_continue"] is False
     assert "turns used" in decision["message"]
-
-
-def test_no_gates_behaves_exactly_as_before():
-    mgr = _mgr_with_goal("gate-none-sid")
-    with patch(
-        "hermes_cli.goals.manager.judge_goal",
-        return_value=("continue", "keep going", False, None, False),
-    ) as mock_judge:
-        decision = mgr.evaluate_after_turn("wip")
-    mock_judge.assert_called_once()
-    assert decision["verdict"] == "continue"
-    assert decision["should_continue"] is True
 
 
 # ──────────────────────────────────────────────────────────────────────

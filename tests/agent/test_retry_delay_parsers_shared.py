@@ -4,13 +4,14 @@ Cluster: every consumer of ``Retry-After`` / free-text reset grammars goes throu
 so an HTTP-date header or a "resets in 2 hours 5 minutes" body yields the same wait everywhere.
 """
 
+import time
 from datetime import datetime, timedelta, timezone, UTC
 from email.utils import format_datetime
 from types import SimpleNamespace
 
 import pytest
 
-from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message, reset_instant_from_message
 
 
 def _http_date(seconds_ahead: int) -> str:
@@ -72,3 +73,33 @@ class TestResetDelayOneTable:
 
         assert reset_delay_from_message("resets in the future, maybe") is None
         assert "reset_at" not in _normalize_error_context({"message": "resets in the future, maybe"})
+
+
+@pytest.mark.parametrize("host_zone", ["UTC", "Asia/Tokyo"])
+def test_quota_429_naming_its_reset_waits_until_it_and_is_not_a_billing_wall(monkeypatch, host_zone):
+    """Z.AI writes China time without a zone (#103038) and some gateways say "rests until": both name a window
+    that reopens, on any host, and the classifier and the credential pool wait equally long. Someone else's
+    zoneless time keeps the host's zone."""
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.error_classifier import FailoverReason, classify_api_error
+
+    monkeypatch.setenv("TZ", host_zone)
+    time.tzset()
+    try:
+        reset = datetime.now(UTC) + timedelta(hours=2)
+        china = f"{reset.astimezone(timezone(timedelta(hours=8))):%Y-%m-%d %H:%M:%S}"
+        for message in (f"Usage limit reached for 5 hour. Your limit will reset at {china}",
+                        f"Weekly/Monthly Limit Exhausted. Your limit will reset at {china}",
+                        f"rests until {reset:%Y-%m-%dT%H:%M:%SZ} (quota)",
+                        f"Quota used up, resets at {reset.astimezone():%Y-%m-%d %H:%M:%S}"):
+            error = Exception(message)
+            error.status_code, error.body = 429, {"error": {"code": "1308", "message": message}}
+            verdict = classify_api_error(error, provider="custom", model="m")
+            assert (verdict.reason, verdict.retryable) == (FailoverReason.rate_limit, True), message
+            for reset_at in (verdict.error_context["reset_at"], extract_api_error_context(error)["reset_at"]):
+                assert abs(reset_at - reset.timestamp()) < 30, message
+            if "resets at" in message or "will reset at" in message:  # the reader Kanban uses on a worker's output
+                assert abs(reset_instant_from_message(message) - reset.timestamp()) < 30, message
+    finally:
+        monkeypatch.undo()
+        time.tzset()

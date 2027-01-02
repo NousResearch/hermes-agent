@@ -23,8 +23,11 @@ const openGatewayForProfile = vi.fn(async (_profile: string) => undefined)
 const $gateway = atom<unknown>({ id: 'live-socket' })
 const resetStarmapGraph = vi.fn()
 
+let frontConnectionId: null | string = null
+
 vi.mock('@/store/gateway', () => ({
   $gateway,
+  activeGatewayConnectionId: () => frontConnectionId,
   // Both activation doors publish the registry route; the latest call owns it.
   activeGatewayProfileKey: () => {
     const profileOrder = ensureGatewayForProfile.mock.invocationCallOrder.at(-1) ?? 0
@@ -45,8 +48,13 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph }))
 
-const { $activeGatewayProfile, currentProfileSelectionRevision, ensureGatewayAgent, ensureGatewayProfile } =
-  await import('./profile')
+const {
+  $activeGatewayProfile,
+  currentProfileSelectionRevision,
+  ensureGatewayAgent,
+  ensureGatewayProfile,
+  resolveNewChatOwnerRoute
+} = await import('./profile')
 
 const {
   $connection,
@@ -77,6 +85,7 @@ beforeEach(() => {
   getConnectionFor.mockReset()
   ensureGatewayForAgent.mockClear()
   ensureGatewayForProfile.mockClear()
+  frontConnectionId = null
   $gateway.set({ id: 'live-socket' })
   $activeGatewayProfile.set('default')
   $connection.set(localConn())
@@ -102,25 +111,6 @@ describe('ensureGatewayAgent → $connection / $activeGatewayProfile sync', () =
     expect($activeGatewayProfile.get()).toBe('research')
     expect($connection.get()?.mode).toBe('remote')
     expect($connection.get()?.profile).toBe('research')
-  })
-
-  it('logs agent identifiers literally and keeps the descriptor error separate', async () => {
-    const error = new Error('source unreachable')
-    getConnectionFor.mockRejectedValue(error)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-    try {
-      await ensureGatewayAgent('lab%s', 'work%d')
-
-      expect(warn).toHaveBeenCalledWith(
-        '[profile] descriptor lookup for agent "%s:%s" failed; keeping the previous connection',
-        'lab%s',
-        'work%d',
-        error
-      )
-    } finally {
-      warn.mockRestore()
-    }
   })
 
   it('leaves the prior connection intact when the descriptor fetch fails', async () => {
@@ -484,5 +474,75 @@ describe('ensureGatewayAgent commit hook (beforeActivate) — the Sessions switc
 
     activationGate.resolve()
     await pending
+  })
+})
+
+describe('opening another chat of the agent already in front', () => {
+  const inFront = async () => {
+    getConnectionFor.mockImplementation(async ({ connectionId, profile }) =>
+      agentConn({ connectionId: connectionId ?? undefined, profile: profile ?? undefined })
+    )
+    $gateway.set({ connectionState: 'open', id: 'live-socket' })
+    await ensureGatewayAgent('homelab', 'research')
+    frontConnectionId = 'homelab'
+    getConnectionFor.mockClear()
+    ensureGatewayForAgent.mockClear()
+  }
+
+  it('activates nothing and publishes nothing, so no mounted chat redraws', async () => {
+    await inFront()
+    const published = vi.fn()
+    const stop = $connection.listen(published)
+
+    await ensureGatewayAgent('homelab', 'research')
+    stop()
+
+    expect(published).not.toHaveBeenCalled()
+    expect(ensureGatewayForAgent).not.toHaveBeenCalled()
+    expect(getConnectionFor).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, () => void, string, string]>([
+    ['another agent on the machine', () => {}, 'homelab', 'writer'],
+    ['the same name on another machine', () => {}, 'office', 'research'],
+    ['a dropped socket', () => $gateway.set({ connectionState: 'closed', id: 'live-socket' }), 'homelab', 'research'],
+    ['a route that moved underneath', () => (frontConnectionId = 'office'), 'homelab', 'research'],
+    ['a descriptor of another machine', () => $connection.set(agentConn({ connectionId: 'office' })), 'homelab', 'research'],
+    ['a profile pointer left behind', () => $activeGatewayProfile.set('writer'), 'homelab', 'research']
+  ])('still activates for %s', async (_case, change, connectionId, profile) => {
+    await inFront()
+    change()
+
+    await ensureGatewayAgent(connectionId, profile)
+
+    expect(ensureGatewayForAgent).toHaveBeenCalledWith(connectionId, profile)
+    expect($connection.get()?.connectionId).toBe(connectionId)
+  })
+
+  it('still runs a commit hook inside its own activation', async () => {
+    await inFront()
+    const beforeActivate = vi.fn(() => true)
+
+    await ensureGatewayAgent('homelab', 'research', { beforeActivate })
+
+    expect(beforeActivate).toHaveBeenCalledOnce()
+    expect(ensureGatewayForAgent).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a new chat nobody picked an agent for, while a clicked chat is still switching (#170832)', () => {
+  it('belongs to the agent the window is moving to, and to the old one again if the switch fails', async () => {
+    frontConnectionId = 'local'
+    $activeGatewayProfile.set('default')
+    const gate = deferred<boolean>()
+    ensureGatewayForAgent.mockImplementationOnce(() => gate.promise)
+
+    const switching = ensureGatewayAgent('homelab', 'research')
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalled())
+    expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'homelab', profile: 'research' })
+
+    gate.reject(new Error('host is down'))
+    await expect(switching).rejects.toThrow('host is down')
+    expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'local', profile: 'default' })
   })
 })

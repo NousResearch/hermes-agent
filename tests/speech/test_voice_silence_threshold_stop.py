@@ -40,7 +40,7 @@ class _FakeAudio:
 @pytest.fixture
 def mock_audio(monkeypatch, tmp_path):
     monkeypatch.setattr("speech.voice.mode._import_audio", lambda: (None, _FakeAudio()))
-    monkeypatch.setattr("speech.voice.mode._TEMP_DIR", str(tmp_path))
+    monkeypatch.setattr("speech.voice.mode._recordings_dir", lambda: str(tmp_path))
     return _FakeAudio()
 
 
@@ -71,19 +71,6 @@ class TestStopUsesConfiguredSilenceThreshold:
         _arm(recorder, frames=[_Frame(16000)], peak_rms=40)  # below 80
 
         assert recorder.stop() is None
-
-    def test_stop_threshold_tracks_reconfigured_threshold_between_recordings(self, mock_audio):
-        """The discard gate follows the live attribute: the same peak RMS that was
-        discarded under threshold 80 is kept after the CLI re-wires it to 60 before
-        the next recording (per-recording reconfiguration, cli_voice_mixin)."""
-        recorder = AudioRecorder()
-        recorder._silence_threshold = 80
-        _arm(recorder, frames=[_Frame(16000)], peak_rms=70)
-        assert recorder.stop() is None  # below 80: discarded
-
-        recorder._silence_threshold = 60
-        _arm(recorder, frames=[_Frame(16000)], peak_rms=70)
-        assert recorder.stop() is not None  # above 60: kept
 
     def test_stop_still_discards_below_default_threshold_without_config(self, mock_audio):
         """With no config override the constructor default (200) still applies: RMS

@@ -17,7 +17,7 @@ import re
 
 _NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
 _VERSION = re.compile(r'[!-~]{1,64}')  # printable ASCII, no whitespace
-CLIENT_KINDS = frozenset({'desktop', 'webapp', 'tui', 'mobile'})
+CLIENT_KINDS = frozenset({'desktop', 'webapp', 'tui', 'cli', 'mobile'})
 
 
 def client_problem(value) -> str | None:

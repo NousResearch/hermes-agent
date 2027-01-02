@@ -7,7 +7,7 @@ import type { ScopedServerRequest } from '@/store/gateway'
 import { resetServerRequestsForTests } from '@/store/server-requests'
 import { $shellChoice } from '@/store/shell-variant'
 import { $themePicks, cancelThemePick, pickTheme } from '@/store/theme-pick'
-import { $pendingSkinApply } from '@/themes/backend-sync'
+import { $pendingThemePick } from '@/themes/request'
 
 import type { ServerRequestContext } from './server-request-context'
 import { handleServerRequest } from './server-requests'
@@ -41,7 +41,7 @@ describe('set_theme requests', () => {
 
   afterEach(() => {
     $themePicks.set({})
-    $pendingSkinApply.set(null)
+    $pendingThemePick.set(null)
     $shellChoice.set(null)
     resetServerRequestsForTests()
   })
@@ -59,7 +59,7 @@ describe('set_theme requests', () => {
 
     expect(pickTheme('session-a', { accent: 'pink' })).toBe(true)
     expect(respond).toHaveBeenCalledWith({ picked: { accent: 'pink' } })
-    expect($pendingSkinApply.get()).toBe(saved)
+    expect($pendingThemePick.get()).toBe(saved)
     expect($themePicks.get()['session-a']).toBeUndefined()
   })
 
@@ -80,6 +80,6 @@ describe('set_theme requests', () => {
       success: false,
       error: 'Unknown layout "cockpit".'
     })
-    expect($pendingSkinApply.get()).toBeNull()
+    expect($pendingThemePick.get()).toBeNull()
   })
 })

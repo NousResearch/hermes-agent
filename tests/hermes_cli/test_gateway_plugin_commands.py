@@ -290,6 +290,32 @@ def test_a_hung_up_connection_rereads_the_sessions_skills(monkeypatch):
     assert _catalog_reads(conn) == 2
 
 
+def test_skills_changed_refreshes_the_attached_clis_skill_list(monkeypatch):
+    """The gateway's ``skills.changed`` reaches the CLI through its real connection pump and the next
+    completion reads the catalog again; without one the list is read once."""
+    from hermes_cli import gateway_plugin_commands
+    from hermes_cli.gateway_connection import GatewayConnection
+    from tests.hermes_cli.test_gateway_connection_reconnect import Gateway
+    from tests.waiting import wait_until
+    gateway = Gateway()
+    real = GatewayConnection(connect=gateway.dial)
+    real.start(5)
+    try:
+        catalog, reads = {"skills": {"/plain": {}}}, []
+        monkeypatch.setattr(real, "call_tagged", lambda method, **_: reads.append(method) or (dict(catalog), real.epoch))
+        c = _cli(monkeypatch, real)
+        assert set(gateway_plugin_commands.skills(c) or ()) == {"/plain"}
+        catalog["skills"] = {"/plain": {}, "/needs-app": {}}
+        assert set(gateway_plugin_commands.skills(c) or ()) == {"/plain"} and len(reads) == 1
+        assert real.loop is not None
+        real.loop.call_soon_threadsafe(gateway.lives[-1].events.put_nowait, {
+            "jsonrpc": "2.0", "method": "event", "params": {"type": "skills.changed", "payload": {}}})
+        wait_until(lambda: set(gateway_plugin_commands.skills(c) or ()) == {"/plain", "/needs-app"}, timeout=5)
+        assert len(reads) == 2
+    finally:
+        real.close()
+
+
 def test_a_hung_up_connection_rereads_the_plugin_toolsets(monkeypatch):
     """/tools validation: the old gateway life's plugin toolsets are not served after it hung up."""
     from hermes_cli import gateway_plugin_commands

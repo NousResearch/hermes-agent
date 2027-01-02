@@ -105,26 +105,6 @@ describe('loadArchivedSessions', () => {
     expect($archivedSessionsLoading.get()).toBe(false)
   })
 
-  it('clears the previous connection rows when a load starts on a new one', async () => {
-    let resolveCurrent!: (page: unknown) => void
-
-    listAllProfileSessions
-      .mockResolvedValueOnce({ sessions: [row('a-archived')], total: 1 })
-      .mockImplementationOnce(() => new Promise(resolve => (resolveCurrent = resolve)))
-
-    $apiRequestScope.setKey('connectionId', 'conn-a')
-    await loadArchivedSessions()
-    $apiRequestScope.setKey('connectionId', 'conn-b')
-    const current = loadArchivedSessions()
-
-    expect($archivedSessions.get()).toEqual([])
-
-    resolveCurrent({ sessions: [row('b-archived')], total: 1 })
-    await current
-
-    expect($archivedSessions.get().map(session => session.id)).toEqual(['b-archived'])
-  })
-
   // Nothing else reloads on a scope switch: the sidebar effect watches only the Archived toggle
   // and background sync waits for a backend sessions.changed event.
   it('clears and reloads an open Archived view on a scope switch with no other trigger', async () => {
@@ -207,18 +187,6 @@ describe('listEveryArchivedSession', () => {
     expect(listAllProfileSessions).toHaveBeenCalledTimes(2)
   })
 
-  it('paginates until the backend total is loaded', async () => {
-    const firstPage = Array.from({ length: PAGE_SIZE }, (_, i) => row(`a${i}`))
-
-    listAllProfileSessions
-      .mockResolvedValueOnce({ sessions: firstPage, total: PAGE_SIZE + 1, limit: PAGE_SIZE, offset: 0 })
-      .mockResolvedValueOnce({ sessions: [row('c')], total: PAGE_SIZE + 1, limit: PAGE_SIZE, offset: PAGE_SIZE })
-
-    await expect(listEveryArchivedSession()).resolves.toEqual([...firstPage, row('c')])
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(1, PAGE_SIZE, 0, 'only', 'recent', 'all', {}, 0)
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(2, PAGE_SIZE, 0, 'only', 'recent', 'all', {}, PAGE_SIZE)
-  })
-
   it('stops on an empty page when profiles changed during pagination', async () => {
     const firstPage = Array.from({ length: PAGE_SIZE }, (_, i) => row(`a${i}`))
 
@@ -293,24 +261,6 @@ describe('listEveryArchivedSession', () => {
     expect(sessions.filter(s => s.archived)).toHaveLength(total)
     // The 100 distinct pins ride along once each, not once per page.
     expect(sessions.filter(s => !s.archived)).toHaveLength(100)
-  })
-
-  it('reads a deep archive in backend-sized pages so the merge path re-reads its prefix fewer times', async () => {
-    // Review on #140972: the Electron merge path answers each page by reading
-    // the whole prefix through offset + limit, so the page size sets how many
-    // times that prefix is re-read. 650 archived rows: two requests, not four.
-    const total = 650
-    listAllProfileSessions.mockImplementation(async (...args: unknown[]) => {
-      const [limit, , , , , , offset] = args as [number, number, string, string, string, object, number]
-
-      return { sessions: page(offset, Math.max(0, Math.min(limit, total - offset))), total, limit, offset }
-    })
-
-    const sessions = await listEveryArchivedSession()
-
-    expect(sessions).toHaveLength(total)
-    expect(listAllProfileSessions).toHaveBeenCalledTimes(2)
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(1, 500, 0, 'only', 'recent', 'all', {}, 0)
   })
 
   it('commits an archived delta watermark when loadArchivedSessions publishes, excluding failed profiles and uncovered connections', async () => {

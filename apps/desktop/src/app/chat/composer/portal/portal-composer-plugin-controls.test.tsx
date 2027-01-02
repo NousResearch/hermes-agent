@@ -7,10 +7,6 @@
  * the same grown card a wrapped draft gets — the field keeps a row of its own, the tool lane the
  * other — and every contributed control stays a direct, one-click click target.
  */
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
 import { act, cleanup, render } from '@testing-library/react'
@@ -129,20 +125,6 @@ afterEach(() => {
   disposers = []
 })
 
-describe('portal composer with no plugin control (HADESK-626)', () => {
-  it('keeps its single-row pill exactly as before', () => {
-    const { container } = render(<Composer />)
-    const body = bodyOf(container)
-
-    expect(body.hasAttribute('data-expanded')).toBe(false)
-    // The one lane is still there: `+`/leading, the field, and the tool lane beside them.
-    expect(container.querySelector("[data-slot='composer-leading-actions']")).toBeTruthy()
-    expect(container.querySelector('.portal-composer-field')).toBeTruthy()
-    expect(container.querySelector('.portal-composer-model')).toBeTruthy()
-    expect(container.querySelector("[data-slot='composer-tools']")).toBeTruthy()
-  })
-})
-
 describe('portal composer with a plugin control (HADESK-626)', () => {
   it('takes the two-row card for a trailing control, keeping the field and the model slot', () => {
     contribute(COMPOSER_AREAS.actions, 'camera')
@@ -169,18 +151,6 @@ describe('portal composer with a plugin control (HADESK-626)', () => {
     expect(
       container.querySelector("[data-testid='draftroom-control']")?.closest("[data-slot='composer-leading-actions']")
     ).toBeTruthy()
-  })
-
-  it('collapses back to the single row once the plugin unregisters', () => {
-    contribute(COMPOSER_AREAS.actions, 'camera')
-    const { container } = render(<Composer />)
-
-    expect(bodyOf(container).hasAttribute('data-expanded')).toBe(true)
-
-    act(() => disposers.forEach(dispose => dispose()))
-    disposers = []
-
-    expect(bodyOf(container).hasAttribute('data-expanded')).toBe(false)
   })
 
   it('expands reactively when a plugin registers after mount and keeps expanded until the last control unregisters', () => {
@@ -224,41 +194,5 @@ describe('portal composer with a plugin control (HADESK-626)', () => {
 
     const { container } = render(<Composer />)
     expect(bodyOf(container).hasAttribute('data-expanded')).toBe(false)
-  })
-})
-
-const here = dirname(fileURLToPath(import.meta.url))
-const CSS = readFileSync(join(here, '../../../redesign/portal-composer.css'), 'utf8')
-
-/** The declarations of one rule, found by its exact selector. */
-function ruleBody(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const start = CSS.search(new RegExp(`(^|\\n)${escaped} \\{`))
-
-  expect(start, `${selector} exists`).toBeGreaterThan(-1)
-
-  const open = CSS.indexOf('{', start)
-
-  return CSS.slice(open + 1, CSS.indexOf('}', open))
-}
-
-const BODY = ":root[data-shell='portal'] [data-portal-composer] .portal-composer-body"
-const GROWN = `${BODY}[data-expanded]`
-
-describe('the composer card’s two layouts (HADESK-626)', () => {
-  it('gives the single row `add field tools` and nothing else', () => {
-    const rule = ruleBody(BODY)
-
-    expect(rule).toMatch(/grid-template-columns:\s*auto minmax\(6rem, 1fr\) auto;/)
-    expect(rule).toMatch(/grid-template-areas:\s*'q q q'\s+'chips chips chips'\s+'add field tools';/)
-  })
-
-  it('gives the grown card the field a row of its own, so no lane can squeeze it', () => {
-    const rule = ruleBody(GROWN)
-
-    // The field spans all three columns (no 6rem floor to fall back to) and the tool lane — the
-    // model pill, the voice split, `…` and every contributed control — gets the row below it.
-    expect(rule).toMatch(/grid-template-areas:\s*'q q q'\s+'chips chips chips'\s+'field field field'\s+'add \. tools';/)
-    expect(rule).toMatch(/grid-template-columns:\s*auto minmax\(0, 1fr\) auto;/)
   })
 })

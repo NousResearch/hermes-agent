@@ -1252,7 +1252,7 @@ describe('createGatewayEventHandler', () => {
     })
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
-
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('provider.auth.status', {})
     await vi.waitFor(() => expect(newSession).toHaveBeenCalled())
     expect(resumeById).not.toHaveBeenCalled()
   })

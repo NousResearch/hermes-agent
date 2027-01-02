@@ -111,13 +111,28 @@ test('a profile home reads the root home receipts, where the update files them',
   })
 })
 
-test('the downgrade refusal names the channel that unblocks it', () => {
-  const explained = explainUpdateStop('downgrade_refused')
+test('saved-state compatibility stops explain the refusal and point to the rollback guide', () => {
+  const incompatible = explainUpdateStop('incompatible_saved_state')
 
-  assert.ok(explained, 'the recorded refusal has an explanation')
-  assert.match(explained.message, /kept your install/)
-  assert.match(explained.detail, /--set-channel main/)
-  assert.match(explained.detail, /nothing was changed/)
+  assert.ok(incompatible)
+  assert.match(incompatible.message, /kept your install/)
+  assert.match(incompatible.detail, /Nothing was changed/)
+  assert.match(incompatible.detail, /#rolling-back-to-an-older-release/)
+
+  const unverified = explainUpdateStop('state_compat_unverified')
+
+  assert.ok(unverified)
+  assert.match(unverified.message, /kept your install/)
+  assert.match(unverified.detail, /Nothing was changed/)
+  assert.match(unverified.detail, /--check-state-compat/)
+  assert.match(unverified.detail, /#rolling-back-to-an-older-release/)
+
+  for (const stopClass of ['incompatible_saved_state', 'state_compat_unverified']) {
+    const root = home()
+
+    writeReceipt(root, { ...REFUSED, stop_class: stopClass })
+    assert.deepEqual(readStoppedRun(root, 'posix-1-2-3'), { stopClass, outcome: 'failed' })
+  }
 })
 
 test('a stop with no explanation keeps the generic failure dialog', () => {

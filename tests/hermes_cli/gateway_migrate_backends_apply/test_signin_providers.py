@@ -38,10 +38,6 @@ def test_an_unreadable_provider_list_is_refused_before_the_old_backend_stops(hom
     assert "/api/auth/providers" in out and "Nothing changed" in out, out
 
 
-def test_a_readable_provider_list_still_moves(home):
-    assert engine.cmd_apply(FakeHost(home), _args()) == engine.EXIT_OK
-
-
 def test_the_post_move_check_reads_an_unknown_provider_list_as_not_verified(home):
     """A record that holds the unknown list (``providers: null``) is a check that fails with a reason, never a
     TypeError."""

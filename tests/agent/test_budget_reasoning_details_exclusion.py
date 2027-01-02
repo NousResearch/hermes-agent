@@ -8,7 +8,7 @@ still counting actual thinking TEXT when it is not already carried by
 ``reasoning``/``reasoning_content``.
 """
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _estimate_msg_budget_tokens,
     _reasoning_details_text_chars,
 )

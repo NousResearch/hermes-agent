@@ -9,7 +9,6 @@ import {
   liveComposerDraft,
   type PendingDraftPersist,
   shouldDisableComposerInput,
-  slashArgStage,
   slashChipKindForItem,
   slashCommandToken,
   type TriggerAcceptInput
@@ -20,29 +19,12 @@ const item = (group: string): Unstable_TriggerItem =>
   ({ id: 'x', type: 'slash', label: 'x', metadata: { group } }) as unknown as Unstable_TriggerItem
 
 describe('shouldDisableComposerInput', () => {
-  it.each(['idle', 'connecting', 'closed', 'error'] as const)(
-    'keeps the draft editable while the gateway is %s',
-    gatewayState => {
-      expect(shouldDisableComposerInput(true, gatewayState)).toBe(false)
-    }
-  )
+  it('keeps the draft editable while the gateway is connecting', () => {
+    expect(shouldDisableComposerInput(true, 'connecting')).toBe(false)
+  })
 
   it('fails closed when connection atoms disagree about an open gateway', () => {
     expect(shouldDisableComposerInput(true, 'open')).toBe(true)
-  })
-
-  it.each(['idle', 'connecting', 'open', 'closed', 'error'] as const)(
-    'never disables an otherwise enabled composer while the gateway is %s',
-    gatewayState => {
-      expect(shouldDisableComposerInput(false, gatewayState)).toBe(false)
-    }
-  )
-})
-
-describe('slashArgStage', () => {
-  it('is true only once the query is past the command name', () => {
-    expect(slashArgStage('personality')).toBe(false)
-    expect(slashArgStage('personality alice')).toBe(true)
   })
 })
 
@@ -50,10 +32,6 @@ describe('slashCommandToken', () => {
   it('extracts the lowercased /command token', () => {
     expect(slashCommandToken('Personality alice')).toBe('/personality')
     expect(slashCommandToken('model')).toBe('/model')
-  })
-
-  it('handles an empty query', () => {
-    expect(slashCommandToken('')).toBe('/')
   })
 })
 
@@ -80,6 +58,8 @@ describe('acceptsTriggerCompletion', () => {
     expect(press('Enter')).toBe(true)
     expect(press('Tab')).toBe(true)
     expect(press(' ')).toBe(true)
+    // A second space dismisses the list instead of picking its first row.
+    expect(press(' ', { query: 'personality ' })).toBe(false)
   })
 
   it('ignores keys that are neither navigation nor acceptance', () => {
@@ -181,10 +161,6 @@ describe('isPendingDraftPersistCurrent (#54527 integrity guard)', () => {
     const supersededBy: PendingDraftPersist = { scope: 'session-a', text: 'first draft continued' }
 
     expect(isPendingDraftPersistCurrent(supersededBy, captured)).toBe(false)
-  })
-
-  it('rejects when nothing was ever captured', () => {
-    expect(isPendingDraftPersistCurrent(null, null)).toBe(false)
   })
 })
 

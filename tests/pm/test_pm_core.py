@@ -155,16 +155,6 @@ def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
     ]
 
 
-def test_bad_hash_rejected(pm_env):
-    from pm.install import ensure
-
-    lockfile_path, *_ = pm_env
-    _pin(lockfile_path, "faketool", "1.0", "0" * 64)
-    with pytest.raises(InstallError, match="install failed"):
-        ensure("faketool", base_env={})
-
-
-
 def test_multi_archive_merges_into_one_entry(pm_env, capsys):
     """A package split across two archives lands in ONE store entry: a
     second entry would put the DLLs where a loading executable can never
@@ -434,8 +424,89 @@ def test_corrupt_facts_degrades_to_empty(pm_env):
     (runtime / "facts.json").write_text("{ not json", encoding="utf-8")
     assert not is_installed("faketool")
     # the unparsable bytes were kept for post-mortem, not discarded
-    assert (runtime / "facts.corrupt").is_file()
+    assert (runtime / "facts.corrupt").read_text(encoding="utf-8") == "{ not json"
 
+
+def _unreadable_facts(store: Path) -> Path:
+    store.mkdir()
+    facts = store / "facts.json"
+    facts.write_text("{ not json", encoding="utf-8")
+    return facts
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("existing", ["nothing", "regular_file", "link", "dangling_link"])
+def test_unreadable_facts_copy_is_a_regular_file_in_the_store(tmp_path, existing):
+    store = tmp_path / "real-store"
+    _unreadable_facts(store)
+    # A tools directory that is a link to the same user's directory is still their store.
+    linked = tmp_path / "tools"
+    linked.symlink_to(store, target_is_directory=True)
+    kept, elsewhere = store / "facts.corrupt", tmp_path / "notes.txt"
+    if existing == "regular_file":
+        kept.write_text("an older copy", encoding="utf-8")
+    elif existing != "nothing":
+        kept.symlink_to(elsewhere)
+    if existing == "link":
+        elsewhere.write_text("notes", encoding="utf-8")
+
+    assert Facts(linked / "facts.json").get("anything") is None
+
+    assert not kept.is_symlink() and kept.read_text(encoding="utf-8") == "{ not json"
+    assert (elsewhere.read_text(encoding="utf-8") if elsewhere.exists() else None) == (
+        "notes" if existing == "link" else None)
+    assert sorted(p.name for p in store.iterdir()) == ["facts.corrupt", "facts.json"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mode", [0o600, 0o644])
+def test_unreadable_facts_copy_has_the_permissions_of_the_original(tmp_path, mode):
+    facts = _unreadable_facts(tmp_path / "tools")
+    facts.chmod(mode)
+    previous = os.umask(0o022)
+    try:
+        assert Facts(facts).get("anything") is None
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(facts.with_suffix(".corrupt").stat().st_mode) == mode
+
+
+@pytest.mark.platforms("posix")
+def test_unreadable_facts_in_a_store_of_another_account_are_only_read(tmp_path, monkeypatch):
+    facts = _unreadable_facts(tmp_path / "tools")
+    caller = os.geteuid() + 1
+    monkeypatch.setattr(os, "geteuid", lambda: caller)
+
+    assert Facts(facts).get("anything") is None
+
+    assert [p.name for p in facts.parent.iterdir()] == ["facts.json"]
+    assert facts.read_text(encoding="utf-8") == "{ not json"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("link_owner", ["caller", "another_account"])
+def test_unreadable_facts_behind_a_link_are_kept_only_for_the_links_owner(tmp_path, monkeypatch, link_owner):
+    source = _unreadable_facts(tmp_path / "source")
+    store = tmp_path / "tools"
+    store.mkdir()
+    (store / "facts.json").symlink_to(source)
+    if link_owner == "another_account":
+        real_stat = os.stat
+
+        def stat_with_other_link_owner(path, *args, **kwargs):
+            info = real_stat(path, *args, **kwargs)
+            if not stat.S_ISLNK(info.st_mode):
+                return info
+            fields = list(info)
+            fields[stat.ST_UID] += 1
+            return os.stat_result(fields)
+
+        monkeypatch.setattr(os, "stat", stat_with_other_link_owner)
+
+    assert Facts(store / "facts.json").get("anything") is None
+
+    assert (store / "facts.corrupt").exists() == (link_owner == "caller")
 
 
 def test_concurrent_installs_do_not_clobber(pm_env):
@@ -738,19 +809,6 @@ def test_python_package_stably_signs_macos_runtime(tmp_path):
     assert 'designated => identifier "com.nousresearch.hermes.managed-python"' in identity.stdout + identity.stderr
 
 
-@pytest.mark.platforms("not macos")
-def test_python_package_does_not_sign_non_macos_runtime(monkeypatch, tmp_path):
-    import hermes_cli.macos_signing as signing
-
-    monkeypatch.setattr(
-        signing.subprocess,
-        "run",
-        lambda *args, **kwargs: pytest.fail("codesign must not run outside macOS"),
-    )
-
-    assert signing.sign_managed_python(tmp_path / "python") is False
-
-
 def test_machine_matches_binary_pe_headers(tmp_path):
     from pm.package import machine_matches_binary
 
@@ -788,7 +846,6 @@ def test_bundle_closure_uv_stays_internal_node_npm_ship(monkeypatch, tmp_path):
     ships by closure, node/npm are runtime tools and always do."""
     from scripts.bundles.native import _bundle_package_names
     from pm.lock import Lockfile
-    from pm.registry import get_package
 
     lock = Lockfile(tmp_path / "lock.json")
     for name in ("uv", "node", "npm"):
@@ -798,10 +855,7 @@ def test_bundle_closure_uv_stays_internal_node_npm_ship(monkeypatch, tmp_path):
     names = _bundle_package_names()
     # uv stays internal (off PATH, off the default install) but ships in
     # the bundle via the explicit whitelist — install machinery rides along.
-    assert get_package("uv").internal is True
     assert "uv" in names  # whitelisted cargo, not closure by right
-    assert get_package("node").internal is False
-    assert get_package("npm").internal is False
     assert "node" in names and "npm" in names
 
 

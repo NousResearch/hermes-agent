@@ -1,0 +1,19 @@
+{
+  "jobs": [
+    {
+      "id": "palette-weekly",
+      "name": "Weekly palette review",
+      "prompt": "First check the setup. You need the path of the notes file to review. Look only in this prompt. If there is none, use no tools; your whole answer is this message, with nothing added and never [SILENT]: “I don’t have a notes file to review yet. Tell me in chat which file holds your color decisions, and I’ll set up the weekly review.” Never pick a file yourself or search the disk for one. Otherwise continue. Use palette-decision to review open color decisions dated today or the previous six days in the agreed time zone. Read only the file named in this prompt. If it cannot be read, say so. Never edit or send notes. Return [SILENT] only after a complete review with no matches.",
+      "skills": [
+        "palette-decision"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * 1",
+        "display": "0 9 * * 1"
+      },
+      "schedule_display": "0 9 * * 1",
+      "deliver": "inbox"
+    }
+  ]
+}

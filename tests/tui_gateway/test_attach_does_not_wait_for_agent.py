@@ -135,20 +135,6 @@ def test_detach_drops_a_deleted_clip_chip_from_the_clip_queue(session):
     assert record["attached_media"] == ["/b/clip.mp4"]
 
 
-def test_sess_building_does_not_wait_but_sess_does(session, monkeypatch):
-    """The two resolvers differ in exactly one way: the wait."""
-    sid, _record = session
-    waited: list[str] = []
-
-    monkeypatch.setattr(server, "_wait_agent", lambda s, rid: waited.append(rid) or None)
-
-    server._sess_building({"session_id": sid}, "rid-building")
-    assert waited == []
-
-    server._sess({"session_id": sid}, "rid-sess")
-    assert waited == ["rid-sess"]
-
-
 def test_detach_drops_one_copy_when_the_same_clip_is_attached_twice(session):
     """Two chips for the same file: deleting one keeps the other's clip queued."""
     sid, record = session

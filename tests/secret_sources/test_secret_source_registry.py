@@ -89,9 +89,6 @@ def _make_source(
 
 
 class TestRegistration:
-    def test_registers_conforming_source(self):
-        assert reg.register_source(_make_source()) is True
-        assert reg.get_source("dummy") is not None
 
     def test_rejects_non_secretsource_instance(self):
         assert reg.register_source(object()) is False

@@ -399,3 +399,83 @@ def test_shell_linter_uses_native_windows_path():
     assert res.skipped is False
     node_cmds = [c for c in commands if "node --check" in c]
     assert node_cmds and "C:/Users/alice/app/main.js" in node_cmds[0]
+
+
+_OPERAND_STUB = """#!/bin/sh
+# Stands in for a linter: like the real ones, it takes an argument starting with - or @ for an
+# option or a response file, and anything else for the file to check.
+for last; do :; done
+case "$last" in
+  -*|@*) echo "not a file argument: $last"; exit 2 ;;
+esac
+[ -f "$last" ] && echo "checked $last"
+"""
+
+
+def _stub_linters(directory, *names):
+    directory.mkdir()
+    for name in names:
+        (directory / name).write_text(_OPERAND_STUB, encoding="utf-8")
+        (directory / name).chmod(0o755)
+    return directory
+
+
+class _SandboxShellEnv:
+    """A backend whose files are not the host's: every command runs through a real shell in its own directory."""
+
+    is_local = False
+    uses_host_filesystem = False
+
+    def __init__(self, cwd, path_dir):
+        self.cwd = str(cwd)
+        self._env = {**os.environ, "PATH": f"{path_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    def execute(self, command, **kwargs):
+        proc = subprocess.run(
+            ["bash", "-c", command], cwd=kwargs.get("cwd") or self.cwd, env=self._env,
+            input=kwargs.get("stdin_data"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        return {"output": proc.stdout, "returncode": proc.returncode}
+
+
+@pytest.mark.platforms("posix")
+def test_shell_linters_check_files_named_like_options(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    stubs = _stub_linters(tmp_path / "bin", "node", "npx", "go", "rustfmt")
+    ops = ShellFileOperations(_SandboxShellEnv(work, stubs), cwd=str(work))
+
+    # A relative name is sent to the backend as written (V4A headers on a sandboxed backend).
+    written = ops.write_file("@opts.ts", "export const x = 1;\n")
+    assert written.error is None and written.lint == {"status": "ok", "output": "checked ./@opts.ts"}
+
+    for name in ("-a.js", "--verbose.go", "-check.rs", "@list.js"):
+        (work / name).write_text("x\n", encoding="utf-8")
+        result = ops.linter.check(name)
+        assert result.success is True and result.output == f"checked ./{name}", name
+
+    # The read an in-process linter falls back to when it was not handed the content.
+    (work / "-n.py").write_text("x = 1\n", encoding="utf-8")
+    assert ops.linter.check("-n.py").success is True
+    (work / "-n.json").write_text("{", encoding="utf-8")
+    broken = ops.linter.check("-n.json")
+    assert broken.success is False and "JSONDecodeError" in broken.output
+
+    # Other names reach the linter unchanged.
+    (work / "sub").mkdir()
+    (work / "sub" / "-b.js").write_text("x\n", encoding="utf-8")
+    assert ops.linter.check("sub/-b.js").output == "checked sub/-b.js"
+    assert ops.linter.check(str(work / "-a.js")).output == f"checked {work / '-a.js'}"
+
+
+@pytest.mark.platforms("posix")
+def test_managed_node_linter_checks_a_file_named_like_an_option(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    pm_bin = _stub_linters(tmp_path / "pm-bin", "node")
+    monkeypatch.setattr("hermes_constants.with_hermes_node_path", lambda env: {**env, "PATH": str(pm_bin)})
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(work)), cwd=str(work))
+
+    written = ops.write_file("--flag.js", "const x = 1;\n")
+
+    assert written.error is None and (work / "--flag.js").read_text(encoding="utf-8") == "const x = 1;\n"
+    assert written.lint == {"status": "ok", "output": "checked ./--flag.js"}

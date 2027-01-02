@@ -13,12 +13,10 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _content_has_images,
-    _is_image_part,
     _strip_historical_media,
-    _strip_images_from_content,
 )
 
 
@@ -35,24 +33,10 @@ ANTHROPIC_IMG = {
     "source": {"type": "base64", "media_type": "image/png", "data": "C" * 1024},
 }
 TEXT = {"type": "text", "text": "hi"}
-INPUT_TEXT = {"type": "input_text", "text": "hi"}
 
 
 
 
-
-
-class TestStripImagesFromContent:
-
-
-
-
-
-    def test_handles_all_three_shapes(self):
-        parts = [IMG_URL, INPUT_IMG, ANTHROPIC_IMG, TEXT]
-        out = _strip_images_from_content(parts)
-        assert sum(1 for p in out if p.get("type") == "text") == 4
-        assert not any(_is_image_part(p) for p in out)
 
 
 class TestStripHistoricalMedia:
@@ -228,25 +212,12 @@ class TestStripHistoricalMedia:
         # The input list is never mutated.
         assert "api_content" in msgs[0]
 
-    def test_non_dict_messages_pass_through(self):
-        msgs = [
-            "not-a-dict",  # shouldn't crash
-            {"role": "user", "content": [TEXT, IMG_URL]},
-            {"role": "assistant", "content": "ok"},
-            {"role": "user", "content": [TEXT, IMG_URL]},
-        ]
-        out = _strip_historical_media(msgs)
-        assert out[0] == "not-a-dict"
-        # Image-bearing user at index 1 is before the anchor (index 3) → stripped.
-        assert not _content_has_images(out[1]["content"])
-
-
 class TestCompressIntegration:
     """Verify the stripping runs inside ContextCompressor.compress()."""
 
     @pytest.fixture
     def compressor(self):
-        with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
             c = ContextCompressor(
                 model="test/model",
                 threshold_percent=0.50,

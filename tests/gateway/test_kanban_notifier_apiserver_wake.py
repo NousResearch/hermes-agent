@@ -1,8 +1,6 @@
 """Kanban notifier behavior on stateless (api_server) subscriptions.
 
 Covers the wrong-session-wake / silent-loss fixes:
-* a SendResult(success=False) return (the API server's send() stub) rewinds
-  the cursor instead of advancing past a never-delivered event;
 * api_server subscriptions wake their ``chat_id`` delivery destinations via
   the /v1/chat/completions self-post, never task ``session_id`` provenance or
   handle_message (which would derive a different session key).
@@ -16,18 +14,6 @@ from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
-
-
-class SoftFailAdapter:
-    """Push-capable adapter whose send() returns SendResult(success=False)
-    WITHOUT raising — previously treated as delivered (event lost)."""
-
-    def __init__(self):
-        self.attempts = 0
-
-    async def send(self, chat_id, text, metadata=None):
-        self.attempts += 1
-        return SendResult(success=False, error="soft failure")
 
 
 class ApiServerLikeAdapter:

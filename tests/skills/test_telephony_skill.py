@@ -48,6 +48,17 @@ def test_save_twilio_writes_env_and_state(tmp_path: Path, monkeypatch):
     assert state["twilio"]["default_phone_sid"] == "PN123"
 
 
+def test_env_lookup_reads_a_value_hermes_wrote_in_single_quotes(tmp_path: Path, monkeypatch):
+    from hermes_cli.config import save_env_value
+
+    mod = load_module()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    save_env_value("TWILIO_AUTH_TOKEN", "p$ss;w0rd(1)")
+    monkeypatch.delenv("TWILIO_AUTH_TOKEN")
+
+    assert mod._env_or_config("TWILIO_AUTH_TOKEN") == "p$ss;w0rd(1)"
+
+
 def test_upsert_env_updates_existing_values(tmp_path: Path):
     mod = load_module()
     env_path = tmp_path / ".env"

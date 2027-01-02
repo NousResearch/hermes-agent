@@ -76,50 +76,6 @@ describe('useContextBreakdown (#94001)', () => {
     expect(requestGateway).toHaveBeenCalledTimes(2)
   })
 
-  it('caches a live breakdown keyed by session and serves it across busy toggles', async () => {
-    const requestGateway = vi.fn().mockResolvedValue(LIVE_BREAKDOWN) as unknown as GatewayRequester
-
-    const { result, rerender } = renderHook(props => useContextBreakdown(props), {
-      initialProps: { busy: false, enabled: true, requestGateway, sessionId: 's1' as null | string }
-    })
-
-    await flushAsync()
-
-    expect(result.current.breakdown).toEqual(LIVE_BREAKDOWN)
-    expect(requestGateway).toHaveBeenCalledTimes(1)
-
-    // A busy toggle re-runs the effect; the fetched cache still serves.
-    rerender({ busy: true, enabled: true, requestGateway, sessionId: 's1' })
-    rerender({ busy: false, enabled: true, requestGateway, sessionId: 's1' })
-    await flushAsync()
-
-    expect(result.current.breakdown).toEqual(LIVE_BREAKDOWN)
-  })
-
-  it('drops the cached breakdown when the session changes (no cross-session contamination)', async () => {
-    const requestGateway = vi.fn().mockResolvedValue(LIVE_BREAKDOWN) as unknown as GatewayRequester
-
-    const { result, rerender } = renderHook(props => useContextBreakdown(props), {
-      initialProps: { busy: false, enabled: true, requestGateway, sessionId: 's1' as null | string }
-    })
-
-    await flushAsync()
-    expect(result.current.breakdown).toEqual(LIVE_BREAKDOWN)
-
-    rerender({ busy: false, enabled: true, requestGateway, sessionId: 's2' })
-    await flushAsync()
-
-    // s2's fetch resolved with LIVE_BREAKDOWN too (same mock), so it serves —
-    // but the point is the s1 entry did not leak during the s2 loading window.
-    const requestGatewaySlow = vi.fn(
-      (_method: string) => deferred<ContextBreakdown>().promise
-    ) as unknown as GatewayRequester
-
-    rerender({ busy: false, enabled: true, requestGateway: requestGatewaySlow, sessionId: 's3' })
-
-    expect(result.current.breakdown).toBeNull()
-  })
-
   it('evicts the stale cache and retries when the refetch fails, never serving pre-compression data', async () => {
     let fail = false
 

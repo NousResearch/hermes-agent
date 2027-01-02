@@ -166,7 +166,7 @@ describe('desktop pin list is connection-scoped, not profile-scoped', () => {
     expect(patch).not.toHaveBeenCalledWith('s1', true, 'k9')
   })
 
-  it('passes the active registry connectionId and active profile on pin writes even when the row is untagged or unloaded', async () => {
+  it('passes the active registry connectionId and active profile on pin writes even when the row is untagged', async () => {
     $primaryGatewayRoute.set({ connectionId: 'local', mode: 'local' })
     $activeGatewayProfile.set('work')
     setConnection({ connectionId: 'local', mode: 'local', profile: 'work' } as unknown as HermesConnection)
@@ -181,6 +181,10 @@ describe('desktop pin list is connection-scoped, not profile-scoped', () => {
       patch.mockClear()
       $sessions.set([])
       unpinSession('shared-1')
+      await flush()
+      // Unloaded, the unpin cannot tell which profile owns the chat: it waits for the row (#155582).
+      expect(patch).not.toHaveBeenCalled()
+      $sessions.set([row('shared-1', { pinned: true })])
       await flush()
       expect(patch).toHaveBeenCalledWith('shared-1', false, { connectionId: 'local', profile: 'work' })
     } finally {

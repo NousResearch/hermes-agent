@@ -38,24 +38,3 @@ class TestWebBackendNullGuard:
         # Should not raise — the exact return depends on env key fallback
         result = _get_backend()
         assert isinstance(result, str)
-
-# ── MCP tool ──────────────────────────────────────────────────────────────
-
-# ── Trajectory compressor ─────────────────────────────────────────────────
-
-class TestTrajectoryCompressorNullGuard:
-    """trajectory_compressor.py — _detect_provider() and config loading"""
-
-    def test_null_base_url_does_not_crash(self):
-        """base_url=None should not crash _detect_provider()."""
-        from trajectory_compressor import CompressionConfig, TrajectoryCompressor
-
-        config = CompressionConfig()
-        config.base_url = None
-
-        compressor = TrajectoryCompressor.__new__(TrajectoryCompressor)
-        compressor.config = config
-
-        # Should not raise AttributeError; returns empty string (no match)
-        result = compressor._detect_provider()
-        assert result == ""

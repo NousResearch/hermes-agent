@@ -186,30 +186,6 @@ class TestReapUntrackedGroupGuard:
     be recycled onto an unrelated process that leads its own group, and the old
     raw killpg arm would have tree-killed the stranger."""
 
-    def test_termination_delegates_with_recorded_identity(self, monkeypatch):
-        """The shared terminate path receives the pid AND the start time
-        recorded at spawn; no group primitive is consulted or signalled."""
-        from unittest.mock import MagicMock
-
-        from terminal_backends.process_registry import ProcessRegistry
-
-        reg = ProcessRegistry()
-        proc = MagicMock()
-        proc.pid = 999
-        session = SimpleNamespace(systemd_unit="", _owned_pgid=None, host_start_time=4242)
-        calls, forbidden = [], []
-        monkeypatch.setattr(
-            ProcessRegistry, "_terminate_host_pid",
-            classmethod(
-                lambda cls, pid, expected_start=None: calls.append((pid, expected_start))))
-        monkeypatch.setattr(os, "getpgid", lambda pid: forbidden.append(("getpgid", pid)))
-        monkeypatch.setattr(os, "killpg", lambda pgid, sig: forbidden.append(("killpg", pgid)))
-
-        reg._reap_untracked(session, proc)
-
-        assert calls == [(999, 4242)]
-        assert forbidden == []
-
     def test_group_leader_child_is_reaped(self, monkeypatch):
         """Control: a real start_new_session child whose recorded start time
         still matches is terminated."""

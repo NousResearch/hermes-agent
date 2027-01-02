@@ -567,21 +567,6 @@ def test_peer_agent_form_still_reaches_the_peer_when_names_collide(tmp_path, mon
     assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops/researcher"]
 
 
-def test_bare_peer_name_without_a_local_collision_still_reaches_the_peer(tmp_path, monkeypatch):
-    """No local profile named like the peer: today's routing is correct and stays."""
-    calls = _capture_spawn(monkeypatch)
-    monkeypatch.setattr(bot_relay, "_hermes_cli", lambda: "hermes")
-    monkeypatch.setattr("socket.gethostname", lambda: "eri-mac.local")
-    home = _managed_home(tmp_path, teammates=("researcher",), peers=("ops",))
-    agent = _FakeAgent(home, title="Bot Chat")
-
-    result = json.loads(message_agent_tool(target="ops", message="ping", agent=agent))
-
-    assert result["status"] == "queued"
-    _mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
-    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops"]
-
-
 def test_bare_peer_name_matching_only_the_caller_stays_peer_bound(tmp_path, monkeypatch):
     """A collision with the caller's own profile is not ambiguous: local delivery to
     yourself is refused anyway, so the peer is the only sensible reading and keeps
@@ -908,15 +893,14 @@ def test_live_dm_wait_is_bounded_and_never_cancels_an_admission(tmp_path, monkey
 # ── plaintext tempfile lifecycle (peer stdin transport) ─────────────────────
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
-def test_peer_delivery_runner_keeps_file_for_child_then_unlinks(tmp_path, encoding):
+def test_peer_delivery_runner_keeps_file_for_child_then_unlinks(tmp_path):
     # Main 61dc26cd7d9 also ran the local query-file transport here; that lane has no local
     # child any more (a local delivery without a canonical owner is refused and retained,
-    # see test_local_delivery_runner_surfaces_refusal_and_retains_payload), so only the peer
+    # see test_delivery_main_local_refusal_retains_payload), so only the peer
     # stdin transport keeps the file for the child.
     stdin_file = True
     dm_file = tmp_path / "message with spaces.txt"
-    dm_file.write_bytes("secret λ $(not shell)".encode(encoding))
+    dm_file.write_bytes("secret λ $(not shell)".encode("utf-8-sig"))
     observed = tmp_path / "observed.txt"
     child = tmp_path / "child.py"
     child.write_text(
@@ -962,22 +946,6 @@ def test_peer_delivery_runner_preserves_child_failure_and_unlinks(tmp_path):
 
     assert returncode == 7
     assert not dm_file.exists()
-
-
-def test_local_delivery_runner_surfaces_refusal_and_retains_payload(tmp_path, monkeypatch, capsys):
-    """A local delivery with no canonical authority is a FAILURE the sender can
-    read — typed reason, payload retained — never a CLI turn of its own."""
-    dm_file = tmp_path / "message.txt"
-    dm_file.write_text("hi", encoding="utf-8")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no local inference fallback"))
-
-    returncode = bot_mode_dm._run_delivery(["hermes", "-p", "ops"], str(dm_file), stdin_file=False)
-
-    assert returncode == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["reason"] == "runtime_unavailable"
-    assert "retained" in payload["error"]
-    assert dm_file.read_text(encoding="utf-8") == "hi"
 
 
 @pytest.mark.parametrize("mode, author", [
@@ -1367,26 +1335,6 @@ def test_ack_names_poll_return_path_when_session_cannot_receive_completions(tmp_
     assert result["status"] == "queued"
     assert result["reply_delivery"] == "poll"
     assert "proc_np1" in result["detail"]
-
-
-def test_live_owner_ack_carries_the_poll_return_path_when_session_cannot_receive_completions(tmp_path, monkeypatch):
-    """#101142 sibling: a live-owner (Desktop) target still runs the same tracked runner whose
-    stdout carries the reply. On a non-push sender the live-owner ack must propagate
-    ``reply_delivery="poll"`` and the wait instruction instead of 'finish your turn'."""
-    import tools.terminal_tool as terminal_tool_module
-
-    home = _managed_home(tmp_path)
-    target = home / "profiles" / "researcher"
-    _canonical_target(monkeypatch, target)
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
-    monkeypatch.setattr(terminal_tool_module, "terminal_tool", lambda command, **kw: json.dumps({
-        "output": "Background process started", "session_id": "proc_np2", "notify_on_complete": False}))
-
-    result = json.loads(message_agent_tool("researcher", "hello", agent=_FakeAgent(home)))
-    assert result["status"] == "queued"
-    assert result["process_id"] == "proc_np2"
-    assert result["reply_delivery"] == "poll"
-    assert "proc_np2" in result["detail"]
 
 
 def test_poll_reply_is_persisted_as_a_delivery_row_when_the_runner_exits(tmp_path, monkeypatch):

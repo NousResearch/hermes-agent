@@ -5,13 +5,15 @@ On ``push`` to ``main``, ``generate`` computes full-repo ``ruff.json`` and ``ty.
 once so pull requests can restore the exact baseline for ``HEAD^1`` from cache instead
 of checking out a full ``git worktree`` and re-running both linters on the base commit.
 On a cache miss, ``diff`` checks out the base commit in a temporary worktree. The blocking
-gate checks unchanged callers too. Local ``ty-gate`` keeps the most recent full isolated
-base report in the shared Git directory, including advisory test diagnostics.
+gate checks unchanged callers too. Local ``ty-gate`` keeps a full isolated base report per base
+commit in the shared Git directory, including advisory test diagnostics; with ``--changed`` it
+checks only the changed files on the head side and leaves their importers to CI's whole-tree gate.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -49,6 +51,10 @@ DEFAULT_TY_EXCLUDE_PREFIXES: tuple[str, ...] = ("tests",)
 _TY_ENV_STRIP = frozenset({"VIRTUAL_ENV", "PYTHONPATH", "CONDA_PREFIX", "PYTHONHOME"})
 _SAFE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9A-Za-z_-]+)*$")
 _SAFE_OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+# Local base reports kept (one per base commit), and the most head files a narrowed scan takes
+# before the whole-tree scan is as cheap (and the argv stays under Windows' limit).
+_BASE_SLOTS = 8
+_CHANGED_SCAN_LIMIT = 500
 
 
 def _git(
@@ -728,7 +734,6 @@ def _local_base_ty(
     if cache_pin is None or not _full_checkout(repo):
         return scan()[0]
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-    cache = Path(common) / "hermes-ty-base"
     # Atomic replacement keeps readers consistent. Concurrent misses may duplicate
     # a scan, but cannot queue unrelated worktrees behind a slow checker.
     ignores = _ignore_state(repo, Path(common))
@@ -736,9 +741,15 @@ def _local_base_ty(
         return scan()[0]
     key = json.dumps(["local-full", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
                       sys.version_info[:3], str(Path(sys.executable).resolve()), ignores])
+    # One report per base commit, so worktrees on different merge-bases stop evicting each other.
+    # (Not the single-report `hermes-ty-base` file older checkouts of this script still use.)
+    slots = Path(common) / "hermes-ty-bases"
+    cache = slots / hashlib.sha256(key.encode()).hexdigest()[:32]
     try:
         digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")
         if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
+            with contextlib.suppress(OSError):
+                os.utime(cache)  # most recently used: the last slot pruned
             return report
     except (OSError, UnicodeError):
         pass
@@ -747,10 +758,37 @@ def _local_base_ty(
         return report
     digest = hashlib.sha256((key + report).encode()).hexdigest()
     try:
+        slots.mkdir(exist_ok=True)
         _atomic_write_text(cache, f"{digest}\n{report}")
+        for stale in sorted(slots.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)[_BASE_SLOTS:]:
+            stale.unlink(missing_ok=True)
     except OSError as exc:
         print(f"ty gate: could not cache base report: {exc}", file=sys.stderr)
     return report
+
+
+# Printed by every `ty-gate --changed` verdict: a narrowed local run is not CI's whole-tree gate.
+CHANGED_TY_NOTE = "ty: changed files only; importers are judged by CI's full ty"
+
+
+def _changed_ty_targets(repo: Path, changes: list[gitio.Change]) -> list[str] | None:
+    """Head files ``ty-gate --changed`` checks: the changed ``.py`` files, or None for the whole tree.
+
+    ty resolves a checked file's imports wherever they live, so every new error *in* a changed file
+    is found. Errors a change causes in other files (its importers) are not looked for here: CI's
+    whole-tree gate (``diff --ty-gate``) judges those. Lint config, ``.pyi`` stubs and ignore files
+    reach every file and keep the whole scan, as does a diff too large for one argv. ``tests/`` is
+    advisory in the gate and never needs a scan.
+    """
+    paths = {p for c in changes for p in (c.old, c.new) if p}
+    if any(_is_lint_config(p) or p.endswith(".pyi") or Path(p).name in (".gitignore", ".ignore") for p in paths):
+        return None
+    targets = sorted(p for p in paths if p.endswith(".py") and not p.startswith("tests/") and (repo / p).is_file())
+    return None if len(targets) > _CHANGED_SCAN_LIMIT else targets
+
+
+def _only_paths(report: str, keep: set[str]) -> str:
+    return json.dumps([d for d in json.loads(report) if Path(d["location"]["path"]).as_posix() in keep])
 
 
 def cmd_ty_gate(args: argparse.Namespace) -> int:
@@ -772,9 +810,13 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         pin = pinned_ty_version(repo) if args.ty_bin == "ty" else None
         ty_cmd: str | list[str] = resolve_ty(pin) if pin is not None else args.ty_bin
         # Overlap tokenization with ty, but never hold two full type graphs in memory.
+        targets = _changed_ty_targets(repo, changes) if args.changed else None
+        if targets == []:  # only deletions or files ty does not judge: nothing local to check
+            print(f"ty gate: skipped vs {base_sha[:12]}: no surviving changed files ({CHANGED_TY_NOTE})")
+            return 0
         with _ty_analysis_python(args.ty_python) as ty_python, ThreadPoolExecutor(max_workers=1) as pool:
             context = pool.submit(_build_diff_context, repo, base_sha, args.head, changes, renames)
-            head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
+            head_ty = _run_ty(repo, targets, ty_cmd, ty_python=ty_python)
             base_ty = _local_base_ty(
                 repo, base_sha, ty_cmd, ty_python,
                 cache_pin=pin if args.ty_python is None and not _has_external_ty_config() else None,
@@ -783,6 +825,8 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
         return 2
+    if targets is not None:  # the base side of the same files, so nothing else reads as fixed
+        base_ty = _only_paths(base_ty, set(targets) | {old for old, new in renames.items() if new in targets})
     with tempfile.TemporaryDirectory(prefix="hermes-ty-gate-") as tmp:
         rc, _, _ = _write_and_run_diff(
             repo,
@@ -807,7 +851,11 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
                 if args.ty_python
                 else "first-party/stdlib only; third-party SDK imports not typechecked"
             )
+            if targets is not None:
+                scope += f"; {len(targets)} files. {CHANGED_TY_NOTE}"
             print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} ({scope}) (ok)")
+        elif targets is not None:
+            print(f"ty gate: {len(targets)} changed files checked. {CHANGED_TY_NOTE}")
         return rc
 
 
@@ -851,6 +899,8 @@ def main(argv: list[str] | None = None) -> int:
     p_gate = sub.add_parser("ty-gate", help="run the blocking ty new-error gate locally (used by scripts/check)")
     p_gate.add_argument("--base", default=None)
     p_gate.add_argument("--head", default=None)
+    p_gate.add_argument("--changed", action="store_true",
+                        help="check only the changed files; importers are judged by CI's full ty (scripts/check)")
     p_gate.set_defaults(func=cmd_ty_gate)
 
     args = parser.parse_args(argv)

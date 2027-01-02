@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import sys
+from contextlib import asynccontextmanager
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 # python-telegram-bot is an optional dep — skip the entire module when
@@ -166,67 +168,6 @@ class _patch_discord_sender:
         return False
 
 
-def _slack_entry():
-    """Return the live Slack PlatformEntry, importing lazily so plugin
-    discovery is forced exactly once and patches survive across tests."""
-    from hermes_cli.plugins import discover_plugins
-    from gateway.platform_registry import platform_registry
-    discover_plugins()
-    return platform_registry.get("slack")
-
-
-def _make_recording_slack_sender():
-    """Return a plain AsyncMock used to record the formatted Slack text.
-
-    Paired with ``_patch_slack_standalone_sender``, which wraps it so the
-    production ``(pconfig, chat_id, raw_text, thread_id=...)`` call is
-    translated into the pre-migration ``(token, chat_id, formatted_text,
-    thread_ts=...)`` shape — applying ``SlackAdapter.format_message`` exactly
-    as the real plugin ``_standalone_send`` does. Tests can then assert on
-    ``send.await_args.args[2]`` (the formatted mrkdwn) as before.
-    """
-    return AsyncMock(return_value={"success": True, "platform": "slack", "message_id": "1"})
-
-
-class _patch_slack_standalone_sender:
-    """Patch the Slack registry entry's ``standalone_sender_fn`` with a wrapper
-    that replicates the plugin's mrkdwn formatting then delegates to the given
-    mock in the pre-migration call shape. Mirrors ``_patch_discord_sender``.
-
-    Slack mrkdwn formatting moved INTO the plugin's ``_standalone_send`` when
-    the adapter migrated (#41112) — previously ``_send_to_platform`` formatted
-    the message before calling the old ``_send_slack`` helper. This wrapper
-    keeps the "markdown → Slack mrkdwn reaches the wire" behavior tests valid.
-    """
-
-    def __init__(self, mock):
-        self._mock = mock
-        self._entry = None
-        self._original = None
-
-    async def _adapter(self, pconfig, chat_id, message, *, thread_id=None, **_kw):
-        from plugins.platforms.slack.adapter import SlackAdapter
-        formatted = message
-        if message:
-            try:
-                formatted = SlackAdapter.__new__(SlackAdapter).format_message(message)
-            except Exception:
-                pass
-        token = getattr(pconfig, "token", None)
-        return await self._mock(token, chat_id, formatted, thread_ts=thread_id)
-
-    def __enter__(self):
-        self._entry = _slack_entry()
-        self._original = self._entry.standalone_sender_fn
-        self._entry.standalone_sender_fn = self._adapter
-        return self._mock
-
-    def __exit__(self, exc_type, exc, tb):
-        if self._entry is not None:
-            self._entry.standalone_sender_fn = self._original
-        return False
-
-
 def _run_async_immediately(coro):
     return asyncio.run(coro)
 
@@ -250,38 +191,7 @@ def _install_telegram_mock(monkeypatch, bot):
     monkeypatch.setitem(sys.modules, "telegram.constants", constants_mod)
 
 
-def _ensure_slack_mock(monkeypatch):
-    if "slack_bolt" in sys.modules and hasattr(sys.modules["slack_bolt"], "__file__"):
-        return
-
-    slack_bolt = MagicMock()
-    slack_bolt.async_app.AsyncApp = MagicMock
-    slack_bolt.adapter.socket_mode.async_handler.AsyncSocketModeHandler = MagicMock
-
-    slack_sdk = MagicMock()
-    slack_sdk.web.async_client.AsyncWebClient = MagicMock
-
-    for name, mod in [
-        ("slack_bolt", slack_bolt),
-        ("slack_bolt.async_app", slack_bolt.async_app),
-        ("slack_bolt.adapter", slack_bolt.adapter),
-        ("slack_bolt.adapter.socket_mode", slack_bolt.adapter.socket_mode),
-        ("slack_bolt.adapter.socket_mode.async_handler", slack_bolt.adapter.socket_mode.async_handler),
-        ("slack_sdk", slack_sdk),
-        ("slack_sdk.web", slack_sdk.web),
-        ("slack_sdk.web.async_client", slack_sdk.web.async_client),
-    ]:
-        monkeypatch.setitem(sys.modules, name, mod)
-
-
 class TestSendMessageTool:
-    def test_ntfy_topic_target_is_explicit(self):
-        chat_id, thread_id, is_explicit = _parse_target_ref("ntfy", "alerts-channel")
-
-        assert chat_id == "alerts-channel"
-        assert thread_id is None
-        assert is_explicit is True
-
     def test_ntfy_topic_target_bypasses_channel_directory(self):
         ntfy_platform = Platform("ntfy")
         ntfy_cfg = SimpleNamespace(enabled=True, token=None, extra={"topic": "hermes-in"})
@@ -564,27 +474,6 @@ class TestSendToPlatformChunking:
         # No truncation footer — content is delivered in full across chunks
         assert all("truncated, full output saved to" not in c for c in sent)
 
-
-    def test_slack_pre_escaped_entities_not_double_escaped(self, monkeypatch):
-        """Pre-escaped HTML entities survive tool-layer formatting without double-escaping."""
-        _ensure_slack_mock(monkeypatch)
-        import plugins.platforms.slack.adapter as slack_mod
-        monkeypatch.setattr(slack_mod, "SLACK_AVAILABLE", True)
-        send = _make_recording_slack_sender()
-        with _patch_slack_standalone_sender(send):
-            result = asyncio.run(
-                _send_to_platform(
-                    Platform.SLACK,
-                    SimpleNamespace(enabled=True, token="***", extra={}),
-                    "C123",
-                    "AT&amp;T &lt;tag&gt; test",
-                )
-            )
-        assert result["success"] is True
-        sent_text = send.await_args.args[2]
-        assert "&amp;amp;" not in sent_text
-        assert "&amp;lt;" not in sent_text
-        assert "AT&amp;T" in sent_text
 
     def test_telegram_markdown_expansion_is_chunked_before_send(self, monkeypatch):
         """Telegram chunking must account for MarkdownV2 escaping expansion.
@@ -902,7 +791,6 @@ class TestParseTargetRef:
             ("signal", "+41791234567", "+41791234567", None),
             ("signal", "  group:abc123  ", "group:abc123", None),
             ("signal", "15551234567", "15551234567", None),
-            ("sms", "+15551234567", "+15551234567", None),
             ("whatsapp", "+15551234567", "+15551234567", None),
             ("photon", "+15551234567", "+15551234567", None),
             # WhatsApp native JIDs. Regression: group (@g.us) and linked-identity
@@ -1349,15 +1237,6 @@ class TestSendDiscordForumMedia:
 
 
 # ---------------------------------------------------------------------------
-# Tests for the process-local forum-probe cache
-# ---------------------------------------------------------------------------
-
-
-        # Only one session opened (thread creation) — no probe session this time
-        # (verified by not raising from our side_effect exhaustion)
-
-
-# ---------------------------------------------------------------------------
 # _send_signal — chunking + 429 retry (mirrors gateway adapter behavior)
 # ---------------------------------------------------------------------------
 
@@ -1365,8 +1244,8 @@ class TestSendDiscordForumMedia:
 class _FakeSignalHttp:
     """Stand-in for httpx.AsyncClient used as an async context manager.
 
-    Pops a response from the queue per `post` call. Each entry is either
-    a dict (returned from .json()) or an exception instance (raised).
+    Pops a response from the queue per `stream` call. Each entry is either
+    a dict (the JSON body) or an exception instance (raised).
     Captures (url, payload) per call.
     """
 
@@ -1383,25 +1262,21 @@ class _FakeSignalHttp:
     async def __aexit__(self, *_a):
         return False
 
-    async def post(self, url, json=None):
+    @asynccontextmanager
+    async def stream(self, method, url, json=None, timeout=None):
         self.calls.append({"url": url, "payload": json})
         if not self.responses:
             raise AssertionError("Unexpected extra POST")
         item = self.responses.pop(0)
         if isinstance(item, BaseException):
             raise item
-        resp = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda data=item: data,
-        )
-        return resp
+        yield httpx.Response(200, json=item, request=httpx.Request(method, url))
 
 
 def _install_signal_http(monkeypatch, fake):
     """Patch httpx.AsyncClient at the module level so the lazy import in
     _send_signal picks it up.
     """
-    import httpx
     monkeypatch.setattr(httpx, "AsyncClient", fake)
 
 
@@ -1688,4 +1563,3 @@ def test_not_configured_error_names_default_root_gateway_and_secret_sources(tmp_
     assert str(os.getpid()) in err and str(profile) in err
     assert "bitwarden" in err
     assert "SECRET-VALUE" not in err
-

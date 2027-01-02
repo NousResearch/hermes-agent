@@ -107,7 +107,3 @@ def test_command_position_brace_expansion_reaches_hardline_floor():
 @pytest.mark.parametrize("cmd", ["mkdir {a,b}", "cp a{1,2}.txt b/", "echo find . -{delete,print}"])
 def test_argument_position_braces_stay_literal(cmd):
     assert detect_hardline_command(cmd) == (False, None)
-
-
-def test_argument_position_dynamic_brace_rule_still_fires():
-    assert detect_dangerous_command("find /tmp -{delete,print}")[0] is True

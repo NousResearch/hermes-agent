@@ -92,7 +92,7 @@ function sessionOptions(): QuickEntrySessionOption[] {
  * Wires the global-hotkey Quick Entry window back into the app, both ways:
  *
  * - **Inbound:** text captured there is routed by target and submitted through
- *   THIS window's normal prompt machinery — current chat rides `submitText`, a
+ *   THIS window's normal prompt machinery — current chat rides `submitText` (aimed at the tab in front, front-chat.ts), a
  *   picked stored session rides the session-tile delegate (resume + submit,
  *   background, without touching the primary view — the same path tiled
  *   sessions use), and "new session" is a fresh draft + submit, exactly what

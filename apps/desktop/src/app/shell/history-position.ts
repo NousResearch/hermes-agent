@@ -1,13 +1,15 @@
 import { atom } from 'nanostores'
-import { useEffect, useRef } from 'react'
-import { type NavigateFunction, type NavigationType, useLocation, useNavigationType } from 'react-router'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { type NavigateFunction, type NavigationType, type Path, useLocation, useNavigate, useNavigationType } from 'react-router'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { $chromiumAppWindow } from '@/lib/keybinds/app-window'
 import { isBrowserHostedDesktop, isLinuxPlatform } from '@/lib/platform'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { usePortalShell } from '@/store/shell-variant'
 
-import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
+import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute, SETTINGS_ROUTE } from '../routes'
+import { globalSettingsPage, handleSettingsBack } from '../settings/settings-back'
 
 /** Where this window stands in its own router history: the entry it shows and the newest entry a
  *  Forward can reach. The browser keeps the stack; this keeps only what the band's Back/Forward need
@@ -45,10 +47,72 @@ function routerEntryIndex(): null | number {
   return typeof index === 'number' ? index : null
 }
 
+/** Chromium also indexes entries created by assigning location.hash, without a router `idx`. */
+function traversalIndex() {
+  const { navigation } = window as Window & { navigation?: { currentEntry?: { index: number } } }
+
+  return navigation?.currentEntry?.index ?? routerEntryIndex()
+}
+
+/** Hash-assigned entries (`location.hash = ...`) have `history.state === null`. Stamp a monotonic
+ *  `idx` in place when the Navigation API is unavailable so Back still knows traversal direction. */
+function ensureTraversalIndex(): number {
+  const existing = traversalIndex()
+
+  if (existing !== null) {
+    return existing
+  }
+
+  // A new hash entry discards Forward history, so count from the current entry.
+  const next = $historyPosition.get().index + 1
+  const current = window.history.state
+  const stamped =
+    typeof current === 'object' && current !== null ? { ...(current as Record<string, unknown>), idx: next } : { idx: next }
+
+  window.history.replaceState(stamped, '')
+  $historyPosition.set({ index: next, last: next })
+
+  return next
+}
+
 /** Follows every navigation of the window's router. Mount once, inside it. */
 export function useTrackHistoryPosition() {
   const location = useLocation()
   const action = useNavigationType()
+  const navigate = useNavigate()
+  const portal = usePortalShell()
+
+  // Browser Back and native Linux traversal can bypass the app's Back handlers. Restore the
+  // original entry before stepping up, without rendering the external route or losing Forward.
+  useLayoutEffect(() => {
+    if (!portal || location.pathname !== SETTINGS_ROUTE || !globalSettingsPage(location.search)) {
+      return
+    }
+
+    const index = ensureTraversalIndex()
+    let restoring = false
+    const onPop = (event: PopStateEvent) => {
+      const target = traversalIndex()
+
+      if (target === null || target > index) {
+        return
+      }
+
+      if (target < index) {
+        event.stopImmediatePropagation()
+        restoring = true
+        window.history.go(index - target)
+      } else if (restoring) {
+        event.stopImmediatePropagation()
+        restoring = false
+        handleSettingsBack(navigate, location)
+      }
+    }
+
+    window.addEventListener('popstate', onPop, true)
+
+    return () => window.removeEventListener('popstate', onPop, true)
+  }, [location, navigate, portal])
 
   useEffect(() => {
     const index = routerEntryIndex()
@@ -75,7 +139,11 @@ export function backFallbackRoute(): null | string {
 }
 
 /** The one Back: the band's button, the chord and the mouse's back button all take it. */
-export function goBack(navigate: NavigateFunction): void {
+export function goBack(navigate: NavigateFunction, location?: Partial<Path>): void {
+  if (handleSettingsBack(navigate, location)) {
+    return
+  }
+
   const fallback = backFallbackRoute()
 
   if (fallback) {
@@ -124,6 +192,13 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
 
       if (event.button === 3) {
         if (nativeTraversal) {
+          if (handleSettingsBack(navigate)) {
+            event.preventDefault()
+            claimed.current = true
+
+            return
+          }
+
           const fallback = backFallbackRoute()
 
           if (fallback) {

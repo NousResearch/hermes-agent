@@ -43,6 +43,27 @@ describe('titlebarControlsPosition', () => {
     expect(titlebarControlsPosition(null).left).toBe(TITLEBAR_EDGE_INSET)
   })
 
+  it('preserves the 86px baseline at 100% zoom', () => {
+    // 12 (lights) + 74 (titlebar-controls offset) = 86; nativeChrome.start is 78 there.
+    expect(titlebarControlsPosition({ x: 12, y: 18 }, false, 78).left).toBe(12 + TITLEBAR_CONTROL_OFFSET_X)
+  })
+
+  it.each([87, 98, 104])(
+    'clamps up to the native reservation at 90/80/75%% zoom (%ipx)',
+    nativeChromeStart => {
+      // Main reports 87/98/104 CSS px, past the fixed 86px offset.
+      expect(titlebarControlsPosition({ x: 12, y: 18 }, false, nativeChromeStart).left).toBe(nativeChromeStart)
+    }
+  )
+
+  it('keeps the edge inset in fullscreen even with a zoomed reservation', () => {
+    expect(titlebarControlsPosition({ x: 12, y: 18 }, true, 104).left).toBe(TITLEBAR_EDGE_INSET)
+  })
+
+  it('keeps the edge inset without a native traffic-light position', () => {
+    expect(titlebarControlsPosition(null, false, 104).left).toBe(TITLEBAR_EDGE_INSET)
+  })
+
   it('does not move macOS tools when the native traffic-light position arrives', () => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
     expect(titlebarControlsPosition(undefined)).toEqual(titlebarControlsPosition({ x: 12, y: 10 }))
@@ -79,11 +100,7 @@ describe('titlebarToolsRightCss', () => {
     expect(titlebarToolsRightCss(144)).toBe('144px')
   })
 
-
-  it('reserves the drawn cluster plus the 1px frame-stroke seat', () => {
-    // The cluster sits on the workspace frame stroke's inner edge (portal-shell.css), so its
-    // footprint measured from the window end is the 138px stage + the 6px trailing inset + 1px.
-    expect(WINDOW_CONTROLS_RESERVE_CSS).toBe('calc(3 * 2.875rem + 0.375rem + 1px)')
+  it('reserves the drawn cluster instead of the native overlay width', () => {
     expect(titlebarToolsRightCss(144, {}, true)).toBe(WINDOW_CONTROLS_RESERVE_CSS)
   })
   it('matches the left edge inset on macOS fullscreen', () => {
@@ -284,11 +301,6 @@ describe('portalBandLeadingInset', () => {
 })
 
 describe('windowLightsInRail', () => {
-  it('holds for macOS traffic lights, reported or assumed before native state arrives', () => {
-    expect(windowLightsInRail({ x: 23, y: 23 }, false, true)).toBe(true)
-    expect(windowLightsInRail(undefined, false, true)).toBe(true)
-  })
-
   it('is false in fullscreen, on Windows/Linux and in the browser', () => {
     expect(windowLightsInRail({ x: 23, y: 23 }, true, true)).toBe(false)
     expect(windowLightsInRail(null, false, true)).toBe(false)

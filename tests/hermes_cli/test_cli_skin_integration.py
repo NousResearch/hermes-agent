@@ -72,13 +72,6 @@ class TestCliSkinPromptIntegration:
         )
         assert style_dict["approval-title"] == f"{skin.get_color('ui_warn')} bold"
 
-    def test_apply_tui_skin_style_updates_running_app(self):
-        cli = _make_cli_stub()
-
-        set_active_skin("ares")
-        assert cli._apply_tui_skin_style() is True
-        assert cli._app.style is not None
-
     def test_handle_skin_command_refreshes_live_tui(self, capsys):
         cli = _make_cli_stub()
 

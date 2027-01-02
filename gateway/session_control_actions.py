@@ -22,16 +22,36 @@ _GOAL_MUTATIONS = frozenset({'goal.edit', 'subgoal.add', 'subgoal.remove', 'subg
 # act on that row directly (no typed command names it any more: /loop's controls answer the loop first).
 _HEARTBEAT_ACTIONS = {'heartbeat.pause': 'pause', 'heartbeat.resume': 'resume', 'heartbeat.clear': 'stop'}
 _ENVELOPE = ('type', 'output', 'notice', 'message', 'display')
+_CONTROL_LABELS = {
+    'heartbeat.pause': 'Pausing the heartbeat',
+    'heartbeat.resume': 'Resuming the heartbeat',
+    'heartbeat.clear': 'Clearing the heartbeat',
+    'goal.edit': 'Editing the goal',
+    'subgoal.add': 'Adding a subgoal',
+    'subgoal.remove': 'Removing a subgoal',
+    'subgoal.clear': 'Clearing subgoals',
+}
+
+
+def _created_at_ok(args):
+    """``expected_created_at`` (the goal round a dialog was opened against) is optional and numeric."""
+    value = args.get('expected_created_at', 0)
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _validate(action, args):
     if action == 'goal.edit':
-        if (not isinstance(args, dict) or set(args) != {'text', 'expected_title'}
+        if (not isinstance(args, dict) or not {'text', 'expected_title'} <= set(args)
+                or set(args) - {'text', 'expected_title', 'expected_created_at'} or not _created_at_ok(args)
                 or not isinstance(args['expected_title'], str)
                 or not isinstance(args['text'], str) or not args['text'].strip()):
             raise AuthorityRefusal('invalid_params')
         return
-    if not isinstance(args, dict) or set(args) - {'text', 'index'}:
+    if not isinstance(args, dict) or set(args) - {'text', 'index', 'expected_title', 'expected_created_at'}:
+        raise AuthorityRefusal('invalid_params')
+    guards = {'expected_title', 'expected_created_at'} & set(args)
+    if guards and (action != 'subgoal.add' or not isinstance(args.get('expected_title', ''), str)
+                   or not _created_at_ok(args)):
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.remove' and (type(args.get('index')) is not int or args['index'] < 1):
         raise AuthorityRefusal('invalid_params')
@@ -48,13 +68,13 @@ async def _heartbeat(connection, ref, params, action):
     from gateway.platforms.base import MessageEvent
     from gateway.run import _profile_runtime_scope
     from gateway.session_busy_controls import authorize
-    from gateway.session_local import authorize_local_source
+    from gateway.session_local import refuse_unless_local_command
     from hermes_cli.loops import heartbeat_control_output
     authority = connection.authority
     authorize(connection, ref, params, 'session:control')
     live = authority.sessions[ref.session_id]
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    refuse_unless_local_command(
+        authority.runner, live.source, label=_CONTROL_LABELS.get(action, 'This session control'))
     authority._require_admission_open()
     runner = authority.runner
     word = _HEARTBEAT_ACTIONS[action]
@@ -78,12 +98,12 @@ async def _goal_mutation(connection, ref, params, action, args):
     from gateway.platforms.base import MessageEvent
     from gateway.run import _profile_runtime_scope
     from gateway.session_busy_controls import authorize
-    from gateway.session_local import authorize_local_source
+    from gateway.session_local import refuse_unless_local_command
     authority = connection.authority
     authorize(connection, ref, params, 'session:control')
     live = authority.sessions[ref.session_id]
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    refuse_unless_local_command(
+        authority.runner, live.source, label=_CONTROL_LABELS.get(action, 'This session control'))
     authority._require_admission_open()
     with _profile_runtime_scope(Path(authority.profile_id)):
         mgr, _entry = await authority.runner._get_goal_manager_for_event(
@@ -97,7 +117,8 @@ async def _goal_mutation(connection, ref, params, action, args):
                 mgr.edit(**args)
                 return {'type': 'exec'}
             if action == 'subgoal.add':
-                added = mgr.add_subgoal(args['text'].strip())
+                added = mgr.add_subgoal(args['text'].strip(), expected_title=args.get('expected_title'),
+                                        expected_created_at=args.get('expected_created_at'))
                 output = t('gateway.subgoal.added', index=len(mgr.state.subgoals), text=added)
             elif action == 'subgoal.remove':
                 removed = mgr.remove_subgoal(args['index'])
@@ -120,7 +141,8 @@ def has_running_goal(authority, ref):
     from hermes_cli.goals import GoalState
     store = authority_persistence(authority)
     try:
-        raw = store.state_meta.get('goal:' + store.lineage.tip(physical_target(authority, ref)))
+        # get_many: a pooled read. get() waits for the store's writer, and Stop and corrections must not.
+        raw, = store.state_meta.get_many(('goal:' + store.lineage.tip(physical_target(authority, ref)),))
         return bool(raw and GoalState.from_json(raw).status == 'active')
     except (PersistenceError, KeyError, ValueError):
         # An unavailable binding must not stop a live agent receiving ordinary user input.
@@ -137,7 +159,7 @@ def _pause_current_goal(authority, ref, interrupted_at):
     store = authority_persistence(authority)
     for _ in range(3):
         key = 'goal:' + store.lineage.tip(physical_target(authority, ref))
-        raw = store.state_meta.get(key)
+        raw, = store.state_meta.get_many((key,))  # pooled read, see has_running_goal; replace() compares
         if not raw:
             return None
         state = GoalState.from_json(raw)

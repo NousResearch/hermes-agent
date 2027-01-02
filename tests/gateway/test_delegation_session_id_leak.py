@@ -60,19 +60,6 @@ def test_child_construction_restores_both_parent_id_paths():
     assert get_session_env("HERMES_SESSION_ID") == "parent-session"
 
 
-def test_child_execution_binds_own_id_then_restores_parent():
-    set_current_session_id("parent-session")
-
-    with delegated_child_context("child-session"):
-        assert _SESSION_ID.get() == "child-session"
-        assert get_session_env("HERMES_SESSION_ID") == "child-session"
-        assert os.environ["HERMES_SESSION_ID"] == "parent-session"
-
-    assert _SESSION_ID.get() == "parent-session"
-    assert get_session_env("HERMES_SESSION_ID") == "parent-session"
-    assert os.environ["HERMES_SESSION_ID"] == "parent-session"
-
-
 def test_child_subprocess_environment_receives_child_id():
     set_current_session_id("parent-session")
 

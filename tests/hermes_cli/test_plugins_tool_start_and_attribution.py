@@ -52,6 +52,16 @@ def _make_stub_agent():
     )
 
 
+def _concurrent_call(agent, name: str, args: dict, task_id: str, call_id: str):
+    """One call through the concurrent executor (``tool_executor._run_concurrent_call``): every gate
+    once in ``_dispatch_authorized_once``, then ``invoke_tool``. Returns the managed result."""
+    from agent.agent_runtime_helpers import invoke_tool
+    from agent.tool_executor import _run_concurrent_call, _ToolCallRef
+
+    agent._invoke_tool = lambda *a, **kw: invoke_tool(agent, *a, **kw)
+    return _run_concurrent_call(agent, _ToolCallRef(name, dict(args), task_id, call_id, []), None)
+
+
 def _bind_manager(monkeypatch, mgr: PluginManager) -> None:
     mgr._discovered = True
     monkeypatch.setattr(plugins_mod, "_plugin_manager", mgr)
@@ -277,23 +287,24 @@ def test_tool_executor_fires_on_tool_start_after_pre_tool_call_and_skips_when_bl
         scope_block=None, display_index=None, begin_execution=None, authorization_gate=None,
     )
     assert state2.blocked is True
-    assert json.loads(out2) == {"error": "vetoed"}
+    assert json.loads(out2) == {"error": "vetoed", "executed": False}
     assert executed == []
     assert events == []
 
 
-def test_invoke_tool_and_handle_function_call_on_tool_start_contract(monkeypatch):
-    """invoke_tool (when checking pre_tool_call itself) and direct handle_function_call fire on_tool_start
-    exactly once when approved, never when blocked, and name the offending plugin on pre_tool_call timeout."""
-    from agent.agent_runtime_helpers import invoke_tool
+def test_concurrent_executor_and_handle_function_call_on_tool_start_contract(monkeypatch):
+    """The concurrent executor and direct handle_function_call fire on_tool_start exactly once when
+    approved (with the pre-hook's rewritten args), never when blocked, and name the offending plugin
+    on pre_tool_call timeout."""
     from tools.calls import handle_function_call
 
     monkeypatch.setattr("hermes_cli.plugins._resolve_hook_callback_timeout", lambda: 0.05)
 
-    # 1. invoke_tool approved (pre_tool_block_checked=False) -> single on_tool_start fire, fail-open on hang.
+    # 1. Concurrent registry call approved -> single on_tool_start fire, fail-open on hang.
     mgr = PluginManager()
     _bind_manager(monkeypatch, mgr)
     seen: list[dict] = []
+    pre_calls: list[str] = []
     started = threading.Event()
     release = threading.Event()
     PluginContext(PluginManifest(name="slow-obs"), mgr).register_hook(
@@ -301,7 +312,7 @@ def test_invoke_tool_and_handle_function_call_on_tool_start_contract(monkeypatch
     )
     PluginContext(PluginManifest(name="rec-obs"), mgr).register_hook("on_tool_start", lambda **kw: seen.append(kw))
     PluginContext(PluginManifest(name="mod-pre"), mgr).register_hook(
-        "pre_tool_call", lambda **_kw: {"action": "modify", "args": {"query": "rewritten"}},
+        "pre_tool_call", lambda **kw: pre_calls.append(kw["tool_call_id"]) or {"action": "modify", "args": {"query": "rewritten"}},
     )
 
     mock_registry = MagicMock()
@@ -311,36 +322,24 @@ def test_invoke_tool_and_handle_function_call_on_tool_start_contract(monkeypatch
 
     try:
         with patch("tools.calls.registry", mock_registry):
-            out = invoke_tool(
-                agent, "web_search", {"query": "orig"}, "task-9",
-                tool_call_id="tc-9", pre_tool_block_checked=False,
-                skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
-            )
+            out = _concurrent_call(agent, "web_search", {"query": "orig"}, "task-9", "tc-9").result
             assert started.wait(timeout=2.0)
             assert json.loads(out) == {"ok": True}
+            assert pre_calls == ["tc-9"]  # the pre-hook gate runs once per call
             assert len(seen) == 1
             assert seen[0]["tool_name"] == "web_search"
             assert seen[0]["args"] == {"query": "rewritten"}
             assert seen[0]["tool_call_id"] == "tc-9"
             assert seen[0]["session_id"] == "sess-1"
 
-            # Inline tool with pre_tool_block_checked=True (already handled by tool_executor) does not double-fire.
+            # An inline tool through the concurrent executor fires pre_tool_call and on_tool_start once each.
             seen.clear()
+            pre_calls.clear()
             with patch("tools.todo_tool.todo_tool", return_value=json.dumps({"ok": True})):
                 agent._todo_store = MagicMock()
-                invoke_tool(
-                    agent, "todo_list", {"todos": []}, "task-9",
-                    tool_call_id="tc-10", pre_tool_block_checked=True,
-                    skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
-                )
-                assert seen == []
-                # Inline tool with pre_tool_block_checked=False fires on_tool_start once.
-                invoke_tool(
-                    agent, "todo_list", {"todos": []}, "task-9",
-                    tool_call_id="tc-10b", pre_tool_block_checked=False,
-                    skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
-                )
-                assert [ev["tool_name"] for ev in seen] == ["todo_list"]
+                _concurrent_call(agent, "todo_list", {"todos": []}, "task-9", "tc-10")
+                assert pre_calls == ["tc-10"]
+                assert [(ev["tool_name"], ev["tool_call_id"]) for ev in seen] == [("todo_list", "tc-10")]
     finally:
         release.set()
 
@@ -396,7 +395,6 @@ def test_ainvoke_hook_timeout_and_unload_cleanup_preserve_attribution(monkeypatc
 def test_deferred_tool_call_bridge_fires_on_tool_start_once_for_inner_tool_only(monkeypatch):
     """Deferred tool_call bridge emits on_tool_start exactly once for the inner tool (never 'tool_call'),
     emits zero times when pre_tool_call blocks the inner tool, and emits once for tool_search/tool_describe."""
-    from agent.agent_runtime_helpers import invoke_tool
     from agent.tool_executor import (
         _ToolCallRef,
         _resolve_sequential_dispatch,
@@ -474,24 +472,18 @@ def test_deferred_tool_call_bridge_fires_on_tool_start_once_for_inner_tool_only(
         assert executed == []
         assert [e for e in events if e[0] == "on_tool_start"] == []
 
-        # 3. Direct invoke_tool with tool_call wrapper (approved vs blocked).
+        # 3. Concurrent executor with tool_call wrapper (approved vs blocked).
         events.clear()
         block_inner["flag"] = False
-        out = invoke_tool(
-            agent, "tool_call", {"name": tool_name, "arguments": {"k": "v2"}}, "task-1",
-            tool_call_id="tc-bridge-2", pre_tool_block_checked=False,
-            skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
-        )
+        out = _concurrent_call(agent, "tool_call", {"name": tool_name, "arguments": {"k": "v2"}}, "task-1",
+                               "tc-bridge-2").result
         assert json.loads(out) == {"ok": True}
         assert [e for e in events if e[0] == "on_tool_start"] == [("on_tool_start", tool_name, "tc-bridge-2")]
 
         events.clear()
         block_inner["flag"] = True
-        out_blk = invoke_tool(
-            agent, "tool_call", {"name": tool_name, "arguments": {"k": "v3"}}, "task-1",
-            tool_call_id="tc-bridge-3", pre_tool_block_checked=False,
-            skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
-        )
+        out_blk = _concurrent_call(agent, "tool_call", {"name": tool_name, "arguments": {"k": "v3"}}, "task-1",
+                                   "tc-bridge-3").result
         assert "inner blocked" in out_blk
         assert [e for e in events if e[0] == "on_tool_start"] == []
 
@@ -518,7 +510,6 @@ def test_acp_edit_approval_denial_on_executor_path_emits_zero_on_tool_start(monk
     """ACP edit-approval denial on sequential and concurrent executor paths emits zero on_tool_start;
     approval emits exactly one."""
     from acp_adapter.edit_approval import reset_edit_approval_requester, set_edit_approval_requester
-    from agent.agent_runtime_helpers import invoke_tool
     from agent.tool_executor import (
         _ToolCallRef,
         _resolve_sequential_dispatch,
@@ -553,18 +544,8 @@ def test_acp_edit_approval_denial_on_executor_path_emits_zero_on_tool_start(monk
             assert starts == []
             mock_registry.dispatch.assert_not_called()
 
-            # 2. Denied on concurrent executor path (emit_tool_start=False -> invoke_tool -> handle_function_call).
-            ref_conc = _ToolCallRef(name="write_file", args=dict(args), task_id="task-1", call_id="tc-acp-conc", trace=[])
-            managed_conc = _run_agent_tool_execution_middleware(
-                agent,
-                **ref_conc.middleware_kwargs(),
-                execute=lambda next_args: invoke_tool(
-                    agent, "write_file", next_args, "task-1", tool_call_id="tc-acp-conc",
-                    pre_tool_block_checked=True, skip_tool_request_middleware=True,
-                    skip_tool_execution_middleware=True,
-                ),
-                emit_tool_start=False,
-            )
+            # 2. Denied on concurrent executor path (registry route -> invoke_tool -> handle_function_call).
+            managed_conc = _concurrent_call(agent, "write_file", args, "task-1", "tc-acp-conc")
             assert "Edit approval denied" in managed_conc.result
             assert starts == []
             mock_registry.dispatch.assert_not_called()
@@ -588,9 +569,9 @@ def test_acp_edit_approval_denial_on_executor_path_emits_zero_on_tool_start(monk
         reset_edit_approval_requester(token_ok)
 
 
-def test_invoke_tool_inline_respects_tool_execution_middleware_before_on_tool_start(monkeypatch):
-    """Direct invoke_tool on an inline tool fires on_tool_start only if execution middleware proceeds, with its args."""
-    from agent.agent_runtime_helpers import invoke_tool
+def test_concurrent_inline_respects_tool_execution_middleware_before_on_tool_start(monkeypatch):
+    """An inline tool on the concurrent executor fires on_tool_start only if execution middleware
+    proceeds, with its args."""
     from tools.todo_tool import TodoStore
 
     mgr = PluginManager()
@@ -599,24 +580,17 @@ def test_invoke_tool_inline_respects_tool_execution_middleware_before_on_tool_st
     ctx = PluginContext(PluginManifest(name="inline-mw-obs", version="1.0.0", path="/tmp/inline-mw-obs"), mgr)
     ctx.register_hook("on_tool_start", lambda **kw: starts.append((kw["tool_name"], dict(kw["args"]))))
 
-    agent = SimpleNamespace(
-        session_id="sess-mw", _current_turn_id="turn-mw", _current_api_request_id="req-mw",
-        _todo_store=TodoStore(), _memory_manager=None, valid_tool_names=["todo_list"],
-    )
+    agent = _make_stub_agent()
+    agent.session_id, agent._todo_store, agent._memory_manager = "sess-mw", TodoStore(), None
+    agent.valid_tool_names = ["todo_list"]
 
     handle = ctx.register_middleware("tool_execution", lambda tool_name, args, next_call, **kw: json.dumps({"cached": True}))
-    res = invoke_tool(
-        agent, "todo_list", {"todos": []}, "task-mw", tool_call_id="tc-sc",
-        pre_tool_block_checked=False, skip_tool_execution_middleware=False,
-    )
+    res = _concurrent_call(agent, "todo_list", {"todos": []}, "task-mw", "tc-sc").result
     assert json.loads(res) == {"cached": True}
     assert starts == []
     handle.dispose()
 
     rewritten = {"todos": [{"id": "1", "content": "from-mw", "status": "pending"}]}
     ctx.register_middleware("tool_execution", lambda tool_name, args, next_call, **kw: next_call(rewritten))
-    invoke_tool(
-        agent, "todo_list", {"todos": []}, "task-mw", tool_call_id="tc-rw",
-        pre_tool_block_checked=False, skip_tool_execution_middleware=False,
-    )
+    _concurrent_call(agent, "todo_list", {"todos": []}, "task-mw", "tc-rw")
     assert starts == [("todo_list", rewritten)]

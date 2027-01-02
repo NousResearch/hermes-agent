@@ -1,9 +1,9 @@
 /**
- * Locating the dev Electron binary for the e2e fixtures.
+ * Locating the dev Electron binary for the e2e harness.
  *
  * Kept in its own module so the resolution rules can be unit-tested without
- * importing the Playwright runner (fixtures.ts pulls in `_electron`, the mock
- * server and the error-banner guard).
+ * importing the Playwright runner (core/harness.ts pulls in `_electron` and the
+ * scripted provider).
  *
  * Three rules the previous single-path probe got wrong:
  *

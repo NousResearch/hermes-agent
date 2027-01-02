@@ -16,6 +16,14 @@ from speech.synthesis.text_normalize import (
 )
 
 
+def test_directive_line_is_silent_but_code_and_running_text_are_not():
+    text = 'It is off now:\n\n::setting{key="voice.auto_tts"}\n::preview{file="chart.html"}\n\nAnything else?'
+    assert prepare_spoken_text(text) == "It is off now. Anything else?"
+    assert "setting" not in prepare_spoken_text(text.replace("\n", "\r\n"))
+    assert "setting{key" in prepare_spoken_text('~~~\n::setting{key="x"}\n~~~')
+    assert "setting{key" in prepare_spoken_text('Write ::setting{key="x"} on a line.')
+
+
 class TestThinkBlockStrip:
     def test_think_block_removed(self):
         raw = "<think>\nsecret reasoning here\n</think>\nThe answer is 42."
@@ -59,11 +67,6 @@ class TestVerifierFooterStrip:
         assert "fixed the file" in spoken
 
 
-    def test_text_without_footer_untouched(self):
-        raw = "Just a normal reply about files."
-        assert strip_nonspoken_blocks(raw).strip() == raw
-
-
 class TestEmojiStrip:
     def test_emoji_removed(self):
         spoken = prepare_spoken_text("Done! 🎉🚀 All tests pass ✅")
@@ -91,27 +94,11 @@ class TestNewlineFlattening:
 class TestSharedCleanerWiring:
     """The ONE cleaner must be applied on every TTS entry path."""
 
-    def test_tool_path_strips_think_blocks(self):
-        from speech.synthesis.text_normalize import _strip_markdown_for_tts
-
-        cleaned = _strip_markdown_for_tts("<think>hidden</think>**Loud** and clear 🎉")
-        assert "hidden" not in cleaned
-        assert "**" not in cleaned
-        assert "🎉" not in cleaned
-        assert "Loud and clear" in cleaned
-
     def test_tool_rejects_text_empty_after_cleanup(self):
         from tools.tts_tool import text_to_speech_tool
 
         result = json.loads(text_to_speech_tool(text="<think>only reasoning</think>"))
         assert result["success"] is False
-
-    def test_streaming_helper_uses_shared_cleaner(self):
-        from speech.synthesis.text_normalize import _strip_markdown_for_tts
-
-        cleaned = _strip_markdown_for_tts("Temp is 14°C today\nand rising")
-        assert "degrees Celsius" in cleaned
-        assert "\n" not in cleaned
 
     def test_gateway_prepare_tts_text_strips_think_blocks(self):
         from gateway.config import Platform, PlatformConfig

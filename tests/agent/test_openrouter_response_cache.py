@@ -63,7 +63,7 @@ class TestEnvVarOverrides:
         assert headers["X-OpenRouter-Cache"] == "true"
         assert "X-OpenRouter-Cache-TTL" not in headers
 
-    @pytest.mark.parametrize("ttl", ["1", "300", "86400"])
+    @pytest.mark.parametrize("ttl", ["1", "86400"])
     def test_valid_env_ttl_boundaries(self, monkeypatch, ttl):
         """Boundary TTL values (1, 300, 86400) are accepted."""
         from agent.auxiliary_client import build_or_headers

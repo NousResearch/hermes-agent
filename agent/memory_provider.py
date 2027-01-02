@@ -12,6 +12,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from hermes_scope import carry as ctx_bound
@@ -53,6 +54,22 @@ class RecallStatus:
     glyph: str = INDICATOR_GLYPH
 
 
+class RecallOutcome(str, Enum):
+    """Why one provider's prefetch injected what it did this turn (``MemoryManager.recall_outcomes``).
+
+    Content-free by design: a code, never the query, the recalled text or a count of what a provider
+    held back, so it can be logged and shown without leaking what was (not) remembered."""
+
+    RECALLED = "recalled"
+    NO_MATCH = "no_match"            # the provider answered with nothing
+    TRUNCATED = "truncated"          # recalled, but cut to the prefetch size cap
+    TIMED_OUT = "timed_out"          # still running after the prefetch timeout; nothing injected
+    SKIPPED_STUCK = "skipped_stuck"  # an earlier call is still stuck, so this turn did not ask
+    FAILED = "failed"                # the provider raised
+    REFUSED = "refused"              # the caller is not the profile the provider is bound to
+    SKIPPED = "skipped"              # the prompt had no semantic signal ("thanks"), so no provider was asked
+
+
 # Prompts with no semantic signal; single source of truth for the core prefetch gate and
 # provider-side classifiers. Anchored and followed only by whitespace/punctuation, so
 # "k8s"/"yolo"/"note" do NOT match while "hi!"/"thanks :)"/"done???" do.
@@ -76,11 +93,15 @@ def is_trivial_prompt(text: Optional[str]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class MemoryMessage:
+    """One user or assistant message from the session."""
+
     role: str
     text: str
 
 
 class MemoryStore(Protocol):
+    """Read-only history of the session a memory provider is bound to."""
+
     def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
         """Read recent user and assistant text from the current session, oldest first."""
         ...
@@ -183,7 +204,7 @@ class MemoryProvider(ABC):
         ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
 
-    def bind_store(self, store: SessionMemory) -> None:
+    def bind_store(self, store: MemoryStore) -> None:
         """Receive the session reader before initialization. It follows session changes and expires at shutdown."""
 
     def unavailable_reason(self) -> str:

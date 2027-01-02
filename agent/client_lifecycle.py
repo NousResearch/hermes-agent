@@ -8,8 +8,10 @@ import logging
 import threading
 import time
 from contextlib import suppress
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
@@ -108,6 +110,85 @@ def credential_refresh_lock(agent: Any) -> threading.RLock:
     return vars(agent).setdefault("_credential_lock", threading.RLock())
 
 
+def _borrowed_clients(agent: Any) -> dict[int, list[Any]]:
+    """The agent's in-flight borrows of its wire clients: ``id(client) -> [client, count]``. Created on
+    first use, so an agent built without ``__init__`` (a test double) gets one too."""
+    return vars(agent).setdefault("_client_borrow_counts", {})
+
+
+def _retired_clients(agent: Any) -> dict[int, Callable[[], None]]:
+    """Clients a credential rotation replaced while borrowed, each with the close its last release runs."""
+    return vars(agent).setdefault("_client_retirees", {})
+
+
+def borrow_client(agent: Any, client: Any) -> None:
+    """Borrow a client for one keep-alive request: it stays open until the matching ``release_client``.
+
+    A credential rotation replaces the agent's wire client, and closing a replaced client closes the
+    transport a send that borrowed it is still using (#180014). Taken under the credential-refresh lock,
+    the borrow lets that rotation retire the client instead (``retire_client``); the last release closes it.
+    """
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        held = _borrowed_clients(agent).setdefault(id(client), [client, 0])
+        held[1] += 1
+
+
+def release_client(agent: Any, client: Any) -> None:
+    """Return one borrow; the last one closes ``client`` if a rotation retired it meanwhile."""
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        borrows = _borrowed_clients(agent)
+        held = borrows.get(id(client))
+        if held is None:
+            return
+        if held[1] > 1:
+            held[1] -= 1
+            return
+        del borrows[id(client)]
+        close = _retired_clients(agent).pop(id(client), None)
+    if close is not None:
+        _close_quietly(close)
+
+
+def retire_client(agent: Any, client: Any, close: Callable[[], None]) -> None:
+    """Close a client a rotation replaced now, or hold it for its last borrower to close (``borrow_client``)."""
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        if _borrowed_clients(agent).get(id(client)):
+            _retired_clients(agent)[id(client)] = close
+            return
+    _close_quietly(close)
+
+
+def close_retired_clients(agent: Any, shutdown: Optional[Callable[[Any], Any]] = None) -> None:
+    """Agent teardown's sweep: close the clients a credential rotation retired.
+
+    One an in-flight send still holds is only handed to ``shutdown`` (its sockets, never ``close``):
+    closing it from the teardown thread would free FDs under that thread's live SSL BIO (#29507, #70773).
+    It stays retired, so the send's own ``release_client`` closes it as it unwinds."""
+    if not vars(agent).get("_client_retirees"):
+        return  # nothing retired: close must not queue behind a credential renewal holding the lock
+    with credential_refresh_lock(agent):
+        borrows, retirees = _borrowed_clients(agent), _retired_clients(agent)
+        unheld = [cid for cid in retirees if cid not in borrows]
+        closing = [retirees.pop(cid) for cid in unheld]
+        held = [borrows[cid][0] for cid in retirees]
+    for close in closing:
+        _close_quietly(close)
+    if shutdown is not None:
+        for client in held:
+            _close_quietly(lambda c=client: shutdown(c))
+
+
+def _close_quietly(close: Callable[[], None]) -> None:
+    with suppress(Exception):
+        close()
+
+
 def _credential_locked(method):
     """Run a credential-refresh method under :func:`credential_refresh_lock`."""
     @functools.wraps(method)
@@ -179,19 +260,23 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 class ClientLifecycleMixin:
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
-        from run_agent import _quietly, cleanup_browser, cleanup_vm
+        from run_agent import _quietly
 
         def kill_processes() -> None:
+            from terminal_backends.process_owner import started_in_profile
             from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
-            owners = getattr(self, "_process_owner_task_ids", ())
+            owners, home = getattr(self, "_process_owner_task_ids", ()), getattr(self, "_process_owner_home", "")
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). The
                     # user can still stop it on purpose via process_manage kill.
                     if process.get("persist_on_release"):
+                        continue
+                    # An API client names its session, so another profile can have the same task ID.
+                    if home and not started_in_profile(process_registry.get(process["session_id"]), home):
                         continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,
@@ -377,13 +462,19 @@ class ClientLifecycleMixin:
                 )
                 return False
             self.client = new_client
+        # Drain and retire any replaced MoA facade before retiring its sockets.
+        from agent.moa_accounting import retire_moa_facade
+        retire_moa_facade(self, old_client, new_client)
         # Never hard-close the replaced shared client (another thread may still be unwinding on the old pool).
         # #70773: never hard-close the replaced shared client from here — the caller may not be the thread
         # whose request is still unwinding on the old pool (credential rotation and dead-connection cleanup
         # run on the turn thread while stale-killed workers unwind; the codex-direct path streams on the
         # shared client itself). Retire it instead: sockets are shut down (FD-safe), FD release deferred to
         # GC.
-        self._retire_shared_openai_client(old_client, reason=f"replace:{reason}")
+        retire_client(
+            self, old_client,
+            lambda: self._retire_shared_openai_client(old_client, reason=f"replace:{reason}"),
+        )
         return True
 
     def _ensure_primary_openai_client(self, *, reason: str) -> Any:
@@ -503,6 +594,8 @@ class ClientLifecycleMixin:
                 client.cancel()
                 return
             shutdown_count = self._force_close_tcp_sockets(client)
+            if codex_socket := vars(self).get("_codex_socket"):
+                shutdown_count += codex_socket.abort(client, reason)
             # Zero sockets shut down means the worker stays blocked — WARN, not success.
             # tcp_force_closed=0 means the stranger-thread abort found no sockets to shut down — the worker
             # stays blocked in recv and the provider keeps the slot (#72975). Surface that as WARNING so it
@@ -550,7 +643,9 @@ class ClientLifecycleMixin:
             self._close_openai_client(client, reason=reason, shared=False)
 
     def _close_cached_request_openai_client(self, *, reason: str) -> None:
-        """Teardown hook: really close the cached per-request wire client."""
+        """Teardown hook: really close the cached per-request wire client (and the Codex WebSocket)."""
+        if codex_socket := vars(self).get("_codex_socket"):
+            codex_socket.close()
         client, in_use = self._take_request_slot(_OPENAI_SLOT)
         if client is None:
             return
@@ -642,6 +737,11 @@ class ClientLifecycleMixin:
     def _abort_request_anthropic_client(self, client: Any, *, reason: str) -> None:
         self._abort_request_slot_client(_ANTHROPIC_SLOT, client, reason=reason)
 
+    def _close_retired_wire_clients(self) -> None:
+        """Teardown hook: close the wire clients a credential rotation retired; one a keep-alive still holds
+        is only socket-shut and left to that thread's ``release_client`` (see ``close_retired_clients``)."""
+        close_retired_clients(self, self._force_close_tcp_sockets)
+
     # ------------------------------------------------------------------ credential refresh
     def _sync_client_kwargs_credentials(self) -> None:
         """Mirror ``self.api_key`` / ``self.base_url`` into the OpenAI-style client kwargs."""
@@ -660,52 +760,79 @@ class ClientLifecycleMixin:
             self._reapply_route_client_config(route_changed=True)
         return self._replace_primary_openai_client(reason=reason)
 
+    @_credential_locked
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
         if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
             return False
-        # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
-        # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
+        # No silent account/workspace swap: a non-singleton credential (manual pool entry, explicit api_key=)
+        # must not be replaced by a different account/workspace's tokens.
+        provider_name = str(getattr(self, "provider", "") or "")
+
+        def _same_principal(new_tok: str, cur_tok: str) -> bool:
+            if provider_name == "openai-codex":
+                from agent.credential_pool.entries import _codex_principal_identity
+                id_new = _codex_principal_identity(new_tok)
+                id_cur = _codex_principal_identity(cur_tok)
+                return id_new is not None and id_new == id_cur
+            return provider_name == "xai-oauth" and _same_jwt_subject(new_tok, cur_tok)
+
         try:
             from hermes_cli import auth as _auth
             resolve = (
-                _auth.resolve_codex_runtime_credentials if self.provider == "openai-codex"
+                _auth.resolve_codex_runtime_credentials if provider_name == "openai-codex"
                 else _auth.resolve_xai_oauth_runtime_credentials
             )
             singleton_now = resolve(refresh_if_expiring=False)
         except Exception as exc:
-            logger.debug("%s singleton read failed: %s", self.provider, exc)
+            logger.debug("%s singleton read failed: %s", provider_name, exc)
             return False
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
-                # Same account, newer token: a sibling process rotated the shared grant while this
-                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
-                # An already-expired singleton falls through to the forced refresh below.
+            if _same_principal(singleton_key, old_key):
                 if not _jwt_expired(singleton_key):
                     return self._adopt_openai_credentials(
                         singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
-                        reason="xai-oauth_same_account_adoption",
+                        reason=f"{provider_name}_same_account_adoption",
                     )
             else:
                 logger.debug(
                     "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                    "silent account swap. Reactive credential rotation should go through the pool.", provider_name,
                 )
                 return False
+        if not force:
+            return False
         try:
-            creds = resolve(force_refresh=force)
+            expected_tok = singleton_key or old_key
+            if expected_tok:
+                creds = resolve(force_refresh=True, expected_access_token=expected_tok)
+            else:
+                creds = resolve(force_refresh=True)
         except Exception as exc:
-            logger.debug("%s credential refresh failed: %s", self.provider, exc)
+            logger.debug("%s credential refresh failed: %s", provider_name, exc)
             return False
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
         if not _valid_credential_pair(api_key, base_url):
             return False
-        # No NEW token minted (the resolver returns the same stale token when refresh fails) → False.
-        if old_key and api_key.strip() == old_key:
-            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", self.provider)
+        new_key = str(api_key).strip()
+        if old_key and new_key == old_key:
+            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", provider_name)
             return False
-        return self._adopt_openai_credentials(api_key, base_url, reason=f"{self.provider}_credential_refresh")
+        if old_key and not _same_principal(new_key, old_key):
+            # Opaque non-JWT xAI OAuth tokens carry no subject claim to compare;
+            # on an explicit forced refresh whose pre-read already matched old_key,
+            # allow adoption when neither token is a JWT with a subject claim.
+            opaque_xai_force = (
+                force
+                and provider_name == "xai-oauth"
+                and not _decode_jwt_claims(new_key).get("sub")
+                and not _decode_jwt_claims(old_key).get("sub")
+            )
+            if not opaque_xai_force:
+                logger.debug("%s refreshed token belongs to a different principal; keeping current credential", provider_name)
+                return False
+        return self._adopt_openai_credentials(new_key, str(base_url), reason=f"{provider_name}_credential_refresh")
 
     @_credential_locked
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
@@ -855,6 +982,9 @@ class ClientLifecycleMixin:
             # turn; .env is not this session's credential source, so neither a first look nor a later
             # edit may swap it out (#142362).
             return False
+        from gateway.session_policy import pinned_by_launch
+        if pinned_by_launch(self.base_url):
+            return False  # typed with --base-url: being the registry default does not make it the boot default
         prev = getattr(self, "_env_creds_seen", None)
         current_base = (self.base_url or "").strip().rstrip("/")
         unchanged = base_url == current_base and api_key == self.api_key
@@ -869,6 +999,7 @@ class ClientLifecycleMixin:
         # Adopt only while the session still runs on the registry default or the previously-seen env value.
         return (base_url, api_key) != prev and current_base in {default_base, prev[0]} and not unchanged
 
+    @_credential_locked
     def _try_refresh_env_client_credentials(self) -> bool:
         """Adopt ``~/.hermes/.env`` credential/base-url edits at the turn boundary (a Settings save updates ``.env``
         but a live worker keeps init-time values). Adoption rule: ``_should_adopt_env_credentials``.
@@ -1044,18 +1175,20 @@ class ClientLifecycleMixin:
         """Rebuild the Anthropic client on ``new_token`` and move every holder of the old one."""
         if not new_token or new_token == self._anthropic_api_key:
             return False
-        with suppress(Exception):
-            self._anthropic_client.close()
         try:
             base_url = getattr(self, "_anthropic_base_url", None)
-            self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
+            client = self._build_direct_anthropic_client(new_token, base_url)
         except Exception as exc:
             logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc, exc_info=True)
             return False
-        old_token = self._anthropic_api_key
-        self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
-        if self.api_key == old_token:
-            self.api_key = new_token
+        with credential_refresh_lock(self):
+            old_token, old_client = self._anthropic_api_key, getattr(self, "_anthropic_client", None)
+            self._anthropic_client = client
+            self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
+            if self.api_key == old_token:
+                self.api_key = new_token
+        if old_client is not None:  # a failed rebuild above left the live client untouched
+            retire_client(self, old_client, lambda c=old_client: c.close())
         self._move_anthropic_token_holders(old_token, new_token)
         return True
 
@@ -1178,9 +1311,9 @@ class ClientLifecycleMixin:
         if self.api_mode in ("anthropic_messages", "bedrock_converse"):
             return
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers
-        merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
-        if merged:
-            self._client_kwargs["default_headers"] = merged
+        kwargs = self._client_kwargs
+        if merged := _merge_user_headers(kwargs.get("default_headers"), kwargs.get("base_url")):
+            kwargs["default_headers"] = merged
 
     def _swap_credential(self, entry) -> bool:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's
@@ -1215,16 +1348,20 @@ class ClientLifecycleMixin:
             self.api_mode = "chat_completions"
             if hasattr(self, "_transport_cache"):
                 self._transport_cache.clear()
-        self._credential_pool_entry_id = getattr(entry, "id", None)
+        entry_id = getattr(entry, "id", None)
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
-        old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":
-            with suppress(Exception):
-                self._anthropic_client.close()
-            self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
-            self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
-            self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
-            self.api_key, self.base_url = runtime_key, stripped_base
+            # Built before anything is published: a slow build must leave the identity a keep-alive's 401 is
+            # attributed to (the key and row that sent it) untouched until its client is in place.
+            client = self._build_direct_anthropic_client(runtime_key, stripped_base)
+            with credential_refresh_lock(self):
+                old_key, old_client = getattr(self, "api_key", None), getattr(self, "_anthropic_client", None)
+                self._anthropic_client = client
+                self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
+                self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
+                self.api_key, self.base_url, self._credential_pool_entry_id = runtime_key, stripped_base, entry_id
+            if old_client is not None:
+                retire_client(self, old_client, lambda c=old_client: c.close())
             # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
             if route_changed:
                 from agent.route_verdicts import reset_route_verdicts
@@ -1232,7 +1369,9 @@ class ClientLifecycleMixin:
             else:
                 _follow_swap(self, old_key, runtime_key)
             return True
-        self.api_key, self.base_url = runtime_key, stripped_base
+        with credential_refresh_lock(self):
+            old_key = getattr(self, "api_key", None)
+            self.api_key, self.base_url, self._credential_pool_entry_id = runtime_key, stripped_base, entry_id
         if not route_changed:
             _follow_swap(self, old_key, runtime_key)
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.

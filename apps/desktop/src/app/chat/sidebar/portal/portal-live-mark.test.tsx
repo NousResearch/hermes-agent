@@ -9,6 +9,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
+import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $connection, $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
@@ -80,7 +81,7 @@ afterEach(() => {
 })
 
 describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
-  it('shows a dominant glyph + count roll-up on a collapsed project row without any arc, and hides it when expanded', () => {
+  it('shows a dominant glyph + count roll-up on a collapsed project row and hides it when expanded', () => {
     const running = makeCwdSession('/repo', {
       connection_id: 'studio',
       id: 'proj-running',
@@ -97,7 +98,11 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
 
     $sessions.set([running, waiting])
     publishSessionState('rt-proj-running', { ...createClientSessionState('proj-running'), busy: true })
-    publishSessionState('rt-proj-waiting', { ...createClientSessionState('proj-waiting'), busy: true, needsInput: true })
+    publishSessionState('rt-proj-waiting', {
+      ...createClientSessionState('proj-waiting'),
+      busy: true,
+      needsInput: true
+    })
 
     const project = {
       createdAt: 1,
@@ -137,7 +142,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const collapsedBtn = collapsed.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(collapsedBtn.dataset.working).toBe('true')
-    expect(collapsedBtn.querySelector('.arc-border.arc-row')).toBeNull()
     const rollup = collapsedBtn.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
     expect(rollup).not.toBeNull()
     expect(rollup.dataset.state).toBe('needs-input')
@@ -150,7 +154,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const expandedBtn = expanded.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(expandedBtn.dataset.working).toBeUndefined()
-    expect(expandedBtn.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedBtn.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
     expect(expandedBtn.getAttribute('aria-label')).toBeNull()
   })
@@ -172,7 +175,11 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
 
     $sessions.set([running, waiting])
     publishSessionState('rt-agent-running', { ...createClientSessionState('agent-running'), busy: true })
-    publishSessionState('rt-agent-waiting', { ...createClientSessionState('agent-waiting'), busy: true, needsInput: true })
+    publishSessionState('rt-agent-waiting', {
+      ...createClientSessionState('agent-waiting'),
+      busy: true,
+      needsInput: true
+    })
 
     const mountGroups = (expanded: boolean, sessions: (typeof running)[]) =>
       render(
@@ -205,7 +212,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const heading = collapsed.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(heading.dataset.working).toBe('true')
-    expect(heading.querySelector('.arc-border.arc-row')).toBeNull()
     const rollup = heading.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
     expect(rollup).not.toBeNull()
     expect(rollup.dataset.state).toBe('needs-input')
@@ -217,7 +223,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const expandedHeading = expanded.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(expandedHeading.dataset.working).toBeUndefined()
-    expect(expandedHeading.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedHeading.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
   })
 })
@@ -352,6 +357,56 @@ describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
     expect(region.textContent).toBe('Deploy preview: Needs your input')
     // A screen reader hears a live region change; an identical string in the same node is none.
     expect(region.firstChild).not.toBe(firstAnnouncement)
+  })
+
+  it('leaves an approval to the chat on screen that speaks it, and still announces any other need for input', () => {
+    const chat = makeCwdSession('/repo', { id: 'live-9', profile: 'default', title: 'Cleanup' })
+    // Compressed since it was opened: the open chat may still go by its first id.
+    chat._lineage_root_id = 'first-9'
+
+    $sessions.set([chat])
+    publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true })
+
+    // The chat is open: its approval stack (and that stack's own live region) is on screen.
+    const { container } = render(
+      <>
+        <section data-approval-stack="" data-session-id="rt-live-9" data-stored-session-id="first-9" />
+        <PortalSidebarLiveRegion sessions={[chat]} />
+      </>
+    )
+
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
+    const stack = container.querySelector<HTMLElement>('[data-approval-stack]')!
+
+    const ask = (approval: boolean) =>
+      act(() => {
+        if (approval) {
+          setApprovalRequest({ command: 'rm -rf build', description: '', requestId: 'a1', sessionId: 'rt-live-9' })
+        }
+
+        publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true, needsInput: true })
+      })
+
+    const answer = () =>
+      act(() => {
+        clearAllPrompts()
+        publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true })
+      })
+
+    // An approval card in the open chat is announced by the card's own region, so the sidebar stays quiet.
+    ask(true)
+    expect(region.textContent).toBe('')
+    answer()
+
+    // A question that is not an approval card has no other voice: the sidebar speaks it.
+    ask(false)
+    expect(region.textContent).toBe('Cleanup: Needs your input')
+    answer()
+
+    // The same chat kept in an inactive tab speaks nothing itself, so the sidebar announces its approval.
+    stack.setAttribute('data-pane-hidden', '')
+    ask(true)
+    expect(region.textContent).toBe('Cleanup: Needs your input')
   })
 
   it('announces every chat that changed together, the ones that need input first', () => {

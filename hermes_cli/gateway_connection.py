@@ -16,9 +16,11 @@ import logging
 import queue
 import threading
 import time
+from concurrent.futures import CancelledError
+from functools import partial
 
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
-                                       GatewayClientError, GatewayRPCError, cli_reply_surface)
+                                       CLI_IDENTITY, GatewayClientError, GatewayRPCError, cli_reply_surface)
 from hermes_cli import prompt_suggestion
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,20 @@ RESUME_GONE = RESUME_REFUSALS | {"profile_mismatch"}
 _KEY_NOT_TAKEN = frozenset({"admission_conflict", "permission_denied"})
 # Pending rows a session's state keeps after the owner stops listing them (a turn's frames are read later).
 _REMEMBERED_ROWS = 256
+# Uploads an owner also queues for a later plain submit unless the socket carrying them declared, with
+# ``runtime.describe``, that its submits name their attachments (``gateway/session_images.py``).
+_UPLOADS = frozenset({"image.attach_bytes", "media.attach_bytes"})
+# What a person types in the CLI goes out as one of these.
+_TYPED = frozenset({"prompt.submit", "prompt.replace_queued", "session.steer", "session.redirect"})
+_DESCRIBE_BUDGET = 10
+
+
+class UploadNotDeclared(GatewayClientError):
+    """An upload refused before it was sent: its socket could not declare explicit attachments."""
+
+    def __init__(self, reason):
+        super().__init__(f"The gateway could not confirm it is ready for attachments ({reason}); nothing was "
+                         "sent. Send the message with its attachments again.")
 
 
 class CallStopped(GatewayClientError):
@@ -252,10 +268,13 @@ class GatewayConnection:
         self._connect = connect
         self.events: queue.Queue = queue.Queue()
         self.states: dict[str, SessionState] = {}
+        self.provider_auth_listeners: list = []
         self.client = None
         # (client, epoch) of the open socket, swapped as one: a caller never pairs a socket with
         # another life's epoch (``call_tagged``).
         self._live = None
+        self._declared_epoch = None  # the socket life whose owner heard ``runtime.describe``
+        self._named_epoch = None  # the socket life whose owner heard ``CLI_IDENTITY``
         self.loop = None
         self._thread = None
         self._ready = threading.Event()
@@ -267,6 +286,8 @@ class GatewayConnection:
         # dial again. Each connect bumps ``epoch``, and its loss is tagged with it (``lost_before``).
         self._detached = False
         self.epoch = 0
+        # Bumped by each ``skills.changed`` broadcast: a skill list read before it is read again.
+        self.skills_rev = 0
         # /bg and /btw answers by task id (hermes_cli/gateway_side.py); created by whichever of the
         # waiter or the frame comes first, so an answer faster than the verb's reply is kept.
         self._side: dict[str, queue.Queue] = {}
@@ -356,7 +377,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         try:
             async with connect() as client:
                 if self.epoch:
@@ -434,7 +455,18 @@ class GatewayConnection:
                 continue
             if await self._decline_window_request(client, frame):
                 continue
+            if isinstance(params, dict) and params.get("type") == "provider.auth.changed":
+                payload = params.get("payload")
+                if isinstance(payload, dict):
+                    for listener in list(self.provider_auth_listeners):
+                        try:
+                            listener(payload)
+                        except Exception:
+                            logger.debug("provider auth listener failed", exc_info=True)
+                continue
             if isinstance(params, dict):
+                if params.get("type") == "skills.changed":
+                    self.skills_rev += 1
                 sid = params.get("session_id")
                 if sid in self.states:
                     try:
@@ -550,9 +582,40 @@ class GatewayConnection:
         if live is None or loop is None:
             raise GatewayClientError(NOT_SENT)
         client, epoch = live
+        if method in _UPLOADS and self._declared_epoch != epoch:
+            self._declare_explicit_attachments(client, loop, epoch)
+            if self._live is not live:  # that socket died after declaring: never upload elsewhere
+                raise UploadNotDeclared("connection lost")
         if method in ("prompt.submit", "prompt.replace_queued") and not params.get("finite"):
             params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
+            if getattr(client, "observe_computer_supported", False) is not True:
+                params.pop("observe_computer", None)  # older or remote owner: remain manual
+            if getattr(client, "automatic_turns_supported", False) is not True:
+                params.pop("automatic", None)
+        if (method in _TYPED and self._named_epoch != epoch and not (params.get("finite") or params.get("automatic"))
+                and getattr(client, "automatic_turns_supported", False) is True):
+            # Once per socket, ahead of the first input typed on it; the answer is not awaited. An owner
+            # that cannot tell a /goal or /loop prompt from a typed one is not told: it would name both.
+            self._named_epoch = epoch
+            asyncio.run_coroutine_threadsafe(client.rpc("client.capabilities", client=CLI_IDENTITY), loop)
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
+
+    def _declare_explicit_attachments(self, client, loop, epoch):
+        """``runtime.describe`` on the socket the upload is about to use, once per socket life, so that
+        owner never queues the upload for a later plain submit (a turn abandoned after staging would hand
+        it to the next text-only prompt). Only an owner without the verb keeps its legacy queue; any other
+        failure raises :class:`UploadNotDeclared` and the upload is not sent (the next one asks again)."""
+        try:
+            asyncio.run_coroutine_threadsafe(client.rpc("runtime.describe", _timeout=_DESCRIBE_BUDGET),
+                                             loop).result(_DESCRIBE_BUDGET + 5)
+        except GatewayRPCError as exc:
+            if not exc.unknown_method:
+                raise UploadNotDeclared(str(exc)) from exc
+        except (GatewayClientError, CancelledError) as exc:
+            raise UploadNotDeclared("connection lost") from exc
+        except TimeoutError as exc:
+            raise UploadNotDeclared("no answer") from exc
+        self._declared_epoch = epoch
 
     def call_until(self, method, wake, **params):
         """``call`` with no answer deadline, for a verb that lasts as long as the work it runs (a plugin
@@ -596,7 +659,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         task = asyncio.current_task()
         stop = asyncio.ensure_future(asyncio.to_thread(wake.wait))
         stop.add_done_callback(lambda _stop: answer.done() or task.cancel())

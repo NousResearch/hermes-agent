@@ -3,7 +3,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from agent import codex_runtime
 from agent.codex_runtime import run_codex_stream
+from tests.module_clock import install_module_clock
 
 
 def _agent() -> SimpleNamespace:
@@ -15,7 +17,7 @@ def _agent() -> SimpleNamespace:
         _last_api_first_chunk_at=None,
         _touch_activity=lambda *_: None,
         _fire_stream_delta=lambda *_: None,
-        _fire_reasoning_delta=lambda *_: None,
+        _fire_reasoning_delta=lambda *_: None, _fire_reasoning_started=lambda: None,
         _client_log_context=lambda: "",
     )
 
@@ -35,7 +37,7 @@ def _completed_events():
 def test_codex_stream_records_first_lifecycle_event_before_text(monkeypatch):
     agent = _agent()
     ticks = iter((100.0, 200.0, 300.0))
-    monkeypatch.setattr("agent.codex_runtime.time.time", lambda: next(ticks))
+    install_module_clock(monkeypatch, codex_runtime).time = lambda: next(ticks)
     attempts = 0
 
     def create(**_):

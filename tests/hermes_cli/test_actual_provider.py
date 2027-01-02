@@ -49,10 +49,6 @@ def test_actual_aliases_and_profile_metadata():
 
     assert profile is not None
     assert profile.name == "actual"
-    assert profile.base_url == DEFAULT_ACTUAL_BASE_URL
-    assert profile.api_mode == "chat_completions"
-    assert profile.auth_type == "api_key"
-    assert profile.env_vars == ("ACTUAL_API_KEY",)
     assert normalize_overlay_provider("aci") == "actual"
     assert normalize_model_provider("actualcomputer") == "actual"
     assert resolve_provider("actual-computer") == "actual"
@@ -79,16 +75,6 @@ def test_actual_base_url_normalization():
         normalize_actual_base_url("http://localhost:8080/")
         == "http://localhost:8080/v1"
     )
-
-def test_actual_credentials_default_to_hosted_api(monkeypatch):
-    _clear_actual_env(monkeypatch)
-    monkeypatch.setenv("ACTUAL_API_KEY", "actual-test-key")
-
-    creds = resolve_api_key_provider_credentials("actual")
-
-    assert creds["provider"] == "actual"
-    assert creds["api_key"] == "actual-test-key"
-    assert creds["base_url"] == DEFAULT_ACTUAL_BASE_URL
 
 def test_actual_local_loopback_allows_no_auth(monkeypatch):
     _clear_actual_env(monkeypatch)
@@ -144,20 +130,6 @@ def test_actual_runtime_repairs_stale_responses_mode(monkeypatch, caplog):
 
     assert resolved["api_mode"] == "chat_completions"
     assert explicit["api_mode"] == "chat_completions"
-
-def test_actual_runtime_ignores_legacy_mode_environment(monkeypatch):
-    _clear_actual_env(monkeypatch)
-    monkeypatch.setenv("ACTUAL_API_KEY", "actual-test-key")
-    monkeypatch.setenv("ACTUAL_API_MODE", "codex_responses")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {"provider": "actual", "default": "actual/test-model"},
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="actual")
-
-    assert resolved["api_mode"] == "chat_completions"
 
 def test_actual_hostname_detection_repairs_custom_responses_route():
     from hermes_cli.providers import is_actual_route

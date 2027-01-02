@@ -47,6 +47,22 @@ export async function runnableBundledPayload(
   return bundledPayload(await stablePayloadResources(log, progress))
 }
 
+/** The backend that runs `args` with this payload's launcher. */
+export function bundledBackend(payload: PayloadInfo, args: string[], env: NodeJS.ProcessEnv) {
+  return {
+    kind: 'python',
+    label: `bundled payload at ${payload.root}`,
+    command: payload.shim,
+    args: [...args],
+    env: { ...env, HERMES_RUNTIME_DIR: payload.toolsDir },
+    ...payloadTicketRuntime(payload),
+    root: payload.repoDir,
+    bootstrap: false,
+    shell: false,
+    local: 'bundled' as const
+  }
+}
+
 /**
  * PYTHONPATH for running a bundled core module with the payload python: the
  * bundled core code first, then the venv's dependencies. This is the order the

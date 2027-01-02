@@ -271,7 +271,7 @@ def test_a_guardrail_rewrite_the_store_refuses_leaves_the_live_row_as_stored(tmp
 
 def test_a_rebuilt_row_whose_spill_fails_leaves_the_stored_rows_spill_file_whole(tmp_path, monkeypatch):
     # B's oversized result is spilled, stored ahead of A, then noted by the guardrail once A lands. The
-    # rebuild's spill write fails after truncating its file, and the store refuses the rewrite: the file
+    # rebuild's spill write fails after opening its file, and the store refuses the rewrite: the file
     # B's stored preview points at must still hold B's result.
     calls = _calls("A", "B")
     agent, db, messages = _seeded(tmp_path, "spill-kept", calls)
@@ -283,9 +283,9 @@ def test_a_rebuilt_row_whose_spill_fails_leaves_the_stored_rows_spill_file_whole
     def refuse(session_id, *_args, **_kwargs):
         raise TurnLeaseLost(session_id)
 
-    def failing_open(path, mode="r", *args, **kwargs):  # ENOSPC after the truncate, on every later B write
+    def failing_open(path, mode="r", *args, **kwargs):  # ENOSPC after open, on every later B write
         handle = open(path, mode, *args, **kwargs)
-        if mode == "wb" and Path(path).name.startswith("call_B"):
+        if mode in ("wb", "xb") and Path(path).name.startswith("call_B"):
             b_writes.append(Path(path).name)
             if len(b_writes) > 1:
                 handle.close()

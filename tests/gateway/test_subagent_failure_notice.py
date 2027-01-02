@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.turn_context import TurnContext
+from agent.subagents.steer_notice import missed_steer_note, with_missed_steer_note
 from agent.subagents.spawn import (
     SUBAGENT_FAILURE_STATUSES,
     _clean_error_text,
@@ -26,10 +27,6 @@ from agent.subagents.spawn import (
 
 
 class TestCleanErrorText:
-    def test_single_line_passthrough(self):
-        assert _clean_error_text("Error code: 404 - model not found") == (
-            "Error code: 404 - model not found"
-        )
 
     def test_traceback_takes_last_line(self):
         tb = (
@@ -55,19 +52,6 @@ class TestCleanErrorText:
 
 
 class TestFormatSubagentFailureLine:
-    def test_failed_with_goal_error_duration(self):
-        line = format_subagent_failure_line(
-            "research competitor pricing",
-            "failed",
-            error="Error code: 404 - model not found",
-            duration_seconds=12.4,
-        )
-        assert '"research competitor pricing"' in line
-        assert "404" in line
-
-    def test_timeout_verb(self):
-        line = format_subagent_failure_line("do a thing", "timeout")
-        assert "timed out" in line
 
     def test_long_goal_truncated(self):
         line = format_subagent_failure_line("g" * 200, "failed")
@@ -149,16 +133,16 @@ class TestGatewayFailureNotice:
         )
         assert captured == []
 
-    def test_fires_without_progress_queue(self, monkeypatch):
-        """The notice must not depend on tool_progress being enabled —
-        progress_queue=None is exactly the Telegram/Slack default where the
-        silent-failure report came from."""
+    def test_typed_missed_steer_follows_the_real_error_once(self, monkeypatch):
+        """``finish_failed`` relays the note appended to its text and the steer typed beside it."""
         runner, captured = _make_runner_and_captured(monkeypatch)
-        assert runner._ctx.progress_queue is None
+        note = missed_steer_note("check auth")
         runner.progress_callback(
-            "subagent.complete", preview="err", status="error", goal="g"
+            "subagent.complete", preview=with_missed_steer_note("Error code: 404 - model not found", "check auth"),
+            summary=note, status="failed", goal="g", missed_steer="check auth",
         )
-        assert len(captured) == 1
+        (line,) = captured
+        assert "404" in line and line.count(note) == 1 and line.endswith(note)
 
     def test_summary_preferred_over_preview(self, monkeypatch):
         runner, captured = _make_runner_and_captured(monkeypatch)

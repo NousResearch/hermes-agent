@@ -61,7 +61,7 @@ def parse_openrouter_reasoning_capabilities(item: Any) -> Optional[dict[str, Any
 
 
 # Recorded input modality → the caps key it is stored under.
-_MODALITY_CAP_KEYS = {"image": "supports_vision", "audio": "supports_audio"}
+_MODALITY_CAP_KEYS = {"image": "supports_vision", "audio": "supports_audio", "video": "supports_video"}
 
 
 def _catalog_item_modalities(item: Any) -> dict[str, bool]:
@@ -328,7 +328,7 @@ def nous_model_supports_vision(
 def nous_model_accepts(
     model_id: Optional[str], modality: str, *, timeout: float = 6.0, allow_fetch: bool = False,
 ) -> Optional[bool]:
-    """Whether the Portal serves *model_id* with *modality* (``image`` / ``audio``) input, from the same
+    """Whether the Portal serves *model_id* with *modality* (``image`` / ``audio`` / ``video``) input, from the same
     ``/v1/models`` catalog (tri-state: None = the catalog is unavailable or does not list the model's modalities).
 
     The Portal is the authority for what its own route accepts: models.dev has no Nous catalog, and
@@ -400,9 +400,9 @@ def _needs_vision_read(src: _CapsSource, caps_by_id: Optional[Caps]) -> bool:
 
 
 def _records_vision(caps_by_id: Caps) -> bool:
-    """A mirror holds modality verdicts. One written before audio was recorded counts as none, so it
-    is re-read once instead of answering "unknown" for audio until its TTL."""
-    return any(isinstance(caps, dict) and "supports_audio" in caps for caps in caps_by_id.values())
+    """A mirror holds modality verdicts. One written before video was recorded counts as none, so it
+    is re-read once instead of answering "unknown" for video until its TTL."""
+    return any(isinstance(caps, dict) and "supports_video" in caps for caps in caps_by_id.values())
 
 
 def warm_openrouter_reasoning_caps_async() -> None:

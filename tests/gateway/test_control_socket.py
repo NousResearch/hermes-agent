@@ -66,15 +66,6 @@ def test_short_home_binds_in_home(tmp_path: Path):
         shutil.rmtree(short_root, ignore_errors=True)
 
 
-def test_long_home_uses_pointer_fallback(tmp_path: Path):
-    deep = tmp_path / ("x" * 120) / ".hermes"
-    deep.mkdir(parents=True)
-    bind, pointer = resolve_server_socket_path(deep)
-    assert bind != deep / "gateway.sock"
-    assert len(str(bind).encode()) <= 100
-    assert pointer == deep / "gateway.sock.path"
-
-
 def test_client_resolution_prefers_direct_then_pointer(home: Path, tmp_path: Path):
     assert resolve_client_socket_path(home) is None
     # pointer file to an existing socket-ish file

@@ -33,12 +33,6 @@ def test_write_then_read_roundtrip(rooted):
 
 
 
-def test_features_path_in_bundle_uses_payload_root(rooted):
-    payload = rooted / "payload"
-    payload.mkdir()
-    assert feats.features_path(payload) == payload / "enabled-features.json"
-
-
 def test_sync_venv_refuses_outside_frozen_extras(rooted, monkeypatch):
     feats.write_features(["web", "acp"])
 

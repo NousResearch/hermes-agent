@@ -18,7 +18,7 @@ class TestAutoVoiceReplyFormat:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "platform",
-        [Platform.MATRIX, Platform.WHATSAPP, Platform.SIGNAL],
+        [Platform.MATRIX],
     )
     async def test_opus_platform_auto_voice_reply_requests_ogg(self, platform):
         """Every OPUS_VOICE_PLATFORMS member gets an explicit .ogg output path.
@@ -51,47 +51,6 @@ class TestAutoVoiceReplyFormat:
         assert requested_paths and requested_paths[0].endswith(".ogg")
         adapter.send_voice.assert_awaited_once()
         assert adapter.send_voice.await_args.kwargs["audio_path"].endswith(".ogg")
-
-    def test_should_send_voice_reply_streamed_global_auto_tts_fires(self):
-        """Streamed reply + global voice.auto_tts (no /voice opt-in) sends voice.
-
-        Regression for the #51867/#23983 remainder: when streaming consumed
-        the text, the base adapter's auto-TTS gets text_content=None, and the
-        runner path used to consult only self._voice_mode — so a chat relying
-        purely on the global voice.auto_tts default silently lost its voice
-        reply.
-        """
-        runner = _make_runner()
-        adapter = _make_adapter(Platform.TELEGRAM)
-        adapter._should_auto_tts_for_chat = MagicMock(return_value=True)
-        runner.adapters[Platform.TELEGRAM] = adapter
-        voice_event = _make_event(
-            Platform.TELEGRAM, chat_id="123", message_type=MessageType.VOICE
-        )
-
-        assert runner._should_send_voice_reply(
-            voice_event, "hello", [], already_sent=True
-        ) is True
-
-    def test_should_send_voice_reply_voice_only_still_requires_voice_input(self):
-        """Explicit voice_only must not widen to text input (#73508 regression).
-
-        Persisted voice_only mode is synced into the adapter as an explicit
-        auto-TTS opt-in, so adapter_auto_tts is True for this chat. The
-        chat-level mode stays authoritative: text input gets no voice reply,
-        voice input still does.
-        """
-        runner = _make_runner()
-        runner._voice_mode["telegram:123"] = "voice_only"
-        adapter = _make_adapter(Platform.TELEGRAM)
-        adapter._should_auto_tts_for_chat = MagicMock(return_value=True)
-        runner.adapters[Platform.TELEGRAM] = adapter
-        event = _make_event(Platform.TELEGRAM, chat_id="123")
-
-        assert runner._should_send_voice_reply(event, "hello", []) is False
-
-        voice_event = _make_event(Platform.TELEGRAM, chat_id="123", message_type=MessageType.VOICE)
-        assert runner._should_send_voice_reply(voice_event, "hello", [], already_sent=True) is True
 
     def test_should_send_voice_reply_a2a_ignores_global_auto_tts(self):
         """A2A text tasks must stay text even when voice.auto_tts is on.

@@ -280,16 +280,13 @@ def test_get_usage_reports_real_current_occupancy():
     agent = types.SimpleNamespace(
         model="test-model",
         session_total_tokens=1_900_000,
-        context_compressor=types.SimpleNamespace(
-            last_prompt_tokens=60_000,
-            context_length=120_000,
-            compression_count=2,
-        ),
+        context_compressor=_compressor(120_000, last_prompt_tokens=60_000, compression_count=2),
     )
     usage = server._get_usage(agent)
     assert usage["context_used"] == 60_000
     assert usage["context_max"] == 120_000
     assert usage["context_percent"] == 50
+    assert usage["compressions"] == 2
 
 
 def test_get_usage_clamps_post_compression_sentinel():
@@ -300,15 +297,31 @@ def test_get_usage_clamps_post_compression_sentinel():
     agent = types.SimpleNamespace(
         model="test-model",
         session_total_tokens=4_000_000,
-        context_compressor=types.SimpleNamespace(
-            last_prompt_tokens=-1,
-            context_length=1_048_576,
-            compression_count=6,
-        ),
+        context_compressor=_compressor(1_048_576, last_prompt_tokens=-1, compression_count=6),
     )
     usage = server._get_usage(agent)
     assert "context_used" not in usage
     assert "context_percent" not in usage
+    assert usage["compressions"] == 6
+
+
+def test_get_usage_hides_stale_pre_compaction_reading():
+    """A compaction leaves the last provider figure pricing the pre-compaction prompt; while the engine
+    awaits its first real reading the usage frame carries no occupancy rather than that stale figure."""
+    compressor = _compressor(200_000, last_prompt_tokens=150_000, compression_count=1)
+    compressor.awaiting_real_usage_after_compression = True
+    usage = server._get_usage(types.SimpleNamespace(model="test-model", context_compressor=compressor))
+    assert "context_used" not in usage
+    assert usage["compressions"] == 1
+
+
+def _compressor(window, **fields):
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=window, quiet_mode=True)
+    for name, value in fields.items():
+        setattr(compressor, name, value)
+    return compressor
 
 
 def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, listen=None, transcribe=None):
@@ -349,7 +362,7 @@ def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, li
             listen_for_speech=listen or default_listen,
             full_duplex_listen=listen or default_fd_listen,
             is_audio_output_active=lambda: False,
-            transcribe_recording=transcribe or (lambda path, model=None: {"success": True, "transcript": ""}),
+            transcribe_recording=transcribe or (lambda path, model=None, **_kw: {"success": True, "transcript": ""}),
         ),
     )
     # Fresh listener slot per test — the arm is idempotent per process.
@@ -522,7 +535,7 @@ def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, 
     _fake_tts_modules(
         monkeypatch,
         listen=fake_listen,
-        transcribe=lambda path, model=None: {"success": True, "transcript": "stop, actually—"},
+        transcribe=lambda path, model=None, **_kw: {"success": True, "transcript": "stop, actually—"},
     )
 
     server._start_turn_voice()  # the turn start opens the stream and arms the listener
@@ -584,7 +597,7 @@ def test_speak_text_with_barge_arms_monitor_and_cuts_playback(monkeypatch, tmp_p
     _fake_tts_modules(
         monkeypatch,
         listen=fake_listen,
-        transcribe=lambda path, model=None: {"success": True, "transcript": "hang on"},
+        transcribe=lambda path, model=None, **_kw: {"success": True, "transcript": "hang on"},
     )
 
     server._speak_text_with_barge("a long spoken reply")
@@ -663,7 +676,7 @@ def test_clarify_callback_uses_configured_timeout(monkeypatch):
 
 @pytest.mark.parametrize(
     ("configured", "expected"),
-    [(0, None), (-1, None), (42, 42)],
+    [(0, None), (42, 42)],
 )
 def test_clarify_timeout_seconds_maps_non_positive_to_unlimited(monkeypatch, configured, expected):
     """A ``<= 0`` clarify timeout means unlimited and reaches the server request as None

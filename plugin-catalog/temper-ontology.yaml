@@ -1,0 +1,15 @@
+name: temper-ontology
+repo: https://github.com/DjarinDin/temper-ontology
+sha: 5f2f034c2cdd7ce23ebe26512052dad632ba7bc1
+version: "1.0.1"
+description: "Load shared definitions from the active Hermes profile into each new session prompt after memory. Disclosure — adds one section of up to 4,000 characters to the system prompt of each new session, taken from memories/ONTOLOGY.yaml in the active profile, or from the file named in TEMPER_ONTOLOGY_PATH, which every profile started with that variable shares. That text goes to your model provider with each request. A longer file is skipped, with a warning in the log only. Installs PyYAML. The plugin makes no network calls, writes no files and starts no processes."
+maintainer: DjarinDin
+tier: community
+category: "general"
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/DjarinDin/temper-ontology#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

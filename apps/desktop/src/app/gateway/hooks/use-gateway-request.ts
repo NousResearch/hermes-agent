@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
   BACKEND_TRANSITION_MAX_MS,
   backendTransitionFor,
@@ -21,6 +21,7 @@ import {
 } from '@/store/gateway'
 import { type PrimaryGatewayRecoveryResult, recoverRegisteredPrimaryGateway } from '@/store/gateway-reconnect'
 import { probeLauncherTransition } from '@/store/launcher-transition'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState, setConnection } from '@/store/session'
 
 type DesktopConnection = Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['getConnection']>>
@@ -60,11 +61,11 @@ async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promi
       return { gateway: null, reauthError: null }
     }
 
-    setConnection(conn)
+    setConnection(conn, $activeGatewayProfile.get())
 
     const wsUrl = await withTimeout(
       resolveDesktopGatewayWsUrl(desktop, conn),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
+      RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
       'Timed out re-minting the gateway WebSocket URL'
     )
 

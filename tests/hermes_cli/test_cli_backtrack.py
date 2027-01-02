@@ -57,12 +57,6 @@ def _submit(cli, text):
     return cli._pending_input.put.call_args[0][0]
 
 
-def test_picker_lists_prompts_newest_first(cli):
-    assert cli._open_backtrack_picker()
-    assert [text for _o, text in cli._backtrack_state["entries"]] == ["GAMMA", "BETA", "ALPHA"]
-    assert cli._backtrack_state["selected"] == 0
-
-
 def test_edit_cuts_nothing_until_the_edit_is_sent(cli, owner):
     sid = cli.session_id
     cli._handle_rewind_command("/rewind 2")

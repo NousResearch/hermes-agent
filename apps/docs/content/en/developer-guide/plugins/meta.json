@@ -1,8 +1,11 @@
 {
   "title": "Plugins",
-  "pagesIndex": "index",
+  "pagesIndex": "sdk-guide",
   "pages": [
+    "sdk",
+    "index",
     "../plugin-llm-access",
+    "../skill-catalog-provider",
     "../observer-hooks",
     "../middleware",
     "../subagent-lifecycle-api",
@@ -20,6 +23,7 @@
     "../delegation-provider-plugin",
     "application-declarations",
     "catalog-submission",
+    "../agent-catalog-submission",
     "public-api"
   ]
 }

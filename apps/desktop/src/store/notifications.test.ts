@@ -1,17 +1,29 @@
 // @vitest-environment jsdom
 import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
+import { MAX_ERROR_TEXT_BYTES } from '@/lib/error-size'
 
-import { $notifications, clearNotifications, diskFullNotificationKey, isDiskFullErrorMessage, notifyError } from './notifications'
+import {
+  $notifications,
+  clearNotifications,
+  diskFullNotificationKey,
+  dismissNotification,
+  isDiskFullErrorMessage,
+  notify,
+  notifyError
+} from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
 import { $connection } from './session'
+import { providePortalPresentation } from './shell-presentation'
 
 const initialConnection = $connection.get()
 
 beforeEach(() => {
+  providePortalPresentation(atom(false))
   clearNotifications()
 })
 
@@ -40,6 +52,16 @@ test('gateway_auth_failed error is summarized as sign-in, with an Open Gateways 
   expect(action?.label).toBe(en.notifications.actions.openGateways)
   action?.onClick()
   expect($routeRequest.get()?.path).toBe('/settings?tab=gateway')
+})
+
+// A gateway re-auth crosses preload as a plain object (an Error's fields do not cross the bridge).
+test('a plain-object rejection with a message toasts that message, not the fallback', () => {
+  notifyError(
+    { message: 'Your remote gateway session has expired.', name: 'GatewayReauthRequiredError', needsOauthLogin: true },
+    'Request failed'
+  )
+
+  expect(lastMessage()).toBe('Your remote gateway session has expired.')
 })
 
 test('provider invalid_api_key error maps to the OpenAI summary and deep-links to Keys', () => {
@@ -246,17 +268,12 @@ test.each([
   [
     'GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: sk-pro...M3n4). Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Providers → API keys.',
     'VOICE_TOOLS_OPENAI_KEY'
-  ],
-  [
-    'Grok Voice: xAI rejected the API key (400: Incorrect API key provided). Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys.',
-    'XAI_API_KEY'
   ]
 ])('a rejected live-voice key keeps its sentence and opens its own key: %s', (message, key) => {
   notifyError(liveKeyRejection(message, key), 'Could not start voice chat')
 
   const toast = $notifications.get()[0]
   expect(toast?.message).toBe(message)
-  expect(`${toast?.message} ${toast?.detail ?? ''}`).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2')
   toast?.action?.onClick()
   expect($routeRequest.get()?.path).toBe(`/settings?tab=keys&key=${key}`)
 })
@@ -430,4 +447,123 @@ test('a typed transport failure is named by its kind, not by matching its text',
   notifyError(new GatewayTransportError('restarting', 'anything at all'), 'Could not create a new session')
 
   expect(lastMessage()).toBe(en.notifications.errors.gatewayRestarting)
+})
+
+const WRAPPER = "Error invoking remote method 'hermes:api': Error: "
+const wrappedErrorOf = (bytes: number) => WRAPPER + 'x'.repeat(bytes - WRAPPER.length)
+
+test.each([
+  ['just below', MAX_ERROR_TEXT_BYTES - 1],
+  ['at', MAX_ERROR_TEXT_BYTES]
+])('an error %s the size limit is unwrapped and kept in Details', (_, bytes) => {
+  const wire = wrappedErrorOf(bytes)
+  notifyError(new Error(wire), 'Could not save')
+
+  expect($notifications.get()[0]).toMatchObject({ message: 'Could not save', detail: wire.slice(WRAPPER.length) })
+})
+
+test.each([
+  ['just above the size limit', wrappedErrorOf(MAX_ERROR_TEXT_BYTES + 1)],
+  ['short enough in characters but not in bytes', 'é'.repeat(MAX_ERROR_TEXT_BYTES / 2 + 1)],
+  ['of 1 MB made of repeated wrappers', `${`${WRAPPER}a`.repeat(20_000)}\nx`],
+  ['too large that also names a storage code', `${wrappedErrorOf(MAX_ERROR_TEXT_BYTES)} {"code": "disk_full"}`]
+])('an error %s toasts one generic sentence and none of its text', (_, wire) => {
+  notifyError(new Error(wire), 'Could not save')
+  notifyError(wire, 'Could not save')
+  notifyError({ message: wire, name: 'GatewayReauthRequiredError', needsOauthLogin: true }, 'Could not save')
+
+  const shown = $notifications.get()
+  expect(shown).toHaveLength(3)
+
+  for (const toast of shown) {
+    expect(toast).toMatchObject({ title: 'Could not save', message: en.notifications.errors.tooLarge })
+    expect(toast.detail).toBeUndefined()
+    expect(toast.action).toBeUndefined()
+  }
+})
+
+// The redesign's toasts; the classic shell keeps every error until it is closed.
+const inRedesign = () => providePortalPresentation(atom(true))
+
+test('the same error again replaces itself and is counted; one that differs in anything stays its own', () => {
+  inRedesign()
+  const failure = { kind: 'error', message: 'Same thing', title: 'Oops' } as const
+  notify(failure)
+  notify({ ...failure, detail: 'another cause' })
+  notify(failure)
+  // Work that is lost waits; the same words about something harmless close. Neither takes the other's place.
+  notify({ ...failure, durationMs: 0 })
+  notify(failure)
+
+  expect($notifications.get().map(item => [item.detail, item.closesAfterMs === undefined, item.count])).toEqual([
+    [undefined, false, 3],
+    [undefined, true, undefined],
+    ['another cause', false, undefined]
+  ])
+
+  // Another agent, or another page, is another error, and Ask Hermes keeps each.
+  clearNotifications()
+  notify({ ...failure, owner: { connectionId: null, profile: 'one' } })
+  notify({ ...failure, owner: { connectionId: null, profile: 'two' } })
+  window.location.hash = '#/settings'
+  notify({ ...failure, owner: { connectionId: null, profile: 'two' } })
+  window.location.hash = ''
+  expect($notifications.get().map(item => [item.origin?.owner.profile, item.origin?.path])).toEqual([
+    ['two', '/settings'],
+    ['two', '/'],
+    ['one', '/']
+  ])
+})
+
+test.each(['action', 'secondaryAction', 'onDismiss'] as const)(
+  'two agents or chats that report the same keep their own %s; only a shared id replaces',
+  callback => {
+    inRedesign()
+    const ran: string[] = []
+
+    const report = (who: string, id?: string) => {
+      const run = () => void ran.push(who)
+
+      return notify({
+        id,
+        kind: 'error',
+        message: 'Restart failed',
+        [callback]: callback === 'onDismiss' ? run : { label: 'Retry', onClick: run }
+      })
+    }
+
+    report('first')
+    report('second')
+
+    for (const item of $notifications.get()) {
+      if (callback === 'onDismiss') {
+        dismissNotification(item.id)
+      } else {
+        item[callback]?.onClick()
+      }
+    }
+
+    expect(ran).toEqual(['second', 'first'])
+
+    clearNotifications()
+    report('first', 'restart')
+    report('second', 'restart')
+    expect($notifications.get()).toHaveLength(1)
+  }
+)
+
+test.each([
+  ['a full disk', 'write failed: No space left on device'],
+  ['a sign-in', '401: {"detail":"expired"}'],
+  ['a payment', '402: {"detail":"no credits"}'],
+  ['a missing model', 'No inference provider configured. Run `hermes model`.']
+])('%s waits for the person however it was raised', (_, message) => {
+  inRedesign()
+  vi.useFakeTimers()
+  notify({ durationMs: 5_000, kind: 'warning', message })
+  notifyError(new Error(message), 'Could not send')
+  vi.advanceTimersByTime(120_000)
+  vi.useRealTimers()
+
+  expect($notifications.get().map(item => item.closesAfterMs)).toEqual([undefined, undefined])
 })

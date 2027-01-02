@@ -8,8 +8,100 @@ require, and that the phrase detector fires on the expected error bodies.
 
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _strip_images_from_messages,
+    _undecodable_inline_image,
     strip_images_for_rejecting_model,
 )
+
+
+def test_corrupt_retry_keeps_decodable_siblings_and_remote_images():
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    png = BytesIO()
+    Image.new("RGB", (32, 32), "purple").save(png, format="PNG")
+    url = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+    good = {"type": "image_url", "image_url": {"url": url}}
+    remote = {"type": "input_image", "image_url": "https://example.org/image.png"}
+    bad = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "YmFk"}}
+    text = {"type": "text", "text": "What color?"}
+    empty = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
+    malformed = {"type": "input_image", "image_url": url.replace(",", ",!")}
+    wrapped = {"type": "input_image", "image_url": url[:35] + "\r\n" + url[35:].rstrip("=")}
+    blanks = [{"type": "image_url", "image_url": {"url": ""}}, {"type": "input_image", "image_url": " "}]
+    messages = [{"role": "user", "content": [text, good, bad, empty, malformed, remote, wrapped, *blanks]}]
+    assert _looks_like_corrupt_image_rejection("input_image image_url unsupported image format: unknown")
+    from agent.status_output import StatusOutputMixin
+    from agent.turn_recovery import _strip_request_images_and_retry
+
+    assert _looks_like_corrupt_image_rejection("You uploaded an unsupported image. Please make sure")
+    status = StatusOutputMixin()
+    status.log_prefix = ""
+    status.suppress_status_output = True
+    messages.append({"role": "tool", "tool_call_id": "photo", "content": [bad]})
+    assert _strip_request_images_and_retry(status, messages)
+    assert messages[1]["tool_call_id"] == "photo" and isinstance(messages[1]["content"], str)
+    assert messages[0]["content"] == [text, good, remote, wrapped]
+    assert not _strip_images_from_messages(messages, only=_undecodable_inline_image)
+    assert _strip_request_images_and_retry(status, messages)
+    assert messages[0]["content"] == [text]
+    assert not _strip_request_images_and_retry(status, messages)
+
+
+def test_animation_inspection_budget_is_not_a_decode_failure():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from tools.vision_tools_image_prep import _validate_raster_image_decodable
+
+    animation = BytesIO()
+    frames = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
+    frames[0].save(animation, format="GIF", save_all=True, append_images=frames[1:])
+    for limits in ({"max_frames": 1}, {"max_pixels": 64}):
+        assert _validate_raster_image_decodable(animation, **limits)
+        assert _validate_raster_image_decodable(animation, allow_inconclusive=True, **limits) is None
+
+
+def test_valid_heic_and_oversized_images_are_not_damaged_and_heic_goes_before_good_png():
+    """HEIC and images over Pillow's pixel guard are valid; a provider that refuses HEIC must not cost the PNG."""
+    import base64
+    from io import BytesIO
+
+    import pytest
+    from PIL import Image
+
+    from agent.status_output import StatusOutputMixin
+    from agent.turn_recovery import _strip_request_images_and_retry
+
+    pillow_heif = pytest.importorskip("pillow_heif")
+
+    def part(raw, mime):
+        return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(raw).decode()}"}}
+
+    heic, png, huge = BytesIO(), BytesIO(), BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (64, 64), "red")).save(heic)
+    Image.new("RGB", (32, 32), "purple").save(png, format="PNG")
+    Image.new("1", (14000, 14000)).save(huge, format="PNG")
+    heic_part, png_part = part(heic.getvalue(), "image/heic"), part(png.getvalue(), "image/png")
+    huge_part, bad = part(huge.getvalue(), "image/png"), part(b"bad", "image/png")
+    status = StatusOutputMixin()
+    status.log_prefix, status.suppress_status_output = "", True
+    messages = [{"role": "user", "content": [heic_part, huge_part, png_part, bad]}]
+
+    openers = dict(Image.OPEN), list(Image.ID)
+    for name in [n for n in Image.OPEN if n in {"HEIF", "HEIC"}]:  # another test may have registered it
+        Image.OPEN.pop(name)
+        Image.ID.remove(name)
+    try:
+        assert _strip_request_images_and_retry(status, messages)
+        assert messages[0]["content"] == [heic_part, huge_part, png_part]
+        assert _strip_request_images_and_retry(status, messages)
+        assert messages[0]["content"] == [huge_part, png_part]
+    finally:
+        Image.OPEN.clear(), Image.OPEN.update(openers[0])
+        Image.ID[:] = openers[1]
 
 
 class TestStripImagesPreservesAlternation:
@@ -26,8 +118,6 @@ class TestStripImagesPreservesAlternation:
             {"role": "user", "content": "hello"},
             {"role": "assistant", "content": "hi"},
         ]
-
-
 
 
     def test_tool_message_with_all_images_replaced_not_deleted(self):
@@ -134,36 +224,6 @@ class TestStripImagesPreservesAlternation:
         assert len(msgs) == 2
         assert msgs[-1]["role"] == "assistant"
 
-    def test_multiple_tool_messages_all_preserved(self):
-        """Parallel tool calls: each tool_call_id must retain a paired message."""
-        msgs = [
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}},
-                    {"id": "c2", "type": "function", "function": {"name": "x", "arguments": "{}"}},
-                ],
-            },
-            {
-                "role": "tool",
-                "tool_call_id": "c1",
-                "content": [{"type": "image_url", "image_url": {}}],
-            },
-            {
-                "role": "tool",
-                "tool_call_id": "c2",
-                "content": [{"type": "image_url", "image_url": {}}],
-            },
-        ]
-        changed = _strip_images_from_messages(msgs)
-        assert changed is True
-        tool_msgs = [m for m in msgs if m.get("role") == "tool"]
-        assert len(tool_msgs) == 2
-        assert {m["tool_call_id"] for m in tool_msgs} == {"c1", "c2"}
-
-
-
 
 class TestImageRejectionPhraseIsolation:
     """The image-rejection phrase list must NOT false-match on other
@@ -198,7 +258,6 @@ class TestImageRejectionPhraseIsolation:
             assert self._matches(body) is False, f"false positive on: {body}"
 
 
-
     def test_real_image_rejection_bodies_trip(self):
         """Positive cases — real-world error wordings that should trigger."""
         bodies = [
@@ -223,85 +282,6 @@ class TestImageRejectionPhraseIsolation:
         ]
         for body in bodies:
             assert self._matches(body) is True, f"false negative on: {body}"
-
-
-class TestStripImagesDropsStaleApiContent:
-    """Generic helper contract: a rewritten row drops its ``api_content`` sidecar.
-
-    ``api_content`` is the byte-stability sidecar: it holds the exact bytes
-    previously sent for a message, and the next turn substitutes it back into
-    ``content``. When a caller rewrites a PERSISTED row, the sidecar must go with
-    it or the next turn replays the images the strip just removed. The current
-    callers only pass per-call clones (``api_messages``), where dropping the
-    sidecar is a no-op — the contract is kept for any caller that does not.
-
-    Same contract the other content-rewrite paths follow (stale-confirmation
-    redaction in ``replay_cleanup``, compression rewrites, merge-into-tail):
-    "the cost is one cache boundary miss, never wrong content".
-    """
-
-    @staticmethod
-    def _wire(msg):
-        """What the next turn actually sends for this history message."""
-        from agent.turn_context import substitute_api_content
-
-        api_msg = msg.copy()
-        substitute_api_content(api_msg)
-        return api_msg["content"]
-
-    def _image_msg(self, sidecar="look<IMAGE BYTES SENT LAST TURN>"):
-        return {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "look"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-            ],
-            "api_content": sidecar,
-        }
-
-    def test_stripped_message_loses_its_sidecar(self):
-        msgs = [self._image_msg()]
-        assert _strip_images_from_messages(msgs) is True
-        assert "api_content" not in msgs[0]
-
-    def test_next_turn_does_not_resend_the_stripped_images(self):
-        msgs = [self._image_msg()]
-        _strip_images_from_messages(msgs)
-
-        wire = self._wire(msgs[0])
-        assert "IMAGE BYTES" not in str(wire), (
-            "the stale sidecar replayed the images the strip removed"
-        )
-        assert wire == [{"type": "text", "text": "look"}]
-
-    def test_tool_placeholder_message_also_loses_its_sidecar(self):
-        """An image-only tool result becomes a placeholder — same rewrite."""
-        msgs = [
-            {
-                "role": "tool",
-                "tool_call_id": "call_1",
-                "content": [{"type": "image_url", "image_url": {"url": "x"}}],
-                "api_content": "<SCREENSHOT BYTES>",
-            }
-        ]
-        assert _strip_images_from_messages(msgs) is True
-        assert "api_content" not in msgs[0]
-        assert "image content removed" in msgs[0]["content"]
-
-    def test_untouched_messages_keep_their_sidecar(self):
-        """Only rewritten messages pay the cache boundary — not the whole prefix."""
-        msgs = [
-            {
-                "role": "user",
-                "content": [{"type": "text", "text": "no images here"}],
-                "api_content": "no images here<injected ctx>",
-            },
-            self._image_msg(),
-        ]
-        _strip_images_from_messages(msgs)
-
-        assert msgs[0]["api_content"] == "no images here<injected ctx>"
-        assert "api_content" not in msgs[1]
 
 
 class TestRejectionNeverReachesPersistedHistory:

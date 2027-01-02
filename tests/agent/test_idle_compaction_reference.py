@@ -17,12 +17,67 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from unittest.mock import patch
 
-from agent.turn_context_compaction import idle_reference_timestamp
-from tests.agent.test_idle_compaction_lock_and_guards import _prep_idle_agent, _run_prologue
+from agent.compaction.turn.preflight_flow import idle_reference_timestamp
+from agent.turn_context import build_turn_context
+from tests.agent.test_compression_concurrent_fork import _build_agent_with_db
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
 
+
+def _prep_idle_agent(db, session_id: str, *, idle_after: int = 60,
+                     idle_gap: float = 3600.0):
+    """Real AIAgent (mock compressor) primed so the idle trigger is eligible."""
+    agent = _build_agent_with_db(db, session_id)
+    agent.persistence = db  # the handle is the agent's store and its storage interface
+    agent.compression_enabled = True
+    agent.compression_idle_compact_after_seconds = idle_after
+    agent._last_activity_ts = time.time() - idle_gap
+    # The idle block reads these from the compressor; give the MagicMock real
+    # numbers so the floor computation and the preflight gate behave.
+    agent.context_compressor.threshold_tokens = 100_000
+    agent.context_compressor.summary_target_ratio = 0.20
+    agent.context_compressor.protect_first_n = 2
+    agent.context_compressor.protect_last_n = 2
+    agent.context_compressor.awaiting_real_usage_after_compression = False
+    # No active failure cooldown unless a test installs one.
+    agent.context_compressor.get_active_compression_failure_cooldown = (
+        lambda *a, **k: None
+    )
+    agent._cached_system_prompt = "SYSTEM"
+    return agent
+
+
+def _run_prologue(agent, history, user_message="hello again",
+                  rough_tokens: int = 999_999):
+    """Invoke ``build_turn_context`` the way ``conversation_loop`` does.
+
+    The token-threshold preflight gate is pinned False so these tests
+    exercise the IDLE trigger in isolation (the preflight path has its own
+    coverage in ``test_turn_context.py``). ``rough_tokens`` pins the estimate
+    that the idle floor is compared against.
+    """
+    with patch("agent.auxiliary_client.set_runtime_main", lambda *a, **k: None), \
+         patch("agent.turn_context._should_run_preflight_estimate",
+               return_value=False), \
+         patch("agent.turn_context.estimate_request_tokens_rough",
+               return_value=rough_tokens):
+        return build_turn_context(
+            agent=agent,
+            user_message=user_message,
+            system_message=None,
+            conversation_history=history,
+            task_id=None,
+            stream_callback=None,
+            persist_user_message=None,
+            restore_or_build_system_prompt=lambda *a, **k: None,
+            install_safe_stdio=lambda: None,
+            sanitize_surrogates=lambda s: s,
+            summarize_user_message_for_log=lambda s: str(s),
+            set_session_context=lambda _sid: None,
+            set_current_write_origin=lambda _o: None,
+        )
 
 
 def _assert_fired_once(compress) -> None:
@@ -45,14 +100,6 @@ def _timed_history(last_ts: float, n: int = 20) -> list:
 
 class TestIdleReferenceTimestamp:
 
-    def test_newest_row_before_the_current_turn(self):
-        msgs = [{"role": "user", "timestamp": 100.0}, {"role": "assistant", "timestamp": 250.0},
-                {"role": "tool", "timestamp": 200.0}, {"role": "user", "timestamp": 9_999.0}]
-        assert idle_reference_timestamp(msgs, 3) == 250.0
-
-    def test_current_turn_user_message_is_excluded(self):
-        msgs = [{"role": "assistant", "timestamp": 100.0}, {"role": "user", "timestamp": 5_000.0}]
-        assert idle_reference_timestamp(msgs, 1) == 100.0
 
     def test_none_without_usable_timestamps(self):
         msgs = [{"role": "user"}, {"role": "assistant", "timestamp": None},
@@ -81,16 +128,6 @@ def test_fires_after_turn_lease_restamps_the_activity_clock(tmp_path: Path) -> N
     assert time.time() - agent._last_activity_ts < 5
 
     _run_prologue(agent, _timed_history(time.time() - 3600))
-
-    _assert_fired_once(agent.context_compressor.compress)
-
-
-def test_fires_on_a_rebuilt_agent(tmp_path: Path) -> None:
-    """Cache eviction / restart: a new agent's clock starts at construction time."""
-    agent = _fresh(tmp_path, "IDLE_REBUILT")
-    agent._last_activity_ts = time.time()  # construction-time default
-
-    _run_prologue(agent, _timed_history(time.time() - 7200))
 
     _assert_fired_once(agent.context_compressor.compress)
 

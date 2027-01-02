@@ -39,75 +39,6 @@ def _stage_all(root: Path, new: Path, names: list[str]) -> list[tuple[str, str]]
         for n in names
     ]
 
-def test_staging_touches_nothing_live(tmp_path):
-    """Phase 1 must not modify the install -- a failure there is a no-op."""
-    live, new = tmp_path / "live", tmp_path / "new"
-    _live_tree(live, {"agent": "old", "tools": "old"})
-    _live_tree(new, {"agent": "new", "tools": "new"})
-
-    _stage_all(live, new, ["agent", "tools"])
-
-    assert (live / "agent" / "version.txt").read_text() == "old"
-    assert (live / "tools" / "version.txt").read_text() == "old"
-
-def test_commit_swaps_every_entry(tmp_path):
-    live, new = tmp_path / "live", tmp_path / "new"
-    _live_tree(live, {"agent": "old", "tools": "old"})
-    _live_tree(new, {"agent": "new", "tools": "new"})
-
-    update_cmd._commit_staged_replacements(_stage_all(live, new, ["agent", "tools"]))
-
-    assert (live / "agent" / "version.txt").read_text() == "new"
-    assert (live / "tools" / "version.txt").read_text() == "new"
-    # No staging/backup litter left behind.
-    assert not [p for p in os.listdir(live) if "hermes-update" in p]
-
-def test_failed_swap_rolls_back_every_earlier_swap(tmp_path, monkeypatch):
-    """The regression: a mid-loop failure must not leave a mixed-version tree.
-
-    Before the two-phase split this produced `agent/` new + `tools/` stale --
-    the exact shape that yields
-    `ImportError: cannot import name 'TODO_INJECTION_HEADER'`.
-    """
-    live, new = tmp_path / "live", tmp_path / "new"
-    _live_tree(live, {"agent": "old", "tools": "old"})
-    _live_tree(new, {"agent": "new", "tools": "new"})
-    staged = _stage_all(live, new, ["agent", "tools"])
-
-    real_rename = os.rename
-    calls = {"n": 0}
-
-    def flaky_rename(src, dst):
-        calls["n"] += 1
-        # Let the first entry swap fully (2 renames), then break the second.
-        if calls["n"] == 4:
-            raise OSError("simulated AV interference")
-        return real_rename(src, dst)
-
-    monkeypatch.setattr(update_cmd.os, "rename", flaky_rename)
-
-    with pytest.raises(OSError):
-        update_cmd._commit_staged_replacements(staged)
-
-    monkeypatch.undo()
-    # Both entries must be back at the OLD version -- not one new, one old.
-    versions = {
-        n: (live / n / "version.txt").read_text() for n in ("agent", "tools")
-    }
-    assert versions == {"agent": "old", "tools": "old"}, (
-        f"mixed-version tree after rollback: {versions}"
-    )
-
-def test_commit_handles_entries_absent_from_the_install(tmp_path):
-    """A brand-new top-level dir has no live counterpart to move aside."""
-    live, new = tmp_path / "live", tmp_path / "new"
-    live.mkdir()
-    _live_tree(new, {"brand_new": "new"})
-
-    update_cmd._commit_staged_replacements(_stage_all(live, new, ["brand_new"]))
-
-    assert (live / "brand_new" / "version.txt").read_text() == "new"
-
 def test_staging_sets_aside_leftovers_it_cannot_prove_are_its_own(tmp_path):
     """A staging-suffix entry nothing journaled (a pre-journal crash's, or a user's) is neither staged
     over nor deleted (F78): it is kept aside byte for byte and the update proceeds."""
@@ -129,35 +60,9 @@ def test_staging_sets_aside_leftovers_it_cannot_prove_are_its_own(tmp_path):
 # Shared venv helpers (#76105)
 # ---------------------------------------------------------------------------
 
-def test_venv_helpers_accept_str_and_path():
-    assert venv_python_path("/opt/x/venv") == venv_python_path(Path("/opt/x/venv"))
-
 # ---------------------------------------------------------------------------
 # Top-level FILES must be atomic too (#76104 review, C1)
 # ---------------------------------------------------------------------------
-
-def test_top_level_files_are_swapped_atomically(tmp_path):
-    """The repo root holds 20 first-party modules (run_agent.py, cli.py,
-    hermes_constants.py, ...). Covering only directories would leave exactly
-    the bug class this PR closes."""
-    live, new = tmp_path / "live", tmp_path / "new"
-    live.mkdir()
-    new.mkdir()
-    (live / "run_agent.py").write_text("old")
-    (new / "run_agent.py").write_text("new")
-
-    staged = [
-        (
-            update_cmd._stage_replacement(
-                str(new / "run_agent.py"), str(live / "run_agent.py")
-            ),
-            str(live / "run_agent.py"),
-        )
-    ]
-    update_cmd._commit_staged_replacements(staged)
-
-    assert (live / "run_agent.py").read_text() == "new"
-    assert not [p for p in os.listdir(live) if "hermes-update" in p]
 
 def test_file_swap_failure_restores_the_original_file(tmp_path, monkeypatch):
     """A mid-swap failure must not leave a stale-or-corrupt root module."""

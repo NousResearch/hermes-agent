@@ -1,14 +1,29 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $backgroundStatusBySession, reconcileBackgroundProcesses } from '@/store/composer-status'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
+import {
+  $backgroundStatusBySession,
+  dismissBackgroundProcess,
+  reconcileBackgroundProcesses
+} from '@/store/composer-status'
+import { $shellChoice } from '@/store/shell-variant'
+
+import { $terminalTakeover } from '../store'
 
 import {
   registerAgentTerminalWriter,
   syncAgentTerminalSnapshot,
   writeAgentTerminalChunk
 } from './agent-terminal-stream'
-import { $activeTerminalId, $terminals, closeTerminal, openAgentTerminal } from './terminals'
+import {
+  $activeTerminalId,
+  $terminals,
+  closeAgentTerminalByProc,
+  closeTerminal,
+  openAgentTerminal
+} from './terminals'
 import { useAgentTerminal } from './use-agent-terminal'
 import { TerminalWorkspace } from './workspace'
 
@@ -76,18 +91,85 @@ vi.mock('./instance', () => ({
   TerminalInstance: () => null
 }))
 
+const showTerminal = () => $layoutTree.set(group(['terminal'], { active: 'terminal', id: 'terminal-zone' }))
+const hideTerminal = () =>
+  $layoutTree.set(group(['terminal'], { active: 'terminal', id: 'terminal-zone', minimized: true }))
+
+beforeEach(() => {
+  // The portal shell reads the layout tree's truth; pin it so the takeover
+  // preference cannot stand in for real pane visibility here.
+  $shellChoice.set(true)
+})
+
 afterEach(() => {
   cleanup()
+  $layoutTree.set(null)
+  $shellChoice.set(null)
   $terminals.set([])
   $activeTerminalId.set(null)
   $backgroundStatusBySession.set({})
+  $terminalTakeover.set(false)
   screens.clear()
-  Reflect.deleteProperty(document, 'fonts')
+  Reflect.deleteProperty(globalThis.document, 'fonts')
 })
 
 describe('quiet agent terminal recovery', () => {
+  it('keeps the last snapshot of an open agent tab when the job finishes while hidden', async () => {
+    Object.defineProperty(globalThis.document, 'fonts', {
+      configurable: true,
+      value: { load: vi.fn().mockResolvedValue([]) }
+    })
+    const proc = { command: 'build', output_tail: 'start\r\n', session_id: 'hidden-job', status: 'running' }
+    showTerminal()
+    reconcileBackgroundProcesses('hidden-chat', [proc])
+    render(<TerminalWorkspace onAddSelectionToChat={() => {}} />)
+    await waitFor(() => expect(screens.get(proc.session_id)?.join('')).toContain('start'))
+
+    hideTerminal()
+    act(() => {
+      reconcileBackgroundProcesses('hidden-chat', [
+        { ...proc, exit_code: 0, output_tail: 'start\r\ndone\r\n', status: 'exited' }
+      ])
+    })
+    act(() => dismissBackgroundProcess('hidden-chat', proc.session_id))
+    showTerminal()
+    // Again after reveal: the completion snapshot must not print twice.
+    expect(screens.get(proc.session_id)?.join('')).toBe('$ build\r\nstart\r\ndone\r\n')
+  })
+
+  it('creates a tab for a job that started while hidden only once the pane is revealed', () => {
+    hideTerminal()
+    reconcileBackgroundProcesses('late-chat', [
+      { command: 'serve', output_tail: '', session_id: 'late-proc', status: 'running' }
+    ])
+    render(<TerminalWorkspace onAddSelectionToChat={() => {}} />)
+
+    expect($terminals.get().some(tab => tab.procId === 'late-proc')).toBe(false)
+
+    act(() => showTerminal())
+    expect($terminals.get().some(tab => tab.procId === 'late-proc')).toBe(true)
+  })
+
+  it('remembers a terminal.close for a job that never had a tab', () => {
+    hideTerminal()
+    reconcileBackgroundProcesses('evt-chat', [
+      { command: 'tail', output_tail: '', session_id: 'evt-proc', status: 'running' }
+    ])
+    render(<TerminalWorkspace onAddSelectionToChat={() => {}} />)
+    expect($terminals.get().some(tab => tab.procId === 'evt-proc')).toBe(false)
+
+    expect(closeAgentTerminalByProc('evt-proc')).toBe(false)
+
+    act(() => showTerminal())
+    expect($terminals.get().some(tab => tab.procId === 'evt-proc')).toBe(false)
+
+    // The status-stack row is still the explicit door back in.
+    act(() => openAgentTerminal('evt-proc', 'tail'))
+    expect($terminals.get().some(tab => tab.procId === 'evt-proc')).toBe(true)
+  })
+
   it('reopens an evicted tab from an unchanged registry exactly once while other writers remain mounted', async () => {
-    Object.defineProperty(document, 'fonts', {
+    Object.defineProperty(globalThis.document, 'fonts', {
       configurable: true,
       value: { load: vi.fn().mockResolvedValue([]) }
     })
@@ -102,6 +184,8 @@ describe('quiet agent terminal recovery', () => {
     const background = $backgroundStatusBySession.get()
     const target = procs[25]!
     const expected = `$ ${target.command}\r\n${target.output_tail}`
+    showTerminal()
+    $terminalTakeover.set(true)
 
     render(<TerminalWorkspace onAddSelectionToChat={() => {}} />)
     await waitFor(() => expect(screens.size).toBe(26))

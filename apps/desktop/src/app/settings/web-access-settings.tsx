@@ -352,6 +352,7 @@ function WebAccessForm({ queryKey, readAt, status, w }: FormProps): ReactElement
         description={stage ? <StartProgress elapsed={elapsed} stage={stage} w={w} /> : describe(phase, status, w)}
         title={phase === 'serving' ? <ExternalLink href={url} native showExternalIcon>{url}</ExternalLink> : url || w.title}
       />
+      <LanMovedNotice status={status} w={w} />
       <MultiAccountNotice status={status} w={w} />
     </>
   )
@@ -402,11 +403,31 @@ function WebAccessSectionFrame({
   )
 }
 
-type MultiAccountProps = { status: WebAccessStatus; w: WebAccessTranslations }
+type NoticeProps = { status: WebAccessStatus; w: WebAccessTranslations }
+
+/** The router gave this computer another address since sign-in was registered: a phone that opens the
+ *  new one is refused by the account page, which cannot say why. Start registers the new address. */
+function LanMovedNotice({ status, w }: NoticeProps): ReactElement | null {
+  if (!status.lost_lan_origin) {
+    return null
+  }
+
+  return (
+    <ListRow
+      description={w.lanMoved(status.lost_lan_origin)}
+      title={
+        <Pill tone="warn">
+          <AlertTriangle />
+          {w.lanMovedTitle}
+        </Pill>
+      }
+    />
+  )
+}
 
 /** The served sign-in can let in more than one account, and every one of them acts as the owner. It
  *  follows what the gateway serves now, so a saved Stop a running chat held off keeps the warning. */
-function MultiAccountNotice({ status, w }: MultiAccountProps): ReactElement | null {
+function MultiAccountNotice({ status, w }: NoticeProps): ReactElement | null {
   const providers = status.gateway.multi_account_sign_in ?? []
 
   if (status.gateway.state !== 'serving' || providers.length === 0) {

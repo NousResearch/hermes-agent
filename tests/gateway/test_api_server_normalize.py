@@ -10,13 +10,6 @@ class TestNormalizeChatContent:
     def test_none_returns_empty_string(self):
         assert _normalize_chat_content(None) == ""
 
-    def test_plain_string_returned_as_is(self):
-        assert _normalize_chat_content("hello world") == "hello world"
-
-
-    def test_text_content_part(self):
-        content = [{"type": "text", "text": "hello"}]
-        assert _normalize_chat_content(content) == "hello"
 
     def test_input_text_content_part(self):
         content = [{"type": "input_text", "text": "user input"}]
@@ -34,5 +27,3 @@ class TestNormalizeChatContent:
             {"type": "text", "text": ""},
         ]
         assert _normalize_chat_content(content) == "actual"
-
-

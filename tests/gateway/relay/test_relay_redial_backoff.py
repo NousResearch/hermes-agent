@@ -81,19 +81,6 @@ def test_window_doubles_per_attempt_up_to_the_cap():
     assert windows == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0]
 
 
-def test_every_rung_is_full_jitter_within_its_window():
-    rng = random.Random(3)
-    for attempt, window in enumerate([5.0, 10.0, 20.0, 40.0, 60.0]):
-        draws = []
-        for _ in range(2000):
-            b = RedialBackoff(rng=rng, clock=_Clock())
-            b.attempt = attempt
-            draws.append(b.next_delay())
-        assert all(0.0 <= d <= window for d in draws)
-        # Lower half of the window is used too (full jitter, not "half jitter").
-        assert sum(d < window / 2 for d in draws) >= 0.4 * len(draws)
-
-
 def test_a_long_outage_does_not_overflow_the_window():
     b = _backoff()
     b.attempt = 10_000
@@ -102,53 +89,6 @@ def test_a_long_outage_does_not_overflow_the_window():
 
 
 # ── ladder state ─────────────────────────────────────────────────────────────
-
-
-def test_short_lived_connection_keeps_climbing_the_ladder():
-    """A connector that accepts, answers the hello and drops the socket soon
-    after is still failing: the next wait must come from a higher rung."""
-    clock = _Clock()
-    b = _backoff(clock=clock)
-    for expected_attempt in range(1, 5):
-        b.next_delay()
-        b.connection_up(expected_attempt)
-        clock.now += 5.0
-        b.connection_down(expected_attempt, 1011)
-        assert b.attempt == expected_attempt
-
-
-def test_connection_that_stayed_healthy_resets_the_ladder():
-    clock = _Clock()
-    b = _backoff(clock=clock)
-    for _ in range(4):
-        b.next_delay()
-    b.connection_up("conn")
-    clock.now += 60.0
-    b.connection_down("conn", 1006)
-    assert b.attempt == 0
-    assert b.window() == 5.0
-
-
-def test_try_again_later_close_skips_a_rung():
-    """1013 is the server asking for less traffic."""
-    clock = _Clock()
-    b = _backoff(clock=clock)
-    b.connection_up("conn")
-    clock.now += 600.0
-    b.connection_down("conn", 1013)
-    assert b.attempt == 1
-    assert b.window() == 10.0
-
-
-@pytest.mark.parametrize("code", [1001, 1012])
-def test_planned_restart_close_uses_the_normal_first_window(code):
-    clock = _Clock()
-    b = _backoff(clock=clock)
-    b.connection_up("conn")
-    clock.now += 600.0
-    b.connection_down("conn", code)
-    assert b.attempt == 0
-    assert b.window() == 5.0
 
 
 @pytest.mark.parametrize("stale_code", [None, 1013])

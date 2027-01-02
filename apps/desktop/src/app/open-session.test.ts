@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const focusOpenSession = vi.fn()
+let botChatScopes: Record<string, unknown> = {}
+let knownOwner: undefined | { connectionId: string; profile: string; targetProfile?: string }
 const frontMainIfSelected = vi.fn((storedSessionId: string) => false)
 const openSessionTile = vi.fn()
 const reuseBlankDraftTile = vi.fn()
@@ -16,9 +18,13 @@ const workspaceIsPageGet = vi.fn(() => false)
 const noteSessionVisit = vi.fn()
 const focusedSession = { id: null as null | string }
 
-vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => true }))
+const canOpenSessionOwner = vi.fn(() => true)
+
+vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => canOpenSessionOwner() }))
 vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: { get: () => focusedSession.id } }))
 vi.mock('./shell/session-history', () => ({ noteSessionVisit: (...args: unknown[]) => noteSessionVisit(...args) }))
+
+vi.mock('@/store/session-states/chat-splits', () => ({ focusSidebarSession: vi.fn() }))
 
 vi.mock('@/store/session-states', () => ({
   focusedSessionNeedsRoute: (focused: 'main' | 'tile' | null, workspaceIsPage: boolean) =>
@@ -26,6 +32,8 @@ vi.mock('@/store/session-states', () => ({
   focusedSessionWorkspaceScope: () => focusedSessionWorkspaceScope(),
   focusOpenSession: (...args: unknown[]) => focusOpenSession(...args),
   frontMainIfSelected: (storedSessionId: string) => frontMainIfSelected(storedSessionId),
+  $botChatScopes: { get: () => botChatScopes },
+  knownOwnerForSession: () => knownOwner,
   openSessionTile: (...args: unknown[]) => openSessionTile(...args),
   reuseBlankDraftTile: (...args: unknown[]) => reuseBlankDraftTile(...args),
   setSessionTileWorkspaceScope: (...args: unknown[]) => setSessionTileWorkspaceScope(...args)
@@ -43,9 +51,10 @@ vi.mock('./routes', () => ({
 
 import { $activeSessionId, $selectedStoredSessionId, $sessionResumeRequest } from '@/store/session'
 import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/session-open-intent'
+import { focusSidebarSession } from '@/store/session-states/chat-splits'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
+import { openChatOfClosedPage, openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
 
 describe('openSessionIntentFromModifiers', () => {
   it('defaults to in-place', () => {
@@ -93,6 +102,19 @@ describe('openSession', () => {
     $sessionResumeRequest.set(null)
     noteSessionVisit.mockReset()
     focusedSession.id = null
+  })
+
+  it('records a sidebar replacement as a tab visit without navigating the main chat', () => {
+    focusedSession.id = 'previous'
+    vi.mocked(focusSidebarSession).mockReturnValueOnce('tile')
+
+    openSession('next', navigate, 'sidebar')
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 'next', { workspaceMode: 'sessions' }, {
+      before: 'previous',
+      focused: 'tile'
+    })
   })
 
   it('in-place focuses an existing tile and records that visit', () => {
@@ -338,6 +360,21 @@ describe('openSession', () => {
     $shellChoice.set(null)
   })
 
+  it('pops a same-id twin out of classic, but refuses it in this window', () => {
+    $shellChoice.set(false)
+    canOpenSessionOwner.mockReturnValue(false)
+
+    try {
+      openSession('s1', navigate, 'window')
+      expect(openSessionInNewWindow).toHaveBeenCalledOnce()
+      openSession('s1', navigate, 'tab')
+      expect(focusOpenSession).not.toHaveBeenCalled()
+    } finally {
+      canOpenSessionOwner.mockReturnValue(true)
+      $shellChoice.set(null)
+    }
+  })
+
   it('window falls back to a tab when pop-out is unavailable', () => {
     canOpenSessionWindow.mockReturnValue(false)
     focusOpenSession.mockReturnValue(null)
@@ -375,5 +412,33 @@ describe('openSession marks a chat the person opened', () => {
     openSession('s1', navigate, 'window')
     expect(openSessionInNewWindow).toHaveBeenCalledWith('s1', { ownerRoute: undefined })
     expect(currentUserSessionOpen()).toBe(before)
+  })
+})
+
+describe('openChatOfClosedPage', () => {
+  const alpha = { connectionId: 'm1', profile: 'alpha', targetProfile: 'alpha' }
+  const beta = { connectionId: 'm1', profile: 'beta', targetProfile: 'beta' }
+
+  function reopen(targetProfile?: string) {
+    const navigate = vi.fn()
+    openChatOfClosedPage({ chat: 's1', inView: false, machine: 'm1', profile: 'beta', targetProfile }, navigate)
+
+    return { route: $sessionResumeRequest.get()?.ownerRoute, to: JSON.stringify(navigate.mock.calls) }
+  }
+
+  it('opens the chat of the page\u2019s own agent, whatever is known of another one with that id', () => {
+    knownOwner = alpha
+    botChatScopes = { s1: { ownerRoute: alpha, workspaceMode: 'bots' } }
+
+    const { route, to } = reopen()
+    expect(route).toEqual(beta)
+    expect(to).not.toContain('alpha')
+  })
+
+  it('keeps the route of an agent that has another name on its machine', () => {
+    knownOwner = { ...beta, targetProfile: 'ceo' }
+    botChatScopes = {}
+
+    expect(reopen('ceo').route).toEqual(knownOwner)
   })
 })

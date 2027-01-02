@@ -1,11 +1,18 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PortalStatusBarItems } from '@/app/redesign/portal-status-bar'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
+import { group } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import type * as DesktopFs from '@/lib/desktop-fs'
+import {
+  $overviewContributions,
+  publishOverviewContribution,
+  unpublishOverviewContribution
+} from '@/store/overview-contributions'
 import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
 
@@ -136,6 +143,89 @@ describe('useWorkspaceStatusbarItem', () => {
     expect(setActiveProject).toHaveBeenCalledWith('proj-2')
   })
 
+  it("sets the group chat's own folder with one in front, never the private chat's behind it", async () => {
+    const room = 'plugin-workspace:hermes-bots:group:atlas'
+    const privateChange = vi.fn(async () => {})
+    const change = vi.fn(async (_cwd: string) => {})
+    const previousTree = $layoutTree.get()
+    const front = (active: string) => $layoutTree.set(group(['workspace', room], { active, id: 'main' }))
+
+    front(room)
+    $activeTreeGroup.set('main')
+    render(<WorkspaceBarHarness changeSessionCwd={privateChange} currentCwd="/work/private" portal />)
+
+    // Its folder has not loaded (or its gateway is older): the menu shows, and names no private chat.
+    pressAndRelease(screen.getByRole('button', { name: 'No workspace' }))
+    const locked = await screen.findByRole('menuitem', { name: 'Change working directory' })
+    expect(locked.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    act(() =>
+      publishOverviewContribution({
+        key: 'local:default:room-1',
+        paneId: room,
+        render: () => null,
+        workspace: { busy: false, change, connectionId: 'local', cwd: '/work/game', profile: 'default' }
+      })
+    )
+    pressAndRelease(screen.getByRole('button', { name: 'game' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+    expect(change).toHaveBeenLastCalledWith('/work/docs-site')
+
+    selectDesktopPaths.mockResolvedValueOnce(['/work/picked'])
+    pressAndRelease(screen.getByRole('button', { name: 'game' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Change working directory' }))
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith('/work/picked'))
+    expect(privateChange).not.toHaveBeenCalled()
+    expect(setActiveProject).not.toHaveBeenCalled()
+
+    // Its own folder stays listed after that folder's project was archived.
+    const retired = { id: '/work/game', inArchivedProject: true, isAuto: true, label: 'game', path: '/work/game', repos: [], sessionCount: 1 }
+    act(() => $projectTree.set([...$projectTree.get(), retired]))
+    pressAndRelease(screen.getByRole('button', { name: 'game' }))
+    expect(await screen.findByRole('menuitem', { current: true, name: 'game' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // Also from a subfolder or a linked worktree; another agent's archived folder is not its own.
+    const worktree = { groups: [{ id: '/work/game-fix', label: 'fix', path: '/work/game-fix', sessions: [] }], id: '/work/game', label: 'game', path: '/work/game', sessionCount: 1 }
+    act(() =>
+      $projectTree.set([
+        { ...retired, repos: [worktree] },
+        { ...retired, id: '/work/other', label: 'other', path: '/work/other', profile: 'work' }
+      ])
+    )
+    const workIn = (cwd: string) =>
+      act(() =>
+        publishOverviewContribution({
+          key: 'local:default:room-1',
+          paneId: room,
+          render: () => null,
+          workspace: { busy: false, change, connectionId: 'local', cwd, profile: 'default' }
+        })
+      )
+
+    for (const [cwd, own] of [
+      ['/work/game/src', true],
+      ['/work/game-fix', true],
+      ['/work/other/src', false]
+    ] as const) {
+      workIn(cwd)
+      pressAndRelease(screen.getByRole('button', { name: cwd.split('/').pop() }))
+      await screen.findByRole('menu')
+      expect(Boolean(screen.queryByRole('menuitem', { name: 'game' }))).toBe(own)
+      expect(screen.queryByRole('menuitem', { name: 'other' })).toBeNull()
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    }
+
+    act(() => front('workspace'))
+    expect(screen.getByRole('button', { name: 'private' })).toBeTruthy()
+
+    cleanup()
+    $overviewContributions.set({})
+    $activeTreeGroup.set(null)
+    $layoutTree.set(previousTree)
+  })
+
   it('offers Home from a folder chat and starts a detached Home session', async () => {
     render(<WorkspaceBarHarness currentCwd="/work/hermes-desktop" portal />)
 
@@ -210,6 +300,74 @@ describe('useWorkspaceStatusbarItem', () => {
 
     await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/project-10', undefined))
     expect(setActiveProject).toHaveBeenCalledWith('proj-10')
+  })
+
+  it('leaves out the folder of an archived project, except for the chat that is in it', async () => {
+    $projectTree.set([
+      ...$projectTree.get(),
+      {
+        id: '/work/retired',
+        inArchivedProject: true,
+        isAuto: true,
+        label: 'retired',
+        path: '/work/retired',
+        repos: [],
+        sessionCount: 1
+      },
+      { id: '/work/loose', isAuto: true, label: 'loose', path: '/work/loose', repos: [], sessionCount: 1 }
+    ])
+    const { unmount } = render(<WorkspaceBarHarness currentCwd="/work/docs-site" portal />)
+
+    pressAndRelease(screen.getByRole('button', { name: 'Docs Site' }))
+    expect(await screen.findByRole('menuitem', { name: 'loose' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'retired' })).toBeNull()
+
+    unmount()
+    render(<WorkspaceBarHarness currentCwd="/work/retired" portal />)
+    pressAndRelease(screen.getByRole('button', { name: 'retired' }))
+    expect(await screen.findByRole('menuitem', { current: true, name: 'retired' })).toBeTruthy()
+  })
+
+  it.each(['private', 'group'])('keeps only its own archived folder for a %s chat behind a symlink', async kind => {
+    const room = 'plugin-workspace:hermes-bots:group:atlas'
+    const previousTree = $layoutTree.get()
+    const node = (id: string, extra: object = {}) => ({ id, isAuto: true, label: id, path: `/real/${id}`, repos: [], sessionCount: 1, ...extra })
+    $projectTree.set([
+      node('home', { isNoProject: true, linkedCwds: ['/downloads'], path: null }),
+      node('loose'),
+      node('mine', { inArchivedProject: true, linkedCwds: ['/above/mine', '/link'] }),
+      node('other', { inArchivedProject: true, linkedCwds: ['/other-link'] })
+    ])
+
+    for (const [cwd, archived] of [
+      ['/link', ['mine']],
+      ['/link/src', ['mine']],
+      ['/above/mine', ['mine']],
+      ['/other-link', ['other']],
+      ['/downloads', []],
+      // Nothing on the chat's machine places this folder yet: it can be either of them.
+      ['/new-link', ['mine', 'other']]
+    ] as const) {
+      if (kind === 'group') {
+        $layoutTree.set(group(['workspace', room], { active: room, id: 'main' }))
+        $activeTreeGroup.set('main')
+        publishOverviewContribution({
+          key: 'local:default:room-1',
+          paneId: room,
+          render: () => null,
+          workspace: { busy: false, change: vi.fn(async () => {}), connectionId: 'local', cwd, profile: 'default' }
+        })
+      }
+
+      const { unmount } = render(<WorkspaceBarHarness currentCwd={kind === 'group' ? '/real/loose' : cwd} portal />)
+      pressAndRelease(screen.getByRole('button', { name: cwd.split('/').pop() }))
+      expect(await screen.findByRole('menuitem', { name: 'loose' })).toBeTruthy()
+      expect(['mine', 'other'].filter(name => screen.queryByRole('menuitem', { name }))).toEqual(archived)
+      unmount()
+    }
+
+    unpublishOverviewContribution('local:default:room-1')
+    $layoutTree.set(previousTree)
   })
 
   it('opens the directory picker without a stale defaultPath from a Home chat', async () => {

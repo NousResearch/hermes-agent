@@ -129,7 +129,7 @@ def test_plugins_manage_list_resolves_the_live_catalog_once_per_listing(tmp_path
          patch.object(plugins_cmd, "_get_enabled_set", return_value=set()), \
          patch.object(plugins_cmd, "_get_disabled_set", return_value=set()), \
          patch.object(plugins_cmd_catalog, "catalog_install_record",
-                      side_effect=lambda d: {"catalog_name": f"example-{d.name.removeprefix('plug')}"}), \
+                      side_effect=lambda d, **_: {"catalog_name": f"example-{d.name.removeprefix('plug')}"}), \
          patch.object(plugin_catalog, "load_catalog_live", side_effect=counting_load), \
          patch.object(plugins_cmd_catalog, "load_catalog_live", side_effect=counting_load):
         resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})

@@ -30,12 +30,6 @@ def gen_module():
     spec.loader.exec_module(module)
     return module
 
-def test_code_block_without_box_chars_is_not_wrapped(gen_module):
-    """Plain bash/python code blocks should stay uncluttered."""
-    body = "Intro.\n\n```bash\npip install foo\nfoo --run\n```\n\nOutro."
-    result = gen_module.mdx_escape_body(body)
-    assert "ascii-guard-ignore" not in result
-    assert "pip install foo" in result
 
 def test_code_block_with_box_chars_gets_wrapped(gen_module):
     """A code fence containing Unicode box-drawing chars must be wrapped in
@@ -79,32 +73,11 @@ def test_tilde_fenced_box_is_wrapped(gen_module):
     result = gen_module.mdx_escape_body(body)
     assert "<!-- ascii-guard-ignore -->" in result
 
-def test_already_wrapped_source_double_wraps_harmlessly(gen_module):
-    """If the SKILL.md already has ascii-guard-ignore markers, the generator's
-    extra wrap is harmless (ascii-guard tolerates adjacent duplicate markers).
-    The test just verifies we don't crash and the content survives."""
-    body = (
-        "<!-- ascii-guard-ignore -->\n"
-        "```\n┌─┐\n└─┘\n```\n"
-        "<!-- ascii-guard-ignore-end -->"
-    )
-    result = gen_module.mdx_escape_body(body)
-    assert "┌─┐" in result
-    # At least one marker pair survives
-    assert "<!-- ascii-guard-ignore -->" in result
-    assert "<!-- ascii-guard-ignore-end -->" in result
-
 
 # ---------------------------------------------------------------------------
 # Fumadocs layout contracts
 # ---------------------------------------------------------------------------
 
-def test_generator_roots_follow_the_relocated_layout(gen_module):
-    """The app moved website/ → apps/docs/; docs content lives at
-    apps/docs/content/{en,zh-Hans}.
-    A stale root arithmetic silently writes pages into a dead tree."""
-    assert gen_module.DOCS == gen_module.REPO / "apps" / "docs" / "content" / "en"
-    assert gen_module.ZH_HANS_DOCS == gen_module.REPO / "apps" / "docs" / "content" / "zh-Hans"
 
 def test_generated_page_carries_an_invisible_markdown_comment(gen_module):
     """Per-skill pages are plain .md; `{/* ... */}` is MDX-only and would

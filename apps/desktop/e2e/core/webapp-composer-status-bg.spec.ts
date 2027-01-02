@@ -191,7 +191,7 @@ async function switchSkinViaCommand(page: Page, skin: string) {
   const command = `/skin ${skin}`
   const input = composer(page)
   const completionDrawer = page.locator('[data-slot="composer-completion-drawer"]')
-  const completionRow = completionDrawer.getByRole('button').filter({ hasText: command }).first()
+  const completionRow = completionDrawer.getByRole('option').filter({ hasText: command }).first()
 
   await input.click()
   await input.fill(command)
@@ -305,10 +305,9 @@ test('Portal composer status stack keeps a solid fill matching the composer acro
 
     await page.setViewportSize({ width: 390, height: 844 })
     const compactDrawer = page.locator('.status-drawer').first()
-    if ((await compactDrawer.getAttribute('data-collapsed')) !== null) {
-      await page.locator('[data-slot="status-drawer-toggle"]').first().click()
-      await expect(compactDrawer).not.toHaveAttribute('data-collapsed', /.*/)
-    }
+    await expect(compactDrawer).toHaveAttribute('data-collapsed', '')
+    await page.locator('[data-slot="status-drawer-toggle"]').first().click()
+    await expect(compactDrawer).not.toHaveAttribute('data-collapsed', /.*/)
     await expect(page.locator('[data-slot="composer-status-stack"]')).toBeVisible()
     await assertPortalStatusCardMatchesComposer(page, 'Portal Dark (compact 390px)')
 

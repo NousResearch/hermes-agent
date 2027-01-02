@@ -5,6 +5,7 @@ import {
   type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
+  GatewayReauthRequiredError,
   GatewayTransportError,
   isRelayGatewayCloseCode,
   jsonRpcErrorReason,
@@ -12,13 +13,16 @@ import {
   requestTimedOutText,
   type ServerRequest,
   type ServerRequestHandler,
-  type UserDeviceDeclaration
+  type UserDeviceDescriptor
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
-import type { HermesApiRequest, HermesConnection } from '@/global'
+import type { HermesApiRequest, HermesConnection, HermesLocalFileUploadRequest } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
+import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { adoptSnapshotWait } from '@/store/provider-wait'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
@@ -27,10 +31,19 @@ import {
   canonicalPromptParams,
   canonicalSessionKey,
   openGatewaySocket,
+  ownPluginRequest,
   recordCanonicalOwner,
-  splitRewindSubmit
+  splitRewindSubmit,
+  withJobFrame
 } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
+import {
+  ATTACH_REQUIRED,
+  legacyParams,
+  mayNameDialedProfile,
+  PARENT_ATTACH_REQUIRED,
+  refusesParams
+} from './method-wire-rules'
 import {
   type AttachSnapshotFence,
   type BoundPendingStop,
@@ -39,6 +52,7 @@ import {
   stopPin,
   USER_STOP
 } from './pending-stops'
+import { QuestionSets, reportAnswerReceipt, trackReply } from './prompt-answers'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -77,58 +91,11 @@ const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
 // Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
 const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
 
-// Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
-// permission_denied): resume the session on THIS socket first. The attach verbs, /btw, /bg and
-// preview.restart gate on the same subscription as prompt.submit (gateway/session_ancillary.py,
-// session_images.py, session_tui_side.py).
-const ATTACH_REQUIRED = new Set([
-  'prompt.submit',
-  'approval.respond',
-  'clarify.respond',
-  'session.interrupt',
-  'session.redirect',
-  'session.steer',
-  'prompt.cancel',
-  'session.rewind',
-  'prompt.steer_queued',
-  'prompt.replace_queued',
-  'prompt.resume_queue',
-  'file.attach',
-  'image.attach_bytes',
-  'prompt.btw',
-  'prompt.background',
-  'preview.restart'
-])
-
-// A branch is a CAS mutation on the PARENT: an un-attached parent (right-click on a sidebar row
-// that was never opened) has no cached revision, so attach it first to learn one. Move to project
-// (`session_key`) is the same CAS mutation on a sidebar row.
-const PARENT_ATTACH_REQUIRED = new Set(['session.branch_stored', 'session.branch_whole', 'session.workspace.move'])
-
-// Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
-// (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
-// on purpose: the submit path retries identityless on that exact refusal and records the send as
-// legacy-attempted, which a silent strip here would hide. `attachments` is stripped on legacy
-// `prompt.submit`: legacy `image.attach_bytes` queues images onto the session directly, while
-// legacy `PromptSubmitParams` rejects `attachments` with 4000. A message-level `session.branch`
-// keeps its legacy `count` prefix; only the canonical row boundary is dropped.
-const LEGACY_STRIP: Record<string, string[]> = {
-  'session.create': ['request_id'],
-  'session.branch_stored': ['request_id'],
-  'session.branch': ['through_message_id'],
-  'prompt.submit': ['attachments'],
-  // A Stop's queue hold and execution fence are canonical-only params; a legacy peer rejects them.
-  'session.interrupt': ['hold_queue', 'execution_generation']
-}
-
-function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
-  const strip = LEGACY_STRIP[method]
-
-  if (!strip || !strip.some(key => key in params)) {
-    return params
-  }
-
-  return Object.fromEntries(Object.entries(params).filter(([key]) => !strip.includes(key)))
+// Distinguishes an omitted (launch-profile) route from an explicit `'default'` profile:
+// `canonicalSessionKey` folds both into `'default'`, which would collide when the same
+// segment id exists in both a named launch profile and the explicit `'default'` profile.
+function resumedOwnerKey(sessionId: string, profile: unknown): string {
+  return JSON.stringify([typeof profile === 'string' && profile ? profile : '', sessionId])
 }
 
 // A caller timeout of 0 (or less) means no deadline, as in the shared channel, which arms no timer
@@ -141,18 +108,38 @@ function requestDeadline(timeoutMs: number | undefined): number {
 
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
+/** The window's own socket, or a pooled one for another profile / saved connection. */
+export type GatewaySocketRole = 'primary' | 'secondary'
+
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'deviceTarget' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
 export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
 
+// Shared by the primary and pool. Keep ended generations fenced even after a fresh login.
+const endedLogins = new Set<string>()
+const remoteChats = new Set<HermesGateway>()
+let stopWatchingLogouts: (() => void) | undefined
+
 export class HermesGateway extends JsonRpcGatewayClient {
+  private loginId = ''
+
+  get signedOut(): boolean {
+    return endedLogins.has(this.loginId)
+  }
+
   private canonical = false
   private desktopLocal = false
   /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
   private readonly dialTarget: () => GatewayDialTarget | null
+  /** Methods this gateway takes no `profile` on, learned from its refusal. */
+  private readonly profilelessMethods = new Set<string>()
+  // The connection a close line names: a secondary's dial target may hide its resolved descriptor's id.
+  private readonly closeLogTarget: () => GatewayDialTarget | null
+  // What this socket was dialed for, kept so a later re-target (a dev hot-reload adoption) cannot rename it.
+  private dialedLogTarget: GatewayDialTarget | null = null
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -167,6 +154,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // forgets the routes, and a Stop clicked before the re-attach must still bind under that owner.
   private readonly stopOwners = new Map<string, null | string>()
   private readonly promptHandlers = new Set<ServerRequestHandler>()
+  private readonly questionSets = new QuestionSets()
   // A stored ID can exist in several profile islands (for example after import).
   private readonly deliveredPrompts = new Map<string, { sessionId: string; profile: string }>()
   // A local gateway serves all profiles. Explicit chat owners survive a redial;
@@ -183,10 +171,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
   private connectionGeneration = 0
+  private readonly focusedRuntimeId: () => string | null | undefined
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
-    const off = super.onRequest(handler)
+    const off = super.onRequest(request => {
+      this.questionSets.remember(request)
+
+      return handler(ownPluginRequest(request, sid => this.frameProfiles(sid), this.displayProfiles))
+    })
 
     return () => {
       this.promptHandlers.delete(handler)
@@ -238,14 +231,16 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
         // A clarify reply without an answer (skip, Stop, cancel) is the empty answer the
         // authority records as skipped; `clarify.respond` refuses a missing field.
+        // A batched schedule card's allow carries the jobs it kept (`include`); without it the
+        // gateway saves every job on the card. preparePromptResponse drops it for any other prompt.
         const answer =
           kind === 'clarify'
             ? { answer: typeof result.answer === 'string' ? result.answer : '' }
-            : { choice: result.choice }
+            : { choice: result.choice, ...(Array.isArray(result.include) ? { include: result.include } : {}) }
 
-        void this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer }).catch(() =>
-          this.recoverCanonicalPrompt(id, sid, profile, generation)
-        )
+        const reply = this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer })
+        trackReply(id, reply)
+        void reply.catch(() => this.recoverCanonicalPrompt(id, sid, profile, generation))
 
         return true
       },
@@ -296,7 +291,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  override close(): void {
+  /** *routine*: the caller's typed note that this close is expected housekeeping (see `onClientClose`). */
+  override close(reason = 'close', { routine = false }: { routine?: boolean } = {}): void {
+    // close() forgets the attachments before the shared client closes the socket: keep the sessions
+    // this socket served for its close line (`onClientClose`).
+    this.closingSessions ??= [...this.attached]
+    this.closingRoutine = routine
+    remoteChats.delete(this)
     this.readiness.fail()
     this.connectionGeneration++
     this.deliveredPrompts.clear()
@@ -311,7 +312,43 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.resumedAs.clear()
     this.pendingStops.clear()
     this.stopOwners.clear()
-    super.close()
+
+    try {
+      super.close(reason)
+    } finally {
+      this.closingSessions = null
+      this.closingRoutine = false
+    }
+  }
+
+  private closingSessions: null | string[] = null
+  private closingRoutine = false
+
+  /** One desktop.log line per socket this renderer closes itself: the server only logs a bare 1005.
+   *  A browser-hosted Desktop (Webapp) keeps no desktop.log. */
+  protected override onClientClose(reason: string): void {
+    // Logging never breaks a close: no renderer bridge (a non-window host) means no line.
+    const logLine = typeof window === 'undefined' ? undefined : window.hermesDesktop?.logLine
+
+    if (!logLine || isBrowserHostedDesktop()) {
+      return
+    }
+
+    const target = this.dialedLogTarget ?? this.closeLogTarget()
+    const saved = target?.connectionId && target.connectionId !== 'local'
+    const role = this.role === 'secondary' && saved ? 'saved-connection' : this.role
+    const sessions = this.closingSessions ?? [...this.attached]
+
+    // A routine one-off close that served no session is housekeeping, not a disconnect: no line.
+    if (this.closingRoutine && sessions.length === 0) {
+      return
+    }
+
+    try {
+      logLine(gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }))
+    } catch {
+      // A diagnostic line must not turn a close into a throw.
+    }
   }
 
   // An epoch's owner qualifies the shared client's retained replay cursor, not this socket's
@@ -324,6 +361,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
         this.replayProfiles.delete(epoch)
       }
     }
+  }
+
+  /** An agent on this machine has a new name: no chat is asked for under the old one again. */
+  forgetProfile(profile: string): void {
+    this.localOwners.delete(profile)
+    this.sessionProfiles.forEach(profiles => profiles.delete(profile))
+    this.replayProfiles.forEach((owner, epoch) => owner.profile === profile && this.replayProfiles.delete(epoch))
   }
 
   override on<K extends GatewayEventName>(type: K, handler: (event: GatewayEvent<K>) => void): () => void {
@@ -410,7 +454,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const profile =
       typeof named === 'string' && named ? named : replayOwner?.sessionId === sid ? replayOwner.profile : previous
 
-    this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
+    if (typeof params.profile === 'string' && params.profile) {
+      this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
+    }
 
     if (typeof snapshot.info?.profile_id === 'string') {
       this.profileAliases.set(canonicalSessionKey(sid, snapshot.info.profile_id), profile)
@@ -518,10 +564,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
-  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+  protected override userDevice(): null | Promise<null | UserDeviceDescriptor> {
     const target = this.dialTarget()
 
-    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.deviceTarget?.connectionId ?? target.connectionId ?? null) : null
   }
 
   /** Opaque identity of this open dial. Each connect gets its own readiness promise,
@@ -558,7 +604,22 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const generation = ++this.connectionGeneration
-    const dial = new URL(wsUrl).searchParams.get('native_dial')
+    this.dialedLogTarget = this.closeLogTarget()
+    const params = new URL(wsUrl).searchParams
+    this.loginId = params.get('desktop_login') ?? ''
+    if (this.loginId) {
+      stopWatchingLogouts ??= window.hermesDesktop?.onRemoteLogout?.(id => {
+        endedLogins.add(id)
+        for (const chat of Array.from(remoteChats).filter(chat => chat.loginId === id)) {
+          chat.close('remote sign-in ended')
+        }
+      })
+      if (this.signedOut) {
+        throw new GatewayReauthRequiredError('Remote sign-in required')
+      }
+      remoteChats.add(this)
+    }
+    const dial = params.get('native_dial')
     this.nativeDial = dial !== null
     // Browser-hosted dials use native_dial=browser for canonical readiness, not local-Desktop authority.
     this.desktopLocal = Boolean(dial) && dial !== BROWSER_NATIVE_DIAL
@@ -586,7 +647,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.readiness.failDial(ready, error instanceof Error ? error : new Error(GATEWAY_NOT_CONNECTED_MESSAGE))
 
       if (generation === this.connectionGeneration) {
-        this.invalidate('Hermes gateway protocol negotiation failed')
+        const detail = error instanceof Error ? `: ${errorKind(error)}` : ''
+        this.invalidate('Hermes gateway protocol negotiation failed', `protocol negotiation failed${detail}`)
       }
 
       throw error
@@ -600,6 +662,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // A resume of a stored transcript segment attaches its logical owner under another id; requests
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
+
+  /** The runtime currently focused on screen, supplied by the renderer's focus owner. */
+  protected override replayFirst(): string | undefined {
+    return this.focusedRuntimeId() || undefined
+  }
 
   protected override resolveHelloReplayProfile(
     sessionId: string,
@@ -633,12 +700,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return undefined
   }
 
-  private localChatOwners(method: string, sid: unknown): Set<string> | undefined {
+  // The verbs above, plus every edit fenced by the chat's revision: only an attach on this socket
+  // teaches that revision, and only an attached chat has a live owner to edit.
+  private attachesSession(method: string, params: Record<string, unknown>): boolean {
+    return ATTACH_REQUIRED.has(method) || this.protocol.editsSession(method, params)
+  }
+
+  private localChatOwners(method: string, sid: unknown, params: Record<string, unknown>): Set<string> | undefined {
     if (typeof sid !== 'string' || this.dialTarget()?.mode !== 'local') {
       return undefined
     }
 
-    if (!ATTACH_REQUIRED.has(method) && !PARENT_ATTACH_REQUIRED.has(method) &&
+    if (!this.attachesSession(method, params) && !PARENT_ATTACH_REQUIRED.has(method) &&
         method !== 'session.resume' && method !== 'session.activate') {
       return undefined
     }
@@ -649,12 +722,43 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return owners.size ? owners : undefined
   }
 
+  private namesDialedProfile(method: string): boolean {
+    return mayNameDialedProfile(method) && !this.profilelessMethods.has(method)
+  }
+
+  /** Send *prepared*. When the gateway refuses the profile this client added to a request naming no
+   *  chat (a method, or an older gateway, that takes none), send it once more as the caller wrote it. */
+  private async sendRouted<T>(
+    method: string,
+    prepared: Record<string, unknown>,
+    requested: Record<string, unknown>,
+    deadline: number,
+    signal?: AbortSignal
+  ): Promise<T> {
+    try {
+      return await super.request<T>(method, prepared, remainingRequestBudget(deadline, signal), signal)
+    } catch (error) {
+      const added = prepared.profile !== undefined && requested.profile === undefined
+      const chat = requested.session_id ?? requested.parent_session_id
+
+      if (!added || chat !== undefined || !this.dialTarget()?.sharedRemote || !refusesParams(error)) {
+        throw error
+      }
+
+      const { profile: _added, ...bare } = prepared
+      const result = await super.request<T>(method, bare, remainingRequestBudget(deadline, signal), signal)
+      this.profilelessMethods.add(method)
+
+      return result
+    }
+  }
+
   private routeUnpinnedSession(
     method: string,
     sid: unknown,
     params: Record<string, unknown>
   ): Record<string, unknown> {
-    const owners = this.localChatOwners(method, sid)
+    const owners = this.localChatOwners(method, sid, params)
     const attached = this.sessionProfiles.get(String(sid ?? ''))
     const profiles = owners && attached ? new Set([...owners, ...attached]) : owners ?? attached
 
@@ -668,14 +772,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
       if (profile !== 'default' || owners) {
         params = { ...params, profile }
       }
-    } else if (typeof sid === 'string') {
+    } else {
       // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
       // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
-      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      // miss in the launch store with `not_found`, and one naming no session (`session.active_list`)
+      // would list the launch profile's chats (#170968), so name the profile this socket was dialed for.
       const target = this.dialTarget()
       const scope = target?.sharedRemote ? target.profile?.trim() : ''
 
-      if (scope) {
+      if (scope && (typeof sid === 'string' || (scope !== 'default' && this.namesDialedProfile(method)))) {
         params = { ...params, profile: scope }
       }
     }
@@ -778,7 +883,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     if (!this.canonical) {
-      return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+      const reply = await super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+      reportAnswerReceipt(method, params, reply)
+
+      return reply
     }
 
     // A bound Stop goes to the owner and run its click captured, not to the route a redial re-learned.
@@ -791,7 +899,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // Routing can add a socket-local profile. Only the caller's choice survives redial.
     const requested = params
-    params = this.routeCanonicalParams(method, params)
+    params = this.routeCanonicalParams(method, this.questionSets.route(method, params))
 
     // Attached already (every turn after a chat's first): no await, so the frame leaves in the
     // caller's task instead of behind the render its optimistic UI just scheduled.
@@ -830,7 +938,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       let result: T
 
       try {
-        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+        result = await this.sendRouted<T>(wireMethod, prepared, requested, deadline, signal)
       } catch (error) {
         if (!this.protocol.retryableFence(prepared, error)) {
           throw error
@@ -865,8 +973,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       this.requireConnectionGeneration(generation)
 
+      // Live cards and restored approvals share this path, even after the card has closed.
+      reportAnswerReceipt(method, prepared, settled)
+
       if (method === 'session.resume') {
-        this.rememberResumedOwner(params, settled as { session_id?: unknown })
+        this.rememberResumedOwner(params, prepared.profile, settled as { session_id?: unknown })
       }
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
@@ -974,10 +1085,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Record<string, unknown> {
     const key = canonicalSessionKey(stop.sessionId, stop.profile)
     const sessionId = routed.session_id
-
+    const resumedOwner =
+      this.resumedAs.get(resumedOwnerKey(stop.sessionId, stop.params.profile)) ??
+      this.resumedAs.get(resumedOwnerKey(stop.sessionId, routed.profile))
     if (
       canonicalProfile(routed.profile) !== stop.profile ||
-      (sessionId !== stop.sessionId && sessionId !== this.resumedAs.get(key))
+      (sessionId !== stop.sessionId && sessionId !== resumedOwner)
     ) {
       throw new Error('The Stop target changed during the reconnect; press Stop again')
     }
@@ -1037,28 +1150,39 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (rewind) {
       return (async () => {
-        if (rewind.rewind) {
-          await this.request('session.rewind', rewind.rewind, remainingRequestBudget(deadline, signal), signal)
-        }
+        const receipt = rewind.rewind && (await this.request('session.rewind', rewind.rewind, remainingRequestBudget(deadline, signal), signal))
 
-        return this.request<T>('prompt.submit', rewind.submit, remainingRequestBudget(deadline, signal), signal)
+        return this.request<T>('prompt.submit', withJobFrame(rewind.submit, receipt), remainingRequestBudget(deadline, signal), signal)
       })()
     }
 
-    // A question's owner is immutable even when a second profile attaches an
-    // equal stored session ID while the first card remains open.
-    const promptOwner =
-      method === 'clarify.lock' ? this.deliveredPrompts.get(String(params.request_id ?? '')) : undefined
+    if (method !== 'clarify.lock') {
+      return null
+    }
+
+    const id = String(params.request_id ?? '')
+
+    // A question set (`srq-…`) locks on the generic wire, once its chat is attached (`questionSets`).
+    if (id.startsWith('srq-')) {
+      return null
+    }
+
+    // A redial wipes the delivered-prompt record while the card stays up; the protocol's prompt cache
+    // outlives it (only a `.settled` frame drops an entry). Answer through it: `clarify.respond`'s attach
+    // re-resumes the session on this socket, so the authority's snapshot re-fences the prompt. The generic
+    // `clarify.lock` would only answer `expired`, clearing the card as if the answer had landed. A
+    // question's owner is immutable even when a second profile attaches an equal stored session ID.
+    const promptOwner = this.deliveredPrompts.get(id) ?? this.protocol.promptOwner(id, params.profile)
 
     if (!promptOwner) {
-      return null
+      throw new Error('Clarify prompt owner unavailable; reopen the session before answering')
     }
 
     const answer = typeof params.answer === 'string' ? params.answer : ''
 
     return this.request<T>(
       'clarify.respond',
-      { session_id: promptOwner.sessionId, profile: promptOwner.profile, request_id: params.request_id, answer },
+      { session_id: promptOwner.sessionId, profile: promptOwner.profile, request_id: id, answer },
       timeoutMs,
       signal
     )
@@ -1070,26 +1194,75 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  private rememberResumedOwner(params: Record<string, unknown>, settled: { session_id?: unknown }): void {
+  private rememberResumedOwner(
+    params: Record<string, unknown>,
+    resolvedProfile: unknown,
+    settled: { session_id?: unknown }
+  ): void {
     const requested = params.session_id
     const owner = settled.session_id
 
-    if (typeof requested === 'string' && typeof owner === 'string' && owner && owner !== requested) {
-      this.resumedAs.set(canonicalSessionKey(requested, params.profile), owner)
+    if (typeof requested !== 'string' || typeof owner !== 'string' || !owner || owner === requested) {
+      return
+    }
+
+    const requestedKey = resumedOwnerKey(requested, params.profile)
+    this.resumedAs.set(requestedKey, owner)
+
+    if (typeof resolvedProfile === 'string' && resolvedProfile) {
+      const resolvedKey = resumedOwnerKey(requested, resolvedProfile)
+      const explicitRequest = typeof params.profile === 'string' && params.profile !== ''
+
+      // Never let an implicit (no-profile) resume overwrite a mapping learned for an explicit profile.
+      if (resolvedKey !== requestedKey && (explicitRequest || !this.resumedAs.has(resolvedKey))) {
+        this.resumedAs.set(resolvedKey, owner)
+      }
     }
   }
 
   private isAttached(sessionId: string, profile: unknown): boolean {
-    const key = canonicalSessionKey(sessionId, profile)
+    const key = resumedOwnerKey(sessionId, profile)
 
     return this.attached.has(key) || this.resumedAs.has(key)
+  }
+
+  // The gateway stops counting this socket as watching an archived chat: using it again has to resume it first.
+  private forgetAttachment(sessionId: string, profile: unknown): void {
+    this.attached.delete(resumedOwnerKey(sessionId, profile))
+
+    if (canonicalProfile(profile) === 'default') {
+      this.attached.delete(resumedOwnerKey(sessionId, undefined))
+    }
+
+    for (const [segment, owner] of this.resumedAs) {
+      if (owner === sessionId) { this.resumedAs.delete(segment) }
+    }
   }
 
   // Resume the session (and, for branch-like methods, its parent) on THIS socket before a
   // method that needs an authority subscription here. Returns the params to send: a session
   // named by a transcript segment is addressed by the owner id its resume returned.
-  private attachParent(method: string, params: Record<string, unknown>): unknown {
-    return PARENT_ATTACH_REQUIRED.has(method) ? (params.parent_session_id ?? params.session_id ?? params.session_key) : null
+  private attachParentKey(
+    method: string,
+    params: Record<string, unknown>
+  ): 'parent_session_id' | 'session_id' | 'session_key' | null {
+    if (!PARENT_ATTACH_REQUIRED.has(method)) {
+      return null
+    }
+
+    for (const key of ['parent_session_id', 'session_id', 'session_key'] as const) {
+      if (typeof params[key] === 'string' && params[key]) {
+        return key
+      }
+    }
+
+    return null
+  }
+
+  private attachParent(method: string, params: Record<string, unknown>): string | null {
+    const key = this.attachParentKey(method, params)
+
+    return key ? (params[key] as string) : null
   }
 
   private needsAttach(method: string, params: Record<string, unknown>): boolean {
@@ -1097,19 +1270,36 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const parent = this.attachParent(method, params)
 
     return Boolean(
-      (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
-        (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
+      (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) ||
+        (parent && !this.isAttached(parent, params.profile))
     )
   }
 
   // A session named by a transcript segment is addressed by the owner id its resume returned.
   private attachedParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    let next = params
     const sid = typeof params.session_id === 'string' ? params.session_id : null
 
-    const owner =
-      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
+    if (sid && this.attachesSession(method, params)) {
+      const owner = this.resumedAs.get(resumedOwnerKey(sid, params.profile))
 
-    return owner ? { ...params, session_id: owner } : params
+      if (owner) {
+        next = { ...next, session_id: owner }
+      }
+    }
+
+    const parentKey = this.attachParentKey(method, next)
+
+    if (parentKey) {
+      const parent = next[parentKey] as string
+      const owner = this.resumedAs.get(resumedOwnerKey(parent, params.profile))
+
+      if (owner) {
+        next = { ...next, [parentKey]: owner }
+      }
+    }
+
+    return next
   }
 
   private async attachForRequest(
@@ -1133,7 +1323,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         signal
       )
 
-    if (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) {
+    if (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) {
       await resume(sid)
     }
 
@@ -1149,9 +1339,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private adoptAttachedSnapshot(
     settled: AttachSnapshotFence & {
       session_id?: string
+      last_sequence?: unknown
       replay_epoch?: string
       info?: { profile_name?: string }
       prompts?: Array<Record<string, unknown>>
+      wait_notice?: unknown
     },
     profile?: unknown
   ): void {
@@ -1159,7 +1351,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const sid = settled.session_id
 
     if (sid) {
-      this.attached.add(canonicalSessionKey(sid, profile))
+      this.attached.add(resumedOwnerKey(sid, profile))
+
+      if (profile === undefined) {
+        this.attached.add(resumedOwnerKey(sid, 'default'))
+      }
       this.rememberSessionProfile(sid, profile)
       this.runningAtAttach.set(
         canonicalSessionKey(sid, profile),
@@ -1173,9 +1369,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       if (typeof settled.replay_epoch === 'string') {
         this.replayProfiles.set(settled.replay_epoch, { sessionId: sid, profile: canonicalProfile(profile) })
+        this.seedReplayCursor(sid, settled.replay_epoch, settled.last_sequence)
       }
 
       this.deliverPendingStop(sid, profile, settled)
+      adoptSnapshotWait(sid, settled.wait_notice)
     }
 
     for (const prompt of settled.prompts ?? []) {
@@ -1186,12 +1384,24 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  /** This socket's name in its close line; a saved connection's `secondary` logs as `saved-connection`. */
+  private readonly role: GatewaySocketRole
+
   constructor({
     dialTarget = () => null,
+    closeLogTarget = dialTarget,
+    focusedRuntimeId = () => null,
+    role = 'primary',
     ...options
-  }: Pick<GatewayClientOptions, 'workingSessionCount'> & { dialTarget?: () => GatewayDialTarget | null } = {}) {
+  }: Pick<GatewayClientOptions, 'freshAnswer' | 'onSilence' | 'workingSessionCount'> & {
+    closeLogTarget?: () => GatewayDialTarget | null
+    dialTarget?: () => GatewayDialTarget | null
+    focusedRuntimeId?: () => string | null | undefined
+    role?: GatewaySocketRole
+  } = {}) {
     super({
       ...options,
+      catchUpLiveGaps: true,
       replySurface: 'desktop',
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
@@ -1233,11 +1443,19 @@ export class HermesGateway extends JsonRpcGatewayClient {
             : `code ${close.code}`
           : undefined
 
+      if (state === 'closed') {
+        remoteChats.delete(this)
+      }
       this.readiness.trackTransport(state, detail)
     })
     this.dialTarget = dialTarget
+    this.closeLogTarget = closeLogTarget
+    this.role = role
+    this.focusedRuntimeId = focusedRuntimeId
     registerDeviceDeclarer(this)
     this.onEvent(event => {
+      this.questionSets.settle(event)
+
       if (!this.canonical) {
         return
       }
@@ -1250,6 +1468,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
         if (typeof id === 'string') {
           this.deliveredPrompts.delete(id)
         }
+      } else if ((event.type as string) === 'session.updated' && event.session_id &&
+          (event.payload as { archived?: unknown } | undefined)?.archived === true) {
+        this.forgetAttachment(event.session_id, this.eventRoutes.get(event))
       }
     })
   }
@@ -1296,6 +1517,8 @@ export function profileScoped(profile?: null | string): { priority?: 'foreground
  *  the ambient scope; an explicit connection — `'local'` included — overrides
  *  the ambient tag `hermesApi` spreads underneath (as capabilityScoped does). */
 export interface OwnerScope {
+  /** Carry a Capabilities scope's auth-host pin through a freeze (see freezeCapabilityScope). */
+  authHost?: true
   connectionId?: null | string
   profile?: null | string
 }
@@ -1373,7 +1596,7 @@ function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
   return { ...request, passive: true }
 }
 
-function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
+function callApiCoalesced<T>(request: HermesApiRequest, { fresh = false }: { fresh?: boolean } = {}): Promise<T> {
   const resolved = backgroundUnlessUser(request)
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
@@ -1396,7 +1619,7 @@ function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
   }
 
   const key = `${resolved.connectionId ?? ''}\0${resolved.profile ?? ''}\0${resolved.passive ? '1' : '0'}\0${resolved.priority ?? ''}\0${resolved.path}`
-  const existing = inFlight.get(key)
+  const existing = fresh ? undefined : inFlight.get(key)
 
   if (existing) {
     return existing as Promise<T>
@@ -1488,6 +1711,35 @@ export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
   return callApiCoalesced<T>({ ...connectionScoped(), ...request })
 }
 
+/** `hermesApi` for a chat image or clip that Electron main reads from this machine and uploads.
+ *  Null when this shell cannot: the caller sends the bytes itself. */
+export async function uploadLocalFile<T>(request: HermesLocalFileUploadRequest): Promise<null | T> {
+  const upload = window.hermesDesktop?.uploadLocalFile
+
+  if (!upload) {
+    return null
+  }
+
+  const { connectionId, passive, profile } = backgroundUnlessUser({ ...connectionScoped(), ...request })
+
+  try {
+    return await upload<T>({ ...request, connectionId, passive, profile })
+  } catch (error) {
+    // A new page can run on the main process from before an update.
+    if (error instanceof Error && error.message.includes("No handler registered for 'hermes:uploadLocalFile'")) {
+      return null
+    }
+
+    throw error
+  }
+}
+
+/** `hermesApi` for a read that must reflect a mutation just made: never joins a GET already in
+ *  flight (it may predate the write), while later identical GETs join this one. */
+export function hermesApiFresh<T>(request: HermesApiRequest): Promise<T> {
+  return callApiCoalesced<T>({ ...connectionScoped(), ...request }, { fresh: true })
+}
+
 // ── Capability scope: (connection, profile) routing for the Capabilities
 // surface (skills / toolsets / MCP / hub / env / toolset config) ────────────
 //
@@ -1559,6 +1811,22 @@ export function profileScopeKey(scope?: ProfileScope): string {
   return (scope ?? '').trim() || 'default'
 }
 
+/** Freeze a capability scope's routing into an owner NOW: a dialog or a probe
+ *  that outlives a profile/connection activation keeps the endpoint it was
+ *  opened against instead of silently following the new one. Resolved exactly
+ *  like the request would have been, so `capabilityScoped(frozen)` reproduces
+ *  the same pins (an explicit scope is already literal; an ambient one is the
+ *  ambient pair at freeze time). */
+export function freezeCapabilityScope(scope?: ProfileScope): OwnerScope {
+  const resolved = capabilityScoped(scope)
+
+  return {
+    ...(resolved.authHost ? { authHost: true as const } : {}),
+    connectionId: resolved.connectionId ?? null,
+    profile: resolved.profile ?? null
+  }
+}
+
 /** Registry connection id that connection-scoped WS calls should target
  *  (null → the local pool). Read-only twin of setApiRequestConnection. */
 export function getApiRequestConnection(): null | string {
@@ -1584,7 +1852,7 @@ export type SessionOwnerResolver = (sessionId: string) => SessionReadOwnerRoute 
 
 type LocalLineage = (id: string, profile: string) => string[]
 let localLineage: LocalLineage = id => [id]
-let _sessionOwnerResolver: SessionOwnerResolver | null = null
+export let _sessionOwnerResolver: SessionOwnerResolver | null = null
 
 export function setSessionOwnerResolver(resolver: SessionOwnerResolver | null, lineage?: LocalLineage): void {
   localLineage = lineage ?? (id => [id])

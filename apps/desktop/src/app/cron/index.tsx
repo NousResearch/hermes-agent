@@ -469,7 +469,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
       const isPaused = jobState(job) === 'paused'
 
       const { refreshError, stale } = await mutateAndRefreshCronJobs(profile, () =>
-        isPaused ? resumeCronJob(job.id) : pauseCronJob(job.id)
+        (isPaused ? resumeCronJob : pauseCronJob)(job.id, { listed: true, profile: job.profile })
       )
 
       if (stale) {
@@ -533,7 +533,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     try {
       const run = await controller.run(
         key,
-        () => triggerAndRefreshCronJobs(job.id, viewProfile),
+        () => triggerAndRefreshCronJobs(job.id, viewProfile, job.profile),
         () => notify({ kind: 'info', title: c.triggerNow, message: truncate(jobTitle(job), 60) })
       )
 
@@ -592,7 +592,9 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
       return
     }
 
-    const { refreshError, stale } = await mutateAndRefreshCronJobs(profile, () => deleteCronJob(pendingDelete.id))
+    const { refreshError, stale } = await mutateAndRefreshCronJobs(profile, () =>
+      deleteCronJob(pendingDelete.id, { listed: true, profile: pendingDelete.profile })
+    )
 
     if (stale) {
       return
@@ -639,7 +641,10 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
         refreshError,
         stale
       } = await mutateAndRefreshCronJobs(profile, () =>
-        updateCronJob(editor.job.id, cronEditorUpdates(values, { scriptOnlyJob }))
+        updateCronJob(editor.job.id, cronEditorUpdates(values, { scriptOnlyJob }), {
+          listed: true,
+          profile: editor.job.profile
+        })
       )
 
       if (stale || !updated) {
@@ -1002,6 +1007,7 @@ function CronJobDetail({
         jobId={job.id}
         onOpenSession={onOpenSession}
         onPendingRunSettled={onPendingRunSettled}
+        ownerProfile={job.profile}
         pendingJobKey={pendingJobKey}
         pendingRunAt={pendingRunAt}
       />
@@ -1083,6 +1089,7 @@ function CronJobRuns({
   jobId,
   onOpenSession,
   onPendingRunSettled,
+  ownerProfile,
   pendingJobKey,
   pendingRunAt
 }: {
@@ -1090,6 +1097,7 @@ function CronJobRuns({
   jobId: string
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
   onPendingRunSettled: (key: string, requestedAt: number) => void
+  ownerProfile?: string
   pendingJobKey?: string
   pendingRunAt?: number
 }) {
@@ -1103,7 +1111,7 @@ function CronJobRuns({
     let cancelled = false
 
     const load = () =>
-      getCronJobRuns(jobId)
+      getCronJobRuns(jobId, 20, ownerProfile ? { listed: true, profile: ownerProfile } : undefined)
         .then(result => {
           // A fresh poll re-evaluates every run already opened (#88443).
           reconcileCronRunVerdicts(result)
@@ -1163,7 +1171,7 @@ function CronJobRuns({
       document.removeEventListener('visibilitychange', onVisible)
     }
     // cronChangeTick: a fired run moves jobs.json bookkeeping → reload now.
-  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, pending, pendingJobKey, pendingRunAt])
+  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, ownerProfile, pending, pendingJobKey, pendingRunAt])
 
   // Bounded life for the queued row: even on an event-capable backend (where
   // the fast poll above may be the only prober), the feedback disappears and
@@ -1261,24 +1269,29 @@ function deliverTargetLabel(target: CronDeliveryTarget, c: Translations['cron'])
 // blueprint form. The scheduler accepts comma-separated targets, so users can
 // keep results local while also sending them to connected platforms. Preserve
 // selected targets missing from discovery so editing never drops a saved route.
+// The Inbox files a run's own session, which a script-only job never writes, so
+// it is offered to agent jobs only (the backend refuses the pair).
 export function DeliverCheckboxes({
   c,
   id,
   onChange,
+  scriptOnly = false,
   targets,
   value
 }: {
   c: Translations['cron']
   id: string
   onChange: (next: string) => void
+  scriptOnly?: boolean
   targets: CronDeliveryTarget[]
   value: string
 }) {
   const selected = parseCronDeliveryTargets(value)
-  const knownIds = new Set(targets.map(target => target.id))
+  const offered = targets.filter(target => !(scriptOnly && target.id === 'inbox' && !selected.includes('inbox')))
+  const knownIds = new Set(offered.map(target => target.id))
 
   const options = [
-    ...targets,
+    ...offered,
     ...selected
       .filter(target => !knownIds.has(target))
       .map(target => ({ home_env_var: null, home_target_set: true, id: target, name: target }))
@@ -1630,6 +1643,7 @@ function CronEditorDialog({
                   c={c}
                   id="cron-deliver"
                   onChange={setDeliver}
+                  scriptOnly={scriptOnlyJob}
                   targets={deliveryTargets.data ?? []}
                   value={deliver}
                 />

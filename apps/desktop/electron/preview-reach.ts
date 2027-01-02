@@ -208,3 +208,25 @@ export class PreviewReachRegistry {
     return this.leases.size
   }
 }
+
+/** Every window's forwards, one registry per SSH scope: a different host must never inherit live
+ *  forwards into somebody else's machine, and chats on two machines each keep their pages'. */
+export class PreviewReachPool {
+  private windows = new Map<number, Map<string, PreviewReachRegistry>>()
+
+  registry(windowId: number, scope: string): PreviewReachRegistry {
+    const scopes = this.windows.get(windowId) ?? new Map<string, PreviewReachRegistry>()
+    const registry = scopes.get(scope) ?? new PreviewReachRegistry()
+
+    this.windows.set(windowId, scopes.set(scope, registry))
+
+    return registry
+  }
+
+  async close(windowId: number): Promise<void> {
+    const scopes = this.windows.get(windowId)
+
+    this.windows.delete(windowId)
+    await Promise.allSettled([...(scopes?.values() ?? [])].map(registry => registry.closeAll()))
+  }
+}

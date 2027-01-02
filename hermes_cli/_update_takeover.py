@@ -133,7 +133,16 @@ def _record_failure(request: dict, result: Path, code: int, detail: str) -> None
 
 def main() -> int:
     context, result = map(Path, sys.argv[1:3])
-    request = json.loads(context.read_text(encoding="utf-8-sig"))
+    # A torn or foreign context never reaches preparation, and no result.json is
+    # written: the retired updater keeps the handoff instead of replaying it.
+    try:
+        request = json.loads(context.read_text(encoding="utf-8-sig"))
+        if not isinstance(request, dict) or not isinstance(request.get("root"), str) or not request["root"]:
+            raise ValueError("no checkout root")
+    except (OSError, ValueError) as exc:
+        print(f"Update takeover failed: unreadable takeover context {context}: {exc}",
+              file=sys.stderr, flush=True)
+        return 1
     sys.path.insert(0, request["root"])
     from hermes_agent.compat import install
 

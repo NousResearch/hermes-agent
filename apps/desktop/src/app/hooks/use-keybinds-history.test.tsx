@@ -10,13 +10,15 @@ vi.mock('@/themes/context', () => ({
 import { useKeybinds } from '@/app/hooks/use-keybinds'
 import { $historyPosition } from '@/app/shell/history-position'
 import { resetBinding, setBinding } from '@/store/keybinds'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { $workspaceIsPage, NEW_CHAT_ROUTE } from '../routes'
 
 let pathname = ''
 
 function Harness() {
-  pathname = useLocation().pathname
+  const location = useLocation()
+  pathname = location.pathname + location.search
   useKeybinds({
     archiveSelectedSession: () => undefined,
     openNewSessionTab: () => undefined,
@@ -46,13 +48,14 @@ beforeEach(() => {
 
 afterEach(() => {
   resetBinding('nav.back')
+  $shellChoice.set(null)
   $workspaceIsPage.set(false)
   vi.restoreAllMocks()
 })
 
-function mount() {
+function mount(route = '/capabilities') {
   return render(
-    <MemoryRouter initialEntries={['/capabilities']}>
+    <MemoryRouter initialEntries={[route]}>
       <Harness />
     </MemoryRouter>
   )
@@ -65,6 +68,20 @@ it('takes the band Back’s way out of a workspace page with no history behind i
   pressBack(window)
 
   expect(pathname).toBe(NEW_CHAT_ROUTE)
+  expect(back).not.toHaveBeenCalled()
+  unmount()
+})
+
+it('takes the Back chord up to Settings without walking the previous window entries', () => {
+  $shellChoice.set(true)
+  $historyPosition.set({ index: 2, last: 2 })
+  const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
+  const { unmount } = mount('/settings?tab=billing')
+
+  pressBack(window)
+  expect(pathname).toBe('/settings')
+  pressBack(window)
+  expect(pathname).toBe('/settings')
   expect(back).not.toHaveBeenCalled()
   unmount()
 })

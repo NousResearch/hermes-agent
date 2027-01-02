@@ -5,7 +5,6 @@ import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile }
 
 import {
   __resetGithubPrPreviewCache,
-  githubPrKey,
   githubPrOwnerFor,
   isRestatedPrLabel,
   loadGithubPrPreview,
@@ -407,9 +406,5 @@ describe('loadGithubPrPreview', () => {
   it('does not call anything without a bridge', async () => {
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
     expect(await loadGithubPrPreview(ref)).toEqual({ retryable: false, status: 'error' })
-  })
-
-  it('keys case-insensitively', () => {
-    expect(githubPrKey({ number: 1, owner: 'A', repo: 'B' })).toBe(githubPrKey({ number: 1, owner: 'a', repo: 'b' }))
   })
 })

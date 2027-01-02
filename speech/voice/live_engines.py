@@ -106,12 +106,6 @@ def voice_chat_mode(voice: dict[str, Any]) -> str:
     return normalize_voice_chat_mode(raw) or CHAINED_MODE
 
 
-def _resolved_mode(selected: str, engines: dict[str, dict[str, Any]]) -> str:
-    if selected != AUTO_MODE:
-        return selected
-    return next((mode for mode in AUTO_ORDER if engines[mode]["available"]), CHAINED_MODE)
-
-
 def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Non-secret readiness for the client: the configured mode (``selected``), the mode the next
     conversation mounts (``mode``, with ``auto`` resolved), and each engine's availability. The
@@ -119,7 +113,10 @@ def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[st
     voice = voice_section() if voice is None else voice
     selected = voice_chat_mode(voice)
     engines = {mode: engine.status(voice) for mode, engine in LIVE_ENGINES.items()}
-    mode = _resolved_mode(selected, engines)
+    auto_candidates = [mode for mode in AUTO_ORDER if engines[mode]["available"]]
+    mode = selected
+    if selected == AUTO_MODE:
+        mode = auto_candidates[0] if auto_candidates else CHAINED_MODE
     active = engines.get(mode) or {
         "available": False,
         "reason": None if selected == CHAINED_MODE else "no realtime voice credential (OpenAI, xAI or Gemini)",
@@ -131,6 +128,7 @@ def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[st
         "mode": mode,
         **active,
         "greeting": bool(greeting_text(voice)),
+        "auto_candidates": auto_candidates,
         "engines": engines,
     }
 

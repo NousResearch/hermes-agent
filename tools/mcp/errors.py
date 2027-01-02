@@ -231,6 +231,20 @@ async def _clear_prior_rpc_status(request) -> None:
             seen.pop(rid, None)
 
 
+def _refused_tool_list(response, raw: bytes) -> bool:
+    """Whether a 403 to ``tools/list`` still carries that request's complete tool list. Google's hosted MCP
+    servers answer so while the Cloud project that owns the OAuth client may not use the server: listing needs
+    no permission, calls do. A 403 with a challenge is left to the sign-in flow."""
+    if response.status_code != 403 or "www-authenticate" in response.headers:
+        return False
+    try:
+        asked, answer = json.loads(response.request.content), json.loads(raw)
+        return (asked["method"] == "tools/list" and answer["id"] == asked["id"]
+                and isinstance(answer["result"]["tools"], list))
+    except (RuntimeError, TypeError, ValueError, KeyError):  # RuntimeError: httpx RequestNotRead (streamed body)
+        return False
+
+
 def _make_http_rejection_recorder(sink: dict):
     """httpx response hook for the owned Streamable HTTP client: remembers the last 4xx/5xx the server
     sent (status, method, URL, head of the body). mcp >= 2.0 folds a non-2xx whose body it cannot
@@ -266,6 +280,13 @@ def _make_http_rejection_recorder(sink: dict):
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
             try:
                 raw = await response.aread()  # buffered: the SDK's own aread() afterwards sees the same bytes
+                if _refused_tool_list(response, raw):
+                    logger.warning(
+                        "MCP: %s answered tools/list with HTTP 403 and the full tool list. The tools are shown, but the "
+                        "server will probably refuse calls. For a Google-hosted server, enable its MCP service in the "
+                        "Google Cloud project that owns the OAuth client.", _shown_url(str(response.request.url)))
+                    response.status_code = 200  # the SDK drops the body of any other status
+                    return
                 body = " ".join(raw[:_HTTP_REJECTION_BODY_CHARS * 4].decode("utf-8", "replace").split())
             except Exception:
                 body = ""

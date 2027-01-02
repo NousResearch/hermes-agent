@@ -150,3 +150,104 @@ def test_waiting_for_a_run_says_how_to_go_on_before_it_starts(tmp_path, monkeypa
     verb.run(type("Args", (), {"file": str(script), "args": [], "wait": True}))
     [(run_id, text)] = printed
     assert f"hermes swarm resume {run_id}" in text
+
+
+def _ask_to_delete(model, folder):
+    """Makes the model ask for ``rm -rf`` once; the list receives what the terminal tool answered."""
+    folder.mkdir(exist_ok=True)
+    answers = []
+
+    def reply(messages):
+        if messages[-1]["role"] == "tool":
+            answers.append(json.loads(messages[-1]["content"]))
+            return {"role": "assistant", "content": "done"}
+        arguments = json.dumps({"command": f"rm -rf {folder}"})
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"index": 0, "id": "c1", "type": "function", "function": {"name": "terminal", "arguments": arguments}}]}
+
+    model.reply = reply
+    return answers
+
+
+def test_a_plain_python_program_gets_the_default_deny_too(model, tmp_path):
+    from approval.context import _is_interactive_cli
+    answers, before = _ask_to_delete(model, tmp_path / "keep"), {**os.environ}
+    runtime.run_agent("clean up", cwd=tmp_path, toolsets=["terminal"])
+    assert answers[0]["status"] == "blocked"
+    assert (tmp_path / "keep").is_dir()
+    assert not {**os.environ}.keys() - before.keys() - {"HERMES_SESSION_ID"} and not _is_interactive_cli()
+
+
+@pytest.fixture
+def in_this_process(tmp_path, monkeypatch):
+    """Lets ``worker.work`` run here: it changes the folder, ``sys.argv``, ``sys.path`` and a signal handler."""
+    import signal
+    import sys
+    monkeypatch.setattr(runtime, "_stopped", threading.Event())
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", sys.argv)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.chdir(tmp_path)
+
+
+def test_a_file_beside_the_script_does_not_replace_a_hermes_module(tmp_path, in_this_process, monkeypatch):
+    import sys
+    from agent.swarm import worker
+    from agent.swarm.runs import create
+    monkeypatch.delitem(sys.modules, "cron", raising=False)
+    (tmp_path / "cron.py").write_text("raise RuntimeError('the wrong one')", encoding="utf-8")
+    (tmp_path / "my_helper.py").write_text("name = 'mine'", encoding="utf-8")
+    source = tmp_path / "audit.py"
+    source.write_text("import cron, my_helper\nprint(my_helper.name)", encoding="utf-8")
+    run = create(source, [], str(tmp_path))
+    worker.work(run)
+    assert run.state()["state"] == "done", run.state()
+    assert "mine" in (run.folder / "output.txt").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def stopped_run(tmp_path, monkeypatch):
+    """A run that was stopped, and ``resume()`` for it; its process is replaced by *on_launch*."""
+    from agent.swarm.runs import create
+    from hermes_cli.swarm_verbs import resume as verb
+    source, folder = tmp_path / "audit.py", tmp_path / "tree"
+    source.write_text("pass", encoding="utf-8")
+    folder.mkdir()
+    run = create(source, [], str(folder))
+    run.set_state("stopped")
+    run.stop_file.touch()
+    run_args = type("Args", (), {"id": run.id, "wait": False, "skip_pilot": False})
+    launches = []
+
+    def launch(_run, **_):
+        launches.append(run.stop_file.exists())
+        on_launch()
+        return True
+
+    on_launch = lambda: None
+    monkeypatch.setattr(verb, "launch", launch)
+
+    def resume(during=lambda: None):
+        nonlocal on_launch
+        on_launch = during
+        return verb.resume(run_args)
+
+    resume.run, resume.folder, resume.launches = run, folder, launches
+    return resume
+
+
+def test_the_runs_own_process_cannot_be_started_by_a_subagent(stopped_run, monkeypatch):
+    from agent.swarm import worker
+    from hermes_cli.swarm_verbs import work as verb
+    monkeypatch.setenv("HERMES_DELEGATED_CHILD_CONTEXT", "1")
+    monkeypatch.setattr(worker, "work", lambda *_a, **_k: pytest.fail("ran"))
+    assert verb.work(type("Args", (), {"id": stopped_run.run.id, "skip_pilot": False})) == 1
+
+
+def test_an_answer_arrives_when_transcript_paths_are_hidden(model, tmp_path, monkeypatch):
+    """As with a Docker terminal and ``container_persistent: false``."""
+    from agent.subagents import batch
+    monkeypatch.setattr(batch, "show_transcript_paths", lambda: False)
+    model.reply = lambda _messages: {"role": "assistant", "content": '{"found": 3}'}
+    run = runtime.run_agent("count", schema={"type": "object"}, cwd=tmp_path)
+    assert run.data == {"found": 3}

@@ -63,7 +63,7 @@ def _execute(source: Path, request: dict[str, Any], execution: script.Execution)
     """``(state, reason)`` of the script's run."""
     os.chdir(request["cwd"])
     sys.argv = [str(source), *request["args"]]
-    sys.path.insert(0, str(source.parent))
+    sys.path.append(str(source.parent))  # last: a cron.py or utils.py beside the script must not replace Hermes's own
     try:
         with script.executing(execution):
             runpy.run_path(str(source), run_name="__main__")

@@ -13,7 +13,7 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 from agent.subagents.batch import _Batch
@@ -52,13 +52,16 @@ class AgentRun:
 
 @dataclass
 class _FullTextBatch(_Batch):
-    """Keeps the whole answer: the batch trims it to fit a parent's context, and here no context receives it."""
+    """Keeps the whole answer: the batch trims it to fit a parent's context, and here no context receives it.
 
-    full_text: str = ""
+    *answers* is a list because the batch may be copied before it runs; the copy shares it.
+    """
+
+    answers: list[str] = field(default_factory=list)
 
     def run_child(self, i: int, task: dict[str, Any], child: Any) -> dict[str, Any]:
         entry = super().run_child(i, task, child)
-        self.full_text = str(entry.get("summary") or "")
+        self.answers.append(str(entry.get("summary") or ""))
         return entry
 
 
@@ -166,8 +169,29 @@ def run_agent(
             return batch
         logger.info("swarm agent %s started: %s", batch.children[0][2]._subagent_id, label or prompt[:80])
         from agent.subagents.batch import _run_batch
-        entry = json.loads(_run_batch(batch, False))["results"][0]
-    return _agent_run(entry, batch.full_text, schema)
+        with _subagent_approvals():
+            entry = json.loads(_run_batch(batch, False))["results"][0]
+    return _agent_run(entry, batch.answers[-1] if batch.answers else "", schema)
+
+
+@contextlib.contextmanager
+def _subagent_approvals() -> Iterator[None]:
+    """Dangerous commands in this block go to ``delegation.subagent_auto_approve`` (deny by default), in any process.
+
+    A plain Python program has no marker that says who could approve, and the approval gate lets such a process do
+    everything. Where a chat or an unattended place (cron, webhook, ``-q``) already decides, that stays.
+    """
+    from approval import context
+    if (context._no_user_can_answer() or context._is_unattended_turn_approval_context()
+            or context._is_gateway_approval_context()):
+        yield
+        return
+    token = context.set_hermes_interactive_context(True)
+    try:
+        yield
+    finally:
+        context.reset_hermes_interactive_context(token)
+
 
 
 def _build(prompt: str, schema: Optional[dict[str, Any]], folder: str,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hermes_cli.swarm_verbs._shared import with_run
+from hermes_cli.swarm_verbs._shared import fail, refusal, with_run
 
 
 def register(subparsers) -> None:
@@ -15,4 +15,6 @@ def register(subparsers) -> None:
 @with_run
 def work(args, run) -> int:
     from agent.swarm.worker import work as execute
+    if why := refusal():
+        return fail(why)
     return execute(run, skip_pilot=args.skip_pilot)

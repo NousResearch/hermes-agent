@@ -223,7 +223,12 @@ def checkpoint_access(authority, live, ref):
     task_id = physical_target(authority, ref)
     from gateway.run import _checkpoint_agent_kwargs
     kwargs = _checkpoint_agent_kwargs(policy.config(authority, secrets=False))
-    terminal = json.loads(policy.terminal_json)
+    try:
+        terminal = json.loads(policy.terminal_json)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail='') from exc
+    if not isinstance(terminal, dict):
+        raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail='')
 
     def access():
         from agent.checkpoints.manager import CheckpointManager

@@ -226,7 +226,8 @@ class HostedRoomAuthorityRPC:
         policy = restore_policy(store.bindings.receipt(sid).policy)
         if policy.source != 'bot_room':
             raise AuthorityRefusal('permission_denied')
-        if policy.cwd == cwd and json.loads(policy.terminal_json) == workspace_terminal(policy, cwd, store.scope.profile_dir):
+        target_terminal = workspace_terminal(policy, cwd, store.scope.profile_dir)
+        if policy.cwd == cwd and json.loads(policy.terminal_json) == target_terminal:
             return None
         return {'session_id': sid, 'request_id': 'room-workspace:' + uuid.uuid4().hex,
                 'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,

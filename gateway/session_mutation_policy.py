@@ -45,7 +45,14 @@ def workspace_terminal(policy, cwd, profile_home):
     """A group folder names a host directory. An isolated member terminal keeps its own cwd."""
     from gateway.session_policy import terminal_uses_host_cwd
     from terminal_backends.terminal_scope import build_profile_terminal_scope
-    terminal = json.loads(policy.terminal_json)
+    try:
+        terminal = json.loads(policy.terminal_json)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('invalid_params', field='terminal',
+                               detail='corrupt frozen terminal policy') from exc
+    if not isinstance(terminal, dict):
+        raise AuthorityRefusal('invalid_params', field='terminal',
+                               detail='corrupt frozen terminal policy')
     if policy.source != 'bot_room' or terminal_uses_host_cwd(terminal):
         terminal['TERMINAL_CWD'] = cwd
     elif terminal.get('TERMINAL_CWD') == policy.cwd:

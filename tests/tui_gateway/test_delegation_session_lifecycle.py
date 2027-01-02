@@ -172,3 +172,169 @@ class TestFinalizeInterruptsOwnDelegations:
         kwargs = mock_int.call_args.kwargs
         assert kwargs["session_key"] == ""
         assert kwargs["origin_ui_session_id"] == "tab9"
+
+
+class TestWsOrphanAndDisconnectSpareBackgroundDelegations:
+    """Regression for #150664: disconnecting or switching clients must not reap a session
+    while its background delegate_task children are still live after the parent turn ends."""
+
+    def _seed_live(self, delegation_id, *, session_key="", origin_ui_session_id="", parent_session_id=""):
+        fn = MagicMock()
+        with ad._records_lock:
+            ad._records[delegation_id] = {
+                "delegation_id": delegation_id,
+                "status": "running",
+                "session_key": session_key,
+                "origin_ui_session_id": origin_ui_session_id,
+                "parent_session_id": parent_session_id,
+                "interrupt_fn": fn,
+            }
+        return fn
+
+    def test_close_on_disconnect_spares_session_with_live_background_delegations(self, monkeypatch):
+        from tui_gateway import server
+
+        callbacks = []
+
+        class _Timer:
+            def __init__(self, _delay, callback):
+                self.callback = callback
+                callbacks.append(callback)
+
+            def start(self):
+                return None
+
+            def cancel(self):
+                return None
+
+        transport = object()
+        agent = MagicMock()
+        agent.session_id = "sess_dash"
+        session = {
+            "_sid": "dash-tab-1",
+            "agent": agent,
+            "session_key": "sess_dash",
+            "history": [],
+            "history_lock": threading.Lock(),
+            "running": False,
+            "transport": transport,
+            "close_on_disconnect": True,
+            "_finalized": False,
+        }
+        interrupt_fn = self._seed_live("deleg_1", session_key="sess_dash", origin_ui_session_id="dash-tab-1")
+        persistence = MagicMock()
+        persistence.sessions.get.return_value = _record(source="desktop")
+
+        monkeypatch.setattr(server, "_sessions", {"dash-tab-1": session})
+        monkeypatch.setattr(server, "_pending_ws_reaps", {})
+        monkeypatch.setattr(server.threading, "Timer", _Timer)
+        monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 20.0)
+        monkeypatch.setattr(server, "_get_db", lambda: MagicMock())
+        monkeypatch.setattr(server, "_persistence_for", _persistence_for_yielding(persistence))
+        torn_down = []
+        monkeypatch.setattr(
+            server, "_teardown_popped_session",
+            lambda popped, *, end_reason: torn_down.append((popped, end_reason)) or (1 if popped else 0),
+        )
+
+        reaped, detached = server._close_sessions_for_transport(transport)
+        assert (reaped, detached) == (0, 1)
+        assert "dash-tab-1" in server._sessions
+        assert session["transport"] is server._detached_ws_transport
+        assert torn_down == []
+        interrupt_fn.assert_not_called()
+        assert len(callbacks) == 1
+
+        # Orphan reap timer fires while the child is still running: must defer again.
+        callbacks.pop(0)()
+        assert "dash-tab-1" in server._sessions
+        assert torn_down == []
+        interrupt_fn.assert_not_called()
+        assert len(callbacks) == 1
+
+        # Once the child finishes, the next orphan reap collects the detached session.
+        with ad._records_lock:
+            ad._records["deleg_1"]["status"] = "completed"
+        callbacks.pop(0)()
+        assert "dash-tab-1" not in server._sessions
+        assert torn_down == [(session, "ws_orphan_reap")]
+
+    @pytest.mark.parametrize("match_kind", ["parent_session_id", "rotated_from"])
+    def test_ws_orphan_reap_detects_live_delegations_by_parent_id_and_rotated_key(self, monkeypatch, match_kind):
+        from tui_gateway import server
+
+        callbacks = []
+
+        class _Timer:
+            def __init__(self, _delay, callback):
+                callbacks.append(callback)
+
+            def start(self):
+                return None
+
+            def cancel(self):
+                return None
+
+        agent = MagicMock()
+        agent.session_id = "agent-parent-1" if match_kind == "parent_session_id" else "new-key"
+        session = {
+            "_sid": "new-tab",
+            "agent": agent,
+            "session_key": "sess-key-1" if match_kind == "parent_session_id" else "new-key",
+            "_rotated_from": set() if match_kind == "parent_session_id" else {"old-key"},
+            "history": [],
+            "history_lock": threading.Lock(),
+            "running": False,
+            "transport": server._detached_ws_transport,
+            "_finalized": False,
+        }
+        if match_kind == "parent_session_id":
+            interrupt_fn = self._seed_live("deleg_p", parent_session_id="agent-parent-1", origin_ui_session_id="old-tab")
+        else:
+            interrupt_fn = self._seed_live("deleg_r", session_key="old-key", parent_session_id="old-key",
+                                           origin_ui_session_id="old-tab")
+        persistence = MagicMock()
+        persistence.sessions.get.return_value = _record(source="desktop")
+
+        monkeypatch.setattr(server, "_sessions", {"new-tab": session})
+        monkeypatch.setattr(server, "_pending_ws_reaps", {})
+        monkeypatch.setattr(server.threading, "Timer", _Timer)
+        monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 20.0)
+        monkeypatch.setattr(server, "_get_db", lambda: MagicMock())
+        monkeypatch.setattr(server, "_persistence_for", _persistence_for_yielding(persistence))
+        torn_down = []
+        monkeypatch.setattr(
+            server, "_teardown_popped_session",
+            lambda popped, *, end_reason: torn_down.append((popped, end_reason)) or (1 if popped else 0),
+        )
+
+        server._schedule_ws_orphan_reap("new-tab")
+        callbacks.pop(0)()
+        assert "new-tab" in server._sessions
+        assert torn_down == []
+        interrupt_fn.assert_not_called()
+        assert len(callbacks) == 1
+
+    def test_gateway_owned_viewer_tab_is_not_pinned_by_parent_id_or_rotated_key(self, monkeypatch):
+        """A TUI viewer tab over a gateway-owned messaging chat still checks only its own origin_ui_session_id."""
+        from tui_gateway import server
+
+        agent = MagicMock()
+        agent.session_id = "gw-parent-1"
+        session = {
+            "_sid": "viewer-tab",
+            "agent": agent,
+            "session_key": "agent:main:telegram:dm:99",
+            "_rotated_from": {"gw-old-key"},
+            "history": [],
+            "history_lock": threading.Lock(),
+            "running": False,
+        }
+        self._seed_live("deleg_gw", session_key="gw-old-key", parent_session_id="gw-parent-1",
+                        origin_ui_session_id="other-tab")
+        persistence = MagicMock()
+        persistence.sessions.get.return_value = _record(source="telegram")
+        monkeypatch.setattr(server, "_get_db", lambda: MagicMock())
+        monkeypatch.setattr(server, "_persistence_for", _persistence_for_yielding(persistence))
+
+        assert server._session_has_active_delegations("viewer-tab", session) is False

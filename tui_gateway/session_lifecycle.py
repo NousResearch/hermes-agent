@@ -984,9 +984,10 @@ def _interrupt_session_turn(
 
 def _session_has_active_delegations(sid: str, session: dict | None = None) -> bool:
     """True when UI session ``sid`` still owns live background work — by live UI sid AND, when the TUI owns the durable
-    lifecycle (never for gateway-viewer tabs), by session_key so a delegation from an earlier tab keeps it alive.
+    lifecycle (never for gateway-viewer tabs), by session_key, parent_session_id, or pre-compression rotated keys so a
+    delegation from an earlier tab or segment keeps it alive.
 
-    See #60609.
+    See #60609, #150664.
     """
     if session is None:
         with _sessions_lock:
@@ -995,7 +996,8 @@ def _session_has_active_delegations(sid: str, session: dict | None = None) -> bo
         return False
     own_sid = _lifecycle_own_sid(session, sid)
     owned_session_key = session_key = str(session.get("session_key") or "")
-    session_id = getattr(session.get("agent"), "session_id", None) or session_key
+    session_id = str(getattr(session.get("agent"), "session_id", None) or session_key)
+    owned_parent_id = session_id
     if session_id:
         # Only when this session may end its durable row by key — never for gateway-originated sessions (TUI is a
         # viewer there). Unknown DB state -> assume ownership.
@@ -1005,11 +1007,20 @@ def _session_has_active_delegations(sid: str, session: dict | None = None) -> bo
             if persistence is not None and _is_gateway_owned_source(
                     getattr(persistence.sessions.get(session_id), "source", "")):
                 owned_session_key = ""
-    if not own_sid and not owned_session_key:
+                owned_parent_id = ""
+    if not own_sid and not owned_session_key and not owned_parent_id:
         return False
     try:
         from agent.subagents.background import has_live_for_session
-        return has_live_for_session(session_key=owned_session_key, origin_ui_session_id=own_sid)
+        if has_live_for_session(
+                session_key=owned_session_key, origin_ui_session_id=own_sid,
+                parent_session_id=owned_parent_id):
+            return True
+        if owned_session_key:
+            for rotated in session.get("_rotated_from") or ():
+                if rotated and has_live_for_session(session_key=str(rotated), parent_session_id=str(rotated)):
+                    return True
+        return False
     except Exception:
         logger.debug("Failed to query active delegations for UI session %s", sid, exc_info=True)
         return True  # a transient registry/import failure must not become destructive cleanup
@@ -1245,7 +1256,7 @@ def _close_sessions_for_transport(transport, *, end_reason: str = "ws_disconnect
             with _session_transport_lock:
                 if _session_has_live_transport(current, excluding=transport):
                     continue
-            if current.get("close_on_disconnect"):
+            if current.get("close_on_disconnect") and not _session_has_active_delegations(sid, current):
                 claimed_for_teardown = _pop_session_by_id(sid)
             else:
                 # Point at the drop sentinel (NOT real stdio) so _ws_session_is_orphaned recognizes it; standalone

@@ -92,6 +92,11 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                             image_drop_keys=("aspect_ratio",), resolutions=("720p", "1080p", "4k"), resolution_aliases={"2160p": "4k"},
                             durations=(4, 30), audio=True, end_image=True, aspect_follows_input=True, strict_duration=True,
                             strict_controls=True),  # 2.5's shape without 480p or drafts
+    # Flash (Nov 15 2026): the fast Seedance 2.5 tier, same request schema (string duration "4".."30", 480p/720p, no `seed`).
+    "seedance-2.5-flash": _family("Seedance 2.5 Flash", "~30-90s", "premium", "Fast Seedance 2.5 tier. Native audio + lip-sync, 4-30s, 480p/720p.",
+                                  "bytedance/seedance-2.5/flash/text-to-video", "bytedance/seedance-2.5/flash/image-to-video",
+                                  aspect_ratios=_SIX_ASPECTS, image_drop_keys=("aspect_ratio",), resolutions=("480p", "720p"),
+                                  durations=(4, 30), audio=True),
     "minimax-h3": _family("MiniMax H3", "~60-180s", "premium", "MiniMax frontier. Native 2K (up to 4K), 5-15s, seven aspect ratios.",
                           "minimax/h3/text-to-video", "minimax/h3/image-to-video", duration_int=True, image_drop_keys=("aspect_ratio",),  # i2v follows image
                           aspect_ratios=_SIX_ASPECTS, resolutions=("480P", "768P", "2K", "4K"), resolution_aliases=_H3_ALIASES, durations=(5, 15),

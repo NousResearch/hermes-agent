@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Tús úr! Scáileán glanta agus comhrá athshocraithe."
     model_reset_default: "(samhail athshocraithe go réamhshocrú na cumraíochta: {model})"
+    model_reset_startup: "(samhail athshocraithe go dtí an rogha tosaithe: {model})"
     title_rejected: "Teideal diúltaithe: {error}"
     title_empty_untitled: "Tá an teideal folamh tar éis glanta — seisiún tosaithe gan teideal."
     title_error_untitled: "{error} — seisiún tosaithe gan teideal."

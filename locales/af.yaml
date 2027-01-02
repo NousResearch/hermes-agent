@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Vars begin! Skerm skoongemaak en gesprek herstel."
     model_reset_default: "(model teruggestel na konfigurasie-verstek: {model})"
+    model_reset_startup: "(model teruggestel na die keuse by die begin: {model})"
     title_rejected: "Titel verwerp: {error}"
     title_empty_untitled: "Titel is leeg na opruiming — sessie sonder titel begin."
     title_error_untitled: "{error} — sessie sonder titel begin."

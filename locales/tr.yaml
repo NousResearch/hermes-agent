@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Yeni bir başlangıç! Ekran temizlendi ve konuşma sıfırlandı."
     model_reset_default: "(model yapılandırma varsayılanına sıfırlandı: {model})"
+    model_reset_startup: "(model başlangıçtaki seçime sıfırlandı: {model})"
     title_rejected: "Başlık reddedildi: {error}"
     title_empty_untitled: "Temizleme sonrasında başlık boş kaldı — oturum başlıksız başlatıldı."
     title_error_untitled: "{error} — oturum başlıksız başlatıldı."

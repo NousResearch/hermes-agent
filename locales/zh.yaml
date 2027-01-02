@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ 全新开始！屏幕已清空，对话已重置。"
     model_reset_default: "（模型已重置为配置默认值：{model}）"
+    model_reset_startup: "（模型已重置为启动时的选择：{model}）"
     title_rejected: "标题被拒绝：{error}"
     title_empty_untitled: "清理后标题为空 — 会话以无标题开始。"
     title_error_untitled: "{error} — 会话以无标题开始。"

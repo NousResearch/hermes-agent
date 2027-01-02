@@ -469,25 +469,27 @@ def test_rewind_refuses_when_the_warm_view_diverged(store):
 
 
 def test_new_session_id_is_a_fresh_gateway_session(store, monkeypatch):
-    """/new: the id main mints is the gateway's new session (created with the profile's default model:
-    an explicit -m was for the previous session only)."""
-    from hermes_cli.cli_init_mixin import CLIInitMixin
+    """/new: the id main mints is the gateway's new session, created on the run's launch route: a typed
+    -m holds for every session of the run (#74329), and without one the gateway picks the default."""
+    from hermes_cli.cli_init_mixin import CLIInitMixin, _launch_route
     monkeypatch.delenv("HERMES_SESSION_SOURCE", raising=False)
     db, client = store
     host = types.SimpleNamespace(session_id="local-old", _resumed=True, _session_db=db, model="m-explicit",
                                  _explicit_model_override=True, requested_provider=None, enabled_toolsets=["file"],
                                  _explicit_toolsets=True, _gateway_session_open=True)
     host._ensure_gateway_session = lambda: CLIInitMixin._ensure_gateway_session(host)
+    host._startup_launch_route = {k: v for k, v in _launch_route(host, new_session=True).items() if v}
     db.open_session(cli("local-old", resumed=True))
     sid = CLIInitMixin._new_session_id(host, None)
     assert sid == "local-new" and host.session_id == "local-new"
     _method, params = [c for c in client.calls if c[0] == "session.create"][-1]
-    assert "model" not in params and params["toolsets"] == ["file"]
+    assert params["model"] == "m-explicit" and params["toolsets"] == ["file"]
     # The profile default is not a pick: the gateway resolves it, so a stale name can't refuse /new (#138670).
-    host._explicit_toolsets = False
+    host._explicit_toolsets = host._explicit_model_override = False
+    host._startup_launch_route = {k: v for k, v in _launch_route(host, new_session=True).items() if v}
     CLIInitMixin._new_session_id(host, None)
     _method, params = [c for c in client.calls if c[0] == "session.create"][-1]
-    assert params.get("toolsets") is None
+    assert params.get("toolsets") is None and "model" not in params
 
 
 def test_branch_session_id_is_the_gateway_branch_child(store):

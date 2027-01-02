@@ -2813,6 +2813,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Fresh start! Screen cleared and conversation reset."
     model_reset_default: "(model reset to config default: {model})"
+    model_reset_startup: "(model reset to startup selection: {model})"
     title_rejected: "Title rejected: {error}"
     title_empty_untitled: "Title is empty after cleanup — session started untitled."
     title_error_untitled: "{error} — session started untitled."

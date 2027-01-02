@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ 새로 시작해요! 화면을 지우고 대화를 초기화했어요."
     model_reset_default: "(모델을 설정 기본값으로 초기화했어요: {model})"
+    model_reset_startup: "(모델을 시작할 때 선택한 값으로 초기화했어요: {model})"
     title_rejected: "제목이 거부되었어요: {error}"
     title_empty_untitled: "정리 후 제목이 비어 있어요 — 세션을 제목 없이 시작했어요."
     title_error_untitled: "{error} — 세션을 제목 없이 시작했어요."

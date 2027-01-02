@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Neustart! Bildschirm gelöscht und Konversation zurückgesetzt."
     model_reset_default: "(Modell auf Konfigurationsstandard zurückgesetzt: {model})"
+    model_reset_startup: "(Modell auf die Auswahl beim Start zurückgesetzt: {model})"
     title_rejected: "Titel abgelehnt: {error}"
     title_empty_untitled: "Titel ist nach der Bereinigung leer — Sitzung ohne Titel gestartet."
     title_error_untitled: "{error} — Sitzung ohne Titel gestartet."

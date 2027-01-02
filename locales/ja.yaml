@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ 新たなスタート！画面をクリアし、会話をリセットしました。"
     model_reset_default: "(モデルを設定のデフォルトにリセットしました: {model})"
+    model_reset_startup: "(モデルを起動時の選択にリセットしました: {model})"
     title_rejected: "タイトルが拒否されました: {error}"
     title_empty_untitled: "整形後のタイトルが空です — セッションはタイトルなしで開始しました。"
     title_error_untitled: "{error} — セッションはタイトルなしで開始しました。"

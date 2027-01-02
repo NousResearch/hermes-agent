@@ -2984,6 +2984,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Nouveau départ ! Écran effacé et conversation réinitialisée."
     model_reset_default: "(modèle réinitialisé par défaut : {model})"
+    model_reset_startup: "(modèle réinitialisé à la sélection de démarrage : {model})"
     title_rejected: "Titre rejeté : {error}"
     title_empty_untitled: "Le titre est vide après nettoyage — session démarrée sans titre."
     title_error_untitled: "{error} — session démarrée sans titre."

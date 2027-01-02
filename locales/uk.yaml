@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Новий початок! Екран очищено, розмову скинуто."
     model_reset_default: "(модель скинуто до типової з конфігурації: {model})"
+    model_reset_startup: "(модель скинуто до вибраної під час запуску: {model})"
     title_rejected: "Назву відхилено: {error}"
     title_empty_untitled: "Після очищення назва порожня — сеанс запущено без назви."
     title_error_untitled: "{error} — сеанс запущено без назви."

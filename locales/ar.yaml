@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ بداية جديدة! مُسحت الشاشة وأُعيد ضبط المحادثة."
     model_reset_default: "(أُعيد ضبط النموذج إلى الافتراضي في الإعدادات: {model})"
+    model_reset_startup: "(أُعيد ضبط النموذج إلى الاختيار عند بدء التشغيل: {model})"
     title_rejected: "رُفض العنوان: {error}"
     title_empty_untitled: "العنوان فارغ بعد التنظيف — بدأت الجلسة بلا عنوان."
     title_error_untitled: "{error} — بدأت الجلسة بلا عنوان."

@@ -2735,6 +2735,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ Tiszta lap! Képernyő törölve, beszélgetés visszaállítva."
     model_reset_default: "(modell visszaállítva az alapértelmezettre: {model})"
+    model_reset_startup: "(modell visszaállítva az indításkor választottra: {model})"
     title_rejected: "Cím elutasítva: {error}"
     title_empty_untitled: "A cím a tisztítás után üres — a munkamenet cím nélkül indult."
     title_error_untitled: "{error} — a munkamenet cím nélkül indult."

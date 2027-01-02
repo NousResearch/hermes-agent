@@ -2718,6 +2718,7 @@ cli:
   session:
     fresh_start: "✨ (◕‿◕)✨ 全新開始！畫面已清除，對話已重設。"
     model_reset_default: "（模型已重設為設定預設值：{model}）"
+    model_reset_startup: "（模型已重設為啟動時的選擇：{model}）"
     title_rejected: "標題被拒絕：{error}"
     title_empty_untitled: "清理後標題為空 — 工作階段以未命名開始。"
     title_error_untitled: "{error} — 工作階段以未命名開始。"

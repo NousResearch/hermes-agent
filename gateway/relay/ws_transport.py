@@ -1347,16 +1347,26 @@ class WebSocketRelayTransport:
         if self._passthrough_handler is not None:
             from gateway.session_ingress_context import relay_callback
             fwd = _passthrough_from_wire(frame.get("forward", {}))
+            buffer_id = frame.get("bufferId")
             if self._refuses_platform(fwd.platform):
                 logger.warning("relay passthrough refused (permission_denied) for %r: this connection never "
                                "announced that platform", fwd.platform)
-                if buffer_id := frame.get("bufferId"):
+                if buffer_id:
                     await self._send_inbound_ack(str(buffer_id))
                 return
             # Same authenticated-reader proof as _on_inbound, bound to the forward; the
             # adapter moves it onto the event it decodes from this forward.
-            with relay_callback(self, fwd):
-                await self._passthrough_handler(fwd, frame.get("bufferId"))
+            try:
+                with relay_callback(self, fwd):
+                    await self._passthrough_handler(fwd, buffer_id)
+            except Exception:
+                # Same contract as _on_inbound: keep this reader, withhold the ACK so the
+                # connector redelivers the buffered forward later.
+                logger.exception("relay: passthrough handler failed; forward left unacknowledged")
+                return
+            # ACK only after the handler took it, or every reconnect replays it.
+            if buffer_id:
+                await self._send_inbound_ack(str(buffer_id))
 
     _FRAME_HANDLERS = {
         "descriptor": _on_descriptor,

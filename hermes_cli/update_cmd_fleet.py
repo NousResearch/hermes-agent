@@ -1633,6 +1633,11 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
         out.incomplete = True
     service_pids = _get_service_pids(all_profiles=True) | already_restarted()["pids"] | kept_isolated_pids
     manual_pids = find_gateway_pids(exclude_pids=service_pids, all_profiles=True)
+    if manual_pids:
+        # A freshly kicked wrapped service can spawn its gateway child between the exclusion
+        # snapshot above and find_gateway_pids()'s own scan; recheck before signaling anything.
+        service_pids |= _get_service_pids(all_profiles=True)
+        manual_pids = [pid for pid in manual_pids if pid not in service_pids]
     profile_processes = {
         proc.pid: proc
         for proc in find_profile_gateway_processes(exclude_pids=service_pids)

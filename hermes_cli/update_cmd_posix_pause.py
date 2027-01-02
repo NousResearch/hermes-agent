@@ -968,15 +968,26 @@ def _split_live_isolated(token: dict, *, mutate: bool = True) -> dict[str, list[
 
 
 def _mark_isolated_targets(services: list[dict], manual: list[dict], target_pids: set[int]) -> None:
+    from hermes_cli.dashboard_procs import _process_ancestors
+    by_pid = {e["pid"]: e for e in services}
     unpausable = _UNPAUSABLE_ISOLATED.get()
     for entry in services + manual:
         if _isolated_owner(entry):
             entry["_isolated_owner"] = True
-            if entry["pid"] not in target_pids:
-                if unpausable is not None:
-                    unpausable.append(entry)
-                    continue
-                raise OwnerStillLive(f"Cannot safely pause gateway PID {entry['pid']}. Stop it when idle and retry.")
+            if entry["pid"] in target_pids:
+                continue
+            # A wrapped service (osascript -> stderr_timestamp -> gateway, doppler -> gateway) exposes
+            # its gateway child as an extra service PID; stopping the targeted root stops the child too.
+            ancestors = [p for p in _process_ancestors(entry["pid"]) if p in target_pids]
+            if ancestors:
+                for p in ancestors:
+                    if p in by_pid:
+                        by_pid[p]["_isolated_owner"] = True
+                continue
+            if unpausable is not None:
+                unpausable.append(entry)
+                continue
+            raise OwnerStillLive(f"Cannot safely pause gateway PID {entry['pid']}. Stop it when idle and retry.")
 
 
 def _pause_targets(force: bool) -> tuple[list[dict], list[dict], list[str]]:

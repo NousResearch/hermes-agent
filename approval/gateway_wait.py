@@ -68,7 +68,8 @@ class _ApprovalEntry:
         self.cancelled: str | None = None
         # The prompt timed out unanswered; followers woken by its event adopt that timeout.
         self.expired = False
-        # What a session/always answer saves: (grant scope, approval keys). Set by the waiter.
+        # What a session/always answer saves: (grant scope, approval keys). Set by the waiter; None when
+        # no other prompt's answer may decide this one (``coalesce=False``).
         self.grant: tuple[object, frozenset] | None = None
         # Released by another prompt's session/always answer, not by its own ``once``.
         self.covered = False
@@ -267,8 +268,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if not coalesce:
         # Unique per request: no follower can join it, and it joins no leader.
         entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
+    else:
+        entry.grant = (_approval._session_grant_key(session_key), frozenset(keys if grant_keys is None else grant_keys))
     entry.owner, entry.ended = owner, ended
-    entry.grant = (_approval._session_grant_key(session_key), frozenset(keys if grant_keys is None else grant_keys))
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()

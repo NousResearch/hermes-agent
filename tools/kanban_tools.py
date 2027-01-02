@@ -30,7 +30,8 @@ from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
     KANBAN_COMPLETE_SCHEMA, KANBAN_CREATE_SCHEMA, KANBAN_HEARTBEAT_SCHEMA, KANBAN_LINK_SCHEMA,
     KANBAN_LIST_DEFAULT_LIMIT, KANBAN_LIST_MAX_LIMIT, KANBAN_LIST_SCHEMA, KANBAN_REQUEST_CHANGES_SCHEMA,
-    KANBAN_REQUEST_REVIEW_SCHEMA, KANBAN_SCHEDULE_SCHEMA, KANBAN_SHOW_SCHEMA, KANBAN_UNBLOCK_SCHEMA)
+    KANBAN_REQUEST_REVIEW_SCHEMA, KANBAN_SCHEDULE_SCHEMA, KANBAN_SHOW_SCHEMA, KANBAN_UNBLOCK_SCHEMA,
+    KANBAN_RETIRE_SCHEMA)
 
 logger = logging.getLogger(__name__)
 
@@ -1209,11 +1210,13 @@ def _handle_create(args: dict, **kw) -> str:
             goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),
             completion_contract=args.get("completion_contract"),
             initial_status=str(args.get("initial_status") or "running"),
-            created_by=_persisted_identity(), session_id=session_id)
+            created_by=_persisted_identity(), session_id=session_id,
+            disposable=_parse_bool_arg(args, "disposable"))
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
+        task = kb.get_task(conn, new_tid)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
-        return _ok(task_id=new_tid, **landed, **gate,
+        return _ok(task_id=new_tid, **landed, disposable=bool(task.disposable), **gate,
                    subscribed=_maybe_auto_subscribe(conn, new_tid))
 
 
@@ -1320,6 +1323,34 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
         return False
 
 
+@_kanban_handler("kanban_retire")
+def _handle_retire(args: dict, **kw) -> str:
+    """Archive a done, unlinked, disposable card this worker created."""
+    _reject_delegated_child_mutation("kanban_retire")
+    own = owned_kanban_task()
+    _check(own, (
+        "kanban_retire is only for the dispatcher worker that created the card. "
+        "An orchestrator archives with the kanban CLI."))
+    requested = str(args.get("board") or "").strip()
+    pinned_board = (os.environ.get("HERMES_KANBAN_BOARD") or "").strip()
+    if requested and pinned_board and requested != pinned_board:
+        raise _Reject(
+            f"kanban_retire stays on board {pinned_board}; refusing board {requested}.")
+    if not (os.environ.get("HERMES_KANBAN_DB") or "").strip():
+        raise _Reject(
+            "kanban_retire refused: this worker has no HERMES_KANBAN_DB pin, "
+            "so the board is not isolated.")
+    tid = str(args.get("task_id") or "").strip()
+    _check(tid, "task_id is required")
+    with _board(None) as (kb, conn):
+        try:
+            outcome = kb.retire_disposable_task(
+                conn, tid, creator_task_id=own, created_by=_persisted_identity())
+        except ValueError as exc:
+            raise _Reject(str(exc)) from exc
+        return _ok(task_id=tid, status="archived", outcome=outcome)
+
+
 @_kanban_handler("kanban_unblock")
 def _handle_unblock(args: dict, **kw) -> str:
     """Transition a blocked task to ready, or todo while parents remain open."""
@@ -1369,6 +1400,7 @@ _TOOLS = (
     ("kanban_attach_url", KANBAN_ATTACH_URL_SCHEMA, _handle_attach_url, "📎"),
     ("kanban_attachments", KANBAN_ATTACHMENTS_SCHEMA, _handle_attachments, "📎"),
     ("kanban_create", KANBAN_CREATE_SCHEMA, _handle_create, "➕"),
+    ("kanban_retire", KANBAN_RETIRE_SCHEMA, _handle_retire, "🗄"),
     ("kanban_unblock", KANBAN_UNBLOCK_SCHEMA, _handle_unblock, "▶"),
     ("kanban_link", KANBAN_LINK_SCHEMA, _handle_link, "🔗"))
 

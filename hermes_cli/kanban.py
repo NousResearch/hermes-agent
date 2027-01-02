@@ -416,6 +416,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             goal_max_turns=getattr(args, "goal_max_turns", None),
             completion_contract=getattr(args, "completion_contract", None),
             initial_status=getattr(args, "initial_status", "running"),
+            disposable=bool(getattr(args, "disposable", False)),
             creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
                              if is_dispatcher_owned_worker_context() else None),
         )
@@ -1192,6 +1193,21 @@ def _cmd_promote(args: argparse.Namespace) -> int:
     return 0 if not failed else 1
 
 
+def _creating_worker_scope() -> tuple[str, str] | None:
+    """``(task_id, profile)`` when this process is the dispatcher-owned worker.
+
+    Operators and orchestrators return None and keep the general archive.
+    A worker's ``archive`` is the narrow retire, not a general archive.
+    """
+    from agent.delegation_context import owned_kanban_task
+    from hermes_cli.profiles import current_profile_name
+
+    own = owned_kanban_task()
+    if not own:
+        return None
+    return own, (current_profile_name("worker") or "worker")
+
+
 def _cmd_archive(args: argparse.Namespace) -> int:
     ids = list(args.task_ids or [])
     purge_ids = list(getattr(args, "purge_ids", None) or [])
@@ -1199,6 +1215,25 @@ def _cmd_archive(args: argparse.Namespace) -> int:
         return _err("choose either task_ids to archive or --rm archived task_ids")
     if not ids and not purge_ids:
         return _err("at least one task_id is required")
+    worker = _creating_worker_scope()
+    if worker is not None:
+        if purge_ids:
+            return _err("kanban: a worker cannot delete cards")
+        if not (os.environ.get("HERMES_KANBAN_DB") or "").strip():
+            return _err("kanban: worker retire requires the dispatcher board pin")
+        own, who = worker
+        failed = False
+        with kbc.connect_closing() as conn:
+            for tid in ids:
+                try:
+                    outcome = kb.retire_disposable_task(
+                        conn, tid, creator_task_id=own, created_by=who)
+                except ValueError as exc:
+                    print(f"cannot retire {tid}: {exc}", file=sys.stderr)
+                    failed = True
+                else:
+                    print(f"Retired {tid} ({outcome})")
+        return 1 if failed else 0
     with kbc.connect_closing() as conn:
         if purge_ids:
             return _bulk_apply(purge_ids, lambda tid: kb.delete_archived_task(conn, tid), lambda tid: f"Deleted {tid}",

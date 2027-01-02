@@ -35,13 +35,17 @@ def _board_schema_prop() -> dict[str, str]:
 
 
 def _schema(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
-    """Build a tool schema; every kanban tool takes an optional trailing ``board``."""
+    """Build a tool schema; every kanban tool takes an optional trailing ``board``.
+
+    A tool that passes its own ``board`` property keeps that wording. The
+    shared description offers a board override, which a handler may refuse.
+    """
     return {
         "name": name,
         "description": description,
         "parameters": {
             "type": "object",
-            "properties": {**properties, "board": _board_schema_prop()},
+            "properties": {"board": _board_schema_prop(), **properties},
             "required": required,
         },
     }
@@ -467,6 +471,12 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "exists, return that task's id instead of creating "
                 "a duplicate. Useful for retry-safe automation."
         )),
+        "disposable": _prop("boolean", (
+                "Create-time opt-in. After this card is done and has "
+                "no dependency edges, the worker that created it may "
+                "archive it with kanban_retire. Omit for real work. "
+                "The flag cannot be changed later."
+        )),
         "max_runtime_seconds": _prop("integer", (
                 "Per-task runtime cap. When exceeded, the "
                 "dispatcher SIGTERMs the worker and re-queues the "
@@ -564,3 +574,25 @@ KANBAN_LINK_SCHEMA = _schema(
     },
     ["parent_id", "child_id"],
 )
+
+KANBAN_RETIRE_SCHEMA = _schema(
+    "kanban_retire",
+    (
+        "Archive one disposable card this worker created. Succeeds only when "
+        "all of these hold: this dispatcher task created it, it is marked "
+        "disposable, its status is done, and it has no parent or child "
+        "links. Already archived under those same checks returns success. "
+        "Refuses the worker's own card, any other card, and any other board. "
+        "Not a general archive."
+    ),
+    {
+        "task_id": _prop("string", "Id of the disposable done card to archive."),
+        "board": _prop("string", (
+            "Optional. A value that differs from this worker's pinned board is "
+            "refused, not ignored. Omit it to stay on the pin. Retirement "
+            "cannot leave the board the dispatcher pinned."
+        )),
+    },
+    ["task_id"],
+)
+

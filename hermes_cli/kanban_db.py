@@ -641,6 +641,7 @@ class Task:
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
     completion_contract: Optional[str] = None
     scheduled_until: Optional[int] = None    # epoch wake deadline of a ``scheduled`` park
+    disposable: bool = False                 # create-time opt-in; see retire_disposable_task
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -659,6 +660,7 @@ class Task:
             skills=skills_value,
             goal_mode=bool(g("goal_mode")),
             block_recurrences=int(g("block_recurrences") or 0),
+            disposable=bool(int(g("disposable") or 0)),
         )
 
 
@@ -881,7 +883,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- Wake deadline (epoch) set by ``schedule_task`` from ``--until`` / a
     -- SCHEDULED_UNTIL marker; the dispatcher tick wakes due parks. NULL =
     -- event-park, woken only by unblock.
-    scheduled_until      INTEGER
+    scheduled_until      INTEGER,
+    -- Opt-in at create time. A dispatcher worker may archive the card only
+    -- when this is 1, the card is done, it has no dependency edges, and the
+    -- same worker created it. Never inferred from title or body text.
+    disposable           INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS task_links (
@@ -1129,6 +1135,7 @@ def create_task(
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
     completion_contract: Optional[str] = None,
+    disposable: bool = False,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
@@ -1140,6 +1147,9 @@ def create_task(
     worker model (provider requires model); ``reasoning_effort`` is independent.
     ``creator_task_id``: inherit durable session/subscriptions independently of
     dependency edges; an explicit ``session_id`` still wins.
+    ``disposable``: create-time opt-in. The creating worker may later archive
+    the card with :func:`retire_disposable_task` only when it is done and has
+    no dependency edges. The flag is not editable after insert.
     ``project_source_task_id``: cross-profile fallback when ``project_id`` is not
     in the active profile's projects.db — see ``_resolve_project_link``.
     ``workspace_kind=None`` (omitted) inherits a project-scoped board's project,
@@ -1227,8 +1237,9 @@ def create_task(
                         max_runtime_seconds,
                         skills, max_retries, model_override, provider_override,
                         reasoning_effort,
-                        goal_mode, goal_max_turns, session_id, completion_contract
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        goal_mode, goal_max_turns, session_id, completion_contract,
+                        disposable
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id, title.strip(), body, assignee, task_status, priority,
@@ -1238,6 +1249,7 @@ def create_task(
                         json.dumps(skills_list) if skills_list is not None else None,
                         _opt_int(max_retries), model_override, provider_override, reasoning_effort,
                         1 if goal_mode else 0, _opt_int(goal_max_turns), session_id, completion_contract,
+                        1 if disposable else 0,
                     ),
                 )
                 for pid in parents:
@@ -1260,6 +1272,7 @@ def create_task(
                         "goal_mode": bool(goal_mode) or None,
                         "model_override": model_override,
                         "provider_override": provider_override,
+                        "disposable": bool(disposable),
                     },
                 )
                 if task_status == "blocked":
@@ -3735,6 +3748,75 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
     # Reap the workspace on archive too (never-completed tasks kept it forever).
     _cleanup_workspace(conn, task_id)
     return True
+
+
+def retire_disposable_task(
+    conn: sqlite3.Connection, task_id: str, *, creator_task_id: str, created_by: str,
+) -> str:
+    """Archive one done, unlinked card this worker created and marked disposable.
+
+    Returns ``archived`` or ``already_archived``. Raises ``ValueError``
+    when any predicate fails, and does not write. Not a general archive:
+    the card must be disposable, ``done`` (or already archived by this path),
+    have no ``task_links`` row in either direction, ``created_by`` must be
+    this worker's profile, and the ``created`` event's ``creator_task_id``
+    must be this worker's own card. The worker's own card is refused.
+    """
+    creator_task_id = (creator_task_id or "").strip()
+    created_by = (created_by or "").strip()
+    task_id = (task_id or "").strip()
+    if not creator_task_id or not created_by:
+        raise ValueError("retire requires the creating worker's task and profile")
+    if not task_id:
+        raise ValueError("task_id is required")
+    if task_id == creator_task_id:
+        raise ValueError("a worker cannot retire its own card")
+    with write_txn(conn):
+        row = conn.execute(
+            "SELECT status, disposable, created_by FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"task {task_id} not found")
+        if not int(row["disposable"] or 0):
+            raise ValueError(f"task {task_id} is not marked disposable")
+        if (row["created_by"] or "") != created_by:
+            raise ValueError(f"task {task_id} was not created by this worker")
+        ev = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'created' "
+            "ORDER BY id ASC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        payload = _json_or(_lossy_text(ev["payload"])) if ev is not None else None
+        origin = payload.get("creator_task_id") if isinstance(payload, dict) else None
+        if origin != creator_task_id:
+            raise ValueError(f"task {task_id} was not created by this worker's card")
+        link = conn.execute(
+            "SELECT 1 FROM task_links WHERE parent_id = ? OR child_id = ? LIMIT 1",
+            (task_id, task_id),
+        ).fetchone()
+        if link is not None:
+            raise ValueError(f"task {task_id} still has a dependency edge")
+        if row["status"] == "archived":
+            return "already_archived"
+        if row["status"] != "done":
+            raise ValueError(f"task {task_id} is {row['status']}, not done")
+        cur = conn.execute(
+            "UPDATE tasks SET status = 'archived', "
+            "    claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
+            "WHERE id = ? AND status = 'done' AND disposable = 1",
+            (task_id,),
+        )
+        if cur.rowcount != 1:
+            raise ValueError(f"task {task_id} changed before it could be retired")
+        _append_event(conn, task_id, "archived", {
+            "disposable": True,
+            "retired_by_task": creator_task_id,
+            "retired_by": created_by,
+        })
+    recompute_ready(conn)
+    _cleanup_workspace(conn, task_id)
+    return "archived"
 
 
 def _delete_task_relations(conn: sqlite3.Connection, task_id: str) -> None:

@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import queue
-import signal
 import subprocess
 import sys
 import threading
@@ -19,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from gateway.status import _read_process_cmdline, get_process_start_time, terminate_pid
 from hermes_constants import get_hermes_home
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli._subprocess_compat import pid_exists_stdlib
@@ -111,26 +111,9 @@ def _pid_alive(pid: int) -> bool:
     return pid > 0 and pid_exists_stdlib(pid)
 
 
-def _signal_pid(pid: int, sig: int, label: str) -> bool:
-    """Send ``sig``; False when the pid is gone or the signal failed (logged)."""
-    try:
-        os.kill(pid, sig)
-        return True
-    except ProcessLookupError:
-        return False
-    except Exception:
-        logger.debug("failed to %s compute host pid=%s", label, pid, exc_info=True)
-        return False
-
-
 def _pid_command(pid: int) -> str:
-    if pid <= 0:
-        return ""
-    with contextlib.suppress(Exception):  # Linux fast path
-        data = (Path("/proc") / str(pid) / "cmdline").read_bytes()
-        if data:
-            return data.replace(b"\x00", b" ").decode("utf-8", errors="replace")
-    return _check_output(["ps", "-p", str(pid), "-o", "command="])
+    """The shared reader also answers on Windows, which has neither ``/proc`` nor ``ps``."""
+    return (_read_process_cmdline(pid) or "") if pid > 0 else ""
 
 
 def is_compute_host_identity(pid: int) -> bool:
@@ -527,14 +510,21 @@ class HostSupervisor:
     _pid_matches_compute_host = staticmethod(is_compute_host_identity)
 
     def _terminate_pid(self, pid: int, *, timeout: float = _SHUTDOWN_TIMEOUT_SECS) -> None:
-        if not _signal_pid(pid, signal.SIGTERM, "SIGTERM"):
+        """Ask *pid* to stop, then force it. The start time read first keeps the forced kill off
+        an unrelated process that took over the PID while we waited."""
+        started = get_process_start_time(pid)
+        try:
+            terminate_pid(pid)
+            deadline = time.monotonic() + timeout
+            while _pid_alive(pid):
+                if time.monotonic() >= deadline:
+                    terminate_pid(pid, force=True, expected_start_time=started)
+                    return
+                time.sleep(0.05)
+        except ProcessLookupError:
             return
-        deadline = time.monotonic() + timeout
-        while _pid_alive(pid):
-            if time.monotonic() >= deadline:
-                _signal_pid(pid, signal.SIGKILL, "SIGKILL")
-                return
-            time.sleep(0.05)
+        except OSError:
+            logger.debug("failed to stop compute host pid=%s", pid, exc_info=True)
 
     def _terminate_process(self, proc: subprocess.Popen[str]) -> None:
         if proc.poll() is not None:

@@ -19,6 +19,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Optional
@@ -38,7 +39,7 @@ from hermes_cli._early_recovery import (
 )
 from hermes_cli.update_cmd_common import _record_stop
 from hermes_cli.update_cmd_stash import _clear_pending_autostash
-from hermes_cli.update_custody import run_git
+from hermes_cli.update_custody import prefetch_changed_paths, run_git
 
 logger = logging.getLogger("hermes_cli.update_cmd")
 # What this run found before it armed anything: {path: bytes or None}. None = nothing armed yet.
@@ -611,11 +612,15 @@ def startup_syntax_error(sources: dict[str, bytes | None], pyproject: bytes | No
 
 def read_target_files(git_cmd, root: Path, target_ref: str, relpaths) -> dict[str, bytes | None]:
     """``{rel: bytes}`` of each path as committed at ``target_ref`` (None: absent there or unreadable),
-    in ONE ``git cat-file --batch`` instead of one ``git show`` per file."""
+    in ONE ``git cat-file --batch`` instead of one ``git show`` per file. A blobless clone fetches
+    the changed ones together first; both steps share one 120 s limit."""
     names = list(dict.fromkeys(relpaths))
     found: dict[str, bytes | None] = dict.fromkeys(names)
     request = "".join(f"{target_ref}:{rel}\n" for rel in names).encode("utf-8")
-    cp = run_git(git_cmd, ["cat-file", "--batch"], cwd=str(root), input=request, capture_output=True, timeout=120)
+    deadline = time.monotonic() + 120
+    prefetch_changed_paths(git_cmd, target_ref, names, cwd=str(root), timeout=120)
+    cp = run_git(git_cmd, ["cat-file", "--batch"], cwd=str(root), input=request, capture_output=True,
+                 timeout=max(deadline - time.monotonic(), 0.1))
     out, pos = (cp.stdout or b"") if cp.returncode == 0 else b"", 0
     for rel in names:
         end = out.find(b"\n", pos)
@@ -647,8 +652,8 @@ def target_syntax_error(git_cmd, root: Path, target_ref: str, relpaths) -> tuple
         if unread := [rel for rel in names if rel not in files]:
             files.update(read_target_files(git_cmd, root, target_ref, unread))
     except subprocess.TimeoutExpired:
-        # A blobless install (install.sh clones --filter=blob:none) lazily fetches each changed blob
-        # in its own round trip; on a slow link that outlasts the limit.
+        # A blobless install (install.sh clones --filter=blob:none) fetches the changed blobs here;
+        # a stalled link can still outlast the limit.
         print("  ⚠ Syntax preflight skipped (slow object fetch); the post-update check still runs.")
         return None
     return startup_syntax_error({rel: files[rel] for rel in names}, pyproject, required=required)

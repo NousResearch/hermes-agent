@@ -270,6 +270,39 @@ def test_the_preflight_reads_every_critical_file_in_one_git_spawn(tmp_path, monk
     assert spawns == [["cat-file", "--batch"]]
 
 
+def test_a_blobless_clone_fetches_the_changed_critical_files_in_one_round_trip(tmp_path, monkeypatch):
+    """``git cat-file --batch`` alone opens one connection per missing blob, so every extra changed
+    file was another chance for a flaky link to stall the preflight into its time limit."""
+    files = ("hermes_constants.py", "cli.py", "run_agent.py")
+    origin, clone, trace = tmp_path / "origin", tmp_path / "clone", tmp_path / "git.trace"
+
+    def git(cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+    origin.mkdir()
+    git(origin, "init", "-b", "main")
+    for key, value in (("user.email", "test@example.invalid"), ("user.name", "Test"),
+                       ("uploadpack.allowFilter", "true"), ("uploadpack.allowAnySHA1InWant", "true")):
+        git(origin, "config", key, value)
+    for body in ("old = 1\n", "new = 1\n"):
+        for rel in files:
+            (origin / rel).write_text(f"# {rel}\n{body}", encoding="utf-8")
+        git(origin, "add", ".")
+        git(origin, "commit", "-m", body)
+        if not clone.exists():
+            git(tmp_path, "clone", "-q", "--filter=blob:none", origin.as_uri(), str(clone))
+    git(clone, "fetch", "-q", "origin")
+    target = git(clone, "rev-parse", "origin/main")
+
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    found = update_cmd_commit.read_target_files(["git"], clone, target, files)
+
+    assert {rel: body.splitlines()[1] for rel, body in found.items()} == dict.fromkeys(files, b"new = 1")
+    fetches = [line for line in trace.read_text(encoding="utf-8").splitlines()
+               if "run_command:" in line and "fetch.negotiationAlgorithm=noop" in line]
+    assert len(fetches) == 1, fetches
+
+
 def test_the_tree_move_marker_records_the_absolute_git_the_repair_reruns(tmp_path, monkeypatch):
     """The next launch's repair cannot ask ``pm`` for the store git when the move tore a module ``pm``
     imports, so the marker carries the absolute git this run resolved (PATH or ``expose_pm_git``)."""

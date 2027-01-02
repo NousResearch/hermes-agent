@@ -90,6 +90,30 @@ def test_endpoint_memo_refresh_racing_an_expiry_sweep_keeps_its_stamp(monkeypatc
     assert mm._endpoint_model_metadata_cache_time.get(stale) == now  # fresh entry keeps its own stamp
 
 
+def test_endpoint_catalog_memo_keeps_the_newest_128_credential_writes(monkeypatch):
+    monkeypatch.setattr(mm, "_endpoint_model_metadata_cache", {})
+    monkeypatch.setattr(mm, "_endpoint_model_metadata_cache_time", {})
+    clock = {"now": 2_000_000.0}
+    monkeypatch.setattr(mm.time, "time", lambda: clock["now"])
+    key = lambda n: ("https://inference.example/v1", f"fp-{n}")
+
+    def publish(name):
+        clock["now"] += 1  # one distinct write time per publication
+        mm._remember_endpoint_models(key(name), {"m": {name: {}}})
+
+    for i in range(128):  # every credential is live for the whole test (TTL is 300s, writes are 1s apart)
+        publish(i)
+    publish(0)  # a known key at capacity is restamped and evicts nothing
+    assert len(mm._endpoint_model_metadata_cache) == 128 and set(mm._endpoint_model_metadata_cache_time) == set(mm._endpoint_model_metadata_cache)
+
+    publish("new")
+
+    # Oldest WRITE leaves (fp-1), not the first-in fp-0: a refresh renews a key without evicting another.
+    assert set(mm._endpoint_model_metadata_cache) == {key(n) for n in (*range(128), "new")} - {key(1)}
+    assert set(mm._endpoint_model_metadata_cache_time) == set(mm._endpoint_model_metadata_cache)
+    assert mm._endpoint_model_metadata_cache[key("new")] == {"m": {"new": {}}}
+
+
 def test_codex_context_memos_keep_the_newest_128_tokens(monkeypatch):
     monkeypatch.setattr(mm, "_codex_oauth_context_cache", {f"tok{i}": ({"gpt": 1}, 1000.0 + i) for i in range(128)})
     monkeypatch.setattr(mm, "_codex_oauth_max_context_cache", {f"tok{i}": {"gpt": 2} for i in range(128)})

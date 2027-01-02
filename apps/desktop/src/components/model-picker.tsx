@@ -236,11 +236,12 @@ export function ModelPickerDialog({
     modelOptions.data
   )
 
+  const displayedProvider = optionsProvider || currentProvider
   const loading = modelOptions.isPending && !modelOptions.data
 
   const [highlight, setHighlight] = useCurrentRowHighlight(open, providers, {
     model: optionsModel || currentModel,
-    provider: optionsProvider || currentProvider
+    provider: displayedProvider
   })
 
   const error = modelOptions.error
@@ -259,12 +260,14 @@ export function ModelPickerDialog({
     selectModel(provider, model)
   }
 
+  const accountOwner = setupOwner ?? { connectionId: ownerConnectionId, profile }
+
   // Open the full onboarding provider selector to add/switch a provider.
   // Reuses the entire onboarding flow (OAuth rows, API-key form, device-code,
   // model-confirm) instead of duplicating provider UI here. Closes the picker
   // so the onboarding overlay isn't rendered underneath it.
   const openProviderSetup = (slug?: string) => {
-    const scope = setupScope(setupOwner ?? { connectionId: ownerConnectionId, profile })
+    const scope = setupScope(accountOwner)
 
     if (slug === undefined) {
       startManualOnboarding(undefined, scope)
@@ -291,15 +294,15 @@ export function ModelPickerDialog({
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription className="font-mono text-xs leading-relaxed">
             {copy.current} {optionsModel || currentModel || copy.unknown}
-            {optionsProvider || currentProvider ? ` · ${optionsProvider || currentProvider}` : ''}
+            {displayedProvider ? ` · ${displayedProvider}` : ''}
           </DialogDescription>
         </DialogHeader>
         <PickerAccounts
           close={() => onOpenChange(false)}
-          current={currentProvider}
+          current={displayedProvider}
           highlight={highlight}
           open={open}
-          owner={setupOwner ?? { connectionId: ownerConnectionId, profile }}
+          owner={accountOwner}
           providers={providers}
         />
 
@@ -315,7 +318,7 @@ export function ModelPickerDialog({
             {!loading && !error && <CommandEmpty>{copy.noModels}</CommandEmpty>}
             <ModelResults
               currentModel={optionsModel || currentModel}
-              currentProvider={optionsProvider || currentProvider}
+              currentProvider={displayedProvider}
               downloads={downloads}
               error={error}
               highlight={highlight}

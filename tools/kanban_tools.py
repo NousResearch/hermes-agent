@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
@@ -650,11 +651,14 @@ def heartbeat_current_worker_from_env() -> bool:
 # Live notes: poll the worker's card, and its swarm's shared card, for new comments and hand them to the
 # running turn. A person's note is steered in OUT-OF-BAND, so a user can talk to a running task without
 # block → comment → unblock; another agent's goes in under the agent-message label, never as the user.
-# Watermarked per card (seeded on first poll: that history is already in the context).
+# Every note reaches the worker once: reading starts after the last comment its prompt could show, and a note
+# the turn did not take stays in ``_undelivered`` for the next poll.
 _COMMENT_POLL_MIN_INTERVAL_SECONDS = 6.0
 _comment_poll_last_attempt: float = 0.0
-_comment_watermark: dict[str, int] = {}
+_comment_poll_lock = threading.Lock()  # activity is reported from several threads
+_comment_watermark: dict[str, int] = {}  # card -> last comment read
 _watched_cards: dict[str, tuple[str, ...]] = {}  # worker's card -> it and its swarm root
+_undelivered: dict[str, list] = {}  # worker's card -> notes read and not yet taken by a turn
 
 
 def inject_new_comments_from_env(agent: Any) -> bool:
@@ -666,28 +670,53 @@ def inject_new_comments_from_env(agent: Any) -> bool:
     tid = os.environ.get("HERMES_KANBAN_TASK") if _is_dispatcher_owned_worker() else None
     now = time.monotonic()
     if (not tid or agent is None or not hasattr(agent, "steer")
-            or _throttled(_comment_poll_last_attempt, now, _COMMENT_POLL_MIN_INTERVAL_SECONDS)):
+            or _throttled(_comment_poll_last_attempt, now, _COMMENT_POLL_MIN_INTERVAL_SECONDS)
+            or not _comment_poll_lock.acquire(blocking=False)):
         return False
-    _comment_poll_last_attempt = now
     try:
+        in_turn = getattr(agent, "_execution_thread_id", True) is not None
+        if in_turn:  # between turns nothing can be taken: look again as soon as the next one runs
+            _comment_poll_last_attempt = now
         with _board(None, quiet_close=True) as (kb, conn):
-            if tid not in _watched_cards:
-                from hermes_cli.kanban_swarm import swarm_root_of  # health: allow PLC0415 -- it loads kanban_db, which _board keeps lazy
-                root = swarm_root_of(conn, tid)
-                _watched_cards[tid] = (tid, root) if root else (tid,)
-            fresh = []
-            for card in _watched_cards[tid]:
-                seen = _comment_watermark.get(card)
-                rows = kb.list_comments_after(conn, card, after_id=seen or 0)
-                # Advance past everything read (including our own notes) so nothing is re-injected.
-                _comment_watermark[card] = max((c.id for c in rows), default=seen or 0)
-                fresh += rows if seen is not None else []
-        notes = [c for c in fresh if (c.body or "").strip() and not _is_own_comment(c, tid)]
-        by_person = [c for c in notes if _written_by_person(kb, c)]
-        delivered = [_deliver_agent_note(agent, c, tid) for c in notes if c not in by_person]
-        return bool(by_person and agent.steer(_person_notes(by_person, tid))) or any(delivered)
+            waiting = _undelivered.setdefault(tid, [])
+            waiting += [c for c in _unread_comments(kb, conn, tid) if (c.body or "").strip() and not _is_own_comment(c, tid)]
+        if not in_turn:
+            return False
+        by_person = [c for c in waiting if _written_by_person(kb, c)]
+        offers = [([c], _deliver_agent_note) for c in waiting if c not in by_person]
+        taken = [notes for notes, give in [*offers, (by_person, _steer_person_notes)] if notes and _taken(give, agent, notes, tid)]
+        _undelivered[tid] = [c for c in waiting if not any(c in notes for notes in taken)]
+        return bool(taken)
     except Exception:
         logger.debug("comment-inject: bridge failed", exc_info=True)
+        return False
+    finally:
+        _comment_poll_lock.release()
+
+
+def _unread_comments(kb: Any, conn: Any, tid: str) -> list:
+    """Comments after the last one read. The first read starts where the worker's prompt ended; when the gateway
+    did not record that (an older one), everything there now counts as read."""
+    if tid not in _watched_cards:
+        from hermes_cli.kanban_swarm import newest_comment_ids  # health: allow PLC0415 -- it loads kanban_db, which _board keeps lazy
+        admitted = kb._json_dict(kb._row_get(kb._latest_event(conn, tid, "owner_admitted", _worker_run_id(tid)), "payload"))
+        shown = admitted.get("prompt_comments") or newest_comment_ids(conn, tid)
+        _watched_cards[tid] = tuple(shown)
+        for card, newest in shown.items():
+            _comment_watermark.setdefault(card, newest)
+    unread = []
+    for card in _watched_cards[tid]:
+        rows = kb.list_comments_after(conn, card, after_id=_comment_watermark[card])
+        _comment_watermark[card] = max((c.id for c in rows), default=_comment_watermark[card])
+        unread += rows
+    return unread
+
+
+def _taken(give: Callable, agent: Any, notes: list, tid: str) -> bool:
+    try:
+        return bool(give(agent, notes, tid))
+    except Exception:
+        logger.debug("comment-inject: note not delivered", exc_info=True)
         return False
 
 
@@ -719,7 +748,12 @@ def _person_notes(comments: list, tid: str) -> str:
             + "Take it into account for the work you're doing right now:\n" + "\n".join(map(line, comments)))
 
 
-def _deliver_agent_note(agent: Any, comment: Any, tid: str) -> bool:
+def _steer_person_notes(agent: Any, notes: list, tid: str) -> bool:
+    return agent.steer(_person_notes(notes, tid))
+
+
+def _deliver_agent_note(agent: Any, notes: list, tid: str) -> bool:
+    [comment] = notes
     card = agent_card(comment.origin)
     sender = f"{comment.author} on {card}" if card else comment.author
     where = "your kanban card" if comment.task_id == tid else f"the swarm's shared card {comment.task_id}"

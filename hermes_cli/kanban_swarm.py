@@ -322,6 +322,14 @@ def swarm_root_of(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
     return None
 
 
+def newest_comment_ids(conn: sqlite3.Connection, task_id: str) -> dict[str, int]:
+    """``{card: id of its newest comment}`` for the cards whose comments a worker of *task_id* is told about:
+    its own and its swarm's shared one."""
+    cards = [card for card in (task_id, swarm_root_of(conn, task_id)) if card]
+    return {card: conn.execute("SELECT COALESCE(MAX(id), 0) FROM task_comments WHERE task_id = ?", (card,)).fetchone()[0]
+            for card in cards}
+
+
 def swarm_posts(conn: sqlite3.Connection, root_id: str) -> list[kb.Comment]:
     """What was posted on a swarm's shared card, without the topology record."""
     return [c for c in kb.list_comments(conn, root_id) if not (c.body or "").startswith(_TOPOLOGY_PREFIX)]

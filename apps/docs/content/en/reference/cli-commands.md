@@ -329,12 +329,12 @@ Subcommands:
 | `ensure` | Discover or request a local session runtime without installing a service or replacing an existing owner. Emits JSON; see below. |
 | `attach` | Give a local client the gateway's WebSocket URL and one single-use session ticket for this agent. Emits JSON; see below. |
 | `tickets` | Mint single-use HTTP and WebSocket tickets for a client that reaches the gateway over SSH. Emits JSON; see below. |
-| `start` | Start the installed systemd/launchd background service. |
+| `start` | Start the gateway in the background: the installed service on Linux/macOS, or a detached background process on Windows (a Windows `start` does not need the login task installed). |
 | `stop` | Stop the service (or foreground process). |
 | `restart` | Restart the service. With `--listener-only`, replace only the Linux Webapp connection acceptor (`webapp.isolate_listener: true`). If unavailable, the command fails rather than restarting the service. |
 | `status` | Show service status. |
 | `list` | List **all agents** and whether each agent's gateway is currently running (with PID where available). Handy when you run multiple agents side-by-side and want a single overview. |
-| `install` | Install as a systemd (Linux) or launchd (macOS) background service. |
+| `install` | Install the gateway to start at login: a systemd (Linux) or launchd (macOS) service, or on Windows a Task Scheduler task (falling back to a Startup-folder entry when the task cannot be registered). |
 | `uninstall` | Remove the installed service. |
 | `setup` | Interactive messaging-platform setup. |
 | `migrate` | Run `hermes gateway migrate --backends` to preview moving `hermes serve` or `hermes dashboard` to the gateway, then `hermes gateway migrate --backends --apply` to [make the move](../user-guide/features/web-dashboard.md#moving-a-dashboard-backend-to-the-gateway). The Webapp takes over the backend's existing address (usually `:9119`, even if the Webapp already runs on `:9120`) and preserves Nous OAuth sign-in automatically. New installs default to `:9120`. With `--backends`, use `--status` to check the last or current run and `--restore` to undo a finished move. `--dry-run` prevents changes; `-y`/`--yes` skips confirmation. For older installs with one gateway per agent, see [Migrating from per-agent gateways](../user-guide/multi-profile-gateways.md#migrating-from-per-profile-gateways). |

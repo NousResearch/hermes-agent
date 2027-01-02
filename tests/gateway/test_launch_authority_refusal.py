@@ -16,6 +16,7 @@ import pytest
 from gateway import run_runtime
 from gateway.session_api_turn import recover_api_turns
 from gateway.session_authorities import SessionAuthorities, all_authorities, contain_damage, holds_admission
+from gateway.session_hosted_service import ensure_hosted_service, stop_hosted_service
 from gateway.session_native_recovery_routes import verified_restored_relay_source
 from hermes_cli.gateway_runtime import ensure_gateway_runtime
 from hermes_cli.gateway_start_refusal import record_start_refusal, start_refusal_since
@@ -174,7 +175,15 @@ async def _recover_queued_work(runner):
     runner.session_control_server = None  # no client connects
     runner.session_store.list_sessions = lambda: [SimpleNamespace(session_id="s1", origin="another app")]
     await run_runtime.recover_gateway_native_sessions(runner)
-    assert all_authorities(runner)[2].hosted_room_service  # prepared, although the damaged one comes before it
+    runner.session_runtime_descriptor["state"] = "ready"
+    try:
+        for _watcher_tick in range(2):  # the healthy ones work, although the damaged one comes between them
+            await ensure_hosted_service(runner)
+            running = [(service := getattr(a, "hosted_room_service", None)) and service.runtime.status()["running"]
+                       for a in all_authorities(runner)]
+            assert (running[0], running[2]) == (True, True)
+    finally:
+        assert await stop_hosted_service(runner)
 
 
 async def _recover_api_turns(runner):

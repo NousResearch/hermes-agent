@@ -825,17 +825,11 @@ async def recover_gateway_native_sessions(runner):
     A served profile's damaged store never stops the others (``contain_damage``).
     """
     from gateway.session_authorities import contain_damage, owner_scope, serving_authorities
-    from persistence.core.errors import CorruptStoreError
     authorities = serving_authorities(runner)
     if not authorities:
         return {}
-    from gateway.session_hosted_service import _ensure_hosted_service, ensure_hosted_service
-    try:
-        await ensure_hosted_service(runner)
-    except CorruptStoreError:  # it stops at the damaged one: prepare the others too
-        for authority in authorities:
-            with contain_damage(authority, 'Group Chats for every profile'):
-                await _ensure_hosted_service(runner, authority)
+    from gateway.session_hosted_service import ensure_hosted_service
+    await ensure_hosted_service(runner)
     from gateway.session_local_startup import recover_local_sessions_async
     from gateway.platforms.webhook_ingress import recover_webhook_finalizations
     results = {}

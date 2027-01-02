@@ -6,7 +6,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from gateway.session_contract import SessionActor
-from gateway.session_authorities import active_authority, all_authorities, async_owner_scope, serving_authorities
+from gateway.session_authorities import (
+    active_authority, all_authorities, async_owner_scope, contain_damage, serving_authorities,
+)
 from gateway.session_hosted_controls import HostedControls
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
@@ -381,12 +383,19 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
 
 
 async def ensure_hosted_service(runner):
-    """Prepare every transport before readiness can release any coordinator."""
+    """Prepare every transport before readiness can release any coordinator. A served profile whose store is
+    damaged goes without group chats until the gateway restarts on a repaired file; the others keep theirs."""
     active = active_authority(runner)
     if active is None:
         raise AuthorityRefusal('profile_mismatch')
     for authority in serving_authorities(runner):
-        await _ensure_hosted_service(runner, authority)
+        if getattr(authority, 'group_chats_damaged', False):
+            continue
+        prepared = False
+        with contain_damage(authority, 'its Group Chats'):
+            await _ensure_hosted_service(runner, authority)
+            prepared = True
+        authority.group_chats_damaged = not prepared
     start_ready_hosted_services(runner)
     return active.hosted_room_service
 
@@ -437,7 +446,8 @@ def start_ready_hosted_services(runner):
     if (getattr(runner, 'session_runtime_descriptor', {}).get('state') != 'ready'
             or getattr(runner, '_draining', False)):
         return
-    services = [getattr(authority, 'hosted_room_service', None) for authority in serving_authorities(runner)]
+    services = [getattr(authority, 'hosted_room_service', None) for authority in serving_authorities(runner)
+                if not getattr(authority, 'group_chats_damaged', False)]
     if any(service is None or not getattr(service, '_transport_installed', False) for service in services):
         return
     for service in services:

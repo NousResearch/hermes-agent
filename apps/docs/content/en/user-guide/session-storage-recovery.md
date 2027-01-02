@@ -122,6 +122,14 @@ If Hermes says the chat database is damaged, build a new file from the rows that
 
    If it asks to interrupt running work, answer `y`. `No gateway processes found` is fine. If the terminal does not know `hermes`, type `~/.local/bin/hermes` instead.
 
+   **Then wait until Hermes has really let go of the file.** A gateway that was told to stop still finishes its work, which can take a minute or more, and the file must not be moved before that. Ask doctor (without `--fix`):
+
+   ```bash
+   hermes doctor                # add -p <name> for another agent
+   ```
+
+   Go on when its `state.db` lines say `0 process(es) holding the DB open`. With any other number, or none, wait and run it again; if it stays, something of Hermes is still open.
+
 2. **Move the damaged database and its sidecars out of the way, together.** The file is `~/.hermes/state.db`, or `~/.hermes/profiles/<name>/state.db` for another agent. The startup screen names it under **Details**; the notice in the chat list names only the agent, and `default` is the main one. For another agent, type `cd ~/.hermes/profiles/<name>` instead of `cd ~/.hermes`:
 
    ```bash
@@ -148,6 +156,6 @@ If Hermes says the chat database is damaged, build a new file from the rows that
 
 Group chats, and messages that were still waiting for an answer, are not copied: they stay only in `saved/state.db`. Send those messages again. Keep `saved/` until you have checked your conversations. Chats named `[recovered 1] session metadata was unreadable` lost their own record: you can read their messages, but to go on you have to start a new chat. To redo the recovery, run step 3 again from `saved/state.db` into a new name (`recovered2.db`).
 
-On Windows, use PowerShell. In step 2 type `cd $env:LOCALAPPDATA\hermes`, `mkdir saved` and `mv state.db* saved` one by one; in step 4 leave out `-i`.
+On Windows, use PowerShell. In step 2 first go to the folder of the damaged file, `cd $env:LOCALAPPDATA\hermes` or, for another agent, `cd $env:LOCALAPPDATA\hermes\profiles\<name>`; then type `mkdir saved` and `mv state.db* saved` one by one. If `mv` says that a file is being used by another process, Hermes is still running: move back anything it did move (`mv saved\state.db* .`) and repeat step 1. In step 4 leave out `-i`.
 
 If the table schemas themselves are unreadable, `--allow-partial` falls back to last-resort page-level salvage through the `sqlite3` command-line shell. That lane requires `sqlite3` 3.55.0 or newer built with `sqlite_dbpage` (for example the precompiled `sqlite-tools` from sqlite.org, or `brew install sqlite` followed by `export PATH="$(brew --prefix sqlite)/bin:$PATH"`) on `PATH`. Ordinary recovery and row-range salvage run through Python's SQLite library and do not require the `sqlite3` shell.

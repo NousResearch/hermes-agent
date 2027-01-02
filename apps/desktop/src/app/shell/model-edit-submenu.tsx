@@ -32,7 +32,16 @@ export function declaredEffortChoices(
 
 /** The radio row to mark: a level the model does not offer (the unset `medium` default on a
  *  low/high model) marks the level the route sends for it, so the radio agrees with "Med→Low". */
-export function checkedEffortChoice(effort: string, wire: string | undefined, choices: readonly string[]): string {
+export function checkedEffortChoice(
+  effort: string,
+  wire: string | undefined,
+  choices: readonly string[],
+  pending = false
+): string {
+  if (pending) {
+    return ''
+  }
+
   return !choices.includes(effort) && wire && choices.includes(wire) ? wire : effort
 }
 
@@ -130,6 +139,8 @@ interface ModelEditSubmenuProps {
   /** This row's effective reasoning effort (live for the active model, else its
    *  preset) — the submenu shows and edits from this, never the raw session. */
   effort: string
+  /** Don't check the profile default while waiting for the session's own level. */
+  effortPending?: boolean
   /** Gateway-reported level the route actually sends for `effort` (active row
    *  only; '' = unknown). A clamped pick is spelled out on its radio row. */
   effortWire?: string
@@ -184,6 +195,7 @@ export function ModelOptionsContent({
   defaultEffort,
   effort,
   effortLevels,
+  effortPending,
   effortWire,
   fastControl,
   serviceTier,
@@ -205,7 +217,7 @@ export function ModelOptionsContent({
     [defaultEffort, profileEffort].find(level => isThinkingEnabled(level)) ?? DEFAULT_REASONING_EFFORT
   const showThinkingToggle = reasoning && canDisableReasoning !== false
   const effortChoices = declaredEffortChoices(effortLevels, persistentSupported)
-  const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
+  const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices, effortPending)
 
   const setFast = async (enabled: boolean) => {
     if (fastControl.kind === 'variant') {

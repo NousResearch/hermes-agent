@@ -61,7 +61,6 @@ import {
 } from '@/lib/model-options'
 import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
-import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $customModels, addCustomModel, customModelCandidate } from '@/store/custom-models'
@@ -113,10 +112,8 @@ import {
   useSelectModelFamily
 } from './model-picker/use-model-picker-filters'
 
-// Lets the host dropdown (model-pill, a kanban field trigger, …) hand the panel
-// a way to dismiss itself so clicking a model row commits + closes, while the
-// hover-revealed edit submenu (reasoning/fast) stays open to play with (its
-// items preventDefault on select).
+// The host closes the dropdown after a model switch. Editing its options
+// keeps the menu open so several settings can be changed together.
 export const ModelMenuCloseContext = createContext<() => void>(() => {})
 
 /** Compact per-row price: `$in/$out` per Mtok (cached read appended when the
@@ -297,7 +294,7 @@ function useDownloadRows(owner: LocalModelsOwner, localModelsEnabled: boolean) {
 
 /**
  * THE model catalog menu: searchable, provider-grouped, `-fast` families
- * collapsed to one row, per-row hover submenu for thinking/effort/fast, full
+ * collapsed to one row, per-row submenu for thinking/effort/fast, full
  * keyboard selection. Shared verbatim by the composer's model pill and by
  * plugin surfaces that pick a model without a session behind it — so the two
  * can never drift apart.
@@ -657,9 +654,14 @@ export function ModelCatalogMenu({
       return
     }
 
-    // Typed or arrowed to = a pick; Enter on a menu just opened only closes it.
+    // A stand-in is only replaced by an explicit pick. Otherwise Enter on
+    // the current model edits its effort just like clicking its row.
     if (!rowIsCurrent(row) || (current.standIn && overrideIndex >= 0)) {
       void selectFamily(row.family, row.provider)
+    } else if (!current.standIn && row.provider.capabilities?.[row.family.id]?.reasoning !== false) {
+      openActiveSubmenu()
+
+      return
     }
 
     closeMenu()
@@ -1191,23 +1193,15 @@ function ModelFamilyRow({
   const daybreak = caps?.daybreak && !controller.chatOnly ? controller.daybreak : undefined
   const contextControl = resolveContextControl(family, activeId, provider.capabilities)
 
-  // Identity on the left, settings on the right. The name and its variant tag
-  // (`…-flash`, `…-preview`: WHICH model) lead; fast and effort are how this
-  // row is SET, so they sit by the caret that edits them instead of queueing
-  // after the name (#130349). The provider is never a per-row chip; a mixed
-  // Favorites section names it once over its rows. An inherited effort would
-  // be the same chip on every row, so it shows only on the active model and
-  // on a row whose remembered preset chose one.
+  // Keep settings by the caret (#130349). Effort already has a checked
+  // choice in the submenu and a dedicated composer control (#171672).
   const settings = [
     rowSpeedSetting(fastControl, effTier, Boolean(caps?.ultrafast), {
       fast: copy.fast,
       ultrafast: t.shell.modelOptions.ultrafast
     }),
     daybreak?.on ? t.shell.modelOptions.daybreak : null,
-    contextControl?.on ? contextBudgetLabel(contextControl.tokens) : null,
-    (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
-      ? reasoningEffortLabel(effEffort || modelEffort, isCurrent ? current.effortWire : undefined)
-      : null
+    contextControl?.on ? contextBudgetLabel(contextControl.tokens) : null
   ].filter((setting): setting is string => Boolean(setting))
 
   // `ModelPrice` paints nothing for a payload with no rates: treat that as an
@@ -1226,14 +1220,13 @@ function ModelFamilyRow({
   const hasSecondaryFacts =
     limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
 
-  // Clicking the row commits the model and closes; the edit submenu
-  // (reasoning/fast) is reached by HOVER, so you can tweak those without
-  // the click dismissing everything. The trailing caret is what advertises
-  // that submenu — without it the row's effort badge reads as a fixed
-  // model+effort combo rather than an editable setting (#86966).
+  // Leave the current reasoning model's trigger to Radix so a click can
+  // open its editor or keep a hover-opened editor available for a pick.
   const activate = () => {
     if (!isCurrent || current.standIn) {
       void onSelect(family, provider)
+    } else if (caps?.reasoning !== false) {
+      return
     }
 
     closeMenu()
@@ -1315,7 +1308,7 @@ function ModelFamilyRow({
             </Badge>
           ) : null}
         </span>
-        {/* Secondary facts (reset, price, effort…) may wrap inside this column
+        {/* Secondary facts (reset, price, speed…) may wrap inside this column
             while the name above keeps its floor: a wide price or sale tag must
             never squeeze the model name to a stub (#163445). The column is
             absent when empty so it cannot push the name off the checkmark. */}
@@ -1352,6 +1345,7 @@ function ModelFamilyRow({
           defaultEffort={modelEffort}
           effort={effEffort}
           effortLevels={((activeId && provider.capabilities?.[activeId]) || caps)?.reasoning_efforts}
+          effortPending={isCurrent && current.effortPending}
           effortWire={isCurrent ? current.effortWire : undefined}
           fastControl={fastControl}
           isActive={isCurrent}
@@ -1398,7 +1392,7 @@ const catalogGroupLabel =
 const favoriteProviderLabel = 'pt-1.5 pb-0 pr-2 pl-7.75 text-[0.625rem] text-(--ui-text-tertiary)'
 
 /** The picker's chips: a filled tag for what the model IS (its variant), an
- *  outlined one for how this row is SET (fast, effort), so the two read as
+ *  outlined one for how this row is SET (speed, context), so the two read as
  *  different kinds of fact at a glance. */
 function ModelChip({ children, setting = false }: { children: ReactNode; setting?: boolean }): ReactElement {
   return (

@@ -144,14 +144,17 @@ describe('the current row effort', () => {
 
     const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
 
-    expect(row.textContent).not.toContain('Ultra')
+    fireEvent.click(row)
+    await screen.findByRole('menuitemradio', { name: 'Ultra' })
+    expect(screen.queryByRole('menuitemradio', { checked: true })).toBeNull()
     cleanup()
 
     renderMenu({ model: 'gemini-2.5-flash', provider: 'google' })
 
     const settled = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
 
-    expect(settled.textContent).toContain('Ultra')
+    fireEvent.click(settled)
+    expect(await screen.findByRole('menuitemradio', { checked: true, name: 'Ultra' })).toBeTruthy()
   })
 })
 
@@ -251,27 +254,56 @@ describe('usage-window plan sections', () => {
   })
 })
 
-describe('the reasoning-effort badge (#51833)', () => {
-  it('renders the effort as its own Badge chip beside the name, never inside it', async () => {
-    renderMenu({ effort: 'high', model: 'gemini-2.5-flash', provider: 'google' })
+describe('editing reasoning in the model picker (#51833, #171672)', () => {
+  it('opens effort choices when clicking the current model without selecting it again', async () => {
+    const setOptions = vi.fn()
+    const select = renderMenu({ effort: 'medium', model: 'gemini-2.5-flash', provider: 'google' }, { setOptions })
+    const name = await screen.findByText('Gemini 2.5')
+    const row = name.closest('[role="menuitem"]')!
 
-    // The effort chip renders exactly "High" in its own Badge…
-    const badge = await screen.findByText('High')
+    fireEvent.click(name)
 
-    expect(badge.textContent).toBe('High')
+    expect(closeMenu).not.toHaveBeenCalled()
+    expect(select).not.toHaveBeenCalled()
+    expect(setOptions).not.toHaveBeenCalled()
+    expect(row.textContent).not.toContain('Med')
+    expect(name.textContent).toBe('Gemini 2.5')
+    expect(row.textContent).toContain('Flash')
+    expect(await screen.findByRole('menuitemradio', { checked: true, name: 'Medium' })).toBeTruthy()
 
-    // …as a SIBLING of the truncating model-name span, so it can never read as
-    // part of a differently-named model. The `-flash` variant tag is its own
-    // chip between them (#118083); the name itself stays free of both.
-    const nameSpan = badge.closest('[role="menuitem"]')?.querySelector('.truncate')
-
-    expect(nameSpan?.contains(badge)).toBe(false)
-    expect(nameSpan?.textContent?.toLowerCase()).toContain('gemini 2.5')
-    expect(nameSpan?.textContent?.toLowerCase()).not.toContain('flash')
-    expect(nameSpan?.textContent?.toLowerCase()).not.toContain('high')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'High' }))
+    expect(setOptions).toHaveBeenCalledExactlyOnceWith(
+      { effort: 'high' },
+      { isActive: true, model: 'gemini-2.5-flash', provider: 'google' }
+    )
   })
 
-  it('drops the effort badge entirely when the model has no reasoning support', async () => {
+  it('keeps a remembered effort in the editor and selects a different model with its preset', async () => {
+    const applyPreset = vi.fn()
+    const select = renderMenu(
+      { effort: 'medium', model: 'gemini-3.1-pro', provider: 'google' },
+      { applyPreset, presetFor: () => ({ effort: 'high' }) }
+    )
+    const name = await screen.findByText('Gemini 2.5')
+    const row = name.closest('[role="menuitem"]')!
+
+    expect(row.textContent).not.toContain('High')
+    fireEvent.keyDown(row, { key: 'ArrowRight' })
+    expect(await screen.findByRole('menuitemradio', { checked: true, name: 'High' })).toBeTruthy()
+    fireEvent.click(name)
+    expect(select).toHaveBeenCalledExactlyOnceWith('gemini-2.5-flash', 'google', undefined)
+    await waitFor(() =>
+      expect(applyPreset).toHaveBeenCalledWith(
+        expect.objectContaining({ effort: 'high' }),
+        { model: 'gemini-2.5-flash', provider: 'google' },
+        undefined,
+        expect.objectContaining({ inheritEffort: false })
+      )
+    )
+    expect(closeMenu).toHaveBeenCalledOnce()
+  })
+
+  it('offers no effort choices when the model has no reasoning support', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
         {
@@ -285,12 +317,13 @@ describe('the reasoning-effort badge (#51833)', () => {
 
     renderMenu({ effort: 'high', model: 'gemini-2.5-flash', provider: 'google' })
 
-    await screen.findByText('Gemini 2.5')
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
 
-    await waitFor(() => {
-      expect(screen.queryByText('High')).toBeNull()
-      expect(screen.queryByText('Med')).toBeNull()
-    })
+    fireEvent.keyDown(row, { key: 'ArrowRight' })
+    await screen.findByText('No options for this model')
+    expect(screen.queryByRole('menuitemradio')).toBeNull()
+    fireEvent.click(row)
+    expect(closeMenu).toHaveBeenCalledOnce()
   })
 })
 
@@ -1101,10 +1134,8 @@ describe('in-flight local downloads', () => {
   })
 })
 
-// A row shows its model's effort ("Gemini 3.1 Pro  Max"), which reads as a
-// fixed model+effort combo unless the row also advertises that the effort is
-// editable behind it. The caret is that advertisement, and ArrowRight is the
-// way in for anyone not driving the menu with a mouse (#86966).
+// The caret advertises each model's options. ArrowRight reaches them without
+// picking a different model (#86966).
 describe('the per-row options submenu is discoverable', () => {
   it('marks each model row as opening a submenu', async () => {
     renderMenu()

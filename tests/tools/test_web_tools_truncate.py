@@ -111,8 +111,15 @@ class TestCharLimitMinimum:
 
 
 class TestEndToEnd:
-    def test_web_extract_truncates_large_page_no_llm(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    @pytest.mark.parametrize("config_yaml, budget", [
+        ("", 5000),
+        ("web:\n  extract_char_limit_min: 40000\n", 40000),  # the requested 5000 is raised
+    ])
+    def test_web_extract_truncates_large_page_no_llm(self, tmp_path, monkeypatch, config_yaml, budget):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        (home / "config.yaml").write_text(config_yaml, encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
         monkeypatch.setattr(wt._debug, "enabled", True)
         monkeypatch.setattr(wt._debug, "_calls", [])
         monkeypatch.setattr(wt._debug, "save", lambda: None)
@@ -144,6 +151,7 @@ class TestEndToEnd:
         # No LLM was involved: para 0 (head) and the last para (tail) are verbatim.
         assert "para 0 " in content
         assert "para 2999 " in content
+        assert budget * 0.9 < len(content) < budget + 1000  # the budget plus the truncation notice
         # The debug log still records the size before truncation.
         assert wt._debug._calls[-1]["original_response_size"] > 2 * len(big)
 

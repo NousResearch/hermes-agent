@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
+from session_rules.reply_media import REPLY_DISPLAY_KEYS
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
     RETIRED_DURABLE_ROWS, TOOL_CALL_UID, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
@@ -49,6 +50,9 @@ PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
 
 # Connector data-use requirement on a tool message; persisted inside ``display_metadata``, never sent to a model.
 DATA_USE = "data_use"
+# Request-local recall ownership (memory_context.recall_spans): set on a request's own copy of a row whose provenance
+# attests the recall it injected, carried by merged_user_copy, read by native retention; never sent, never priced.
+RECALL_SPANS = "_recall_spans"
 
 
 def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value: Any) -> None:
@@ -69,6 +73,12 @@ def merged_user_copy(first: dict, second: dict, content: Any) -> dict:
         merged["_delegated_brief"] = True
     if second.get(DATA_USE):
         merged[DATA_USE] = sorted(data_use_requirement((first, second)))
+    if RECALL_SPANS in first or RECALL_SPANS in second:
+        from agent.memory_context import merged_recall_spans
+
+        merged.pop(RECALL_SPANS, None)  # only the spans this request minted carry over (a foreign value never does)
+        if spans := merged_recall_spans(first, second, content):
+            merged[RECALL_SPANS] = spans
     return merged
 
 
@@ -163,7 +173,7 @@ def drop_request_reasoning_tokens(messages: Any) -> None:
 # Replay carriers the preflight estimate prices at 0, exactly as the compaction tail walk does (opaque signatures,
 # duplicate reasoning copies, ordered sidecars); a mismatch between the two estimates loops compaction.
 _UNPRICED_CORE_FIELDS = frozenset({"_anthropic_content_blocks", "reasoning_details", "extra_content",
-                                   "bedrock_content_blocks", DATA_USE, REQUEST_REASONING_TOKENS})
+                                   "bedrock_content_blocks", DATA_USE, REQUEST_REASONING_TOKENS, RECALL_SPANS})
 
 
 def unpriced_replay_fields() -> frozenset[str]:
@@ -230,14 +240,18 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back) and a live-voice row's spoken transcript,
-    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content)."""
+    multimodal turn's flattened injected context back), a live-voice row's spoken transcript,
+    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content), and what a
+    reply is shown with (session_rules/reply_media.py), which a compaction writes onto the row's new copy."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
     metadata = msg.get("display_metadata")
     if isinstance(metadata, dict) and isinstance(spoken := metadata.get(VOICE_TRANSCRIPT_METADATA_KEY), str):
         fields["display_metadata"] = {**fields.get("display_metadata", {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+    if msg.get("role") == "assistant" and isinstance(metadata, dict) and (
+            shown := {key: metadata[key] for key in REPLY_DISPLAY_KEYS if metadata.get(key)}):
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), **shown}
     return fields
 
 

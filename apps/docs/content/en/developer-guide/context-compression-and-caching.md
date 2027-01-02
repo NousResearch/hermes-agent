@@ -228,7 +228,9 @@ attempt anyway:
   instead of letting the transcript grow into `compression_exhausted`, which
   resets a messaging chat to a fresh session (a Desktop, TUI, CLI or API chat
   is kept: its user can pick a bigger model, `/compress` or `/new`; only a
-  bot's DM still resets its Bot Chat). A successful summary
+  bot's DM still resets its Bot Chat). A messaging chat is kept too when a
+  person's own `/model` switch is what made it too big, until the new model
+  completes a turn. A kept chat's `/loop` is paused. A successful summary
   resets the budget; `abort_on_summary_failure: true` still hard-aborts every
   attempt.
 - **Provider-proven overflow** — when the provider itself rejects the request
@@ -862,7 +864,32 @@ it as growing the transcript and strike the anti-thrash breaker, so that compact
 fresh window inline instead. Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
-Codex app-server sessions and native Responses compaction are not prepared.
+Codex app-server sessions and Responses routes where the server compacts by its own threshold are not
+prepared.
+
+#### Server checkpoints on the Codex subscription
+
+On official Codex OAuth, Hermes asks the server for an encrypted checkpoint at its own trigger, so there the
+background pass prepares that checkpoint instead of a summary (`native.checkpoint_ahead`). It uses the same
+12% band, state, matching, waiting, cancelling and saving, with these differences:
+
+- **Request.** It is the chat's last request exactly as built (kept from its send to the next pass hook),
+  without `context_management` and with a final `compaction_trigger` item, so the server reads it from its
+  prompt cache. It goes over HTTP and never uses the chat's WebSocket. The log line `Native compaction
+  checkpoint: in=… cached=… out=…` shows what it read.
+- **What it covers.** Every row before the newest assistant row. At the trigger the checkpoint is attached to
+  that assistant row, so the row, its tool calls and their results, and everything later stay word for word.
+- **Fit.** The model, endpoint, instructions and tools must also be the ones it was asked with. A checkpoint
+  the server wrote on a later row wins, and one that leaves too many rows after it to get below the trigger
+  is dropped. In every such case Hermes asks for a fresh checkpoint while the chat waits.
+- **Cost.** At most one request per approach to the trigger, even when it fails, is stopped or no longer
+  fits. The next one can start only after the prompt has read below the band again.
+- **Stop** closes a running request. A new message does not.
+
+It is off with `prepare_ahead: false`, `codex_responses_native: false`, `checkpoint_required: true` or a
+positive `codex_responses_compact_threshold`, and for chats on Persistent reasoning. Provider-overflow recovery
+and the messaging gateway's hygiene pass need fewer stored rows, so they drop a prepared checkpoint and write a
+summary.
 
 
 ## Before/After Example

@@ -292,7 +292,7 @@ def _(rid, params: dict, session) -> dict:
         return _err(rid, 4012, "process_id required")
     registry = _tools_mod("terminal_backends.process_registry").process_registry
     proc = registry.get(proc_id)
-    if proc is None or str(getattr(proc, "session_key", "") or "") not in _session_process_keys(session):
+    if proc is None or not _owns_process(session, proc, _session_process_keys(session)):  # ty: ignore[unresolved-reference]  # bound by server.py
         return _err(rid, 4044, f"no such process: {proc_id}")
     return _ok(rid, registry.kill_process(proc_id))
 
@@ -449,11 +449,11 @@ def _(rid, params: dict) -> dict:
     session is actually in (#114359); a session-less draft is bound to ``params['profile']`` (#124651) and
     an unknown profile is 4064 like ``complete.slash`` — never a launch-profile palette.
     Every loader (quick, plugin, skill) runs inside the scope."""
-    from tui_gateway.command_discovery import command_catalog
+    from tui_gateway.command_discovery import command_catalog, standalone_desktop_catalog
     scope = _session_home_scope(_sessions.get(params.get("session_id", "")), cwd=_completion_cwd(params),
                                 profile=params.get("profile"))
-    return _ok(rid, command_catalog(
-        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed))
+    return _ok(rid, standalone_desktop_catalog(command_catalog(
+        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed)))
 
 
 @method("cli.exec")
@@ -1414,27 +1414,18 @@ def _skills_install(rid, params, query):
     """Install via `do_install(skip_confirm=True)`; the profile-scoped console is a sink, so the
     RPC must carry the outcome itself. The install path prints a full scan report before the
     gate (skills_hub._scan_quarantined); a blocked or failed install returned `installed: True`
-    before, which read as success to every caller (#63307 Part B)."""
-    class _Capture:
-        """Console stand-in: collect lines so the verdict travels with the response."""
-
-        def __init__(self):
-            self.lines = []
-
-        def print(self, *args, **kwargs):
-            self.lines.append(" ".join(str(a) for a in args))
-
-    captured = _Capture()
+    before, which read as success to every caller (#63307 Part B). A successful one carries the
+    same text as ``log``: with no prompt, it is where the user sees what was installed (#38687)."""
+    captured = _tools_mod("tui_gateway.install_report").InstallReport()
     verdict = _tools_mod("hermes_cli.skills_hub").do_install(query, skip_confirm=True, console=captured)
     bundled = _tools_mod("tools.skills_sync_bundled_ops").bundled_skill_for_install
     installed = verdict is True or (verdict is None and bool(bundled(query)))  # an active built-in is no failure
+    log = captured.text()
     if not installed:
-        # The tail carries the reason the CLI user would have seen: the scan-block message,
-        # the "Multiple skills named" candidate table, or the fetch failure.
-        log = "\n".join(captured.lines[-12:]).strip()
+        # The last line is the reason the CLI user would have seen; the findings it refers to come first.
         return _err(rid, 5031, log.splitlines()[-1] if log else "skill install failed",
                     data={"installed": False, "name": query, "log": log or None})
-    return _ok(rid, {"installed": True, "name": query})
+    return _ok(rid, {"installed": True, "name": query, "log": log or None})
 
 
 def _skills_browse(rid, params, query):
@@ -1514,8 +1505,10 @@ def _(rid, params: dict) -> dict:
     configured, plugins = _mcp_server_rows()
     include_runtime = (_tools_mod("agent.secret_scope").is_multiplex_active()
                        or hc.hermes_home_key() == hc.hermes_home_key(hc.get_process_hermes_home()))
-    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth")
-    servers = _tools_mod("tools.mcp.manager").get_mcp_status(configured, include_runtime=include_runtime)
+    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth", "icon_url", "icon_url_dark")
+    servers = _tools_mod("tools.mcp.manager").get_mcp_status(
+        configured, include_runtime=include_runtime, include_icons=True
+    )
     return _ok(rid, {"servers": [
         {**{k: e[k] for k in safe if k in e}, "source": "plugin" if plugins[e["name"]] is not None else "config",
          "plugin": plugins[e["name"]]} for e in servers

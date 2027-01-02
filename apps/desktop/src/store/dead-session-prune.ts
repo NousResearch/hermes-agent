@@ -19,9 +19,15 @@
  * prunes anything (a session can legitimately live on a non-active profile).
  * Any non-404 probe failure (gateway mid-restart, network) is inconclusive:
  * the id is deferred to a later pass instead of being dropped.
+ *
+ * The Webapp asks its gateway about all of them in one request (`locate-chats.ts`), and a machine that
+ * refuses is not asked again in that pass: its chats are kept.
  */
 
+import { sessionReadOwnerPin } from '@/api/client'
+import { machine } from '@/api/locate-sessions'
 import { getSession } from '@/hermes'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { mapPool } from '@/lib/pool'
 import { clearSessionDraft, isFreshDraftScope, stashedDraftScopes } from '@/store/composer'
 import { dropInterruptedSends, interruptedSendScopes } from '@/store/composer-outbox'
@@ -30,10 +36,11 @@ import { $pinnedSessionIds, dropPinnedSession } from '@/store/layout'
 import { dropPendingSubmissions, journaledPendingSessions } from '@/store/pending-submissions'
 import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
-import { isSessionNotFoundError } from '@/store/session-gone-latch'
+import { isSessionNotFoundError, sessionRefusalReason } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
+import { canLocateChat, type ChatHolders, gatewayRefused, locateChats, rememberedAgent } from './locate-chats'
 import { forgetPinSyncState, unpinsAwaitingOwner } from './session-pin-sync'
 
 const SWEEP_CONCURRENCY = 4
@@ -64,6 +71,15 @@ let sweepTimer: ReturnType<typeof setTimeout> | undefined
 
 type Verdict = 'alive' | 'dead' | 'unknown'
 
+/** A probe refusal that proves the stored session is gone: `not_found`, or
+ *  `receipt_missing` — the gateway's terminal answer for a purged local session
+ *  whose receipt no longer exists (#176757). Every other refusal, the transient
+ *  `storage_unavailable` included, stays inconclusive so a healthy chat is never
+ *  pruned. */
+function probeSaysGone(error: unknown): boolean {
+  return isSessionNotFoundError(error) || sessionRefusalReason(error) === 'receipt_missing'
+}
+
 /**
  * A stored id is dead only if a by-id lookup 404s unscoped AND on every named
  * profile. The unscoped probe reads the gateway's launch profile, which need not
@@ -88,7 +104,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
     return 'alive'
   } catch (error) {
-    if (!isSessionNotFoundError(error)) {
+    if (!probeSaysGone(error)) {
       return 'unknown'
     }
   }
@@ -101,7 +117,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
       return 'alive'
     } catch (error) {
-      if (!isSessionNotFoundError(error)) {
+      if (!probeSaysGone(error)) {
         return 'unknown'
       }
     }
@@ -111,13 +127,153 @@ async function sessionVerdict(id: string): Promise<Verdict> {
   return $profiles.get().length === 0 ? 'unknown' : 'dead'
 }
 
+/** One Webapp pass. */
+interface WebappPass {
+  located: Map<string, ChatHolders> | null
+  /** The machines that refused, or gave the shared request no answer: not asked again, their chats kept. */
+  silent: Set<string>
+}
+
+const listedAgents = () => [...new Set($profiles.get().map(profile => normalizeProfileKey(profile.name)))]
+
+/** The machine that is asked about this chat. */
+const machineOf = (id: string) => machine(sessionReadOwnerPin(id).connectionId)
+
+/** Every agent the app lists NOW must have been read: one added since the answer may hold the chat. */
+function locatedVerdict({ holders, read, unread }: ChatHolders): Verdict {
+  if (holders.size > 0) {
+    return 'alive'
+  }
+
+  const agents = listedAgents()
+
+  return unread.size === 0 && agents.length > 0 && agents.every(agent => read.has(agent)) ? 'dead' : 'unknown'
+}
+
+/** The agents whose own answer could still settle this chat. None while one the app does not list was not read. */
+function agentsToAsk({ holders, read, unread }: ChatHolders): string[] {
+  const agents = listedAgents()
+  const settled = holders.size > 0 || [...unread].some(agent => read.has(agent) || !agents.includes(agent))
+
+  return settled ? [] : agents.filter(agent => !read.has(agent))
+}
+
+/** `locateChats`, which leaves out a store that lags this version. Reading one chat by id brings such a store
+ *  up to date, so each agent left out is asked once, and after a definite answer the others are located again. */
+async function locateForPass(ids: readonly string[]): Promise<Map<string, ChatHolders> | null> {
+  const located = await locateChats(ids)
+  const [first, ...rest] = ids.filter(id => located && agentsToAsk(located.get(id)!).length > 0)
+
+  if (!located || !first) {
+    return located
+  }
+
+  let answered = false
+
+  for (const agent of agentsToAsk(located.get(first)!)) {
+    const { holders, read, rows, unread } = located.get(first)!
+
+    try {
+      await getSession(first, agent)
+      located.set(first, { holders: new Set([...holders, agent]), read, rows, unread })
+      answered = true
+    } catch (error) {
+      if (gatewayRefused(error)) {
+        throw error
+      }
+
+      if (probeSaysGone(error)) {
+        const stillUnread = new Set([...unread].filter(name => name !== agent))
+        located.set(first, { holders, read: new Set([...read, agent]), rows, unread: stillUnread })
+        answered = true
+      }
+    }
+  }
+
+  const again = answered && rest.length > 0 ? await locateChats(rest) : null
+
+  return again ? new Map([...located, ...again]) : located
+}
+
+/** `sessionVerdict` for the Webapp: the agent the chat was last seen on first, and once the first request
+ *  missed, all the others in one. */
+async function webappVerdict(id: string, pass: WebappPass): Promise<Verdict> {
+  const located = pass.located?.get(id)
+
+  if (located) {
+    return locatedVerdict(located)
+  }
+
+  const agents = listedAgents()
+
+  if (agents.length === 0) {
+    return 'unknown'
+  }
+
+  const remembered = rememberedAgent(id)
+  const scopes = [undefined, ...agents.filter(agent => agent !== remembered)]
+
+  if (remembered) {
+    scopes.unshift(remembered)
+  }
+
+  const asked = machineOf(id)
+  // This machine cannot speak for a chat of another one.
+  const canLocate = canLocateChat(id) && !sessionReadOwnerPin(id).connectionId
+
+  for (const [index, scope] of scopes.entries()) {
+    try {
+      const rest = index === 1 && scopes.length > 2 && canLocate ? await locateForPass([id]) : null
+      const holders = rest?.get(id)
+
+      if (holders) {
+        return locatedVerdict(holders)
+      }
+
+      if (pass.silent.has(asked)) {
+        return 'unknown'
+      }
+
+      await getSession(id, scope)
+
+      return 'alive'
+    } catch (error) {
+      if (gatewayRefused(error)) {
+        pass.silent.add(asked)
+
+        return 'unknown'
+      }
+
+      if (!probeSaysGone(error)) {
+        return 'unknown'
+      }
+    }
+  }
+
+  return $profiles.get().length === 0 ? 'unknown' : 'dead'
+}
+
+async function startWebappPass(candidates: readonly string[]): Promise<WebappPass> {
+  const inFront = machine()
+  const here = candidates.filter(id => canLocateChat(id) && !sessionReadOwnerPin(id).connectionId)
+
+  try {
+    // One chat is tried directly first: most often that finds it.
+    const located = here.length > 1 && $profiles.get().length > 0 ? await locateForPass(here) : null
+
+    return { located, silent: new Set() }
+  } catch {
+    return { located: null, silent: new Set([inFront]) }
+  }
+}
+
 /**
  * Whether the chat's own recorded owner route says it is gone. Pending-send records live in storage
  * every window and connection shares, and the probes above ask this window's active gateway, which
  * need not own the chat. So a record is erased only on a 404 from its exact (connection, profile)
  * owner; without an owner route in this window (hints load once and are bounded) it is kept.
  */
-async function pendingOwnerSaysGone(id: string): Promise<boolean> {
+async function pendingOwnerSaysGone(id: string, pass: null | WebappPass): Promise<boolean> {
   const owner = knownOwnerForSession(id)
 
   if (!isSessionOwnerRoute(owner) || !owner.connectionId.trim()) {
@@ -129,7 +285,11 @@ async function pendingOwnerSaysGone(id: string): Promise<boolean> {
 
     return false
   } catch (error) {
-    return isSessionNotFoundError(error)
+    if (gatewayRefused(error)) {
+      pass?.silent.add(owner.connectionId.trim())
+    }
+
+    return probeSaysGone(error)
   }
 }
 
@@ -244,12 +404,16 @@ async function sweepOnce(requireLoaded = true): Promise<void> {
   }
 
   try {
+    const pass = isBrowserHostedDesktop() ? await startWebappPass(candidates) : null
+
     await mapPool(candidates, SWEEP_CONCURRENCY, async id => {
-      if (epoch !== sweepEpoch) {
+      const asked = machineOf(id)
+
+      if (epoch !== sweepEpoch || pass?.silent.has(asked)) {
         return
       }
 
-      const verdict = await sessionVerdict(id)
+      const verdict = pass ? await webappVerdict(id, pass) : await sessionVerdict(id)
 
       // A gateway switch (reset) while this probe was in flight invalidates
       // the verdict — it is about the backend we measured, not the live one.
@@ -260,9 +424,9 @@ async function sweepOnce(requireLoaded = true): Promise<void> {
       if (verdict === 'alive') {
         alive.set(id, Date.now() + ALIVE_TTL_MS)
       } else if (verdict === 'dead') {
-        const ownerSaysGone = journaledPendingSessions().includes(id) && (await pendingOwnerSaysGone(id))
+        const ownerSaysGone = journaledPendingSessions().includes(id) && (await pendingOwnerSaysGone(id, pass))
 
-        if (epoch === sweepEpoch) {
+        if (epoch === sweepEpoch && !pass?.silent.has(asked)) {
           dropDeadId(id, ownerSaysGone)
         }
       }

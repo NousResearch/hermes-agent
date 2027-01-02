@@ -18,7 +18,8 @@ from typing import Any, Optional
 from typing import TYPE_CHECKING
 import contextlib
 
-from hermes_cli.worktree_ops import release_lsp_clients
+from hermes_cli.kanban_constants import task_path_segment
+from hermes_cli.worktree_ops import release_lsp_clients, seed_first_commit
 from utils.git import run_git
 
 if TYPE_CHECKING:
@@ -64,6 +65,109 @@ def _git(repo_root: Path, *args: str, timeout: int) -> subprocess.CompletedProce
     if guarded is None:
         return subprocess.CompletedProcess(["git", "-C", str(repo_root), *args], 1, "", FILTER_DISCOVERY_FAILED)
     return run_git(["-C", str(repo_root), *args], cwd=None, env=guarded[1], timeout=timeout, git=guarded[0])
+
+
+_RUNNING_PATHS_SQL = (
+    "SELECT id, status, claim_lock, claim_expires, worker_pid, worker_started_at, workspace_path "
+    "FROM tasks WHERE id != ? AND status = 'running' AND workspace_path IS NOT NULL"
+)
+_ENDED_RUN_PATHS_SQL = (
+    "SELECT t.id, t.workspace_path, r.claim_lock, r.worker_pid, r.worker_started_at "
+    "FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.ended_at > ? "
+    "AND r.worker_pid IS NOT NULL AND r.worker_started_at IS NOT NULL AND t.workspace_path IS NOT NULL"
+)
+
+
+def _dir_key(raw: str) -> Optional[str]:
+    """Comparable identity of a stored directory; None when unusable (``~nobody/x``), which the claim
+    leaves to the spawn step: it fails that card alone instead of the whole tick."""
+    try:
+        return _path_key(Path(raw).expanduser().resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _worktree_runs_in(path: Path, task_id: str, branch: str) -> bool:
+    """Whether :func:`_resolve_worktree_workspace` would run a ``worktree`` card in its stored path
+    itself: its own checkout on a retry, a fresh ``worktree add`` there, or another branch's checkout
+    with no repo around it to fall back to. A repo root anchors ``<repo>/.worktrees/<id>``."""
+    if _is_linked_worktree_checkout(path):
+        root = _repo_root_for_worktree_target(path.parent)
+        return (root is None or _git_current_branch(path) == branch
+                or _dir_key(str(root / ".worktrees" / task_id)) == _dir_key(str(path)))
+    return _path_key(_git_toplevel(path)) != _path_key(path.resolve(strict=False))
+
+
+def _runs_in_stored_path(own: sqlite3.Row, task_id: str) -> bool:
+    return own["workspace_kind"] != "worktree" or _worktree_runs_in(
+        Path(own["workspace_path"]).expanduser(), task_id, (own["branch_name"] or "").strip() or f"wt/{task_id}")
+
+
+def workspace_holder(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """Id of the task whose worker is in ``task_id``'s directory, else None.
+
+    A ``running`` row holds its directory until the board releases it: the crash sweep opens every
+    dispatch tick, so a dead sibling is back in ``ready`` before the next claim. Without a sweep the
+    hold still ends once the claim has expired and no live worker backs it. A run that ended (done,
+    review, blocked, reclaimed; this task's own included) holds it while its worker is still exiting,
+    for at most twice the reaper's grace, so a process nobody can kill never blocks it for good.
+    A path-less task gets a per-id directory and never collides; git is asked only on a path match."""
+    own = conn.execute(_WORKSPACE_ROW_SQL, (task_id,)).fetchone()
+    if own is None or not own["workspace_path"] or (key := _dir_key(own["workspace_path"])) is None:
+        return None
+    now = int(time.time())
+    for row in conn.execute(_RUNNING_PATHS_SQL, (task_id,)).fetchall():
+        if _dir_key(row["workspace_path"]) == key and (
+                (_kb._to_epoch(row["claim_expires"]) or 0) > now or _kb._claim_is_live(row)):
+            return row["id"] if _runs_in_stored_path(own, task_id) else None
+    for row in conn.execute(_ENDED_RUN_PATHS_SQL, (now - 2 * _kbd.TERMINAL_WORKER_REAP_GRACE_SECONDS,)).fetchall():
+        if (_dir_key(row["workspace_path"]) == key and row["worker_pid"] != os.getpid()
+                and str(row["claim_lock"] or "").startswith(_kb._host_prefix())
+                and _kbd._worker_alive(row["worker_pid"], row["worker_started_at"])):
+            return row["id"] if _runs_in_stored_path(own, task_id) else None
+    return None
+
+
+def stored_dir(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """Comparable identity of the directory stored on the card, None without a usable one."""
+    own = conn.execute(_WORKSPACE_ROW_SQL, (task_id,)).fetchone()
+    return _dir_key(own["workspace_path"]) if own is not None and own["workspace_path"] else None
+
+
+def preview_busy(conn: sqlite3.Connection, task_id: str, taken: set[str]) -> bool:
+    """:func:`workspace_holder` for a dry run, which claims nothing: *taken* carries the directories
+    of the cards it already listed, and gains this one's when the card would start."""
+    if workspace_holder(conn, task_id) is not None:
+        return True
+    key = stored_dir(conn, task_id)
+    if key is None or not _runs_in_stored_path(conn.execute(_WORKSPACE_ROW_SQL, (task_id,)).fetchone(), task_id):
+        return False
+    busy = key in taken
+    taken.add(key)
+    return busy
+
+
+def add_workspace_waits(conn: sqlite3.Connection, contexts: dict[str, dict]) -> dict[str, dict]:
+    """Give each ready card that waits for its directory a ``waiting_for`` id, so diagnostics do not call it stranded."""
+    for row in conn.execute("SELECT id FROM tasks WHERE status = 'ready' AND workspace_path IS NOT NULL").fetchall():
+        if row["id"] in contexts and (holder := workspace_holder(conn, row["id"])) is not None:
+            contexts[row["id"]]["waiting_for"] = holder
+    return contexts
+
+
+def refuse_busy_workspace_claim(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True (claim refused, card stays where it is) while another worker is in
+    ``task_id``'s directory; the next tick retries. One ``claim_rejected`` event per holder,
+    not one per tick. Caller holds the txn."""
+    holder = workspace_holder(conn, task_id)
+    if holder is None:
+        return False
+    payload = {"reason": "workspace_busy", "holder": holder}
+    last = conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+    if last is None or last["kind"] != "claim_rejected" or last["payload"] != _kb._json_or_null(payload):
+        _kb._append_event(conn, task_id, "claim_rejected", payload)
+    return True
 
 
 def _has_active_children(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -779,6 +883,9 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
     else:
+        if seed_first_commit(repo_root):
+            _kb._log.warning("%s had no commits: added an empty first one; its files are not committed, so the "
+                             "worktree starts without them", repo_root)
         args = ["worktree", "add", "-b", branch_name, str(target), "HEAD"]
     result = _git(repo_root, *args, timeout=60)
     if result.returncode != 0:
@@ -790,7 +897,7 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
 
 def _anchored_worktree(repo_root: Path, task_id: str, branch_name: str) -> tuple[Path, str]:
     """Materialize the canonical ``<repo>/.worktrees/<task-id>`` worktree."""
-    target = repo_root / ".worktrees" / task_id
+    target = repo_root / ".worktrees" / task_path_segment(task_id)
     _ensure_git_worktree(repo_root, target, branch_name)
     return target, branch_name
 
@@ -847,7 +954,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         # unsafe under concurrency — so fall back to our own worktree.
         fallback_root = _repo_root_for_worktree_target(requested.parent)
         if fallback_root is not None:
-            fallback = fallback_root / ".worktrees" / task.id
+            fallback = fallback_root / ".worktrees" / task_path_segment(task.id)
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
                 _ensure_git_worktree(fallback_root, fallback, branch_name)
                 return fallback, branch_name
@@ -884,7 +991,7 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     if kind == "worktree":
         return _resolve_worktree_workspace(task, board=board)[0]
     if kind == "scratch" and not task.workspace_path:
-        p = _kb.workspaces_root(board=board) / task.id
+        p = _kb.workspaces_root(board=board) / task_path_segment(task.id)
     elif kind == "scratch":
         # Legacy explicit-path scratch tasks get the same absolute-path guard
         # as dir: — same threat model.
@@ -926,3 +1033,4 @@ def set_branch_name(conn: sqlite3.Connection, task_id: str, branch_name: str) ->
 # Late-bound origin namespace (see module docstring); imported LAST so this
 # module is fully populated before ``kanban_db`` imports from it.
 from hermes_cli import kanban_db as _kb
+from hermes_cli import kanban_db_dispatch as _kbd

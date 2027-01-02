@@ -84,6 +84,35 @@ describe('bot chat tab identity', () => {
     expect(screen.getByTestId('bot-badge').closest('[data-slot="chat-agent-tab-avatar"]')).toBeTruthy()
   })
 
+  it('gains the face when the roster loads after the tab was restored (#178649)', () => {
+    dispose?.()
+    let bot: null | typeof BOT = null
+    let rosterChanged = () => {}
+
+    dispose = registry.register({
+      area: CHAT_HEADER_IDENTITY_AREA,
+      data: {
+        resolve: () => bot,
+        subscribe: onChange => {
+          rosterChanged = onChange
+
+          return () => {}
+        }
+      } satisfies ChatHeaderIdentityContribution,
+      id: 'test:bot-tab-identity'
+    })
+    $botChatScopes.set({
+      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    })
+
+    renderLead()
+    expect(screen.queryByRole('button', { name: 'Ada Lovelace' })).toBeNull()
+
+    bot = BOT
+    act(() => rosterChanged())
+    expect(screen.getByRole('button', { name: 'Ada Lovelace' })).toBeTruthy()
+  })
+
   it('opens the agent page from the face', () => {
     $botChatScopes.set({
       'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }

@@ -368,6 +368,8 @@ export type BotsMessages = {
     imageSwitchKeep: string
     start: string
     attaching: string
+    attachTimedOut: string
+    viewerLoadFailed: string
     streamLost: string
     reconnect: string
     takeOver: string

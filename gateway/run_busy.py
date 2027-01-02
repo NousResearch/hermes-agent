@@ -25,6 +25,7 @@ from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
+from gateway.session_ingress_burst import send_beside_reader
 from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from types import SimpleNamespace
@@ -884,19 +885,25 @@ class GatewayBusySessionMixin:
             return reply_anchor if event.source.chat_type == "dm" else None
         return None if getattr(event, "internal", False) else event.message_id
 
-    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False) -> None:
+    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False,
+                               own_task: bool = False) -> None:
         """Send a busy-path reply anchored to the event (thread metadata included). Never to a bot:
-        an ack, redirect or drain notice is a new inbound message for its turn loop (#137027)."""
+        an ack, redirect or drain notice is a new inbound message for its turn loop (#137027).
+        On a serial reader it is sent in the background, unless the caller is a task of its own already."""
         from gateway.bot_peer_notices import automatic_notices_allowed
         if not automatic_notices_allowed(event.source):
             logger.debug("Busy-path notice suppressed for bot-authored message in %s", event.source.chat_id)
             return
         reply_anchor = self._reply_anchor_for_event(event)
-        await adapter._send_with_retry(
+        send = adapter._send_with_retry(
             chat_id=event.source.chat_id, content=content,
             reply_to=reply_anchor if plain_anchor else self._busy_reply_to(event, reply_anchor),
             metadata=self._thread_metadata_for_source(event.source, reply_anchor),
         )
+        if own_task or getattr(adapter, "serial_receive_loop", False) is not True:
+            await send
+        else:
+            send_beside_reader(adapter, self._session_key_for_source(event.source), send)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _send_busy_drain_notice(self, event: MessageEvent, session_key: str, effective_mode: str) -> None:
         """Busy path while the gateway is restarting/stopping: queue (if allowed) and tell the user."""
@@ -1193,9 +1200,9 @@ class GatewayBusySessionMixin:
             logger.debug("Failed to apply busy-input onboarding hint: %s", _onb_err)
         return message
 
-    async def _send_busy_ack_reply(self, event: MessageEvent, adapter, message: str) -> None:
+    async def _send_busy_ack_reply(self, event: MessageEvent, adapter, message: str, own_task: bool = False) -> None:
         try:
-            await self._send_busy_reply(event, adapter, message)
+            await self._send_busy_reply(event, adapter, message, own_task=own_task)
         except Exception as e:
             logger.debug("Failed to send busy-ack: %s", e)
 
@@ -1693,7 +1700,7 @@ class GatewayBusySessionMixin:
     ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
         use it so an in-flight agent can't bypass admin gating; a person with no ``allow_admin_from`` → None)."""
-        from gateway.slash_access import display_command, policy_for_runner_source
+        from gateway.slash_access import admin_only_reply, display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
         policy = policy_for_runner_source(self, source)
@@ -1705,15 +1712,7 @@ class GatewayBusySessionMixin:
             "Slash command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
             canonical_cmd, source.platform.value if source.platform else "?", source.user_id,
         )
-        allowed_preview = sorted(policy.user_runnable_commands)
-        if allowed_preview:
-            suffix = (
-                t("gateway.unauthorized.admin_only_can_run") + ", ".join(map(display_command, allowed_preview[:12]))
-                + ("…" if len(allowed_preview) > 12 else "") + t("gateway.unauthorized.admin_only_whoami_hint")
-            )
-        else:
-            suffix = t("gateway.unauthorized.admin_only_none")
-        return t("gateway.unauthorized.admin_only", command=display_command(canonical_cmd).lstrip("/"), suffix=suffix)
+        return admin_only_reply(policy, display_command(canonical_cmd).lstrip("/"))
 
     async def _slash_access_reply(self, source: SessionSource, canonical: str, args: str) -> Optional[str]:
         """The denial when no key of ``invocation_keys`` admits ``/<canonical> <args>``, else None. A
@@ -1853,13 +1852,9 @@ class GatewayBusySessionMixin:
 
     async def _handle_suggestions_command(self, event: MessageEvent) -> str:
         """/suggestions via the shared handler (origin = event source so jobs deliver back here)."""
-        from gateway.run import _command_origin_for_source
+        from gateway.session_commands import suggestions_prompt_reply
         try:
-            from hermes_cli.suggestions_cmd import handle_suggestions_command
-            return handle_suggestions_command(
-                (event.get_command_args() or "").strip(),
-                origin=_command_origin_for_source(event.source), surface="gateway",
-            )
+            return suggestions_prompt_reply(event)  # a local session's arguments are refused there
         except Exception as e:
             logger.debug("suggestions command failed: %s", e)
             return t("gateway.suggestions.failed", error=e)

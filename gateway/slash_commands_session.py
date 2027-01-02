@@ -18,14 +18,16 @@ from typing import Any, Literal, Optional, Union
 from agent.i18n import t
 from approval import preapproved
 from agent.compaction.modes.prepared import hand_over
+from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import compaction_persists_session_activity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.telegram_identity import known_chat_ids
 from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
@@ -103,7 +105,7 @@ def _manual_compression_reply_lines(summary: dict, compression_state, focus_topi
     if facts.aborted:
         lines.append(t("gateway.compress.aborted", error=(summary_err or t("gateway.shared.unknown_error"))))
     elif facts.aux_fallback_model:
-        aux_err = facts.aux_fallback_error or t("gateway.shared.unknown_error")
+        aux_err = redact_for_chat_egress(facts.aux_fallback_error or t("gateway.shared.unknown_error"))
         lines.append(t("gateway.compress.aux_failed", model=facts.aux_fallback_model, error=aux_err))
     return lines
 
@@ -244,7 +246,7 @@ async def _compress_codex_app_server_outcome(
             lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
     except Exception as exc:
         logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
-        return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
+        return ManualCompressionOutcome(t("gateway.compress.failed", error=redact_for_chat_egress(str(exc))), "failed")
     if (engine_outcome(compressor).compression_count or 0) > count_before:
         return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
     return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
@@ -471,7 +473,7 @@ class GatewaySessionCommandsMixin:
         resume another member's live session (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
-        if origin.platform != current.platform or origin.chat_id != current.chat_id:
+        if origin.platform != current.platform or origin.chat_id not in known_chat_ids(current.platform, current.chat_id):
             return False
         # Topic lanes of one Telegram private chat are the same person's own DM: /resume may move
         # a conversation between them (#57821). Every other thread is a different session.
@@ -817,7 +819,7 @@ class GatewaySessionCommandsMixin:
         def committed():
             from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(session_id, session_id=session_id)
-            self.session_store._clear_dirty_transcript(session_id)
+            self.session_store._clear_dirty_transcript(session_id, session_entry.session_key)
             session_entry.last_prompt_tokens = 0  # transcript was truncated
             self._record_model_friction("retry", event.source, session_id)
         rewrite = retry_admission.RetryRewrite(store=store, rewrite=planned, source=event.source, on_commit=committed)
@@ -966,7 +968,7 @@ class GatewaySessionCommandsMixin:
             return await self._run_manual_compression(source, session_entry, history, request)
         except Exception as e:
             logger.warning("Manual compress failed: %s", e)
-            return t("gateway.compress.failed", error=e)
+            return t("gateway.compress.failed", error=redact_for_chat_egress(str(e)))
 
     async def _run_manual_compression(self, source, session_entry, history: list, request, *,
                                       trigger: Optional[str] = None, session_agent=None) -> str:
@@ -1210,12 +1212,12 @@ class GatewaySessionCommandsMixin:
         """Handle /save — export the current session and send it as a document."""
         import tempfile
         from hermes_cli.session_export import (
-            SAVE_USAGE, default_save_filename, load_save_snapshot, normalize_save_format, render_session_for_save)
+            SAVE_USAGE, default_save_filename, load_save_snapshot, normalize_save_format, render_session_for_save,
+            split_save_args)
 
-        parts = event.get_command_args().split()
-        redact = bool(parts) and parts[-1].lower() in ("redact", "--redact")
-        if redact:
-            parts = parts[:-1]
+        # `overwrite` is a no-op here (the export is sent as a document), but must not become the filename.
+        parts, flags = split_save_args(event.get_command_args().split())
+        redact = "redact" in flags
         if not parts:
             return SAVE_USAGE
         try:
@@ -1372,6 +1374,13 @@ class GatewaySessionCommandsMixin:
             logger.debug("Failed to resolve resume continuation for %s: %s", target_id, e)
         return target_id, name
 
+    def _resume_refused(self, source, name: str) -> str:
+        """The reply for a session the caller may not resume: the same words as for one that does not
+        exist, or any caller could learn which titles and ids other people's sessions have. A configured
+        admin can list them all with ``/resume all`` and is told the real reason."""
+        return t("gateway.resume.blocked_not_owner" if self._resume_caller_is_admin(source)
+                 else "gateway.resume.not_found", name=name)
+
     async def _resume_access_denied_reply(self, source, target_id: str, name: str, allow_all: bool,
                                           allow_cross_room: bool) -> Optional[str]:
         """IDOR guard: a session id/title is a routing handle, not authority — bind /resume to the
@@ -1383,7 +1392,7 @@ class GatewaySessionCommandsMixin:
                 return None
             # Decided before the hints below: they name the target's room and suggest the flag.
             if not await self._matrix_cross_room_allowed(source, target_origin, stored):
-                return t("gateway.resume.blocked_not_owner", name=name)
+                return self._resume_refused(source, name)
             if allow_cross_room:
                 return None
             if target_origin is None or stored is None or stored[0].chat_id != target_origin.chat_id:
@@ -1392,7 +1401,7 @@ class GatewaySessionCommandsMixin:
                      room=target_origin.chat_name or target_origin.chat_id)
         if await self._resume_target_allowed(source, target_id, allow_override=(allow_all or allow_cross_room)):
             return None
-        return t("gateway.resume.blocked_not_owner", name=name)
+        return self._resume_refused(source, name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
         """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""

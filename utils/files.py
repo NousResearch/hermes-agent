@@ -682,7 +682,7 @@ def _give_following(container, key, rest: str) -> None:
 
 def _rt_remove(container, key) -> str:
     """Remove ``container[key]``; the lines around it move to the previous sibling, or to the next
-    sibling's pre-key comment slot when removing the first key. ruamel files the lines *above* a key
+    sibling's pre-key comment slot when removing the first one. ruamel files the lines *above* a key
     on the key itself when an inline, empty or null value precedes it."""
     rest = _take_following(container, key)
     keys = list(container) if isinstance(container, dict) else list(range(len(container)))
@@ -696,11 +696,11 @@ def _rt_remove(container, key) -> str:
     if idx > 0:
         _give_following(container, keys[idx - 1], rest)
         return ""
-    if container and isinstance(container, dict):
+    if container:
         from ruamel.yaml.error import CommentMark
         from ruamel.yaml.tokens import CommentToken
 
-        nxt = next(iter(container))
+        nxt = next(iter(container)) if isinstance(container, dict) else 0
         slots = container.ca.items.setdefault(nxt, [None, None, None, None])
         slots[1] = [CommentToken(rest, CommentMark(0), None)] + (slots[1] or [])
         return ""
@@ -713,7 +713,9 @@ def _rt_assign(container, key, value) -> None:
     they move onto the new tail instead of being dropped or stranded inside an expanded
     collection. (Lines above an emptied value's entries are placed by the dump itself:
     ``hermes_yaml._move_comments_above_empty_values``.)"""
-    if key in container or isinstance(container, list):
+    # A list index is a position, not a member: testing membership first walked the whole list
+    # for every changed entry, making a save of a long list quadratic (#180419).
+    if isinstance(container, list) or key in container:
         rest = _take_following(container, key)
     elif container:
         rest = _take_following(container, next(reversed(container)))

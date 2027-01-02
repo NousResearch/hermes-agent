@@ -31,7 +31,7 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_scoped_secret, seed_extra_from_env as _seed_extra_from_env, send_error
 )
 
-from .attachment_notes import undelivered_attachment_note
+from .attachment_notes import forwarded_message_note, is_forward, undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
 from .inbound import GoogleChatInboundMixin
 from .inbound_links import inbound_text
@@ -448,9 +448,9 @@ def _quoted_reply_context(msg: dict[str, Any]) -> dict[str, Any]:
     """``reply_to_*`` fields from a quote-reply's ``quotedMessageMetadata``, so the gateway's
     generic reply pointer tells the agent which message the user quoted. The snapshot's
     ``sender`` is a display name, not a resource name, so ``reply_to_is_own_message`` stays unset.
-    Malformed or blank fields are dropped."""
+    Malformed or blank fields are dropped; a forward is not a reply (``forwarded_message_note``)."""
     meta = msg.get("quotedMessageMetadata")
-    meta = meta if isinstance(meta, dict) else {}
+    meta = meta if isinstance(meta, dict) and not is_forward(meta) else {}
     snapshot = meta.get("quotedMessageSnapshot")
     snapshot = snapshot if isinstance(snapshot, dict) else {}
 
@@ -1110,7 +1110,7 @@ class GoogleChatAdapter(GoogleChatInboundMixin, BasePlatformAdapter):
         return MessageEvent(
             text=text, message_type=message_type, source=source, raw_message=msg, message_id=msg.get("name") or None,
             media_urls=media_urls, media_types=media_types,
-            attachment_note="\n\n".join(undelivered) or None, **_quoted_reply_context(msg),
+            attachment_note="\n\n".join(filter(None, (forwarded_message_note(msg), *undelivered))) or None, **_quoted_reply_context(msg),
         )
 
     async def _download_attachment(self, attachment: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:

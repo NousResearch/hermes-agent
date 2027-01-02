@@ -249,6 +249,11 @@ Thread support: when a user replies inside a thread, Hermes detects the
 `thread.name` and posts its reply in the same thread, so each thread gets a
 separate Hermes session.
 
+Quoted and forwarded messages: quoting a message tells the agent which one you
+are replying to. A message forwarded from another space or thread reaches it
+labelled as a forward, with its author, the space it came from, its text and the
+names of its files (the files themselves are not downloaded).
+
 ### Clarify questions as interactive cards
 
 When the agent asks a multiple-choice clarify question, the adapter renders it

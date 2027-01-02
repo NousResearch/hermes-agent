@@ -498,6 +498,59 @@ class TestToAgentVisiblePathPerBackend:
         from terminal_backends.credential_files import to_agent_visible_cache_path
         assert to_agent_visible_cache_path("/etc/hosts") == "/etc/hosts"
 
+
+class TestFromAgentVisiblePathPerBackend:
+    """Inverse of TestToAgentVisiblePathPerBackend: agent-visible cache paths
+    must round-trip to the host staging file on every backend that relocates
+    the Hermes cache. Incomplete after #76577 left from_agent docker-only, so
+    modal/ssh inbound vision fell through to a cold-sandbox SourceNotFound."""
+
+    def _staged(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        (hermes_home / "attachments").mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        return str(hermes_home / "attachments" / "drop.zip")
+
+    @pytest.mark.parametrize("backend", ["docker", "modal"])
+    def test_root_hermes_roundtrips(self, tmp_path, monkeypatch, backend):
+        staged = self._staged(tmp_path, monkeypatch)
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        from terminal_backends.credential_files import (
+            from_agent_visible_cache_path,
+            to_agent_visible_cache_path,
+        )
+        visible = to_agent_visible_cache_path(staged)
+        assert visible == "/root/.hermes/attachments/drop.zip"
+        assert from_agent_visible_cache_path(visible) == staged
+
+    @pytest.mark.parametrize("backend", ["ssh", "daytona", "vercel_sandbox"])
+    def test_tilde_hermes_roundtrips(self, tmp_path, monkeypatch, backend):
+        staged = self._staged(tmp_path, monkeypatch)
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        from terminal_backends.credential_files import (
+            from_agent_visible_cache_path,
+            to_agent_visible_cache_path,
+        )
+        visible = to_agent_visible_cache_path(staged)
+        assert visible == "~/.hermes/attachments/drop.zip"
+        assert from_agent_visible_cache_path(visible) == staged
+
+    @pytest.mark.parametrize("backend", ["local", "singularity", ""])
+    def test_untranslated_backends_keep_input(self, tmp_path, monkeypatch, backend):
+        self._staged(tmp_path, monkeypatch)
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        from terminal_backends.credential_files import from_agent_visible_cache_path
+        assert (
+            from_agent_visible_cache_path("/root/.hermes/attachments/drop.zip")
+            == "/root/.hermes/attachments/drop.zip"
+        )
+
+    def test_non_cache_path_passes_through(self, tmp_path, monkeypatch):
+        self._staged(tmp_path, monkeypatch)
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        from terminal_backends.credential_files import from_agent_visible_cache_path
+        assert from_agent_visible_cache_path("/etc/hosts") == "/etc/hosts"
+
     def test_symlinked_home_maps_resolved_path(self, tmp_path, monkeypatch):
         """#103147: ``@file:`` expansion resolves the staged path, but the mount roots
         keep HERMES_HOME's symlinked spelling; the resolved path must still map."""
@@ -515,6 +568,32 @@ class TestToAgentVisiblePathPerBackend:
         # A sibling outside the mounted dirs still passes through.
         outside = real_home / "notes.txt"
         assert to_agent_visible_cache_path(str(outside)) == str(outside)
+
+
+    def test_plugin_cache_path_base_roundtrips(self, tmp_path, monkeypatch):
+        """A plugin backend declaring ``cache_path_base`` renders agent-visible
+        paths through ``to_agent_visible_cache_path``; the inverse must use the
+        same base or the media resolver host-read fast path cannot match."""
+        hermes_home = tmp_path / ".hermes"
+        (hermes_home / "cache" / "images").mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TERMINAL_ENV", "testbox")
+        import agent.terminal_env_registry as reg
+        from terminal_backends.credential_files import (
+            from_agent_visible_cache_path,
+            to_agent_visible_cache_path,
+        )
+        real_flag = reg.provider_flag
+        monkeypatch.setattr(
+            reg, "provider_flag",
+            lambda backend, name, default=None: (
+                "~/.hermes" if (backend == "testbox" and name == "cache_path_base") else real_flag(backend, name, default)
+            ),
+        )
+        staged = str(hermes_home / "cache" / "images" / "x.png")
+        visible = to_agent_visible_cache_path(staged)
+        assert visible == "~/.hermes/cache/images/x.png"
+        assert from_agent_visible_cache_path(visible) == staged
 
 
 class TestIterCacheFiles:

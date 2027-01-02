@@ -212,10 +212,91 @@ class TestNonLocalBackendConfinement:
         cached = home / "cache" / "images" / "inbound.png"
         cached.parent.mkdir(parents=True)
         cached.write_bytes(PNG)
-        # No sandbox env needed — a cache path is host-read directly.
+        # No sandbox env — a cache path is host-read directly.
         res = await isrc.resolve_image_source(str(cached), isrc.ResolveContext())
         assert res.data == PNG
         assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "backend,visible",
+        [
+            ("docker", "/root/.hermes/cache/images/inbound.png"),
+            ("modal", "/root/.hermes/cache/images/inbound.png"),
+            ("ssh", "~/.hermes/cache/images/inbound.png"),
+            ("daytona", "~/.hermes/cache/images/inbound.png"),
+            ("vercel_sandbox", "~/.hermes/cache/images/inbound.png"),
+        ],
+    )
+    async def test_agent_visible_cache_path_host_read_without_sandbox(
+        self, tmp_path, monkeypatch, backend, visible
+    ):
+        """Gateway injects agent-visible cache paths; from_agent must invert them
+        on every relocated backend so vision host-reads without a warm sandbox."""
+        home = tmp_path / "hermes"
+        isrc = _reload(monkeypatch, home)
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        cached = home / "cache" / "images" / "inbound.png"
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(PNG)
+        res = await isrc.resolve_image_source(visible, isrc.ResolveContext())
+        assert res.data == PNG
+        assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "backend,visible",
+        [
+            ("docker", "/root/.hermes/cache/images/inbound.png"),
+            ("modal", "/root/.hermes/cache/images/inbound.png"),
+        ],
+    )
+    async def test_agent_visible_cache_path_falls_back_to_container_spelling(
+        self, tmp_path, monkeypatch, backend, visible
+    ):
+        """Host staging file missing -> the sandbox fallback still asks for the
+        container-visible spelling, not the translated host path. A cache file
+        that exists only inside the sandbox (generated in-sandbox, or cleaned up
+        host-side after the one-way sync) is only readable under that name."""
+        home = tmp_path / "hermes"
+        isrc = _reload(monkeypatch, home)
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        captured = {}
+
+        def fake_execute(cmd, **kw):
+            captured["cmd"] = cmd
+            return {"returncode": 0, "output": base64.b64encode(PNG).decode()}
+
+        with patch("tools.image_source._get_active_env",
+                   return_value=SimpleNamespace(execute=fake_execute)):
+            res = await isrc.resolve_image_source(visible, isrc.ResolveContext(task_id="t1"))
+
+        assert res.origin == "container"
+        assert res.data == PNG
+        assert visible in captured["cmd"]
+        assert str(home / "cache") not in captured["cmd"]
+
+    @pytest.mark.asyncio
+    async def test_attachments_path_falls_back_to_container_spelling(self, tmp_path, monkeypatch):
+        """``attachments/`` is mounted but not in ``_MEDIA_CACHE_SUBDIRS``, so a
+        docker agent-visible path there is never host-read and always needs the
+        sandbox read under its container spelling."""
+        home = tmp_path / "hermes"
+        isrc = _reload(monkeypatch, home)
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        captured = {}
+
+        def fake_execute(cmd, **kw):
+            captured["cmd"] = cmd
+            return {"returncode": 0, "output": base64.b64encode(PNG).decode()}
+
+        with patch("tools.image_source._get_active_env",
+                   return_value=SimpleNamespace(execute=fake_execute)):
+            res = await isrc.resolve_image_source(
+                "/root/.hermes/attachments/a.png", isrc.ResolveContext(task_id="t1"))
+
+        assert res.origin == "container"
+        assert "/root/.hermes/attachments/a.png" in captured["cmd"]
 
     @pytest.mark.asyncio
     async def test_desktop_upload_images_dir_host_read(self, tmp_path, monkeypatch):

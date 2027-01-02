@@ -494,7 +494,12 @@ export const zhHantChrome = {
         gpuMemory: '顯示記憶體',
         ram: '記憶體',
         unifiedNote: '統一記憶體——GPU 與系統共享此記憶體池。',
-        toggle: '系統資源'
+        toggle: '系統資源',
+        infoGpuUtil: 'GPU 使用率',
+        infoGpuUtilMean: '各 GPU 的算術平均值',
+        infoVram: '顯示記憶體',
+        infoVramSum: '實體已用/總顯示記憶體之和（並非池化推理容量）',
+        infoMissing: '缺少讀值'
       },
       contextUsagePanel: {
         allowance: {

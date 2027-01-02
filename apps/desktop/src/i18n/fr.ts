@@ -5256,7 +5256,12 @@ export const frOverrides = {
         gpuMemory: 'Mémoire GPU',
         ram: 'RAM',
         unifiedNote: 'Mémoire unifiée — le GPU et le système partagent cet espace.',
-        toggle: 'Ressources système'
+        toggle: 'Ressources système',
+        infoGpuUtil: 'Utilisation GPU',
+        infoGpuUtilMean: 'moyenne arithmétique entre les GPU',
+        infoVram: 'VRAM',
+        infoVramSum: 'somme de la mémoire physique utilisée/totale (pas une capacité d’inférence mutualisée)',
+        infoMissing: 'lecture manquante'
       },
       contextUsagePanel: {
         allowance: {

@@ -117,6 +117,7 @@ import { Login as PxLogin } from 'pixelarticons/react/Login.js'
 import { Mail as PxMail } from 'pixelarticons/react/Mail.js'
 import { MailOpen as PxMailOpen } from 'pixelarticons/react/MailOpen.js'
 import { MapPin as PxMapPin } from 'pixelarticons/react/MapPin.js'
+import { MemoryStickSharp as PxMemoryStickSharp } from 'pixelarticons/react/MemoryStickSharp.js'
 import { Menu as PxMenu } from 'pixelarticons/react/Menu.js'
 import { Message as PxMessage } from 'pixelarticons/react/Message.js'
 import { MessageText as PxMessageText } from 'pixelarticons/react/MessageText.js'
@@ -428,6 +429,7 @@ export const PIXEL_ICONS = {
   mail: PxMail,
   'mail-open': PxMailOpen,
   'map-pin': PxMapPin,
+  'memory-stick-sharp': PxMemoryStickSharp,
   menu: PxMenu,
   message: PxMessage,
   'message-plus': PxMessagePlus,

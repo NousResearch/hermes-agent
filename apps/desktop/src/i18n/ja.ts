@@ -3700,7 +3700,12 @@ export const jaOverrides = {
         gpuMemory: 'GPU メモリ',
         ram: 'RAM',
         unifiedNote: 'ユニファイドメモリ——GPU とシステムがこのプールを共有します。',
-        toggle: 'システムリソース'
+        toggle: 'システムリソース',
+        infoGpuUtil: 'GPU 使用率',
+        infoGpuUtilMean: 'GPU 全体の算術平均',
+        infoVram: 'VRAM',
+        infoVramSum: '物理使用メモリ/合計の合計（プール推論容量ではない）',
+        infoMissing: '読み取り値なし'
       },
       contextUsagePanel: {
         allowance: {

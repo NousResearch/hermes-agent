@@ -4648,7 +4648,12 @@ export const zhOverrides = {
         gpuMemory: '显存',
         ram: '内存',
         unifiedNote: '统一内存——GPU 与系统共享此内存池。',
-        toggle: '系统资源'
+        toggle: '系统资源',
+        infoGpuUtil: 'GPU 利用率',
+        infoGpuUtilMean: '各 GPU 的算术平均值',
+        infoVram: '显存',
+        infoVramSum: '物理已用/总显存之和（并非池化推理容量）',
+        infoMissing: '缺失读数'
       },
       contextUsagePanel: {
         allowance: {

@@ -5248,7 +5248,12 @@ export const deOverrides = {
         gpuMemory: 'GPU-Speicher',
         ram: 'RAM',
         unifiedNote: 'Unified Memory — die GPU und das System teilen sich diesen Speicherpool.',
-        toggle: 'Systemressourcen'
+        toggle: 'Systemressourcen',
+        infoGpuUtil: 'GPU-Auslastung',
+        infoGpuUtilMean: 'arithmetisches Mittel über alle GPUs',
+        infoVram: 'VRAM',
+        infoVramSum: 'Summe der physisch belegten/gesamten Speichers (keine gepoolte Inferenzkapazität)',
+        infoMissing: 'fehlende Messung'
       },
       contextUsagePanel: {
         allowance: {

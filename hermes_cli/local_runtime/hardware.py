@@ -219,82 +219,134 @@ def _nvidia_smi_path() -> str | None:
 
 
 def _nvidia_vram() -> tuple[int, int, str, int | None] | None:
-    """(total bytes, free bytes, name, optional packed PCI ID) from the shared nvidia-smi query, or None."""
+    """(total bytes, free bytes, name, optional packed PCI ID) of the first adapter.
+
+    Local-model fit stays on GPU 0. The managed runtime does not split one model
+    across cards, so a second adapter must not inflate the budget or replace this
+    identity.
+    """
     query = _cached_nvidia_gpu_query()
     if query is None:
         return None
     return query["total_bytes"], query["free_bytes"], query["gpu_name"], query.get("gpu_pci_id")
 
 
-_gpu_query_cache: tuple[float, list[dict | None]] | None = None
+_gpu_query_cache: tuple[float, list[dict] | None] | None = None
 # The statusbar polls /api/local-models/hardware every 5s and the endpoint needs
 # name/util/vram; the budget probe needs total/free. One shared query (with a TTL
 # shorter than the poll) serves both, so one poll = one nvidia-smi spawn (#120262)
 # instead of two, and the spawn carries CREATE_NO_WINDOW so a console-less backend
 # never flashes a window (#101895).
 _GPU_QUERY_TTL_S = 4.0
+_NVIDIA_SMI_QUERY = "--query-gpu=memory.total,memory.free,name,pci.device_id,memory.used,utilization.gpu"
 
 
-def _nvidia_card(index: int, row: list[str]) -> dict | None:
-    """One nvidia-smi row; a figure the card does not report (``[N/A]``) is None. None: not a card row."""
-    if len(row) != 6:
+def _parse_nvidia_gpu_row(index: int, row: list[str]) -> dict | None:
+    """One nvidia-smi CSV row, every reading parsed independently.
+
+    ``[N/A]`` in an optional reading (utilization, used memory) yields None for
+    that field only — the card stays listed so the UI can render its missing
+    reading instead of losing the whole adapter (#146401). A row with neither
+    an identity nor any readable number is dropped.
+    """
+    if len(row) < 6:
         return None
-    total_mib, free_mib, name, raw_id, used_mib, util = row
+    total_mib, free_mib, name, raw_id, used_mib, util = row[:6]
 
-    def number(text: str, *, base: int = 10, shift: int = 0) -> int | None:
+    def _mib(value: str) -> int | None:
         with suppress(ValueError):
-            return int(text, base) << shift
+            return int(value) << 20
         return None
 
-    return {
+    util_percent = None
+    with suppress(ValueError):
+        util_percent = int(util)
+    pci_id = None
+    with suppress(ValueError):  # N/A or unsupported identity must not lose memory data.
+        pci_id = int(raw_id, 16)
+    gpu_name = name.strip().strip('"')
+    if gpu_name == "[N/A]":
+        gpu_name = ""  # the driver's missing-name sentinel is not an identity
+    parsed = {
         "index": index,
-        "gpu_name": name.strip(),
-        "total_bytes": number(total_mib, shift=20),
-        "free_bytes": number(free_mib, shift=20),
-        "used_bytes": number(used_mib, shift=20),
-        "gpu_util_percent": number(util),
-        "gpu_pci_id": number(raw_id, base=16),  # N/A or unsupported identity must not lose memory data.
+        "gpu_name": gpu_name,
+        "total_bytes": _mib(total_mib),
+        "free_bytes": _mib(free_mib),
+        "used_bytes": _mib(used_mib),
+        "gpu_util_percent": util_percent,
+        "gpu_pci_id": pci_id,
     }
+    readable = any(
+        parsed[key] is not None
+        for key in ("total_bytes", "free_bytes", "used_bytes", "gpu_util_percent", "gpu_pci_id")
+    )
+    if not parsed["gpu_name"] and not readable:
+        return None
+    return parsed
 
 
-def _read_nvidia_cards(exe: str) -> list[dict | None]:
-    from hermes_cli._subprocess_compat import windows_hide_flags
-    with suppress(OSError, ValueError, csv.Error, subprocess.TimeoutExpired):
-        out = subprocess.run(
-            [exe, "--query-gpu=memory.total,memory.free,name,pci.device_id,memory.used,utilization.gpu",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-            creationflags=windows_hide_flags(), check=False)
-        if out.returncode == 0:
-            rows = csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True)
-            return [_nvidia_card(index, row) for index, row in enumerate(rows)]
-    return []
+def _cached_nvidia_gpus(ttl_s: float = _GPU_QUERY_TTL_S) -> list[dict]:
+    """Every NVIDIA adapter from one shared nvidia-smi read, in driver index order.
 
-
-def nvidia_cards(ttl_s: float = _GPU_QUERY_TTL_S) -> list[dict | None]:
-    """Every card of one shared nvidia-smi read, in its order ([] when it is absent or fails).
-    Cached for ``ttl_s`` (failures too — a missing smi must not spawn per poll)."""
+    Returns ``[]`` when nvidia-smi is absent, fails, or yields no usable row.
+    Cached for ``ttl_s`` (failures too — a missing smi must not spawn per poll).
+    """
     global _gpu_query_cache
     now = time.monotonic()
     if _gpu_query_cache is not None and now - _gpu_query_cache[0] < ttl_s:
-        return _gpu_query_cache[1]
+        return list(_gpu_query_cache[1] or [])
+
     exe = _nvidia_smi_path()
-    cards = _read_nvidia_cards(exe) if exe is not None else []
-    _gpu_query_cache = (now, cards)
-    return cards
+    if exe is None:
+        _gpu_query_cache = (now, None)
+        return []
+
+    from hermes_cli._subprocess_compat import windows_hide_flags
+    with suppress(OSError, subprocess.TimeoutExpired):
+        out = subprocess.run(
+            [exe, _NVIDIA_SMI_QUERY, "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            creationflags=windows_hide_flags(), check=False)
+        if out.returncode != 0 or not out.stdout.strip():
+            _gpu_query_cache = (now, None)
+            return []
+        gpus = []
+        for index, row in enumerate(
+                csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True)):
+            parsed = _parse_nvidia_gpu_row(index, row)
+            if parsed is not None:
+                gpus.append(parsed)
+        if not gpus:
+            _gpu_query_cache = (now, None)
+            return []
+        _gpu_query_cache = (now, gpus)
+        return list(gpus)
+    _gpu_query_cache = (now, None)
+    return []
 
 
-def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S, *, cards: list[dict | None] | None = None) -> dict | None:
-    """The FIRST card, which the budget probe and the hardware endpoint's flat fields describe.
+def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
+    """The budget/identity adapter: GPU 0 when its memory budget reads, else the
+    first adapter whose budget reads.
 
-    Returns ``dict(gpu_name=, total_bytes=, free_bytes=, used_bytes=, gpu_util_percent=,
-    gpu_pci_id=)`` or None when nvidia-smi is absent, fails, is not an NVIDIA card, or does not
-    report that card's memory and load. ``cards`` is a read the caller already holds.
+    Selection is by driver index, not by which row happens to parse: a second
+    card must not inflate the budget or replace GPU 0's vendor identity, and an
+    unreadable GPU 0 must fall back explicitly instead of drifting (#146401).
+    Returns ``dict(index=, gpu_name=, total_bytes=, free_bytes=, used_bytes=,
+    gpu_util_percent=, gpu_pci_id=)`` or None when no adapter reports a budget.
+    The full list is ``_cached_nvidia_gpus()``.
     """
-    card = next(iter(nvidia_cards(ttl_s) if cards is None else cards), None)
-    if card is None or any(card[key] is None for key in ("total_bytes", "free_bytes", "used_bytes", "gpu_util_percent")):
+    gpus = _cached_nvidia_gpus(ttl_s)
+    if not gpus:
         return None
-    return {key: value for key, value in card.items() if key != "index"}
+
+    def _budget_readable(gpu: dict) -> bool:
+        return gpu["total_bytes"] is not None and gpu["free_bytes"] is not None
+
+    gpu0 = next((g for g in gpus if g["index"] == 0 and _budget_readable(g)), None)
+    if gpu0 is not None:
+        return gpu0
+    return next((g for g in gpus if _budget_readable(g)), None)
 
 
 def _cuda_driver_pool() -> tuple[int, bool | None] | None:

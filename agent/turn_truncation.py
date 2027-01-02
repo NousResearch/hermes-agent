@@ -13,6 +13,7 @@ import logging
 import re
 from contextlib import suppress
 from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.dsml_markup import strip_dsml_markup
@@ -799,18 +800,21 @@ def handle_content_policy_refusal(
     messages: list[dict[str, Any]], api_kwargs: Any, conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
+    truncated_response_parts: Sequence[tuple[str, bool]] = (),
 ) -> RefusalVerdict:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
-    from agent.conversation_loop import _content_policy_blocked_result
+    from agent.conversation_loop import _content_policy_blocked_result, _join_truncated_parts
 
     # The refused request is a failed request on this route, counted before any fallback moves on.
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
-    _answer_so_far = agent._strip_think_blocks(_refusal_text).strip()
+    # An output limit may have split the answer before the refusal: its earlier parts belong to it too.
+    _answer_so_far = agent._strip_think_blocks(
+        _join_truncated_parts([*truncated_response_parts, (_refusal_text, False)])).strip()
     if not _refusal_text:
         _refusal_text = (agent._extract_reasoning(_refusal_result) or "").strip()
     # Anthropic stop_reason=refusal carries its reason on stop_details (category + optional explanation),

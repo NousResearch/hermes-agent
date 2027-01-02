@@ -246,7 +246,7 @@ def check_api_response(
             api_call_count=api_call_count, effective_task_id=effective_task_id, turn_id=turn_id,
             api_request_id=api_request_id, api_start_time=api_start_time, retry_count=retry_count,
             max_retries=max_retries, current_turn_user_idx=current_turn_user_idx,
-            route_attempts=route_attempts,
+            route_attempts=route_attempts, truncated_response_parts=truncated_response_parts,
         )
         thinking_spinner = None
         if _rv.transition is None:

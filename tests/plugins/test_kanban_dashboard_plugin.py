@@ -128,11 +128,10 @@ def test_patch_board_sets_project_directory(client, tmp_path):
     board = response.json()["board"]
     assert board["default_workdir"] == str(project_dir.resolve())
     # Nothing is declared, so the declared field stays None while the
-    # derived recommendation (now under its own key, so a read-modify-write
-    # cannot mint a declaration) flips scratch -> dir and the create-task
-    # dialog's workspace default follows the board setting.
-    assert board["default_workspace_kind"] is None
-    assert board["recommended_workspace_kind"] == "dir"
+    # effective default (what the create-task dialogs prefill from) flips
+    # scratch -> dir with the board setting.
+    assert board["default_workspace_kind"] == "dir"
+    assert board["declared_workspace_kind"] is None
     assert kb.read_board_metadata("late-config")["default_workdir"] == str(
         project_dir.resolve()
     )
@@ -141,7 +140,7 @@ def test_patch_board_sets_project_directory(client, tmp_path):
 @pytest.mark.parametrize(
     "invalid_patch,detail",
     [
-        ({"default_workspace_kind": "blob"}, "default_workspace_kind"),
+        ({"declared_workspace_kind": "blob"}, "default_workspace_kind"),
         ({"default_workdir": ""}, "default_workdir"),
     ],
     ids=["unknown-kind", "clear-required-anchor"],
@@ -164,7 +163,7 @@ def test_patch_board_refuses_invalid_workspace_without_changing_metadata(
         assert detail in refused.json()["detail"]
 
         accepted = transport.patch(url, json={
-            "name": "Updated", "default_workspace_kind": "scratch", "default_workdir": "",
+            "name": "Updated", "declared_workspace_kind": "scratch", "default_workdir": "",
         })
     assert accepted.status_code == 200, accepted.text
     board = kb.read_board_metadata("guarded-default")

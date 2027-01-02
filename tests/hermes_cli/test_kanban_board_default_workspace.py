@@ -126,6 +126,8 @@ class TestBoardMetadataKind:
         with pytest.raises(ValueError, match="dir"):
             kb.write_board_metadata("demo", default_workspace_kind="dir")
 
+
+
     def test_hand_edited_garbage_kind_refused_at_create_task(self, fresh_home):
         # board.json is hand-editable and validation is write-side only; a
         # truthy garbage value used to brick EVERY card creation with an
@@ -164,6 +166,8 @@ class TestCreateTaskDefaultKind:
             task = kb.get_task(conn, tid)
         assert task.workspace_kind == "worktree"
 
+
+
     def test_explicit_scratch_overrides_board_default(self, fresh_home, repo):
         kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
         with kbc.connect_closing(board="demo") as conn:
@@ -197,7 +201,7 @@ class TestCreateTaskDefaultKind:
         with pdb.connect_closing() as pconn:
             pid = pdb.create_project(
                 pconn, name="Proj", slug="proj", primary_path=str(repo))
-        kb.create_board("demo", project_id="proj", default_workspace_kind="scratch")
+        kb.create_board("demo", project_id=pid, default_workspace_kind="scratch")
         with kbc.connect_closing(board="demo") as conn:
             tid = kb.create_task(conn, title="t", board="demo")
             task = kb.get_task(conn, tid)
@@ -208,14 +212,16 @@ class TestCreateTaskDefaultKind:
 
 
 # ---------------------------------------------------------------------------
-# Dashboard API: declared vs recommended kind (rb/123543, rb/121149)
+# Dashboard API: effective default for existing clients, declaration on its own key
 # ---------------------------------------------------------------------------
 
-class TestDashboardDeclaredVsRecommended:
-    """GET /boards must return the declared kind in ``default_workspace_kind``
-    and the derived hint under ``recommended_workspace_kind`` — otherwise one
-    read-modify-write (the settings dialog's PATCH) mints a real declaration
-    for every board whose workdir merely looks like a repo."""
+class TestDashboardDeclaredVsEffective:
+    """``default_workspace_kind`` has always been the kind a new task defaults
+    to — Desktop's create form (``board.tsx``) and the dashboard dialog
+    prefill from it and submit the result explicitly. It keeps that meaning
+    (declared kind, else the recommendation derived from ``default_workdir``);
+    the declaration is reported and accepted as ``declared_workspace_kind``,
+    so a read-modify-write of a GET payload cannot mint one."""
 
     @pytest.fixture
     def client(self, fresh_home, repo):
@@ -235,49 +241,73 @@ class TestDashboardDeclaredVsRecommended:
         app.include_router(mod.router, prefix="/api/plugins/kanban")
         return TestClient(app)
 
-    def test_get_boards_does_not_mint_a_declaration(self, client, fresh_home, repo):
-        kb.create_board("demo", default_workdir=str(repo))  # a repo workdir, nothing declared
+    @staticmethod
+    def _get(client, slug):
         r = client.get("/api/plugins/kanban/boards")
         assert r.status_code == 200, r.text
-        board = next(b for b in r.json()["boards"] if b["slug"] == "demo")
-        assert board["default_workspace_kind"] is None       # NOT minted as "worktree"
-        assert board["recommended_workspace_kind"] == "worktree"
+        return next(b for b in r.json()["boards"] if b["slug"] == slug)
+
+    def test_undeclared_board_keeps_the_effective_default(self, client, fresh_home, repo):
+        # Regression for Desktop: a repo-backed board that declares nothing
+        # must still report "worktree" — null here makes the create form
+        # prefill and submit scratch, bypassing the board's project directory.
+        kb.create_board("demo", default_workdir=str(repo))
+        board = self._get(client, "demo")
+        assert board["default_workspace_kind"] == "worktree"
+        assert board["declared_workspace_kind"] is None
 
     def test_read_modify_write_preserves_undeclared(self, client, fresh_home, repo):
         kb.create_board("demo", default_workdir=str(repo))
-        # The dangerous round trip: read the board, PATCH the ENTIRE payload
-        # back unchanged. With the derived hint overwriting the declared
-        # field this minted default_workspace_kind=worktree on disk.
-        r = client.get("/api/plugins/kanban/boards")
-        board = next(b for b in r.json()["boards"] if b["slug"] == "demo")
-        r2 = client.patch(
-            "/api/plugins/kanban/boards/demo",
-            json={"name": board.get("name"), "default_workspace_kind": board["default_workspace_kind"]},
-        )
-        assert r2.status_code == 200, r2.text
-        assert kb.read_board_metadata("demo")["default_workspace_kind"] is None
+        # The whole GET payload patched back unchanged, then a client echoing
+        # the effective kind under the old key: neither mints a declaration.
+        board = self._get(client, "demo")
+        for payload in (board, {"default_workspace_kind": board["default_workspace_kind"]}):
+            r = client.patch("/api/plugins/kanban/boards/demo", json=payload)
+            assert r.status_code == 200, r.text
+            assert kb.read_board_metadata("demo")["default_workspace_kind"] is None
+        assert self._get(client, "demo")["default_workspace_kind"] == "worktree"
 
-    def test_declared_kind_round_trips_through_get(self, client, fresh_home, repo):
-        kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
-        r = client.get("/api/plugins/kanban/boards")
-        board = next(b for b in r.json()["boards"] if b["slug"] == "demo")
-        assert board["default_workspace_kind"] == "worktree"
-        assert board["recommended_workspace_kind"] == "worktree"
+    def test_declared_kind_wins_over_the_derived_recommendation(self, client, fresh_home, repo):
+        kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="scratch")
+        board = self._get(client, "demo")
+        assert board["default_workspace_kind"] == "scratch"
+        assert board["declared_workspace_kind"] == "scratch"
 
-    def test_patch_clears_declaration(self, client, fresh_home, repo):
-        kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
+    def test_patch_declares_and_clears(self, client, fresh_home, repo):
+        kb.create_board("demo", default_workdir=str(repo))
         r = client.patch(
-            "/api/plugins/kanban/boards/demo",
-            json={"default_workspace_kind": ""},
-        )
+            "/api/plugins/kanban/boards/demo", json={"declared_workspace_kind": "worktree"})
+        assert r.status_code == 200, r.text
+        assert r.json()["board"]["declared_workspace_kind"] == "worktree"
+        assert kb.read_board_metadata("demo")["default_workspace_kind"] == "worktree"
+        r = client.patch(
+            "/api/plugins/kanban/boards/demo", json={"declared_workspace_kind": ""})
         assert r.status_code == 200, r.text
         assert kb.read_board_metadata("demo")["default_workspace_kind"] is None
+        # Clearing restores inheritance from the project directory, not scratch.
+        assert r.json()["board"]["default_workspace_kind"] == "worktree"
+        assert r.json()["board"]["declared_workspace_kind"] is None
+
+    def test_post_boards_declares_kind(self, client, fresh_home, repo):
+        r = client.post("/api/plugins/kanban/boards", json={
+            "slug": "demo", "default_workdir": str(repo), "declared_workspace_kind": "worktree"})
+        assert r.status_code == 200, r.text
+        assert r.json()["board"]["declared_workspace_kind"] == "worktree"
+        assert kb.read_board_metadata("demo")["default_workspace_kind"] == "worktree"
 
     def test_post_boards_rejects_dir_without_workdir(self, client, fresh_home):
         r = client.post("/api/plugins/kanban/boards", json={
-            "slug": "demo2", "default_workspace_kind": "dir"})
+            "slug": "demo2", "declared_workspace_kind": "dir"})
         assert r.status_code == 400, r.text
         assert "default_workdir" in r.json()["detail"]
+
+    def test_explicit_scratch_through_api_beats_declared_worktree(self, client, fresh_home, repo):
+        # What the dialogs send for an explicit scratch on a persistent board.
+        kb.create_board("demo", default_workdir=str(repo), default_workspace_kind="worktree")
+        r = client.post("/api/plugins/kanban/tasks?board=demo",
+                        json={"title": "t", "workspace_kind": "scratch"})
+        assert r.status_code == 200, r.text
+        assert r.json()["task"]["workspace_kind"] == "scratch"
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +351,8 @@ class TestCli:
         assert rc == 2
 
 
+
+
 # ---------------------------------------------------------------------------
 # Transfer
 # ---------------------------------------------------------------------------
@@ -337,3 +369,8 @@ class TestExport:
             meta = json.load(tf.extractfile("demo/board.json"))
         assert meta["default_workspace_kind"] is None
         assert meta["default_workdir"] is None
+
+
+
+
+

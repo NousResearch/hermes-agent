@@ -133,6 +133,30 @@ def test_never_injects_outside_bot_chat(tmp_path, title):
     assert agent.valid_tool_names == set()
 
 
+@pytest.mark.parametrize("platform", ["cli", "tui", "desktop", "local", "bot_room"])
+def test_injects_into_owner_surfaces(tmp_path, platform):
+    agent = _FakeAgent(_managed_home(tmp_path), title="My research chat")
+    agent.platform = platform
+    assert ensure_message_agent_tool(agent) is True
+    assert agent.valid_tool_names == {MESSAGE_AGENT_TOOL_NAME}
+
+
+@pytest.mark.parametrize("platform", ["telegram", "whatsapp", "discord", "slack", "cron", "api_server",
+                                      "a2a", "acp", "subagent", None])
+def test_never_injects_into_other_surfaces(tmp_path, platform):
+    agent = _FakeAgent(_managed_home(tmp_path), title="My research chat")
+    agent.platform = platform
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.tools == []
+
+
+def test_never_injects_into_delegated_subagent(tmp_path):
+    agent = _FakeAgent(_managed_home(tmp_path))
+    agent.platform = "cli"
+    agent._delegate_depth = 1
+    assert ensure_message_agent_tool(agent) is False
+
+
 def test_never_injects_on_unmanaged_install(tmp_path):
     """A 'Bot Chat'-titled session on a plain install stays tool-free."""
     home = tmp_path / ".hermes"

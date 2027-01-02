@@ -4,9 +4,11 @@ Lets a Bot Mode agent message a teammate (a profile on this install, an agent on
 a registered peer gateway, or one on another Desktop-connected machine): the
 target is validated against the live roster, the attribution prefix is applied
 server-side, and the reply arrives later via the background-process completion
-notification (fire-and-forget). Containment: the schema is injected ONLY into a
-bot's canonical "Bot Chat" session on a Bot-Mode-managed install (same gate as
-``bots/roster_probe.py``; never in the registry or any toolset), and dispatch
+notification (fire-and-forget). Containment: on a Bot-Mode-managed install the
+schema is injected into a bot's canonical "Bot Chat" and into the owner's own
+desktop, terminal and Group Chat sessions (``OWNER_PLATFORMS``); never into
+messaging-platform, cron, kanban, API, A2A or delegated sessions, and never
+through the registry or any toolset. Dispatch
 re-checks that gate so a forged call returns a structured error. Delivery
 (target resolution, transports, DM files, the background runner) is
 ``bots/dm_delivery.py``.
@@ -26,6 +28,10 @@ from bots.roster_probe import BOT_CHAT_TITLE
 logger = logging.getLogger(__name__)
 
 MESSAGE_AGENT_TOOL_NAME = "message_agent"
+
+# Surfaces only the install's owner drives. Anything else (messaging platforms, cron, api_server,
+# a2a, acp, subagent, unknown) fails closed: someone other than the owner, or nobody, is prompting.
+OWNER_PLATFORMS = frozenset({"cli", "tui", "desktop", "local", "bot_room"})
 
 # Fan-out bound: one combined runner holds one sub-runner per target.
 FAN_OUT_MAX = 8
@@ -89,8 +95,8 @@ def message_agent_tool_schema() -> dict:
 
 
 def message_agent_authorized(agent: Any) -> bool:
-    """The ``message_agent`` gate: a protocol-enabled agent whose session is a managed
-    Bot-Mode canonical Bot Chat. Session-stable, so it is prompt-cache safe to re-evaluate
+    """The ``message_agent`` gate: a protocol-enabled agent on a managed Bot-Mode install whose
+    session is the canonical Bot Chat or an owner-driven surface. Session-stable, so it is prompt-cache safe to re-evaluate
     on every tool-snapshot rebuild. Never raises."""
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
@@ -99,15 +105,15 @@ def message_agent_authorized(agent: Any) -> bool:
 
         # Managed-install check, NOT section non-emptiness: a SOUL.md carrying the
         # legacy protocol text gets an empty section but must still get the tool.
-        return _session_title(agent) == BOT_CHAT_TITLE and is_bot_mode_managed(_agent_home(agent))
+        return _session_allowed(agent) and is_bot_mode_managed(_agent_home(agent))
     except Exception:  # pragma: no cover — must never break a turn
         logger.debug("message_agent_authorized failed", exc_info=True)
         return False
 
 
 def ensure_message_agent_tool(agent: Any) -> bool:
-    """Inject the ``message_agent`` schema into a Bot Chat agent's tool list (once per turn).
-    Idempotent while membership is unchanged. Drop the schema when the chat loses its title."""
+    """Inject the ``message_agent`` schema into an authorized agent's tool list (once per turn).
+    Idempotent while membership is unchanged. Drop the schema when the agent loses authorization."""
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
@@ -164,8 +170,9 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
             _profile_name as _self_profile_name, _roster, is_bot_mode_managed,
         )
 
-        if _session_title(agent) != BOT_CHAT_TITLE:
-            return _err("message_agent is only available in a Bot Mode 'Bot Chat' session. "
+        if not _session_allowed(agent):
+            return _err("message_agent is only available in a Bot Mode 'Bot Chat' or your own "
+                        "desktop, terminal or Group Chat session. "
                         "This session is not one; do not retry.")
         if not is_bot_mode_managed(home):
             return _err("This install is not Bot-Mode-managed (no bot roster); "
@@ -219,6 +226,17 @@ def _agent_home(agent: Any) -> str:
         if persistence is not None:
             return str(persistence.scope.profile_dir)
     return _default_home()
+
+
+def _session_allowed(agent: Any) -> bool:
+    """The Bot Chat, or an owner-driven surface that is not a delegated or kanban worker."""
+    if getattr(agent, "_delegate_depth", 0):
+        return False
+    if _session_title(agent) == BOT_CHAT_TITLE:
+        return True
+    from agent.delegation_context import owned_kanban_task
+
+    return getattr(agent, "platform", None) in OWNER_PLATFORMS and not owned_kanban_task()
 
 
 def _session_title(agent: Any) -> str:

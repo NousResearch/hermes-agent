@@ -570,8 +570,8 @@ Graph 事件（Teams 会议、日历、聊天等）的入站变更通知监听�
 | `HERMES_BUNDLED_SKILLS` | 启动时加载的内置技能列表的逗号分隔覆盖。 |
 | `HERMES_OPTIONAL_SKILLS` | 首次运行时自动安装的可选技能名称逗号分隔列表。 |
 | `HERMES_DEBUG_INTERRUPT` | 设为 `1`/`true` 可将详细的中断/取消追踪记录到 `agent.log`；`0`/`false`/`off`（或未设置）则保持关闭。 |
-| `HERMES_DUMP_REQUESTS` | 将 API 请求载荷转储到日志文件（`true`/`false`） |
-| `HERMES_DUMP_REQUEST_STDOUT` | 将 API 请求载荷转储到 stdout 而非日志文件。 |
+| `HERMES_DUMP_REQUESTS` | 将请求转储保存到 `sessions/request_dump_*.json`，其中凭据会被脱敏，附件等较长的 base64 数据会被省略。默认仅在请求无法重试或重试次数耗尽时保存。设为 `true` 还会在每次发送请求前保存，设为 `false` 则关闭请求转储。 |
+| `HERMES_DUMP_REQUEST_STDOUT` | 设为 `1` 后，Hermes 每次保存请求转储时还会将同一份脱敏后的 JSON 输出到 stdout。`HERMES_DUMP_REQUESTS=false` 会同时关闭这两种输出。 |
 | `HERMES_OAUTH_TRACE` | 设为 `1` 可记录 OAuth token 交换和刷新尝试。包含脱敏的时序信息。 |
 | `HERMES_OAUTH_FILE` | 覆盖 OAuth 凭证存储路径（默认：`~/.hermes/auth.json`）。 |
 | `HERMES_AGENT_HELP_GUIDANCE` | 为自定义部署在系统 prompt 中追加额外指导文本。 |

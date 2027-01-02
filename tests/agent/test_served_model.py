@@ -43,3 +43,12 @@ def test_httpx_hook_captures_litellm_header_and_clears_when_absent():
     agent._primary_runtime = {"model": "gpt-5.6-sol"}
     agent.model = "qwen/qwen3.8-max"
     assert result_model_fields(agent) == {"requested_model": "gpt-5.6-sol", "served_model": "qwen/qwen3.8-max"}
+
+    # A proxy header on the fallback's reply does not hide that it was a fallback.
+    agent.last_served_model = "deployment-7"
+    assert result_model_fields(agent) == {"requested_model": "gpt-5.6-sol", "served_model": "deployment-7"}
+
+    # A fallback chosen before the agent was built: the agent's own primary is already the fallback.
+    agent.last_served_model, agent._fallback_activated = None, False
+    agent._pre_agent_fallback, agent._pre_agent_primary_route = True, {"provider": "nous", "model": "hermes-5"}
+    assert result_model_fields(agent) == {"requested_model": "hermes-5", "served_model": "qwen/qwen3.8-max"}

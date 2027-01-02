@@ -141,10 +141,11 @@ def test_chat_stream_json_rejects_interactive_combinations(monkeypatch, capsys, 
     # A provider failed mid-run: the agent names both models.
     ({"model": "glm", "provider": "newapi", "requested_model": "astra", "served_model": "glm"},
      {"model": "glm", "provider": "newapi", "requested_model": "astra", "served_model": "glm"}),
-    # It failed before the agent was built, so the agent only knows the fallback.
-    ({"model": "glm", "requested_model": "glm", "served_model": None}, {"model": "glm", "requested_model": "astra"}),
+    # No fallback: the launch name was an alias of the model that answered, which is no switch.
+    ({"model": "glm", "requested_model": "glm", "served_model": None}, {"model": "glm", "requested_model": "glm"}),
     # A proxy's upstream address is not printed.
-    ({"model": "astra", "served_model": "https://llm.internal:4000/v1"}, {"model": "astra", "requested_model": "astra"}),
+    ({"model": "astra", "requested_model": "astra", "served_model": "https://llm.internal:4000/v1"},
+     {"model": "astra", "requested_model": "astra"}),
 ])
 def test_result_says_which_model_answered(capsys, agent_result, reported):
     StreamJsonEmitter(model="astra", session_id="s").emit_result({"final_response": "OK", **agent_result})

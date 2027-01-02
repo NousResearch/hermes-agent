@@ -67,7 +67,6 @@ class TurnFacadeMixin:
 
     _adopted_turn: list[dict] | None = None
     _turn_origin: str | None = None  # Review forks set this before starting their turn.
-    _delegate_depth: int = 0  # Above 0 in a subagent.
 
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,
@@ -213,7 +212,7 @@ class TurnFacadeMixin:
                   bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
                   bind_session_data_use(data_use_requirement(conversation_history)),
                   bind_terminal_task(effective_task_id),
-                  bind_conversation(session_id, subagent=self._delegate_depth > 0)):
+                  bind_conversation(session_id, subagent=vars(self).get("_delegate_depth", 0) > 0)):
                 try:
                     if lease is not None:
                         start_turn_clock(self)

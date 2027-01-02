@@ -28,6 +28,7 @@ from gateway.session_identity import receiving_bridge_home
 from gateway.session_ingress_burst import send_beside_reader
 from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
+from terminal_backends import conversation_credentials
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
@@ -1087,6 +1088,8 @@ class GatewayBusySessionMixin:
         turn = self._session_state(session_key).turn
         if turn.agent is not running_agent:
             return None
+        if event._skill_files:
+            conversation_credentials.assign(running_agent.session_id, event._skill_files)
         running = turn.running_event()  # a drained queued follow-up's event, else the opener's
         if running is not None:
             running.clear_turn_origin()  # a person's input joined it: no longer only a Hermes wake's

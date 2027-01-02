@@ -192,6 +192,23 @@ def test_docker_mounts_do_not_change_during_a_conversation(chat, monkeypatch):
     assert mounts[0] == mounts[1]
 
 
+def test_a_container_first_started_in_a_later_turn_has_an_auto_loaded_skills_file(chat, monkeypatch):
+    """``skills.auto_load`` reads the skill once, while the first turn builds the system prompt."""
+    from terminal_backends.docker import _readonly_skill_mount_args
+
+    config = chat.home / "config.yaml"
+    text = config.read_text(encoding="utf-8-sig")
+    config.write_text(text.replace("skills:\n", "skills:\n  auto_load: [svc]\n", 1), encoding="utf-8")
+    mounts = []
+    monkeypatch.setattr(chat.sandbox, "command", lambda: mounts.append(
+        any(CRED in arg for arg in _readonly_skill_mount_args(include_caches=False))))
+    chat("chat-a")
+    chat("chat-a", COMMAND)
+    with credential_files.bind_conversation("chat-b"):
+        chat.sandbox.command()
+    assert mounts == [True, False]
+
+
 @contextmanager
 def _modal_gateway():
     made = []

@@ -221,6 +221,52 @@ async def test_a_slash_skill_in_a_messaging_chat(monkeypatch, busy):
 
 
 @pytest.mark.asyncio
+async def test_a_skill_sent_during_a_one_turn_model_run(monkeypatch, tmp_path):
+    """It is not admitted then: the running turn takes it as a steer, or it is the next turn of the same run."""
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+    from tests.gateway.test_queued_followup_processing_hooks import (
+        HookRecordingAdapter, _install_fake_agent, _make_runner)
+
+    key, seen = "agent:main:telegram:dm:1", {}
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="1", chat_type="dm", user_id="42")
+
+    def skill(text):
+        event = MessageEvent(text=text, source=source, message_id=text)
+        event._skill_files = {(conversation_credentials.hermes_home_key(), CRED): "/host/" + text}
+        return event
+
+    class Agent:
+        session_id = "s1"
+
+        def __init__(self, **_kwargs):
+            self.tools = []
+
+        def run_conversation(self, message, *_args, **_kwargs):
+            name = message.rsplit("] ", 1)[-1]
+            if name == "steered-into":
+                runner._session_state(key).turn.agent = self
+                runner._fold_into_running_turn(self, key, skill("steer"))
+            with credential_files.bind_conversation("s1"):
+                seen[name] = conversation_credentials.kept().get(CRED)
+            return {"final_response": "ok", "messages": [], "api_calls": 1}
+
+    _install_fake_agent(monkeypatch, tmp_path, Agent)
+    adapter = HookRecordingAdapter()
+    runner = _make_runner(adapter)
+
+    async def run(message):
+        await runner._run_agent(message=message, context_prompt="", history=[], source=source, session_id="s1",
+                                session_key=key)
+    await run("steered-into")
+    adapter._pending_messages[key] = skill("follow-up")
+    await run("opener")
+    assert seen == {"steered-into": "/host/steer", "opener": "/host/steer", "follow-up": "/host/follow-up"}
+    assert not _listed("s2")
+
+
+@pytest.mark.asyncio
 async def test_a_slash_skill_that_is_dropped_leaves_nothing(monkeypatch):
     """A ``/stop`` that lands while the skill is being read drops the command before it is a turn."""
     import agent.skill_commands as skills

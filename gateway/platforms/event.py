@@ -423,6 +423,7 @@ class MessageEvent:
             self.user_id = self.user_name = ""
         self._absorb_voice_consult(other)
         self._absorb_attachment_note(other)
+        self._skill_files = {**(self._skill_files or {}), **(other._skill_files or {})} or None
 
     def _absorb_attachment_note(self, other: "MessageEvent") -> None:
         self.attachment_note = "\n\n".join(filter(None, (self.attachment_note, other.attachment_note))) or None

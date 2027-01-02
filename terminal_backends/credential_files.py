@@ -235,20 +235,19 @@ def get_credential_file_mounts() -> list[dict[str, str]]:
 @contextmanager
 def bind_conversation(session_id: Optional[str], *, subagent: bool = False) -> Iterator[None]:
     """Run a turn as *session_id*'s (see ``conversation_credentials``). A subagent stays in the conversation that
-    started it, as it uses its sandbox. What the thread registered for another conversation is not this turn's, and
-    the turn leaves nothing on the thread."""
+    started it, as it uses its sandbox. What the thread registered for another conversation is not this turn's. Its
+    own stays on the thread: a container first started in a later turn still mounts it."""
     if subagent and conversation_credentials.current.get():
         yield
         return
     conversation = conversation_credentials.current.set(session_id or None)
     listed = conversation_credentials.kept()
     before = {path: host for path, host in (_registered_files_var.get(None) or {}).items() if path in listed}
-    registry = _registered_files_var.set(before or None)
+    _registered_files_var.set(before or None)
     try:
         yield
     finally:
         conversation_credentials.current.reset(conversation)
-        _registered_files_var.reset(registry)
 
 
 # --- Skills directory mounts ---

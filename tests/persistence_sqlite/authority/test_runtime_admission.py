@@ -65,6 +65,52 @@ def test_admission_retry_claim_and_restart_are_fenced(backend, store):
         holder._execute_write(lambda conn: conn.execute("DELETE FROM sessions WHERE id='s'"))
 
 
+def test_corrupt_terminal_admission_rows_are_refused_or_skipped(store):
+    from persistence.sqlite.authority._runtime import terminal_admission, terminal_api_admissions
+    from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX
+    from persistence.sqlite.conversation._store.terminal import ADMISSION_PREFIX, identity_key
+
+    holder = _holder(store)
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    pointer_key = identity_key('p', 's', 'r1')
+    bad_admission = ADMISSION_PREFIX + 'adm-bad'
+    holder._execute_write(lambda conn: conn.executemany(
+        'INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
+        [(RETIRED_PREFIX + 's', '1'), (pointer_key, '{bad')]))
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.admissions.retired_replay(epoch=epoch, principal_id='p', session_id='s', request_id='r1',
+                                        payload={'text': 'hi'})
+    assert exc.value.reason == 'storage_unavailable'
+
+    holder._execute_write(lambda conn: conn.execute(
+        'INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)', (pointer_key, json.dumps('adm-missing'))))
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.admissions.retired_replay(epoch=epoch, principal_id='p', session_id='s', request_id='r1',
+                                        payload={'text': 'hi'})
+    assert exc.value.reason == 'storage_unavailable'
+
+    holder._execute_write(lambda conn: conn.executemany(
+        'INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
+        [(pointer_key, json.dumps('adm-bad')), (bad_admission, '{bad')]))
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.admissions.retired_replay(epoch=epoch, principal_id='p', session_id='s', request_id='r1',
+                                        payload={'text': 'hi'})
+    assert exc.value.reason == 'storage_unavailable'
+
+    with holder._read_ctx() as conn:
+        with pytest.raises(AuthorityRefusal) as exc:
+            terminal_admission(conn, 'adm-bad')
+        assert exc.value.reason == 'storage_unavailable'
+        assert terminal_api_admissions(conn, 'r1') == []
+
+    valid = {'principal_id': 'api', 'request_id': 'r1', 'target_session_id': 's', 'admission_id': 'adm-ok'}
+    holder._execute_write(lambda conn: conn.execute(
+        'INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
+        (ADMISSION_PREFIX + 'adm-ok', json.dumps(valid))))
+    with holder._read_ctx() as conn:
+        assert terminal_api_admissions(conn, 'r1') == [valid]
+
+
 def test_sqlite_failure_never_acknowledges_or_partially_claims(store):
     holder = _holder(store)
     epoch = begin_runtime_epoch(holder, instance_id='boot')

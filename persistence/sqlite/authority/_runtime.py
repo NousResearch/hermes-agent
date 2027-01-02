@@ -310,16 +310,33 @@ def _secret_digest(secret):
 def terminal_api_admissions(conn, request_id):
     """Retired API admissions that carried *request_id*: a deleted session's tombstones, kept for
     the exact-retry horizon, still spend its Idempotency-Key for every other target."""
-    return [json.loads(row[0]) for row in conn.execute(
-        "SELECT value FROM state_meta WHERE key GLOB ? "
+    rows = conn.execute(
+        "SELECT value FROM state_meta WHERE key GLOB ? AND json_valid(value) "
         "AND json_extract(value, '$.principal_id')='api' AND json_extract(value, '$.request_id')=?",
-        (ADMISSION_PREFIX + '*', request_id))]
+        (ADMISSION_PREFIX + '*', request_id)).fetchall()
+    admissions = []
+    for (value,) in rows:
+        try:
+            row = json.loads(value)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            admissions.append(row)
+    return admissions
 
 
 def terminal_admission(conn, admission_id):
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (ADMISSION_PREFIX + admission_id,)).fetchone()
-    return json.loads(saved[0]) if saved else None
+    if not saved:
+        return None
+    try:
+        row = json.loads(saved[0])
+    except ValueError as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(row, dict):
+        raise AuthorityRefusal('storage_unavailable')
+    return row
 
 
 def retry_terminal_admission(holder, *, epoch, principal_id, session_id, request_id, payload, intent='queue'):
@@ -341,7 +358,18 @@ def retry_terminal_admission(holder, *, epoch, principal_id, session_id, request
                              (identity_key(principal_id, session_id, request_id),)).fetchone()
         if saved is None:
             raise AuthorityRefusal('not_found')
-        row = terminal_admission(conn, json.loads(saved[0]))
+        try:
+            admission_id = json.loads(saved[0])
+        except (TypeError, ValueError) as exc:
+            raise AuthorityRefusal('storage_unavailable') from exc
+        if not isinstance(admission_id, str):
+            raise AuthorityRefusal('storage_unavailable')
+        row = terminal_admission(conn, admission_id)
+        if row is None or 'payload_digest' not in row:
+            raise AuthorityRefusal('storage_unavailable')
         if row['payload_digest'] != digest:
             raise AuthorityRefusal('admission_conflict', **ADMITTED_REQUEST_CONFLICT)
-        return _row(row)
+        try:
+            return _row(row)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AuthorityRefusal('storage_unavailable') from exc

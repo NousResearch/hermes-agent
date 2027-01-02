@@ -86,6 +86,12 @@ class ReplacementCoordinator:
                         lease.finalize()
             finally:
                 live = [item for item in leases if item.active]
+                # Bypass a retired generation in both links, including the snapshot that
+                # would otherwise keep the replaced handler alive until the next unload.
+                for child in live:
+                    if child.predecessor is lease:
+                        child.previous = lease.previous
+                        child.predecessor = lease.predecessor
                 if live:
                     self._active[lease.slot] = live
                 elif leases:

@@ -1361,3 +1361,76 @@ def test_on_unload_exception_does_not_block_other_teardown():
     # Reverse acquisition order, exception isolated.
     assert order == ["last", "boom", "first"]
     assert "boom_probe" not in manager._ownership_ledger
+
+
+def test_tool_refresh_releases_old_handlers_and_restores_other_owner():
+    """Regression for #181923: refreshing one load's tools must not pin every generation."""
+    import gc
+    import weakref
+
+    from hermes_cli.plugin_host import PluginHost
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from tools.registry import registry
+
+    name = "ledger_refresh_tool"
+    manager = PluginManager()
+    host = PluginHost(manager)
+    base = PluginContext(PluginManifest(name="base"), manager)
+    plugin = PluginContext(PluginManifest(name="refresh"), manager)
+
+    def register(context, value):
+        def handler(args, **kwargs):
+            return value
+
+        handle = context.register_tool(name, "refresh_test", {"name": name}, handler)
+        assert handle is not None
+        host._encode_for_host(handle)
+        return weakref.ref(handler)
+
+    try:
+        original = register(base, "base")
+        stale = [register(plugin, i) for i in range(5)]
+        register(plugin, "latest")
+        gc.collect()
+        assert all(ref() is None for ref in stale)
+        assert len(manager._registration_order) == 2
+        assert len(host._handles) == 2
+        # A rejected write must leave the live registration intact.
+        assert plugin.register_tool(name, "different_toolset", {"name": name}, str) is None
+        entry = registry.snapshot_registration(name, scope=manager.scope_key)
+        assert entry.handler({}) == "latest"
+        manager.unload("refresh")
+        assert registry.snapshot_registration(name, scope=manager.scope_key).handler is original()
+    finally:
+        manager.unload()
+
+
+def test_tool_refresh_keeps_intervening_owners_and_other_loads():
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from tools.registry import registry
+
+    manager = PluginManager()
+    manifest = PluginManifest(name="refresh")
+    first = PluginContext(manifest, manager)
+    other = PluginContext(PluginManifest(name="other"), manager)
+    reload_context = PluginContext(manifest, manager)
+    name = "ledger_interleaved_tool"
+
+    def register(context, handler):
+        handle = context.register_tool(name, "refresh_test", {"name": name}, handler)
+        assert handle is not None
+        return handle
+
+    try:
+        original = register(first, str)
+        middle = register(other, int)
+        latest = register(first, float)
+        register(reload_context, bool).dispose()
+        assert registry.snapshot_registration(name, scope=manager.scope_key).handler is float
+        latest.dispose()
+        assert registry.snapshot_registration(name, scope=manager.scope_key).handler is int
+        middle.dispose()
+        assert original.active
+        assert registry.snapshot_registration(name, scope=manager.scope_key).handler is str
+    finally:
+        manager.unload()

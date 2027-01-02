@@ -102,6 +102,7 @@ class PluginLedgerMixin:
     def _track_scoped_registration(
         self, manifest: PluginManifest, kind: str, name: str, registry: Any, current: Any,
         previous: Any, *, finalize: Optional[Callable[[], None]] = None,
+        refresh: PluginRegistration | None = None,
     ) -> PluginRegistration:
         """Lease one ``(kind, scope, name)`` slot of a scope-keyed process-global registry. Unload calls
         ``registry.restore_registration(name, current, replacement, scope=...)`` — identity-conditional, so a
@@ -112,7 +113,11 @@ class PluginLedgerMixin:
             restore=lambda replacement: registry.restore_registration(name, current, replacement, scope=scope),
             finalize=finalize,
         )
-        return self._track_registration(manifest, kind, name, lease.dispose)
+        handle = self._track_registration(manifest, kind, name, lease.dispose)
+        # Only retire a direct replacement. An intervening owner may still need its fallback.
+        if refresh is not None and lease.predecessor is not None and refresh.release == lease.predecessor.dispose:
+            refresh.dispose()
+        return handle
 
     def _track_context_reference(
         self, manifest: PluginManifest, provider: Any, register: Callable[..., Any],

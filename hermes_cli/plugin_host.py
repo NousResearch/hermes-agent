@@ -112,7 +112,8 @@ class PluginHost:
         self._wake: Optional[queue.SimpleQueue] = None  # a finalizer may put here: its put() is reentrant
         from hermes_cli.plugin_sdk.dashboard import HostedDashboards
         self._dashboards = HostedDashboards(manager, self._contexts, self._loads)
-        self._handles: dict[int, Any] = {}
+        # The manager owns live registrations. RPC ids must not pin retired tools.
+        self._handles: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
         self._handle_ids = itertools.count(1)
         # Host-side callables a hosted provider may call back (``notice_callback`` crossed inside an
         # ``obj_invoke``), held weakly: a bound callback pins its receiver (a gateway builds a fresh

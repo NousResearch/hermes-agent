@@ -23,6 +23,8 @@ _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatc
 _PARENT_TOOL_CALL_ID: ContextVar[str | None] = ContextVar("hermes_delegate_parent_tool_call_id", default=None)
 
 DELEGATED_CHILD_ENV_MARKER = "HERMES_DELEGATED_CHILD_CONTEXT"
+# The same id for the one process that runs a child's tools elsewhere: Codex's ``hermes-tools`` MCP server.
+PARENT_TOOL_CALL_ENV = "HERMES_DELEGATE_PARENT_TOOL_CALL_ID"
 
 KANBAN_ENV_KEYS: tuple[str, ...] = (
     "HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID", "HERMES_KANBAN_CLAIM_LOCK",
@@ -68,7 +70,7 @@ def delegation_call_fields(parent_tool_call_id: str | None, task_index: int | No
 
 def tool_hook_fields() -> dict[str, str]:
     """Extra tool-hook field for a call made by a delegated child; empty elsewhere, so other payloads keep their shape."""
-    call_id = _PARENT_TOOL_CALL_ID.get()
+    call_id = _PARENT_TOOL_CALL_ID.get() or os.environ.get(PARENT_TOOL_CALL_ENV)
     return {"parent_tool_call_id": call_id} if call_id else {}
 
 

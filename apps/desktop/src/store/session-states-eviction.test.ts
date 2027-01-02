@@ -299,7 +299,13 @@ describe('post-reclaim retention', () => {
   })
 
   it('does not grow the retention set across a gateway wipe', () => {
-    retainAndRebind('rt-1', 'rt-2')
+    // Retain WITHOUT the rebind: the wipe must clear a live retention entry.
+    // (Rebinding first would let the subscriber alone empty the set, and this
+    // test would pass with no wipe at all.)
+    $activeSessionId.set('rt-1')
+    publishSessionState('rt-1', state('stored-1', { busy: true }))
+    retainAfterReclaim('rt-1')
+
     clearAllSessionStates()
 
     // A stale retention entry would make a runtime id minted again after the

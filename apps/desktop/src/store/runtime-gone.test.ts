@@ -111,6 +111,24 @@ describe('markRuntimeGone', () => {
     expect($sessionResumeRequest.get()).toBeNull()
   })
 
+  // The payload names the stored id the backend reaped, but it is a FALLBACK:
+  // the cached state is authoritative, and a conflicting payload must not
+  // resume a different conversation than the one this window resolved.
+  it('keeps the cached identity over a conflicting payload id', () => {
+    $sessionStates.set({ [RUNTIME]: cachedState(STORED) })
+    $activeSessionId.set(RUNTIME)
+
+    expect(markRuntimeGone(RUNTIME, 'stored-conflict')).toBe(true)
+    expect($sessionResumeRequest.get()?.sessionId).toBe(STORED)
+  })
+
+  it('falls back to the payload id only when neither cache nor tile resolves', () => {
+    $activeSessionId.set(RUNTIME)
+
+    expect(markRuntimeGone(RUNTIME, 'stored-from-payload')).toBe(true)
+    expect($sessionResumeRequest.get()?.sessionId).toBe('stored-from-payload')
+  })
+
   it('caps consecutive heals so a reap-on-sight backend cannot become a resume loop', () => {
     $activeSessionId.set(null)
 

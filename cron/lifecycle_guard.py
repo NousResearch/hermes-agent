@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from cron import script_reader
+from cron.scripts.argv_literals import command_pipelines, quote_argv_lists
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +276,18 @@ _LAUNCHCTL_LIFECYCLE_VERBS_RE = re.compile(
 )
 _HERMES_GATEWAY_LABEL_RE = re.compile(r"(?i)\bhermes[.\-]?gateway\b")
 
+# systemctl accepts global options on either side of its lifecycle verb.
+_SYSTEMCTL_ALWAYS_BLOCKED_ACTIONS = frozenset({
+    "start", "stop", "restart", "kill", "try-restart", "reload-or-restart",
+    "reload-or-try-restart", "condrestart",
+})
+_SYSTEMCTL_NOW_BLOCKED_ACTIONS = frozenset({"disable", "mask"})
+_SYSTEMCTL_GATEWAY_UNIT_RE = re.compile(
+    r"^(?:ai[.\-])?hermes[.\-]?gateway"
+    r"(?:[-@][a-z0-9_.@\-]+)?(?:\.service)?$",
+    re.IGNORECASE,
+)
+
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 _SHELL_OPTIONS_WITH_VALUES = frozenset({"-O", "+O", "-o", "+o"})
 _SHELL_COMMAND_FLAGS = {"-c", "--command"}
@@ -299,7 +312,7 @@ _UNSAFE_DATA_ARG_MARKERS = ("`", "$(", "<(", ">(", "\\!")
 _DOT_COMMAND_ARGUMENT = re.compile(r"^\.[A-Za-z]")
 # A data sink piped into a shell/interpreter can feed matched lines to execution; never mask it.
 _PIPE_TO_INTERPRETER = re.compile(
-    r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
+    r"\|\s*&?\s*(?:sudo\s+)?(?:(?:/[^/\s|;&]+)*/)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
 )
 
 # How long one referenced-script read may take. A read the reader process cannot complete (it times
@@ -384,13 +397,205 @@ def _contains_launchctl_gateway_lifecycle(normalized_text: str) -> bool:
     )
 
 
+def _systemctl_targets_gateway(arguments: list[str]) -> bool:
+    """Match the systemctl action and unit operands, excluding option values."""
+    options_with_values = {
+        "--host", "-H", "--machine", "-M", "--root", "--image",
+        "--image-policy", "--signal", "-s", "--kill-whom", "--kill-who",
+        "--type", "-t", "--state", "--property", "-p", "--job-mode",
+        "--lines", "-n", "--output", "-o", "--timestamp", "--what",
+        "--preset-mode", "--boot-loader-menu", "--boot-loader-entry",
+        "--reboot-argument", "--when",
+    }
+    positional = []
+    now = False
+    operands = iter(arguments)
+    for argument in operands:
+        if argument == "--":
+            positional.extend(operands)
+            break
+        if argument in options_with_values:
+            next(operands, None)
+        elif argument.startswith("-"):
+            now = now or argument == "--now"
+        else:
+            positional.append(argument)
+    if not positional:
+        return False
+    action = positional[0].casefold()
+    if action not in _SYSTEMCTL_ALWAYS_BLOCKED_ACTIONS and not (
+        action in _SYSTEMCTL_NOW_BLOCKED_ACTIONS and now
+    ):
+        return False
+    return any(
+        _SYSTEMCTL_GATEWAY_UNIT_RE.fullmatch(argument.strip("'\"`$,:").rsplit("/", 1)[-1])
+        for argument in positional[1:]
+    )
+
+
+# Characters the shell removes when it joins a quote- or backslash-spliced word (`system"ctl"`).
+_SHELL_SPLICE_CHARS = re.compile(r"[\"'\\]")
+# Keep the legacy fallback for argv lists containing nonliteral Python expressions.
+_ARGV_LIST_BRACKETS = re.compile(r"\[[^\s,\[\]]*\]|([\[\]])")
+
+# Shell redirects are syntax, not argv, and must be removed before shlex drops quoting.
+# A standalone process substitution is not itself a redirect operator.
+_SYSTEMCTL_REDIRECT_RE = re.compile(r"(?:[0-9]+|&)?(?:<<<|<<-|<<|>>|>&|<&|>\||<>|>|<)(?![<(])")
+
+
+def _systemctl_process_substitution_end(text: str, start: int) -> int | None:
+    """Find a balanced process-substitution target using the budgeted shell scanner."""
+    from approval.detection.parser_budget import _scan_shell
+
+    depth = 1
+    for kind, index, end, quote in _scan_shell(text, start + 2, subst="uq", comments=True):
+        if kind == "char" and quote is None:
+            depth += (text[index] == "(") - (text[index] == ")")
+            if depth == 0:
+                return end
+    return None
+
+
+def _iter_systemctl_command_segments(text: str) -> Iterator[list[str]]:
+    """Tokenize systemctl source without redirections, preserving quoted/escaped literal argv."""
+    from approval.detection.parser_budget import _scan_shell
+    from approval.detection.patterns import _read_shell_word
+
+    parts = []
+    cursor = 0
+    for kind, start, _, quote in _scan_shell(text, subst="uq", comments=True):
+        if start < cursor or kind != "char" or quote is not None:
+            continue
+        # An fd prefix must start a word; a bare operator may be glued to the previous word.
+        if text[start] not in "<>" and start and text[start - 1] not in " \t\r\n;&|()":
+            continue
+        redirect = _SYSTEMCTL_REDIRECT_RE.match(text, start)
+        if redirect is None:
+            continue
+        target_start, end, _ = _read_shell_word(text, redirect.end())
+        while True:
+            if text.startswith(("<(", ">("), end):
+                # Its body is inspected separately by the substitution pass, never as outer argv.
+                substitution_end = _systemctl_process_substitution_end(text, end)
+                if substitution_end is None:
+                    break
+                end = substitution_end
+                continue
+            # Shell words concatenate adjacent quoted/literal fragments and process substitutions.
+            fragment_start, fragment_end, _ = _read_shell_word(text, end)
+            if fragment_start != end or fragment_end == end:
+                break
+            end = fragment_end
+        if target_start == end:
+            continue
+        parts.extend((text[cursor:start], " "))
+        cursor = end
+    parts.append(text[cursor:])
+    yield from _iter_command_segments("".join(parts))
+
+
+def _systemctl_candidates(segment: list[str]) -> list[list[str]]:
+    """Keep Python argv lists separate, but never split an executed systemctl's operands."""
+    # Keep shell syntax out of shlex.join, which would quote e.g. a leading `{` or `!`.
+    start = next((i for i, word in enumerate(segment) if word not in _PID_SCAN_SYNTAX_PREFIXES or word == "time"), 0)
+    segment = segment[start:]
+    command_index = _executed_command_index(segment)
+    if command_index is not None:
+        name = _executable_name(segment[command_index]).casefold()
+        if name in _SHELL_EXECUTABLES or name in _DATA_SINK_EXECUTABLES or name in {
+            "systemctl", "ssh", "eval", "echo", "printf", "git",
+        }:
+            return [segment[command_index:]]
+    if not _ARGV_LIST_PUNCTUATION.search(" ".join(segment)):
+        return [segment]
+    candidates: list[list[str]] = [[]]
+    for token in segment:
+        start = 0
+        for match in _ARGV_LIST_BRACKETS.finditer(token):
+            if match.group(1):
+                if part := token[start : match.start()].strip(","):
+                    candidates[-1].append(part)
+                candidates.append([])
+                start = match.end()
+        if part := token[start:].strip(","):
+            candidates[-1].append(part)
+    return candidates
+
+
+def _systemctl_launches(tokens: list[str], piped: bool, pending: list[str]) -> bool:
+    """Only a command word or a launcher payload runs. A message or a search pattern is data."""
+    from approval.detection.shell_commands import _carried_text, _commands
+
+    if not tokens:
+        return False
+    name = _executable_name(tokens[0]).casefold()
+    if name == "systemctl":
+        return _systemctl_targets_gateway(tokens[1:])
+    if name in {"sqlite3", "psql"}:
+        # A shell escape is executable even in an otherwise read-only SQL client.
+        pending.extend(arg[m.end():] for arg in tokens[1:] if (m := re.match(r"(?:\.shell|\.system|\\!)\s+", arg)))
+    if piped and (name in _DATA_SINK_EXECUTABLES or name in {"echo", "printf"}):
+        pending.extend(tokens[1:])
+        pending.append(" ".join(tokens[1:]))
+    if name in _DATA_SINK_EXECUTABLES or name in {"echo", "printf", "git"}:
+        return False
+    if any(c.isspace() for c in tokens[0]):  # os.system("...")
+        pending.append(tokens[0])
+    if _NON_SHELL_INTERPRETER_RE.fullmatch(name):
+        pending.extend(tokens[1:])
+    # Cron prompts can explicitly ask the agent to run a command inside a sentence.
+    for index in reversed(range(len(tokens) - 1)):
+        if tokens[index].casefold().rstrip(":") in {"run", "execute"}:
+            pending.append(" ".join(tokens[index + 1:]))
+            break
+    # Reuse the approval scanner's wrapper, find -exec, shell -c, eval and ssh ownership rules.
+    for command in _commands(shlex.join(tokens)):
+        if command.name == "systemctl" and _systemctl_targets_gateway(command.argv[1:]):
+            return True
+        if payload := _carried_text(command, remote=True):
+            pending.append(payload)
+    return False
+
+
+def _systemctl_source_targets_gateway_lifecycle(text: str) -> bool:
+    """Scan executable substitutions and carried commands separately from their outer argv."""
+    from approval.detection.parser_budget import _scan_shell
+
+    pending = [text]
+    seen = set()
+    while pending:
+        source = pending.pop()
+        if source in seen or "systemctl" not in _SHELL_SPLICE_CHARS.sub("", source).casefold():
+            continue
+        seen.add(source)
+        for pipeline in command_pipelines(source):
+            piped = bool(_PIPE_TO_INTERPRETER.search(pipeline))
+            for segment in _iter_systemctl_command_segments(pipeline):
+                if any(_systemctl_launches(tokens, piped, pending) for tokens in _systemctl_candidates(segment)):
+                    return True
+        cursor = 0
+        for kind, start, end, quote in _scan_shell(source, subst="uq", comments=True):
+            if start < cursor:
+                continue
+            if kind == "char" and quote is None and source.startswith(("<(", ">("), start):
+                end = _systemctl_process_substitution_end(source, start)
+            elif kind != "subst":
+                continue
+            if end is None:
+                continue
+            cursor = end
+            pending.append(source[start + (1 if source[start] == "`" else 2) : end - 1])
+    return False
+
+
 def contains_gateway_lifecycle_command(text: str) -> bool:
     """Return True if *text* contains a gateway lifecycle command pattern.
 
     Passes, in order: raw-text regex (the only pass that fires on inputs shlex cannot tokenize, e.g.
     Python source); profile-flag form; the same regex on each shell-tokenized segment with quotes/
     escapes resolved (closes splice bypasses like ``kick"start"`` / ``kick\\start``);
-    order-independent launchctl pass. Single choke point for every recursion level of
+    systemctl verb/unit normalization; order-independent launchctl pass.
+    Single choke point for every recursion level of
     ``_contains_unsafe_gateway_action``.
 
     That second pass exists because a real shell resolves quote-splicing (``kick"start"``) and
@@ -444,6 +649,8 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
         if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
             return True
+    if _systemctl_source_targets_gateway_lifecycle(quote_argv_lists(normalized)):
+        return True
     # The label may be built in an earlier `;`-segment, so no pass above sees verb + label together.
     # Order-independent launchctl pass (#77083): a shell loop can build the gateway label from a variable
     # defined in an earlier `;`-separated segment (`label=${item%%:*}; launchctl bootout
@@ -758,7 +965,7 @@ def _mask_data_sink_arguments(text: str) -> str:
     """
     lines_out: list[str] = []
     changed = False
-    for line in text.splitlines() or [text]:
+    for line in command_pipelines(text):
         if _PIPE_TO_INTERPRETER.search(line):
             lines_out.append(line)
             continue

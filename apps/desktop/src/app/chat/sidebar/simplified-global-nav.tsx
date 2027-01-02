@@ -420,7 +420,7 @@ function useGlobalNavResize() {
 
   // HADESK-326 tooltip lifecycle: a 6px strip has no room for a linger. The hint is hover-only
   // (opened by our timer, closed the instant the pointer leaves) or keyboard-focus-only; Radix's
-  // own hover/focus transitions are gated so a click/drag can never latch it open.
+  // own hover/focus never open it (`ownerOpens`), so a click/drag can never latch it open.
   const [tipOpen, setTipOpen] = useState(false)
   const tipTimerRef = useRef<number | null>(null)
   const pointerInsideRef = useRef(false)
@@ -462,23 +462,13 @@ function useGlobalNavResize() {
 
   const onResizeTipOpenChange = useCallback(
     (open: boolean) => {
-      if (open) {
-        // Radix also requests an open on its own hover/focus timers. Accept only when the
-        // pointer is deliberately on the strip or the separator holds keyboard focus.
-        if (keyboardFocusRef.current || canHoverOpenTip()) {
-          cancelTipTimer()
-          setTipOpen(true)
-        }
-
-        return
-      }
-
-      // Radix's pointerleave close must not dismiss a tip that Tab focus still owns.
-      if (!keyboardFocusRef.current) {
+      // `ownerOpens`: Radix only ever asks to close. Its pointerleave close must not dismiss a tip that
+      // Tab focus still owns.
+      if (!open && !keyboardFocusRef.current) {
         closeResizeTip()
       }
     },
-    [cancelTipTimer, canHoverOpenTip, closeResizeTip]
+    [closeResizeTip]
   )
 
   /** Fold or unfold the rail in ONE layout pass. The click path never animates the painted
@@ -1141,7 +1131,13 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           </span>
         </>
       )}
-      <Tip label={resizeHint} onOpenChange={onResizeTipOpenChange} open={tipOpen} placement="left-rail">
+      <Tip
+        label={resizeHint}
+        onOpenChange={onResizeTipOpenChange}
+        open={tipOpen}
+        ownerOpens
+        placement="left-rail"
+      >
         <div
           aria-controls={navId}
           aria-label={collapsed ? 'Expand sidebar' : 'Resize or collapse sidebar'}

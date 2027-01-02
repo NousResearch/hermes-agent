@@ -357,9 +357,10 @@ interface DeferredTooltipProps {
   children: React.ReactNode
   content: React.ReactNode
   delayDuration?: number
+  disabled?: boolean
   disableHoverableContent?: boolean
   onOpenChange?: (open: boolean) => void
-  /** The owner alone opens this tip (`open`): hover and focus never attach it. */
+  /** The owner alone opens this tip (`open`): hover and focus never reach Radix. */
   ownerOpens?: boolean
   open?: boolean
   /** The enclosing row stands in for the trigger once open: the tip sits against it, and the pointer is
@@ -382,6 +383,7 @@ function DeferredTooltip({
   children,
   content,
   delayDuration,
+  disabled = false,
   disableHoverableContent,
   onOpenChange,
   open,
@@ -398,9 +400,30 @@ function DeferredTooltip({
   const [state, setState] = React.useState<string | undefined>('closed')
   const { ref, ...triggerProps } = trigger
 
+  // Radix's provider counts an open request as a warm page BEFORE `onOpenChange` can refuse it, and a
+  // refused open never closes, so the page would stay warm until some other tip opens and closes. A tip
+  // that may not open on hover or focus keeps both from Radix, also once it is attached.
+  const held = disabled || ownerOpens
+  const wanted = held ? Boolean(open) : undefined
+  const [shown, setShown] = React.useState(false)
+
   if (open && !attached) {
     setAttached(true)
   }
+
+  // The provider never hears a flipped `open` prop, so a held tip opens and closes through Radix's own
+  // handlers: that warms and cools the page, and closes any other open tip. Its focus handler is a plain
+  // "open now"; the hover one drops an open while the pointer is in another tip's grace area.
+  React.useLayoutEffect(() => {
+    // Not preventable: the keyboard-only focus gate is for real focus, and the owner has decided.
+    const event = { currentTarget: node.current, defaultPrevented: false, preventDefault() {} }
+
+    if (wanted) {
+      live.current?.props.onFocus?.(event as unknown as React.FocusEvent<HTMLButtonElement>)
+    } else if (wanted === false) {
+      live.current?.props.onClick?.(event as unknown as React.MouseEvent<HTMLButtonElement>)
+    }
+  }, [wanted])
 
   const setRef = React.useCallback(
     (target: HTMLButtonElement | null) => {
@@ -435,10 +458,8 @@ function DeferredTooltip({
   }, [])
 
   const attachFor = (reason: 'focus' | 'hover') => {
-    if (!ownerOpens) {
-      missed.current = reason
-      setAttached(true)
-    }
+    missed.current = reason
+    setAttached(true)
   }
 
   const replay = (props: RadixTriggerProps) => {
@@ -484,6 +505,10 @@ function DeferredTooltip({
         onFocus={event => {
           trigger.onFocus?.(event as React.FocusEvent<HTMLButtonElement>)
 
+          if (held) {
+            return
+          }
+
           if (live.current) {
             live.current.props.onFocus?.(event as React.FocusEvent<HTMLButtonElement>)
           } else if (isKeyboardFocusVisible(event.currentTarget)) {
@@ -493,7 +518,12 @@ function DeferredTooltip({
         onPointerDown={event => {
           trigger.onPointerDown?.(event as React.PointerEvent<HTMLButtonElement>)
           missed.current = null
-          live.current?.props.onPointerDown?.(event as React.PointerEvent<HTMLButtonElement>)
+
+          // Radix answers no focus between a press and its `pointerup`, which a cancelled press (a drag, a
+          // touch scroll) never sends. A held tip opens through that focus handler.
+          if (!held) {
+            live.current?.props.onPointerDown?.(event as React.PointerEvent<HTMLButtonElement>)
+          }
         }}
         onPointerLeave={event => {
           trigger.onPointerLeave?.(event as React.PointerEvent<HTMLButtonElement>)
@@ -502,6 +532,10 @@ function DeferredTooltip({
         }}
         onPointerMove={event => {
           trigger.onPointerMove?.(event as React.PointerEvent<HTMLButtonElement>)
+
+          if (held) {
+            return
+          }
 
           if (live.current) {
             live.current.props.onPointerMove?.(event as React.PointerEvent<HTMLButtonElement>)
@@ -517,8 +551,14 @@ function DeferredTooltip({
         <Tooltip
           delayDuration={delayDuration}
           disableHoverableContent={disableHoverableContent}
-          onOpenChange={onOpenChange}
-          open={open}
+          onOpenChange={next => {
+            if (ownerOpens && next === wanted) {
+              setShown(next)
+            } else {
+              onOpenChange?.(next)
+            }
+          }}
+          open={ownerOpens ? shown : open}
         >
           <TooltipTrigger asChild>
             <TriggerStandIn
@@ -549,6 +589,9 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
    *  handles, splitters) own the open state so no Radix hover/focus transition can outlive it. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** For a controlled tip that times its own hover: only `open` opens it, never Radix's own hover or
+   *  focus. Radix still asks to close it through `onOpenChange`. */
+  ownerOpens?: boolean
 }
 
 // Drop-in replacement for native `title=`: wrap any single element. Instant,
@@ -575,6 +618,7 @@ function Tip({
   hoverable = false,
   open,
   onOpenChange,
+  ownerOpens,
   ...props
 }: TipProps) {
   // A component rendered in isolation (every unit test, and any surface
@@ -596,10 +640,11 @@ function Tip({
         </TooltipContent>
       }
       delayDuration={delayDuration}
+      disabled={disabled}
       disableHoverableContent={!hoverable}
       onOpenChange={onOpenChange}
-      open={disabled ? false : open}
-      ownerOpens={disabled}
+      open={open && !disabled}
+      ownerOpens={ownerOpens}
     >
       {children}
     </DeferredTooltip>

@@ -1,0 +1,39 @@
+name: kiln
+title: Kiln
+repo: https://github.com/sandstorm12/hermes-plugins
+sha: ebb91d3ea48728e7603e59d6f9c77d6a6bfe5965
+subdir: kiln
+description: >-
+  Long-running commands in their own systemd --user units, with live progress in the chat.
+  kiln_start launches a job through Hermes's terminal tool (the launch is a bash -c command, so
+  the terminal command guard and approval prompt apply before anything starts: hardline floor,
+  deny rules, allowlist, dangerous-pattern scan, smart approval, user prompt), and systemd-run
+  --user gives it its own cgroup (outside Hermes's 4 GiB worker scope, surviving a gateway
+  restart; --remain-after-exit keeps the unit until its exit code is read); stdout and stderr go
+  to a new log file created for the job. The command text is passed to /bin/bash -c unchanged
+  (no wrapper appended), and a daemon thread posts one line into the chat that started it and
+  edits it in place every progress_every seconds (180 by default): clock, job name, elapsed, the
+  last non-empty log line (tqdm bars read well), and GPU use from nvidia-smi when installed. When
+  the job exits the line becomes the verdict — exit code, or stopped after kiln_stop;
+  kiln_status, kiln_log, kiln_stop and kiln_list cover the rest, and a bundled skill explains
+  usage. Disclosure — starts the model's command in a transient kiln-* systemd --user unit
+  through Hermes's terminal tool, so the terminal tool must be available in the session and the
+  terminal backend must be the local host; manages the unit with systemctl --user
+  show|stop|reset-failed, and runs nvidia-smi when installed; writes jobs.json and only
+  logs/<unit>.log (mode 0600, created for the job) in the plugin's data dir, and reads only those
+  log files it created; one daemon thread per running job wakes every progress interval and ends
+  with the final line; posts through the Hermes SDK session API (session.post /
+  PostedMessage.edit) into the originating gateway chat; no network calls of its own, no
+  credentials, no environment variables, no telemetry, no self-update.
+maintainer: sandstorm12
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/ebb91d3ea48728e7603e59d6f9c77d6a6bfe5965/kiln/README.md
+version: "0.2.0"
+platforms: [linux]
+capabilities:
+  provides_tools: [kiln_list, kiln_log, kiln_start, kiln_status, kiln_stop]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

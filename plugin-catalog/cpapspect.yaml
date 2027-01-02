@@ -1,0 +1,32 @@
+name: cpapspect
+repo: https://github.com/rodricksz4h5/cpapspect
+sha: 7735a3f06794c4219591500735a9b90e167fd358
+subdir: hermes
+version: "0.1.0"
+title: cpapspect
+description: >-
+  Explain the data on a ResMed CPAP card (sleep apnea therapy). cpap_night says how one
+  night went: hours of use, breathing events with their times, mask leaks, pressure and
+  oxygen, compared with recent nights. cpap_trend says what changed over weeks: use, AHI,
+  leaks and the nights around each setting change. cpap_check verifies the checksum of
+  every data block and lists damaged, unfinished or missing recordings. Each warning
+  states the limit it was compared with, and a number is reported as unknown when the data
+  behind it is missing. It informs only: it never diagnoses or suggests a setting. Works
+  with AirSense and AirCurve 10 and 11 cards. Disclosure: reads only the card folder you
+  name or set, each file checked against Hermes' read policy. Writes nothing, never
+  returns the machine's serial number, and makes no network calls. The results are health
+  data and go to the model you use with Hermes. Python standard library only; no
+  credentials, no background work, no self-update.
+maintainer: rodricksz4h5
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/rodricksz4h5/cpapspect/tree/7735a3f06794c4219591500735a9b90e167fd358/hermes
+capabilities:
+  provides_tools:
+    - cpap_check
+    - cpap_night
+    - cpap_trend
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

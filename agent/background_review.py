@@ -835,10 +835,11 @@ def build_memory_write_metadata(
     agent: Any, *, write_origin: Optional[str] = None, execution_context: Optional[str] = None,
     task_id: Optional[str] = None, tool_call_id: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Build provenance metadata for external memory-provider mirrors. A background-review write also
-    carries ``review_attended``: whether the user started that review (``/refine``), the same bit the
-    unattended delete gate reads (#105921). Its origin and context are ``background_review`` either
-    way, so this is how a provider tells a removal the user asked for from the review making room."""
+    """Build provenance metadata for external memory-provider mirrors.
+
+    For background reviews, ``review_attended`` records whether the user started the review.
+    The model can still select individual edits, even when the user ran ``/refine``.
+    """
     metadata: dict[str, Any] = {
         "write_origin": write_origin or getattr(agent, "_memory_write_origin", "assistant_tool"),
         "execution_context": execution_context or getattr(agent, "_memory_write_context", "foreground"),

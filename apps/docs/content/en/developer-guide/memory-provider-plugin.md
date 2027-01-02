@@ -234,13 +234,14 @@ each operation's previous content reflects earlier operations in that batch.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
 
-`metadata["write_origin"]` is `assistant_tool` for the agent's own `memory` calls
-and `background_review` for the background memory review. A background-review
-write also carries `metadata["review_attended"]`: `true` when the user started
-the review (`/refine`), `false` for an automatic one. An automatic review only
-proposes replacements and removals (they wait in `/memory pending`), so treat a
-removal with `review_attended: true` like a foreground one, not as the review
-making room.
+For writes with `metadata["write_origin"]` set to `background_review`,
+`metadata["review_attended"]` records who started the review. It is `true`
+for a user-initiated review (`/refine`) and `false` for an automatic review.
+Foreground `assistant_tool` writes omit this key.
+
+A user can run `/refine` without instructions. The model may then choose an
+entry to remove to make room. The flag alone cannot tell you whether the user
+requested or approved that removal. Apply your provider's retention policy.
 
 An add whose entry is already in the store changes nothing and is not sent, so
 repeating the same write reaches your provider once. Staged (awaiting approval)

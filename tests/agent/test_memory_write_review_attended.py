@@ -1,14 +1,11 @@
-"""A background-review memory write says whether the user started the review (``/refine``).
+"""The review initiator is shared by all writes in a review, including model-selected edits.
 
-An automatic review may not replace or remove (#105921): those wait in ``/memory pending`` and a
-staged result never reaches a provider. A review the user started may, and its writes carry the same
-``write_origin`` and ``execution_context`` (``background_review``) as an automatic one's. So
-``review_attended`` is the only way a provider can tell a removal the user asked for from the review
-making room. These tests go through the real ``memory`` executor, ``MemoryStore`` and
-``MemoryManager``; which manager a review fork mirrors through is not their concern.
+These tests supply a bound manager to exercise the memory executor and the metadata a
+provider receives. Delivery from a detached review fork depends on the mirror in #164161.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from contextlib import contextmanager
@@ -24,6 +21,7 @@ import agent.background_review as bg
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
+from approval import write_approval
 from tools.skill_provenance import (
     reset_current_write_origin,
     reset_review_attended,
@@ -118,7 +116,7 @@ class TestMetadata:
         assert metadata["review_attended"] is False
 
 
-class TestRemovalsReachingAProvider:
+class TestReviewWriteNotifications:
     def test_a_removal_in_a_review_the_user_started_reaches_the_provider_marked_attended(self, store):
         manager, provider = MemoryManager(), _RecordingProvider()
         manager.add_provider(provider)
@@ -132,12 +130,27 @@ class TestRemovalsReachingAProvider:
         assert metadata["review_attended"] is True
         assert metadata["previous_content"] == FACT
 
+    def test_an_automatic_review_add_reaches_the_provider_marked_unattended(self, store):
+        manager, provider = MemoryManager(), _RecordingProvider()
+        manager.add_provider(provider)
+        manager.initialize_all("s1")
+        agent = _review_agent(False, _memory_store=store, _memory_manager=manager)
+        with _review_turn(attended=False):
+            _memory(agent, {"action": "add", "target": "memory", "content": "Uses Python at work."})
+        assert [call["action"] for call in provider.calls] == ["add"]
+        metadata = provider.calls[0]["metadata"]
+        assert metadata["write_origin"] == "background_review"
+        assert metadata["review_attended"] is False
+
     def test_an_automatic_review_removal_is_held_back_and_never_reaches_the_provider(self, store):
         manager, provider = MemoryManager(), _RecordingProvider()
         manager.add_provider(provider)
         manager.initialize_all("s1")  # after HERMES_HOME: bound, so a dropped notification would show
         agent = _review_agent(False, _memory_store=store, _memory_manager=manager)
         with _review_turn(attended=False):
-            _memory(agent, {"action": "remove", "target": "memory", "old_text": "Acme"})
+            result = json.loads(_memory(agent, {"action": "remove", "target": "memory", "old_text": "Acme"}))
+        assert result["staged"] is True
+        pending = write_approval.get_pending(write_approval.MEMORY, result["pending_id"])
+        assert pending is not None and pending["payload"]["old_text"] == "Acme"
         assert provider.calls == []
         assert FACT in store.memory_entries

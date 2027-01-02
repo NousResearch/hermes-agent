@@ -118,6 +118,44 @@ def test_an_agent_closed_during_its_turn_keeps_its_store_until_the_turn_ends():
         assert store.coordination.try_acquire_turn_lease(session_id=agent.session_id, holder="next", ttl_seconds=5)
 
 
+def test_a_helper_whose_parent_already_ended_still_returns_its_answer(tmp_path, monkeypatch):
+    """The gateway retires a managed helper with its parent, so the helper's own finish is refused. Closed during
+    its turn, it meets that at the end of the turn, where the error replaced the answer (#181054)."""
+    import agent.conversation_loop as loop
+    from agent.runtime_session_child import reserve_child_store
+    from agent.runtime_session_store import WorkerRPCRefused
+    from tests.agent.test_tool_dispatch_evidence import _store
+
+    refused = []
+
+    def owner(_method, **params):
+        if params.get("operation") == "child.reserve":
+            return {"child": {"session_id": "child", "execution_id": "exec/child:1", "generation": 0}}
+        if params.get("operation") == "execution.finish":
+            refused.append(params)
+            raise WorkerRPCRefused("stale_generation")
+        return {"value": None}
+
+    parent = _store(tmp_path, owner, "s")
+    agent = _agent()
+    assert agent._get_session_db_for_recall() is not None
+    agent._ensure_db_session()
+    managed = reserve_child_store(parent)
+
+    def turn(agent_, *_args, **_kwargs):
+        agent_._session_db = managed  # its rows live in the gateway; the lease keeps the handle it was admitted with
+        agent_.close()
+        return {"final_response": "done", "messages": [], "completed": True}
+
+    monkeypatch.setattr(loop, "run_conversation", turn)
+    try:
+        assert agent.run_conversation("go")["final_response"] == "done"
+        assert refused and agent.persistence is None
+    finally:
+        agent.close()
+        parent.close()
+
+
 def test_lookup_reader_yields_the_label_reader_when_its_handle_cannot_open(monkeypatch):
     import persistence_assembly
     from hermes_cli import main

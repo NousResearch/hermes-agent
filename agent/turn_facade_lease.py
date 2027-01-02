@@ -147,20 +147,28 @@ class DurableTurnLease:
             agent._active_session_turn_lease_holder = None
             agent._active_session_turn_lease_ttl_seconds = None
         if released:
-            release_closed_store(agent)
+            self._release_closed_store()
+
+    def _release_closed_store(self) -> None:
+        """``release_closed_store`` at the end of the turn. It may fail (the parent's own end already retired a
+        managed helper), and that never replaces the turn's answer or stops its clean-up."""
+        try:
+            release_closed_store(self.agent)
+        except Exception:
+            logger.debug("closing the store of an agent closed during its turn failed", exc_info=True)
 
     def _retry_release(self) -> Optional[bool]:
         """One retry of a refused release; False stops it. The release is holder-qualified, so a late
         one never frees a successor's lease, and past the row's expiry any acquirer reclaims it."""
         if time.time() >= self._authority_deadline:
-            release_closed_store(self.agent)
+            self._release_closed_store()
             return False
         try:
             self._release_row()
         except (OSError, sqlite3.Error, *STORE_FAILURES):
             return None  # still refused: the next tick tries again
         logger.info("Released session turn lease after a refused release: %s", self.session_id)
-        release_closed_store(self.agent)
+        self._release_closed_store()
         return False
 
     def is_owned(self) -> bool:

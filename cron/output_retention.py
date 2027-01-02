@@ -10,6 +10,8 @@ from pathlib import Path
 
 import contextlib
 
+from cron.output_history import newest_outputs
+
 logger = logging.getLogger(__name__)
 
 # A run SIGKILLed (OOM, hard kill) between mkstemp and the publish rename leaves
@@ -20,21 +22,18 @@ OUTPUT_TMP_MAX_AGE_SECONDS = 3600
 
 
 def prune_job_output(job_output_dir: Path, keep: int) -> int:
-    """Remove the oldest ``*.md`` run-output files beyond *keep*; returns count deleted. Filenames
-    are timestamps, so a reverse lexical sort is newest-first. Non-positive *keep* disables pruning;
-    failures are swallowed so they can never break output saving. Stale ``.output_*.tmp`` crash
-    residue is swept first, even when retention is disabled."""
+    """Keep the *keep* newest writes among the ``*.md`` run-output files; returns count deleted.
+    Non-positive *keep* disables pruning; failures are swallowed so they can never break output
+    saving. Stale ``.output_*.tmp`` crash residue is swept first, even when retention is disabled."""
     prune_stale_output_temps(job_output_dir)
     if keep <= 0:
         return 0
     try:
-        files = sorted(
-            (f for f in job_output_dir.glob("*.md") if f.is_file()),
-            key=lambda f: f.name, reverse=True)
+        files = newest_outputs(job_output_dir)
     except OSError:
         return 0
     deleted = 0
-    for stale in files[keep:]:
+    for _, stale in files[keep:]:
         try:
             stale.unlink()
             deleted += 1

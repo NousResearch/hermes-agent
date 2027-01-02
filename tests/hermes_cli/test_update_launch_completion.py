@@ -480,6 +480,35 @@ def test_live_old_update_blocks_launch_sync(tmp_path, monkeypatch):
     assert marker.is_file()
 
 
+def test_dashboard_releases_update_claim_after_boot_time_shift(tmp_path, monkeypatch):
+    """A clock adjustment during automatic completion must not park Desktop on the
+    long-lived dashboard's marker (#168724). Linux derives creation time from btime."""
+    import pm
+    from hermes_cli import _launchers, update_custody, update_lock
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    pending = venv_sync.arm_completion(root)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    monkeypatch.setattr(update_lock, "_OWN_CT", {})
+    created = 1_797_073_219.250
+    monkeypatch.setattr(update_lock, "process_create_time", lambda pid=None: created)
+    marker = update_lock.update_marker_path()
+
+    def finish(command, **kwargs):
+        nonlocal created
+        assert marker.read_text(encoding="utf-8").splitlines()[0] == str(os.getpid())
+        assert update_lock.checkout_lock_held(root)
+        created += 1  # Within a different reader's 2 s tolerance, outside our own 5 ms.
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(update_custody, "run", finish)
+    assert venv_sync.prepare_launch(root, ["-p", "default", "dashboard"]) is None
+    assert not pending.exists()
+    assert not marker.exists(), "the dashboard is still alive but no longer updating"
+    assert not update_lock.checkout_lock_held(root)
+
+
 def test_launch_under_the_owning_update_does_not_run_the_tail_again(tmp_path, monkeypatch, completion_tail):
     """The tail imports the application, whose entry point runs prepare_launch: inside the
     process tree of the update that owns the pending tail it must be a no-op, not recurse."""

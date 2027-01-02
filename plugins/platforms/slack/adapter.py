@@ -65,6 +65,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
 try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
+    from .adapter_slash import command_prefix, rewrite_bang_command
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_native_stop import SlackNativeStopMixin
     from .adapter_slash_reply import (
@@ -88,6 +89,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
+    from adapter_slash import command_prefix, rewrite_bang_command  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_native_stop import SlackNativeStopMixin  # type: ignore
     from adapter_slash_reply import (  # type: ignore
@@ -442,19 +444,12 @@ def _slack_mention_detection_text(event: dict) -> str:
     return (flat.strip() + "\n" + " ".join(extra)).strip() if extra else flat
 
 
-def _rewrite_known_bang_command(text: str) -> str:
-    """Rewrite a known leading ``!cmd`` to the gateway ``/cmd`` form."""
+def _rewrite_known_bang_command(text: str, prefix: str = "") -> str:
     if not text.startswith("!"):
         return text
-    try:
-        from hermes_cli.commands import is_command_on_input
-        first_token = text[1:].split(maxsplit=1)[0]
-        cmd_name = first_token.split("@", 1)[0].lower()
-        if cmd_name and "/" not in cmd_name and is_command_on_input(cmd_name):
-            return "/" + text[1:]
-    except Exception:  # pragma: no cover - defensive
-        pass
-    return text
+    from hermes_cli.commands import is_command_on_input
+
+    return rewrite_bang_command(text, prefix, is_command_on_input)
 
 
 def _slack_permalink_path(channel_id: str | None, message_ts: str | None) -> str:
@@ -1045,6 +1040,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
     splits_long_messages = True  # send() chunks via truncate_message(MAX_MESSAGE_LENGTH)
     # Slack rejects slash commands inside threads; "!" is rewritten to "/" for known commands.
     typed_command_prefix = "!"
+    _command_prefix: str = ""
     # ``reply_in_thread: false`` gives both a flat outbound reply and a whole-channel
     # session bucket, so a flat continuable cron continues on a plain reply.
     supports_inchannel_continuable = True
@@ -1164,6 +1160,8 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         self._socket_watchdog_task: Optional[asyncio.Task] = None
         self._socket_reconnect_lock = asyncio.Lock()
         self._socket_handler_started_monotonic: Optional[float] = None
+        self._command_prefix = command_prefix(self.config.extra)
+        self.typed_command_prefix = f"!{self._command_prefix}"
 
     async def _close_workspace_clients(self) -> None:
         """Close any Slack SDK clients that may own aiohttp sessions."""
@@ -1667,7 +1665,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         # answered (#124762).
         from hermes_cli.commands_platforms import slack_slash_command_pattern
 
-        _slash_pattern = slack_slash_command_pattern()
+        _slash_pattern = slack_slash_command_pattern(self._command_prefix)
 
         self._app.command(_slash_pattern)(self._handle_hermes_command)
 
@@ -4696,7 +4694,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         command_text = (
             mention_stripped
             if mention_stripped.startswith("/")
-            else _rewrite_known_bang_command(mention_stripped))
+            else _rewrite_known_bang_command(mention_stripped, self._command_prefix))
         if command_text.startswith("/"):
             original_text = text = command_probe_text = command_text
             is_command_text = True
@@ -4716,9 +4714,8 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             return
         event, dedup_team_id, channel_id = accepted
         original_text = event.get("text", "")
-        # Slack rejects slash commands inside threads, so a leading ``!`` is rewritten to ``/``
-        # — only for known gateway commands, so "!nice work" passes through.
-        command_probe_text = _rewrite_known_bang_command(original_text.lstrip())
+        # Slack rejects slash commands inside threads; only rewrite known commands for this bot.
+        command_probe_text = _rewrite_known_bang_command(original_text.lstrip(), self._command_prefix)
         if command_probe_text != original_text.lstrip():
             original_text = command_probe_text
         is_command_text = command_probe_text.startswith("/")
@@ -4835,7 +4832,14 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
         # the agent per view switch and leak stale context). Inert label, never a channel body.
         context_channel_id = agent_context.get("context_channel_id", "")
-        if context_channel_id and context_channel_id != channel_id and not is_command_text:
+        # Confirmation replies are plain text, but the gateway must see the exact choice.
+        prefix = self.typed_command_prefix
+        if (
+            context_channel_id
+            and context_channel_id != channel_id
+            and not is_command_text
+            and msg_event.text.strip().lower() not in (f"{prefix}always", f"{prefix}cancel")
+        ):
             msg_event.text = (
                 f"[Slack app context: user is viewing channel {context_channel_id}]\n\n"
                 f"{msg_event.text}")
@@ -6261,7 +6265,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         team_id = command.get("team_id", "")
         if team_id and channel_id:
             self._remember_channel_team(channel_id, team_id)
-        text = slash_command_text(command)
+        text = slash_command_text(command, self._command_prefix)
         thread_id = slash_thread_id(command)
         if self._slash_channel_gated(channel_id):
             logger.debug("[Slack] Ignoring slash command in ignored/non-allowed channel: %s", channel_id)

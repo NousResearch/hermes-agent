@@ -433,15 +433,20 @@ def _sanitize_slack_name(raw: str) -> str:
     return _SLACK_INVALID_CHARS.sub("", raw.lower()).strip("-_")[:_SLACK_NAME_LIMIT]
 
 
-def slack_native_slashes() -> list[tuple[str, str, str]]:
+def slack_native_slashes(prefix: str = "") -> list[tuple[str, str, str]]:
     """(slash_name, description, usage_hint) triples for Slack: every gateway-available command
     (canonical names first so they win slots at the cap, then plugins, then aliases) becomes a
     standalone slash, deduped and clamped to the 25-command cap; Slack built-ins and
-    _SLACK_VIA_HERMES_ONLY are skipped. ``/hermes`` is always first for anything dropped."""
+    _SLACK_VIA_HERMES_ONLY are skipped. ``/hermes`` is always first for anything dropped.
+
+    Names are returned UNPREFIXED — ``prefix`` only affects what the caller renders. It shifts two
+    decisions: the Slack built-in collision is tested against the *registered* name (``/myorg-status``
+    does not collide, so a prefix un-reserves those commands), and alias descriptions point at the
+    prefixed canonical the reader will actually type."""
     available = _gateway_available_commands()
     wanted = [(cmd.name, cmd.describe(), cmd.args_hint or "") for cmd in available]
     wanted += [(name, desc, hint or "") for name, desc, hint in _iter_plugin_command_entries()]
-    wanted += [(alias, t("slash.shared.slack_alias_for", name=cmd.name, description=cmd.describe()),
+    wanted += [(alias, t("slash.shared.slack_alias_for", name=f"{prefix}{cmd.name}", description=cmd.describe()),
                 cmd.args_hint or "") for cmd in available for alias in cmd.aliases]
 
     entries: list[tuple[str, str, str]] = [
@@ -449,7 +454,8 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
     seen = {"hermes"}
     for name, desc, hint in wanted:
         slack_name = _sanitize_slack_name(name)
-        if (not slack_name or slack_name in seen or slack_name in _SLACK_RESERVED_COMMANDS
+        if (not slack_name or slack_name in seen
+                or f"{prefix}{slack_name}" in _SLACK_RESERVED_COMMANDS
                 or slack_name in _SLACK_VIA_HERMES_ONLY
                 or len(entries) >= _SLACK_MAX_SLASH_COMMANDS):
             continue
@@ -459,14 +465,14 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
     return entries
 
 
-def _slack_registrable_names() -> list[str]:
+def _slack_registrable_names(prefix: str = "") -> list[str]:
     """Every slash name a Hermes app may ever have had declared, uncapped: canonicals,
     plugins, aliases, then retired names (the gateway answers those with their rename notice);
     Slack built-ins skipped, nothing else. The manifest generator
     clamps this universe to the per-app cap and demotes the rest behind ``/hermes``, but an
     app created under an older, higher cap keeps its extra commands declared and Slack keeps
     delivering them — so the runtime matcher must answer the whole universe, not the capped
-    manifest list (#124762)."""
+    manifest list (#124762). Returned unprefixed, like :func:`slack_native_slashes`."""
     available = _gateway_available_commands()
     wanted = [cmd.name for cmd in available]
     wanted += [name for name, _desc, _hint in _iter_plugin_command_entries()]
@@ -476,34 +482,103 @@ def _slack_registrable_names() -> list[str]:
     seen = {"hermes"}
     for name in wanted:
         slack_name = _sanitize_slack_name(name)
-        if not slack_name or slack_name in seen or slack_name in _SLACK_RESERVED_COMMANDS:
+        if (not slack_name or slack_name in seen
+                or f"{prefix}{slack_name}" in _SLACK_RESERVED_COMMANDS):
             continue
         names.append(slack_name)
         seen.add(slack_name)
     return names
 
 
-def slack_slash_command_pattern() -> re.Pattern[str]:
-    """One alternation regex matching any registrable slash name. The Slack adapter builds
-    its single native-slash listener from this uncapped universe (see
+def slack_slash_command_pattern(prefix: str = "") -> re.Pattern[str]:
+    """One alternation regex matching any registrable slash name under this app's ``prefix``.
+    The Slack adapter builds its single native-slash listener from this uncapped universe (see
     ``_slack_registrable_names``) instead of the capped manifest list, so a command a
     grandfathered app still declares keeps being answered."""
     return re.compile(
-        r"^/(?:" + "|".join(re.escape(n) for n in _slack_registrable_names()) + r")$"
+        rf"^/{re.escape(prefix)}(?:" + "|".join(re.escape(n) for n in _slack_registrable_names(prefix)) + r")$"
     )
+
+
+def _sanitize_slack_prefix(raw: str) -> str:
+    """Sanitize a slash-command namespace prefix: same charset as :func:`_sanitize_slack_name`, but a
+    trailing ``-``/``_`` is PRESERVED so ``myorg-`` yields ``/myorg-model``, not ``/myorgmodel``.
+    A leading ``/`` and surrounding whitespace are dropped."""
+    return _SLACK_INVALID_CHARS.sub("", raw.strip().lstrip("/").lower()).lstrip("-_")[:_SLACK_NAME_LIMIT]
+
+
+def _slack_command_prefix_from_config() -> str | None:
+    """``platforms.slack.extra.command_prefix`` from config.yaml (both the top-level ``platforms``
+    section and the ``gateway.platforms`` form are accepted), or ``None`` when unset."""
+    try:
+        from hermes_cli.config import read_raw_config
+
+        cfg = read_raw_config() or {}
+    except ImportError:
+        # read_raw_config() already absorbs a missing/unparseable config.yaml (returns {} and warns),
+        # so the only way out of this block is a genuinely broken install. Narrow the catch to that
+        # and log it — silently returning would drop the namespace and leave a multi-app workspace
+        # colliding again.
+        logger.warning("Could not import hermes_cli.config to read platforms.slack.extra."
+                       "command_prefix; Slack commands will NOT be namespaced.", exc_info=True)
+        return None
+    gateway = cfg.get("gateway")
+    for base in (cfg, gateway if isinstance(gateway, dict) else {}):
+        platforms = base.get("platforms")
+        if not isinstance(platforms, dict):
+            continue
+        slack = platforms.get("slack")
+        if isinstance(slack, dict) and isinstance(extra := slack.get("extra"), dict) \
+                and extra.get("command_prefix") is not None:
+            return extra.get("command_prefix")
+    return None
+
+
+def slack_command_prefix() -> str:
+    """Resolve the Slack slash-command namespace prefix; ``""`` (unprefixed) is the default.
+
+    The Slack plugin normalizes its own platform settings independently; the manifest and
+    adapter must agree on the namespace even when the configured prefix needs sanitizing."""
+    raw = _slack_command_prefix_from_config()
+    if not raw:
+        return ""
+    prefix = _sanitize_slack_prefix(str(raw))
+    if not prefix:
+        logger.warning("Slack command_prefix %r contains no valid slash-command characters "
+                       "(a-z, 0-9, -, _); commands are NOT namespaced.", raw)
+    return prefix
 
 
 def slack_app_manifest(
     request_url: str = "https://hermes-agent.local/slack/commands") -> dict[str, Any]:
     """``features.slash_commands`` manifest portion only (decoupled from the rest of the manifest
-    users configure in the Slack UI); ``request_url`` is schema-required, ignored in Socket Mode."""
-    slashes = []
-    for name, desc, usage in slack_native_slashes():
-        entry = {"command": f"/{name}", "description": desc or t("slash.shared.plugin_default_desc", name=name),
+    users configure in the Slack UI); ``request_url`` is schema-required, ignored in Socket Mode.
+
+    Names carry the configured namespace prefix. Slack caps a slash name at 32 chars, so a long
+    prefix can push one over; those are dropped (and warned about) rather than emitted into a
+    manifest Slack would reject outright."""
+    prefix = slack_command_prefix()
+    slashes, skipped = [], []
+    for name, desc, usage in slack_native_slashes(prefix):
+        slash_name = f"{prefix}{name}"
+        if len(slash_name) > _SLACK_NAME_LIMIT:
+            skipped.append(slash_name)
+            continue
+        entry = {"command": f"/{slash_name}",
+                 "description": desc or t("slash.shared.plugin_default_desc", name=slash_name),
                  "should_escape": False, "url": request_url}
         if usage:
             entry["usage_hint"] = usage
         slashes.append(entry)
+    if skipped:
+        catchall = f"{prefix}hermes"
+        tail = (f"The /{catchall} entry point itself does not fit — use a shorter command_prefix."
+                if catchall in skipped else
+                f"They remain reachable via /{catchall} <subcommand>; use a shorter command_prefix "
+                "to register them as native slashes.")
+        logger.warning("Slack manifest: skipped %d command(s) whose prefixed name exceeds Slack's "
+                       "%d-char slash-command limit: %s. %s",
+                       len(skipped), _SLACK_NAME_LIMIT, ", ".join(sorted(skipped)), tail)
     return {"features": {"slash_commands": slashes}}
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -618,6 +619,51 @@ def test_reads_go_on_with_two_readers_when_no_descriptor_is_spare(
         with store.read(patience_s=0) as outer, store.read(patience_s=0) as inner:
             assert outer.execute("SELECT 1").fetchone() == inner.execute("SELECT 1").fetchone() == (1,)
         assert sum(_open_readers(ten_stores)) == 2
+
+
+@pytest.mark.platforms("posix")
+def test_the_health_probe_reads_a_healthy_store_while_every_reader_is_lent(
+        ten_stores: list[_holder.StoreHolder], monkeypatch: pytest.MonkeyPatch):
+    _set_soft_nofile(monkeypatch, 384)                       # room for eight readers
+    opened: list[sqlite3.Connection] = []
+    with ExitStack() as lent:
+        for store in ten_stores[:8]:
+            lent.enter_context(store.read(patience_s=0))
+        _holder.add_connection_hook(opened.append)
+        lent.callback(_holder.remove_connection_hook, opened.append)
+        probe = _registry.probe_store(ten_stores[8].db_path)
+    assert (probe.status, probe.detail) == ("ok", None)
+    (reader,) = opened
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        reader.execute("SELECT 1")
+
+
+def test_two_health_probes_at_once_open_one_reader_outside_the_budget_at_a_time(
+        ten_stores: list[_holder.StoreHolder], monkeypatch: pytest.MonkeyPatch):
+    """Each reader outside the budget stays open for a moment, so that a second one would overlap it."""
+    opened: list[_holder.StoreHolder] = []
+    live: set[_holder.StoreHolder] = set()
+    overlapped = threading.Event()
+
+    class Watched(_holder.StoreHolder):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            if not self._budgeted:
+                opened.append(self)
+                live.add(self)
+                if len(live) > 1:
+                    overlapped.set()
+                overlapped.wait(0.25)
+
+        def close(self) -> None:
+            super().close()
+            live.discard(self)
+
+    monkeypatch.setattr(_registry, "StoreHolder", Watched)
+    with ThreadPoolExecutor(2) as pool:
+        probes = list(pool.map(_registry.probe_store, [store.db_path for store in ten_stores[:2]]))
+    assert [(probe.status, probe.detail) for probe in probes] == [("ok", None)] * 2
+    assert opened and not live and not overlapped.is_set()
 
 
 # ------------------------------------------------------------------ production connections

@@ -16,7 +16,7 @@ safety net at 16,384 pages. ``Checkpointer`` is the job runner's off-path checkp
 
 Reads never hold a transaction across an ``await``: ``read`` lends a pooled connection for one block and takes it back.
 The pools of every holder in the process share one budget of open readers (``_read_budget``), except a long read's side
-reader, which ``long_read`` admits by its own rule.
+reader, which ``long_read`` admits by its own rule, and the health probe's one-shot reader, one at a time.
 
 Every read entry point calls ``io_guard.check_storage_io("read")`` and every write entry point
 ``check_storage_io("write")``. A read lends its raw pooled connection (``_ReadConnection``); a write transaction lends
@@ -571,8 +571,8 @@ class _ReadLease:
 
 class StoreHolder:
     """One profile's sqlite-v2 store in this process (see the module docstring). ``db_path`` is the ``state.db`` path;
-    its siblings sit beside it. ``budgeted`` False keeps its readers out of the process's read budget; only a caller
-    with its own admission (``long_read``) passes it."""
+    its siblings sit beside it. ``budgeted`` False keeps its readers out of the process's read budget; only
+    ``long_read``, which has its own admission, and the health probe's one-shot reader pass it."""
 
     def __init__(self, db_path: str | Path, *, read_only: bool = False, read_patience_s: Optional[float] = None,
                  check_drift: bool = False, budgeted: bool = True) -> None:

@@ -9,7 +9,8 @@ fails with a lock error once its patience ends. So that reads slow down rather t
 open however few descriptors are spare.
 
 The side readers of long reads are outside the budget, as in the current store: ``long_read`` admits them by its own
-limit per store and its own descriptor reserve. Every other reader counts, those of read-only holders included.
+limit per store and its own descriptor reserve. So is the health probe's one-shot reader, one at a time in the process,
+which must answer while every reader is lent. Every other reader counts, those of read-only holders included.
 """
 
 from __future__ import annotations

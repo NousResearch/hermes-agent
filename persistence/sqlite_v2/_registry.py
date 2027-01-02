@@ -39,6 +39,7 @@ _PROBE_LIVE = sql_registry.declare(
     "(SELECT store_id FROM pj.projection_state WHERE singleton = 1), (SELECT COUNT(*) FROM pl.sqlite_master)",
     reason="payloads.db's schema table (its few declared objects) is read whole to touch that file's header",
     expect="SCAN sqlite_master")
+_PROBE_PATIENCE_S = 1.0
 
 
 class _Generation:
@@ -58,6 +59,7 @@ _generations: dict[Path, _Generation] = {}
 _retired: dict[int, _Generation] = {}
 _closing: set[_Generation] = set()          # dropped from the two maps above, their holders still closing
 _path_locks: dict[Path, threading.Lock] = {}
+_probe_reader = threading.Lock()            # held while a health probe's reader outside the read budget is open
 
 
 def _resolve(path: Path | str) -> Path:
@@ -267,7 +269,7 @@ def _live_probe_ok(path: Path) -> bool:
     try:
         if live.generation[1] != tuple(_identity(live.paths[key]) for key in holder_module.FILE_KEYS):
             return False
-        with live.read(patience_s=1.0) as conn:
+        with live.read(patience_s=_PROBE_PATIENCE_S) as conn:
             state_id, projections_id, _ = conn.execute(_PROBE_LIVE).fetchone()
         return state_id == projections_id == live.store_id
     except Exception:  # health: allow BLE001 -- the fresh open below judges and reports the same store
@@ -293,12 +295,19 @@ def probe_store(path: Path) -> StorageProbe:
             return StorageProbe(status="degraded", detail=StoreFileMissing.__name__)
         if _live_probe_ok(path):
             return StorageProbe(status="ok", detail=None)
-        holder = StoreHolder(path, read_only=True, read_patience_s=1.0)
+        # Outside the read budget: a healthy store must not read as degraded because every pooled reader is lent. One
+        # such reader at a time in the process; a probe that cannot have it within its patience counts its reader.
+        unbudgeted = _probe_reader.acquire(timeout=_PROBE_PATIENCE_S)
         try:
-            with holder.read() as conn:
-                conn.execute(_PROBE).fetchone()
+            holder = StoreHolder(path, read_only=True, read_patience_s=_PROBE_PATIENCE_S, budgeted=not unbudgeted)
+            try:
+                with holder.read() as conn:
+                    conn.execute(_PROBE).fetchone()
+            finally:
+                holder.close()
         finally:
-            holder.close()
+            if unbudgeted:
+                _probe_reader.release()
         return StorageProbe(status="ok", detail=None)
     except Exception as exc:  # health: allow BLE001 -- a probe reports every failure, never raises
         holder_module._latch_if_corrupt(path, exc)

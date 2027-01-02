@@ -41,6 +41,15 @@ describe('terminal error message.complete frames', () => {
     vi.restoreAllMocks()
   })
 
+  it('marks a newly synthesized error card localOnly so retention keeps it', async () => {
+    mountStream()
+    await act(() => stream.handleEvent({ payload: { message: 'boom' }, session_id: SID, type: 'error' }))
+
+    const bubble = lastAssistant()
+    expect(bubble?.error).toBe('boom')
+    expect(bubble?.localOnly).toBe(true)
+  })
+
   it('marks the bubble failed from the structured error field, not the text heuristic', async () => {
     mountStream()
     await start()

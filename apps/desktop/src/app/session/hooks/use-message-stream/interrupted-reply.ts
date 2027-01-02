@@ -63,6 +63,7 @@ export function extendInterruptedReply(messages: ChatMessage[], rawText: string,
     {
       id: `assistant-interrupted-${Date.now()}`,
       role: 'assistant',
+      localOnly: true,
       parts: [{ ...assistantTextPart(text, occurredAt), completedAt: occurredAt }],
       timestamp: occurredAt,
       completedAt: occurredAt,

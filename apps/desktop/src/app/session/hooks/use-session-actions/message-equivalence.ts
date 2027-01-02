@@ -78,9 +78,12 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
+//   localOnly — marks a client-synthesized row (no backend row); transcript
+//               retention reads it to keep such rows, nothing paints it
 const IGNORED_FIELDS = [
   'afterSummary',
   'attachmentRefs',
+  'localOnly',
   'parts',
   'resolvedError',
   'resumesTurn',

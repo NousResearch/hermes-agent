@@ -1419,7 +1419,7 @@ export function useMessageStream({
         endedTurn = !standalone
         const streamId = (!standalone && failureTarget(state)) || nextStreamMessageId('assistant-error')
         const failedCard = (message?: ChatMessage): ChatMessage => ({
-          ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
+          ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId, localOnly: true }),
           completedAt: occurredAt,
           error: fullerDetail(message?.error, error),
           interim: false,

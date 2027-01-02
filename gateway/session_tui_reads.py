@@ -407,26 +407,49 @@ def _configured_url(config: dict, provider: str, launch_url=None) -> str:
 def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
     """``(provider, base_url)`` the next turn calls: the endpoint the session's last API call ran on (the
     runtime resolver chose it, mirrors and env included) while the session's model and provider are still
-    the ones it ran, else the route *config* names (a switch not sent on yet)."""
+    the ones it ran; else the route *config* names (a switch not sent on yet) — or, where config names none,
+    the route the session row itself holds. A session whose profile (or pick) moved on shows the route it
+    runs now: config never loses to a route the row recorded earlier."""
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     block = config.get('model')
     model_cfg = block if isinstance(block, dict) else {}
     provider = _turn_provider(str(model_cfg.get('provider') or ''), config)
-    ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
+    model_config = row.model_config if row is not None else {}
+    ran = model_config.get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
+    ran_url = str(ran.get('base_url') or '')
     # The endpoint the call actually used wins over any reading of config: the runtime resolver ranks env
     # (CUSTOM_BASE_URL, OPENROUTER_BASE_URL) above config, so config cannot say which one it picked. An
     # endpoint edit with the model unchanged therefore shows on the next turn, never a persistently wrong one.
-    if ran.get('base_url') and ran.get('model') == model and str(ran.get('provider') or '').lower() in ('', provider.lower()):
-        return provider or str(ran.get('provider') or ''), str(ran['base_url'])
+    if ran_url and ran.get('model') == model and str(ran.get('provider') or '').lower() in ('', provider.lower()):
+        return provider or str(ran.get('provider') or ''), ran_url
     if _managed_local(provider, config):
         # Its runtime is a bare ``custom``; the name the turn asked for, or (a chat saved without it) the
         # route saved beside the call, names the local server.
-        held = gateway_runtime(row.model_config if row is not None else {})
-        name, url = str(ran.get('requested_provider') or held.provider or ''), str(ran.get('base_url') or '')
+        held = gateway_runtime(model_config)
+        name, url = str(ran.get('requested_provider') or held.provider or ''), ran_url
         if (url and held.base_url == url and ran.get('model') == model and _managed_local(name, config)
                 and str(model_cfg.get('base_url') or url).rstrip('/') == url.rstrip('/')):
             return provider, url
+    if not provider and not model_cfg.get('base_url'):
+        # Config names no provider and no endpoint. A session picked on a named entry (its turns record a bare
+        # ``custom``, #171933) runs the route the row holds, at the address config declares for that entry
+        # now: a moved entry answers at its new address, never the one a turn recorded before the move.
+        picked, picked_url = _row_pick(model_config)
+        if picked:
+            return (_turn_provider(picked, config),
+                    _named_entry_url(picked, config) or picked_url or _provider_url(picked, config))
     return provider, str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
+
+
+def _row_pick(model_config: dict) -> tuple[str, str]:
+    """``(provider, base_url)`` the session row holds as its own selection, '','' when it follows the profile:
+    the top-level keys every pick writer stamps (a committed pick leaves a stale nested route behind), else
+    the ``gateway_runtime`` route a resume reads."""
+    picked = str(model_config.get('provider') or '')
+    if picked:
+        return picked, str(model_config.get('base_url') or '')
+    held = gateway_runtime(model_config)
+    return str(held.provider or ''), str(held.base_url or '')
 
 
 def _turn_provider(provider: str, config: dict) -> str:

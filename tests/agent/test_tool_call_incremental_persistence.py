@@ -825,7 +825,13 @@ def test_sequential_keyboard_interrupt_emits_results_for_all_calls():
     turn is left without matching tool results (a message-role alternation
     violation that malforms the next provider request). Mirrors the
     cooperative-interrupt and concurrent paths, which already do this.
+
+    The interrupted call had already dispatched, so its result must record an
+    unknown effect (it may have changed something, as its cancelled hook's
+    in-flight phase says) instead of the never-ran skip a later repeat trusts.
     """
+    from session_rules.tool_outcomes import is_unfinished_tool_result
+
     agent = _make_agent()
     tool_calls = [
         _mock_tool_call(name="web_search", call_id="c1"),
@@ -854,8 +860,68 @@ def test_sequential_keyboard_interrupt_emits_results_for_all_calls():
     # Every call_id has a matching tool result — alternation preserved.
     tool_results = [m for m in messages if m.get("role") == "tool"]
     assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2", "c3"]
-    # The results are marked as cancelled, not fabricated successes.
-    assert all("cancelled" in m["content"].lower() for m in tool_results)
+    # c1 was already running when the interrupt landed: its side effect is unknown, so it is stored as
+    # unfinished (never as a skip the model may safely repeat). c2/c3 never started.
+    assert [m["effect_disposition"] for m in tool_results] == ["unknown", "none", "none"]
+    assert "already running, so its effects are unknown" in tool_results[0]["content"]
+    assert is_unfinished_tool_result(tool_results[0])
+    for not_started in tool_results[1:]:
+        assert "was skipped" in not_started["content"]
+        assert "effects are unknown" not in not_started["content"]
+    # The batch's rows went durable in one write before the interrupt propagated out of it.
+    agent._flush_messages_to_session_db.assert_called_once_with(messages)
+
+
+@pytest.mark.parametrize("writes", [1, 2], ids=["next-approval-run", "next-segment"])
+def test_keyboard_interrupt_records_unstarted_writes_across_batch_boundaries(writes):
+    """A hard interrupt in one call block must still account for the blocks it never reaches.
+
+    ``terminal`` runs alone — its own approval run, and its own sequential segment — so the
+    ``write_file`` calls queued behind it are dispatched by a frame the KeyboardInterrupt never
+    returns to. Each still needs its own "never started" result, or the assistant tool-call turn
+    is left without matching tool results (role-alternation violation on the next request).
+    """
+    agent = _make_agent()
+    tool_calls = [
+        _mock_tool_call(name="terminal", arguments=json.dumps({"command": "echo hi"}), call_id="t1"),
+        *[
+            _mock_tool_call(
+                name="write_file", arguments=json.dumps({"path": f"/tmp/w{i}.txt", "content": "x"}),
+                call_id=f"w{i}",
+            )
+            for i in range(writes)
+        ],
+    ]
+    messages: list = []
+    assistant_message = SimpleNamespace(content="", tool_calls=tool_calls)
+
+    def _interrupt_dispatch(function_name, function_args, effective_task_id, **kwargs):
+        raise KeyboardInterrupt()
+
+    agent._flush_messages_to_session_db = MagicMock()
+
+    with (
+        patch("tools.calls.handle_function_call", side_effect=_interrupt_dispatch),
+        patch(
+            "agent.tool_executor.maybe_persist_tool_result",
+            side_effect=lambda **kwargs: kwargs["content"],
+        ),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        if writes == 1:  # terminal_approval_runs puts the write after the terminal's own run
+            agent._execute_tool_calls_sequential(assistant_message, messages, "task-1")
+        else:  # the writes are a later segment, which the raising segment never hands over to
+            execute_tool_calls_segmented(
+                agent, assistant_message, messages, "task-1",
+                segments=[("sequential", tool_calls[:1]), ("sequential", tool_calls[1:])],
+            )
+
+    tool_results = [m for m in messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_results] == ["t1"] + [f"w{i}" for i in range(writes)]
+    assert [m["effect_disposition"] for m in tool_results] == ["unknown"] + ["none"] * writes
+    assert "already running, so its effects are unknown" in tool_results[0]["content"]
+    assert all("was skipped" in m["content"] for m in tool_results[1:])
+    agent._flush_messages_to_session_db.assert_called_once_with(messages)
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])

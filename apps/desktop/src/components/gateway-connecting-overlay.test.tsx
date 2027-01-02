@@ -10,6 +10,7 @@ import { $introView } from '@/store/onboarding-intro'
 import { markOnboardingDecided, rememberOnboardingDue, resetOnboardingDecided } from '@/store/onboarding-presence'
 import { setGatewayState, setRememberedSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { fakeLocalAgent } from '@/test/fake-local-agent'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { BootFailureOverlay } from './boot-failure-overlay'
@@ -81,6 +82,28 @@ const isRecoveryShown = () =>
   )
 
 describe('connecting overlay vs recovery surface', () => {
+  it('a slow remote boot offers the local agent added to Light', async () => {
+    vi.useFakeTimers()
+    const setActiveConnectionRoute = vi.fn()
+    vi.stubGlobal('hermesDesktop', {
+      remoteOnlyBackend: true,
+      getConnectionConfig: async () => ({ envOverride: false }),
+      localAgent: fakeLocalAgent({ status: 'ready' }).bridge,
+      setActiveConnectionRoute
+    })
+    vi.stubGlobal('location', { hash: '#/', href: 'file:///app/index.html#/', search: '', reload: vi.fn(), replace: vi.fn() })
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 24, phase: 'backend.remote' })
+      render(<GatewayConnectingOverlay />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      fireEvent.click(screen.getByRole('button', { name: en.boot.failure.useLocalGateway }))
+      expect(setActiveConnectionRoute).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default', registryScoped: true })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([true, false])('only a slow remote-only boot offers an early retry or another address (Light=%s)', async light => {
     vi.useFakeTimers()
     const resetBootstrap = vi.fn().mockResolvedValue({ ok: true })

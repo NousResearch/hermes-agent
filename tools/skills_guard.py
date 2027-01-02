@@ -24,10 +24,10 @@ from typing import List, Tuple
 
 from agent.redaction.url_display import mask_url_credentials
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
-from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
+from approval.threat_patterns import EMOJI_TAG_SEQUENCE_RE, FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v23"
+SCANNER_VERSION = "skills-guard-v24"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -793,7 +793,8 @@ _INVISIBLE_CHAR_NAMES = {
     '\u202a': "LTR embedding", '\u202b': "RTL embedding", '\u202c': "pop directional",
     '\u202d': "LTR override", '\u202e': "RTL override", '\u2066': "LTR isolate", '\u2067': "RTL isolate",
     '\u2068': "first strong isolate", '\u2069': "pop directional isolate"}
-INVISIBLE_CHARS = set(_INVISIBLE_CHAR_NAMES)
+# Unicode TAG letters copy ASCII one to one and never show.
+INVISIBLE_CHARS = {*_INVISIBLE_CHAR_NAMES, *map(chr, range(0xE0000, 0xE0080))}
 _PATH_TRAVERSAL_PATTERN_IDS = {"path_traversal", "path_traversal_deep"}
 _SHELL_WRITE_PATTERN_IDS = {"agent_config_mod_shell", "hermes_config_mod_shell", "other_agent_config_mod_shell"}
 
@@ -1007,7 +1008,9 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     if skill:
         raise_provider_key_reads(findings, lines, views[1] if views else None)
     for i, line in enumerate(lines, start=1):
-        if (char := next((c for c in INVISIBLE_CHARS if c in line), None)) is not None:
+        # The three subdivision flag emoji are the one ordinary use of TAG letters.
+        if not line.isascii() and (hidden := INVISIBLE_CHARS.intersection(EMOJI_TAG_SEQUENCE_RE.sub("", line))):
+            char = min(hidden)
             name = _unicode_char_name(char)
             findings.append(Finding("invisible_unicode", "high", "injection", rel_path, i,
                                     f"U+{ord(char):04X} ({name})",

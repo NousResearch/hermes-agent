@@ -17,6 +17,7 @@ import { SanitizedInput } from '@/components/ui/sanitized-input'
 import { renameProfile } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
+import { migrateMarketSkips } from '@/lib/market-skip-prefs'
 import { slug } from '@/lib/sanitize'
 import { announceAgentChange } from '@/store/agent-change'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
@@ -51,6 +52,7 @@ async function migrateRenamedProfileState(
   }
 
   const from = { connectionId, profile: currentName }
+  migrateMarketSkips(currentName, nextName, connectionId)
   migrateAgentSidebarPreferences(from, nextName)
   rekeyPortalAgentProjects(from, { connectionId, profile: nextName })
   migrateRemoteAgentTabs({ connectionId, from: currentName, to: nextName })

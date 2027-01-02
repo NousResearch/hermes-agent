@@ -511,7 +511,8 @@ def test_a_required_schema_secret_is_claimed_like_requires_env(tmp_path: Path, m
 def test_core_reads_leave_catalog_plugins_their_own_names() -> None:
     left_core = {name for feature in LEFT_CORE for name in (*feature.secret_env, *feature.private_env)}
     assert not UNDECLARED_ENV_NAMES & left_core
-    assert all(is_env_owned_elsewhere(name, None) for name in ("GH_TOKEN", "SLACK_REACTIONS", "gh_token"))
+    assert all(is_env_owned_elsewhere(name, None) for name in (
+        "GH_TOKEN", "SLACK_REACTIONS", "gh_token", "HERMES_BUNDLED_AGENT_CATALOG", "HERMES_BUNDLED_PLUGIN_CATALOG"))
     assert not any(is_env_owned_elsewhere(name, None) for name in ("HERMES_ACME_PLUGIN_KEY", "ACME_TOKEN", "ACME_TOKEN_2"))
 
 

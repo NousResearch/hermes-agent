@@ -57,6 +57,7 @@ from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
 from hermes_constants import get_hermes_home
 from persistence import AuthorityRefusal
+from terminal_backends.credential_files import bind_credential_registry
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +302,9 @@ class WebhookAdapter(BasePlatformAdapter):
         self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
         # Opt-in queue of distinct events for one cron job run (cron_job route ``batch`` block).
         self._batcher = CronEventBatcher(run=lambda key, events: run_cron_batch(self, key, events), clock=time.time)
+        # One skill lookup at a time, in arrival order: coalescing keeps whichever event enqueues last,
+        # and parallel SKILL.md scans contend for the GIL.
+        self._skill_lookup_lock = asyncio.Lock()
 
     @property
     def token(self):
@@ -873,8 +877,12 @@ class WebhookAdapter(BasePlatformAdapter):
 
             prompt = render()
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
+            # The skill lookup parses every SKILL.md, so it runs off the loop; to_thread copies
+            # contextvars so the profile scope follows.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
-                prompt = self._apply_skills(prompt, skills)
+                bind_credential_registry()  # the skill's credential files must reach the turn
+                async with self._skill_lookup_lock:
+                    prompt = await asyncio.to_thread(self._apply_skills, prompt, skills)
             receipt_home = get_hermes_home()  # the routed profile's home keeps its replay receipts
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)

@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from agent.reasoning_effort import (
     CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
     XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
-    is_gpt63_astra_model, route_supports_persistent_reasoning,
+    is_gpt63_astra_model, grok_chosen_efforts, requested_effort, route_supports_persistent_reasoning,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -76,6 +76,22 @@ def _merge_extra_headers(kwargs: dict[str, Any], **headers: str) -> None:
     merged = {str(k): str(v) for k, v in existing.items() if k and v is not None} if isinstance(existing, dict) else {}
     merged.update(headers)
     kwargs["extra_headers"] = merged
+
+
+def codex_cache_headers(session_id: Any, cache_scope: str, cache_key: Optional[str]) -> dict[str, str]:
+    """The ChatGPT Codex backend's cache-routing headers, for main and helper requests alike.
+
+    ``session_id`` = raw physical id (transcript identity); ``x-client-request-id`` mirrors the body
+    cache key so both agree. The backend only matches its prompt cache inside one ``session_id``, so
+    sibling subagents send the scope they share instead of their own id.
+    """
+    from agent.prompt_cache_scope import is_sibling_cache_scope
+    header_session_id = cache_scope if is_sibling_cache_scope(cache_scope) else session_id
+    headers = {
+        "session_id": str(header_session_id) if header_session_id else None,
+        "x-client-request-id": cache_key or _bounded_prompt_cache_key(cache_scope),
+    }
+    return {k: v for k, v in headers.items() if v}
 
 
 # Client-side ``web_search`` on xAI Responses collides with Grok's native tool
@@ -387,8 +403,9 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     if params.get("is_xai_responses", False):
         from agent.model_metadata import is_grok_46_family
 
-        # Grok 4.6 accepts xhigh; older Grok tops out at high.
-        supported = XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
+        # Grok 4.6 and 4.7 accept xhigh, later Grok max; older Grok tops out at high.
+        supported = grok_chosen_efforts(model) or (
+            XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS)
     else:
         base_url = params.get("base_url")
         is_codex_backend = params.get("is_codex_backend") is True
@@ -485,7 +502,11 @@ def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: boo
         is_codex_backend or _is_official_openai_responses_route(model, base_url)
     ):
         return CODEX_LEGACY_EFFORTS
-    return codex_supported_efforts(str(model or ""))
+    efforts = codex_supported_efforts(str(model or ""))
+    if is_codex_backend:
+        from agent.codex_service_tiers import with_catalog_efforts
+        return with_catalog_efforts(efforts, model, base_url, fetch=True)
+    return efforts
 
 
 def _data_use_provider_policy(params: dict[str, Any], model: str, data_use: frozenset[str]) -> dict[str, Any]:
@@ -791,7 +812,8 @@ def _reasoning_fields(
         from agent.model_metadata import grok_supports_reasoning_effort
 
         fields["include"] = include
-        if grok_supports_reasoning_effort(model):
+        if grok_supports_reasoning_effort(model) or (
+                grok_chosen_efforts(model) and requested_effort(params.get("reasoning_config"))):
             fields["reasoning"] = {"effort": effort}
     elif enabled:
         if profile_reasoning:
@@ -1068,17 +1090,7 @@ class ResponsesApiTransport(ProviderTransport):
             kwargs.pop("timeout", None)
 
         if is_codex_backend:
-            # SDK kwarg -> HTTP headers. ``session_id`` = raw physical id (transcript
-            # identity); ``x-client-request-id`` mirrors the body cache key so both agree.
-            # The backend only matches its prompt cache inside one ``session_id``, so sibling
-            # subagents send the scope they share instead of their own id.
-            from agent.prompt_cache_scope import is_sibling_cache_scope
-            header_session_id = _cache_scope if is_sibling_cache_scope(_cache_scope) else session_id
-            headers = {
-                "session_id": str(header_session_id) if header_session_id else None,
-                "x-client-request-id": kwargs.get("prompt_cache_key") or _bounded_prompt_cache_key(_cache_scope),
-            }
-            headers = {k: v for k, v in headers.items() if v}
+            headers = codex_cache_headers(session_id, _cache_scope, kwargs.get("prompt_cache_key"))
             if headers:
                 _merge_extra_headers(kwargs, **headers)
         elif params.get("max_tokens") is not None:

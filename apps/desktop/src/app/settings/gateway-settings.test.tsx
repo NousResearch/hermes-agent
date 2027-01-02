@@ -2,12 +2,19 @@ import { GatewayReauthRequiredError } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
+import { de } from '@/i18n/de'
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
+import { $pendingConnectionId } from '@/store/connections'
+import { _resetLocalAgentForTests, followLocalAgent } from '@/store/local-agent'
 import { $notifications } from '@/store/notifications'
+import { $newChatRoute } from '@/store/profile'
 import { $connection } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
+import { fakeLocalAgent } from '@/test/fake-local-agent'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 // Collect the component graph before the behavioral test deadline starts.
@@ -48,7 +55,8 @@ vi.mock('@/store/notifications', async importOriginal => {
 vi.mock('@nanostores/react', () => ({
   useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value)
 }))
-vi.mock('@/store/connections', () => ({
+vi.mock('@/store/connections', async () => ({
+  $pendingConnectionId: (await import('nanostores')).atom<null | string>(null),
   $connectionsRegistry: registry,
   $activeConnectionId: activeId,
   refreshConnectionsRegistry: vi.fn().mockResolvedValue(null),
@@ -137,6 +145,130 @@ afterEach(() => {
 })
 
 describe('GatewaySettings', () => {
+  it.each([
+    [true, 'connection', 'saved-b', true],
+    [true, 'connection', 'local', false],
+    [false, 'connection', 'saved-b', true]
+  ])('offers the added local agent (redesign=%s, page=%s, on=%s)', async (redesign, subpage, active, canOpen) => {
+    $shellChoice.set(redesign)
+    machineRegistry.render = redesign
+    activeId.value = active
+    $connection.set({ connectionId: active, mode: active === 'local' ? 'local' : 'remote' } as any)
+    onTestFinished(() => {
+      machineRegistry.render = false
+      activeId.value = 'saved-b'
+      _resetLocalAgentForTests()
+      $connection.set(null)
+      $newChatRoute.set(null)
+    })
+    const saved = {
+      connections: [{ headerNames: [], id: 'local', kind: 'local', label: 'This device' }],
+      launchMode: 'primary',
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 1
+    }
+    registry.value = saved
+    Object.assign(window.hermesDesktop, {
+      connections: { list: vi.fn().mockResolvedValue(saved), onChanged: vi.fn(() => () => {}) },
+      localAgent: fakeLocalAgent({ status: 'ready' }).bridge,
+      remoteOnlyBackend: true
+    })
+    followLocalAgent()
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+
+    render(<GatewaySettings subpage={subpage} />)
+    const row = (await screen.findByText('This computer is ready')).closest('[data-slot="settings-row"]') as HTMLElement
+    const open = within(row).queryByRole('button', { name: 'Open' })
+    expect(Boolean(open)).toBe(canOpen)
+
+    if (redesign) {
+      const cloud = screen.getByRole('button', { name: new RegExp(en.settings.gateway.cloudTitle), pressed: false })
+      fireEvent.click(cloud)
+      expect(cloud.getAttribute('aria-pressed')).toBe('true')
+    }
+
+    if (open) {
+      selectConnection.mockImplementation(async () => $connection.set({ connectionId: 'local', mode: 'local' } as any))
+      fireEvent.click(open)
+      await waitFor(() => expect($newChatRoute.get()).toEqual({ connectionId: 'local', profile: 'default' }))
+    }
+  })
+
+  it.each([
+    ['picked another machine', () => $pendingConnectionId.set('saved-c')],
+    ['opened a chat', () => noteUserSessionOpen()],
+    ['left Settings', () => void (window.location.hash = '#/artifacts')]
+  ])('does not open the local agent when the user %s meanwhile', async (_name, meanwhile) => {
+    $connection.set({ connectionId: 'saved-b', mode: 'remote' } as any)
+    window.location.hash = '#/settings'
+    onTestFinished(() => {
+      _resetLocalAgentForTests()
+      $connection.set(null)
+      $newChatRoute.set(null)
+      $pendingConnectionId.set(null)
+      window.location.hash = ''
+    })
+    const saved = {
+      connections: [{ headerNames: [], id: 'local', kind: 'local', label: 'This device' }],
+      launchMode: 'primary',
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 1
+    }
+    registry.value = saved
+    Object.assign(window.hermesDesktop, {
+      connections: { list: vi.fn().mockResolvedValue(saved), onChanged: vi.fn(() => () => {}) },
+      localAgent: fakeLocalAgent({ status: 'ready' }).bridge,
+      remoteOnlyBackend: true
+    })
+    selectConnection.mockImplementation(async () => {
+      $connection.set({ connectionId: 'local', mode: 'local' } as any)
+      meanwhile()
+    })
+    followLocalAgent()
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+
+    render(<GatewaySettings subpage="connection" />)
+    const row = (await screen.findByText('This computer is ready')).closest('[data-slot="settings-row"]') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Open' }))
+    await waitFor(() => expect(selectConnection).toHaveBeenCalledOnce())
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    expect($newChatRoute.get()).toBeNull()
+  })
+
+  it('offers to repair a local agent that could not be opened', async () => {
+    $connection.set({ connectionId: 'saved-b', mode: 'remote' } as any)
+    onTestFinished(() => {
+      _resetLocalAgentForTests()
+      $connection.set(null)
+    })
+    const saved = {
+      connections: [{ headerNames: [], id: 'local', kind: 'local', label: 'This device' }],
+      launchMode: 'primary',
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 1
+    }
+    const agent = fakeLocalAgent({ status: 'ready' })
+    registry.value = saved
+    Object.assign(window.hermesDesktop, {
+      connections: { list: vi.fn().mockResolvedValue(saved), onChanged: vi.fn(() => () => {}) },
+      localAgent: agent.bridge,
+      remoteOnlyBackend: true
+    })
+    selectConnection.mockRejectedValue(new Error('no module named hermes_cli'))
+    followLocalAgent()
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+
+    render(<GatewaySettings subpage="connection" />)
+    const row = (await screen.findByText('This computer is ready')).closest('[data-slot="settings-row"]') as HTMLElement
+    expect(within(row).queryByRole('button', { name: 'Repair' })).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Repair' }))
+    await waitFor(() => expect(agent.calls('repair')).toBe(1))
+  })
+
   it('keeps Saved connections and Advanced on the redesign overview and links Web access', async () => {
     $shellChoice.set(true)
     machineRegistry.render = true
@@ -833,13 +965,28 @@ describe('GatewaySettings', () => {
     // "SSH connection failed." fallback the table previously collapsed to.
     // (This file records notification calls, so read what was reported.)
     await waitFor(() =>
-      expect(notifyErrorMock).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringContaining('ssh <host> true') }),
-        expect.anything()
+      expect(notifyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'error', message: expect.stringContaining('ssh <host> true') })
       )
     )
-    expect(notifyErrorMock.mock.calls.some(([error]) => (error as Error)?.message === 'SSH connection failed.')).toBe(
-      false
+    expect(notifyErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('shows a classified SSH reason that is longer in another language', async () => {
+    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'ssh', sshHost: 'build-box', sshPort: 22 })
+    const testConnectionConfig = vi.fn().mockResolvedValue({ reachable: false, sshError: 'interactive-auth' })
+    Object.assign(window.hermesDesktop, { testConnectionConfig })
+    const copy = de.settings.gateway
+
+    render(
+      <I18nProvider configClient={null} initialLocale="de">
+        <GatewaySettings />
+      </I18nProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: copy.sshTestConnection }))
+
+    await waitFor(() =>
+      expect($notifications.get().map((n: { message?: string }) => n.message)).toContain(copy.sshErrInteractiveAuth)
     )
   })
 

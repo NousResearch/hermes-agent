@@ -120,6 +120,24 @@ describe('message.reaction bridge session scope', () => {
     expect(recordAgentReaction).toHaveBeenCalledWith(4242, AGENT_THUMBS_UP, 'conn:conn-a::default')
   })
 
+  it('keeps the agent overlay on the answer when the narration splits away', () => {
+    handleDesktopBridgeEvent(reactionEvent())
+    const updater = vi.mocked(setMessages).mock.calls[0][0]
+    if (typeof updater !== 'function') {
+      throw new Error('expected an updater function')
+    }
+    const mine = [{ emoji: '👍', author: 'user', at: 1 }]
+    const folded = {
+      id: 'm1', role: 'assistant', rowId: 4240, reactionRowId: 4240, reactions: mine,
+      parts: [{ type: 'text', text: 'Done', sourceRowId: 4242 }]
+    }
+    const [shown] = updater([folded] as never)
+    expect(shown.reactions).toEqual([...mine, ...AGENT_THUMBS_UP])
+    const overlays = new Map(vi.mocked(recordAgentReaction).mock.calls.map(([id, reactions]) => [id, reactions]))
+    expect(overlays.get(4240)).toBeUndefined()
+    expect(overlays.get(4242)).toEqual(AGENT_THUMBS_UP)
+  })
+
   it('addresses the row the user reacted on in another window', () => {
     const mine = [{ emoji: '👍', author: 'user', at: 1 }]
 
@@ -135,6 +153,7 @@ describe('message.reaction bridge session scope', () => {
 
     const folded = { id: 'm1', role: 'assistant', rowId: 4240, parts: [{ type: 'text', text: 'Done?', sourceRowId: 4242 }] }
 
-    expect(updater([folded] as never)).toEqual([{ ...folded, reactions: mine, reactionRowId: 4240 }])
+    const joined = { ...folded, reactionRowId: 4242 }
+    expect(updater([joined] as never)).toEqual([{ ...joined, reactions: mine, reactionRowId: 4240 }])
   })
 })

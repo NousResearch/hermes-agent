@@ -9,7 +9,7 @@ export const zhNotices = {
   },
   previewDraft: {
     discardTitle: '放弃未保存的更改？',
-    discardBody: label => `${label} 有尚未保存的更改。关闭标签页会丢弃这些更改。`,
+    discardBody: label => `${label} 有尚未保存的更改。放弃后无法恢复。`,
     discardConfirm: '放弃更改'
   },
   butterbar: {

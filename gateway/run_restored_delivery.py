@@ -29,6 +29,14 @@ async def boot_owes_a_message(runner: Any) -> bool:
         return True
 
 
+def answers_interrupted_turn(store: Any, session_key: str, held_since: Optional[float]) -> bool:
+    """Whether an owed reply answers the session's interrupted turn. Only one that waited for its contact
+    (``held_since``, its creation time) can be older; without a recorded turn start every reply counts."""
+    entry = store.lookup_by_session_key(session_key) if held_since is not None and store is not None else None
+    started = getattr(entry, "resume_turn_started_at", None)
+    return started is None or held_since is None or held_since >= started.timestamp()
+
+
 def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) -> Optional[list]:
     """Snapshot pending entries unless enumeration fails or the boot loop breaker trips."""
     relay = runner._primary_adapters().get(Platform.RELAY) if platform == Platform.RELAY else None
@@ -38,7 +46,10 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
         from gateway.delivery_ledger import ledger_enabled, pending_resume_sessions
         # A saved reply still owed for a session means its turn was answered: recovery delivers
         # that reply, and a resume here would generate a second one.
-        owed = pending_resume_sessions() if ledger_enabled() else set()
+        with runner.session_store._lock:
+            turn_starts = {key: entry.resume_turn_started_at.timestamp() for key, entry in
+                           runner.session_store._entries.items() if entry.resume_turn_started_at}
+        owed = pending_resume_sessions(turn_starts) if ledger_enabled() else set()
         with runner.session_store._lock:
             candidates = [
                 entry for entry in runner.session_store._entries.values()

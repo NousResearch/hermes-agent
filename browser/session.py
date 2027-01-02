@@ -62,9 +62,12 @@ _session_last_activity: dict[str, float] = {}
 # OWNING profile's scope (#86402).
 _session_owner_homes: dict[str, str] = {}
 _cleanup_failures: dict[str, int] = {}  # consecutive janitor failures (#100738)
+# Ref-counts of tasks a blocking user prompt holds out of the idle reaper (``session_lifecycle.pin_session_activity``).
+_pinned_activity_tasks: dict[str, int] = {}
 _cleanup_lock = threading.Lock()  # protects every dict above
 _cleanup_thread: Optional[threading.Thread] = None
 _cleanup_running = False
+_cleanup_stop = threading.Event()  # ends the janitor's wait at once
 _cleanup_done = False
 
 # A session built while its profile published a new live endpoint is closed and rebuilt; bounded so a
@@ -191,17 +194,19 @@ def _bot_desktop_target() -> Optional[tuple[str, dict[str, Any]]]:
                               "extra_args": _bd_browser.SHARED_PROFILE_ARGS}
 
 
-def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool]:
-    """``(launcher key, launch kwargs, shared)``. A persistent profile (Bot Desktop, ``browser.user_data_dir``)
-    is keyed by its dir so every cache key shares the one Chromium Chromium's singleton allows on it."""
+def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool, bool]:
+    """``(launcher key, launch kwargs, shared, bot_desktop)``. A persistent profile (Bot Desktop,
+    ``browser.user_data_dir``) is keyed by its dir so every cache key shares the one Chromium Chromium's
+    singleton allows on it. ``bot_desktop``: that Chromium can only be on the Bot Desktop screen. A pinned
+    ``browser.user_data_dir`` proves nothing: the launch may attach to one already open on the user's own."""
     bot_desktop = _bot_desktop_target()
-    if bot_desktop is not None:
-        return bot_desktop[0], bot_desktop[1], True
     from browser.session_cloud import user_data_dir
     udd = user_data_dir()
+    if bot_desktop is not None:
+        return bot_desktop[0], bot_desktop[1], True, not udd
     if udd:
-        return f"profile:{udd}", {"user_data_dir": udd, "ephemeral": False}, True
-    return cache_key, {}, False
+        return f"profile:{udd}", {"user_data_dir": udd, "ephemeral": False}, True, False
+    return cache_key, {}, False, False
 
 
 def keeps_sign_ins(cache_key: str) -> bool:
@@ -232,12 +237,12 @@ def _create_chromium_session(cache_key: str, *, fresh: bool = False) -> dict[str
         return create_sandbox_session(cache_key)
     from browser.launcher import launch_chromium
     ensure_screen_for_headed_chromium()  # first: an auto-started screen selects the Bot Desktop profile
-    launcher_key, kwargs, shared = (cache_key, {}, False) if fresh else _launch_target(cache_key)
+    launcher_key, kwargs, shared, bot_desktop = (cache_key, {}, False, False) if fresh else _launch_target(cache_key)
     browser, err = launch_chromium(launcher_key, **kwargs)
     if browser is None:
         raise RuntimeError(err or "the local browser could not be started")
     info = _session_record("h", browser.cdp_url, {"local": True})
-    info.update(launcher_key=launcher_key, shared_profile=shared)
+    info.update(launcher_key=launcher_key, shared_profile=shared, bot_desktop=bot_desktop)
     logger.info("Created local browser session %s for %s (Chromium pid %s)", info["session_name"], cache_key, browser.pid)
     return info
 

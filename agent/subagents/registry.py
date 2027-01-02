@@ -9,6 +9,8 @@ import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
 from agent.subagents.live_log import show_transcript_paths
+from agent.subagents.owner_identity import profile_home
+from hermes_constants import hermes_home_key
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -113,7 +115,7 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
         sid = record.get("subagent_id")
         if not sid:
             return
-        retained = {k: record.get(k) for k in ("goal", "delegation_id", "owner_agent_session_id")}
+        retained = {k: record.get(k) for k in ("goal", "delegation_id", "owner_agent_session_id", "owner_profile_home")}
         owners = set()
         prev = _recent_subagents.get(sid)
         if prev is not None:
@@ -180,18 +182,24 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
             return None
         return pending if isinstance(pending, str) and pending.strip() else None
 
-def _request_stop(subagent_id: str, *, agent: Any = None, surface: str = "TUI") -> tuple[bool, bool]:
+def _request_stop(
+    subagent_id: str, *, agent: Any = None, surface: str = "TUI", by: str = "user",
+) -> tuple[bool, bool]:
     """``(stopped, never_starts)``. The stop flag is set under the registry lock, so ``never_starts`` is a
     guarantee: the record was still queued and its run had not claimed its start (:func:`_claim_queued_start`),
     so that run will see the flag and never start. A starting run (claimed, still leasing its credential) is
     refused by :func:`_register_subagent` instead. *agent*: the child the caller authorized, stopped even if its
-    public id now names another child (only its own queued record can make ``never_starts`` true)."""
+    public id now names another child (only its own queued record can make ``never_starts`` true). *by*: who asked
+    (``user``: Stop button, /agents overlay, ``subagent.interrupt``; ``parent``: the owning model's own stop).
+    ``_build_result_entry`` names it, so the parent does not re-dispatch cancelled work. It is stamped on the child
+    because the loop clears its interrupt state on every exit path."""
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id) or {}
         found = record.get("agent")
         agent = found if agent is None else agent
         if agent is None:
             return False, False
+        agent._delegate_stopped_by = by
         agent._delegate_stop_requested = True  # read where a run that never started settles its record
         never_starts = found is agent and record.get("status") == "queued" and not record.get("start_claimed")
     try:
@@ -320,13 +328,21 @@ def _resolve_session_lineage(session_id: Optional[str], parent_agent: Any) -> st
     except Exception:
         return sid
 
+def _other_profiles_record(record: dict[str, Any], parent_agent: Any) -> bool:
+    """True when the record names the profile that owns it and *parent_agent*'s store is another profile's. One
+    process serves many profiles and a restored or copied store repeats session ids, so equal ids prove nothing
+    across profiles."""
+    owner_home, home = record.get("owner_profile_home"), profile_home(parent_agent)
+    return bool(owner_home) and home is not None and hermes_home_key(home) != owner_home
+
+
 def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     """True when *parent_agent*'s conversation owns this live-child record.
 
     Tier 1: identity — the ``_delegate_parent_ref`` weakref chain reaches
     *parent_agent* (fast path while the parent AIAgent survives the run). Tier 2:
     durable lineage — the record's immediate or retained ancestor owner matches the caller's
-    ``session_id`` after resolving compression-rotation lineage on both sides.
+    ``session_id`` after resolving compression-rotation lineage on both sides, within one profile.
     Tier 2 exists because the identity chain is BRITTLE across parent rebuilds:
     the CLI sets ``self.agent = None`` mid-session (route change, credential
     refresh, /model, MoA one-shots) and builds a NEW AIAgent while the child keeps
@@ -335,6 +351,8 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     """
     if _is_descendant_of(record.get("agent"), parent_agent):
         return True
+    if _other_profiles_record(record, parent_agent):
+        return False
     owners = set(record.get("ancestor_owner_session_ids") or ())
     owners.add(str(record.get("owner_agent_session_id") or ""))
     owners.discard("")
@@ -378,7 +396,8 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
         )
     return payload
 
-def _handle_control_action(action: str, subagent_id: Optional[str], message: Optional[str], parent_agent: Any) -> str:
+def _handle_control_action(action: str, subagent_id: Optional[str], message: Optional[str], parent_agent: Any,
+                           *, by: str = "parent") -> str:
     """Synchronous control plane for delegate_task: list/steer/stop. Runs in-turn (never backgrounded) over the same
     registry the TUI overlay drives, scoped so a conversation can only control its own spawn tree."""
     if action == "list":
@@ -421,7 +440,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                           "and spawn a corrected task, or steer it once action='list' shows it running.")
     never_starts = False
     if action == "stop":
-        ok, never_starts = _request_stop(sid, agent=record.get("agent"))
+        ok, never_starts = _request_stop(sid, agent=record.get("agent"), by=by)
     else:
         ok = steer_subagent(sid, (message or "").strip())
     if ok and never_starts:

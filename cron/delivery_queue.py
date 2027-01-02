@@ -226,6 +226,23 @@ def get_status(execution_id: str) -> Optional[dict]:
     }
 
 
+def mark_redelivered(execution_id: str) -> None:
+    """Flip a failed row (or its tombstone) to delivered after the gateway ledger redelivered the
+    payload the live adapter had rejected (#175701). Only a failed row settles: any other status
+    is left alone, so a replay of the outcome is a no-op."""
+    with _transaction() as conn:
+        conn.execute(
+            "UPDATE deliveries SET status='delivered', error=NULL, finished_at=? "
+            "WHERE execution_id=? AND status='failed'",
+            (_hermes_now().isoformat(), str(execution_id)),
+        )
+        conn.execute(
+            "UPDATE delivery_tombstones SET terminal_status='delivered' "
+            "WHERE execution_id=? AND terminal_status='failed'",
+            (str(execution_id),),
+        )
+
+
 def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
     """Atomically claim one pending send before touching the transport."""
     pid = os.getpid()
@@ -330,15 +347,38 @@ def recover_abandoned() -> int:
     return len(fenced)
 
 
+def _claim_unheld(hold: Callable[[dict, bool], bool], held: list[str]) -> Optional[dict]:
+    """Claim the oldest pending row *hold* lets go. Asked right before each claim, so a row queued during the
+    drain (a failure alert) is asked about too; *held* collects the rows this drain leaves."""
+    while True:
+        with _transaction() as conn:
+            row = conn.execute(
+                "SELECT execution_id, job_json, for_failure FROM deliveries WHERE status='pending' "
+                "AND execution_id NOT IN (SELECT value FROM json_each(?)) "
+                "ORDER BY julianday(created_at), created_at, execution_id LIMIT 1", (json.dumps(held),)).fetchone()
+        if row is None:
+            return None
+        try:
+            waits = hold(json.loads(row["job_json"]), bool(row["for_failure"]))
+        except Exception:
+            logger.debug("Cron delivery %s: login check failed", row["execution_id"], exc_info=True)
+            waits = False  # the send reports what is wrong with it
+        if not waits and (claimed := claim_next(execution_id=row["execution_id"])):
+            return claimed
+        held.append(row["execution_id"])
+
+
 def drain(
     send: Callable[[dict, str, bool], Optional[str]], *, limit: int = 20,
-    execution_id: Optional[str] = None
+    execution_id: Optional[str] = None, hold: Optional[Callable[[dict, bool], bool]] = None,
 ) -> int:
-    """Deliver pending rows through *send*, terminalizing every claimed row."""
+    """Deliver pending rows through *send*, terminalizing every claimed row. A row whose
+    ``hold(job, for_failure)`` is true stays pending for a later drain."""
     recover_abandoned()
+    held: list[str] = []
     processed = 0
     for _ in range(max(0, limit)):
-        row = claim_next(execution_id=execution_id)
+        row = claim_next(execution_id=execution_id) if hold is None else _claim_unheld(hold, held)
         if row is None:
             break
         with _lock:

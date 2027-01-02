@@ -188,3 +188,88 @@ def test_file_rpc_request_that_cannot_carry_the_token_is_removed_and_later_reque
     finally:
         stop.set()
         poller.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_a_stopped_script_gets_its_reply_and_no_request_runs_twice(tmp_path, monkeypatch):
+    """Stop ends the script's tool calls, not the bridge's own file commands: a lost reply or a request
+    left on disk would send the same tool call again."""
+    from terminal_backends.local import LocalEnvironment
+    from tools import context
+
+    rpc, calls, stop = tmp_path / "rpc", [], threading.Event()
+    rpc.mkdir()
+    owner = threading.get_ident()
+
+    def dispatch(name, args):
+        calls.append((name, args, context.hard_stop_pending()))
+        context.set_interrupt(True, owner, hard=True)  # the user presses Stop while the call runs
+        calls.append(("seen inside the call", context.hard_stop_pending(), context.is_interrupted()))
+        return json.dumps({"output": "done"})
+
+    monkeypatch.setattr("tools.code_execution_rpc._default_dispatch", lambda *a, **k: dispatch)
+    (rpc / "req_000001").write_text(json.dumps(
+        {"tool": "write_file", "args": {"path": "a"}, "seq": 1, "token": "t"}), encoding="utf-8")
+    env = LocalEnvironment(cwd=str(tmp_path))
+    try:
+        with context.script_stop_scope():
+            poller = threading.Thread(target=context.propagate_context_to_thread(_rpc_poll_loop), daemon=True, args=(
+                env, str(rpc), "owner", [], [0], 10, frozenset({"write_file"}), stop, "t"))
+            poller.start()
+            try:
+                deadline = time.monotonic() + 10
+                while (rpc / "req_000001").exists() and time.monotonic() < deadline:
+                    stop.wait(.02)
+                # A second request after the Stop is answered too, by a call that sees the Stop.
+                (rpc / "req_000002").write_text(json.dumps(
+                    {"tool": "write_file", "args": {"path": "b"}, "seq": 2, "token": "t"}), encoding="utf-8")
+                while (rpc / "req_000002").exists() and time.monotonic() < deadline:
+                    stop.wait(.02)
+            finally:
+                stop.set()
+                poller.join(timeout=10)
+        assert not poller.is_alive()
+        seen = ("seen inside the call", True, True)
+        assert calls == [("write_file", {"path": "a"}, False), seen, ("write_file", {"path": "b"}, True), seen]
+        assert sorted(p.name for p in rpc.iterdir()) == ["res_000001", "res_000002"]
+        assert json.loads((rpc / "res_000001").read_text(encoding="utf-8")) == {"output": "done"}
+    finally:
+        context.set_interrupt(False)
+        env.cleanup()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_reply_the_sandbox_cannot_take_answers_once_with_an_error(tmp_path, monkeypatch, raises):
+    """No reply file leaves the script waiting out its RPC timeout; a request left behind runs the call again."""
+    from pm.shell import bash
+    ran = []
+    monkeypatch.setattr("tools.calls.handle_function_call",
+                        lambda name, args, **_: ran.append(name) or json.dumps({"output": "x" * 200_000}))
+
+    class SmallUploads:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            if len(stdin_data or "") > 100_000:
+                if raises:
+                    raise OSError(7, "Argument list too long")
+                return {"output": "413", "returncode": 1}
+            done = subprocess.run([bash(), "-c", command], cwd=cwd, timeout=timeout, input=stdin_data or "",
+                                  capture_output=True, text=True, check=False)
+            return {"output": done.stdout, "returncode": done.returncode}
+
+    log = []
+    request, reply, stop = tmp_path / "req_000001", tmp_path / "res_000001", threading.Event()
+    request.write_text(json.dumps({"seq": 1, "tool": "terminal", "args": {"command": "x"}, "token": "t"}), encoding="utf-8")
+    poller = threading.Thread(target=_rpc_poll_loop, daemon=True, args=(
+        SmallUploads(), str(tmp_path), "owner", log, [0], 5, frozenset({"terminal"}), stop, "t"))
+    poller.start()
+    try:
+        deadline = time.monotonic() + 10
+        while (request.exists() or not reply.exists()) and time.monotonic() < deadline:
+            stop.wait(.02)
+        assert "could not be sent back" in json.loads(reply.read_text(encoding="utf-8"))["error"]
+        assert not request.exists() and ran == ["terminal"]
+        assert "could not be sent back" in log[0]["error"]  # shown to the agent when the script ignores it
+    finally:
+        stop.set()
+        poller.join(timeout=10)

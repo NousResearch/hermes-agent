@@ -17,10 +17,10 @@ import pytest
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
+from gateway.run_inbound_media import _build_document_context_note
 from gateway.session import SessionSource
 
 gateway_run = importlib.import_module("gateway.run")
-_build_document_context_note = gateway_run._build_document_context_note
 
 
 class TestTextDocumentNote:

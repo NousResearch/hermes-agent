@@ -1,12 +1,14 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
+import { answerCounted, answerCounts } from '@/api/prompt-answers'
+
 import { $clarifyRequest, $clarifyRequests } from './clarify'
 import { $deviceConsents, dropDeviceConsents } from './device-consents'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
-import { setSessionsWaitingOnCard } from './session-card-wait'
+import { $userRequest, setSessionsWaitingOnCard } from './session-card-wait'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
@@ -141,12 +143,14 @@ export interface ApprovalEffect {
 // `approval` request and answer as a command. These cards can outlive the turn
 // that raised them: the sandbox, not the agent loop, waits on the answer.
 // A new scheduled job (`schedule`) is asked from inside the turn, like a command.
-export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend'
 
 const SCHEDULE_KINDS: ReadonlySet<unknown> = new Set(['schedule', 'schedule_edit'])
 
 /** A new scheduled job or a change to one: the card's body is the job description. */
 export const isScheduleApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean => SCHEDULE_KINDS.has(request.kind)
+/** One paid job: the card's body is what it costs. */
+export const isSpendApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean => request.kind === 'spend'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 
 export interface ApprovalAccessTarget {
@@ -347,6 +351,10 @@ function commandFields(raw: Record<string, unknown> | null | undefined): Approva
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   const effect = approvalEffect(raw?.effect)
 
+  if (raw?.kind === 'spend') {
+    return { kind: 'spend' }
+  }
+
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network' && !SCHEDULE_KINDS.has(raw.kind))) {
     return { ...commandFields(raw), ...(effect ? { effect } : {}) }
   }
@@ -381,10 +389,10 @@ export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boole
 export const approvalNamesNothing = (request: Pick<ApprovalRequest, 'kind' | 'target'>): boolean =>
   (request.kind === 'access' || request.kind === 'network') && !request.target
 
-/** A command or a new scheduled job: the turn's own tool call waits on it, so
+/** A command, a new scheduled job or a paid job: the turn's own tool call waits on it, so
  *  it ends with the turn and stands in for the turn's tool rows. */
 export const isTurnApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
-  isCommandApproval(request) || isScheduleApproval(request)
+  isCommandApproval(request) || isScheduleApproval(request) || isSpendApproval(request)
 
 export const accessTarget = (request: ApprovalRequest): ApprovalAccessTarget | null =>
   request.kind === 'access' && request.target && 'path' in request.target && !('host' in request.target)
@@ -567,8 +575,45 @@ export const $approvalRequest = computed(
   [approval.$all, $activeSessionId],
   (all, activeId) => all[keyFor(activeId)] ?? null
 )
-export const setApprovalRequest = approval.set
 export const clearApprovalRequest = approval.clear
+
+// Requests that follow one that ended without this window's answer, and chats whose next request will: the
+// agent often asks for the next one only once the first has expired. Kept outside the card stack, because the
+// chat may be left and opened again before anyone sees that the front card changed.
+const followsUnanswered = new Set<string>()
+const endedUnanswered = new Set<string>()
+
+/** Names one request; an older gateway sends no approval id. */
+export const approvalKey = (request: ApprovalRequest): string =>
+  request.requestId ?? request.serverRequestId ?? 'legacy'
+
+export function setApprovalRequest(request: ApprovalRequest): void {
+  if (endedUnanswered.delete(keyFor(request.sessionId))) {
+    followsUnanswered.add(approvalKey(request))
+  }
+
+  approval.set(request)
+}
+
+/** Drop a request that ended without this window's answer: it timed out, or another window answered it. */
+export function withdrawApprovalRequest(sessionId: string | null, requestId?: string): void {
+  const key = keyFor(sessionId)
+  const wasFront = approval.$all.get()[key]?.requestId === requestId
+  clearApprovalRequest(sessionId, requestId)
+  const next = approval.$all.get()[key]
+
+  if (wasFront && next) {
+    followsUnanswered.add(approvalKey(next))
+  } else if (wasFront) {
+    endedUnanswered.add(key)
+  }
+}
+
+export const approvalFollowsUnanswered = (request: ApprovalRequest): boolean =>
+  followsUnanswered.has(approvalKey(request))
+
+/** The request with this `approvalKey` was in view long enough: it does not wait again, wherever it is shown. */
+export const approvalSeen = (key: string | undefined): void => void followsUnanswered.delete(key ?? '')
 
 export async function receiveApprovalRequest(gateway: ApprovalGateway | null, request: ApprovalRequest): Promise<void> {
   // Nothing is parked for it, so nothing is acknowledged either.
@@ -590,6 +635,10 @@ export async function receiveApprovalRequest(gateway: ApprovalGateway | null, re
   }
 
   setApprovalRequest(request)
+
+  if (!current && request.sessionId) {
+    $userRequest.set({ sessionId: request.sessionId })
+  }
 
   if (gateway && request.requestId && request.sessionId) {
     try {
@@ -652,7 +701,7 @@ export async function replayPendingApproval(gateway: ApprovalGateway | null, ses
 
   for (const request of previous ?? EMPTY_APPROVALS) {
     if (request.requestId && !ids.has(request.requestId)) {
-      clearApprovalRequest(sessionId, request.requestId)
+      withdrawApprovalRequest(sessionId, request.requestId)
     }
   }
 
@@ -704,15 +753,16 @@ function isRequestTimeoutError(error: unknown): boolean {
 
 /** `reason`: why the user denied a folder or site card, passed back with the
  *  answer. Command approvals never send one. `include`: the 1-based jobs an
- *  allow of a batched schedule card keeps (absent = every job). */
-export async function answerApproval(
+ *  allow of a batched schedule card keeps (absent = every job). `given` in the
+ *  result: whether the gateway used the answer; it had not if the request ended first. */
+export async function sendApprovalAnswer(
   gateway: ApprovalGateway | null,
   request: Pick<ApprovalRequest, 'jobs' | 'requestId' | 'serverRequestId' | 'sessionId'>,
   choice: string,
   all = false,
   reason?: string,
   include?: number[]
-): Promise<void> {
+): Promise<{ given: Promise<boolean> }> {
   // A batched schedule card's allow always names the jobs it keeps, from the card's own selection
   // when the caller passes none (a native notification's Allow): the gateway refuses an allow of a
   // card that lists jobs without `include` rather than reading it as every job.
@@ -724,7 +774,7 @@ export async function answerApproval(
   }
 
   if (respondToServerRequest(request.serverRequestId, { choice, ...(all ? { all: true } : {}), ...why })) {
-    return
+    return { given: answerCounted(request.serverRequestId) }
   }
 
   if (!gateway) {
@@ -739,29 +789,31 @@ export async function answerApproval(
     session_id: request.sessionId ?? undefined
   }
 
-  try {
-    await requestForOwnedSession(
+  const send = () =>
+    requestForOwnedSession(
       request.sessionId,
       ambientRequestFor(gateway),
       'approval.respond',
       params,
       APPROVAL_RESPOND_REQUEST_TIMEOUT_MS
     )
-  } catch (error) {
+
+  const reply = await send().catch(error => {
     if (!isRequestTimeoutError(error)) {
       throw error
     }
 
     // The deadline fired while the approval may still be pending server-side
     // (WS stall behind a long LLM stream). Resolve is idempotent: re-send once.
-    await requestForOwnedSession(
-      request.sessionId,
-      ambientRequestFor(gateway),
-      'approval.respond',
-      params,
-      APPROVAL_RESPOND_REQUEST_TIMEOUT_MS
-    )
-  }
+    return send()
+  })
+
+  return { given: Promise.resolve(answerCounts(reply)) }
+}
+
+/** `sendApprovalAnswer` for a surface that says nothing about the outcome itself. */
+export async function answerApproval(...answer: Parameters<typeof sendApprovalAnswer>): Promise<void> {
+  await sendApprovalAnswer(...answer)
 }
 
 /** The prompt request for one specific session — the tile counterpart of the
@@ -919,6 +971,8 @@ export type ClearPromptsMode = 'all' | 'turn-end'
 
 export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMode = 'all'): void {
   if (sessionId === undefined) {
+    endedUnanswered.clear()
+    followsUnanswered.clear()
     approval.reset()
     sudo.reset()
     secret.reset()
@@ -930,6 +984,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
+  endedUnanswered.delete(keyFor(sessionId))
   approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : undefined)
   sudo.clear(sessionId)
   secret.clear(sessionId)

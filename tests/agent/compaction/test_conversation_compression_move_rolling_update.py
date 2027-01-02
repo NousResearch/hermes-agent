@@ -71,7 +71,7 @@ def test_import_agent_compaction_stays_lazy() -> None:
         import sys
         import agent.compaction
         assert {OLD!r} not in sys.modules and {NEW!r} not in sys.modules
-        assert "agent.context_compressor" not in sys.modules
+        assert "agent.context_compressor" not in sys.modules and "agent.compaction.context_compressor" not in sys.modules
     """)
 
 
@@ -185,6 +185,7 @@ _PRE_PACKAGE_PROCESS = f"""
     held.finalize_context_engine_compression_notification = lambda agent, *, committed: finalized.append(committed)
     sys.modules[{OLD!r}] = held
     compressor = types.ModuleType("agent.context_compressor")
+    compressor.ContextCompressor = type("ContextCompressor", (), {{}})
     compressor._DB_PERSISTED_MARKER = "_db_persisted"
     compressor._fresh_compaction_message_copy = dict
     sys.modules["agent.context_compressor"] = compressor
@@ -224,7 +225,7 @@ def test_manual_compress_runs_in_a_pre_package_process() -> None:
     _run(_PRE_PACKAGE_PROCESS + """
     from agent.compaction.modes.manual import compress_now, parse_compress_args
     history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}"} for i in range(8)]
-    stub = types.SimpleNamespace(_cached_system_prompt="", tools=None)
+    stub = types.SimpleNamespace(_cached_system_prompt="", tools=None, context_compressor=None)
     preview = compress_now(stub, history, parse_compress_args("--preview"))
     assert preview.status == "preview" and preview.lines and finalized == []
 

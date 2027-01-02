@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
-import { reactionRowId, toChatMessages } from './chat-messages'
+import { type ChatMessage, toChatMessages } from './chat-messages'
+
+const reactionRowId = (reply: ChatMessage) => reply.reactionRowId ?? reply.rowId
 
 const liked: MessageReaction = { emoji: '👍', author: 'user', at: 100 }
 const seen: MessageReaction = { emoji: '👀', author: 'agent', at: 101 }

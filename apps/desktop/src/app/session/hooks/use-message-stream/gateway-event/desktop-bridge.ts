@@ -1,6 +1,6 @@
 import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-terminal-stream'
 import { closeAgentTerminalByProc } from '@/app/right-sidebar/terminal/terminals'
-import { messageRowIds, reactionRowId } from '@/lib/chat-messages'
+import { messageRowIds } from '@/lib/chat-messages'
 import { ensureBackgroundProcessListed } from '@/store/composer-status'
 import { revealDesktopPaneForSession } from '@/store/pane-focus'
 import { reactionOverlayScope, recordAgentReaction } from '@/store/reactions-local'
@@ -101,13 +101,13 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
           // Overlay survives the end-of-turn resume, which rebuilds from
           // in-memory history that doesn't carry this mid-turn DB write.
           const isMine = (reaction: MessageReaction) => reaction.author === 'user'
-          const shownRowId = reactionRowId(byRowId)
+          const shownRowId = byRowId.reactionRowId ?? byRowId.rowId
           // The event lists one row's reactions: the user's, held by another folded row, stays.
           const kept = shownRowId === reactedRowId ? [] : (byRowId.reactions ?? []).filter(isMine)
           const reactions = [...kept, ...nextReactions.filter(reaction => !kept.length || !isMine(reaction))]
           // Made in another window on a row this bubble did not address yet: from now on it does.
           const adopts = shownRowId !== reactedRowId && !kept.length && nextReactions.some(isMine)
-          recordAgentReaction(adopts ? reactedRowId : (shownRowId ?? reactedRowId), nextReactions, overlayScope)
+          recordAgentReaction(reactedRowId, nextReactions, overlayScope)
 
           return messages.map(message =>
             message === byRowId ? { ...message, reactions, ...(adopts ? { reactionRowId: reactedRowId } : {}) } : message

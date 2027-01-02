@@ -444,7 +444,6 @@ def _pin_capture(fork: Any, capture: Any) -> None:
     fork._cached_system_prompt_static = capture.system_prompt_static
     fork.tools = copy.deepcopy(capture.tools)
     fork.valid_tool_names = {tool["function"]["name"] for tool in fork.tools}
-    fork._prompt_cache_fork_tag = PLUGIN_FORK_TASK
 
 
 def _called_tool(tc: dict) -> Optional[str]:
@@ -505,6 +504,7 @@ def _run_job(job: _ForkJob) -> None:
 
 
 def _run_bound_job(job: _ForkJob) -> None:
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.background_review import (
         _bg_review_auto_deny, _bg_review_skip_secret, _digest_history, _interrupt_background_review, _review_input_token_budget,
         _set_thread_approval_callback, build_cache_parity_fork, finish_background_review_run, release_cache_parity_fork,
@@ -528,16 +528,17 @@ def _run_bound_job(job: _ForkJob) -> None:
             return
         with thread_scoped_silence():
             fork, _rt, routed = build_cache_parity_fork(parent, job.task_cfg, max_iterations=job.max_iterations,
-                                                        write_origin=job.origin)
+                                                        write_origin=job.origin, cache_fork_tag=PLUGIN_FORK_TASK)
             refusal = None if routed else _agent_provider_refusal(parent)
             if refusal is None and not routed and runtime_key(parent) != capture.runtime:
                 refusal = "runtime_changed"
             if refusal is not None:
                 outcome = f"refused:{refusal}"
                 return
+            fork.session_id = capture.session_id
             if not routed:
                 _pin_capture(fork, capture)
-            fork.session_id = capture.session_id
+                inherit_rejected_thinking(fork, parent)
             # The ceiling is the user's own review bound (auxiliary.background_review), never the
             # fork's routing block: that is {} without ``task`` and the plugin's own defaults with one.
             bounds = [b for b in (fork._review_input_token_budget, _review_input_token_budget(None, fork),

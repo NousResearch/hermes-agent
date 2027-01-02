@@ -19,7 +19,7 @@ from unittest.mock import patch
 import pytest
 
 from agent import anthropic_adapter
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.conversation_compression import _refresh_main_credential
 from run_agent import AIAgent
 
@@ -103,7 +103,7 @@ def wire():
 
 
 def _latched_compressor(base_url):
-    with patch("agent.context_compressor.get_model_context_length", return_value=200000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200000):
         compressor = ContextCompressor(
             model="claude-opus-5-5", provider="anthropic", base_url=base_url, api_key=OLD,
             api_mode="anthropic_messages", quiet_mode=True, summary_model_override="aux-model",

@@ -651,6 +651,12 @@ adds Hermes Light to the canary downloads page. The Mac arch and the Windows bun
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 
+On canaries each Linux build also stages its payload alone as
+`HermesAgent-<version>-linux-<arch>.tar.zst` (`scripts/releases/local_agent.py`).
+Once the Linux feeds are admitted, `publish-linux-updater` writes
+`hermes-agent-linux-<arch>.json` beside it, and Hermes Light downloads the agent
+from there. A failure in either step only warns.
+
 Every gate and every candidate starts straight after `admit`. CI is a gate that
 `acceptance` requires, not a lock the signed builds wait behind, so a slow gate
 cannot delay a bundle; the price is that a broken `main` still pays for signed
@@ -769,7 +775,8 @@ at the next stable claim. Scheduled runs pass `--no-require-green` so a red suit
 reports without blocking canary publication once the candidate builds and smokes
 pass, and `stable-release.yml`'s `track-canary-red` job keeps one
 `install-e2e-red` issue open while the latest canary run is red (`install-e2e-red.yml`
-remains available for manual dry-run preview/replay).
+remains available for manual dry-run preview/replay). The `notify-canary-discord`
+job posts one ✅ or ❌ line per finished canary to the project's Discord.
 
 ## Canary and one-off desktop identities
 

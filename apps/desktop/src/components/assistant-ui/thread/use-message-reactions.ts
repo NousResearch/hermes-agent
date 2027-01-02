@@ -92,10 +92,12 @@ export function useMessageReactions(
   })
 
   const rowId = useAuiState(s => {
-    const custom = (s.message.metadata?.custom ?? {}) as { reactionRowId?: number; rowId?: number }
+    const custom = (s.message.metadata?.custom ?? {}) as { rowId?: number }
 
-    return custom.reactionRowId ?? custom.rowId
+    return custom.rowId
   })
+
+  const reactionRowId = useAuiState(s => (s.message.metadata?.custom as { reactionRowId?: number })?.reactionRowId)
 
   const enabled = useStore($reactionsEnabled)
   const localAll = useStore($localReactions)
@@ -122,8 +124,8 @@ export function useMessageReactions(
   return {
     enabled,
     react: useCallback(
-      (emoji: null | string) => commitReaction(messageId, role, rowId, reactions, emoji, sessionId),
-      [messageId, reactions, role, rowId, sessionId]
+      (emoji: null | string) => commitReaction(messageId, role, reactionRowId ?? rowId, reactions, emoji, sessionId),
+      [messageId, reactionRowId, reactions, role, rowId, sessionId]
     ),
     reactions: mergeReactions(reactions, localAll[messageId], agentLive)
   }

@@ -1,7 +1,9 @@
-import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl, withoutLineReference } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
+import { resolveAgentHostPath } from '@/lib/agent-path'
 import {
+  desktopFsSessionOwner,
   type DesktopFsSessionScope,
   isDesktopFsRemoteMode,
   readDesktopFileDataUrl,
@@ -9,6 +11,7 @@ import {
 } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { classifyLocalPreviewFile, fileBasename } from '@/lib/preview-file-target'
+import { chatRunsElsewhere } from '@/lib/profile-override'
 import type { PreviewTarget } from '@/store/preview'
 
 // Mirrors `_FS_HTML_DATA_URL_MAX_BYTES` in the backend filesystem endpoint (supports large HTML artifacts with embedded images).
@@ -904,9 +907,13 @@ export async function prepareRemoteHtmlTarget(
   }
 }
 
-async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
+async function enrichPreviewTarget(
+  target: PreviewTarget | null,
+  scope?: DesktopFsSessionScope,
+  onGateway = isDesktopFsRemoteMode(scope)
+): Promise<PreviewTarget | null> {
   if (
-    !isDesktopFsRemoteMode(scope) ||
+    !onGateway ||
     !target ||
     target.kind !== 'file' ||
     target.previewKind === 'image' ||
@@ -935,6 +942,39 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
   }
 }
 
+// A docker agent's container path misses on this disk; retry once with its host path (#143098). Only reads use
+// that path: saves keep the chat's own (`agentFile`), and `source` is how the file card finds its open preview.
+async function agentHostPreviewTarget(
+  rawTarget: string,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget | null> {
+  let path = rawTarget.trim()
+  let hostPath = await resolveAgentHostPath(path, scope)
+  const file = hostPath ? null : withoutLineReference(path)
+
+  if (file) {
+    path = file
+    hostPath = await resolveAgentHostPath(file, scope)
+  }
+
+  const target = hostPath ? await window.hermesDesktop?.normalizePreviewTarget?.(hostPath) : null
+
+  return target
+    ? {
+        ...target,
+        agentFile: { owner: desktopFsSessionOwner(scope), path, sessionId: scope?.sessionId },
+        source: rawTarget
+      }
+    : null
+}
+
+/** A path the gateway will read, unseen from here: `main.py:42` names `main.py`. */
+function remotePreviewTarget(rawTarget: string, cwd?: string | null): PreviewTarget | null {
+  const file = /^https?:/i.test(rawTarget) ? null : withoutLineReference(rawTarget)
+
+  return localPreviewTarget(file ?? rawTarget, cwd)
+}
+
 export async function normalizeOrLocalPreviewTarget(
   rawTarget: string,
   cwd?: string | null,
@@ -943,11 +983,11 @@ export async function normalizeOrLocalPreviewTarget(
 ): Promise<PreviewTarget | null> {
   // From a window on this computer, another machine's chat names files this disk either lacks or
   // holds a different file for: its own gateway answers for them.
-  if (!isDesktopFsRemoteMode() && isDesktopFsRemoteMode(scope)) {
-    const target = localPreviewTarget(rawTarget, cwd)
+  if (!isDesktopFsRemoteMode() && (isDesktopFsRemoteMode(scope) || (await chatRunsElsewhere(scope)))) {
+    const target = remotePreviewTarget(rawTarget, cwd)
 
     if (target?.kind === 'file') {
-      return enrichPreviewTarget(target, scope)
+      return enrichPreviewTarget(target, scope, true)
     }
   }
 
@@ -966,7 +1006,11 @@ export async function normalizeOrLocalPreviewTarget(
       }
 
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
-        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+        if (isDesktopFsRemoteMode()) {
+          return enrichPreviewTarget(remotePreviewTarget(rawTarget, cwd), scope)
+        }
+
+        return normalized.previewKind === 'missing' ? agentHostPreviewTarget(rawTarget, scope) : null
       }
 
       return enrichPreviewTarget(normalized, scope)
@@ -979,12 +1023,12 @@ export async function normalizeOrLocalPreviewTarget(
     // preview tab (#101683). Remote-backend paths, and a dev server without
     // the bridge, keep it.
     if (!isDesktopFsRemoteMode() && normalized === null) {
-      return null
+      return agentHostPreviewTarget(rawTarget, scope)
     }
   } catch {
     // Running Electron may still have the old HTML-only preview IPC. Fall
     // through to renderer-side local classification so text/images still open.
   }
 
-  return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+  return enrichPreviewTarget(remotePreviewTarget(rawTarget, cwd), scope)
 }

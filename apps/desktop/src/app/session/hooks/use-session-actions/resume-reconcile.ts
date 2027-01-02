@@ -12,7 +12,7 @@
  * transcript refresh.
  */
 
-import { type ChatMessage, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, keepNoticesOfUnchangedTurns, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage, SessionMessagesResponse, SessionResumeResult } from '@/types/hermes'
 
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -74,24 +74,29 @@ export function needsHistoryRetry({
   return !preferred.length && (listed || resumed.message_count > 0 || Boolean(page?.length))
 }
 
+/** `drawn` is the transcript as the window showed it, when `previousMessages` lacks rows of it: command and review
+ *  lines are placed by it. */
 export function reconcileAuthoritativeChatMessages(
   authoritativeMessages: ChatMessage[],
   previousMessages: ChatMessage[],
-  liveProjection?: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id'>,
-  sourceRows?: SessionMessage[]
+  liveProjection?: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id' | 'turn_started_at'>,
+  sourceRows?: SessionMessage[],
+  drawn = previousMessages
 ): ChatMessage[] {
   if (liveProjection && sourceRows) {
     const reconciled = reconcilePersistedLiveTurn(authoritativeMessages, previousMessages, sourceRows, liveProjection)
 
     if (reconciled) {
-      return reconciled
+      return keepNoticesOfUnchangedTurns(reconciled, drawn)
     }
   }
 
-  return reconcileDurableHistory(
+  const durable = reconcileDurableHistory(
     liveProjection ? appendLiveSessionProjection(authoritativeMessages, liveProjection) : authoritativeMessages,
     previousMessages
   )
+
+  return keepNoticesOfUnchangedTurns(durable, drawn)
 }
 
 export function reconcileAuthoritativeMessages(
@@ -164,7 +169,8 @@ export function selectResumeTranscript({
         prefetchedTranscriptMessages,
         previousMessages,
         liveProjection,
-        prefetchedResult?.messages
+        prefetchedResult?.messages,
+        currentMessages
       )
 
       const withConcurrentChanges = overlayConcurrentMessageChanges(resumedMessages, snapshotBaseline, currentMessages)
@@ -214,7 +220,7 @@ export function resumedViewMessages(
 }
 
 /**
- * The row a resumed running turn's next deltas extend: the first candidate id
+ * The row a resumed running turn's next deltas extend: the first target
  * the resumed transcript holds, else the backend projection's live row
  * (`assistant-stream-<runtime id>`). A cold resume (window reload, app restart)
  * has no stream target of its own, and keeping that empty one made the next
@@ -224,10 +230,12 @@ export function resumedViewMessages(
 export function resumedStreamTarget(
   messages: ChatMessage[],
   runtimeId: string,
-  candidates: (null | string | undefined)[]
+  targets: (null | { streamId: null | string })[]
 ): null | string {
+  const candidates = targets.map(target => target?.streamId)
   const ids = new Set(messages.map(message => message.id))
-  const held = [...candidates, `assistant-stream-${runtimeId}`].find(id => id && ids.has(id))
+  // A sealed or finished projection row belongs to an earlier part of the chat.
+  const projected = messages.findLast(message => message.id === `assistant-stream-${runtimeId}` && message.pending)
 
-  return held ?? candidates.find(Boolean) ?? null
+  return candidates.find(id => id && ids.has(id)) ?? projected?.id ?? candidates.find(Boolean) ?? null
 }

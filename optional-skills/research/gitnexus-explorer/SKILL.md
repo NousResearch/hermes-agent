@@ -112,7 +112,27 @@ const MIME = {
   '.wasm': 'application/wasm',
 };
 
+// `gitnexus serve` lets any request without an Origin header delete repos and index new
+// paths, so only a request made on this machine may reach those routes. A tunneled request
+// carries the public host name and the tunnel's forwarding headers; it may only read.
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const READ_POSTS = new Set(['/api/query', '/api/search']);
+
+function mayForward(req) {
+  const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+  const local = LOCAL_HOSTS.has(host)
+    && req.headers['x-forwarded-for'] === undefined && req.headers['cf-connecting-ip'] === undefined;
+  if (local || req.method === 'GET' || req.method === 'HEAD') return true;
+  return req.method === 'POST' && READ_POSTS.has(req.url.split('?')[0]);
+}
+
 function proxyToApi(req, res) {
+  if (!mayForward(req)) {
+    req.resume();
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end('{"error":"This shared link is read-only"}');
+    return;
+  }
   const opts = {
     hostname: '127.0.0.1', port: API_PORT,
     path: req.url, method: req.method, headers: req.headers,
@@ -172,13 +192,38 @@ Verify: `curl -s http://127.0.0.1:8888/api/repos` should return the indexed repo
 
 ### 6. Tunnel with Cloudflare (optional — for remote access)
 
+**Ask the user before starting the tunnel.** It publishes every repo indexed on this machine, not
+only the one just analyzed, at a public URL with no authentication. Anyone with the link can read
+the full source code of those repos (file contents and text search), not only the graph of file
+paths, symbols and call chains. Start it only when the user has asked to share the explorer
+remotely, and tell them the URL is public, that it exposes the source code, and which repos it
+covers (`curl -s http://127.0.0.1:8888/api/repos`).
+
+The proxy from step 4 answers requests that arrive through this tunnel read-only: they cannot
+delete a repo or index new paths. A `proxy.mjs` written from an older copy of this skill forwards
+those requests too, so rewrite it from step 4 and restart it before opening the tunnel.
+
 ```bash
-# Install cloudflared if needed (no sudo)
+# Install cloudflared if needed (no sudo): pick the build for this OS and CPU
 if ! command -v cloudflared &>/dev/null; then
   mkdir -p ~/.local/bin
-  curl -sL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-    -o ~/.local/bin/cloudflared
-  chmod +x ~/.local/bin/cloudflared
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)               asset=cloudflared-linux-amd64 ;;
+    Linux-aarch64)              asset=cloudflared-linux-arm64 ;;
+    Darwin-x86_64)              asset=cloudflared-darwin-amd64.tgz ;;
+    Darwin-arm64)               asset=cloudflared-darwin-arm64.tgz ;;
+    MINGW*-x86_64|MSYS*-x86_64) asset=cloudflared-windows-amd64.exe ;;
+    *) echo "No cloudflared build for $(uname -sm); install it from" \
+            "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/" >&2
+       exit 1 ;;
+  esac
+  url="https://github.com/cloudflare/cloudflared/releases/latest/download/$asset"
+  case "$asset" in
+    *.tgz) curl -sL "$url" | tar -xz -C ~/.local/bin cloudflared ;;
+    *.exe) curl -sL "$url" -o ~/.local/bin/cloudflared.exe ;;
+    *)     curl -sL "$url" -o ~/.local/bin/cloudflared ;;
+  esac
+  chmod +x ~/.local/bin/cloudflared*
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
@@ -187,16 +232,34 @@ cloudflared tunnel --config /dev/null --url http://127.0.0.1:8888 --no-autoupdat
 ```
 
 The tunnel URL (e.g., `https://random-words.trycloudflare.com`) is printed to stderr.
-Share it — anyone with the link can explore the graph.
+Anyone with the link can read the source code of every indexed repo, so share it only with the
+people the user names, and stop the tunnel (step 7) when they are done.
 
 ### 7. Cleanup
 
 ```bash
-# Stop services
+# Linux and macOS: stop this session's services
 pkill -f "gitnexus serve"
 pkill -f "proxy.mjs"
-pkill -f cloudflared
+pkill -f "cloudflared.*127.0.0.1:8888"
+```
 
+Git Bash on Windows has no `pkill`. Look up the PIDs first; these two commands stop nothing:
+
+```bash
+# Listeners of the backend (4747) and the proxy (8888); the last column is the PID
+netstat -ano | grep -E '^ *TCP +[^ ]+:(4747|8888) +[^ ]+:0 '
+# PID and command line of every cloudflared and node process
+powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object Name -in cloudflared.exe,node.exe | Format-List ProcessId,CommandLine"
+```
+
+Then run `taskkill //F //PID <PID>` once for each process of this session, and for no other:
+
+- the `cloudflared.exe` whose command line contains `--url http://127.0.0.1:8888`. Any other
+  `cloudflared.exe` is a different tunnel of the user, so never stop it by image name (`//IM`).
+- each PID `netstat` printed, if its command line is `gitnexus` with `serve`, or `proxy.mjs`
+
+```bash
 # Remove index from the target repo
 cd /path/to/target-repo
 npx gitnexus clean

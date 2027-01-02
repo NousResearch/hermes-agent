@@ -32,7 +32,28 @@ const MIME = {
   '.map': 'application/json',
 };
 
+// `gitnexus serve` lets any request without an Origin header delete repos and
+// index new paths, so only a request made on this machine may reach those
+// routes. A tunneled request carries the public host name and the forwarding
+// headers of the tunnel; it may read (GET, plus the two read-only POST routes).
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const READ_POSTS = new Set(['/api/query', '/api/search']);
+
+function mayForward(req) {
+  const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+  const local = LOCAL_HOSTS.has(host)
+    && req.headers['x-forwarded-for'] === undefined && req.headers['cf-connecting-ip'] === undefined;
+  if (local || req.method === 'GET' || req.method === 'HEAD') return true;
+  return req.method === 'POST' && READ_POSTS.has(req.url.split('?')[0]);
+}
+
 function proxyToApi(req, res) {
+  if (!mayForward(req)) {
+    req.resume();
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end('{"error":"This shared link is read-only"}');
+    return;
+  }
   const opts = {
     hostname: '127.0.0.1',
     port: API_PORT,

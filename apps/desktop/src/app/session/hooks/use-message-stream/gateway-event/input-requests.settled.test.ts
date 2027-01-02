@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { canonicalPromptParams } from '@/api/canonical-protocol'
 import { clearConnectionRequest, type ConnectionRequest, setConnectionRequest } from '@/store/connection-request'
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { $approvalRequests, clearApprovalRequest, setApprovalRequest } from '@/store/prompts'
+import { $approvalRequests, approvalKindFields, clearApprovalRequest, setApprovalRequest } from '@/store/prompts'
 
 import { handleInputRequestEvent } from './input-requests'
 import type { GatewayEventContext } from './types'
@@ -56,6 +57,43 @@ describe('canonical approval.settled', () => {
     expect(next.messages.map(message => message.role)).toEqual(['system'])
     expect(next.messages[0].parts[0].text).toMatch(/timed out/i)
     expect($notifications.get()).toHaveLength(1)
+  })
+
+  it.each([
+    { kind: 'schedule', optional: true, warnings: 0 },
+    { kind: 'schedule', optional: undefined, warnings: 1 },
+    { kind: 'schedule', optional: false, warnings: 1 },
+    { kind: 'schedule', optional: 'true', warnings: 1 },
+    { kind: 'schedule_edit', optional: true, warnings: 1 }
+  ])('handles a background $kind timeout with optional: $optional', ({ kind, optional, warnings }) => {
+    const params = canonicalPromptParams('approval', 's1', {
+      approval_kind: kind,
+      choices: ['once', 'deny'],
+      optional,
+      prompt_id: 'card'
+    })
+    setApprovalRequest({
+      sessionId: 's1',
+      command: '<cronjob_manage>',
+      description: 'Schedule "Water plants"',
+      requestId: 'card',
+      serverRequestId: 'card',
+      ...approvalKindFields(params)
+    })
+    expect($approvalRequests.get().s1?.requestId).toBe('card')
+
+    let state: { messages: unknown[]; needsInput: boolean } = { messages: [], needsInput: true }
+    const update = vi.fn((_: string, change: (s: typeof state) => typeof state) => {
+      state = change(state)
+    })
+
+    handleInputRequestEvent({ ...settled('card', 'timeout', update), isActiveEvent: false })
+
+    expect($approvalRequests.get().s1).toBeUndefined()
+    expect(state.needsInput).toBe(false)
+    expect($notifications.get()).toHaveLength(warnings)
+    // For a suggestion, schedule_outcome supplies the only transcript line, naming the jobs.
+    expect(state.messages).toHaveLength(warnings)
   })
 
   it('clears the chat’s needs-input mark with the last request, not while another one waits', () => {

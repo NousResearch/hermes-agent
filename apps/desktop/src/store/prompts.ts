@@ -97,6 +97,8 @@ export interface ApprovalRequest extends KeyedPrompt {
   description: string
   /** A batched schedule card's jobs (2+), each of which the user can leave out. */
   jobs?: ApprovalJob[]
+  /** A turn-end suggestion whose result is reported by schedule_outcome, not a required approval. */
+  suggestedSchedule?: true
   /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
   kind?: ApprovalKind
   requestId?: string
@@ -173,7 +175,10 @@ export interface ApprovalJob {
   summary: string
 }
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<
+  ApprovalRequest,
+  'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'suggestedSchedule' | 'target'
+>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -364,6 +369,10 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
 
   if (SCHEDULE_KINDS.has(raw.kind)) {
     const jobs = scheduleJobs(raw.jobs)
+
+    if (raw.kind === 'schedule' && raw.optional === true) {
+      fields.suggestedSchedule = true
+    }
 
     return jobs ? { ...fields, jobs } : fields
   }

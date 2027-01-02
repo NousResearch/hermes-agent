@@ -1,0 +1,18 @@
+name: maple-provider
+title: Maple AI
+repo: https://github.com/MaplePrivacyLabs/hermes-maple-provider
+sha: ef7e6bf34f2202ffb0c2601201fe0d3d54cb799c
+maintainer: Maple Privacy Labs, Inc.
+default: false
+category: models
+requires_hermes: ">=1.0.6"
+version: "0.3.1"
+description: "Private AI for Hermes. Your data stays yours. Ask a question, talk through an idea, or make a plan. Even Maple can’t read your chats. Pick a Maple model and chat as usual. Your messages go to that model instead of OpenAI or Anthropic. The AI runs in a protected space on the server, and Hermes checks proof from the hardware before sending anything. Your chats stay encrypted until they reach it, so the model can answer without Maple reading over your shoulder. Works in Desktop, CLI, SSH, Docker, and Hermes Cloud. Requires a paid Maple plan and one API key from app.maple.ai; paste it under Providers & Keys, pick Maple, and you’re set. The plugin adds no tools, hooks, or background processes.\n\nDisclosure: Paid Maple plan required for chat. Install fetches the official maple-sdk wheels from PyPI. Runtime sends your API key, prompts, tool content, images, and embedding inputs over an attested encrypted connection to enclave.trymaple.ai, which forwards model input to the selected upstream inference provider. It also checks release evidence from attestations.maple.ai and Sigstore and a signed PCR0 history file on GitHub. No tools, hooks, persistent background services, or telemetry are added."
+docs_url: https://github.com/MaplePrivacyLabs/hermes-maple-provider#readme
+image: https://raw.githubusercontent.com/MaplePrivacyLabs/hermes-maple-provider/ef7e6bf34f2202ffb0c2601201fe0d3d54cb799c/assets/maple.jpg
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MAPLE_HERMES_API_KEY

@@ -87,8 +87,9 @@ export function paintTraces(
 ) {
   const right = width - END_ROOM
   const perMs = right / clock.windowMs
+  const scrolls = clock.live && clock.windowMs === LIVE_WINDOW_MS
   // Once the line scrolls, pulses sit on a fixed grid in time so they don't shimmer; before that its scale still changes.
-  const grid = !clock.live || clock.windowMs === LIVE_WINDOW_MS ? DOT / perMs : 0
+  const grid = !clock.live || scrolls ? DOT / perMs : 0
   const x = (at: number) => right - (clock.now - at) * perMs
 
   ctx.clearRect(0, 0, width, height)
@@ -112,10 +113,11 @@ export function paintTraces(
 
       const age = clock.live ? clock.now - step.at : Infinity
       const pop = still || age > PULSE_MS ? 1 : Math.min(1, age / 200) * (1 + 0.8 * Math.exp(-age / 200))
-      const edge = clock.live ? clamp(px / 40) : 1
+      // Pulses fade only where they are about to leave.
+      const edge = scrolls ? clamp(px / 40) : 1
 
       ctx.fillStyle = failed ? ink.warm : age < PULSE_MS ? ink.strong : ink.line
-      ctx.globalAlpha = edge * (clock.live ? 0.5 + 0.5 * Math.exp(-age / 20_000) : 0.8)
+      ctx.globalAlpha = edge * (clock.live ? 0.75 + 0.25 * Math.exp(-age / 20_000) : 0.85)
       paintPulse(ctx, px, y, stepHeight(step.tool) * pop)
     }
 

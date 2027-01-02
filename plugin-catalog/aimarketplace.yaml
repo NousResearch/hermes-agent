@@ -1,7 +1,7 @@
 name: aimarketplace
 title: AI Marketplace
 repo: https://github.com/AIMarketplaceCloud/hermes-provider-aimarketplace
-sha: "0762e564e7fabc78b5a97c4a9e6fba734969d17b"
+sha: "e506ad12053d727545a6aa859804439f14d732b6"
 description: >-
   AI Marketplace as a Hermes model provider over the OpenAI-compatible Chat Completions API:
   ordinary and abliterated open-weights models (DeepSeek, GLM, Kimi, Qwen, MiniMax) with one key.

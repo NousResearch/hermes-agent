@@ -66,6 +66,17 @@ def _parse_tool_args(raw: Any) -> Any:
         return {}
 
 
+def _object_tool_inputs(blocks: list[Any]) -> list[Any]:
+    """Outbound guard: ``tool_use.input`` must be an object, and a stored one that is not (``"oops"``,
+    ``[1]``, ``null``) would be replayed on every later turn and make the provider reject each one.
+    Applied once to the finished assistant turn, whichever carrier (ordered sidecar, unmatched
+    ordered block, pre-shaped content, ``tool_calls``) produced the block."""
+    for b in blocks:
+        if isinstance(b, dict) and b.get("type") == "tool_use" and not isinstance(b.get("input"), dict):
+            b["input"] = {}
+    return blocks
+
+
 def _strip_thinking(blocks: list[Any]) -> list[Any]:
     return [b for b in blocks if _block_type(b) not in _THINKING_TYPES]
 
@@ -427,7 +438,7 @@ def _convert_assistant_message(m: dict[str, Any]) -> dict[str, Any]:
     content = m.get("content", "")
     ordered, blocks = assistant_replay_carrier(m)
     if ordered:
-        return {"role": "assistant", "content": blocks}
+        return {"role": "assistant", "content": _object_tool_inputs(blocks)}
     # Blank text blocks are dropped; a cache marker riding on one is relocated onto the last
     # surviving cacheable block (prompt_caching sets cache_control on content[-1], which may be
     # exactly the blank block).
@@ -457,7 +468,7 @@ def _convert_assistant_message(m: dict[str, Any]) -> dict[str, Any]:
     effective = blocks or [_text_block(_EMPTY_TEXT_PLACEHOLDER)]
     _apply_assistant_cache_control_to_last_cacheable_block(effective, relocated_cc)
     _apply_assistant_cache_control_to_last_cacheable_block(effective, m.get("cache_control"))
-    return {"role": "assistant", "content": effective}
+    return {"role": "assistant", "content": _object_tool_inputs(effective) if isinstance(effective, list) else effective}
 
 
 def _tool_result_content(m: dict[str, Any]) -> Any:

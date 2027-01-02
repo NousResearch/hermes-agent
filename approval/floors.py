@@ -19,7 +19,7 @@ from approval.detection.ansi_c import expand_ansi_c_quotes
 from utils import unlink_files_older_than
 from approval.detection.deny_projection import _deny_projection_variants
 from approval.detection.git_discard import (
-    CHECKOUT_DESCRIPTION, FORCE_PUSH_DESCRIPTIONS, MIRROR_DESCRIPTION, SWITCH_DESCRIPTION, git_discard_findings)
+    CHECKOUT_DESCRIPTION, FORCE_PUSH_DESCRIPTIONS, MIRROR_DESCRIPTION, REMOTE_DELETIONS, SWITCH_DESCRIPTION, git_discard_findings)
 from approval.detection.patterns import (
     _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants,
     detect_content_rule_keys)
@@ -134,7 +134,7 @@ _RECOVERY_STEPS = (
 
 
 def _discards(command: str) -> dict[str, bool]:
-    """:func:`git_discard_findings` of a *command* found to push by --mirror or --prune."""
+    """:func:`git_discard_findings` of a *command* found to delete remote branches."""
     try:
         with _parser_budget.parser_budget(command):
             return git_discard_findings(command) or {MIRROR_DESCRIPTION: False}
@@ -143,7 +143,7 @@ def _discards(command: str) -> dict[str, bool]:
 
 
 def _mirror_push_keys(command: str, permanently_approved) -> list[str]:
-    """The approval keys of a *command* whose first finding is a mirror or prune push. A force push, checkout or
+    """The approval keys of a *command* whose first finding is a push that deletes branches. A force push, checkout or
     switch beside it needs its own. The ``command_allowlist`` entry for `git push --all/--mirror` already names
     mirroring, so it covers a push by --mirror; only the permanent entry does, and never for --prune."""
     discards = _discards(command)
@@ -153,13 +153,13 @@ def _mirror_push_keys(command: str, permanently_approved) -> list[str]:
 
 
 def _allowlist_advice(command: str, keys: list[str], permanently_approved, *, remote_writes: bool) -> str:
-    """The ``command_allowlist`` entries that let an unattended job run a refused forced checkout, mirror or prune
+    """The ``command_allowlist`` entries that let an unattended job run a refused forced checkout or branch-deleting
     push and nothing else, or "" when *keys*, the approvals it lacks, hold anything else. With *remote_writes* the
     push also has to pass that later check, so its entries are named at once."""
     if keys == [CHECKOUT_DESCRIPTION]:
         return f" To allow only forced checkouts, add '{keys[0]}' to command_allowlist in config.yaml."
-    if MIRROR_DESCRIPTION not in keys or not {
-            MIRROR_DESCRIPTION, CHECKOUT_DESCRIPTION, SWITCH_DESCRIPTION, *FORCE_PUSH_DESCRIPTIONS}.issuperset(keys):
+    if not set(REMOTE_DELETIONS).intersection(keys) or not {
+            *REMOTE_DELETIONS, CHECKOUT_DESCRIPTION, SWITCH_DESCRIPTION, *FORCE_PUSH_DESCRIPTIONS}.issuperset(keys):
         return ""
     entries = [GIT_PUSH_ALL_DESCRIPTION if key == MIRROR_DESCRIPTION and _discards(command)[key] else key for key in keys]
     writes = detect_remote_writes(command) if remote_writes else []

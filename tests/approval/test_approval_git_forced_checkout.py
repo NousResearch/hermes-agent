@@ -1,7 +1,7 @@
 """Git commands that destroy like ``reset --hard`` / ``push --force`` ask like them.
 
 ``git checkout --force`` and ``git switch --discard-changes`` throw away uncommitted edits, and
-``git push --mirror`` / ``--prune`` delete every remote branch missing locally. The everyday
+``git push --mirror`` / ``--prune`` / ``--delete`` delete remote branches. The everyday
 spellings next to them, rehearsals, and text that only mentions them never ask.
 """
 
@@ -14,6 +14,7 @@ from hermes_cli.approvals_test import evaluate_command
 
 CHECKOUT = "git checkout --force (discards uncommitted changes)"
 MIRROR = "git push --mirror/--prune (deletes remote branches missing locally)"
+DELETE = "git push --delete (deletes a remote branch or tag)"
 FORCE = "git force push (rewrites remote history)"
 SWITCH = "git switch --discard-changes (discards uncommitted changes)"
 PUSH_ALL = "git push --all/--mirror (includes the default branch)"
@@ -35,12 +36,25 @@ def cron(monkeypatch):
     "git push origin --mirr",
     "git push --prune origin 'refs/heads/*'",
     "git fetch && git push origin --prune",
+    "git push origin --delete old",
+    "git push --dele origin old",
+    "git push -d origin old",
+    "git push -qd origin old",
+    "git push origin :old",
+    "git push --push-opt --dry-run origin :old",
+    "git push origin main ':refs/tags/v1'",
+    "git push -- origin :old",
+    "git push origin :old --no-delete",
+    "git -C /r -c user.name=x --no-pager push origin --delete old",
+    "git --git-dir /r/.git push origin :old",
+    "ssh host 'cd app && git push origin -d old'",
     "git checkout -f",
     "git checkout '--force' main",
     "git checkout main -qf",
     "git -C \"/my repo\" checkout -f main",
     "cd /r && git switch main --discard-changes",
     "git --no-pager switch -f main",
+    "git switch --force main",
     "timeout 60 sudo -nu app git checkout -f",
     "ssh host 'cd app && git checkout -f'",
     "ssh host <<'EOF'\ncd app\ngit checkout -f\nEOF",
@@ -80,6 +94,20 @@ def test_destructive_git_forms_ask(command):
     "git push -vn --prune origin",
     "git push --prune --no-prune origin",
     "git push -o --prune origin main",
+    "git push --dry-run origin --delete old",
+    "git push -nd origin old",
+    "git push -n origin :old",
+    "git push -d --no-delete origin topic",
+    "git push -o :old origin topic",
+    "git push --push-opt :old origin topic",
+    "git push -od origin topic",
+    "git push origin :",
+    "git push origin topic:topic HEAD:refs/heads/x",
+    "git push --dry-run origin -- topic",
+    "git push origin topic && git branch -d old",
+    "git checkout -d main",
+    "git checkout :/fix",
+    "git commit -m 'git push origin --delete old'",
     "git push origin main # --prune old refs",
     "git fetch --all --prune",
     "git checkout -bf",
@@ -132,6 +160,22 @@ def test_a_saved_prune_approval_does_not_cover_the_force_in_the_same_push(cron):
     gate.load_permanent({FORCE})
     assert MIRROR in check_all_command_guards(command, "local")["message"]
     gate.load_permanent({MIRROR, FORCE})
+    assert check_all_command_guards(command, "local")["approved"] is True
+
+
+@pytest.mark.parametrize("command, other", [
+    ("git push --force origin topic :old", FORCE),
+    ("git push origin +:old", FORCE),
+    ("git push --prune origin :old", MIRROR),
+    ("git push origin -d old && git checkout -f main", CHECKOUT),
+])
+def test_deleting_a_branch_and_what_comes_with_it_each_need_their_entry(command, other, cron):
+    for saved, missing in ((DELETE, other), (other, DELETE)):
+        gate._permanent_approved.clear()
+        gate.load_permanent({saved})
+        refused = check_all_command_guards(command, "local")
+        assert refused["approved"] is False and missing in refused["message"] and saved not in refused["message"]
+    gate.load_permanent({DELETE, other})
     assert check_all_command_guards(command, "local")["approved"] is True
 
 
@@ -199,6 +243,8 @@ def test_what_a_mirror_push_comes_with_needs_only_its_own_entry(context, verdict
 @pytest.mark.parametrize("command, saved, entries", [
     ("git push --mirror backup", (), (PUSH_ALL,)),
     ("git push --prune backup", (), (MIRROR,)),
+    ("cd r && git push origin --delete old", (), (DELETE,)),
+    ("git push origin :old", (), (DELETE,)),
     ("git push --prune backup", (PUSH_ALL,), (MIRROR,)),
     ("git push --force --prune backup topic", (), (MIRROR, FORCE)),
     ("git push --mirror backup && git switch -f main", (), (PUSH_ALL, SWITCH)),
@@ -218,6 +264,13 @@ def test_a_cron_refusal_names_every_entry_a_mirror_and_prune_push_needs(cron):
     command = "git push --mirror --prune backup"
     assert f"add '{MIRROR}' and '{PUSH_ALL}' to" in check_all_command_guards(command, "local")["message"]
     gate.load_permanent({MIRROR, PUSH_ALL})
+    assert check_all_command_guards(command, "local")["approved"] is True
+
+
+def test_a_cron_refusal_names_every_entry_deleting_main_needs(cron):
+    command, default_branch = "git push origin --delete main", "git push to main/master (default branch)"
+    assert f"add '{DELETE}' and '{default_branch}' to" in check_all_command_guards(command, "local")["message"]
+    gate.load_permanent({DELETE, default_branch})
     assert check_all_command_guards(command, "local")["approved"] is True
 
 
@@ -242,7 +295,8 @@ def test_a_cron_refusal_names_the_entry_that_allows_only_forced_checkout(cron):
 
 
 @pytest.mark.parametrize("command, entry", [
-    ("cd repo && git checkout -f main", CHECKOUT), ("git switch --discard-changes main", SWITCH)])
+    ("cd repo && git checkout -f main", CHECKOUT), ("git switch --discard-changes main", SWITCH),
+    ("git push origin --delete old", DELETE)])
 def test_the_dry_run_agrees_with_a_job_whose_entry_is_saved(command, entry, verdict):
     assert not verdict(command, "test") and not verdict(command, "HERMES_CRON_SESSION")
     gate.load_permanent({entry})

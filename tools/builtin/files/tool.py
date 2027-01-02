@@ -124,12 +124,18 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
     if not isinstance(total_lines, int) or next_offset <= total_lines:
         result_dict["next_offset"] = next_offset
         result_dict["hint"] += f" Use offset={next_offset} to continue."
+    clipped = result_dict.pop("clipped_lines", None) or {}
     # A newline exactly at the boundary means the first line fit in full.
     if len(content) > max_chars and content.find("\n", 0, max_chars + 1) == -1:
         result_dict["truncated_lines"] = True
+        gutter = len(f"{offset}|")
+        cut = clipped.setdefault(offset, {"shown": max_chars, "length": len(content.split("\n", 1)[0]) - gutter})
+        cut["shown"] = min(cut["shown"], max(0, len(trimmed) - gutter))
         result_dict["hint"] += (
             " Note: the first line alone exceeded the budget and was "
             "clamped mid-line; its remainder is not retrievable via offset.")
+    if clipped := {line: cut for line, cut in clipped.items() if line < next_offset}:  # lines still on the page
+        result_dict["clipped_lines"] = clipped
     return trimmed
 
 
@@ -550,15 +556,16 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     end_line = offset + limit - 1
     # A blank final row is part of the page, not a string terminator.
     cut_lines: dict[int, str] = {}
-    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset, cut_lines)
+    numbered, clipped = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset, cut_lines)
     result_dict = {
         "content": numbered,
         "total_lines": total_lines,
         "file_size": binary.file_size,
         "truncated": total_lines > end_line,
         "extracted_document": True}
-    if truncated_lines:  # clipped rows are not recoverable by paging; say so like the plain read path
+    if clipped:  # clipped rows are not recoverable by paging; say so like the plain read path
         result_dict["truncated_lines"] = True
+        result_dict["clipped_lines"] = clipped
     if wrapped:  # the archive file itself is byte-exact; only this view splits its long lines
         result_dict["long_lines_wrapped_at"] = wrap_width
     if result_dict["truncated"]:
@@ -577,7 +584,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read(),
                                        offset=offset, limit=limit, total_lines=total_lines))
     if (offset == 1 and not result_dict["truncated"] and not redacted
-            and not truncated_lines and not result_dict.get("truncated_lines")):
+            and not clipped and not result_dict.get("truncated_lines")):
         # SQLite gets UNKNOWN: hashing opens and closes a descriptor, which drops this
         # process's own locks on a database it has open (#162877).
         resolved_str = str(_resolved)

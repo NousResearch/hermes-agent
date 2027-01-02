@@ -67,6 +67,7 @@ from agent.compaction.conversation_compression import (
     COMPACTION_DONE_STATUS,
     COMPACTION_STATUS,
     COMPACTION_STATUS_MARKER,
+    COMPACTION_UNCHANGED_STATUS,
     CompressionCommitFence,
 )
 from agent.compaction.persistence.locks import (
@@ -321,8 +322,8 @@ def _scenario_config(srv: FakeLLMServer, scenario: str) -> str:
 def test_compress_context_reports_one_lifecycle(_llm: FakeLLMServer, scenario: str) -> None:
     """``_compress_context`` announces "Compacting context" before any work (the summariser feasibility probe and
     the summary call included) and retires it exactly once: ``compacted`` after a commit, a lock skip or a
-    feasibility refusal (which still raises); never after an aborted summary. A rebuilt prompt byte-equal to the
-    cached one keeps the cached object; a drifted one is replaced by the rebuild."""
+    feasibility refusal (which still raises); an aborted summary closes with the unchanged text. A rebuilt
+    prompt byte-equal to the cached one keeps the cached object; a drifted one is replaced by the rebuild."""
     _drain_pool()
     _configure(_llm, _scenario_config(_llm, scenario))
     events: list = []
@@ -351,7 +352,8 @@ def test_compress_context_reports_one_lifecycle(_llm: FakeLLMServer, scenario: s
             assert kinds == ["lifecycle", "warn", "compacted"], events
         elif scenario == "summary_aborts":
             assert out is messages and prompt == cached
-            assert kinds[-1] == "warn" and "summary" in kinds and set(kinds[1:-1]) == {"summary"}, events
+            assert kinds[-2:] == ["warn", "compacted"] and set(kinds[1:-2]) == {"summary"}, events
+            assert events[-1] == ("compacted", COMPACTION_UNCHANGED_STATUS), "closes without claiming success"
         else:
             assert len(out) < len(messages) and events[-1] == ("compacted", COMPACTION_DONE_STATUS)
             if scenario == "summariser_clamps":
@@ -363,7 +365,7 @@ def test_compress_context_reports_one_lifecycle(_llm: FakeLLMServer, scenario: s
                 assert prompt == cached and prompt != "a stale prompt"
             else:
                 assert prompt is cached and agent._cached_system_prompt is cached  # the same object, not a copy
-        assert kinds.count("compacted") == (0 if scenario == "summary_aborts" else 1)
+        assert kinds.count("compacted") == 1
 
 
 # -- 4. automatic compaction status follows the engine ---------------------------------------------------------

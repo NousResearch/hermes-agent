@@ -26,6 +26,21 @@ Only **one** project context type is loaded per session (first match wins): `.he
 If an `AGENTS.override.md` exists next to an `AGENTS.md`, the override is loaded **instead of** the committed file — keep a personal (usually gitignored) `AGENTS.override.md` when you want different instructions than the ones checked into the repo, without editing the tracked `AGENTS.md`.
 :::
 
+## Imports in .hermes.md / HERMES.md
+
+A line in `.hermes.md` / `HERMES.md` that is exactly `@<path>` (no leading spaces) is replaced by that file's contents, the same line syntax as Claude Code's `CLAUDE.md` imports. Use it to keep instructions in one place (for example an existing `CLAUDE.md` or a `docs/conventions.md`) instead of copying them into `HERMES.md`:
+
+```markdown
+# Project kernel
+@CLAUDE.md
+@docs/conventions.md
+```
+
+- Paths are relative to the `HERMES.md` file's directory, or absolute (`~` expands).
+- The target must resolve inside the project (the git root, or the working directory without one) and pass the same read deny-list as other context files; anything else is refused.
+- Imports are expanded **one level** deep: an `@` line inside an imported file stays a literal pointer.
+- A refused, missing or empty target leaves a one-line notice in its place. Each import is scanned for prompt injection separately, and the combined result is still subject to the size limit below.
+
 ## AGENTS.md
 
 `AGENTS.md` is the primary project context file. It tells the agent how your project is structured, what conventions to follow, and any special instructions.

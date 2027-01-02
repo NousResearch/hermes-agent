@@ -28,6 +28,7 @@ from hermes_constants import (
 from home_retirement import per_home
 
 from agent.cache_bounds import publish_lru
+from agent.hermes_md_imports import expand_imports
 from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
@@ -1907,10 +1908,15 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
 
 
 def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
-    """.hermes.md / HERMES.md — nearest match walking up to the git root."""
+    """.hermes.md / HERMES.md — nearest match walking up to the git root; ``@path`` lines are imported."""
     for label, path, content in _hermes_md_candidates(cwd_path):
         if content:
-            return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
+            root = _project_root(cwd_path, path.parent)
+            def read(target: Path) -> Optional[str]:
+                body = _read_context_file(target, root)
+                return body and _scan_context_content(_strip_yaml_frontmatter(body), target.name)
+            content = expand_imports(_strip_yaml_frontmatter(content), path.parent, read)
+            return _context_section(content, label, ".hermes.md", path, context_length)
     return ""
 
 

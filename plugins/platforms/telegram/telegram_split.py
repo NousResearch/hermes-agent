@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from gateway.platforms.helpers import apply_markdown_rules
+
 # Telegram's ``sendDocument`` cap is 50 MB; keep each reply file well inside it.
 REPLY_FILE_MAX_BYTES = 45 * 1024 * 1024
 
@@ -89,9 +91,10 @@ def quotable_text(text: str, *, mdv2: bool = False) -> str:
 def _strip_mdv2(text: str) -> str:
     """Strip MarkdownV2 escapes and formatting markers for the plain-text fallback."""
     cleaned = re.sub(r'\\([_*\[\]()~`>#\+\-=|{}.!\\])', r'\1', text)  # escape backslashes
-    cleaned = re.sub(r'\*\*([^*]+)\*\*', r'\1', cleaned)  # **bold** BEFORE MarkdownV2 *bold*
-    cleaned = re.sub(r'\*([^*]+)\*', r'\1', cleaned)
-    cleaned = re.sub(r'(?<!\w)_([^_]+)_(?!\w)', r'\1', cleaned)  # italic; word-bounded so snake_case survives
-    cleaned = re.sub(r'~([^~]+)~', r'\1', cleaned)  # strikethrough
-    cleaned = re.sub(r'\|\|([^|]+)\|\|', r'\1', cleaned)  # spoiler
-    return cleaned
+    return apply_markdown_rules(cleaned, [
+        (r'\*\*([^*]+)\*\*', r'\1'),  # **bold** BEFORE MarkdownV2 *bold*
+        (r'\*([^*]+)\*', r'\1'),
+        (r'(?<!\w)_([^_]+)_(?!\w)', r'\1'),  # italic; word-bounded so snake_case survives
+        (r'~([^~]+)~', r'\1'),  # strikethrough
+        (r'\|\|([^|]+)\|\|', r'\1'),  # spoiler
+    ])

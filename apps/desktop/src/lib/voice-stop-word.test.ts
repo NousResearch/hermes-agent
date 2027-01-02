@@ -178,6 +178,17 @@ describe('isVoiceStatusQuestion', () => {
     }
   })
 
+  it('keeps a request a request beside all those questions (HADESK-1410)', () => {
+    for (const said of ['好的，改成星期三', '还要多久才能到机场？', '수요일로 바꿔줘']) {
+      expect(isVoiceStatusQuestion(said)).toBe(false)
+      expect(isVoiceRequestWords(said)).toBe(true)
+    }
+
+    for (const said of ['job.status', '.gitignore', 'okay thanks, now change it to Wednesday']) {
+      expect(isVoiceStatusQuestion(said)).toBe(false)
+    }
+  })
+
   it('does not match a real request that shares the words (HADESK-1410)', () => {
     for (const phrase of [
       'Wie weit ist es bis Muir Woods?',
@@ -210,6 +221,38 @@ describe('isVoiceStatusQuestion', () => {
     expect(withoutStatusQuestions(said)).toBe('换成星期三。')
 
     expect(isVoiceStatusQuestion("Thanks. Swap Paris for Rome. How's it going?")).toBe(false)
+  })
+
+  it('matches everyday status questions in Japanese, Korean and Chinese (HADESK-1410)', () => {
+    for (const said of [
+      'あとどのくらいですか',
+      'まだかかりますか',
+      'もう終わりましたか',
+      '끝났나요?',
+      '다 됐어?',
+      '얼마나 남았어요',
+      '진행 상황 어때?'
+    ]) {
+      expect(isVoiceStatusQuestion(said)).toBe(true)
+      expect(isVoiceRequestWords(said)).toBe(false)
+      expect(withoutStatusQuestions(said)).toBe('')
+    }
+  })
+
+  it('matches a status question with no pause before it (HADESK-1410)', () => {
+    for (const said of ['好的，还要多久？', '好的还要多久', 'はい、まだかかる？', '还要多久？谢谢！']) {
+      expect(isVoiceStatusQuestion(said)).toBe(true)
+      expect(isVoiceRequestWords(said)).toBe(false)
+      expect(withoutStatusQuestions(said)).toBe('')
+    }
+  })
+
+  it('matches a status question that ends on a Chinese particle (HADESK-1410)', () => {
+    for (const said of ['还要多久呢？', '进度怎么样呢？', '好了没呀？']) {
+      expect(isVoiceStatusQuestion(said)).toBe(true)
+      expect(isVoiceRequestWords(said)).toBe(false)
+      expect(withoutStatusQuestions(said)).toBe('')
+    }
   })
 
   it('matches a status question said after a reaction or stray punctuation (HADESK-1410)', () => {
@@ -311,7 +354,13 @@ describe('isVoiceRequestWords', () => {
       'ありがとう',
       'ありがとうございます',
       '알겠습니다',
-      '감사합니다'
+      '감사합니다',
+      '좋아요',
+      '맞아요',
+      '承知いたしました',
+      'わかりましたよ',
+      '好的呀',
+      '知道了啊'
     ]) {
       expect(isVoiceRequestWords(said)).toBe(false)
     }

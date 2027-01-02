@@ -1,0 +1,24 @@
+name: grep-app
+repo: https://github.com/awdemos/hermes-grep-app
+sha: 8cf21de525f485a8d77478872151e5cfb0473b4e
+description: >-
+  Search code across ~1M public GitHub repositories through the public, keyless
+  grep.app JSON API: literal/pattern code search with language and repo
+  filters, returning file paths, match counts, grep.app URLs and
+  line-numbered code snippets. One tool (grep_app_search); no credentials,
+  no files written, no telemetry. Network: one HTTPS GET per call to
+  grep.app carrying your query text, via curl-cffi browser impersonation
+  (grep.app's Cloudflare bot gate rejects default Python/curl fingerprints);
+  a challenged or failed request surfaces as a clean tool error. Results are
+  public-repository code and should be treated as untrusted data.
+maintainer: awdemos
+tier: community
+category: tools
+docs_url: https://github.com/awdemos/hermes-grep-app#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: [grep_app_search]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

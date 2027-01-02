@@ -17,11 +17,14 @@ def requests_sent(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     sent = []
 
-    def convert(**request):
+    def convert(*, streaming=False, **request):
+        assert streaming == (request.get("output_format") == "pcm_24000")
         sent.append(request)
         return iter([b"ID3 audio"])
 
-    client = SimpleNamespace(text_to_speech=SimpleNamespace(convert=convert))
+    client = SimpleNamespace(text_to_speech=SimpleNamespace(
+        convert=convert, convert_as_stream=lambda **kw: convert(streaming=True, **kw),
+    ))
     monkeypatch.setattr(tts_tool, "_import_elevenlabs", lambda: lambda **_kw: client)
     monkeypatch.setattr(tts_tool, "_resolve_provider_key", lambda *_args: "key")
     return home, sent

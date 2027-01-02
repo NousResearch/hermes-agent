@@ -448,6 +448,20 @@ def settle_unrecovered_error(
             base_url=_base, model=_model, delivered=_delivered, current_turn_user_idx=current_turn_user_idx,
         ), _delivered))
 
+    # Egress guard: record this failure against the origin's breaker, then refuse
+    # the retry outright (no socket) when the breaker is Open or the rolling
+    # 60s budget is spent. Refusal routes into the same fallback/exhaustion
+    # path as running out of attempts — never a bare socket open.
+    from agent import egress_guard
+    _origin = egress_guard.origin_key(_base)
+    egress_guard.record_failure(_origin, network=egress_guard.is_network_error(api_error, status_code))
+    if retry_count < max_retries:
+        _guard_ok, _guard_why = egress_guard.guard_before_retry(_origin)
+        if not _guard_ok:
+            logger.warning("%segress guard refused retry for %s: %s — routing to fallback",
+                           agent.log_prefix, _origin, _guard_why)
+            agent._buffer_diagnostic_status(f"⛔ {_guard_why} — not retrying {_origin}.")
+            retry_count = max_retries
     # An attended session on the free model does not sit through a long cooldown: end the attempt
     # cycle now (fallback, else the reset time and the ways forward); the copy counts attempts made.
     attempts_made = min(retry_count, max_retries)

@@ -387,6 +387,20 @@ def reset_instant_from_message(message: str, *, now: Optional[float] = None) -> 
     return None
 
 
+def decorrelated_jitter_sleep(prev_sleep: float, *, base: float = 0.5, cap: float = 30.0) -> float:
+    """Decorrelated jitter: ``min(cap, uniform(base, prev * 3))``.
+
+    Unlike additive-jitter exponential backoff, the spread of possible waits
+    grows with the previous sample instead of with the attempt count, which
+    decorrelates N threads that failed in the same second better than lockstep
+    geometric steps do (#egress-storm). AWS Architecture Blog, "Exponential
+    Backoff And Jitter" — the "full jitter with decorrelation" variant.
+    ``prev_sleep`` seeds from the caller's last wait (or ``base`` on the first).
+    """
+    prev = max(float(prev_sleep or base), base)
+    return min(cap, random.uniform(base, prev * 3.0))
+
+
 def jittered_backoff(attempt: int, *, base_delay: float = 5.0, max_delay: float = 120.0, jitter_ratio: float = 0.5) -> float:
     """min(base * 2^(attempt-1), max_delay) + uniform jitter in
     [0, jitter_ratio * delay]. ``attempt`` is 1-based."""

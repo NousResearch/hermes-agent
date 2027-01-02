@@ -889,6 +889,16 @@ class PhotonAdapter(BasePlatformAdapter):
             except Exception as e:
                 if not self._inbound_running:
                     break
+                # Background freeze: hold the reconnect while any provider breaker
+                # is Open instead of hot-looping against a dying upstream.
+                try:
+                    from agent import egress_guard
+                    if egress_guard.any_breaker_open():
+                        logger.warning("[photon] provider breaker open — inbound reconnect paused %.0fs (background freeze)", 30.0)
+                        await asyncio.sleep(30.0)
+                        continue
+                except Exception:
+                    pass
                 logger.warning("[photon] inbound stream dropped (%s); reconnecting in %.1fs", e, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30.0)

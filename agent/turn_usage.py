@@ -651,6 +651,11 @@ def record_response_usage(
         prompt_tokens, completion_tokens, total_tokens,
         api_duration, _cache_pct, _ident, api_timing_field(agent),
     )
+    try:
+        from agent import egress_guard
+        egress_guard.record_success(egress_guard.origin_key(getattr(agent, "base_url", "")))
+    except Exception:
+        logger.debug("egress guard record_success failed (fail-open)", exc_info=True)
     # nous.anthropic_wire=auto: the session's wire is decided once, from a live first response (never historical receipts).
     if receipt_route is None and agent.session_api_calls == 1 and (agent.provider or "") == "nous":
         with suppress(Exception):

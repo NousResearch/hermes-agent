@@ -92,6 +92,15 @@ def perform_api_call(
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
     response = None
 
+    from agent import egress_guard
+    _origin = egress_guard.origin_key(getattr(agent, "base_url", ""))
+    if not egress_guard.breaker_allow(_origin):
+        # Breaker Open: refuse locally — no socket is opened. Plain ConnectionError
+        # (network class) so the standard error path routes to fallback/terminal.
+        _state = egress_guard.breaker_state(_origin)
+        logger.warning("egress guard refused API call to %s — circuit %s; no socket opened", _origin, _state)
+        raise ConnectionError(f"circuit open for origin {_origin} (egress guard); request not sent")
+
     def _verdict(action: str) -> ApiCallVerdict:
         return ApiCallVerdict(
             action=action, response=response, thinking_spinner=thinking_spinner,

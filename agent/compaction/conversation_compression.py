@@ -793,14 +793,14 @@ def _run_summary_dispatch(
             _clear_compression_cancelled_check_if_owner(agent.context_compressor, attempt_generation)
 
 
-def _rewrite_todo_row(message: dict, content: Any, snapshot: str = "") -> None:
-    """Rewrite a row the todo fold strips (or folds ``snapshot`` into). The rewrite drops ``api_content`` so stale
-    text cannot replay, but an in-flight restatement there is fresh and holds requests ``content`` lacks: give it
-    the same strip and fold instead (#178090)."""
+def _rewrite_todo_row(agent, message: dict, content: Any, snapshot: str = "") -> None:
+    """Drop stale sidecars but mirror the fold onto fresh in-flight requests absent from content (#178090)."""
+    from session_rules.persist_anchor import refresh_persist_user_anchor
     from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER
 
-    restated = message.get("api_content")
+    restated, previous = message.get("api_content"), message.get("content")
     _replace_message_content(message, content)
+    refresh_persist_user_anchor(agent, message, previous)
     if isinstance(restated, str) and _INFLIGHT_TASK_REPLAY_HEADER in restated:
         restated = _strip_stale_todo_snapshot(restated)
         message["api_content"] = f"{restated}\n\n{snapshot}" if restated and snapshot else restated or snapshot
@@ -824,14 +824,14 @@ def _drop_stale_todo_snapshot(agent: Any, compressed: list) -> None:
                 agent._repair_message_sequence(compressed)
         else:
             strip_stale_todo_snapshot_from_merge_prefix(message)
-            _rewrite_todo_row(message, stripped)
+            _rewrite_todo_row(agent, message, stripped)
             # No longer todo-only scaffolding; other synthetic flags stay authoritative and
             # _is_real_user_message() recomputes provenance from content + flags.
             message.pop("_todo_snapshot_synthetic", None)
         return
 
 
-def _merge_todo_snapshot_into_tail(compressed: list, todo_snapshot: str) -> bool:
+def _merge_todo_snapshot_into_tail(agent, compressed: list, todo_snapshot: str) -> bool:
     """Fold ``todo_snapshot`` into the trailing row when that is a REAL user message (no synthetic user/user pair) or
     an earlier snapshot. The old block is stripped first, so repeated compactions refresh rather than accumulate
     (#26981). Other scaffolding tails (continuation marker, summary handoff) must never absorb it: merging would
@@ -843,10 +843,10 @@ def _merge_todo_snapshot_into_tail(compressed: list, todo_snapshot: str) -> bool
     stripped = _strip_stale_todo_snapshot(tail.get("content"))
     if _is_real_user_message({**tail, "content": stripped}):
         appended = f"\n\n{todo_snapshot}" if isinstance(stripped, str) and stripped else todo_snapshot
-        _rewrite_todo_row(tail, _append_text_to_content(stripped, appended), todo_snapshot)
+        _rewrite_todo_row(agent, tail, _append_text_to_content(stripped, appended), todo_snapshot)
         return True
     if stripped != tail.get("content") and not _message_text({"role": "user", "content": stripped}).strip():
-        _rewrite_todo_row(tail, todo_snapshot, todo_snapshot)
+        _rewrite_todo_row(agent, tail, todo_snapshot, todo_snapshot)
         tail["_todo_snapshot_synthetic"] = True
         return True
     return False
@@ -871,7 +871,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         todo_snapshot = f"{todo_snapshot}\n\n{reload_notice}"
     # Closes the block, so the next strip keeps a user turn merged after it (#137652).
     todo_snapshot = close_todo_snapshot(todo_snapshot)
-    if not _merge_todo_snapshot_into_tail(compressed, todo_snapshot):
+    if not _merge_todo_snapshot_into_tail(agent, compressed, todo_snapshot):
         compressed.append({"role": "user", "content": todo_snapshot, "_todo_snapshot_synthetic": True})
 
 

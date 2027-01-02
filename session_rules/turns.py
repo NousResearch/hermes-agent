@@ -1657,7 +1657,7 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
     return collapsed, repairs
 
 
-def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
+def _merge_consecutive_users(messages: list[dict], agent=None) -> tuple[list[dict], int]:
     """Pass 3: merge consecutive plain-text user messages (no user input lost)."""
     def _plain_text(content: Any) -> bool:
         # never rewrite the persisted row around undecodable content
@@ -1673,6 +1673,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # A summary carrier followed by a new user row is a deliberate durable shape after
             # retry/rewind; never mutate the persisted carrier (sanitizers merge copies later).
             and split_user_originated_turn(prev)[0] is None
+            and split_user_originated_turn(msg)[0] is None
             # A /steer row that ended the previous run is already persisted; merging the next
             # prompt into it would rewrite it in place and re-break replay parity.
             and prev.get("display_kind") != STEER_DISPLAY_KIND
@@ -1686,14 +1687,8 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
-            # Which constituent text is whose, by uid (read before merge rewrites either dict).
-            from session_rules.turn_spans import constituents
-            layout = (constituents(prev, prev_content) if prev_content else []) + (
-                constituents(msg, new_content) if new_content else [])
-            if any(u for u, _ in layout):
-                prev[MERGED_TURN_SPANS] = layout
-            else:
-                prev.pop(MERGED_TURN_SPANS, None)
+            from session_rules.persist_anchor import record_merged_spans
+            record_merged_spans(prev, msg, prev_content, new_content)
             had_api_sidecar = "api_content" in prev
             # Read before the marker is popped below. An unpersisted turn folded in ends the claim:
             # the dict no longer stands for durable rows only.
@@ -1702,6 +1697,9 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             else:
                 prev.pop(MERGED_DURABLE_ROWS, None)
             prev["content"] = merged_content
+            if agent is not None:
+                from session_rules.persist_anchor import merged_persist_user_anchor
+                merged_persist_user_anchor(agent, prev, msg, prev_content)
             # The clean-text persist override must replace only the absorbed turn, never the
             # unanswered text before it; kept across replay passes (an empty turn absorbs too).
             if prev_content:
@@ -1722,7 +1720,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
 
 _COMMON_REPAIR_PASSES = (
     _merge_consecutive_assistants, drop_stray_tool_results, prune_unanswered_tool_calls,
-    order_tool_results_by_call, _merge_consecutive_users,
+    order_tool_results_by_call,
 )
 _SEQUENCE_REPAIR_PASSES = (project_partial_batches, *_COMMON_REPAIR_PASSES)
 _STORE_READ_REPAIR_PASSES = (project_store_read_batches, *_COMMON_REPAIR_PASSES)
@@ -1761,6 +1759,8 @@ def repair_message_sequence(agent, messages: list[dict], *, store_read: bool = F
     for repair_pass in (_STORE_READ_REPAIR_PASSES if store_read else _SEQUENCE_REPAIR_PASSES):
         current, made = repair_pass(current)
         repairs += made
+    current, made = _merge_consecutive_users(current, agent=agent)
+    repairs += made
     if repairs > 0:
         # Rewrite in place so persistence/return value/DB flush see the repaired sequence.
         messages[:] = current
@@ -1997,4 +1997,3 @@ def is_interrupted_fragment(row) -> bool:
         except ValueError:
             metadata = None
     return row.get("finish_reason") == "interrupted" or (isinstance(metadata, dict) and metadata.get("interrupted") is True)
-

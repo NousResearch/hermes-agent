@@ -158,3 +158,52 @@ async def test_disconnect_closes_runner_immediately_without_waiting_on_long_runn
     await _settle(adapter)
     assert cleaned == [True]
     assert adapter._runner is None
+
+
+@pytest.mark.asyncio
+async def test_persisted_running_and_pending_events_recover_after_interrupted_shutdown(tmp_path, monkeypatch):
+    from gateway.platforms.webhook_batch import BATCH_SPOOL_FILENAME, recover_pending_cron_batches
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+
+    started_runs = []
+    block_first_run = threading.Event()
+    first_entered = threading.Event()
+
+    def _execute(job_ref, extra_prompt=None):
+        started_runs.append(extra_prompt)
+        if len(started_runs) == 1:
+            first_entered.set()
+            block_first_run.wait(5)
+        return {"claimed": True, "success": True, "error": None}
+
+    adapter1, cli1 = _client({"window_seconds": 0.05})
+    with patch("tools.cronjob_tools.execute_job_for_event", side_effect=_execute):
+        async with cli1:
+            r1 = await _post(cli1, "d-1", 1)
+            assert r1[0] == 202
+            assert await asyncio.to_thread(first_entered.wait, 2.0)
+            r2 = await _post(cli1, "d-2", 2)
+            assert r2[0] == 202
+            await adapter1.disconnect()
+            for task in list(adapter1._batcher._running.values()):
+                task.cancel()
+            await asyncio.gather(*adapter1._batcher._running.values(), return_exceptions=True)
+
+    block_first_run.set()
+    spool_file = tmp_path / BATCH_SPOOL_FILENAME
+    assert spool_file.exists()
+    spooled = json.loads(spool_file.read_text(encoding="utf-8"))
+    assert [e["delivery_id"] for e in spooled["triage"]] == ["d-1", "d-2"]
+
+    adapter2, _ = _client({"window_seconds": 0.05})
+    with patch("tools.cronjob_tools.execute_job_for_event", side_effect=_execute):
+        count = await recover_pending_cron_batches(adapter2)
+        assert count == 2
+        await _settle(adapter2)
+
+    assert len(started_runs) == 2
+    assert "recovered after a gateway restart" in started_runs[1]
+    assert "issue 1" in started_runs[1] and "issue 2" in started_runs[1]
+    assert json.loads(spool_file.read_text(encoding="utf-8")) == {}

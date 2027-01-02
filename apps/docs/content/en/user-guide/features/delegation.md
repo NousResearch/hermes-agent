@@ -86,7 +86,7 @@ Keep schemas forgiving: require only the fields you will actually read. Tasks wi
 ## How Subagent Context Works
 
 :::warning[Critical: Subagents Know Nothing]
-Subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from the `goal` and `context` fields the parent agent populates when it calls `delegate_task`.
+Subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from what the parent agent puts in the `delegate_task` call: `goal`, `context`, and the results of the tasks named in `after` (below).
 :::
 
 One exception: when the parent has a resolved workspace directory, every subagent's system prompt embeds that workspace's **project context files** (`.hermes.md` > AGENTS.md chain > CLAUDE.md > `.cursorrules` — the same discovery and priority as the main agent's system prompt, each file capped at `context_file_max_chars` or 20,000 characters when that is unset; SOUL.md is excluded). Subagents working in a repo operate under the repo's own conventions without having to rediscover them.
@@ -111,6 +111,25 @@ delegate_task(
 ```
 
 The subagent's first message is your context followed by the goal. Its system prompt instructs it to complete the task and provide a structured summary of what it did, what it found, any files modified, and any issues encountered.
+
+### Start after: one task waits for another
+
+`after` names the tasks a task waits for: their numbers in the same call, counted from 0, or the `subagent_id` of a subagent that is still running. When all of them complete, the task starts at once with their results in its context. The parent does not have to take a turn in between.
+
+```python
+delegate_task(tasks=[
+    {"goal": "Build the exporter in src/export.py"},
+    {"goal": "Review the exporter; list concrete bugs", "after": ["0"]},
+    {"goal": "Fix what the review found",               "after": ["1"]},
+])
+```
+
+- The results arrive marked as another agent's report, with the checks Hermes recorded and the worktree, if there is one. They never count as your instructions. An oversized report is trimmed with a pointer to the whole text.
+- If a task fails, is stopped or does not finish, the tasks waiting for it never start, and their entries tell the parent why.
+- The parent still receives every result. With `delegation.independent_completions`, each group's result arrives when that group is done.
+- `action="list"` shows a waiting task as `waiting` with `waiting_for`. Stopping it, or stopping everything, cancels it. Waiting takes no concurrency slot, but waiting tasks do count toward the number of tasks one call may have.
+- A circle, an unknown name or a subagent that already finished refuses the call before anything starts.
+- Waiting tasks live in the running process: a restart ends them like any other unfinished subagent.
 
 ### Check receipts: what the subagent actually ran
 

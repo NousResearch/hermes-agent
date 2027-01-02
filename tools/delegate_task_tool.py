@@ -68,9 +68,9 @@ _DESCRIPTION_HEAD = (
     "- Mechanical multi-step work with no reasoning needed -> execute_code\n"
     "- A single tool call -> call the tool directly\n"
     "- Tasks needing user interaction -> subagents cannot ask questions\n"
-    "- Durable work that must survive this session -> cronjob or terminal(background=True, notify=True, "
-    "persist_on_release=True); /stop, /new, or process exit halts running subagents (whole tree); each returns an "
-    "'interrupted' completion with partial output.\n\n"
+    "- Work that must survive this session -> cronjob or terminal(background=True, notify=True, "
+    "persist_on_release=True); /stop, /new, or process exit halts the whole tree of subagents; each returns "
+    "'interrupted' with partial output.\n\n"
     "RULES:\n"
     "- Children know nothing of this conversation: pass everything needed via 'context', including any required "
     "output language, tone, or style (e.g. \"respond in Chinese\").\n"
@@ -144,7 +144,7 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                     "properties": {
                         "goal": _p(
                             "string",
-                            "What this subagent should accomplish. Be specific and self-contained.",
+                            "What this subagent should do. Be specific and self-contained.",
                         ),
                         "context": _p(
                             "string",
@@ -153,31 +153,34 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                         ),
                         "output_schema": _p(
                             "object",
-                            "JSON Schema this child's final answer must validate against (told to the "
-                            "child up front; parent validates with one bounded correction retry; result gains "
-                            "schema_valid, plus schema_errors on failure — the child's raw text is still returned "
-                            "as summary, never discarded). Keep it forgiving — require only fields you will read.",
+                            "JSON Schema this child's final answer must validate against (the child is told; one "
+                            "correction retry; result gains schema_valid, plus schema_errors on failure, and keeps "
+                            "the raw text). Keep it forgiving — require only fields you will read.",
                         ),
                         "images": _p(
                             "array",
                             "Images this child must SEE: local file paths or http(s) URLs — e.g. a "
-                            "screenshot the user sent, a design mock, a chart. Vision-capable children receive the "
-                            "pixels on their first turn; non-vision children get path hints for vision_analyze. Text "
-                            "files do NOT belong here — put paths in 'context' instead.",
+                            "screenshot the user sent, a design mock, a chart. Text files: put paths in 'context'.",
                             items={"type": "string"},
                             maxItems=_MAX_TASK_IMAGES,
+                        ),
+                        "after": _p(
+                            "array",
+                            "Start when these complete, with their results: task numbers in this call (from 0) or "
+                            "running subagent_ids.",
+                            items={"type": "string"},
                         ),
                         "group": _p(
                             "string",
                             "Result-delivery bucket. Tasks sharing a group return together in ONE message once all of "
                             "them finish; a task with its own group returns alone when it finishes. Does not order "
-                            "execution; if B needs A's output, dispatch B after A returns.",
+                            "execution; if B needs A's output, give B `after`.",
                         ),
                     },
                     "required": ["goal"],
                 },
                 "description": (
-                    "One entry per subagent; several run in parallel. The user sets the entry limit with "
+                    "One entry per subagent, run in parallel. The user sets the limit with "
                     "delegation.max_concurrent_children. Required when spawning."
                 ),
             },
@@ -185,20 +188,17 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
             # delegations always run in the background. Unadvertised; do not re-add.
             "action": _p(
                 "string",
-                "Live control of running children: "
-                "'list' = ids/goals/status/transcripts; 'steer' = queue "
-                "course-correction text into one child without stopping it; 'stop' = end one child "
-                "early (partial result still returns); 'continue' = give a FINISHED child a follow-up: "
-                "it resumes its own conversation and returns like a spawn. "
-                "Control actions return immediately; tasks are ignored unless spawning.",
+                "'list' = live children's ids/goals/status/transcripts; 'steer' = correct one child's course "
+                "without stopping it; 'stop' = end one early (partial result still returns); 'continue' = give a "
+                "FINISHED child a follow-up: it resumes its own conversation and returns like a spawn. "
+                "tasks are ignored unless spawning.",
                 enum=["spawn", "list", "steer", "stop", "continue"], default="spawn",
             ),
-            "subagent_id": _p("string", "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list')."),
+            "subagent_id": _p("string", "For steer/stop/continue (from the spawn response or 'list')."),
             "message": _p(
                 "string",
-                "Required for action='steer': the course correction, delivered to the child as a user "
-                "message after its current tool calls. Be directive and specific. "
-                "For 'continue': the child's next instruction.",
+                "For 'steer': the correction, a user message after the child's current tool calls. Be directive and "
+                "specific. For 'continue': its next instruction.",
             ),
         },
         "required": [],

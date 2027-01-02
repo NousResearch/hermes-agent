@@ -30,6 +30,7 @@ from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
+from agent.subagents import after
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
@@ -795,6 +796,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
     if not err:
+        waits, err = after.resolve(task_list, parent_agent)
+    if not err:
         # One route per task from the active delegation provider (delegation.backend), or from credentials_cfg
         # (internal callers only, e.g. /review → auxiliary.review: a per-call routing owner shaped like the
         # delegation section, kept together with its fallback policy through child construction). Explicit-pin
@@ -846,6 +849,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     )
     if err:
         return tool_error(err)
+    after.attach(waits, task_list, children, refused)
     if admission is not None:  # from here on children may start: a lost reply must not respawn them
         try:
             admission.note_delegation(live_deleg_id)

@@ -15,6 +15,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
+from agent.subagents import after
 from agent.subagents.background import (
     ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child,
 )
@@ -151,6 +152,7 @@ def _release_unstarted_child(parent_agent: Any, child: Any, why: str, *, admissi
                    status="interrupted", summary=why, duration_seconds=0)
     release_unstarted(child, admission_failed=admission_failed)
     _forget_queued_subagent(getattr(child, "_subagent_id", None), child)
+    after.publish(child, {"status": "cancelled", "error": why, "not_started": True})
     _detach_child(parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
 
@@ -173,6 +175,25 @@ def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, t
     why = "Stopped while waiting for the batch's shared prompt cache"
     _release_unstarted_child(batch.parent_agent, child, why)
     return _fabricated_entry(i, "interrupted", why, child)
+
+def _start_child(batch: _Batch, unit_gate: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
+                 child: Any) -> dict[str, Any]:
+    """Run one child once the tasks it waits for completed and its cache group's first child is under way, and tell
+    the tasks waiting for it how it ended."""
+    gate = None if after.of(child) else unit_gate
+    entry: dict[str, Any] = {"status": "error", "error": "it crashed"}
+    try:
+        if why := after.wait(child):
+            from agent.subagents.spawn import _stopped_before_start
+            entry = _stopped_before_start(i, child, batch.parent_agent, why)
+        elif gate is None:
+            entry = batch.run_child(i, task, child)
+        else:
+            entry = _run_gated(batch, gate, honor_parent_interrupt, i, task, child)
+        return entry
+    finally:
+        after.publish(child, entry)
+
 
 def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool) -> None:
     """Run the batch's children in parallel, appending entries to ``results`` (sorted by task_index on return, one
@@ -227,8 +248,9 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
     try:
         from agent.subagents.config import _get_prefix_stagger_seconds
         from agent.subagents.prefix_gate import PrefixCacheGate
-        gate = PrefixCacheGate.for_children(batch.children, _get_prefix_stagger_seconds())
-        run = batch.run_child if gate is None else partial(_run_gated, batch, gate, honor_parent_interrupt)
+        # A child that waits for another (``after``) leads and follows nobody here: its source may be in this group.
+        gate = PrefixCacheGate.for_children([c for c in batch.children if not after.of(c[2])], _get_prefix_stagger_seconds())
+        run = partial(_start_child, batch, gate, honor_parent_interrupt)
         futures = {executor.submit(contextvars.copy_context().run, run, i, t, child): i for i, t, child in batch.children}
         pending = set(futures)
         while pending:
@@ -260,7 +282,7 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         batch = replace(batch, live_paths=[])
     results: list = []
     if len(batch.children) == 1:
-        results.append(batch.run_child(*batch.children[0]))
+        results.append(_start_child(batch, None, honor_parent_interrupt, *batch.children[0]))
         # A one-child unit has no join to wait on, but everything after the child returns — host-owned finalize,
         # transcript, manifest, then the durable write — is still owner-lifetime: record before any of it (#116000).
         _record_finished_child(batch, results[-1], honor_parent_interrupt)
@@ -430,6 +452,9 @@ def _batch_progress_token(children: list[tuple[int, Any]]) -> tuple:
     parts = []
     in_tool = False
     for i, c in children:
+        if after.pending_of(c):  # waiting is not being stuck: what it waits for has its own monitor
+            parts.append((0, None, time.time(), i))
+            continue
         try:
             summary = c.get_activity_summary()
             tool = summary.get("current_tool")
@@ -481,6 +506,8 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     if any(isinstance(s, str) and s for s in sids):
         payload["subagent_ids"] = sids
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
+    if waiting := {str(i): labels for i, _, c in running if (labels := after.pending_of(c))}:
+        payload["waiting"] = waiting
     if batch.refused:
         payload["refused"] = batch.refused
     if batch.live_paths and show_transcript_paths():
@@ -542,6 +569,17 @@ def _restore_parent_cancellation(unit: _Batch) -> None:
     for _, _, child in unit.children:
         _attach_child(unit.parent_agent, child)
 
+def _slot_waited_for(batch: _Batch) -> Optional[str]:
+    """The pool slot of a call whose tasks all wait for earlier calls: the one their source holds, so waiting takes none."""
+    from agent.subagents.background import _LIVE_STATES, _records, _records_lock
+    if not all(after.pending_of(child) for _, _, child in batch.children):
+        return None
+    sources = {key for _, _, child in batch.children for key in after.sources_key(child)}
+    with _records_lock:
+        return next((r["slot_key"] for r in _records.values() if r.get("status") in _LIVE_STATES and any(
+            id(getattr(c, "_delegate_outcome", None)) in sources for c in r.get("_children") or ())), None)
+
+
 def _dispatch_background(batch: _Batch) -> str:
     """Dispatch the call as independent async units (see ``_units_of``) and return the tool result JSON. Every unit
     of one call shares ONE pool slot (``slot_key``), so grouping never changes capacity accounting. Falls back to
@@ -576,7 +614,7 @@ def _dispatch_background(batch: _Batch) -> str:
     # Call-wide goals: completion formatting indexes them by task_index.
     call = dict(goals=[task["goal"] for task in batch.task_list], context=batch.context,
                 toolsets=None,  # metadata for the completion block only; subagents inherit the parent's toolsets
-                role=batch.top_role, slot_key=units[0].unit_id, **routing)
+                role=batch.top_role, slot_key=_slot_waited_for(batch) or units[0].unit_id, **routing)
     fields = {unit.unit_id: _unit_fields(unit, unit.unit_id, call_task_indexes) for unit in units}
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []

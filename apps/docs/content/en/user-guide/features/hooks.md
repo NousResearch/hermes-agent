@@ -2131,7 +2131,7 @@ hooks:
   fail_closed_default: <bool>    # Optional; default false. Entries with no fail_closed of
                                  # their own inherit this (see "Fail-open vs fail-closed")
   <event_name>:                  # Must be in VALID_HOOKS
-    - matcher: "<regex>"         # Optional; used for pre_tool_call/on_tool_start/post_tool_call only
+    - matcher: "<regex>"         # Optional; used for pre_tool_call/on_tool_start/post_tool_call/transform_tool_result only
       command: "<shell command>" # Required; runs via shlex.split, shell=False
       timeout: <seconds>         # Optional; default 60, capped at 300
                                  # (async_rewake: default 3600, capped at 86400)
@@ -2211,6 +2211,10 @@ The same field is included by the shared outbound-webhook payload builder.
 // Keep the agent going at the verify gate (pre_verify); both shapes accepted:
 {"action": "continue", "message": "Run the formatter, then finish."}
 {"decision": "block",  "reason":  "Run the formatter, then finish."}
+
+// Replace the text for transform_tool_result / transform_terminal_output / transform_llm_output:
+"Rewritten text"                  // a JSON string literal, e.g. printf %s "$new" | jq -Rs .
+{"text": "Rewritten text"}        // or {"content": "..."}; empty or anything else keeps the original
 
 // Silent no-op — any empty / non-matching output is fine:
 ```

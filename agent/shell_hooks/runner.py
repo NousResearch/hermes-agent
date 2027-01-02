@@ -22,11 +22,11 @@ BLOCK_EXIT_CODE = 2
 _STDERR_LOG_LIMIT = 400  # log lines only; the agent reads a block reason up to the tool-result limit
 
 
-def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]]]:
+def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[str | dict[str, Any]]]:
     """Build the closure that ``invoke_hook()`` will call per firing."""
     approved = allowlist_entry_for(spec.event, spec.command)
 
-    def _callback(**kwargs: Any) -> Optional[dict[str, Any]]:
+    def _callback(**kwargs: Any) -> Optional[str | dict[str, Any]]:
         nonlocal approved
         from agent.safe_worker_policy import safe_worker_enabled
         from tools.context import host_feature_enabled
@@ -58,7 +58,7 @@ def _fail_closed_block(spec: ShellHookSpec, reason: str) -> dict[str, Any]:
 
 def _evaluate_result(
     spec: ShellHookSpec, r: dict[str, Any],
-) -> Optional[dict[str, Any]]:
+) -> Optional[str | dict[str, Any]]:
     """Turn a :func:`spawn.spawn_hook` diagnostic dict into the hook's contribution.
 
     Single place that encodes the failure semantics:

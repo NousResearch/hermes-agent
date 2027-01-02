@@ -310,10 +310,8 @@ def _cmd_test(args) -> None:
 
     specs = [s for s in shell_hooks.iter_configured_hooks(load_config()) if s.event == event]
     if for_tool:
-        specs = [
-            s for s in specs
-            if s.event not in {"pre_tool_call", "on_tool_start", "post_tool_call"} or s.matches_tool(for_tool)
-        ]
+        # A matcher survives parsing only on a tool-scoped event, so this is the runtime's own filter.
+        specs = [s for s in specs if s.matches_tool(for_tool)]
     if not specs:
         print(f"No shell hooks configured for event: {event}")
         if for_tool:
@@ -347,7 +345,7 @@ def _print_run_result(result: dict[str, Any]) -> None:
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
     parsed = result.get("parsed")
-    if parsed and "wake" in parsed:
+    if isinstance(parsed, dict) and "wake" in parsed:
         wake = parsed["wake"]
         print(f"      wake (async_rewake, exit 2): {_truncate(_shown(wake), 400) or '<no output>'}" if wake is not None
               else "      wake: <none; an async_rewake hook wakes its session only on exit 2>")

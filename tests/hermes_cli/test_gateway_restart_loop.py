@@ -8,6 +8,7 @@ Covers:
 
 import json
 import os
+import re
 from argparse import Namespace
 
 import pytest
@@ -1626,7 +1627,8 @@ class TestTerminalToolGatewayLifecycleGuardRemote:
             def execute(self, command, **kwargs):
                 calls.append(command)
                 if "head -c" in command and "/remote/workspace/remote.sh" in command:
-                    return {"output": "#!/usr/bin/env bash\nhermes gateway restart\n", "returncode": 0}
+                    begin, end = re.findall(r"__HERMES_SCRIPT_\w+", command)
+                    return {"output": f"{begin}#!/usr/bin/env bash\nhermes gateway restart\n{end}", "returncode": 0}
                 return {"output": "", "returncode": 0}
 
         fake_env = _RemoteEnv()
@@ -1636,7 +1638,7 @@ class TestTerminalToolGatewayLifecycleGuardRemote:
         result = json.loads(tt.terminal_tool(command=f"/bin/bash {script}"))
 
         assert result["exit_code"] == 1
-        assert "referenced script" in result["error"]
+        assert "referenced script cannot restart" in result["error"]
         assert any("head -c" in c for c in calls)
 
 

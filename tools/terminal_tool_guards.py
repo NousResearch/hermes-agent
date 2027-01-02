@@ -9,6 +9,7 @@ module re-imports every public helper so ``tools.terminal_tool.<name>``
 keeps resolving.
 """
 
+import base64
 import functools
 import json
 import logging
@@ -17,6 +18,7 @@ import re
 import shlex
 import stat
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -659,11 +661,51 @@ def trailing_amp_background_command(command: str) -> str | None:
     return stripped
 
 
+# The leading bytes of an `od -An -tx1` dump; whatever the backend adds after them is not part of it.
+_OD_BYTES_RE = re.compile(r"(?:\s+[0-9a-f]{2}\b)+")
+
+
+def _read_remote_part(env: Any, path: str, size: int, skip: Optional[int] = None) -> Optional[tuple[str, bool, bytes]]:
+    """``(text, complete, first_bytes)``: *size* bytes of the remote file at the quoted *path*, whether all
+    that was sent arrived, and the file's first bytes. None when it cannot be read. With *skip* the bytes
+    after the first *skip*, as base64: backends return decoded text, and a character can lie across a cut.
+
+    The output is not always the file alone: ssh and login-shell notices can come first, and the
+    Desktop app keeps only the last 1 MiB. So the text travels between two markers, and the first
+    bytes, which tell a binary, follow it as hex, where neither can touch them."""
+    from cron.script_reader import BINARY_MAGIC_BYTES  # health: allow PLC0415 -- the cron package loads the scheduler's job store
+
+    mark = f"__HERMES_SCRIPT_{uuid.uuid4().hex}"
+    begin, end = f"{mark}_BEGIN__", f"{mark}_END__"
+    read = f"head -c {size} < {path}"
+    if skip is not None:  # `|| :`: under pipefail, `head` closing the pipe early would fail the read
+        read = f"{{ tail -c +{skip + 1} < {path} || :; }} | head -c {size} | base64"
+    try:
+        result = env.execute(
+            f"printf %s {begin}; {read} && "
+            f"{{ printf %s {end}; od -An -tx1 -N{BINARY_MAGIC_BYTES} < {path}; :; }}")
+        if result.get("returncode", -1) != 0:
+            return None
+        _notices, begun, rest = result.get("output", "").rpartition(begin)
+    except Exception:
+        logger.warning("lifecycle guard could not read %s from the backend", path, exc_info=True)
+        return None
+    text, ended, dump = rest.partition(end)
+    first_bytes = _OD_BYTES_RE.match(dump)
+    return text, bool(begun and ended), bytes.fromhex(first_bytes.group()) if first_bytes else b""
+
+
 def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes: int) -> Optional[str]:
     """Best-effort script read: host filesystem first, then a bounded
-    ``env.execute('head -c ... < path')`` for remote backends. Binary content
-    (NUL byte) is not a script: feeding it to the guard tokenizes machine code
-    into bogus paths and crashes the scanner, so it yields None."""
+    ``env.execute('head -c ... < path')`` for remote backends. The remote text is
+    returned as read, NULs included: bash runs a script straight past them. A
+    compiled binary yields None. A script the backend cut is read again in two
+    halves. If one of them is missing too, what arrived comes back with its lines
+    before the first NUL padded over *max_bytes*, so the lifecycle guard refuses
+    it. A host file with a NUL yields None, because the guard already read it with
+    its own reader and found nothing to scan."""
+    from cron.script_reader import has_binary_magic  # health: allow PLC0415 -- the cron package loads the scheduler's job store
+
     if env is None:
         return None
     try:
@@ -683,14 +725,27 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     # pinned the gateway's tool thread for 30+ min on a shlex scan). One
     # byte over budget is enough for lifecycle_guard to fail closed. The
     # `< path` redirect keeps leading-dash paths out of argv.
+    if os.name == "nt":  # the guard's Path spells `/srv/x.sh` as `\\srv\\x.sh`; the backend's shell needs it back
+        script_path = script_path.replace("\\", "/")
+    path = shlex.quote(script_path)
+    read = _read_remote_part(env, path, max_bytes + 1)
+    if read is None:
+        return None
+    text, complete, first_bytes = read
+    if has_binary_magic(first_bytes):
+        return None
+    if complete:
+        return text
+    half = max_bytes // 2
+    parts = [_read_remote_part(env, path, half, 0), _read_remote_part(env, path, max_bytes + 1 - half, half)]
     try:
-        result = env.execute(f"head -c {max_bytes + 1} < {shlex.quote(script_path)}")
-        if result.get("returncode", -1) == 0:
-            output = result.get("output", "")
-            return None if output and "\x00" in output else output
-    except Exception:
-        pass
-    return None
+        halves = [base64.b64decode("".join(part[0].split()), validate=True) for part in parts if part and part[1]]
+    except ValueError:  # something else was printed into it
+        halves = []
+    if len(halves) == 2 and all(halves):  # an empty half: the backend has no `tail` or no `base64`
+        return b"".join(halves).decode("utf-8", errors="replace")
+    script, nul, data = text.partition("\x00")
+    return f"{script.ljust(max_bytes + 1)}\n{nul}{data}"
 
 
 def gateway_lifecycle_block(

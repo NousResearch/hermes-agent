@@ -283,6 +283,24 @@ def heredoc_body_spans(command: str) -> list[tuple[int, int]] | None:
     return spans
 
 
+def end_of_open_heredoc(command: str, position: int) -> int:
+    """The end of the heredoc that is open at the line start *position*, terminator line included.
+    *position* itself when none is open, or an opener before it cannot be parsed or is unterminated. An
+    open one counts only with a quoted delimiter: `$((1 << 3))` would run to the next line that is `3`."""
+    cursor = 0 if "<<" in command[:position] else position
+    while cursor < position:
+        command_end, specs, unknown_operator, _operators, _owner = _scan_heredoc_command_unit(command, cursor)
+        cursor = command_end + 1
+        if unknown_operator or cursor > position:
+            return position
+        for delimiter, strip_tabs, quoted, _opener in specs:
+            close_end = _find_heredoc_close(command, cursor, delimiter, strip_tabs, joins_continuations=not quoted)
+            if close_end is None or (close_end > position and not quoted):
+                return position
+            cursor = close_end
+    return cursor
+
+
 def _inert_heredoc_body_ranges(
         command: str, consumer_re: re.Pattern = _INERT_HEREDOC_CONSUMER_RE) -> list[tuple[int, int]]:
     """``(start, end)`` of every provably inert body incl. its terminator line (see module

@@ -31,6 +31,47 @@ def test_archive_refuses_pinned(monkeypatch, capsys):
     assert "hermes curator unpin" in out
 
 
+# ─── restore ────────────────────────────────────────────────────────────────
+
+
+def test_restore_prints_pin_hint_on_success(monkeypatch, capsys):
+    import hermes_cli.curator as curator_cli
+    from tools import skill_usage
+
+    called = []
+    monkeypatch.setattr(
+        skill_usage, "restore_skill",
+        lambda name: called.append(name) or (True, f"restored to /tmp/skills/{name}"),
+    )
+
+    rc = curator_cli._cmd_restore(_ns(skill="my-restored-skill"))
+    assert rc == 0
+    assert called == ["my-restored-skill"]
+    out = capsys.readouterr().out
+    assert "curator: restored to /tmp/skills/my-restored-skill" in out
+    assert (
+        "curator: activity clock anchored to now — `hermes curator pin my-restored-skill` "
+        "exempts it from future automatic archival"
+    ) in out
+
+
+def test_restore_omits_pin_hint_on_failure(monkeypatch, capsys):
+    import hermes_cli.curator as curator_cli
+    from tools import skill_usage
+
+    monkeypatch.setattr(
+        skill_usage, "restore_skill",
+        lambda name: (False, f"skill '{name}' not found in archive"),
+    )
+
+    rc = curator_cli._cmd_restore(_ns(skill="missing-skill"))
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "curator: skill 'missing-skill' not found in archive" in out
+    assert "hermes curator pin" not in out
+    assert "activity clock anchored" not in out
+
+
 # ─── purge ──────────────────────────────────────────────────────────────────
 
 

@@ -5,7 +5,7 @@
 # files, there is nothing to download and nothing replaces itself at runtime.
 name: skill-hint
 repo: https://github.com/kosmo888/skill-hint
-sha: "85384d1778926f811bf49f5c5d4f258453643204"   # tag v1.0.0
+sha: "3e3ca3b078e07eee07d9353736366588847f0833"   # tag v1.2.0
 description: "Local-first skill discovery: on each user turn it runs a BM25 query over the
   installed skill library and injects up to three candidate skill names, only when the match is
   confident — catches colloquial phrasing, shorthand and non-English wording that a
@@ -19,11 +19,11 @@ description: "Local-first skill discovery: on each user turn it runs a BM25 quer
 maintainer: kosmo888
 tier: community
 category: automation
-requires_hermes: ">=0.22.0"
+requires_hermes: ">=1.1.0"
 docs_url: https://github.com/kosmo888/skill-hint#readme
-version: "1.0.0"
+version: "1.2.0"
 title: "Skill Hint"
-image: https://raw.githubusercontent.com/kosmo888/skill-hint/85384d1778926f811bf49f5c5d4f258453643204/media/banner.png
+image: https://raw.githubusercontent.com/kosmo888/skill-hint/3e3ca3b078e07eee07d9353736366588847f0833/media/banner.png
 platforms: []
 capabilities:
   provides_tools: []

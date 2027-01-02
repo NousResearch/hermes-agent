@@ -866,11 +866,20 @@ class TestBlockedVerdict:
             mgr.evaluate_after_turn("Option A (recommended): eu. Option B: us. Which one?")
 
         with patch("hermes_cli.goals.manager.judge_goal") as judge:
-            decision = mgr.evaluate_after_turn("Understood.", user_message="x" * 3987)
+            decision = mgr.evaluate_after_turn("I now recommend option C.", user_message="x" * 3987)
         judge.assert_not_called()
         assert decision["should_continue"] is False
         assert decision["message"].startswith("Goal still paused. Send a short answer")
         assert mgr.state.status == "paused" and mgr.state.blocker_checks == 0
+
+        # Refusing the long reply must not leave the next reply pointing at the old recommendation.
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "not decided", False, None, False)) as judge:
+            GoalManager(session_id="over-limit-reply-sid").evaluate_after_turn("OK.", user_message="REC")
+        judge.assert_called_once()
+        evidence = judge.call_args.args[1]
+        assert "Option A (recommended)" not in evidence and evidence.endswith("REC")
+        assert "x" * 100 not in evidence
 
     @staticmethod
     def _paused_on_user(sid):

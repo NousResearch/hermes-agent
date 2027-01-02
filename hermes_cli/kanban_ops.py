@@ -200,14 +200,13 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
         if health_state["bad_ticks"] >= HEALTH_WINDOW:
             now = int(time.time())
             if now - health_state["last_warn_at"] >= 300:
+                kind, cause, advice = kbd.describe_stall([(kb.get_current_board(), res)])
                 held = kbd.describe_suppression([res])
                 held = f" Last tick held back: {held}." if held else ""
                 print(
                     f"[{_fmt_ts(now)}] WARN dispatcher stuck: ready queue non-empty for "
                     f"{health_state['bad_ticks']} consecutive ticks but 0 workers spawned "
-                    f"successfully.{held} Check profile health (venv, PATH, credentials) and `hermes "
-                    f"kanban list --status ready` / `hermes kanban list --status blocked` for "
-                    f"recent spawn_failed tasks.",
+                    f"successfully. {cause} ({kind}).{held} {advice}",
                     file=sys.stderr, flush=True,
                 )
                 health_state["last_warn_at"] = now

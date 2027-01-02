@@ -1,0 +1,39 @@
+name: dsgvo-anonymisierung
+title: DSGVO-Anonymisierung
+description: 'Anonymisiert Kunden-Exporte: Pseudonyme, Zugänge raus, Ergebnis geprüft.'
+maintainer: oliverhees
+tier: community
+category: work
+tags:
+- dsgvo
+- datenschutz
+- pii
+- anonymisierung
+- deutsch
+- kundenexport
+toolsets:
+- skills
+- file
+- terminal
+- code_execution
+- vision
+- clarify
+repo: https://github.com/oliverhees/hermes-dach-agents
+sha: 2bc5cabb7b91068a060a53302c5b8e673236acff
+subdir: agents/dsgvo-anonymisierung
+version: 1.0.0
+requires_hermes: '>=1.0'
+job: 'Ich mache aus Kunden-Exporten (Mbox, DOCX, WhatsApp, PDF) eine weitergabefähige Fassung: Pseudonyme statt Klarnamen, alle Zugangsdaten raus, Ergebnis maschinell nachgeprüft.'
+not_my_job: Ich lösche keine Quelldateien, versende nichts, und ich bin keine Rechtsberatung.
+instructions: Nenne mir den Pfad zu deinem Export und wie die Personen und die Firma heißen sollen. Ich frage nach, wenn etwas fehlt.
+starters:
+- label: Export anonymisieren
+  prompt: Ich habe einen Kunden-Export, den ich anonymisieren will. Frag mich nach dem Pfad und den Pseudonymen, dann leg los.
+- label: Was wird entfernt?
+  prompt: Erklär mir kurz, was du aus einem E-Mail-Export entfernst und was als Pseudonym stehen bleibt.
+- label: Ergebnis nachprüfen
+  prompt: Prüf meinen anonymisierten Ausgabeordner erneut auf Klarnamen, Zugangsdaten, IPs und UUIDs und zeig mir die Trefferzahlen.
+playbooks:
+- name: exporte-anonymisieren
+  title: Exporte anonymisieren
+  description: E-Mail-Mbox, DOCX/PDF-Notizen und WhatsApp-Chats pseudonymisieren, Zugangsdaten vollständig schwärzen und das Ergebnis maschinell nachprüfen.

@@ -168,8 +168,11 @@ def _resolve_skill_commands_project() -> Optional[str]:
     return str(root) if root is not None else None
 
 
-def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tuple[dict[str, Any], Path | None, str] | None:
-    """Load a skill by name/path and return (loaded_payload, skill_dir, display_name)."""
+def _load_skill_payload(
+    skill_identifier: str, task_id: str | None = None, platform: str | None = None,
+) -> tuple[dict[str, Any], Path | None, str] | None:
+    """Load a skill by name/path and return (loaded_payload, skill_dir, display_name). *platform*
+    scopes the disabled-skill check to the requesting session's platform; omitted keeps ambient."""
     if not can_read_skills():
         return None
     raw_identifier = (skill_identifier or "").strip()
@@ -179,7 +182,8 @@ def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tu
         from tools.skills_tool import _skills_dir, skill_view
         from agent.skill_utils import normalize_skill_lookup_name
         normalized = normalize_skill_lookup_name(raw_identifier)
-        loaded_skill = json.loads(skill_view(normalized, task_id=task_id, preprocess=False))
+        loaded_skill = json.loads(
+            skill_view(normalized, task_id=task_id, preprocess=False, platform=platform))
     except Exception:
         return None
     if not loaded_skill.get("success"):
@@ -1137,10 +1141,15 @@ def warm_auto_load_lookup() -> None:
 
 def build_auto_load_prompt(
     task_id: str | None = None, user_config: dict | None = None, home_override: Path | None = None,
+    platform: str | None = None,
 ) -> tuple[str, list[str], list[str]]:
     """Render ``skills.auto_load`` as fully loaded skill blocks for a new session; returns
     ``(prompt_text, loaded_names, missing)``. Missing and operator-disabled names are reported,
     never raised: a typo in config must not block session start on any surface.
+
+    *platform* scopes the disabled-skill filter to the requesting session's platform (normalized like
+    ``build_skills_system_prompt``); omitted or blank keeps the ambient ``HERMES_PLATFORM`` /
+    ``HERMES_SESSION_PLATFORM`` fallback.
 
     *home_override* makes home resolution EXPLICIT (same seam as ``build_skills_system_prompt``): the config,
     the disabled list and the ``<home>/skills`` lookup all resolve under that home, so a gateway build thread
@@ -1149,6 +1158,7 @@ def build_auto_load_prompt(
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     if not can_read_skills():
         return "", [], []
+    platform = (platform.strip().lower() if platform else "") or None
     home_token = set_hermes_home_override(str(home_override)) if home_override is not None else None
     try:
         auto_skills = resolve_auto_load_skills(user_config)
@@ -1156,11 +1166,11 @@ def build_auto_load_prompt(
             return "", [], []
         loaded_names, missing, _disabled, prompt_parts = _load_skill_blocks(
             auto_skills,
-            lambda identifier: _load_skill_payload(identifier, task_id=task_id),
+            lambda identifier: _load_skill_payload(identifier, task_id=task_id, platform=platform),
             lambda name: (f'[IMPORTANT: The "{name}" skill is auto-loaded via config (skills.auto_load). '
                           "Treat its instructions as active guidance for the duration of this session unless "
                           "the user overrides them.]"),
-            task_id, disabled_names=_disabled_skill_names(), disabled_as_missing=True,
+            task_id, disabled_names=_disabled_skill_names(platform), disabled_as_missing=True,
         )
         return "\n\n".join(prompt_parts), loaded_names, missing
     finally:

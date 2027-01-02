@@ -1294,6 +1294,7 @@ def build_skills_system_prompt(
     available_tools: set[str] | None = None, available_toolsets: set[str] | None = None,
     compact_categories: frozenset[str] | None = None, skills_dir_override: Path | None = None,
     include_gateway_guides: bool = False,
+    platform: str | None = None,
 ) -> str:
     """Compact skill index for the system prompt.
 
@@ -1304,6 +1305,7 @@ def build_skills_system_prompt(
     ContextVar would otherwise leak the default profile's skills into a bot's prompt.
     ``include_gateway_guides`` lists managed gateway guides; only a session that can reach the connector
     bridge sets it, because a guide names tools only the bridge reaches.
+    ``platform`` scopes filtering to the inspected session, falling back to ambient session hints when omitted.
     """
     if not can_read_skills():
         return ""
@@ -1320,7 +1322,8 @@ def build_skills_system_prompt(
         if not skills_dir.exists() and not extra_roots:
             return ""
         return _build_skills_system_prompt_inner(
-            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides)
+            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories,
+            include_gateway_guides=include_gateway_guides, platform=platform)
     finally:
         if _home_token is not None:
             reset_hermes_home_override(_home_token)
@@ -1514,9 +1517,10 @@ def _oneshot_prompt_variant() -> bool:
 def _build_skills_system_prompt_inner(
     skills_dir: Path, extra_roots: list[tuple[int, Path]], available_tools: set[str] | None,
     available_toolsets: set[str] | None, compact_categories: frozenset[str] | None, include_gateway_guides: bool = False,
+    platform: str | None = None,
 ) -> str:
     # The resolved platform is part of the key: per-platform disabled-skill lists need distinct cache entries.
-    _platform_hint = _current_session_platform_hint()
+    _platform_hint = (platform or _current_session_platform_hint()).strip().lower()
     disabled = get_disabled_skill_names(_platform_hint or None)
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.

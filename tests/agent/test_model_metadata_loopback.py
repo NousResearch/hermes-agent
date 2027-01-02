@@ -79,14 +79,34 @@ def _server(family, kind="ollama"):
         worker.join(timeout=3)
 
 
-@pytest.mark.parametrize("family,host", [(6, "localhost"), (6, "[::1]"), (4, "localhost"), (4, "127.0.0.1")])
-def test_localhost_metadata_reaches_the_listening_address_family(family, host, monkeypatch):
+@pytest.mark.parametrize(
+    "family,host,ipv4_only_dns",
+    [
+        (6, "localhost", False),
+        (6, "[::1]", False),
+        (4, "localhost", False),
+        (4, "127.0.0.1", False),
+        (6, "localhost", True),
+    ],
+)
+def test_localhost_metadata_reaches_the_listening_address_family(family, host, ipv4_only_dns, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,::1")
     monkeypatch.setenv("no_proxy", "localhost,127.0.0.1,::1")
+    if ipv4_only_dns:
+        getaddrinfo = socket.getaddrinfo
+
+        def ipv4_localhost(hostname, *args, **kwargs):
+            if hostname in ("localhost", b"localhost"):
+                hostname = "127.0.0.1"
+            return getaddrinfo(hostname, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", ipv4_localhost)
     with _server(family) as server:
         base_url = f"http://{host}:{server.server_address[1]}/v1"
+        # The fixture's reachability must not depend on how localhost resolves.
+        literal_host = "[::1]" if family == 6 else "127.0.0.1"
         with httpx.Client(timeout=3, trust_env=False) as client:
-            assert client.get(base_url + "/models").status_code == 200
+            assert client.get(f"http://{literal_host}:{server.server_address[1]}/v1/models").status_code == 200
         server.hits.clear()
         assert metadata.get_model_context_length(MODEL, base_url, provider="custom") == CONTEXT
         assert metadata.detect_local_server_type(base_url) == "ollama"

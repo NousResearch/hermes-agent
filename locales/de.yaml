@@ -56,6 +56,11 @@ approval:
     second_one: "{count} Sekunde"
     second_other: "{count} Sekunden"
 gateway:
+  archive:
+    detail: "Er verschwindet aus den Sitzungslisten und ein neuer Chat beginnt. Nichts wird gelöscht."
+    nothing: "Nichts zu archivieren: Dieser Chat ist leer."
+    archived: "Chat archiviert. Zum Wiederherstellen ausführen: `hermes sessions unarchive {session_id}`"
+    failed: "Dieser Chat konnte nicht archiviert werden: {error}"
   approval_expired: "⚠️ Genehmigung abgelaufen (Agent wartet nicht mehr). Bitten Sie den Agenten, es erneut zu versuchen."
   draining: "⏳ Warte auf {count} aktive(n) Agent(en) vor dem Neustart..."
   goal_cleared: "✓ Ziel gelöscht."
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ Eigene Antwort"
     prompt_expired: ⌛ Diese Abfrage wartet nicht mehr auf eine Antwort. Senden Sie Ihre Antwort als normale Nachricht.
 slash:
+  archive:
+    description: "Diesen Chat archivieren und einen neuen beginnen"
   folded:
     goal-add: "Zusätzliche Kriterien zum aktiven Ziel hinzufügen oder verwalten"
     model-runtime: "codex app-server-Runtime für OpenAI/Codex-Modelle umschalten"

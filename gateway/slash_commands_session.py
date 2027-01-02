@@ -424,6 +424,25 @@ class GatewaySessionCommandsMixin:
                       session_id=active_authority(self).logical_owner(_old_sid))
         return EphemeralReply(f"{body}{_tip_line}")
 
+    async def _handle_archive_command(self: Any, event: MessageEvent) -> str:
+        """/archive — archive this chat's conversation, then start a fresh one as /new does."""
+        from gateway.platforms.api_server_store import set_session_archived
+        entry = self.session_store._entries.get(self._session_key_for_source(event.source))
+        store = self.session_store._persistence_for_session_id(entry.session_id) if entry else None
+        record = await store.aio.sessions.get(entry.session_id) if store else None
+        if record is None or not record.message_count:
+            return t("gateway.archive.nothing")
+        # Archive first: a failure leaves the chat where it was.
+        try:
+            await set_session_archived(self, store, entry.session_id, True)
+        except Exception as exc:
+            logger.exception("/archive failed for %s", entry.session_id)
+            return t("gateway.archive.failed", error=exc)
+        event.replace_command("/new")  # text after /archive is not a title
+        fresh = await self._handle_reset_command(event)
+        # A plain reply: it names the way back, so it must not expire like /new's banner.
+        return f"{t('gateway.archive.archived', session_id=entry.session_id)}\n\n{getattr(fresh, 'text', fresh)}"
+
     async def _bind_topic_after_reset(self, source: SessionSource, new_entry) -> None:
         """/new's topic-binding write; best-effort, and nothing when a newer switch already took the topic."""
         try:

@@ -56,6 +56,11 @@ approval:
     second_one: "{count}초"
     second_other: "{count}초"
 gateway:
+  archive:
+    detail: "세션 목록에서 사라지고 새 채팅이 시작돼요. 삭제되는 것은 없어요."
+    nothing: "보관할 내용이 없어요. 이 채팅은 비어 있어요."
+    archived: "채팅을 보관했어요. 되돌리려면 다음을 실행하세요: `hermes sessions unarchive {session_id}`"
+    failed: "이 채팅을 보관하지 못했어요: {error}"
   approval_expired: "⚠️ 승인이 만료되었습니다 (에이전트가 더 이상 대기하지 않습니다). 에이전트에게 다시 시도하도록 요청하세요."
   draining: "⏳ 재시작 전에 활성 에이전트 {count}명을 정리하는 중..."
   goal_cleared: "✓ 목표가 삭제되었습니다."
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ 기타 (직접 입력)"
     prompt_expired: ⌛ 이 프롬프트는 더 이상 답변을 기다리지 않아요. 일반 메시지로 답변을 보내 주세요.
 slash:
+  archive:
+    description: "이 채팅을 보관하고 새 채팅 시작"
   folded:
     goal-add: "활성 목표에 추가 기준 추가 또는 관리"
     model-runtime: "OpenAI/Codex 모델용 codex app-server 런타임 전환"

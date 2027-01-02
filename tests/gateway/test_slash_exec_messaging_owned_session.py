@@ -491,3 +491,29 @@ async def test_a_viewer_of_a_chat_a_bot_wrote_in_sees_the_whole_help(owner):
             platform=Platform.TELEGRAM, chat_id=f"c-{is_bot}", chat_type="group", user_id="b", is_bot=is_bot))
         listed[is_bot] = (await owner.dispatch("slash.exec", session_id=ref.session_id, command="help"))["result"]["output"]
     assert listed[True] == listed[False]
+
+
+@pytest.mark.asyncio
+async def test_a_terminal_archive_of_a_messaging_chat_names_the_owning_chat(owner):
+    """``/archive`` in the CLI or TUI hid the chat while the app kept writing into it. The app's own
+    ``/archive`` moves the app along. The Desktop and mobile lists write ``sidebar``, which still archives."""
+    from tests.fixtures.storage_read import session_row
+    from tests.fixtures.storage_seed import seed_session
+
+    ref = _telegram(owner, chat_id='archived-chat')
+    store = owner.authority.persistence
+    if session_row(store, ref.session_id) is None:
+        seed_session(store, ref.session_id, 'telegram')
+
+    async def archive(operation):
+        return await owner.dispatch(
+            'session.mutate', session_id=ref.session_id, request_id=operation, operation=operation,
+            expected_revision=session_row(store, ref.session_id)['runtime_revision'], payload={'archived': True})
+
+    reply = await archive('archive')
+    assert ((reply.get('error') or {}).get('data') or {}).get('detail') == (
+        '/archive runs in the telegram chat that owns this session, not from this viewer'), reply
+    assert not session_row(store, ref.session_id)['archived']
+
+    assert 'result' in await archive('sidebar')
+    assert session_row(store, ref.session_id)['archived']

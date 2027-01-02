@@ -37,6 +37,14 @@ export const slashCmdCoreEn = {
       titleNew: 'Start a new session?',
       titleClear: 'Clear the current session?'
     },
+    archive: {
+      title: 'Archive this chat?',
+      detail: 'It leaves the session lists and a new chat starts. Nothing is deleted.',
+      confirm: 'Yes, archive it',
+      nothing: 'Nothing to archive: this chat is empty.',
+      // {0}=session id
+      archived: (id: string) => `Chat archived. To bring it back, run: hermes sessions unarchive ${id}`
+    },
     redraw: {
       done: 'ui redrawn'
     },

@@ -56,6 +56,11 @@ approval:
     second_one: "{count} 秒"
     second_other: "{count} 秒"
 gateway:
+  archive:
+    detail: "セッション一覧から消え、新しいチャットが始まります。何も削除されません。"
+    nothing: "アーカイブするものがありません。このチャットは空です。"
+    archived: "チャットをアーカイブしました。 元に戻すには次を実行: `hermes sessions unarchive {session_id}`"
+    failed: "このチャットをアーカイブできませんでした: {error}"
   approval_expired: "⚠️ 承認の有効期限が切れました（エージェントはもう待機していません）。エージェントに再試行を依頼してください。"
   draining: "⏳ 再起動前に {count} 個のアクティブエージェントの終了を待っています..."
   goal_cleared: "✓ 目標をクリアしました。"
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ その他（回答を入力）"
     prompt_expired: ⌛ このプロンプトはもう回答を待っていません。通常のメッセージとして返信を送ってください。
 slash:
+  archive:
+    description: "このチャットをアーカイブして新しく始める"
   folded:
     goal-add: "アクティブな目標に追加の条件を追加または管理"
     model-runtime: "OpenAI/Codex モデル向けの codex app-server ランタイムを切り替え"

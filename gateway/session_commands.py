@@ -32,7 +32,7 @@ _NONLOCAL_UNREADABLE = frozenset({'diff'})
 _UNLISTED_WRITE_VERBS = {'usage': ('reset',)}
 # Reads a viewer runs on a messaging-owned session against the route's existing entry.
 _ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
-_OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
+_OWNING_CHAT_COMMANDS = frozenset({'new', 'archive', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
                                    'queue', 'steer', 'resume', 'voice', 'rollback', 'bg', 'btw',
                                    'discard', 'save', 'agents'})
 _CONTROL_COMMANDS = frozenset({'title'})

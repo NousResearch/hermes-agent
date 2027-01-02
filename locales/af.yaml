@@ -56,6 +56,11 @@ approval:
     second_one: "{count} sekonde"
     second_other: "{count} sekondes"
 gateway:
+  archive:
+    detail: "Dit verdwyn uit die sessielyste en 'n nuwe klets begin. Niks word uitgevee nie."
+    nothing: "Niks om te argiveer nie: hierdie klets is leeg."
+    archived: "Klets geargiveer. Om dit terug te bring, voer uit: `hermes sessions unarchive {session_id}`"
+    failed: "Kon nie hierdie klets argiveer nie: {error}"
   approval_expired: "⚠️ Goedkeuring het verval (die agent wag nie meer nie). Vra die agent om weer te probeer."
   draining: "⏳ Wag vir {count} aktiewe agent(e) voor herbegin..."
   goal_cleared: "✓ Doelwit verwyder."
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ Ander (tik antwoord)"
     prompt_expired: ⌛ Daardie navraag wag nie meer op 'n antwoord nie. Stuur jou antwoord as 'n gewone boodskap.
 slash:
+  archive:
+    description: "Argiveer hierdie klets en begin 'n nuwe een"
   folded:
     goal-add: "Voeg ekstra kriteria by die aktiewe doelwit of bestuur dit"
     model-runtime: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"

@@ -41,7 +41,7 @@ function harness() {
     gateway: { gw: { isCanonical: true, request }, rpc: request },
     transcript: { sys, setHistoryItems: vi.fn() },
     local: { maybeWarn: vi.fn() },
-    session: { resumeById: vi.fn() },
+    session: { guardBusySessionSwitch: vi.fn(() => false), newSession: vi.fn(), resumeById: vi.fn() },
     composer: { enqueue: vi.fn() }
   }
 
@@ -87,6 +87,34 @@ it('canonical model, branch and compression use generation-fenced owner mutation
   expect(
     request.mock.calls.some(([method]) => ['config.set', 'session.branch', 'session.compress'].includes(method))
   ).toBe(false)
+})
+
+it('/archive archives this chat, then opens a new one', async () => {
+  const { ctx, request, slash } = harness()
+  const answer = request.getMockImplementation()!
+  let messages: unknown[] = []
+  patchUiState({ destructiveSlashConfirm: false })
+
+  request.mockImplementation(async (method, params) => {
+    const reply = await answer(method, params)
+
+    return method === 'session.resume' ? { ...(reply as object), messages } : reply
+  })
+
+  slash('/archive')
+  await flush()
+  await flush()
+  expect(ctx.session.newSession).not.toHaveBeenCalled()
+
+  messages = [{ content: 'hi', role: 'user' }]
+  slash('/archive')
+  await flush()
+  await flush()
+
+  const mutations = request.mock.calls.filter(([method]) => method === 'session.mutate')
+  expect(mutations).toHaveLength(1)
+  expect(mutations[0]![1]).toMatchObject({ operation: 'archive', payload: { archived: true } })
+  expect(ctx.session.newSession).toHaveBeenCalledWith(expect.stringContaining('hermes sessions unarchive'))
 })
 
 it('ambiguous mutations retry the frozen identity while unsupported model scopes never mutate', async () => {

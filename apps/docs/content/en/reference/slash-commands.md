@@ -39,6 +39,7 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | Command | Description |
 |---------|-------------|
 | `/new [name]` (alias: `/reset`) | Start a new session (fresh session ID + history). Optional `[name]` sets the initial session title — e.g. `/new my-experiment` opens a fresh session already titled `my-experiment` so it's easy to find later with `/resume`. Append `now`, `--yes`, or `-y` to skip the confirmation modal — e.g. `/reset now`, `/new --yes my-experiment`. |
+| `/archive` | Archive the current chat and start a new one. The chat leaves the session lists and nothing is deleted; `hermes sessions unarchive <id>` brings it back. Asks first, like `/new`. |
 | `/clear` | Clear screen and start a new session |
 | `/history` | Show conversation history (respects `/timestamps`) |
 | `/save <json\|md\|html> [filename] [redact] [overwrite]` | Export the current session as a JSON snapshot, a Markdown transcript, or a standalone HTML page (`markdown` and `snapshot` are accepted aliases). `redact` scrubs API keys, tokens, and credentials before writing; it and `overwrite` always come last, after the optional filename: `/save md notes.md redact`. The file is written on your machine, even when the session runs on a remote machine (an older Hermes there without `session.export` can only save default-named JSON on its own host). CLI and TUI: `filename` resolves against the current directory, otherwise the file is auto-named under `~/.hermes/sessions/saved/`. An existing file is never replaced silently: the export is saved beside it as `notes-2.md`, `notes-3.md`, … and the reply says so; add `overwrite` to replace it. Desktop opens a save dialog (pre-filled with `filename` when given) that asks before replacing a file. A bare `/save` prints usage in the classic CLI and saves JSON in the TUI and Desktop. |
@@ -241,6 +242,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 |---------|-------------|
 | `/start` | Platform-protocol command. Many chat platforms (Telegram, Discord, …) send `/start` automatically the first time a user opens a bot conversation. Hermes acknowledges the ping silently — no agent reply, no session burn — so first-contact handshakes don't waste a turn. You can also send it explicitly to confirm the gateway is reachable. |
 | `/new [name]` (alias: `/reset`) | Start a new session (fresh session ID + history). Optional `[name]` sets the initial session title. Append `now`, `--yes`, or `-y` to skip the confirmation modal — e.g. `/reset now`, `/new --yes my-experiment`. |
+| `/archive` | Archive this chat's conversation and start a new one. The reply names the `hermes sessions unarchive <id>` command that brings it back. On Slack: `/hermes archive`. |
 | `/status` | Show session info, followed by a local **Session recap** block (recent turn counts, top tools used, files touched, latest prompt + reply). When the Docker egress proxy is enabled or set up, its status block follows. |
 | `/stop` | Interrupt the running agent and its background subagents, and kill every background process this chat's session started, earlier turns included (also when no turn is running). Other chats' and other agents' processes keep running. |
 | `/discard` | Drop a turn Hermes lost in a restart so this chat's queued messages run again. The lost turn is not re-run (only you know whether to send it again); it is recorded as interrupted. Hermes offers this when it pauses a conversation on a lost turn. On Slack use `/hermes discard`. |
@@ -324,6 +326,7 @@ The CLI prompts before running slash commands that throw away unsaved session st
 |---------|------------------|
 | `/clear` | Clears the screen and starts a fresh session — current session ID and in-memory history are gone. |
 | `/new` / `/reset` | Starts a fresh session (new session ID + empty history). |
+| `/archive` | Hides the current chat from the session lists and starts a fresh session. |
 | `/undo` | Removes the last user/assistant exchange from history. |
 | `/exit --delete` / `/quit --delete` | Exits **and** permanently deletes the current session's SQLite history and on-disk transcripts. |
 

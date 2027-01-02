@@ -56,6 +56,11 @@ approval:
     second_one: "{count} seconde"
     second_other: "{count} secondes"
 gateway:
+  archive:
+    detail: "Elle quitte les listes de sessions et une nouvelle discussion commence. Rien n'est supprimé."
+    nothing: "Rien à archiver : cette discussion est vide."
+    archived: "Discussion archivée. Pour la récupérer, exécutez: `hermes sessions unarchive {session_id}`"
+    failed: "Impossible d'archiver cette discussion : {error}"
   approval_expired: "⚠️ Approbation expirée (l'agent n'attend plus). Demandez à l'agent de réessayer."
   draining: "⏳ Vidage de {count} agent(s) actif(s) avant redémarrage..."
   goal_cleared: "✓ Objectif effacé."
@@ -1843,6 +1848,8 @@ platform:
     prompt_other: "✏️ Autre (saisir)"
     prompt_expired: ⌛ Cette invite n'attend plus de réponse. Envoyez votre réponse comme un message normal.
 slash:
+  archive:
+    description: "Archiver cette discussion et en commencer une nouvelle"
   folded:
     goal-add: "Ajouter ou gérer des critères supplémentaires sur l'objectif actif"
     model-runtime: "Activer/désactiver le runtime codex app-server pour les modèles OpenAI/Codex"

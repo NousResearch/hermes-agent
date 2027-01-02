@@ -56,6 +56,11 @@ approval:
     second_one: "{count} segundo"
     second_other: "{count} segundos"
 gateway:
+  archive:
+    detail: "Desaparece de las listas de sesiones y empieza un chat nuevo. No se elimina nada."
+    nothing: "Nada que archivar: este chat está vacío."
+    archived: "Chat archivado. Para recuperarlo, ejecuta: `hermes sessions unarchive {session_id}`"
+    failed: "No se pudo archivar este chat: {error}"
   approval_expired: "⚠️ La aprobación ha caducado (el agente ya no está esperando). Pida al agente que lo intente de nuevo."
   draining: "⏳ Esperando a que terminen {count} agente(s) activo(s) antes de reiniciar..."
   goal_cleared: "✓ Objetivo eliminado."
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ Otra (escribir respuesta)"
     prompt_expired: ⌛ Esa solicitud ya no espera respuesta. Envía tu respuesta como un mensaje normal.
 slash:
+  archive:
+    description: "Archivar este chat y empezar uno nuevo"
   folded:
     goal-add: "Añadir o gestionar criterios adicionales del objetivo activo"
     model-runtime: "Activar/desactivar el runtime app-server de codex para modelos OpenAI/Codex"

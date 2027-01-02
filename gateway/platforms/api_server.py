@@ -2582,7 +2582,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # wins over an explicit hidden (same order as the dashboard's _RENAME_FLAG_SETTERS).
         if "archived" in body:
             from gateway.platforms.api_server_store import set_session_archived
-            await set_session_archived(self, store, session_id, body["archived"])
+            await set_session_archived(self.gateway_runner, store, session_id, body["archived"], to_thread=_api_drain.drain_gate(self).to_thread)
         for flag, setter in (("hidden", sessions.set_hidden), ("pinned", sessions.set_pinned)):
             if flag in body:
                 await setter(session_id, body[flag])

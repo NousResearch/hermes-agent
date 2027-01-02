@@ -537,8 +537,8 @@ class GatewayInboundMixin(
         _pending_confirm = _slash_confirm_mod.get_pending(_quick_key)
         if not _pending_confirm:
             return None
-        # A burst received before /new or /reset can flush after the prompt opens.
-        if _pending_confirm["command"] == "new" and event._received_at < _pending_confirm["created_at"]:
+        # A burst received before /new, /reset or /archive can flush after the prompt opens.
+        if _pending_confirm["command"] in ("new", "archive") and event._received_at < _pending_confirm["created_at"]:
             return None
         with suppress(Exception):
             from approval.gate import has_blocking_approval
@@ -958,14 +958,18 @@ class GatewayInboundMixin(
 
     async def _hm_confirm_destructive(self, event, command: str, detail: str, handler) -> tuple[bool, Optional[str]]:
         async def _execute():
-            if command == "new":  # /reset is an alias; Cancel must leave held input intact.
+            if command in ("new", "archive"):  # /reset is an alias; Cancel must leave held input intact.
                 self._hm_drop_held_input(event)
             async with self._async_profile_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin; a button press binds none
                 return await handler(event)
         return True, await self._maybe_confirm_destructive_slash(
             event=event, command=command, title=f"/{command}", detail=detail, execute=_execute)
 
-    async def _hm_cmd_new(self, event, source, _quick_key):
+    async def _hm_cmd_archive(self, event, source, _quick_key):
+        return await self._hm_cmd_new(event, source, _quick_key, command="archive")
+
+    async def _hm_cmd_new(self: Any, event, source, _quick_key, command: str = "new"):
+        """/new, and /archive: both end this chat's conversation once confirmed."""
         from gateway.session_ingress_burst import fence_held_burst
         if (adapter := self._intake_adapter_for(source)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -975,10 +979,10 @@ class GatewayInboundMixin(
         # first: the person's command still ends that turn's wait for background work at once.
         from gateway.run_plugin_injection import person_input_joined_turn
         person_input_joined_turn(self, _quick_key)
-        return await self._hm_confirm_destructive(
-            event, "new", t("gateway.confirm.detail_new"),
-            self._handle_reset_command,
-        )
+        detail, handler = (
+            (t("gateway.archive.detail"), self._handle_archive_command) if command == "archive"
+            else (t("gateway.confirm.detail_new"), self._handle_reset_command))
+        return await self._hm_confirm_destructive(event, command, detail, handler)
 
     async def _hm_cmd_start(self, event, source, _quick_key):
         logger.info("Ignoring /start platform ping for session %s", _quick_key)
@@ -1082,7 +1086,7 @@ class GatewayInboundMixin(
     # Idle-path built-ins with bespoke flow (confirmations, prompt rewrites, one-shot MoA), each
     # handled by ``_hm_cmd_<name>`` → ``(handled, result)``; ``(False, None)`` falls through to the agent.
     _HM_CANONICAL_COMMANDS = frozenset({
-        "new", "start", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "moa",
+        "new", "archive", "start", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "moa",
     })
 
     async def _hm_dispatch_canonical_command(

@@ -56,6 +56,11 @@ approval:
     second_one: "{count} másodperc"
     second_other: "{count} másodperc"
 gateway:
+  archive:
+    detail: "Eltűnik a munkamenetlistákból, és új csevegés indul. Semmi sem törlődik."
+    nothing: "Nincs mit archiválni: ez a csevegés üres."
+    archived: "Csevegés archiválva. A visszaállításhoz futtasd: `hermes sessions unarchive {session_id}`"
+    failed: "Nem sikerült archiválni ezt a csevegést: {error}"
   approval_expired: "⚠️ A jóváhagyás lejárt (az ügynök már nem vár). Kérd meg az ügynököt, hogy próbálja újra."
   draining: "⏳ {count} aktív ügynök befejezésére várunk az újraindítás előtt..."
   goal_cleared: "✓ A cél törölve."
@@ -1620,6 +1625,8 @@ platform:
     prompt_other: "✏️ Egyéb (írd be a választ)"
     prompt_expired: ⌛ Ez a kérdés már nem vár válaszra. Küldd el a válaszodat normál üzenetként.
 slash:
+  archive:
+    description: "A csevegés archiválása és új indítása"
   folded:
     goal-add: "További kritériumok hozzáadása vagy kezelése az aktív célhoz"
     model-runtime: "A codex app-server futtatókörnyezet be-/kikapcsolása OpenAI/Codex modellekhez"

@@ -2,6 +2,7 @@
   "/agents": false,
   "/approvals": true,
   "/approve": true,
+  "/archive": false,
   "/autoprune": true,
   "/backup": false,
   "/bg": false,

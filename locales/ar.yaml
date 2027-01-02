@@ -56,6 +56,11 @@ approval:
     second_one: "{count} ثانية"
     second_other: "{count} ثوانٍ"
 gateway:
+  archive:
+    detail: "ستختفي من قوائم الجلسات وتبدأ محادثة جديدة. لا يُحذف أي شيء."
+    nothing: "لا شيء لأرشفته: هذه المحادثة فارغة."
+    archived: "تمت أرشفة المحادثة. لاستعادتها، شغّل: `hermes sessions unarchive {session_id}`"
+    failed: "تعذرت أرشفة هذه المحادثة: {error}"
   approval_expired: "⚠️ انتهت صلاحية الموافقة (لم يعد الوكيل ينتظر). اطلب من الوكيل المحاولة مرة أخرى."
   draining: "⏳ جارٍ إنهاء {count} وكيل نشط قبل إعادة التشغيل..."
   goal_cleared: "✓ تم مسح الهدف."
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ غير ذلك (اكتب الإجابة)"
     prompt_expired: ⌛ لم يعد هذا الطلب ينتظر إجابة. أرسل ردك كرسالة عادية.
 slash:
+  archive:
+    description: "أرشفة هذه المحادثة وبدء محادثة جديدة"
   folded:
     goal-add: "إضافة معايير إضافية إلى الهدف النشط أو إدارتها"
     model-runtime: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"

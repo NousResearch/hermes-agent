@@ -71,7 +71,7 @@ function pickedModelPayload(arg: string): Record<string, string> {
   return { model, ...(provider ? { provider } : {}), ...(reasoning ? { reasoning } : {}) }
 }
 
-export type CanonicalOperation = 'model' | 'branch' | 'compress' | 'delete' | 'rename' | 'rewind' | 'reasoning'
+export type CanonicalOperation = 'archive' | 'model' | 'branch' | 'compress' | 'delete' | 'rename' | 'rewind' | 'reasoning'
 
 /** The snapshot a mutation's CAS tuple was read from; `payload` may derive its target from it. */
 export interface MutationSnapshot {
@@ -205,7 +205,7 @@ async function mutateCanonicalOnce(
       session_id: sid,
       request_id: randomUUID(),
       expected_revision: snapshot!.revision,
-      ...(operation === 'rename' ? {} : { expected_generation: snapshot!.execution_generation }),
+      ...(operation === 'rename' || operation === 'archive' ? {} : { expected_generation: snapshot!.execution_generation }),
       operation,
       payload: body
     }

@@ -56,6 +56,11 @@ approval:
     second_one: "{count} saniye"
     second_other: "{count} saniye"
 gateway:
+  archive:
+    detail: "Oturum listelerinden çıkar ve yeni bir sohbet başlar. Hiçbir şey silinmez."
+    nothing: "Arşivlenecek bir şey yok: bu sohbet boş."
+    archived: "Sohbet arşivlendi. Geri getirmek için çalıştırın: `hermes sessions unarchive {session_id}`"
+    failed: "Bu sohbet arşivlenemedi: {error}"
   approval_expired: "⚠️ Onay süresi doldu (ajan artık beklemiyor). Ajanın tekrar denemesini isteyin."
   draining: "⏳ Yeniden başlatmadan önce {count} aktif ajan bekleniyor..."
   goal_cleared: "✓ Hedef temizlendi."
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ Diğer (yanıt yazın)"
     prompt_expired: ⌛ Bu istem artık yanıt beklemiyor. Yanıtınızı normal bir mesaj olarak gönderin.
 slash:
+  archive:
+    description: "Bu sohbeti arşivle ve yenisini başlat"
   folded:
     goal-add: "Aktif hedefe ek ölçütler ekle veya yönet"
     model-runtime: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"

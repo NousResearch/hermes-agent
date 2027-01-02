@@ -56,6 +56,11 @@ approval:
     second_one: "{count} 秒"
     second_other: "{count} 秒"
 gateway:
+  archive:
+    detail: "它會從工作階段清單中移除，並開始新的聊天。不會刪除任何內容。"
+    nothing: "沒有可封存的內容：此聊天是空的。"
+    archived: "聊天已封存。 若要復原，請執行: `hermes sessions unarchive {session_id}`"
+    failed: "無法封存此聊天：{error}"
   approval_expired: "⚠️ 批准已逾期（代理不再等待）。請讓代理重試。"
   draining: "⏳ 正在等待 {count} 個活躍代理結束後重新啟動..."
   goal_cleared: "✓ 目標已清除。"
@@ -1603,6 +1608,8 @@ platform:
     prompt_other: "✏️ 其他（輸入答案）"
     prompt_expired: ⌛ 該提示已不再等待回答。請以一般訊息傳送您的回覆。
 slash:
+  archive:
+    description: "封存此聊天並開始新的聊天"
   folded:
     goal-add: "為目前目標新增或管理額外條件"
     model-runtime: "切換 OpenAI/Codex 模型的 codex app-server 執行環境"

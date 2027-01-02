@@ -59,6 +59,11 @@ approval:
     second_other: "{count} seconds"
 
 gateway:
+  archive:
+    detail: "It leaves the session lists and a new chat starts. Nothing is deleted."
+    nothing: "Nothing to archive: this chat is empty."
+    archived: "Chat archived. To bring it back, run: `hermes sessions unarchive {session_id}`"
+    failed: "Could not archive this chat: {error}"
   approval_expired: "⚠️ Approval expired (agent is no longer waiting). Ask the agent to try again."
   draining: "⏳ Draining {count} active agent(s) before restart..."
   goal_cleared: "✓ Goal cleared."
@@ -1669,6 +1674,8 @@ platform:
     prompt_other: "✏️ Other (type answer)"
     prompt_expired: "⌛ That prompt is no longer waiting for an answer. Send your reply as a normal message."
 slash:
+  archive:
+    description: "Archive this chat and start a new one"
   folded:
     goal-add: "Add or manage extra criteria on the active goal"
     model-runtime: "Toggle codex app-server runtime for OpenAI/Codex models"

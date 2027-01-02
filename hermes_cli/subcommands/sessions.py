@@ -32,6 +32,10 @@ def cmd_sessions_lazy(args, **kwargs):
 
 
 def _add_rename_and_discard(sessions_subparsers) -> None:
+    sessions_unarchive = sessions_subparsers.add_parser(
+        "unarchive", help="Bring archived session(s) back into the session lists")
+    sessions_unarchive.add_argument(
+        "session_ids", nargs="+", help="Session ID(s) or unique prefix(es) to unarchive")
     sessions_rename = sessions_subparsers.add_parser(
         "rename", help="Set or change a session's title")
     sessions_rename.add_argument("session_id", help="Session ID to rename")

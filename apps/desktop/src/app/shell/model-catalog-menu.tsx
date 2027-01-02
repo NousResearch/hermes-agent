@@ -1265,7 +1265,9 @@ function ModelFamilyRow({
       open={optionsOpen}
     >
       <RowItem
-        {...(editable ? { hideChevron: true } : {})}
+        // Touch renders the options inline in this scrolling catalog, not in a
+        // floating submenu: the trigger must not dismiss them when the list scrolls.
+        {...(editable ? { dismissOnAncestorScroll: !touchPointer, hideChevron: true } : {})}
         onClick={event => {
           // Shift-click stars, the same gesture that pins a chat row in the
           // sidebar. Nothing is picked and the menu stays open, so a second

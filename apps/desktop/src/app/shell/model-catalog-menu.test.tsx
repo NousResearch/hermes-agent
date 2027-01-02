@@ -1137,6 +1137,25 @@ describe('the per-row options submenu is discoverable', () => {
     expect(closeMenu).not.toHaveBeenCalled()
   })
 
+  it('keeps touch model options expanded while the catalog scrolls, then selects a lower option', async () => {
+    $touchPointer.set(true)
+    const setOptions = vi.fn()
+    renderMenu({}, { setOptions })
+
+    await screen.findByText('Gemini 3.1 Pro')
+    fireEvent.click(screen.getByRole('button', { name: 'Options: Gemini 3.1 Pro' }))
+
+    const effort = await screen.findByText('Effort')
+    const content = effort.closest('[data-slot="dropdown-menu-content"]')!
+
+    fireEvent.scroll(content)
+
+    expect(screen.getByText('Effort')).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Extra High' }))
+
+    expect(setOptions).toHaveBeenCalledWith(expect.objectContaining({ effort: 'xhigh' }), expect.anything())
+  })
+
   it('marks each model row as opening a submenu', async () => {
     renderMenu()
 

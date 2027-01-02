@@ -731,12 +731,16 @@ function DropdownMenuSubTrigger({
   className,
   inset,
   hideChevron = false,
+  dismissOnAncestorScroll = true,
   children,
   ...props
 }: Omit<React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger>, 'ref'> & {
   inset?: boolean
   /** Suppress the trailing caret — for triggers that own their right-side affordance. */
   hideChevron?: boolean
+  /** Close the submenu when an ancestor scrolls the trigger away. Disable for an inline
+   *  expansion that stays in the scrolling list and must survive reaching lower rows. */
+  dismissOnAncestorScroll?: boolean
 }) {
   const sub = React.useContext(SubOpenContext)
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
@@ -754,7 +758,7 @@ function DropdownMenuSubTrigger({
   React.useEffect(() => {
     const trigger = triggerRef.current
 
-    if (!setSubOpen || !trigger) {
+    if (!dismissOnAncestorScroll || !setSubOpen || !trigger) {
       return
     }
 
@@ -774,7 +778,7 @@ function DropdownMenuSubTrigger({
     doc.addEventListener('scroll', closeOnAncestorScroll, true)
 
     return () => doc.removeEventListener('scroll', closeOnAncestorScroll, true)
-  }, [hoverSubmenus, subOpen, setSubOpen])
+  }, [dismissOnAncestorScroll, hoverSubmenus, subOpen, setSubOpen])
 
   const hoverProps = useSearchSafeHover(props, {
     enter: () => sub && hoverSubmenus?.enterSub(sub.setOpen, sub.open),

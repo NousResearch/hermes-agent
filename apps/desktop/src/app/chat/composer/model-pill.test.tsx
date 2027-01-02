@@ -7,6 +7,7 @@ import type { ChatBarState } from '@/app/chat/composer/types'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { $touchPointer } from '@/lib/touch-interaction'
@@ -568,3 +569,28 @@ function PaneHiddenModelPill() {
     </PaneVisibleContext.Provider>
   )
 }
+
+describe('ModelPill forced close', () => {
+  it('does not hand typing focus back when a closed pill becomes disabled', () => {
+    const released = vi.fn()
+    const stop = onReleaseTypingFocus(released)
+
+    try {
+      const view = render(
+        <PaneVisibleContext.Provider value={true}>
+          <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+        </PaneVisibleContext.Provider>
+      )
+
+      view.rerender(
+        <PaneVisibleContext.Provider value={true}>
+          <ModelPill disabled model={modelState({ modelMenuContent: <MenuChoice /> })} />
+        </PaneVisibleContext.Provider>
+      )
+
+      expect(released).not.toHaveBeenCalled()
+    } finally {
+      stop()
+    }
+  })
+})

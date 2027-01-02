@@ -24,42 +24,12 @@ import { usePortalShell } from '@/store/shell-variant'
 import { $unansweredChanges, unansweredKey } from '@/store/unanswered-changes'
 
 import { useComposerModelPillLabel } from './contrib'
-import { type ComposerTarget, onComposerModelMenuRequest } from './focus'
+import { onComposerModelMenuRequest } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
 import { pillIsIconOnly } from './short-height'
 import type { ChatBarState } from './types'
 import { usePaneGatedMenu } from './use-pane-gated-menu'
-
-/** Which composers currently have their model menu open, by composer scope target.
- *  A single shared boolean let one pane speak for every pane: opening a menu there kept a *different* pane's
- *  short-height collapse from minimizing, and unmounting any pill cleared the state for a menu that was still open.
- *  The owner is the composer target the hotkey and the focus bus already route by. */
-export const $composerModelMenuOpen = atom<ReadonlySet<ComposerTarget>>(new Set())
-
-/** Claim or release ``owner``'s menu. Rewrites the set so subscribers re-render on a real change only. */
-export function setComposerModelMenuOpen(owner: ComposerTarget, open: boolean): void {
-  const owners = $composerModelMenuOpen.get()
-
-  if (owners.has(owner) === open) {
-    return
-  }
-
-  const next = new Set(owners)
-
-  if (open) {
-    next.add(owner)
-  } else {
-    next.delete(owner)
-  }
-
-  $composerModelMenuOpen.set(next)
-}
-
-/** Whether THIS composer's model menu is open. */
-export function useComposerModelMenuOpen(owner: ComposerTarget): boolean {
-  return useStore($composerModelMenuOpen).has(owner)
-}
 
 // `shrink` (not `shrink-0`) with a truncating label: the pill is the one
 // control in the row that can give width back continuously, so it absorbs the
@@ -94,8 +64,8 @@ export function ModelPill({
   const short = useShortViewport()
   const portal = usePortalShell()
   // The phone footer may yield its model label to quota values. Keep the
-  // current choice readable at normal height; if a short viewport keeps an
-  // already-open compact pill mounted, drop back to the chevron.
+  // current choice readable at normal height; a short viewport needs every
+  // pixel it can get, so the compact pill drops back to the chevron there.
   const iconOnly = pillIsIconOnly(compact, touchPointer, short)
   // Two return branches below, one handle: only ever one of them mounts.
   const tourMarker = useTourMarker('model-pill')
@@ -116,13 +86,10 @@ export function ModelPill({
   const menu = usePaneGatedMenu({ keepsKeyboard: true, shut: waiting })
   const { paneVisible, setOpen } = menu
 
-  // Every transition goes through here — Radix's onOpenChange and the hotkey alike — so this composer's claim can
-  // never disagree with the mounted menu. A hotkey that only set the open state left the claim unset, and the
-  // short-height row then unmounted the menu it had just opened.
+  // Every open/close transition — Radix's onOpenChange and the hotkey alike — goes through here.
   const setMenuOpen = useCallback(
     (next: boolean) => {
       setOpen(next)
-      setComposerModelMenuOpen(scope.target, next)
 
       // Closing the menu ends its claim on the keyboard: Radix restores focus to this pill (a toolbar button), so
       // without the release the Enter that committed a model also swallows whatever you type next. A close forced
@@ -131,27 +98,18 @@ export function ModelPill({
         releaseTypingFocus()
       }
     },
-    [paneVisible, scope.target, setOpen]
+    [paneVisible, setOpen]
   )
 
-  // Keep the claim aligned with the pane-gated open state: hiding the pane closes the menu inside
-  // `usePaneGatedMenu` without going through `setMenuOpen`, and a stray claim would hold this row open.
-  useEffect(() => {
-    setComposerModelMenuOpen(scope.target, menu.open)
-  }, [menu.open, scope.target])
-
-  // A pill that becomes disabled closes its menu through the same path: dropping
-  // only the local state would leave this composer's short-height claim set under
-  // a menu that is no longer mounted.
+  // A pill that becomes disabled closes its menu without handing typing focus
+  // back: no user dismissal happened, and a pill disabled on mount has no menu
+  // to close.
   useEffect(() => {
     if (disabled) {
-      setMenuOpen(false)
+      setOpen(false)
     }
-  }, [disabled, setMenuOpen])
+  }, [disabled, setOpen])
 
-  // An unmount releases its OWN claim and no other: clearing the whole registry here closed a state that a
-  // neighbouring composer's still-open menu depended on.
-  useEffect(() => () => setComposerModelMenuOpen(scope.target, false), [scope.target])
   const restoreSelection = useRef<(() => void) | null>(null)
   const hasLiveMenu = Boolean(model.modelMenuContent)
 

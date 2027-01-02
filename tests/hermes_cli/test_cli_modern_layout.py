@@ -196,6 +196,21 @@ def test_long_user_message_soft_wraps_so_a_resize_reflows_it(monkeypatch):
         assert any(line.rstrip().endswith("word") and line.count("word") == 60 for line in out[60]), out[60]
 
 
+def test_user_echo_markup_colours_body_and_opt_out_restores_plain_bold(monkeypatch):
+    """The echoed user message body carries ui_user_echo; "" restores plain bold."""
+    from hermes_cli import cli_modern_layout
+
+    monkeypatch.setattr(cli_modern_layout, "user_echo_color", lambda: "#4EEBD4")
+    coloured = cli_modern_layout.user_echo_markup("hello", "#FFD700")
+    assert "[bold #4EEBD4]hello[/]" in coloured
+    assert "[bold #FFD700]" in coloured  # glyph keeps the accent colour
+
+    monkeypatch.setattr(cli_modern_layout, "user_echo_color", lambda: "")
+    plain = cli_modern_layout.user_echo_markup("hello", "#FFD700")
+    assert "[bold]hello[/]" in plain
+    assert "[bold #4EEBD4]" not in plain
+
+
 def test_tool_rows_keep_the_classic_tool_emoji():
     """Each finished tool row leads with the same emoji the classic ``┊`` row shows (📖 read, 💻
     terminal…); a failed entry swaps it for the red ✗ so failures stay obvious."""

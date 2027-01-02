@@ -477,6 +477,14 @@ def configured_skin_name(config: object) -> str:
 def init_skin_from_config(config: dict) -> None:
     """Initialize the active skin from CLI config at startup."""
     set_active_skin(configured_skin_name(config))
+    display = config.get("display") if isinstance(config, dict) else None
+    if isinstance(display, dict) and "ui_user_echo" in display:
+        override = display["ui_user_echo"]
+        if isinstance(override, str):
+            try:
+                get_active_skin().colors["ui_user_echo"] = override
+            except Exception:
+                pass
 
 
 def _active_branding(key: str, fallback: str) -> str:
@@ -510,7 +518,8 @@ _STYLE_PALETTE = (
     ("status_text", "status_bar_text", "@text"), ("status_strong", "status_bar_strong", "@title"),
     ("status_dim", "status_bar_dim", "@dim"), ("ok", "ui_ok", "#8FBC8F"),
     ("status_good", "status_bar_good", "@ok"), ("status_warn", "status_bar_warn", "@warn"),
-    ("accent", "banner_accent", "@warn"), ("status_bad", "status_bar_bad", "@accent"),
+    ("accent", "banner_accent", "@warn"),
+    ("status_bad", "status_bar_bad", "@accent"),
     ("status_critical", "status_bar_critical", "@error"), ("voice_bg", "voice_status_bg", "@status_bg"),
     ("menu_bg", "completion_menu_bg", "#1a1a2e"), ("menu_current_bg", "completion_menu_current_bg", "#333355"),
     ("menu_meta_bg", "completion_menu_meta_bg", "@menu_bg"),

@@ -25,6 +25,16 @@ class TestSubmittedUserMessagePreview:
         assert "line4" not in rendered
         assert "(+2 more lines)" in rendered
 
+    def test_multiline_preview_colours_every_visible_line(self):
+        cli = _make_cli()
+        rendered = cli._format_submitted_user_message_preview(
+            "line1\nline2\nline3\nline4\nline5\nline6"
+        )
+        assert "[bold #4EEBD4]line1[/]" in rendered
+        assert "[bold #4EEBD4]line2[/]" in rendered
+        assert "[bold #4EEBD4]line5[/]" in rendered
+        assert "[bold #4EEBD4]line6[/]" in rendered
+
     def test_preview_can_hide_last_lines(self):
         cli = _make_cli({"user_message_preview": {"first_lines": 2, "last_lines": 0}})
 

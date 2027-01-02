@@ -259,10 +259,21 @@ def _take_gap() -> str:
     return gap
 
 
+def user_echo_color() -> str:
+    """Colour for the echoed user message body; ``""`` means opt out (plain bold)."""
+    try:
+        from hermes_cli.skin_engine import get_active_skin
+        return get_active_skin().get_color("ui_user_echo", "#4EEBD4")
+    except Exception:
+        return "#4EEBD4"
+
+
 def user_echo_markup(text: str, accent_hex: str, ts_suffix: str = "") -> str:
     """Rich markup for a submitted single-line user message: ``❯ text``."""
     from rich.markup import escape
-    return f"[bold {accent_hex}]{escape(prompt_glyph())}[/] [bold]{escape(text)}[/]{ts_suffix}"
+    user_color = user_echo_color()
+    body = f"[bold {user_color}]{escape(text)}[/]" if user_color else f"[bold]{escape(text)}[/]"
+    return f"[bold {accent_hex}]{escape(prompt_glyph())}[/] {body}{ts_suffix}"
 
 
 def answer_label(timestamp: str = "") -> str:

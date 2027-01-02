@@ -1,22 +1,22 @@
 name: hermes-agent-dashboard
 title: Agent Dashboard
 repo: https://github.com/itpartypattaya/hermes-agent-dashboard
-sha: 39e3d32f7dd3d11da60eab4fced9659a924ce82b
-version: "0.21.1"
+sha: 0daf767b62e6bc4ee45a16253db14537642fefe2
+version: "0.24.3"
 description: "A read-only page about your agent in Hermes Desktop and the Webapp: what needs attention, what it costs and what to change, what is left of the quota, how the memory works, every cron job with its price, what was changed in config.yaml, and a map of what is connected. In all nine languages of Hermes; follows the language, the theme and the agent of Hermes. Disclosure — Reads state.db including tool results and the system prompt, plus config, logs, memory, skills and cron data; never .env or auth.json. With Holographic memory the page shows stored facts, which can be about other people. Runs hermes auth list, hermes usage and hermes holographic map on each build. An optional ANTHROPIC_ADMIN_KEY is sent only to api.anthropic.com. Keeps usage counters and chat names even after a chat is deleted."
 maintainer: itpartypattaya
 tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/itpartypattaya/hermes-agent-dashboard
-image: https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/39e3d32f7dd3d11da60eab4fced9659a924ce82b/screenshots/overview.webp
+image: https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/0daf767b62e6bc4ee45a16253db14537642fefe2/screenshots/overview.webp
 screenshots:
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/39e3d32f7dd3d11da60eab4fced9659a924ce82b/screenshots/overview.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/39e3d32f7dd3d11da60eab4fced9659a924ce82b/screenshots/cost.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/39e3d32f7dd3d11da60eab4fced9659a924ce82b/screenshots/automation.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/39e3d32f7dd3d11da60eab4fced9659a924ce82b/screenshots/config.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/39e3d32f7dd3d11da60eab4fced9659a924ce82b/screenshots/memory-map.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/39e3d32f7dd3d11da60eab4fced9659a924ce82b/screenshots/capability-map.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/0daf767b62e6bc4ee45a16253db14537642fefe2/screenshots/overview.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/0daf767b62e6bc4ee45a16253db14537642fefe2/screenshots/cost.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/0daf767b62e6bc4ee45a16253db14537642fefe2/screenshots/automation.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/0daf767b62e6bc4ee45a16253db14537642fefe2/screenshots/config.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/0daf767b62e6bc4ee45a16253db14537642fefe2/screenshots/memory-map.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/0daf767b62e6bc4ee45a16253db14537642fefe2/screenshots/capability-map.webp
 capabilities:
   provides_tools: []
   provides_hooks: []

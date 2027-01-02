@@ -1,17 +1,17 @@
 name: hermes-cron
 repo: https://github.com/itpartypattaya/hermes-cron
-sha: 6137bd1c6c6b72b7e37b518c495afa549f711b30
-description: "Operating skill for Hermes cron: lifecycle rules (pause vs disable vs remove, `in 30m` vs `30m`), four ways to avoid needless LLM runs (no_agent, wakeAgent pre-check, monitor, [SILENT]), verify-after-change, a layered runbook and a local diagnostic tool that complements `hermes cron doctor` and groups repeated errors as possible shared failures and flags unwritable cron stores. Portable Agent Plugins v1 package (plugin.json + skills/); no tools, hooks, middleware or env vars. Disclosure — skill only, no network; the bundled doctor reads ~/.hermes/cron/jobs.json, ticker stamps and executions.db (or a named profile's store with --profile) read-only, may create SQLite sidecar files, checks the cron directory's permissions and free space without writing, and runs the local hermes cron doctor (argument list, no shell), whose job loader may repair malformed jobs.json entries (--no-builtin skips it)."
+sha: 1f5c938b637be43c4da9e7a8777feba339d77c64
+description: "Operating skill for Hermes cron: lifecycle rules (pause vs disable vs remove, `in 30m` vs `30m`), four ways to avoid needless LLM runs (no_agent, wakeAgent pre-check, monitor, [SILENT]), verify-after-change, a layered runbook and a local diagnostic tool that complements `hermes cron doctor` and groups repeated errors as possible shared failures and flags unwritable cron stores. Portable Agent Plugins v1 package (plugin.json + skills/); no tools, hooks, middleware or env vars. Disclosure — skill only, no network; the bundled doctor reads ~/.hermes/cron/jobs.json, ticker stamps and executions.db (of the active profile, named in active_profile, or of another one with --profile) read-only, may create SQLite sidecar files, checks the cron directory's permissions and free space without writing, and runs the local hermes cron doctor (argument list, no shell), which may repair malformed jobs.json entries, create a missing executions.db or cron/spread_salt and, on Windows, restore Hermes' own launcher (--no-builtin skips it)."
 maintainer: itpartypattaya
 tier: community
 category: automation
 requires_hermes: ">=0.21.5"
-docs_url: https://github.com/itpartypattaya/hermes-cron/blob/6137bd1c6c6b72b7e37b518c495afa549f711b30/README.md
-version: "1.6.0"
-image: "https://raw.githubusercontent.com/itpartypattaya/hermes-cron/6137bd1c6c6b72b7e37b518c495afa549f711b30/docs/banner.png"
+docs_url: https://github.com/itpartypattaya/hermes-cron/blob/1f5c938b637be43c4da9e7a8777feba339d77c64/README.md
+version: "1.7.0"
+image: "https://raw.githubusercontent.com/itpartypattaya/hermes-cron/1f5c938b637be43c4da9e7a8777feba339d77c64/docs/banner.png"
 screenshots:
-- "https://raw.githubusercontent.com/itpartypattaya/hermes-cron/6137bd1c6c6b72b7e37b518c495afa549f711b30/docs/modes.png"
-- "https://raw.githubusercontent.com/itpartypattaya/hermes-cron/6137bd1c6c6b72b7e37b518c495afa549f711b30/docs/doctor.png"
+- "https://raw.githubusercontent.com/itpartypattaya/hermes-cron/1f5c938b637be43c4da9e7a8777feba339d77c64/docs/modes.png"
+- "https://raw.githubusercontent.com/itpartypattaya/hermes-cron/1f5c938b637be43c4da9e7a8777feba339d77c64/docs/doctor.png"
 platforms: []
 capabilities:
   provides_tools: []

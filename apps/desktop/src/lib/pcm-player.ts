@@ -1,3 +1,5 @@
+import { publishEchoReference } from './voice-reference-aec'
+
 /**
  * Plays a voice's PCM chunks as one continuous sound. Every streamed voice path schedules through this.
  *
@@ -96,6 +98,7 @@ export class PcmPlayer {
     this.context = context
     this.output = output
     this.onDrained = onDrained
+    publishEchoReference(context, output)
   }
 
   /** Something is playing, or scheduled to. */

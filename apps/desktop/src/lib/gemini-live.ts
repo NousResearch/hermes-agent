@@ -18,6 +18,7 @@ import {
 } from './voice-live'
 import { mintLiveGrant, takeLiveGrant } from './voice-live-grant'
 import { followVoiceMicrophone } from './voice-mic-follow'
+import { type EchoFilter, openEchoFilter } from './voice-reference-aec'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from './voice-talk-over'
 
 /**
@@ -213,6 +214,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private unfollowMic: (() => void) | null = null
   private micCtx: null | AudioContext = null
   private micSource: null | MediaStreamAudioSourceNode = null
+  /** What is sent to Gemini is read behind this: the microphone without Gemini's own voice. */
+  private micEcho: EchoFilter | null = null
   private micWorkletNode: null | AudioWorkletNode = null
   private micScriptNode: null | ScriptProcessorNode = null
   private micSink: null | GainNode = null
@@ -650,13 +653,16 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     this.micSource = this.micCtx.createMediaStreamSource(this.micStream)
+    this.micEcho = openEchoFilter(this.micCtx)
+    this.micSource.connect(this.micEcho.input)
+    const heard = this.micEcho.output
     this.micSink = this.micCtx.createGain()
     this.micSink.gain.value = 0
 
-    const attachedWorklet = await this.tryAttachWorklet(this.micCtx, this.micSource, this.micSink)
+    const attachedWorklet = await this.tryAttachWorklet(this.micCtx, heard, this.micSink)
 
     if (!attachedWorklet) {
-      this.attachScriptProcessor(this.micCtx, this.micSource, this.micSink)
+      this.attachScriptProcessor(this.micCtx, heard, this.micSink)
     }
 
     this.micSink.connect(this.micCtx.destination)
@@ -672,13 +678,12 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   /** Another microphone feeds the same capture graph: the call never notices. */
   private switchMic(next: MediaStream): void {
-    const node = this.micWorkletNode ?? this.micScriptNode
     const source = this.micCtx?.createMediaStreamSource(next) ?? null
     this.micSource?.disconnect()
     this.micSource = source
 
-    if (node) {
-      this.micSource?.connect(node)
+    if (this.micEcho) {
+      source?.connect(this.micEcho.input)
     }
 
     this.micStream = next
@@ -709,7 +714,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   private async tryAttachWorklet(
     ctx: AudioContext,
-    source: MediaStreamAudioSourceNode,
+    source: AudioNode,
     sink: GainNode
   ): Promise<boolean> {
     if (
@@ -750,7 +755,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
   }
 
-  private attachScriptProcessor(ctx: AudioContext, source: MediaStreamAudioSourceNode, sink: GainNode): void {
+  private attachScriptProcessor(ctx: AudioContext, source: AudioNode, sink: GainNode): void {
     if (typeof ctx.createScriptProcessor !== 'function') {
       return
     }
@@ -811,6 +816,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
 
       this.micSource?.disconnect()
+      this.micEcho?.stop()
       this.micSink?.disconnect()
     } catch {
       // nodes already torn down
@@ -821,6 +827,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     this.micWorkletNode = null
     this.micScriptNode = null
     this.micSource = null
+    this.micEcho = null
     this.micSink = null
     this.micStream = null
     this.micCtx = null

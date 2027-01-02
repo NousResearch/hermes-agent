@@ -116,3 +116,61 @@ async def test_move_to_project_rehomes_the_policy_and_row_and_refuses_mid_turn(t
         release.set()
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_terminal', ['{bad', '', '[]', 'null', '"local"', None])
+async def test_prepare_workspace_and_rollback_refuse_corrupt_frozen_terminal_policy(
+        tmp_path, monkeypatch, bad_terminal):
+    """Regressions for #181489 and #181734: a corrupt or non-object frozen ``terminal_json`` must
+    raise a structured ``AuthorityRefusal`` from ``prepare_workspace`` / ``workspace_terminal`` and
+    ``rollback`` / ``checkpoint_access`` instead of leaking ``JSONDecodeError``."""
+    from dataclasses import replace
+    from gateway.config import Platform
+    from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_mutation_policy import prepare_workspace, workspace_terminal
+    from gateway.session_policy import policy_for_source
+    from gateway.session_tui_ops import rollback
+    from persistence.core.errors import AuthorityRefusal
+
+    store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, None)
+    target = tmp_path / 'project-b'
+    target.mkdir()
+    try:
+        live = authority.sessions[ref.session_id]
+        valid_policy = policy_for_source(authority.runner, live.source)
+
+        # Controls: valid local terminal policy succeeds on both paths.
+        assert workspace_terminal(valid_policy, str(target), tmp_path)['TERMINAL_CWD'] == str(target)
+        ok_list = await rollback(owner, ref, {'session_id': ref.session_id}, kind='list')
+        assert ok_list == {'enabled': False, 'checkpoints': []}
+
+        corrupt_policy = replace(valid_policy, terminal_json=bad_terminal)
+
+        # #181489: workspace_terminal and prepare_workspace refuse corrupt terminal_json.
+        with pytest.raises(AuthorityRefusal) as ws_err:
+            workspace_terminal(corrupt_policy, str(target), tmp_path)
+        assert ws_err.value.reason == 'invalid_params'
+
+        receipt = db.bindings.receipt(ref.session_id)
+        prepared = {
+            'snapshot': {
+                'receipt': {
+                    'session_id': ref.session_id,
+                    'policy': {**receipt.policy, 'terminal_json': bad_terminal},
+                },
+            }
+        }
+        with pytest.raises(AuthorityRefusal) as prep_err:
+            await prepare_workspace(authority, live, {'cwd': str(target)}, prepared)
+        # On a stored receipt, restore_policy refuses corrupt terminal_json as storage_unavailable.
+        assert prep_err.value.reason == 'storage_unavailable'
+
+        # #181734: rollback refuses corrupt terminal_json with unsupported_terminal_backend.
+        local_adapter_map(authority)[Platform.LOCAL].policies[live.source.chat_id] = corrupt_policy
+        with pytest.raises(AuthorityRefusal) as rb_err:
+            await rollback(owner, ref, {'session_id': ref.session_id}, kind='list')
+        assert rb_err.value.reason == 'unsupported_terminal_backend'
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

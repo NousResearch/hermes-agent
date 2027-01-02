@@ -4,6 +4,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $projectTree } from '@/store/project-tree'
 import { approvalKindFields, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $providerWaitSessions, setSessionProviderWait } from '@/store/provider-wait'
+import { retainAfterReclaim } from '@/store/runtime-gone'
 import {
   $activeSessionId,
   $messagingSessions,
@@ -18,8 +19,7 @@ import {
   clearAllSessionStates,
   closeSessionTile,
   publishSessionState,
-  recordSessionEventScope,
-  retainAfterReclaim
+  recordSessionEventScope
 } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 

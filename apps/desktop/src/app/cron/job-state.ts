@@ -70,17 +70,66 @@ export function jobDeliveryFailed(job: OutcomeFields): boolean {
 // Mirrors hermes_cli/cron.py `_OVERDUE_GRACE_SECONDS`: a busy tick can dispatch a few minutes late.
 export const NEXT_RUN_OVERDUE_GRACE_MS = 15 * 60 * 1000
 
+const AWARE_ISO_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i
+const LIVE_EXECUTION_STATUSES = new Set(['claimed', 'running'])
+
+function parseAwareUtcMs(value: null | string | undefined): null | number {
+  if (typeof value !== 'string') {
+    return null
+  }
+
+  const trimmed = value.trim()
+
+  if (!trimmed || !AWARE_ISO_RE.test(trimmed)) {
+    return null
+  }
+
+  const ms = Date.parse(trimmed)
+
+  return Number.isNaN(ms) ? null : ms
+}
+
+function isLiveExecutionForSlot(
+  live: null | undefined | { scheduled_instant?: null | string; status?: null | string },
+  nextRunAt: null | string | undefined
+): boolean {
+  if (!live) {
+    return false
+  }
+
+  const status = (typeof live.status === 'string' ? live.status.trim().toLowerCase() : '') || 'running'
+
+  if (!LIVE_EXECUTION_STATUSES.has(status)) {
+    return false
+  }
+
+  const liveMs = parseAwareUtcMs(live.scheduled_instant)
+  const nextMs = parseAwareUtcMs(nextRunAt)
+
+  return liveMs !== null && nextMs !== null && liveMs === nextMs
+}
+
 // Milliseconds a job's stored next_run_at has sat in the past beyond that grace, or null when
-// the slot is upcoming, within grace, unparseable, or the job is not expected to fire. A slot
-// parked in the past is the only user-visible trace of a dead scheduler (#114309), so no
-// surface may present it as an upcoming "Next".
+// the slot is upcoming, within grace, unparseable, already being executed by a live run for
+// that exact occurrence (#165767), or the job is not expected to fire. A slot parked in the
+// past is the only user-visible trace of a dead scheduler (#114309), so no surface may present
+// it as an upcoming "Next".
 export function nextRunOverdueMs(
-  job: { enabled?: boolean; next_run_at?: null | string; state?: null | string },
+  job: {
+    enabled?: boolean
+    live_execution?: null | { scheduled_instant?: null | string; status?: null | string }
+    next_run_at?: null | string
+    state?: null | string
+  },
   nowMs = Date.now()
 ): null | number {
   const state = jobState(job as CronJob)
 
   if (state === 'paused' || state === 'completed' || state === 'disabled' || !job.next_run_at) {
+    return null
+  }
+
+  if (isLiveExecutionForSlot(job.live_execution, job.next_run_at)) {
     return null
   }
 

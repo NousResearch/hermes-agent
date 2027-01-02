@@ -509,6 +509,10 @@ _FORMAT_JOB_OPTIONAL_KEYS = (
     "script", "reasoning_effort", "monitor_script", "monitor_url",
     "monitor_state", "no_agent", "enabled_toolsets", "workdir", "interpreter", "timezone")
 
+# Presentation and occurrence-matching fields forwarded from a live ledger row; omits internal
+# process/owner/handoff bookkeeping columns from model-facing tool results.
+_LIVE_EXECUTION_PUBLIC_KEYS = ("status", "started_at", "claimed_at", "scheduled_instant")
+
 
 def _format_job(job: dict[str, Any]) -> dict[str, Any]:
     from agent.redact import redact_sensitive_text
@@ -549,6 +553,11 @@ def _format_job(job: dict[str, Any]) -> dict[str, Any]:
     for key in _FORMAT_JOB_OPTIONAL_KEYS:
         if job.get(key):
             result[key] = True if key == "no_agent" else job[key]
+    live_exec = job.get("live_execution")
+    if isinstance(live_exec, dict) and live_exec:
+        projected = {k: live_exec[k] for k in _LIVE_EXECUTION_PUBLIC_KEYS if k in live_exec}
+        if projected:
+            result["live_execution"] = projected
     stored_refs = job.get("context_from") or []
     if isinstance(stored_refs, str):
         stored_refs = [stored_refs]

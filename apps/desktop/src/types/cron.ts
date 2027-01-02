@@ -48,6 +48,8 @@ export interface CronJobExecution {
   delivery_outcome?: null | string
   error?: null | string
   id: string
+  scheduled_instant?: null | string
+  started_at?: null | string
   status: string
 }
 

@@ -152,17 +152,51 @@ export function cronLastResult(
 /** Mirrors hermes_cli/cron.py `_OVERDUE_GRACE_SECONDS`: a busy tick can run a few minutes late. */
 export const CRON_NEXT_RUN_OVERDUE_GRACE_MS = 15 * 60 * 1000;
 
+const AWARE_ISO_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+const LIVE_EXECUTION_STATUSES = new Set(["claimed", "running"]);
+
+export interface CronLiveExecutionSlot {
+  claimed_at?: string | null;
+  scheduled_instant?: string | null;
+  started_at?: string | null;
+  status?: string | null;
+}
+
+function parseAwareUtcMs(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || !AWARE_ISO_RE.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function isLiveExecutionForSlot(
+  live: CronLiveExecutionSlot | null | undefined,
+  nextRunAt: string | null | undefined,
+): boolean {
+  if (!live) return false;
+  const status = asString(live.status).trim().toLowerCase() || "running";
+  if (!LIVE_EXECUTION_STATUSES.has(status)) return false;
+  const liveMs = parseAwareUtcMs(live.scheduled_instant);
+  const nextMs = parseAwareUtcMs(nextRunAt);
+  return liveMs !== null && nextMs !== null && liveMs === nextMs;
+}
+
 /**
  * Milliseconds a job's stored `next_run_at` has sat in the past beyond the doctor grace, or
- * null when the job is upcoming, within grace, not expected to fire, or has no parseable stamp.
+ * null when the job is upcoming, within grace, already executing that exact occurrence
+ * (#165767), not expected to fire, or has no parseable stamp.
  * A stamp parked in the past is the only user-visible trace of a dead scheduler (#114309), so
  * the dashboard must never present it as an upcoming "Next".
  */
 export function cronNextRunOverdueMs(
-  job: Pick<CronJob, "next_run_at" | "enabled" | "state">,
+  job: Pick<CronJob, "next_run_at" | "enabled" | "state"> & {
+    live_execution?: CronLiveExecutionSlot | null;
+  },
   nowMs: number = Date.now(),
 ): number | null {
   if (job.enabled === false || job.state === "paused" || job.state === "completed") return null;
+  if (isLiveExecutionForSlot(job.live_execution, job.next_run_at)) return null;
   const at = Date.parse(asString(job.next_run_at));
   if (Number.isNaN(at)) return null;
   const overdue = nowMs - at;

@@ -834,3 +834,30 @@ class TestScheduleKnobToolSurface:
             action="create", prompt="x", schedule="every 2h", grace_minutes=30))
         assert created["success"] is False
         assert "grace_minutes" in created["error"]
+
+
+def test_list_projects_minimal_live_execution_fields(tmp_path, monkeypatch):
+    """Model-facing cronjob list forwards only presentation/occurrence fields, never PID/handoff bookkeeping."""
+    from cron import executions
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.executions.EXECUTIONS_FILE", tmp_path / "cron" / "executions.db")
+
+    created = json.loads(cronjob(action="create", prompt="Check status", schedule="every 1h", name="proj"))
+    assert created["success"] is True, created
+    job_id = created["job_id"]
+
+    scheduled = "2026-12-29T05:00:00+00:00"
+    row = executions.create_execution(job_id, source="builtin", scheduled_instant=scheduled)
+    executions.mark_execution_running(row["id"])
+
+    listed = json.loads(cronjob(action="list"))
+    assert listed["success"] is True
+    job = next(j for j in listed["jobs"] if j["job_id"] == job_id)
+    live = job.get("live_execution")
+    assert isinstance(live, dict)
+    assert set(live.keys()) == {"status", "started_at", "claimed_at", "scheduled_instant"}
+    assert live["status"] == "running"
+    assert live["scheduled_instant"] == scheduled
+    for forbidden in ("pid", "process_id", "process_started_at", "handoff_pending", "handoff_started_at", "id", "job_id", "source"):
+        assert forbidden not in live

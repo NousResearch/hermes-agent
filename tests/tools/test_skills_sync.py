@@ -1035,3 +1035,74 @@ class TestCallTimeDirResolution:
                 ss._rmtree_writable(foreign)
         finally:
             reset_hermes_home_override(token)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mode", ["plain", "v1", "modified", "yaml", "deleted", "hub", "other", "visible"])
+def test_linked_relocation(tmp_path, monkeypatch, capsys, mode):
+    import shutil
+    from tools import skills_sync as sync
+
+    root = tmp_path / "skills"
+    root.mkdir()
+    external = tmp_path / "external"
+    old = external / ("different" if mode == "yaml" else "demo")
+    old.mkdir(parents=True)
+    name = {"other": "other", "yaml": "demo # comment"}.get(mode, "demo")
+    (old / "SKILL.md").write_text(f"---\nname: {name}\n---\nold\n")
+    origin = sync.dir_hash(old)
+    manifest = root / ".bundled_manifest"
+    manifest.write_text("demo\n" if mode == "v1" else f"demo:{origin}\n")
+    if mode != "deleted":
+        (root / "research").symlink_to(external, target_is_directory=True)
+        (root / "alias").symlink_to(external, target_is_directory=True)
+        (external / "cycle").symlink_to(root, target_is_directory=True)
+    else:
+        # Archived, replaced and support copies do not undo a user deletion.
+        (root / ".archive").symlink_to(external, target_is_directory=True)
+        (root / ".restore-backups").mkdir()
+        (root / ".restore-backups" / "replaced.txt").write_text("old/demo\n")
+        (root / ".restore-backups" / "old").symlink_to(external, target_is_directory=True)
+        package = root / "package"
+        package.mkdir()
+        (package / "SKILL.md").write_text("---\nname: package\n---\n")
+        (package / "scripts").symlink_to(external, target_is_directory=True)
+    if mode == "visible":
+        shutil.copytree(old, root / "local" / "demo")
+    if mode == "modified":
+        (old / "notes.txt").write_text("mine")
+    before = sync.dir_hash(old)
+    bundled = tmp_path / "bundled"
+    new = bundled / "web" / "demo"
+    new.mkdir(parents=True)
+    (new / "SKILL.md").write_text("---\nname: demo\n---\nnew\n")
+    monkeypatch.setattr(sync, "_get_bundled_dir", lambda: bundled)
+    monkeypatch.setattr(sync, "_get_optional_dir", lambda: tmp_path / "optional")
+    monkeypatch.setattr(sync, "SKILLS_DIR", root)
+    monkeypatch.setattr(sync, "MANIFEST_FILE", manifest)
+    monkeypatch.setattr(sync, "_read_hub_install_paths", lambda: {"research/demo"} if mode == "hub" else set())
+    result = sync.sync_skills(quiet=True)
+    assert not capsys.readouterr().out
+    assert sync.dir_hash(old) == before
+    dest = root / "web" / "demo"
+    assert dest.exists() == (mode == "visible")
+    warnings = result.get("relocation_warnings", [])
+    if mode in {"deleted", "other", "hub", "visible"}:
+        assert not warnings
+        return
+    assert len(warnings) == 1
+    assert "web/demo" in warnings[0] and "back up" in warnings[0].lower()
+    assert "ambiguous" in warnings[0]
+    assert sync.sync_skills(quiet=True)["relocation_warnings"] == warnings
+    assert sync._read_manifest()["demo"] == ("" if mode == "v1" else origin)
+    dest.parent.mkdir(exist_ok=True)
+    shutil.copytree(old, dest)
+    after = sync.sync_skills(quiet=True)
+    assert not after.get("relocation_warnings")
+    assert sync.dir_hash(old) == before
+    if mode == "modified":
+        assert (dest / "notes.txt").read_text() == "mine"
+    elif mode == "v1":
+        assert sync._read_manifest()["demo"] == before
+    else:
+        assert (dest / "SKILL.md").read_bytes() == (new / "SKILL.md").read_bytes()

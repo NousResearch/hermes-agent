@@ -27,7 +27,10 @@ for _stream in (sys.stdout, sys.stderr):
         with suppress(ValueError, TypeError):
             _reconfigure(encoding="utf-8", errors="replace")
 from hermes_constants import get_bundled_skills_dir, get_hermes_home, get_optional_skills_dir
-from agent.skill_utils import ESSENTIAL_SKILLS, is_excluded_skill_path, iter_installed_skill_mds
+from agent.skill_utils import (
+    ESSENTIAL_SKILLS, is_excluded_skill_path, iter_installed_skill_mds, iter_skill_index_files,
+    parse_frontmatter,
+)
 from tools.skill_usage import read_skill_name
 from tools.skills_sync_optional import (
     _backfill_optional_provenance, _ignore_runtime_cache, _is_runtime_cache, _read_hub_install_paths,
@@ -497,6 +500,54 @@ def _seed_category_descriptions(bundled_dir: Path, only_dirs: Optional[set[Path]
             logger.debug("Could not copy %s: %s", desc_md, e)
 
 
+def _skill_directory_id(directory: Path) -> tuple[int, int] | None:
+    try:
+        info = directory.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _relocation_warnings(missing: dict[str, Path]) -> list[str]:
+    """Only the diagnostic follows category links. Never pass its paths to recovery."""
+    if not missing:
+        return []
+    root = _skills_dir()
+    hub_paths = _read_hub_install_paths()
+    hub_ids = {_skill_directory_id(root / rel) for rel in hub_paths}
+    visible: set[str] = set()
+    linked: dict[str, Path] = {}
+    # Use the loader's cycle and support-directory rules once for all missing skills.
+    # It keeps sibling aliases, so a real path must win regardless of traversal order.
+    for md in iter_skill_index_files(root, "SKILL.md"):
+        directory = md.parent
+        if not md.is_file() or _rel_skills_posix(directory) in hub_paths or _skill_directory_id(directory) in hub_ids:
+            continue
+        try:
+            metadata, _ = parse_frontmatter(md.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError:
+            continue
+        names = {read_skill_name(md, directory.name)}
+        declared = metadata.get("name")
+        if isinstance(declared, str) and declared:
+            names.add(declared)
+        if not (matches := names.intersection(missing)):
+            continue
+        if any((root / part).is_symlink() for part in md.relative_to(root).parents if part.parts):
+            for name in matches:
+                linked.setdefault(name, directory)
+        else:
+            visible.update(matches)
+    return [
+        f"{name}: the copy at {_rel_skills_posix(linked[name])} behind a category symlink "
+        f"was not automatically relocated. Back up your files first. If this is the intended "
+        f"copy, check that {_rel_skills_posix(dest)} is absent and its parents are real local "
+        "directories, then copy the skill there and run hermes update again. "
+        "Keeping both copies visible can make the skill name ambiguous; check hermes skills list."
+        for name, dest in missing.items() if name in linked and name not in visible
+    ]
+
+
 def sync_skills(quiet: bool = False) -> dict:
     """Sync bundled skills into ~/.hermes/skills/ using the manifest; returns the per-category
     result dict. Opted-out profiles seed ONLY ESSENTIAL_SKILLS (the system prompt always
@@ -507,7 +558,8 @@ def sync_skills(quiet: bool = False) -> dict:
     bundled_dir = _get_bundled_dir()
     if not bundled_dir.exists():
         return {"copied": [], "updated": [], "skipped": 0, "user_modified": [], "cleaned": [],
-                "suppressed": [], "total_bundled": 0, "optional_provenance_backfilled": []}
+                "suppressed": [], "total_bundled": 0, "optional_provenance_backfilled": [],
+                "relocation_warnings": []}
     _skills_dir().mkdir(parents=True, exist_ok=True)
     bundled_skills = _discover_bundled_skills(bundled_dir)
     if essential_only:
@@ -520,6 +572,7 @@ def sync_skills(quiet: bool = False) -> dict:
         reference_inventory=read_reference_inventory(_manifest_file()),
     )
 
+    missing: dict[str, Path] = {}
     for skill_name, skill_src in bundled_skills:
         # Curator-pruned built-ins must not resurrect on every update; essentials are exempt.
         if skill_name in suppressed and skill_name not in ESSENTIAL_SKILLS:
@@ -542,13 +595,17 @@ def sync_skills(quiet: bool = False) -> dict:
         elif dest.exists():
             _update_existing_skill(st, skill_name, skill_src, dest, bundled_hash)
         else:
-            st.skipped += 1  # in manifest but not on disk — user deleted it
+            st.skipped += 1
+            missing[skill_name] = dest
         if st.manifest.get(skill_name) == bundled_hash:
             # Source paths are known only for this exact baseline, never from a modified copy.
             st.reference_inventory[skill_name] = {
                 "hash": bundled_hash,
                 "paths": sorted(p.as_posix() for p in reference_paths(skill_src)),
             }
+    warnings = _relocation_warnings(missing)
+    for warning in warnings:
+        st.say(f"  ⚠ {warning}")
     # Clean manifest entries for skills removed upstream once no copy is left. A dropped built-in still
     # on disk (active or archived) keeps its entry: it is the only provenance record, and without it the
     # copy reads as agent-authored ("Learned", editable) (#95415). Skipped when opted out: bundled_skills
@@ -575,6 +632,7 @@ def sync_skills(quiet: bool = False) -> dict:
         "cleaned": cleaned, "suppressed": st.suppressed, "relocated": st.relocated,
         "total_bundled": len(bundled_skills),
         "optional_provenance_backfilled": _backfill_optional_provenance(quiet=quiet),
+        "relocation_warnings": warnings,
         "shadowed_by_external": st.shadowed_by_external,
         "skipped_opt_out": essential_only}  # lets callers report "opted out", not a normal sync
 

@@ -1,0 +1,30 @@
+name: opencode-jev
+repo: https://github.com/krgauthi/hermes-opencode-jev
+sha: 0dbf6bb3cb30c56815b807bc304efe528f415d5d
+description: >-
+  Explicit Jev (TypeSafe System One) decisions over OpenCode Go: one jev_evaluate
+  tool for batched typed yes/no (noul), choice and score questions with calibrated
+  probabilities, plus a bundled question-design skill. Disclosure — each call sends
+  the supplied state and questions with OPENCODE_GO_API_KEY to OpenCode Go
+  (opencode.ai/inference/go/systemone/v1/systemone, an independent vendor), billed
+  against the Go allowance at list price with no Go discount; the key is read through
+  the Hermes secret scope; no telemetry. The optional decision log stores answers
+  and question metadata, never state text. Images and box questions are not
+  supported in this version.
+maintainer: krgauthi
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/krgauthi/hermes-opencode-jev/blob/0dbf6bb3cb30c56815b807bc304efe528f415d5d/README.md
+version: "0.1.0"
+image: https://raw.githubusercontent.com/krgauthi/hermes-opencode-jev/0dbf6bb3cb30c56815b807bc304efe528f415d5d/assets/banner-card.jpg
+readme: true
+platforms: []
+title: "Hermes OpenCode Jev"
+capabilities:
+  provides_tools:
+    - jev_evaluate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OPENCODE_GO_API_KEY

@@ -1762,11 +1762,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         """Cancel background tasks, flush pending messages, clear per-session state, final tool kill."""
         from gateway.run import GatewayRunner
         for _task in list(self._background_tasks):
-            # _restart_task awaits _stop_task: cancelling it would tunnel into _stop_impl and skip _shutdown_event.set().
+            # stop() shields _stop_task from a cancelled caller; the stop itself and its restart must still finish (#12875).
             if _task is self._stop_task or _task is self._restart_task:
                 continue
             _task.cancel()
-        # The restart task awaits _stop_task: cancelling it skips _shutdown_event.set() / _exit_code = 75 (#12875).
         self._background_tasks.clear()
         from gateway.run_watchers import drain_pending_cache_releases
         drain_pending_cache_releases(self)  # cache-edge jobs just cancelled (or never scheduled) owe a release
@@ -2016,11 +2015,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             self._restart_requested = True
             self._restart_detached = detached_restart
             self._restart_via_service = service_restart
-        if self._stop_task is not None:
-            await self._stop_task
-            return
-        self._stop_task = asyncio.create_task(GatewayRunner._stop_impl(self))
-        await self._stop_task
+        if self._stop_task is None:
+            self._stop_task = asyncio.create_task(GatewayRunner._stop_impl(self))
+        if self._stop_task is asyncio.current_task():  # the shield would hide this self-await and deadlock
+            raise RuntimeError("Task cannot await on itself")
+        # Shield so cancelling a caller awaiting stop() cannot tunnel into _stop_impl (#177282).
+        await asyncio.shield(self._stop_task)
 
     async def wait_for_shutdown(self) -> None:
         """Wait for shutdown signal."""

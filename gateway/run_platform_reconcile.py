@@ -296,6 +296,14 @@ def _unserved_receipt(profile: str, stopped) -> dict:
             "error": f"profile '{profile}' is no longer served by this gateway (parked or removed); see its log"}
 
 
+_PLUGIN_RELOAD_REASONS = ("plugin-reloaded", "reload-plugins")
+
+
+class PluginReloadDeferred(Exception):
+    """A restart is pending or draining: it loads the new plugin code anyway, so no live adapter is
+    retired for it. Its one argument: the plugins the recovery installed all the same."""
+
+
 class PlatformConfigUnreadable(Exception):
     """A served profile's ``config.yaml`` cannot be loaded: the reconcile keeps the last good
     configuration (adapters, runner settings, ``os.environ``) and acknowledges nothing, so the next
@@ -482,6 +490,7 @@ class GatewayPlatformReconcileMixin:
     _primary_installing: bool = False  # the reconcile is installing a plugin the new credentials need
     _unreadable_signatures: Optional[dict] = None  # profile -> the file signature whose config failed to load
     _platform_change_ledger: Optional[PlatformChangeLedger] = None
+    _deferred_plugin_reload: bool = False  # held for a restart; replayed if that restart is called off
 
     @property
     def _unreadable_platform_configs(self) -> dict:
@@ -621,8 +630,14 @@ class GatewayPlatformReconcileMixin:
             signature = await asyncio.to_thread(profile_serve_signature, self._primary_platform_home())
             return await self._reconcile_primary_locked(primary, signature, reason)
 
+    def _defer_plugin_reload(self, reason: str, installed=()) -> None:
+        if reason in _PLUGIN_RELOAD_REASONS and (
+                getattr(self, "_restart_requested", False) or getattr(self, "_draining", False)):
+            raise PluginReloadDeferred(installed)
+
     async def _reconcile_primary_locked(self, primary: str, signature, reason: str) -> dict:
         try:
+            self._defer_plugin_reload(reason)
             if self._primary_config_is_file_backed():
                 plan, installed, own_write = await self._apply_primary_platform_plan(reason)
             else:
@@ -632,6 +647,12 @@ class GatewayPlatformReconcileMixin:
             # Not acknowledged: the edit that makes it readable again is applied as usual.
             self._note_unreadable_platform_config(primary, signature, exc)
             return self._recorded(_unreadable_receipt(primary, exc, self._primary_platform_states()))
+        except PluginReloadDeferred as exc:
+            # Not acknowledged either: the watcher still applies a config edit that came with the reload.
+            self._deferred_plugin_reload = True
+            logger.info("Platform reconcile (%s): deferred, a gateway restart is pending or draining", reason)
+            return self._recorded(_receipt(primary, (), (), (), self._primary_platform_states(),
+                                           dict(getattr(self, "_primary_blocked_platforms", None) or {}), *exc.args))
         finally:
             self._primary_platform_plan = None
         # The plugin recovery's install marker is this apply's own write to config.yaml, not an edit.
@@ -903,7 +924,7 @@ class GatewayPlatformReconcileMixin:
         """Only plugin code is reloadable for --config and caller-supplied settings.
         Never apply home config or dotenv edits, or adopt unmanaged adapters."""
         config = getattr(self, "config", None)
-        if config is None or reason not in ("plugin-reloaded", "reload-plugins"):
+        if config is None or reason not in _PLUGIN_RELOAD_REASONS:
             return PlatformPlan((), (), ())
         items = []
         built = getattr(self, "_primary_build_prints", None) or {}
@@ -914,6 +935,7 @@ class GatewayPlatformReconcileMixin:
             current = await asyncio.to_thread(self._primary_build_print, platform, settings)
             if current.plugin and previous.plugin != current.plugin:
                 items.append((platform, settings, current))
+        self._defer_plugin_reload(reason)  # a restart asked for during the reads above
         plan = PlatformPlan((), tuple(p for p, _, _ in items), ())
         if plan:
             self._primary_platform_plan = plan
@@ -924,8 +946,10 @@ class GatewayPlatformReconcileMixin:
 
     async def _apply_primary_platform_plan(self, reason: str) -> tuple:
         """``(plan applied, plugins installed first, config signature after their install marker or None)``."""
-        fresh, wanted, self._primary_blocked_platforms, installed, own_write = (
+        fresh, wanted, blocked, installed, own_write = (
             await self._run_housekeeping_in_executor(self._load_primary_platforms_now))
+        self._defer_plugin_reload(reason, installed)  # a restart asked for during the read above
+        self._primary_blocked_platforms = blocked
         built = getattr(self, "_primary_build_prints", None)
         if built is None:
             built = self._primary_build_prints = {}
@@ -984,7 +1008,7 @@ class GatewayPlatformReconcileMixin:
                     self._hold_secondary_claims(  # ty: ignore[missing-attribute]
                         primary, platform, holder, self._adapter_claims(platform, adapter))  # ty: ignore[missing-attribute]
                     pending.append((platform, platform_config, adapter))
-                raw = await self._start_connect_pending(pending)
+                raw = await self._start_connect_pending(pending, stop_on_abort=False)
                 await self._start_aggregate_connect_results(raw or [], [], [])
             finally:
                 for platform, _config, _adapter in pending:

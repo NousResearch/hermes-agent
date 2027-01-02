@@ -409,6 +409,8 @@ class Planner:
         return conn
 
     def _rows(self, conn: sqlite3.Connection, sql: str, *, programs: bool) -> list[PlanLine]:
+        if not hasattr(conn, "setconfig") or not hasattr(sqlite3, "SQLITE_DBCONFIG_TRIGGER_EQP"):
+            pytest.skip("trigger plans need sqlite3.Connection.setconfig (Python 3.12+)")
         conn.execute(f"PRAGMA foreign_keys = {'ON' if programs else 'OFF'}")
         conn.setconfig(sqlite3.SQLITE_DBCONFIG_TRIGGER_EQP, programs)
         return [PlanLine(row[3] or "", row[2]) for row in conn.execute("EXPLAIN QUERY PLAN " + sql, null_params(sql))]

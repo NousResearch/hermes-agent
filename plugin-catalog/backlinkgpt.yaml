@@ -1,14 +1,14 @@
 name: backlinkgpt
 title: BacklinkGPT
 repo: https://github.com/fmd-labs/backlinkgpt-skills
-sha: 8c3f34804d346c2324156e69192836b349bc002f
+sha: 5ba05ad9825328516910ceb479fb4bf7c7af9871
 subdir: plugins/backlinkgpt
 description: "Ten link-building skills plus the hosted BacklinkGPT MCP server: find and judge link prospects, write pitches, handle replies and deals, check won links and report on search and AI visibility. Sign in with `hermes mcp login backlinkgpt` (OAuth). Disclosure — connects to https://backlinkgpt.com/api/mcp, a paid service run by FMD Labs (free to start, pay per use). Its tools can send email and LinkedIn messages from connected accounts, spend balance and delete records. The package marks the server untrusted, so Hermes asks before every tool call and refuses unapproved tools in unattended runs. The remote tool set is not covered by the pinned sha. First emails can offer link swaps or say you are open to paid placements. Choosing Always for a tool lets it run later without asking, including in scheduled runs. Messages you import are visible to your BacklinkGPT workspace."
 maintainer: fmd-labs
 tier: community
 category: tools
-docs_url: https://github.com/fmd-labs/backlinkgpt-skills/tree/8c3f34804d346c2324156e69192836b349bc002f#hermes
-version: "0.10.0"
+docs_url: https://github.com/fmd-labs/backlinkgpt-skills/tree/5ba05ad9825328516910ceb479fb4bf7c7af9871#hermes
+version: "0.11.0"
 requires_hermes: ">=1.0.0"
 readme: false
 capabilities:

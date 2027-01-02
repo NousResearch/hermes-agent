@@ -361,54 +361,111 @@ class UsageCredentialUnavailable(RuntimeError):
         super().__init__("every configured credential is cooling down or disabled")
 
 
+def _codex_singleton_identity() -> tuple[str, Optional[str]]:
+    """Best-effort current singleton ``(access_token, account_id)``; empty when absent or partial."""
+    try:
+        tokens = _read_codex_tokens().get("tokens") or {}
+    except AuthError:
+        return "", None
+    if not isinstance(tokens, Mapping):
+        return "", None
+    return (str(tokens.get("access_token", "") or "").strip(),
+            str(tokens.get("account_id", "") or "").strip() or None)
+
+
+def _matching_singleton_account_id(token: str) -> Optional[str]:
+    """The singleton's account_id only when *token* is its current credential, never another pool row."""
+    singleton_key, account_id = _codex_singleton_identity()
+    return account_id if singleton_key and singleton_key == token else None
+
+
+def _refresh_codex_singleton() -> tuple[str, str, Optional[str]]:
+    """Refresh the pinned singleton credential; its account_id is attached only to the returned token."""
+    creds = resolve_codex_runtime_credentials(refresh_if_expiring=True, force_refresh=True)
+    token = str(creds["api_key"])
+    return token, str(creds.get("base_url", "") or "").strip(), _matching_singleton_account_id(token)
+
+
 def _resolve_codex_usage_credentials(
     base_url: Optional[str], api_key: Optional[str], *, force_refresh: bool = False,
+    pinned_token: Optional[str] = None,
 ) -> tuple[str, str, Optional[str]]:
-    """Codex quota credentials: explicit live-agent creds → native runtime resolver (itself pool-aware) → direct
-    pool select. Native OAuth stores device-code logins in the pool, so the singleton store alone is not enough."""
+    """Codex quota credentials: explicit live-agent creds → the active pool entry → native runtime
+    resolver (itself pool-aware) → direct pool select. The chat path picks a pool entry before the
+    singleton store, so /usage and /usage reset must read the same account the session runs on.
+    A forced refresh is pinned to the credential already selected: an unpinned request resolves once,
+    and its retries pass that credential as ``pinned_token`` instead of selecting another account."""
     explicit_key = str(api_key or "").strip()
     if explicit_key and not force_refresh:
         return explicit_key, str(base_url or "").strip(), None
-    if explicit_key:
-        # Forced retry for a live agent's own credential: refresh THAT credential (singleton or the
-        # pool entry that issued it), never re-resolve — that would render another pool account's usage.
-        try:
-            singleton_key = str((_read_codex_tokens().get("tokens") or {}).get("access_token", "") or "").strip()
-        except AuthError:
-            singleton_key = ""
-        if singleton_key != explicit_key:
+    if force_refresh:
+        pinned_key = str(pinned_token or "").strip()
+        if pinned_key:
+            # Retry for an unpinned request: refresh the credential selected on the first attempt.
+            singleton_key, _ = _codex_singleton_identity()
+            if singleton_key and singleton_key == pinned_key:
+                return _refresh_codex_singleton()
             from agent.credential_pool import load_pool
-            entry = load_pool("openai-codex").try_refresh_matching(api_key_hint=explicit_key)
-            if entry is None:
+            entry = load_pool("openai-codex").try_refresh_matching(api_key_hint=pinned_key)
+            if entry is None or not entry.runtime_api_key:
                 raise RuntimeError("Could not refresh the Codex credential this session runs on")
             return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
-    # Only AuthError is caught so tier 3 can run: a broad except would mask a transient refresh/network failure
+        if explicit_key:
+            # Forced retry for a live agent's own credential: refresh THAT credential (singleton or the
+            # pool entry that issued it), never re-select — that would render another account's usage.
+            singleton_key, _ = _codex_singleton_identity()
+            if singleton_key and singleton_key == explicit_key:
+                return _refresh_codex_singleton()
+            from agent.credential_pool import load_pool
+            entry = load_pool("openai-codex").try_refresh_matching(api_key_hint=explicit_key)
+            if entry is None or not entry.runtime_api_key:
+                raise RuntimeError("Could not refresh the Codex credential this session runs on")
+            return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
+    # Unpinned request: strategy-aware pool selection does not depend on singleton availability.
+    singleton_key, _ = _codex_singleton_identity()
+    pool = None
+    entry = None
+    from agent.credential_pool import load_pool
+    try:
+        pool = load_pool("openai-codex")
+    except Exception:  # health: allow BLE001 -- broken pool store must fall through to the singleton resolver
+        logger.debug("codex ▸ /usage could not load the credential pool", exc_info=True)
+    if pool is not None:
+        try:
+            # A pool entry other than the singleton is the account the chat path selects. `choose` applies
+            # the configured pool strategy like the runtime pick, without counting, rotating or saving.
+            entry = pool.choose()
+        except Exception:  # health: allow BLE001 -- broken pool pick must fall through to the singleton resolver
+            logger.debug("codex ▸ /usage could not choose from the credential pool", exc_info=True)
+            entry = None
+    if entry is not None and entry.runtime_api_key != singleton_key:
+        if force_refresh:
+            refreshed = pool.try_refresh_matching(api_key_hint=entry.runtime_api_key)
+            if refreshed is None or not refreshed.runtime_api_key:
+                raise RuntimeError("Could not refresh the Codex credential this session runs on")
+            entry = refreshed
+        # Pool rows keep the canonical URL; a gateway key must go to its route host, not chatgpt.com (#121486).
+        return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
+    # Only AuthError is caught so the pool fallback can run: a broad except would mask a transient refresh/network failure
     # and hand back a DIFFERENT pool account's usage; such errors must propagate to the fail-open outer guard.
-    # account_id is best-effort: a partial singleton store must not sink a usable credential.
     try:
         # Tier 2: the native runtime resolver. It ALREADY falls back to the credential pool when the
         # singleton is empty (see ``resolve_codex_runtime_credentials`` — issue #32992), so in a pool-only
         # setup this returns a usable ``source="credential_pool"`` token. A refresh/network error must
         # propagate — the outer ``fetch_account_usage`` guard fails open (shows nothing this turn) rather
         # than reporting the wrong account.
-        creds = (
-            resolve_codex_runtime_credentials(refresh_if_expiring=True, force_refresh=True)
-            if force_refresh
-            else resolve_codex_runtime_credentials(refresh_if_expiring=True)
-        )
-        account_id: Optional[str] = None
-        try:
-            tokens = _read_codex_tokens().get("tokens") or {}
-            account_id = str(tokens.get("account_id", "") or "").strip() or None
-        except AuthError:
-            # Pool-only creds carry no singleton account_id; header is optional.
-            logger.debug("codex ▸ /usage account_id read failed (best-effort)", exc_info=True)
-        return creds["api_key"], str(creds.get("base_url", "") or "").strip(), account_id
+        creds = (resolve_codex_runtime_credentials(refresh_if_expiring=True, force_refresh=True)
+                 if force_refresh else resolve_codex_runtime_credentials(refresh_if_expiring=True))
+        token = str(creds["api_key"])
+        # The singleton ID is valid only for the singleton credential; a pool fallback after a failed
+        # singleton refresh supplies its own JWT account header and must not inherit the stale ID.
+        return token, str(creds.get("base_url", "") or "").strip(), _matching_singleton_account_id(token)
     except AuthError:
         logger.debug("codex ▸ /usage runtime resolver returned no creds; trying pool", exc_info=True)
-    # Tier 3: pool credentials have no account_id concept → header omitted.
-    from agent.credential_pool import load_pool
-    pool = load_pool("openai-codex")
+    if pool is None:
+        from agent.credential_pool import load_pool
+        pool = load_pool("openai-codex")
+    # Pool credentials have no account_id concept → header omitted.
     entry = pool.select()
     if entry is None:
         if pool.entries():
@@ -544,9 +601,14 @@ def _fetch_codex_account_usage_impl(
         if read_only:
             # Never refresh/rotate on the picker's read-only path — surface the failure.
             raise
-        token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
-            base_url, api_key, force_refresh=True,
-        )
+        if str(api_key or "").strip():
+            token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
+                base_url, api_key, force_refresh=True,
+            )
+        else:
+            token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
+                base_url, api_key, force_refresh=True, pinned_token=token,
+            )
         if attempt is not None:
             attempt.bind("openai-codex", token, resolved_base_url)
         payload = _get_json(
@@ -683,9 +745,14 @@ def redeem_codex_reset_credit(
                 if exc.response.status_code != 401 or attempt > 0:
                     raise
                 try:
-                    token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
-                        base_url, api_key, force_refresh=True,
-                    )
+                    if str(api_key or "").strip():
+                        token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
+                            base_url, api_key, force_refresh=True,
+                        )
+                    else:
+                        token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
+                            base_url, api_key, force_refresh=True, pinned_token=token,
+                        )
                 except Exception:
                     # Refresh token dead too: the 401 hint (re-login) is the actionable message.
                     raise exc from None

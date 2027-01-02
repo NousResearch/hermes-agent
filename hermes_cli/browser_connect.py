@@ -826,6 +826,147 @@ def _unavailable_auth_dbs_error(browser: str, failed: dict[str, str]) -> str:
             f"Close {browser} and retry, or turn browser.use_real_profile off.")
 
 
+# --- Sensitive-domain exclusions for the real-profile snapshot ---------------------------
+# After the snapshot copies the auth DBs, rows whose domain matches an exclusion are DELETED from
+# the Hermes-owned copy before a browser launches on it; the user's real profile is never touched.
+#   browser.real_profile_exclude_sensitive: opt in to the curated list below.
+#   browser.real_profile_cookie_excludes: the user's own domains, always applied when non-empty.
+# Matching is label-anchored: ``chase.com`` covers ``www.chase.com`` and Chromium's ``.chase.com``
+# host_key form, never ``notchase.com``. Exclusions that can't be applied refuse the snapshot.
+
+_SENSITIVE_COOKIE_DOMAINS: tuple[str, ...] = (
+    # Banking / brokerage / payments
+    "chase.com", "bankofamerica.com", "wellsfargo.com", "citi.com",
+    "citibank.com", "capitalone.com", "usbank.com", "pnc.com", "truist.com",
+    "schwab.com", "fidelity.com", "vanguard.com", "americanexpress.com",
+    "discover.com", "paypal.com", "venmo.com", "wise.com", "revolut.com",
+    "coinbase.com", "kraken.com", "binance.com", "robinhood.com",
+    "barclays.co.uk", "hsbc.com", "lloydsbank.com", "natwest.com",
+    "santander.com", "ing.com", "bnpparibas.com", "deutschebank.de",
+    "ubs.com", "monzo.com", "starlingbank.com", "n26.com",
+    # Email providers (webmail hosts; add e.g. "google.com" yourself to cut
+    # the whole Google session — domain-wide cookies also carry other apps)
+    "mail.google.com", "outlook.live.com", "outlook.office.com",
+    "outlook.office365.com", "mail.yahoo.com", "proton.me", "protonmail.com",
+    "fastmail.com", "zoho.com", "gmx.net", "gmx.com", "web.de", "mail.ru",
+    "aol.com", "icloud.com",
+    # SSO / identity providers
+    "accounts.google.com", "login.microsoftonline.com", "login.live.com",
+    "okta.com", "onelogin.com", "auth0.com", "duosecurity.com",
+    "pingidentity.com", "jumpcloud.com", "id.me", "login.gov",
+)
+
+# DBs in the copy's Default/ that hold logins. "Web Data" is autofill, not keyed by domain, plus the OAuth tokens
+# of the browser's signed-in Google accounts, which can recreate deleted Google cookies.
+_SCRUB_TARGETS = (("Cookies", "cookies"), (os.path.join("Network", "Cookies"), "cookies"),
+                  ("Login Data", "logins"), ("Login Data For Account", "logins"), ("Web Data", "token_service"))
+
+
+def _exclusion_host(entry: object) -> str:
+    """The bare ASCII host an exclusion names, however it was written: a domain, ``*.domain``, ``host:port`` or a URL.
+    Raises ``RealProfileSettingsUnreadable`` for one that names none, as it would silently exclude nothing."""
+    text = entry.strip() if isinstance(entry, str) else ""
+    host = ""
+    with contextlib.suppress(ValueError):  # UnicodeError included
+        parts = urllib.parse.urlsplit(text if "://" in text else "//" + text)
+        host = (parts.hostname or "").removeprefix("*").strip(".") if parts.port != 0 else ""
+        # The codec rewrites these two letters to other ones, where browsers keep them: that is another domain.
+        host = "" if set(host) & set("\u00df\u03c2") else host.encode("idna").decode("ascii").lower()
+    if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host):
+        raise RealProfileSettingsUnreadable(
+            f"browser.real_profile_cookie_excludes has an entry that is not a domain: {entry!r}. "
+            "Write it like example.com.")
+    return host
+
+
+def _cookie_exclude_patterns() -> tuple[str, ...]:
+    """Active exclusion domains, normalized and deduped. Raises ``RealProfileSettingsUnreadable``, also when
+    config.yaml is broken: the older settings other reads fall back to may lack an exclusion."""
+    section = confirmed_real_profile_settings()
+    if section is None:
+        raise RealProfileSettingsUnreadable("config.yaml could not be read, so the sites to keep out of the profile "
+                                            "copy are unknown. Retry, or fix the file.")
+    extra = section.get("real_profile_cookie_excludes")
+    entries = extra if isinstance(extra, (list, tuple)) else [extra]
+    patterns = list(_SENSITIVE_COOKIE_DOMAINS) if section.get("real_profile_exclude_sensitive") else []
+    patterns += [_exclusion_host(e) for e in entries if e is not None and e != "" and not str(e).isspace()]
+    return tuple(dict.fromkeys(patterns))
+
+
+def _host_matches_exclude(host: str | None, patterns: tuple[str, ...]) -> bool:
+    """True when ``host`` equals a pattern or is a subdomain of one."""
+    h = (host or "").strip().lower().strip(".")
+    return any(h == p or h.endswith("." + p) for p in patterns)
+
+
+def _url_host(url: str | None) -> str | None:
+    try:
+        return urllib.parse.urlsplit(str(url or "")).hostname
+    except ValueError:
+        return None
+
+
+def _delete_excluded(con: sqlite3.Connection, table: str, patterns: tuple[str, ...]) -> int:
+    has = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if table == "token_service":
+        google = table in has and _host_matches_exclude("accounts.google.com", patterns)
+        return con.execute("DELETE FROM token_service").rowcount if google else 0
+    if table == "cookies":
+        hosts = [(h,) for (h,) in con.execute("SELECT DISTINCT host_key FROM cookies")
+                 if _host_matches_exclude(h, patterns)]
+        return con.executemany("DELETE FROM cookies WHERE host_key = ?", hosts).rowcount if hosts else 0
+    ids = [(i,) for i, *urls in con.execute("SELECT id, origin_url, signon_realm FROM logins").fetchall()
+           if any(_host_matches_exclude(_url_host(u), patterns) for u in urls)]
+    con.executemany("DELETE FROM logins WHERE id = ?", ids)
+    if "stats" not in has:
+        return len(ids)
+    sites = [(o,) for (o,) in con.execute("SELECT DISTINCT origin_domain FROM stats")  # usernames per site
+             if _host_matches_exclude(_url_host(o), patterns)]
+    con.executemany("DELETE FROM stats WHERE origin_domain = ?", sites)
+    return len(ids) + len(sites)
+
+
+def _scrub_auth_db(db_path: str, table: str, patterns: tuple[str, ...]) -> int:
+    """Delete excluded-domain rows from one copied auth DB; returns rows removed. Raises on any failure."""
+    if not os.path.isfile(db_path):
+        return 0
+    with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as con:
+        # By default SQLite leaves deleted values readable in the file, and notes linked to a deleted login in place.
+        con.execute("PRAGMA secure_delete = ON")
+        con.execute("PRAGMA foreign_keys = ON")
+        with con:
+            removed = _delete_excluded(con, table, patterns)
+        if removed:
+            con.execute("VACUUM")
+        return removed
+
+
+def scrub_snapshot_auth(dst: str, patterns: tuple[str, ...]) -> tuple[int, str | None]:
+    """Remove excluded-domain auth rows from the copy at ``dst``: ``(rows_removed, error)``. On an error the
+    caller must not launch on the copy: it may still carry logins the user excluded."""
+    total = 0
+    for rel, table in _SCRUB_TARGETS if patterns else ():
+        try:
+            total += _scrub_auth_db(os.path.join(dst, "Default", rel), table, patterns)
+        except (OSError, sqlite3.Error) as e:
+            return total, f"could not scrub excluded domains from {rel!r}: {e}"
+    return total, None
+
+
+def _apply_exclusions(browser: str, dst: str) -> str | None:
+    """Scrub the configured domains out of the copy; an error message when that can't be done."""
+    try:
+        removed, err = scrub_snapshot_auth(dst, _cookie_exclude_patterns())
+    except RealProfileSettingsUnreadable as e:
+        return str(e)
+    if err:
+        return (f"the '{browser}' profile copy could not honor the configured domain exclusions ({err}). "
+                "Refusing to launch with excluded credentials present.")
+    if removed:
+        logger.info("real-profile: scrubbed %d excluded-domain auth row(s) from the '%s' copy", removed, browser)
+    return None
+
+
 _SNAPSHOT_DONE_MARKER = ".hermes-snapshot-complete"
 _SNAPSHOT_PARTIAL_MARKER = ".hermes-snapshot-partial"  # names the done marker it cancels
 # Prefix stamped on the "profile is locked" error so the calling layer can recognize the
@@ -1106,10 +1247,12 @@ def _holds_sign_ins(src: str, dst: str, source_profile: str) -> bool:
                for live, copied in needed if os.path.isfile(os.path.join(src, live)))
 
 
-def _reuse_snapshot(browser: str, dst: str) -> tuple[str, None]:
+def _reuse_snapshot(browser: str, dst: str) -> tuple[str | None, str | None]:
     """Serve the last completed snapshot as-is when the live profile is locked. Its logins are as
     fresh as that copy; the next launch with the browser closed re-syncs them. Refusing instead
     would drop the session to a signed-out browser although a usable copy is on disk."""
+    if err := _apply_exclusions(browser, dst):  # the copy may predate an exclusion
+        return None, err
     _drop_singleton_leftovers(dst)
     logger.info("real-profile: %s holds its profile lock; reusing the last snapshot in %s "
                 "(logins as of that copy)", browser, dst)
@@ -1164,6 +1307,8 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
         failed_dbs = _mirror_profile_auth(src, dst, source_profile)
         if failed_dbs:  # no session cookies: a "real profile" launch would be signed out
             return None, _unavailable_auth_dbs_error(browser, failed_dbs)
+        if err := _apply_exclusions(browser, dst):  # every pass: the re-sync brings excluded logins back
+            return None, err
         _drop_singleton_leftovers(dst)
         _mark_snapshot_complete(dst, source_profile)  # only after everything above succeeded
         # AFTER the marker write so the marker itself is covered; every pass, so old snapshots heal.

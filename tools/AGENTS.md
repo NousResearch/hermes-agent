@@ -74,7 +74,8 @@ Rules for tool code:
 Single `TOOLSETS` dict; read it for the current names and don't assert the list in tests.
 `hermes tools` writes `platform_toolsets.<platform>`; `agent.disabled_toolsets` filters it before
 the active context engine's tools are added. `browser_exec` is the
-one core browser tool (beside `browser_cdp` / `browser_dialog` / `browser_vault`, all CDP).
+one core browser tool (beside `browser_cdp` / `browser_dialog`, all CDP). `browser_vault` has its
+own `browser-vault` toolset because plugin page backends can fill forms without CDP.
 
 ## Browser runtime
 

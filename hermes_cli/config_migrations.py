@@ -1277,6 +1277,16 @@ def _migrate_to_69(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     results.setdefault("notices", []).append(note)
 
 
+def _migrate_to_70(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    from hermes_cli.config_migrations_browser import split_browser_vault
+
+    if config.pop("_browser_vault_split", False) is True:
+        _keep()
+    elif split_browser_vault(config):
+        _record(results, quiet, "preserved browser-vault toolset choices",
+                "  ✓ Browser Vault now has its own switch in `hermes tools`.")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1470,6 +1480,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (68, _record_labs_platforms(68)),
     # 68 → 69: speech-to-text on a Nous subscription follows the free local default (see _migrate_to_69).
     (69, _migrate_to_69),
+    # 69 → 70: browser_vault leaves browser for its own toolset.
+    (70, _migrate_to_70),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1485,7 +1497,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
 #: v60 resets LSP once even on unstamped installs with the previous defaults written out.
 #: v67 and v69 are in: Hermes wrote the old speech-to-text defaults into those same files.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67, 69})
+#: v70 carries the tools previously selected or suppressed by the browser key.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67, 69, 70})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

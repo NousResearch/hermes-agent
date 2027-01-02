@@ -52,7 +52,8 @@ Or in-session:
 
 | Toolset | Tools | Purpose |
 |---------|-------|---------|
-| `browser` | `browser_cdp`, `browser_dialog`, `browser_exec`, `browser_vault` | Core browser automation. `browser_exec` drives the browser by running Python with pre-imported helpers (offered only to sessions that also have `terminal`); `browser_cdp`, `browser_dialog` and `browser_vault` operate on the same browser session. `browser_vault` rides with the browser for credential forms and is deferred behind tool search by default. Disabling this toolset is how you turn browsing off. Quick lookups belong to the `web`/`search` toolsets — `web_search` is deliberately NOT a member, so `disabled_toolsets: [browser]` cannot strip it (#64503). |
+| `browser` | `browser_cdp`, `browser_dialog`, `browser_exec` | Core browser automation. `browser_exec` runs Python with pre-imported helpers in sessions that also have `terminal`. `browser_cdp` and `browser_dialog` operate on the same session. Quick lookups belong to `web`/`search`, so disabling `browser` keeps `web_search` available (#64503). |
+| `browser-vault` | `browser_vault` | List, save and fill logins on the active page, including through plugin page backends such as Camofox. Deferred behind tool search by default. Use `agent.disabled_toolsets: [browser, browser-vault]` to disable both automation and vault access. |
 | `clarify` | `clarify` | Ask the user a question when the agent needs clarification. |
 | `code_execution` | `execute_code` | Run Python scripts that call Hermes tools programmatically. |
 | `connections` | `manage_connections` | Connect the user to apps: hosted connector accounts through the Nous gateway, and plain MCP servers in `mcp_servers`, which it can install, enable, disable, remove and authorize after the user approves each change. It can add a second named account of an app and rename accounts. MCP servers provided by plugins are managed through the plugin. On the desktop every action is a card that blocks until the user settles it; off the desktop managed actions return a connect link per app. |
@@ -83,6 +84,8 @@ Or in-session:
 | `video` | `video_analyze` | Video analysis and understanding tools (opt-in, not in the default toolset — add explicitly via `--toolsets`). |
 | `web` | `web_extract`, `web_search` | Web search and page content extraction. |
 | `x_search` | `x_search` | Read-only public X discovery via xAI's built-in `x_search` Responses tool. Use the `xurl` skill for authenticated X API reads and account actions. Off by default; opt in via `hermes tools`. Schema only registered when xAI credentials (SuperGrok OAuth or `XAI_API_KEY`) are configured. |
+
+On upgrade, saved platform lists that explicitly selected `browser` keep `browser-vault`. A previous global `browser` disable also disables `browser-vault`. Older Camofox conversions could have written that disable automatically. The migration preserves environment variable references without expanding them. For an older environment-managed list of disabled tools, the vault stays off whenever that list disables the browser. To enable the vault in those profiles or in a saved Camofox-only list, select **Browser Vault** in `hermes tools` for the platforms you want.
 
 ## Platform Toolsets
 

@@ -103,7 +103,7 @@ class TestConnectionsToolsetMigration:
         assert raw["platform_toolsets"] == platform_toolsets
         assert results["config_added"] == []
 
-    @pytest.mark.parametrize("disabled", [["browser", "connections", "web"], '["connections"]'], ids=["list", "json-string"])
+    @pytest.mark.parametrize("disabled", [["file", "connections", "web"], '["connections"]'], ids=["list", "json-string"])
     def test_global_disable_is_not_overridden_or_claimed(self, tmp_path, disabled):
         """Blank Slate and `hermes tools --disable` write agent.disabled_toolsets, which the resolver
         subtracts last; appending to the platform list would print an enable that never takes effect."""

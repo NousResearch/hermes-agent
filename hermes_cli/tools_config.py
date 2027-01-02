@@ -451,6 +451,18 @@ def _save_platform_tools(
         remaining = [ts for ts in parsed_disabled if ts not in newly_enabled and not _covered(ts)]
         if remaining != parsed_disabled:
             agent_cfg["disabled_toolsets"] = remaining
+            if "browser-vault" in newly_enabled and "browser-vault" in parsed_disabled:
+                # An explicit choice supersedes an inherited disable.
+                config.pop("_browser_vault_legacy_ref", None)
+                # load_config() merges the current version into unstamped homes.
+                from hermes_cli.config_version_stamp import read_config_version_stamp
+                stamp, _ = read_config_version_stamp()
+                if stamp is None:
+                    # This write stamps the current version and consumes the marker.
+                    config = {**config, "_browser_vault_split": True}
+                elif stamp < 70:
+                    # A caller can save this same config again before migration.
+                    config["_browser_vault_split"] = True
     save_config(config)
 
 

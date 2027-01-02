@@ -38,7 +38,7 @@ _HERMES_CORE_TOOLS = [
     "skills_list", "skill_view", "skill_manage",
     "browser_exec",  # THE browser: Python over CDP (browser-harness)
     "browser_cdp", "browser_dialog",
-    "browser_vault",  # rides with the browser; deferred by default (tools.tool_search.defer)
+    "browser_vault",  # independent of CDP; deferred by default (tools.tool_search.defer)
     "text_to_speech",
     "todo_list", "memory",
     "session_search",
@@ -128,8 +128,12 @@ TOOLSETS = {
     # end-of-pipeline subtraction (#17309, #64503).
     "browser": _ts(
         "Browser automation: drive a real browser with Python over CDP (navigate, "
-        "click, type, extract, screenshots), raw CDP, dialogs and vault logins",
-        [t for t in _HERMES_CORE_TOOLS if t.startswith("browser_")],
+        "click, type, extract, screenshots), raw CDP and dialogs",
+        ["browser_exec", "browser_cdp", "browser_dialog"],
+    ),
+    "browser-vault": _ts(
+        "List, save and fill logins on the active browser page, including plugin page backends",
+        ["browser_vault"],
     ),
     "cronjob": _ts(
         "Cronjob management tool - create, list, update, pause, resume, remove, and "
@@ -723,6 +727,7 @@ PLATFORMS = {k: {"label": info.label, "default_toolset": info.default_toolset} f
 CONFIGURABLE_TOOLSETS = [
     ("web",             "🔍 Web Search & Scraping",    "web_search, web_extract"),
     ("browser",         "🌐 Browser Automation",       "navigate, click, type, scroll"),
+    ("browser-vault",   "🔐 Browser Vault",            "list, save and fill logins"),
     ("terminal",        "💻 Terminal & Processes",      "terminal, process"),
     ("file",            "📁 File Operations",           "read, write, patch, search"),
     ("code_execution",  "⚡ Code Execution",            "execute_code"),

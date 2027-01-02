@@ -1832,14 +1832,13 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         # It holds the raw file (``${VAR}`` templates intact), so it goes through the same
         # canonicalize -> expand -> managed-overlay pipeline as a normal load.
         from hermes_cli.config_backups import load_newest_good_backup
-        from hermes_cli.moa_config import apply_user_moa_presets
+        from hermes_cli.config_store import _merge_user_settings, expand_user_settings
         raw_good = load_newest_good_backup(config_path)
         if raw_good:  # a good copy that held no settings (``{}``) held no rules either (#165098)
             raw_good["agent"] = section_mapping(raw_good, "agent")  # before the merge, as in a load (#144067)
-            merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
-            apply_user_moa_presets(merged_good, raw_good)
+            merged_good = _merge_user_settings(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             normalized = _canonicalize_config(merged_good)
-            lkg = expand_config_refs(normalized)
+            lkg = expand_user_settings(normalized)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
         config_path, exc, fallback=fallback if lkg is not None else "defaults")
@@ -1945,7 +1944,8 @@ def _load_config_impl(
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(expand_config_refs(normalized))
+        from hermes_cli.config_store import expand_user_settings
+        expanded, managed_config = _merge_managed_overlay(expand_user_settings(normalized))
         has_user = bool(user_sig is not None and user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None

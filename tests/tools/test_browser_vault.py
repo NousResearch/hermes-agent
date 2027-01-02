@@ -297,7 +297,7 @@ class TestClassifier:
 
 class TestBrowserVaultTools:
     def test_check_fn_follows_the_browser_not_the_item_count(self, tmp_path):
-        """The vault tools ride with the browser toolset: an empty vault must still expose
+        """With an available page backend, an empty vault must still expose
         browser_vault_save_login (that is how the first login gets saved), and no browser means no tools."""
         from tools import browser_vault_tool
 
@@ -1746,15 +1746,14 @@ class TestManagerAutoDetection:
             assert [b.name for b in base.enabled_backends()] == ["local"]
 
 
-def test_every_vault_tool_is_in_the_browser_toolset():
-    """toolsets.py is a hand-maintained list; a tool registered here but missing there is invisible to the model
-    (live: browser_vault_save_login was registered, tested, and never offered)."""
-    from tools import toolsets
-    from tools import browser_vault_tool
+def test_vault_tools_have_an_independent_toolset():
+    from tools import browser_vault_tool  # register the tool
     from tools.registry import registry
+    from tools.toolsets import resolve_toolset
 
-    registered = {e.name for e in registry.get_all_entries() if e.name.startswith("browser_vault_")}
-    assert registered <= set(toolsets.TOOLSETS["browser"]["tools"]), registered - set(toolsets.TOOLSETS["browser"]["tools"])
+    registered = {e.name for e in registry.get_all_entries() if e.name == "browser_vault" or e.name.startswith("browser_vault_")}
+    assert "browser_vault" in registered
+    assert registered <= set(resolve_toolset("browser-vault", include_registry=False))
 
 
 class TestTwoFactor:

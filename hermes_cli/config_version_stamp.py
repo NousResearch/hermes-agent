@@ -99,12 +99,16 @@ def note_first_stamp(
     (``left_core_migration.record_core_use``; a Labs row only on its gateway's record), or the stamp
     would make a home that ran the core feature look newer than the split, and move its AGENT_BROWSER_* settings (``config_migrations_browser``), which
     nothing reads any more. Returns those browser moves."""
+    from hermes_cli.config_migrations_browser import preserve_browser_disable_ref
+    preserve_browser_disable_ref(on_disk, to_write)
     if "_config_version" in on_disk or "_config_version" not in to_write:
+        if _coerce_config_version(on_disk.get("_config_version")) >= 70:
+            to_write.pop("_browser_vault_split", None)
         return []
     from agent.safe_worker_policy import worker_config_snapshot
     if worker_config_snapshot() is not None:
         return []  # a frozen worker never reads the profile's files; its owner migrates the home
-    from hermes_cli.config_migrations_browser import adopt_agent_browser_env
+    from hermes_cli.config_migrations_browser import adopt_agent_browser_env, split_browser_vault
     from hermes_cli.config_migrations import CHOSEN_KEY, drop_seeded_whisper, pending_lsp_defaults
     from hermes_cli.left_core_migration import LEFT_CORE, record_core_use
     # An unrelated save can stamp an old config before post-update runs. Only reset
@@ -128,6 +132,13 @@ def note_first_stamp(
         defer_startup_notice(nous_stt_moved_note(home), home=home)  # v69 won't run here to say it
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
         record_core_use(home, to_write, version, first_stamp=True)
+    if on_disk and _coerce_config_version(to_write["_config_version"]) >= 70:
+        # A migration commit also passes through this hook. v70 already consumed
+        # the conversion marker in that case; an ordinary first save still has it.
+        if on_disk.get("_browser_vault_split") is True or to_write.get("_browser_vault_split") is True:
+            to_write.pop("_browser_vault_split", None)
+        else:
+            split_browser_vault(to_write, first_stamp=True)
     return adopt_agent_browser_env(home, to_write, pinned_out=pinned_out, preserve_keys=preserve_keys)
 
 

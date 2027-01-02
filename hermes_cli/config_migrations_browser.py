@@ -1,4 +1,4 @@
-"""Config step 51 -> 52 (registered in ``hermes_cli.config_migrations.MIGRATIONS``): agent-browser and the
+"""Browser migrations. Config step 51 -> 52 (registered in ``hermes_cli.config_migrations.MIGRATIONS``): agent-browser and the
 built-in browser_* tools left Hermes, so ``browser.backend`` / ``browser.extension_control`` go and the
 AGENT_BROWSER_* settings a home's .env gave agent-browser move to the ``browser.*`` keys the launcher reads."""
 
@@ -229,3 +229,98 @@ def migrate_to_52(config: dict[str, Any], results: dict[str, Any], quiet: bool) 
     if not quiet:
         for message in messages:
             _print(message)
+
+
+def vault_split_pending(config: dict[str, Any]) -> bool:
+    from hermes_cli.config_version_stamp import _coerce_config_version
+
+    return _coerce_config_version(config.get("_config_version")) < 70 and config.get("_browser_vault_split") is not True
+
+
+def _with_vault(raw: Any, names: list[str]) -> list[str] | str:
+    """Keep templated string lists as strings so ordinary saves can restore their references."""
+    import json
+
+    updated = [*names, "browser-vault"]
+    return json.dumps(updated) if isinstance(raw, str) and "${" in raw else updated
+
+
+def inherit_browser_disable(raw: dict, expanded: dict) -> None:
+    """Only a legacy, environment-managed disable follows the browser choice at read time."""
+    if not raw.get("_browser_vault_legacy_ref"):
+        return
+    from agent.skill_utils import parse_config_string_list
+
+    agent = expanded.get("agent")
+    if not isinstance(agent, dict):
+        return
+    value = agent.get("disabled_toolsets")
+    disabled = parse_config_string_list(value)
+    blocked = {name.strip() for name in disabled}
+    if "browser" in blocked and "browser-vault" not in blocked:
+        import json
+        names = [*disabled, "browser-vault"]
+        agent["disabled_toolsets"] = json.dumps(names) if isinstance(value, str) else names
+
+
+def preserve_browser_disable_ref(on_disk: dict, to_write: dict) -> None:
+    """Do not turn a disable inherited at read time into a permanent choice on save."""
+    if not to_write.get("_browser_vault_legacy_ref"):
+        return
+    prior, agent = on_disk.get("agent"), to_write.get("agent")
+    if not isinstance(prior, dict) or not isinstance(agent, dict):
+        return
+    raw = prior.get("disabled_toolsets")
+    if isinstance(raw, list) and agent.get("disabled_toolsets") == [*raw, "browser-vault"]:
+        agent["disabled_toolsets"] = raw
+
+
+def split_browser_vault(config: dict[str, Any], *, converting: bool = False, first_stamp: bool = False) -> bool:
+    """Preserve the old browser membership once, before Camofox can replace the selection.
+
+    A pre-v70 Camofox conversion wrote the same browser disable a user could have set
+    later. Without evidence of a separate choice, keep that ambiguous disable in force.
+    """
+    if not first_stamp and not vault_split_pending(config):
+        return False
+
+    from agent.skill_utils import parse_config_string_list
+    from hermes_cli.toolset_validation import parse_platform_toolsets_value
+
+    agent = config.get("agent")
+    disabled = parse_config_string_list(agent.get("disabled_toolsets")) if isinstance(agent, dict) else []
+    blocked = {name.strip() for name in disabled}
+    if "browser-vault" in blocked:
+        return False
+
+    saved = config.get("platform_toolsets")
+    selections = saved if isinstance(saved, dict) else {}
+    known = config.get("known_builtin_toolsets")
+    offered = known if isinstance(known, dict) else {}
+    changed = False
+    for platform, raw in selections.items():
+        selection = parse_platform_toolsets_value(raw)
+        if selection is None:
+            continue
+        if "browser-vault" in selection:
+            continue
+        seen = parse_platform_toolsets_value(offered.get(platform))
+        if "browser" not in selection or (seen and "browser-vault" in seen):
+            continue
+        selections[platform] = _with_vault(raw, selection)
+        if seen is not None:
+            offered[platform] = _with_vault(offered[platform], seen)
+        changed = True
+    if any("${" in name for name in blocked):
+        # A reference may stand for the whole list. Keep the original value
+        # intact and carry the old relationship across the version bump.
+        config["_browser_vault_legacy_ref"] = True
+        changed = True
+    elif isinstance(agent, dict) and "browser" in blocked:
+        agent["disabled_toolsets"] = [*disabled, "browser-vault"]
+        changed = True
+    elif converting:
+        # Startup conversion may precede the config ladder. Tell v70 that the
+        # upcoming CDP disable is automatic; it consumes this marker once.
+        config["_browser_vault_split"] = True
+    return changed

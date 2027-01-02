@@ -211,6 +211,10 @@ def _turn_off_replaced(config: dict, feature: LeftCoreFeature) -> None:
     user had already disabled there disables the plugin's toolsets too (they are on by default)."""
     from agent.skill_utils import parse_config_string_list
     from hermes_cli.toolset_validation import parse_platform_toolsets_value
+    if feature.plugin == "camofox":
+        # Capture the old browser selection before replacing it and disabling CDP.
+        from hermes_cli.config_migrations_browser import split_browser_vault
+        split_browser_vault(config, converting=True)
     replaced = set(feature.replaces_toolsets)
     saved = config.get("platform_toolsets")
     if isinstance(saved, dict):
@@ -287,6 +291,7 @@ def _record_migration(home: Path, feature: LeftCoreFeature) -> None:
         _keep_legacy_disable(config, feature)
         _mark(config, _SCOPED_KEY, feature)
     if created:
+        config.pop("_browser_vault_split", None)
         _stamp_created(home, config)
     atomic_config_write(path, config)
 

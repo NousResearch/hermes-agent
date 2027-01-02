@@ -22,6 +22,18 @@ def _make_schema(name: str, description: str = "test tool"):
         "parameters": {"type": "object", "properties": {}},
     }
 
+
+def test_browser_and_vault_are_independent_in_the_default_cli_selection():
+    from tools.toolsets import _select_tool_names
+
+    assert "browser_vault" in _select_tool_names(["hermes-cli"], [], quiet_mode=True)
+    assert "browser_vault" not in resolve_toolset("browser")
+    names = _select_tool_names(["hermes-cli"], ["browser"], quiet_mode=True)
+    assert "browser_vault" in names
+    assert names.isdisjoint({"browser_exec", "browser_cdp", "browser_dialog"})
+    assert "browser_vault" not in _select_tool_names(["hermes-cli"], ["browser-vault"], quiet_mode=True)
+
+
 class TestGetToolset:
 
     def test_merges_registry_tools_into_builtin_toolset(self, monkeypatch):

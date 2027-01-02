@@ -68,13 +68,32 @@ class OnReadError(str, Enum):
     """Return ``{}`` / ``FailedConfigRead`` on missing or unparseable raw files (legacy ``read_raw_config``)."""
 
 
+def expand_user_settings(raw: dict[str, Any]) -> dict[str, Any]:
+    from hermes_cli.config_env_refs import expand_config_refs
+    from hermes_cli.config_migrations_browser import inherit_browser_disable
+
+    expanded = expand_config_refs(raw)
+    inherit_browser_disable(raw, expanded)
+    return expanded
+
+
+def _merge_user_settings(defaults: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
+    """A normal read and recovery from a backup see the same choices before migration."""
+    from hermes_cli import config as _config
+    from hermes_cli.config_migrations_browser import split_browser_vault
+    from hermes_cli.moa_config import apply_user_moa_presets
+
+    split_browser_vault(raw)
+    merged = _config._deep_merge(defaults, raw)
+    apply_user_moa_presets(merged, raw)
+    return merged
+
+
 def _merge_user_config_into(
     target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    from hermes_cli import config as _config
     from hermes_cli.config_backend import read_config_doc
     from hermes_cli.config_read_errors import _CONFIG_PARSE_FAILURES, section_mapping
-    from hermes_cli.moa_config import apply_user_moa_presets
 
     loaded_doc = read_config_doc(target_path)
     if loaded_doc is not None and not isinstance(loaded_doc, dict):
@@ -86,8 +105,7 @@ def _merge_user_config_into(
         if "max_turns" in user_config and agent_user.get("max_turns") is None:
             agent_user["max_turns"] = user_config["max_turns"]
         user_config.pop("max_turns", None)
-    config = _config._deep_merge(config, user_config)
-    apply_user_moa_presets(config, user_config)
+    config = _merge_user_settings(config, user_config)
     if write_backup:
         from hermes_cli.config_backups import backup_config
         backup_config(target_path, "good")

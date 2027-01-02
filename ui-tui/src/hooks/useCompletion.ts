@@ -65,6 +65,35 @@ function runnableArgCompletions(
   return items.filter(item => local.localArgs?.includes(item.text.trim().split(/\s+/)[0]?.toLowerCase() ?? ''))
 }
 
+const CONTEXT_REF_VALUE_RE = /^@(file|folder):(.+)$/
+// Quote only when the bare form would not parse back whole: keeps no-space paren/bracket
+// folders (e.g. `@folder:app/(auth)/`) unquoted so typing on (`lo`, `se`) keeps browsing.
+const REF_NEEDS_QUOTING_RE = /\s|^["'`]|[,.;!?)\]}]$|:\d+(?:-\d+)?$/
+
+/** Quote a `complete.path` `@file:` / `@folder:` value for insertion in the TUI.
+ *  The gateway keeps `complete.path` unquoted because Desktop quotes on commit (#180888). */
+export function quoteContextCompletion(rowText: string): string {
+  const match = CONTEXT_REF_VALUE_RE.exec(rowText)
+
+  if (!match) {
+    return rowText
+  }
+
+  const [, kind, value] = match
+
+  if (!value || !REF_NEEDS_QUOTING_RE.test(value)) {
+    return rowText
+  }
+
+  for (const quote of ['`', '"', "'"]) {
+    if (!value.includes(quote)) {
+      return `@${kind}:${quote}${value}${quote}`
+    }
+  }
+
+  return rowText
+}
+
 const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))[^\s]*)$/
 
 export function completionRequestForInput(
@@ -191,7 +220,7 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
           const fetched =
             request.method === 'complete.slash'
               ? mergeWidgetAppItems(input, offeredSlashCompletions(input, r?.items ?? [], Boolean(gw.isCanonical)))
-              : (r?.items ?? [])
+              : (r?.items ?? []).map(item => (item.text ? { ...item, text: quoteContextCompletion(item.text) } : item))
 
           // Mid-message offers SKILLS only. A built-in like `/model` or `/new`
           // acts on the app, so it's meaningless as a reference inside prose —

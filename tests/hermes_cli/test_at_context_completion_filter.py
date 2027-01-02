@@ -65,3 +65,30 @@ def test_at_file_bare_without_colon_lists_files(tmp_path, monkeypatch):
 
     assert any(t == "@file:readme.md" for t in texts), texts
     assert not any(t == "@file:src/" for t in texts)
+
+
+def test_every_completion_parses_back_to_the_path_it_names(tmp_path, monkeypatch):
+    """Unquoted, ``@file:report (final).txt`` ended at the space and attached ``report`` (#180888)."""
+    from agent.context_references import parse_context_references
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    files = {"report", "report (final).txt", "it's (draft).txt", "a `b`.md", "notes.", "foo:10", "plain.py"}
+    folders = {"my docs/", "my/", "(auth)/", "[id]/"}
+    for name in files:
+        (work / name).write_text("x")
+    for name in folders:
+        (work / name).mkdir()
+    completer = SlashCommandCompleter()
+    monkeypatch.setattr(completer, "_get_project_files", lambda: sorted(files))
+
+    for word, kind, expected in (("@file:", "file", files), ("@folder:", "folder", folders), ("@", "file", files)):
+        texts = [c.text for c in completer._context_completions(word) if c.text not in {"@diff", "@staged"}
+                 and not c.text.endswith(":")]
+        refs = [parse_context_references(text) for text in texts]
+        assert all(len(ref) == 1 and ref[0].raw == text for ref, text in zip(refs, texts)), texts
+        assert {(ref[0].kind, ref[0].target, ref[0].line_start) for ref in refs} == {
+            (kind, path, None) for path in expected}
+    # Typing on into these must keep listing, so they stay bare.
+    assert {"@folder:(auth)/", "@folder:[id]/"} <= {c.text for c in completer._context_completions("@folder:")}

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { setSlashCatalog } from '../app/slashCatalog.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
-import { completionRequestForInput, offeredSlashCompletions } from '../hooks/useCompletion.js'
+import { completionRequestForInput, offeredSlashCompletions, quoteContextCompletion } from '../hooks/useCompletion.js'
 
 // What `complete.slash` (the classic CLI's completer) returns for `/`, trimmed, with the catalog's
 // `slash_exec` for each registry name (tui_gateway/command_discovery.py).
@@ -157,4 +157,20 @@ describe('completionRequestForInput', () => {
       vi.unstubAllEnvs()
     }
   })
+})
+
+it('quotes an @file:/@folder: row only when the bare text would not parse back whole (#180888)', () => {
+  for (const [row, inserted] of [
+    ['@file:report (final).txt', '@file:`report (final).txt`'],
+    ['@folder:my docs/', '@folder:`my docs/`'],
+    ['@file:notes.', '@file:`notes.`'],
+    ['@file:foo:10', '@file:`foo:10`'],
+    ['@file:a `b`.md', '@file:"a `b`.md"']
+  ]) {
+    expect(quoteContextCompletion(row!)).toBe(inserted)
+  }
+
+  for (const row of ['@folder:app/(auth)/', "@file:it's.txt", '@file:', '@diff', '@plugin:my item', 'src/my file.ts']) {
+    expect(quoteContextCompletion(row)).toBe(row)
+  }
 })

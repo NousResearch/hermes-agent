@@ -184,12 +184,28 @@ def _extract_path_word(text: str) -> str | None:
     return word if word and "://" not in word and "/" in word else None
 
 
+def _reference_text(prefix: str, path: str) -> str:
+    """``@file:`` / ``@folder:`` completion text, quoted only when the bare form would not parse back
+    to *path*: a bare folder can still be browsed by typing on."""
+    from agent.context_references import parse_context_references
+    bare = f"{prefix}{path}"
+    refs = parse_context_references(bare, plugins=False)
+    if (len(refs) == 1 and refs[0].raw == bare and refs[0].target == path
+            and refs[0].line_start is None and refs[0].line_end is None):
+        return bare
+    for quote in ("`", '"', "'"):
+        if quote not in path:
+            return f"{prefix}{quote}{path}{quote}"
+    return bare
+
+
 def _dir_completions(
-    expanded: str, word: str, limit: int, text_for: Callable[[str], str],
+    expanded: str, word: str, limit: int, text_for: Callable[[str, str], str],
     want_dir: bool | None = None):
     """Directory-listing completions for *expanded*: entries matched case-insensitively on the
     typed basename (all entries after a trailing ``/``), sorted, limited to *limit*.
-    ``text_for(full_path)`` builds the completion text (without trailing ``/``); *want_dir*
+    ``text_for(full_path, suffix)`` builds the completion text, ``suffix`` being the ``/`` a
+    directory is completed with (it belongs inside a quoted reference value); *want_dir*
     restricts to dirs / files."""
     if expanded.endswith("/"):
         search_dir, prefix = expanded, ""
@@ -212,7 +228,7 @@ def _dir_completions(
             break
         suffix = "/" if is_dir else ""
         yield _completion(
-            text_for(full_path) + suffix, word, entry + suffix,
+            text_for(full_path, suffix), word, entry + suffix,
             "dir" if is_dir else _file_size_label(full_path))
         count += 1
 
@@ -220,9 +236,9 @@ def _dir_completions(
 def _path_completions(word: str, limit: int = 30):
     """Path completions for *word*, keeping the user's style (~, absolute, relative)."""
     if word.startswith("~"):
-        text_for = lambda fp: "~/" + os.path.relpath(fp, os.path.expanduser("~"))
+        text_for = lambda fp, sfx: "~/" + os.path.relpath(fp, os.path.expanduser("~")) + sfx
     else:
-        text_for = str if os.path.isabs(word) else os.path.relpath
+        text_for = lambda fp, sfx: (str(fp) if os.path.isabs(word) else os.path.relpath(fp)) + sfx
     yield from _dir_completions(os.path.expanduser(word), word, limit, text_for)
 
 
@@ -370,7 +386,8 @@ class SlashCommandCompleter(Completer):
                     expanded = "./"
                 # `@folder:` = dirs only, `@file:` = files only (else `@folder:` lists dotfiles).
                 yield from _dir_completions(
-                    expanded, word, limit, lambda fp: f"{prefix}{os.path.relpath(fp)}",
+                    expanded, word, limit,
+                    lambda fp, sfx: _reference_text(prefix, os.path.relpath(fp) + sfx),
                     want_dir=(prefix == "@folder:"))
                 return
         yield from self._fuzzy_file_completions(word, word[1:], limit)
@@ -419,7 +436,7 @@ class SlashCommandCompleter(Completer):
             if query:
                 meta = f"{fp}  {meta}" if meta else fp
             yield _completion(
-                f"@{'folder' if is_dir else 'file'}:{fp}", word, os.path.basename(fp), meta)
+                _reference_text(f"@{'folder' if is_dir else 'file'}:", fp), word, os.path.basename(fp), meta)
 
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor

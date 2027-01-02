@@ -1,0 +1,27 @@
+name: pippin
+title: "Pippin for macOS"
+repo: https://github.com/mattwag05/pippin
+sha: db11c83979884326701056ad1769d62d5cddba81
+subdir: plugin
+version: "3.1.0"
+description: "Mail, Calendar, Reminders, Notes, Contacts, Messages and Voice Memos on your Mac, through one local MCP server (81 tools). Sends, deletes and changes to contacts wait for your yes in Hermes; if Hermes can't ask, Pippin refuses. Agent Plugins v1 package (plugin.json, mcp.json and one skill), configuration only. Needs the free Pippin command-line tool, installed separately with Homebrew (Apple silicon, macOS 15 or later), and the macOS permissions for each app you use. Disclosure: starts the installed pippin binary through a small shell script; the binary is not in this package, updates separately and is not covered by the pinned sha. Tools read personal data from these apps, and results enter your model's context, so a cloud model receives what the agent reads. New events, reminders and notes, and most edits to them, need no yes. An agent with its own shell can run the pippin command directly and skip the approvals. Optional summaries and voice memo transcripts use the AI provider you configure, local by default; an outside provider receives the text or recordings. Pippin keeps local caches and an action log on the Mac. No telemetry, no account, no self-update."
+maintainer: mattwag05
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://pippin.wagnerclinical.com/docs/
+platforms: [macos]
+image: "https://raw.githubusercontent.com/mattwag05/pippin/db11c83979884326701056ad1769d62d5cddba81/docs/images/social-preview.png"
+screenshots:
+  - "https://raw.githubusercontent.com/mattwag05/pippin/db11c83979884326701056ad1769d62d5cddba81/docs/images/demo-inbox.gif"
+known_issues:
+  - "Install the pippin command-line tool first. Without it the server reports that it is missing."
+  - "Approvals were tested in Hermes Agent 1.1.2 with made-up data, not with mail in a live mailbox."
+  - "Voice Memos and Messages need Full Disk Access for the pippin binary, granted by hand in System Settings."
+  - "In 3.1.0 an agent sees no Messages conversation until you name it in Terminal."
+  - "Scam and look-alike warnings miss some messages. Treat a mail with no warning as unchecked."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

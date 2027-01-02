@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- browser-picker seam: two short IPC handlers sit beside their peers in the existing main-process IPC block
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createPrimaryRemoteChecks } from './global-remote-in-use'
@@ -289,6 +290,7 @@ import { editMenuTemplate, registerEditMenuShortcuts } from './edit-menu'
 import { embedHostOrigin } from './embed-host'
 import { installEmbedReferer } from './embed-referer'
 import { createAmbientClaimArbiter } from './event-dedupe'
+import { detectBrowserApps } from './browser-apps'
 import { openExternalUrl as externalOpen, type ExternalOpenDeps, reportPreOpenStatFailure } from './external-open'
 import {
   buildTerminalScript,
@@ -2144,6 +2146,7 @@ function loadWindowUrl(win, url, label) {
 
 const EXTERNAL_OPEN_DEPS: ExternalOpenDeps = {
   isWsl: IS_WSL,
+  platform: process.platform,
   spawn: (cmd, args, opts) => spawn(cmd, args, opts),
   openExternal: url => shell.openExternal(url),
   openFile: openExternalFile,
@@ -2162,9 +2165,10 @@ const GUARD_REPORT_DEPS = {
 
 // The single route every external URL open funnels through (external-open.ts).
 // main.ts only binds the electron deps; all open/fallback logic lives in the
-// module so it unit-tests without loading electron.
-function openExternalUrl(rawUrl: string) {
-  return externalOpen(String(rawUrl || '').trim(), EXTERNAL_OPEN_DEPS)
+// module so it unit-tests without loading electron. An optional `app` target
+// launches the URL in that specific browser instead of the OS default.
+function openExternalUrl(rawUrl: string, options?: { app?: string }) {
+  return externalOpen(String(rawUrl || '').trim(), EXTERNAL_OPEN_DEPS, options?.app ? { app: options.app } : undefined)
 }
 
 async function openPreviewInBrowser(rawUrl: string) {
@@ -15231,13 +15235,20 @@ registerChallengeWindowIpc({
   rememberLog
 })
 
-ipcMain.handle('hermes:openExternal', async (_event, url) => {
-  const result = await openExternalUrl(url)
+ipcMain.handle('hermes:openExternal', async (_event, url, options?: { app?: string }) => {
+  const app = typeof options?.app === 'string' ? options.app : undefined
+  const result = await openExternalUrl(url, app ? { app } : undefined)
 
   if (result.ok === false && result.reason === 'invalid') {
     throw new Error('Invalid external URL')
   }
 })
+
+// Installed browsers for the "open in <browser>" link-menu rows a desktop
+// plugin renders (browser-apps.ts owns the per-platform candidate lists).
+ipcMain.handle('hermes:listBrowsers', () =>
+  detectBrowserApps({ env: process.env, exists: path => fs.existsSync(path), homedir: os.homedir(), platform: process.platform })
+)
 
 // ── Find-in-page (Ctrl/Cmd+F) ─────────────────────────────────────────────
 // The desktop supports multiple BrowserWindows (one primary plus any

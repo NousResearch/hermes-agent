@@ -1507,6 +1507,7 @@ export {
   type ComposerModelPillContext,
   type ComposerModelPillProvider
 } from '@/app/chat/composer/contrib'
+export { CONTEXT_MENU_AREAS, type LinkContextMenuItem, type LinkContextMenuProvider, type LinkContextMenuTarget } from '@/app/context-menu/contrib'
 /** The main composer's surface pieces, so a plugin composer (Bot Mode rooms) reads as the
  *  same input: the ring, the fill layer behind the editor, and the ghost / primary icon buttons. */
 export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-classes'

@@ -680,7 +680,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     ipcRenderer.invoke('hermes:preview-signins:profile-renamed', request),
   dropPreviewSigninsForProfile: (request: { profile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-deleted', request),
-  openExternal: url => ipcRenderer.invoke('hermes:openExternal', url),
+  openExternal: (url: string, options?: { app?: string }) => ipcRenderer.invoke('hermes:openExternal', url, options),
+  listBrowsers: () => ipcRenderer.invoke('hermes:listBrowsers'),
   freeTierChallenge: {
     // Load the account service's challenge page in a hidden window (revealed
     // only if the page asks for the human). Resolves with how it ended.

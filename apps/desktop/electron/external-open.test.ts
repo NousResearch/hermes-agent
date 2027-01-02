@@ -365,3 +365,90 @@ test('guard: a non-missing stat failure is logged and classified as proceed-to-O
   assert.equal(logged.length, 4)
   assert.ok(logged.every(line => line.includes('[file] pre-open stat failed')))
 })
+
+function fakeSpawnProc() {
+  const proc = new EventEmitter() as EventEmitter & { stderr: EventEmitter; unref: () => void }
+  proc.stderr = new EventEmitter()
+  proc.unref = () => {}
+
+  return proc
+}
+
+test('app target: macOS launches through `open -a` and resolves ok on exit 0', async () => {
+  const calls: Array<{ cmd: string; args: readonly string[] }> = []
+  const proc = fakeSpawnProc()
+  const { deps, calls: opened } = makeDeps({
+    platform: 'darwin',
+    spawn: (cmd, args) => {
+      calls.push({ args, cmd })
+      setImmediate(() => proc.emit('close', 0))
+
+      return proc as unknown as ChildProcess
+    }
+  })
+
+  const result = await openExternalUrl('https://example.com/docs?a=1&b=2', deps, { app: 'Google Chrome' })
+
+  assert.deepEqual(result, { ok: true })
+  assert.deepEqual(calls, [{ args: ['-a', 'Google Chrome', 'https://example.com/docs?a=1&b=2'], cmd: 'open' }])
+  assert.equal(opened.opened.length, 0)
+})
+
+test('app target: a bad macOS app name surfaces the open error', async () => {
+  const proc = fakeSpawnProc()
+  const { deps, calls } = makeDeps({
+    platform: 'darwin',
+    spawn: () => {
+      setImmediate(() => {
+        proc.stderr.emit('data', Buffer.from('Unable to find application named Nope\n'))
+        proc.emit('close', 1)
+      })
+
+      return proc as unknown as ChildProcess
+    }
+  })
+
+  const result = await openExternalUrl('https://example.com', deps, { app: 'Nope' })
+
+  assert.equal(result.ok, false)
+  assert.equal(calls.notified.length, 1)
+  assert.match(calls.notified[0]![1], /Unable to find application/)
+})
+
+test('app target: a flag-shaped or control-character app is refused before any spawn', async () => {
+  const { deps } = makeDeps({
+    spawn: () => {
+      throw new Error('spawn must not be reached')
+    }
+  })
+
+  assert.deepEqual(await openExternalUrl('https://example.com', deps, { app: '-R' }), {
+    ok: false,
+    reason: 'invalid'
+  })
+  assert.deepEqual(await openExternalUrl('https://example.com', deps, { app: 'Chrome\n--x' }), {
+    ok: false,
+    reason: 'invalid'
+  })
+})
+
+test('app target: linux/windows spawn the executable directly with the URL', async () => {
+  for (const platform of ['linux', 'win32'] as const) {
+    const calls: Array<{ cmd: string; args: readonly string[] }> = []
+    const proc = fakeSpawnProc()
+    const { deps } = makeDeps({
+      platform,
+      spawn: (cmd, args) => {
+        calls.push({ args, cmd })
+        setImmediate(() => proc.emit('spawn'))
+
+        return proc as unknown as ChildProcess
+      }
+    })
+
+    const result = await openExternalUrl('https://example.com', deps, { app: '/usr/bin/firefox' })
+
+    assert.deepEqual(result, { ok: true })
+    assert.deepEqual(calls, [{ args: ['https://example.com/'], cmd: '/usr/bin/firefox' }])
+  }
+})

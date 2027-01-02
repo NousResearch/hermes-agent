@@ -640,7 +640,10 @@ declare global {
         steps: { at: number; of: number }[],
         code: string
       ) => Promise<null | { parts: unknown; site: string }>
-      openExternal: (url: string) => Promise<void>
+      openExternal: (url: string, options?: { app?: string }) => Promise<void>
+      /** Installed browsers (`browser-apps.ts`): `{ id, name, app }` rows for
+       *  a plugin's "open in <browser>" menu entries. Optional on older hosts. */
+      listBrowsers?: () => Promise<Array<{ id: string; name: string; app: string }>>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load
        *  the account service's page in a hidden window, revealed only if the

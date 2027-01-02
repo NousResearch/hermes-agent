@@ -634,18 +634,24 @@ class MattermostAdapter(BasePlatformAdapter):
             post = json.loads(data.get("post") or "")
         except (json.JSONDecodeError, TypeError):
             return
-        # Ignore own messages, typed posts (system and plugin notices) and redeliveries. One type is a person
-        # talking: a link-preview plugin retypes their post to ``slack_attachment`` and keeps the text. Alert
-        # cards carry the same type, but have no text or come from a webhook.
+        # Ignore own messages, typed posts (system and plugin notices) and redeliveries. Two types are a person
+        # talking: a link-preview plugin retypes their post to ``slack_attachment`` and keeps the text, and the
+        # voice-message recorder posts ``custom_voice`` with the clip in ``file_ids``. Alert cards carry the
+        # first type, but have no text or come from a webhook.
         sender_id, post_id = post.get("user_id", ""), post.get("id", "")
         props = post.get("props") if isinstance(post.get("props"), dict) else {}
+        from_webhook = str(props.get("from_webhook", "")).lower() == "true"
         link_preview = (post.get("type") == "slack_attachment" and str(post.get("message") or "").strip()
-                        and str(props.get("from_webhook", "")).lower() != "true")
-        if (sender_id == self._bot_user_id or (post.get("type") and not link_preview)
+                        and not from_webhook)
+        voice_note = post.get("type") == "custom_voice" and bool(post.get("file_ids")) and not from_webhook
+        if (sender_id == self._bot_user_id or (post.get("type") and not (link_preview or voice_note))
                 or self._dedup.is_duplicate(post_id)):
             return
         channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
-        message_text = post.get("message", "")
+        # A voice note's text is the recorder's placeholder ("🎤 Voice message (0:08)"), not the user's words:
+        # drop it so the transcript is the message. In channels this also means no @mention, so the usual
+        # mention gate applies unchanged.
+        message_text = "" if voice_note else post.get("message", "")
         if not is_dm:  # DMs need no gating; channels are mention-gated.
             message_text = self._apply_channel_gating(channel_id, message_text)
             if message_text is None:

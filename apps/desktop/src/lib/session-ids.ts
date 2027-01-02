@@ -24,3 +24,14 @@ export function storedSessionIdForNotification(
 
   return id
 }
+
+// A typed or pasted id of a saved chat, as opposed to a title. The shapes Hermes gives chats:
+//  - `local-` + a sha256: chats started on this device (persistence/authority/bindings.py);
+//  - `YYYYMMDD_HHMMSS_` + 6, 8 (messaging) or 12 (imported) hex digits (session_rules/session_ids.py);
+//  - 32 hex digits.
+// Lowercase only, as they are minted: the lookup ignores case but the resume does not.
+const SESSION_ID_RE = /^(?:local-[a-f0-9]{64}|\d{8}_\d{6}_(?:[a-f0-9]{6}|[a-f0-9]{8}|[a-f0-9]{12})|[a-f0-9]{32})$/
+
+export function isSessionIdCandidate(value: string): boolean {
+  return SESSION_ID_RE.test(value.trim())
+}

@@ -71,6 +71,26 @@ describe('/resume with a name or an id', () => {
     expect(resumeStoredSession).not.toHaveBeenCalled()
   })
 
+  it.each([`local-${'0a'.repeat(32)}`, '20260610_130000_123abc45'])('opens the unlisted id %s', async id => {
+    const openPickedSession = vi.fn()
+    vi.mocked(getSession).mockImplementation(async asked => sessionInfo({ id: asked }))
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        openPickedSession={openPickedSession}
+        refreshSessions={async () => undefined}
+        requestGateway={vi.fn(async () => ({}) as never)}
+      />
+    )
+
+    await handle!.submitText(`/resume ${id}`)
+
+    expect(openPickedSession).toHaveBeenCalledExactlyOnceWith(id, expect.objectContaining({ id }))
+    expect($notifications.get()).toEqual([])
+  })
+
   it('opens an exact session id that is not in the loaded sidebar cache, unless no such chat exists', async () => {
     const openPickedSession = vi.fn()
     const requestGateway = vi.fn(async () => ({}) as never)

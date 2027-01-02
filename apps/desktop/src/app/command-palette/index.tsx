@@ -59,6 +59,7 @@ import {
   Zap
 } from '@/lib/icons'
 import { getServers } from '@/lib/mcp-servers'
+import { isSessionIdCandidate } from '@/lib/session-ids'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { useOpenAfterAppQuestion } from '@/store/app-question'
@@ -500,10 +501,6 @@ const PaletteRow = memo(function PaletteRow({
     </CommandItem>
   )
 })
-
-// Hermes session ids: <YYYYMMDD>_<HHMMSS>_<6 hex>. Used to offer a direct
-// "Go to session ‹id›" jump for ids that aren't in the recent-200 list.
-const SESSION_ID_RE = /^\d{8}_\d{6}_[a-f0-9]{6}$/
 
 // A typed/pasted folder path: absolute (`/…`) or a Windows drive (`C:\…`).
 // Deliberately NOT `~/…`: the upsert's membership check (projectIdForCwd)
@@ -1284,7 +1281,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     // recent-200 window the lists below are built from.
     const directId = search.trim()
 
-    if (SESSION_ID_RE.test(directId)) {
+    if (isSessionIdCandidate(directId)) {
       result.push({
         items: [
           {

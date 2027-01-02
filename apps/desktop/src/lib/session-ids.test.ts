@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { storedSessionIdForNotification } from './session-ids'
+import { isSessionIdCandidate, storedSessionIdForNotification } from './session-ids'
 
 describe('storedSessionIdForNotification', () => {
   it('returns the id unchanged when no mapping is known', () => {
@@ -27,5 +27,29 @@ describe('storedSessionIdForNotification', () => {
     const map = new Map([['stored-1', 'runtime-1']])
 
     expect(storedSessionIdForNotification('stored-1', map)).toBe('stored-1')
+  })
+})
+
+describe('isSessionIdCandidate', () => {
+  it.each([
+    ['a chat started in the app or the CLI', `local-${'0a'.repeat(32)}`],
+    ['a dated chat', '20260101_120000_abc123'],
+    ['a messaging chat', '20260101_120000_abc12345'],
+    ['an imported chat', '20260101_120000_abc123456789'],
+    ['a bare hex id', 'a'.repeat(32)]
+  ])('accepts %s', (_case, id) => {
+    expect(isSessionIdCandidate(id)).toBe(true)
+    expect(isSessionIdCandidate(` ${id} `)).toBe(true)
+  })
+
+  it.each([
+    'hello world',
+    'abc',
+    'local-models',
+    `local-${'0a'.repeat(31)}`,
+    `local-${'0A'.repeat(32)}`,
+    '20260101_120000_abc1234'
+  ])('rejects %s', text => {
+    expect(isSessionIdCandidate(text)).toBe(false)
   })
 })

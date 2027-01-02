@@ -29,6 +29,7 @@ import { gatewayRefusalDetail, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { isMissingPendingMemoryEndpoint } from '@/lib/pending-memory-endpoint'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
+import { isSessionIdCandidate } from '@/lib/session-ids'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
@@ -100,7 +101,6 @@ import { stopInterruptParams } from './stop-turn'
 import { captureSubmissionDestination, destinationAfterCreate } from './submission-destination'
 import {
   type GatewayRequest,
-  isSessionIdCandidate,
   renderCommandsCatalog,
   renderRpcResult,
   slashStatusText,

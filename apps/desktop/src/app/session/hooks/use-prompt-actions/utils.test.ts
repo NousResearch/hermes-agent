@@ -17,7 +17,6 @@ import {
   inlineErrorMessage,
   isAdmittedFailedTurn,
   isFailedUserTurn,
-  isSessionIdCandidate,
   isSessionRecentlyInterrupted,
   isSubmitInFlight,
   isTargetSessionBusy,
@@ -103,18 +102,6 @@ describe('isTargetSessionBusy', () => {
   it('uses the focused draft flag only when there is no session id', () => {
     expect(isTargetSessionBusy({}, null, true)).toBe(true)
     expect(isTargetSessionBusy({}, null, false)).toBe(false)
-  })
-})
-
-describe('isSessionIdCandidate', () => {
-  it('accepts the timestamped and hex id forms', () => {
-    expect(isSessionIdCandidate('20260101_120000_abc123')).toBe(true)
-    expect(isSessionIdCandidate('a'.repeat(32))).toBe(true)
-  })
-
-  it('rejects arbitrary text', () => {
-    expect(isSessionIdCandidate('hello world')).toBe(false)
-    expect(isSessionIdCandidate('abc')).toBe(false)
   })
 })
 

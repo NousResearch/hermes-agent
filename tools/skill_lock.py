@@ -430,7 +430,7 @@ _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> str | None:
     if "<<" in command and (reason := _code_refusal(command, locked, record, cwd)):
         return reason  # heredoc-fed interpreter body
-    env = _shell_env()
+    env = {**_shell_env(), "PWD": cwd}
     subshells: list[str] = []  # cwd to restore when each ( ... ) closes
     for argv, targets, separator in _segments(_tokens(command)):
         words = argv[1:] if argv[:1] == ["export"] else argv
@@ -449,6 +449,7 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> 
         argv = _strip_wrappers(argv)
         if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
             cwd = _expand(argv[1], cwd, env)[0]
+            env["PWD"] = cwd
         elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env)):
             return reason
         for ch in separator:
@@ -456,6 +457,7 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> 
                 subshells.append(cwd)
             elif ch == ")" and subshells:
                 cwd = subshells.pop()
+                env["PWD"] = cwd
     return None
 
 

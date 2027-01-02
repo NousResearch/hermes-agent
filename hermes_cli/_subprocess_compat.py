@@ -40,6 +40,7 @@ __all__ = [
     "restore_ambient_pythonpath",
     "selected_git_env",
     "split_command_line",
+    "split_typed_args",
     "suppress_platform_ver_console",
     "windows_detach_flags",
     "windows_detach_flags_without_breakaway",
@@ -130,6 +131,22 @@ def split_command_line(line: str) -> list[str]:
             tok = tok[1:-1]
         out.append(tok)
     return out
+
+
+def split_typed_args(text: str) -> list[str]:
+    """``shlex.split`` for the arguments of a command a person typed. On Windows a backslash stays in
+    the text unless it stands before a quote, so ``C:\\Users\\me`` is not saved as ``C:Usersme``; all
+    else, including the error for an unclosed quote, reads as before. Elsewhere it is ``shlex.split``.
+
+    ``split_command_line`` is for command lines to run: there a quote inside a word (``--name="a b"``)
+    or an apostrophe (``don't``) reads differently."""
+    if not IS_WINDOWS or "\\" not in text:
+        return shlex.split(text)
+    # shlex has to have an escape character: one the text does not hold, put for each backslash before a quote.
+    mark = next(char for char in map(chr, range(0xE000, 0x110000)) if char not in text)
+    lexer = shlex.shlex(re.sub(r"""(?<!\\)\\+(?=["'])""", lambda run: mark * len(run[0]), text), posix=True)
+    lexer.whitespace_split, lexer.commenters, lexer.escape = True, "", mark
+    return [token.replace(mark, "\\") for token in lexer]
 
 
 # -----------------------------------------------------------------------------

@@ -12,6 +12,7 @@ host (``local``); otherwise the session keeps the gateway's and is told so. Valu
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from contextlib import contextmanager
@@ -33,14 +34,26 @@ TOOL_ENV = ('PATH', 'VIRTUAL_ENV', 'GOPATH', 'GOROOT', 'CARGO_HOME', 'RUSTUP_HOM
 TOOL_ENV_PREFIXES = ('CONDA_', 'NODE_', 'NVM_', 'PYENV_')
 # ``terminal.client_env_passthrough`` names more non-secret toolchain variables for a profile.
 CONFIG_KEY = 'client_env_passthrough'
+# ``terminal.env_passthrough`` names are the operator's explicit allowlist for terminal and
+# execute_code children. A name listed there may also carry a credential-shaped value from a
+# local client shell into that session; the gateway binds those values in memory only.
+PASSTHROUGH_KEY = 'env_passthrough'
+# Private key used between ``gateway.session_policy.build_policy`` and the session create
+# path to carry split-out secret client env values without ever serialising them.
+CLIENT_ENV_SECRETS_KEY = '__hermes_client_env_secrets__'
 # The session-start notice of a session whose client the gateway could not place on its own host.
 NOT_LOCAL_WARNING = ("this session uses the gateway's own PATH, toolchain and prefill file: the client's environment "
                      'was not applied because the client is not attached to this gateway locally.')
 _MAX_NAMES = 256
 _MAX_BYTES = 256 * 1024
 
-# (env, local) for the session executing here; None outside a shell client's session.
+# (env, local, rules) for the session executing here; None outside a shell client's session.
 _BOUND: ContextVar = ContextVar('session_client_env', default=None)
+
+# Explicit session secret values, keyed by the opaque ref stored in LocalSessionPolicy.
+# In memory only: never serialised into the session policy or its database.
+_SECRET_ENV_BY_REF: dict[str, dict[str, str]] = {}
+_MISSING = object()
 
 
 def configured_names(config) -> frozenset:
@@ -48,6 +61,36 @@ def configured_names(config) -> frozenset:
     terminal = config.get('terminal') if isinstance(config, dict) else None
     raw = terminal.get(CONFIG_KEY) if isinstance(terminal, dict) else None
     return frozenset(name.strip() for name in raw if isinstance(name, str) and name.strip()) if isinstance(raw, list) else frozenset()
+
+
+def _is_provider_credential(name: str) -> bool:
+    """Fail closed when Hermes' provider-credential blocklist cannot be read."""
+    try:
+        from terminal_backends.env_passthrough import _is_hermes_provider_credential
+        return bool(_is_hermes_provider_credential(name))
+    except Exception:  # health: allow BLE001 -- fail closed when the provider blocklist cannot load
+        return True
+
+
+def configured_passthrough_names(config) -> frozenset:
+    """Names explicitly allowed into children by ``terminal.env_passthrough``.
+
+    These are the operator's per-profile allowlist. Provider credentials and Hermes
+    control names never enter it, even when someone writes them into the config.
+    """
+    terminal = config.get('terminal') if isinstance(config, dict) else None
+    raw = terminal.get(PASSTHROUGH_KEY) if isinstance(terminal, dict) else None
+    if not isinstance(raw, list):
+        return frozenset()
+    allowed = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if not name or name.startswith('HERMES_') or _is_provider_credential(name):
+            continue
+        allowed.add(name)
+    return frozenset(allowed)
 
 
 def _travels(name: str, secret=None) -> bool:
@@ -65,12 +108,19 @@ def client_env_rules(config, *, local=True) -> dict:
     not proven ``local`` keeps only the values that name nothing on this host (prompt, provider request)."""
     return {'behaviour': [*(n for n in BEHAVIOUR_ENV if local or n not in HOST_BEHAVIOUR), CRON_SCRIPT_ENV],
             'names': sorted(set(TOOL_ENV) | configured_names(config)) if local else [],
-            'prefixes': list(TOOL_ENV_PREFIXES) if local else [], 'secret': list(_SECRET_SUBSTRINGS)}
+            'prefixes': list(TOOL_ENV_PREFIXES) if local else [], 'secret': list(_SECRET_SUBSTRINGS),
+            'passthrough': sorted(configured_passthrough_names(config)) if local else []}
 
 
 def _kept(name: str, rules: dict) -> bool:
-    return name in rules['behaviour'] or (_travels(name, rules['secret']) and (
-        name in rules['names'] or name.startswith(tuple(rules['prefixes']))))
+    if name in rules['behaviour']:
+        return True
+    if name.startswith('HERMES_'):
+        return False
+    if name in rules.get('passthrough', ()):
+        return True
+    return _travels(name, rules['secret']) and (
+        name in rules['names'] or name.startswith(tuple(rules['prefixes'])))
 
 
 def collect_client_env(environ=None, config=None) -> dict[str, str]:
@@ -90,6 +140,39 @@ def normalise_client_env(value, rules) -> dict[str, str]:
     return {name: value[name] for name in sorted(value) if rules is None or _kept(name, rules)}
 
 
+def secret_env_fingerprint(env: dict[str, str]) -> str:
+    """A short non-reversible fingerprint for retry matching of in-memory secret env values."""
+    canonical = json.dumps(env, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(canonical).hexdigest()[:16]
+
+
+def bind_secret_env(ref: str, env: dict[str, str]) -> None:
+    """Bind this session's explicit secret env values in process memory only."""
+    _SECRET_ENV_BY_REF[ref] = dict(env)
+
+
+def secret_env_for_ref(ref: str | None) -> dict[str, str]:
+    if not ref:
+        return {}
+    return dict(_SECRET_ENV_BY_REF.get(ref, {}))
+
+
+def release_secret_env(ref: str | None) -> None:
+    if ref:
+        _SECRET_ENV_BY_REF.pop(ref, None)
+
+
+def explicit_bound_value(name: str):
+    """``(found, value)`` for a name the current session's client sent explicitly via env_passthrough."""
+    bound = _BOUND.get()
+    if bound is None or not bound[1]:
+        return False, None
+    rules = bound[2] or {}
+    if name in rules.get('passthrough', ()) and name in bound[0]:
+        return True, bound[0][name]
+    return False, None
+
+
 def accept_client_env(value, config, *, local=True) -> dict[str, str]:
     """Gateway side: the map filtered by the session profile's own current rules."""
     return normalise_client_env(value, client_env_rules(config, local=local))
@@ -107,10 +190,21 @@ def retry_matches(committed: dict, request: dict) -> bool:
         return stored is None and 'client_env' not in request
     rules = committed.get('client_env_rules_json')
     try:
-        sent = normalise_client_env(request['client_env'], None if rules is None else json.loads(rules))
+        parsed_rules = None if rules is None else json.loads(rules)
+        sent_all = normalise_client_env(request['client_env'], parsed_rules)
     except ValueError:
         return False
-    return sent == json.loads(stored)
+    explicit = set(parsed_rules.get('passthrough', ())) if isinstance(parsed_rules, dict) else set()
+    sent_public = {name: value for name, value in sent_all.items() if name not in explicit}
+    if sent_public != json.loads(stored):
+        return False
+    if committed.get('client_env_secret_ref'):
+        sent_secret = {name: value for name, value in sent_all.items() if name in explicit}
+        ref = str(committed['client_env_secret_ref'])
+        expected = ref.rsplit('#', 1)[-1] if '#' in ref else ''
+        if secret_env_fingerprint(sent_secret) != expected:
+            return False
+    return True
 
 
 @contextmanager
@@ -153,7 +247,11 @@ def tool_env() -> dict[str, str]:
     bound = _BOUND.get()
     if bound is None or not bound[1]:
         return {}
-    return {name: value for name, value in bound[0].items() if name not in BEHAVIOUR_ENV and _travels(name)}
+    rules = bound[2] or {}
+    explicit = set(rules.get('passthrough', ()))
+    return {name: value for name, value in bound[0].items()
+            if name not in BEHAVIOUR_ENV
+            and (name in explicit or _travels(name, rules.get('secret')))}
 
 
 def listed_tool_names() -> frozenset[str]:
@@ -185,7 +283,9 @@ def toolchain_environ(base=None) -> dict[str, str]:
     if not bound[1]:
         return env
     rules = bound[2] or {'names': TOOL_ENV, 'prefixes': TOOL_ENV_PREFIXES, 'secret': None}
-    names = {name for name in rules['names'] if _travels(name, rules['secret'])}
+    explicit = set(rules.get('passthrough', ()))
+    names = {name for name in (*rules['names'], *explicit)
+             if name in explicit or _travels(name, rules['secret'])}
     prefixes = tuple(rules['prefixes'])
     kept = {k: v for k, v in env.items() if k == 'PATH' or not (k in names or k.startswith(prefixes))}
     return kept | tool_env()

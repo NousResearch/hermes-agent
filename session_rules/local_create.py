@@ -5,6 +5,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 
@@ -33,8 +34,19 @@ def _travels(name: str, secret=None) -> bool:
 
 
 def _kept(name: str, rules: dict) -> bool:
-    return name in rules['behaviour'] or (_travels(name, rules['secret']) and (
-        name in rules['names'] or name.startswith(tuple(rules['prefixes']))))
+    if name in rules['behaviour']:
+        return True
+    if name.startswith('HERMES_'):
+        return False
+    if name in rules.get('passthrough', ()):
+        return True
+    return _travels(name, rules['secret']) and (
+        name in rules['names'] or name.startswith(tuple(rules['prefixes'])))
+
+
+def _secret_env_fingerprint(env: dict[str, str]) -> str:
+    canonical = json.dumps(env, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(canonical).hexdigest()[:16]
 
 
 def normalise_client_env(value, rules) -> dict[str, str]:
@@ -59,10 +71,21 @@ def retry_matches(committed: dict, request: dict) -> bool:
         return stored is None and 'client_env' not in request
     rules = committed.get('client_env_rules_json')
     try:
-        sent = normalise_client_env(request['client_env'], None if rules is None else json.loads(rules))
+        parsed_rules = None if rules is None else json.loads(rules)
+        sent_all = normalise_client_env(request['client_env'], parsed_rules)
     except ValueError:
         return False
-    return sent == json.loads(stored)
+    explicit = set(parsed_rules.get('passthrough', ())) if isinstance(parsed_rules, dict) else set()
+    sent_public = {name: value for name, value in sent_all.items() if name not in explicit}
+    if sent_public != json.loads(stored):
+        return False
+    if committed.get('client_env_secret_ref'):
+        sent_secret = {name: value for name, value in sent_all.items() if name in explicit}
+        ref = str(committed['client_env_secret_ref'])
+        expected = ref.rsplit('#', 1)[-1] if '#' in ref else ''
+        if _secret_env_fingerprint(sent_secret) != expected:
+            return False
+    return True
 
 
 def client_request(request_json, derived=None):

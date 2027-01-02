@@ -1006,6 +1006,8 @@ The [managed scope](./managed-scope.md) can set the same list (an administrator'
 
 Both lists apply to `terminal`, `execute_code` and `no_agent` cron scripts alike. A declared variable is forwarded with the value of the agent the child runs for: when one process serves several agents (multi-agent gateway, Desktop/dashboard backend) each agent's declared value comes from its own `.env` / secret sources, never from the process environment the launch agent populated, and the launch agent's `.env` credentials are dropped from a served agent's children.
 
+A local CLI session also carries values for names explicitly listed in `terminal.env_passthrough` through `client_env`, including credential-shaped names that `client_env_passthrough` refuses. The gateway binds those values in memory only for the live session; they are not stored in the session policy database and are lost if the gateway restarts. Hermes provider credentials, `HERMES_*` names, and built-in toolchain prefixes remain refused.
+
 ### Credential File Passthrough (OAuth tokens, etc.) [#credential-file-passthrough]
 
 Some skills need **files** (not just env vars) in the sandbox — for example, Google Workspace stores OAuth tokens as `google_token.json` under the active agent's `HERMES_HOME`. Skills declare these in frontmatter:

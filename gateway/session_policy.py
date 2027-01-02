@@ -223,6 +223,9 @@ class LocalSessionPolicy:
     # plain data: an exact retry is judged by them, never by the profile's current ones, and the session's
     # tools run without every toolchain name they cover that the client did not send.
     client_env_rules_json: str | None = None
+    # Opaque ref for explicit credential-shaped client env values (names listed in the profile's
+    # ``terminal.env_passthrough``). The values live in gateway process memory only, never here.
+    client_env_secret_ref: str | None = None
     # An ACP session's edit approval (``session.mutate edit_policy``; main's ACP modes): ``ask`` (Default),
     # ``workspace_session`` (Accept Edits) or ``session`` (Don't Ask). Sensitive paths always ask.
     edit_approval_policy: str = 'ask'
@@ -231,9 +234,14 @@ class LocalSessionPolicy:
         return None if self.client_env_json is None else json.loads(self.client_env_json)
 
     def client_env_scope(self):
-        from agent.session_client_env import client_env_scope
+        from agent.session_client_env import client_env_scope, secret_env_for_ref
         rules = None if self.client_env_rules_json is None else json.loads(self.client_env_rules_json)
-        return client_env_scope(self.client_env(), local=not self.client_env_remote, rules=rules)
+        env = self.client_env()
+        secret = secret_env_for_ref(self.client_env_secret_ref) if (
+            self.client_env_secret_ref and not self.client_env_remote) else {}
+        if secret:
+            env = {**(env or {}), **secret}
+        return client_env_scope(env, local=not self.client_env_remote, rules=rules)
 
     def config(self, authority=None, *, secrets=True):
         return self.effective(authority, secrets=secrets)[0]
@@ -530,6 +538,24 @@ def create_workspace(params):
     return cwd, cwd_named
 
 
+def _split_client_env(raw, config, client_local, private_secrets):
+    """Normalise client_env and split explicitly allowed secret values from the persisted map."""
+    from agent.session_client_env import CLIENT_ENV_SECRETS_KEY, client_env_rules, normalise_client_env
+    rules = client_env_rules(config, local=client_local)
+    try:
+        normalised = normalise_client_env(raw, rules)
+    except ValueError as exc:
+        _refuse('client_env', str(exc))
+    explicit = set(rules.get('passthrough', ()))
+    secret_env = {name: value for name, value in normalised.items() if name in explicit}
+    public_env = {name: value for name, value in normalised.items() if name not in explicit}
+    if secret_env and private_secrets is None:
+        _refuse('client_env', 'secret env passthrough requires an owner secret channel')
+    if secret_env:
+        private_secrets[CLIENT_ENV_SECRETS_KEY] = secret_env
+    return json.dumps(public_env, sort_keys=True), json.dumps(rules, sort_keys=True)
+
+
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False, inferred_provider=None):
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
@@ -591,13 +617,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         terminal['TERMINAL_CWD'] = cwd
     client_env = rules = None
     if 'client_env' in params:
-        from agent.session_client_env import client_env_rules, normalise_client_env
-        rules = client_env_rules(config, local=client_local)
-        try:
-            client_env = json.dumps(normalise_client_env(params['client_env'], rules), sort_keys=True)
-        except ValueError as exc:
-            _refuse('client_env', str(exc))
-        rules = json.dumps(rules, sort_keys=True)
+        client_env, rules = _split_client_env(params['client_env'], config, client_local, private_secrets)
     # Values stay out of the request: ``launch_request`` is echoed to every viewer of the session.
     request = {k: v for k, v in params.items() if k not in {'request_id', 'api_key', 'client_env'}}
     request.setdefault('source', 'cli')
@@ -1055,6 +1075,22 @@ def bind_launch_key(authority, session_id, policy, api_key, *, config_secrets=No
                    config_secret_ref=config_ref if config_secrets else None)
 
 
+def bind_client_env_secrets(authority, session_id, policy, secret_env):
+    """Bind explicit credential-shaped client env values for this session in memory only.
+
+    The policy stores only the opaque ref; ``LocalSessionPolicy.client_env_scope`` reads
+    the values from the process map. They never enter the policy JSON or the session DB.
+    """
+    if not secret_env:
+        return policy
+    from dataclasses import replace
+    from agent.session_client_env import bind_secret_env, secret_env_fingerprint
+    fingerprint = secret_env_fingerprint(secret_env)
+    ref = f'{authority.instance_id}:{authority.epoch}:{session_id}#{fingerprint}'
+    bind_secret_env(ref, secret_env)
+    return replace(policy, client_env_secret_ref=ref)
+
+
 def _key_slot(credential_ref):
     """The in-memory slot of a durable credential ref (``<instance>:<epoch>:<sid>[#<fingerprint>]``)."""
     return credential_ref.split('#', 1)[0]
@@ -1313,6 +1349,9 @@ def restore_policy(data):
         if not _valid_client_env(policy.client_env_rules_json, list):
             raise _policy_refused('client_env_rules_json', 'the stored client environment rules are '
                                                            'malformed')
+        if not isinstance(policy.client_env_secret_ref, (str, type(None))):
+            raise _policy_refused('client_env_secret_ref', 'the stored client environment secret ref '
+                                                           'is malformed')
         if not isinstance(policy.edit_approval_policy, str) or (
                 policy.edit_approval_policy not in EDIT_APPROVAL_POLICIES):
             raise _policy_refused('edit_approval_policy', 'the stored edit approval policy is unknown')

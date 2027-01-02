@@ -484,6 +484,37 @@ def _no_store(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "empty-store"))
 
 
+def test_migration_ignores_leftover_stale_cmd_beside_healthy_exe(
+    tmp_path, monkeypatch
+):
+    """Windows runs the ``.exe`` (PATHEXT), so a ``.cmd`` a repin left behind
+    must not deadlock the PATH move once the ``.exe`` it shadows is healthy."""
+    home, root = _make_managed(tmp_path, monkeypatch)
+    _store, entry = _make_store(tmp_path, monkeypatch)
+    canonical = home / "bin"
+    canonical.mkdir()
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    gone = tmp_path / "rescue" / "python.exe"
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        (local / f"{name}.exe").write_bytes(b"MZ already-staged launcher")
+        _write_exe_launcher(canonical / f"{name}.exe", entry / "python.exe")
+        (canonical / f"{name}.cmd").write_text(
+            _launchers._cmd_launcher_body(gone, ""), encoding="utf-8"
+        )
+    state, read, write = _fake_registry([str(local), r"C:\Windows\system32"])
+
+    ok = migrate_windows_bin_path(
+        root, windows=True, read_user_path=read, write_user_path=write
+    )
+
+    assert ok
+    keys = [_normalize_windows_path(e) for e in state["entries"]]
+    assert _normalize_windows_path(home / "bin") in keys
+    assert _normalize_windows_path(local) not in keys
+    assert _normalize_windows_path(r"C:\Windows\system32") in keys
+
+
 def test_migration_keeps_path_when_canonical_exe_is_dead(tmp_path, monkeypatch):
     _no_store(tmp_path, monkeypatch)
     gone = tmp_path / "rescue" / "python.exe"

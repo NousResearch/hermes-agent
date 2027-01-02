@@ -78,10 +78,15 @@ def _launcher_is_stale(launcher: Path, venv_dir: Path | None) -> bool:
 
 
 def _launcher_pair_is_stale(directory: Path, name: str, venv_dir: Path | None) -> bool:
-    """Either file Windows might run for *name* is stale; absent ones are not."""
-    return any(
-        _launcher_is_stale(directory / f"{name}{suffix}", venv_dir)
-        for suffix in (".exe", ".cmd")
+    """Is the launcher PATH finds for *name* stale? A missing one is not.
+
+    PATHEXT order, like every other reader here: a ``.cmd`` left behind beside
+    a healthy ``.exe`` is never the file that runs, so judging it would keep a
+    repaired install from ever migrating its PATH.
+    """
+    exe = directory / f"{name}.exe"
+    return _launcher_is_stale(
+        exe if exe.is_file() else directory / f"{name}.cmd", venv_dir
     )
 
 
@@ -97,14 +102,22 @@ def _serves_another_checkout(bin_dir: Path, root: Path) -> bool:
 
     Only asked when *root* is NOT the checkout this data home was installed
     with: then a working launcher in the managed directory belongs to whoever
-    else put it there, and its PATH entry is not this run's to move.
+    else put it there, and its PATH entry is not this run's to move. Unreadable
+    state answers yes: a migration that cannot tell must not take the entry.
     """
-    from hermes_cli._launchers import _is_home_checkout, _launcher_of_another_checkout
-    from pm.environments import store_root
+    try:
+        from hermes_cli._launchers import (
+            _is_home_checkout,
+            _launcher_of_another_checkout,
+        )
+        from pm.environments import store_root
 
-    if _is_home_checkout(root, store_root(root)):
-        return False
-    return _launcher_of_another_checkout(bin_dir, root) is not None
+        resolved = root.resolve()
+        if _is_home_checkout(resolved, store_root(resolved)):
+            return False
+        return _launcher_of_another_checkout(bin_dir, resolved) is not None
+    except (ImportError, OSError):
+        return True
 
 
 def _windows_user_path_entries() -> list[str]:

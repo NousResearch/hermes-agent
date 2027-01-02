@@ -242,6 +242,9 @@ let
       (repoRoot + "/pnpm-lock.yaml")
       (repoRoot + "/pnpm-workspace.yaml")
       (repoRoot + "/apps/desktop/scripts/novnc-1.7.0.patch")
+      # pnpm-workspace.yaml patchedDependencies points at patches/*.patch; pnpm
+      # refuses to install when a named patch file is missing from the source.
+      (repoRoot + "/patches")
     ]
     ++ map (d: repoRoot + "/${d}/package.json") workspaceMemberDirs
   );

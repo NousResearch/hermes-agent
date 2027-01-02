@@ -24,14 +24,19 @@ overrides:
   undici@^7: 7.30.3
   postcss: 8.5.34
   postcss-selector-parser: 7.2.1
-  tar: 7.5.24
+  tar: 8.1.9
+  minimatch@^10: 11.0.18
+  minimatch@^11: 11.0.18
   source-map-js: 1.3.0
   yaml: 2.9.1
   vitest: 4.1.12
   '@vitest/mocker': 4.1.12
 
 patchedDependencies:
+  '@mapbox/node-pre-gyp@1.0.11': 390f92c066cfab67ed5e9749db6dba4b4d662e92da0b8da7edd1e26b62c2a75e
   '@novnc/novnc@1.7.0': a3aa13ecad3f4c358ba6ca8a7dbe521f7575bb86845ff80c6b6aabfef73d6ee1
+  node-gyp@10.3.1: cdc739580d68d46c9c4321d47ea6a6ad7e2622b42c74bc45cd7fecf7945ad38f
+  node-gyp@12.4.0: 72fa186f76e1c42f2cd7e140cbcf9b48ac35badd464d39062cbaadbf1610a131
 
 importers:
 
@@ -1494,12 +1499,8 @@ packages:
     peerDependencies:
       react: ^16.13 || ^17 || ^18 || ^19
 
-  '@isaacs/fs-minipass@4.0.1':
-    resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
-    engines: {node: '>=18.0.0'}
-
-  '@isaacs/nonrecursive-glob-match@1.1.0':
-    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+  '@isaacs/nonrecursive-glob-match@1.1.9':
+    resolution: {integrity: sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -3894,10 +3895,6 @@ packages:
   character-reference-invalid@2.0.1:
     resolution: {integrity: sha512-iBZ4F4wRbyORVsu0jPV7gXkOsGYjGHPmAyv+HiHG8gi5PtC9KI2j1+v8/tlibRvjoWX027ypmG/n0HtO5t7unw==}
 
-  chownr@3.0.0:
-    resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
-    engines: {node: '>=18'}
-
   chromium-pickle-js@0.2.0:
     resolution: {integrity: sha512-1R5Fho+jBq0DDydt+/vHWj5KJNJCKdARKOCwZUen84I5BreWoLqRLANH1U87eJy1tiASPtMnGqJJq0ZsLoRPOw==}
 
@@ -5416,12 +5413,8 @@ packages:
     resolution: {integrity: sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==}
     engines: {node: '>=6'}
 
-  minimatch@10.2.6:
-    resolution: {integrity: sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==}
-    engines: {node: 18 || 20 || >=22}
-
-  minimatch@11.0.10:
-    resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
+  minimatch@11.0.18:
+    resolution: {integrity: sha512-sL8R+gWZvASkF/qbV/71se5RXpyx5SkNvOZbJUVQX5fHHVnuMKJ5nm3l+pAyr+nlaYuKdRJLikWQDD4w324DvA==}
     engines: {node: 20 || >=22}
 
   minimatch@3.1.5:
@@ -5465,10 +5458,6 @@ packages:
   minizlib@2.1.2:
     resolution: {integrity: sha512-bAxsR8BVfj60DWXHE3u30oHzfl4G7khkSuPW+qvpd7jFRHm7dLxOjUk1EHACJ/hxLY8phGJ0YhYHZo7jil7Qdg==}
     engines: {node: '>= 8'}
-
-  minizlib@3.1.0:
-    resolution: {integrity: sha512-KZxYo1BUkWD2TVFLr0MQoM8vUUigWD3LlD83a/75BqC+4qE0Hb1Vo5v1FgcfaNXvfXzr+5EhQ6ing/CaBijTlw==}
-    engines: {node: '>= 18'}
 
   mixin-deep@1.3.2:
     resolution: {integrity: sha512-WRoDn//mXBiJ1H40rqa3vH0toePwSsGb45iInWlTySa+Uu4k3tYUSxa2v1KqAiLtvlrSzaExqS1gtk96A9zvEA==}
@@ -6312,9 +6301,9 @@ packages:
     resolution: {integrity: sha512-NHFiWnAbMJxNNpBwiO7jJVGDuqMxT9/oV8v57RR+fgBQShkJil5inGD8/xWy0hjLyHQyX1tu27QANhlz3KBqCg==}
     engines: {node: '>=6'}
 
-  tar@7.5.24:
-    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
-    engines: {node: '>=18'}
+  tar@8.1.9:
+    resolution: {integrity: sha512-Plyss5boVYRxjz6MJKWsEvXdCsIHqIheY/E/ZqbNIbsPhh0IBIvfumnSHzjeZT3tNV3k5+37+YR5sGoFi9ZIBg==}
+    engines: {node: '>=22'}
 
   temp-file@3.4.0:
     resolution: {integrity: sha512-C5tjlC/HCtVUOi3KWVokd4vHVViOmGjtLwIh4MuzPo/nMYTV/p1urt3RnMz2IWXDdKEGJH3k5+KPxtqRsUYGtg==}
@@ -6414,6 +6403,7 @@ packages:
 
   tw-animate-css@1.4.0:
     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+    deprecated: Versions prior to 1.5.0 are no longer maintained. Please update to version 1.5.0+
 
   tw-shimmer@0.4.14:
     resolution: {integrity: sha512-Df4Mhpxa/b/YYvwCxhe6M/C0pZ1bYxFkAUrMjgmRO2vimu+QYi1gNHxV+9ZNTMpBtLJHEq9p6zuSzC7wiPeYYA==}
@@ -6832,10 +6822,6 @@ packages:
 
   yallist@4.0.0:
     resolution: {integrity: sha512-3wdGidZyq5PB084XLES5TpOSRA3wjXAlIWMhum2kRcv/41Sn2emQ0dycQW4uZXLejwKvg6EsvbdlVL+FYEct7A==}
-
-  yallist@5.0.0:
-    resolution: {integrity: sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==}
-    engines: {node: '>=18'}
 
   yaml@2.9.1:
     resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
@@ -7477,13 +7463,13 @@ snapshots:
     dependencies:
       commander: 13.1.0
       glob: 14.0.7
-      minimatch: 10.2.6
+      minimatch: 11.0.18
       plist: 3.1.1
 
   '@electron/asar@4.3.4':
     dependencies:
       glob: 14.0.7
-      minimatch: 11.0.10
+      minimatch: 11.0.18
 
   '@electron/fuses@2.1.3': {}
 
@@ -7522,7 +7508,7 @@ snapshots:
       debug: 4.4.3(supports-color@11.0.0)
       node-abi: 4.43.0
       node-api-version: 0.2.1
-      node-gyp: 12.4.0
+      node-gyp: 12.4.0(patch_hash=72fa186f76e1c42f2cd7e140cbcf9b48ac35badd464d39062cbaadbf1610a131)
       read-binary-file-arch: 1.0.6(supports-color@11.0.0)
     transitivePeerDependencies:
       - supports-color
@@ -7637,7 +7623,7 @@ snapshots:
     dependencies:
       '@eslint/object-schema': 3.0.5
       debug: 4.4.3(supports-color@11.0.0)
-      minimatch: 11.0.10
+      minimatch: 11.0.18
     transitivePeerDependencies:
       - supports-color
 
@@ -7713,11 +7699,7 @@ snapshots:
     dependencies:
       react: 19.3.1
 
-  '@isaacs/fs-minipass@4.0.1':
-    dependencies:
-      minipass: 7.1.3
-
-  '@isaacs/nonrecursive-glob-match@1.1.0': {}
+  '@isaacs/nonrecursive-glob-match@1.1.9': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -7869,7 +7851,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@mapbox/node-pre-gyp@1.0.11(encoding@0.1.13)(supports-color@11.0.0)':
+  '@mapbox/node-pre-gyp@1.0.11(patch_hash=390f92c066cfab67ed5e9749db6dba4b4d662e92da0b8da7edd1e26b62c2a75e)(encoding@0.1.13)(supports-color@11.0.0)':
     dependencies:
       detect-libc: 2.1.2
       https-proxy-agent: 5.0.1(supports-color@11.0.0)
@@ -7879,7 +7861,7 @@ snapshots:
       npmlog: 5.0.1
       rimraf: 3.0.2
       semver: 7.8.6
-      tar: 7.5.24
+      tar: 8.1.9
     transitivePeerDependencies:
       - encoding
       - supports-color
@@ -9630,7 +9612,7 @@ snapshots:
       '@typescript-eslint/types': 8.71.1
       '@typescript-eslint/visitor-keys': 8.71.1
       debug: 4.4.3(supports-color@11.0.0)
-      minimatch: 10.2.6
+      minimatch: 11.0.18
       semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@6.0.3)
@@ -9646,7 +9628,7 @@ snapshots:
       '@typescript-eslint/types': 8.74.0
       '@typescript-eslint/visitor-keys': 8.74.0
       debug: 4.4.3(supports-color@11.0.0)
-      minimatch: 11.0.10
+      minimatch: 11.0.18
       semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@6.0.3)
@@ -9864,13 +9846,13 @@ snapshots:
       js-yaml: 4.3.2
       json5: 2.2.3
       lazy-val: 1.0.5
-      minimatch: 10.2.6
+      minimatch: 11.0.18
       pkijs: 3.4.3
       plist: 3.1.0
       proper-lockfile: 4.1.2
       resedit: 1.7.2
       semver: 7.8.6
-      tar: 7.5.24
+      tar: 8.1.9
       temp-file: 3.4.0
       tiny-async-pool: 1.3.0
       undici: 7.30.3
@@ -10043,7 +10025,7 @@ snapshots:
       minipass-pipeline: 1.2.4
       p-map: 4.0.0
       ssri: 10.0.6
-      tar: 7.5.24
+      tar: 8.1.9
       unique-filename: 3.0.0
     optional: true
 
@@ -10084,8 +10066,6 @@ snapshots:
   character-entities@2.0.2: {}
 
   character-reference-invalid@2.0.1: {}
-
-  chownr@3.0.0: {}
 
   chromium-pickle-js@0.2.0: {}
 
@@ -10716,7 +10696,7 @@ snapshots:
       imurmurhash: 0.1.4
       is-glob: 4.0.3
       json-stable-stringify-without-jsonify: 1.0.1
-      minimatch: 11.0.10
+      minimatch: 11.0.18
       natural-compare: 1.4.0
       optionator: 0.9.4
     optionalDependencies:
@@ -10924,9 +10904,9 @@ snapshots:
 
   get-windows@9.3.0(encoding@0.1.13)(supports-color@11.0.0):
     optionalDependencies:
-      '@mapbox/node-pre-gyp': 1.0.11(encoding@0.1.13)(supports-color@11.0.0)
+      '@mapbox/node-pre-gyp': 1.0.11(patch_hash=390f92c066cfab67ed5e9749db6dba4b4d662e92da0b8da7edd1e26b62c2a75e)(encoding@0.1.13)(supports-color@11.0.0)
       node-addon-api: 8.9.2
-      node-gyp: 10.3.1(supports-color@11.0.0)
+      node-gyp: 10.3.1(patch_hash=cdc739580d68d46c9c4321d47ea6a6ad7e2622b42c74bc45cd7fecf7945ad38f)(supports-color@11.0.0)
     transitivePeerDependencies:
       - encoding
       - supports-color
@@ -10937,7 +10917,7 @@ snapshots:
 
   glob@14.0.7:
     dependencies:
-      minimatch: 11.0.10
+      minimatch: 11.0.18
       minipass: 7.1.3
       path-scurry: 3.0.3
 
@@ -12000,13 +11980,9 @@ snapshots:
 
   mimic-fn@2.1.0: {}
 
-  minimatch@10.2.6:
+  minimatch@11.0.18:
     dependencies:
-      brace-expansion: 5.1.2
-
-  minimatch@11.0.10:
-    dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.0
+      '@isaacs/nonrecursive-glob-match': 1.1.9
       brace-expansion: 5.1.2
 
   minimatch@3.1.5:
@@ -12060,10 +12036,6 @@ snapshots:
       minipass: 3.3.6
       yallist: 4.0.0
     optional: true
-
-  minizlib@3.1.0:
-    dependencies:
-      minipass: 7.1.3
 
   mixin-deep@1.3.2:
     dependencies:
@@ -12126,7 +12098,7 @@ snapshots:
       encoding: 0.1.13
     optional: true
 
-  node-gyp@10.3.1(supports-color@11.0.0):
+  node-gyp@10.3.1(patch_hash=cdc739580d68d46c9c4321d47ea6a6ad7e2622b42c74bc45cd7fecf7945ad38f)(supports-color@11.0.0):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3
@@ -12136,13 +12108,13 @@ snapshots:
       nopt: 7.2.1
       proc-log: 4.2.0
       semver: 7.8.6
-      tar: 7.5.24
+      tar: 8.1.9
       which: 4.0.0
     transitivePeerDependencies:
       - supports-color
     optional: true
 
-  node-gyp@12.4.0:
+  node-gyp@12.4.0(patch_hash=72fa186f76e1c42f2cd7e140cbcf9b48ac35badd464d39062cbaadbf1610a131):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3
@@ -12150,7 +12122,7 @@ snapshots:
       nopt: 9.0.0
       proc-log: 6.1.0
       semver: 7.8.6
-      tar: 7.5.24
+      tar: 8.1.9
       tinyglobby: 0.2.17
       undici: 6.29.1
       which: 6.0.1
@@ -13064,13 +13036,7 @@ snapshots:
 
   tapable@2.3.4: {}
 
-  tar@7.5.24:
-    dependencies:
-      '@isaacs/fs-minipass': 4.0.1
-      chownr: 3.0.0
-      minipass: 7.1.3
-      minizlib: 3.1.0
-      yallist: 5.0.0
+  tar@8.1.9: {}
 
   temp-file@3.4.0:
     dependencies:
@@ -13531,8 +13497,6 @@ snapshots:
   y18n@5.0.8: {}
 
   yallist@4.0.0: {}
-
-  yallist@5.0.0: {}
 
   yaml@2.9.1: {}
 

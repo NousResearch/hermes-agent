@@ -309,6 +309,7 @@ RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_packa
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY apps/desktop/scripts/novnc-1.7.0.patch apps/desktop/scripts/
+COPY patches/ patches/
 COPY web/package.json web/
 COPY ui-tui/package.json ui-tui/
 COPY ui-tui/packages/hermes-ink/ ui-tui/packages/hermes-ink/
@@ -338,6 +339,7 @@ RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_packa
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY apps/desktop/scripts/novnc-1.7.0.patch apps/desktop/scripts/
+COPY patches/ patches/
 COPY apps/desktop/package.json apps/desktop/
 COPY apps/desktop/scripts/build-webapp.mjs apps/desktop/scripts/
 COPY apps/shared/package.json apps/shared/

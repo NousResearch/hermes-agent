@@ -31,6 +31,7 @@ from hermes_cli.profiles_run_elsewhere import own_profile_dir_when_unlistable, w
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, SHARED_PLUGIN_DATA_DIR, clear_named_profile_deleted, mark_named_profile_deleted,
     named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live, profile_layout_root,
+    reject_windows_device_profile_name,
 )
 from hermes_cli.config_backend import (
     config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling)
@@ -372,11 +373,6 @@ def normalize_profile_name(name: str) -> str:
     case-insensitively. Dashboards/tools may pass title-cased labels — normalize before
     validation, assignment, and subprocess spawn.
 
-    Named profiles are stored lowercase under ``profiles/<id>/``. The special
-    alias ``default`` is matched case-insensitively (``Default`` → ``default``).
-    Dashboards and tools may pass title-cased display labels; normalize before
-    validation, assignment, and subprocess spawn (see issue #18498).
-
     Raises ``ValueError`` for non-string input: a numeric profile id (e.g. a
     DB row id or a falsy sentinel) silently coerced via ``str()`` becomes a
     real on-disk profile directory (``profiles/0/``, #88842). Callers that
@@ -397,7 +393,8 @@ def normalize_profile_name(name: str) -> str:
 
 def validate_profile_name(name: str) -> None:
     """Raise ``ValueError`` unless *name* is a valid profile id (strict as-given lowercase —
-    normalize mixed-case input first) and not in ``_RESERVED_NAMES``; ``default`` passes.
+    normalize mixed-case input first), not in ``_RESERVED_NAMES``, and not a reserved
+    Windows device name; ``default`` passes.
 
     Callers that accept mixed-case or title-cased input from users (dashboard UI, CLI args) should call
     :func:`normalize_profile_name` first. This separation keeps validate honest about what the on-disk
@@ -407,6 +404,7 @@ def validate_profile_name(name: str) -> None:
         return  # special alias for ~/.hermes
     if not _PROFILE_ID_RE.match(name):
         raise _invalid_profile_name_error(name)
+    reject_windows_device_profile_name(name)
     if name in _RESERVED_NAMES:
         raise ValueError(
             f"Profile name {name!r} is reserved — it collides with either "
@@ -420,6 +418,7 @@ def validate_alias_name(name: str) -> None:
     under ``~/.local/bin``, so ``../../.bashrc`` must never escape the wrapper dir."""
     if not _PROFILE_ID_RE.match(name):
         raise ValueError(f"Invalid alias name {name!r}. {_PROFILE_NAME_RULE}.")
+    reject_windows_device_profile_name(name)
 
 
 def _canon_valid(name: str) -> str:
@@ -450,6 +449,7 @@ def get_profile_dir(name: str) -> Path:
     # profiles/hermes may still exist and must keep resolving.
     if not _PROFILE_ID_RE.match(canon):
         raise _invalid_profile_name_error(canon)
+    reject_windows_device_profile_name(canon)
     return _get_profiles_root() / canon
 
 

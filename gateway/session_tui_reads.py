@@ -430,8 +430,8 @@ def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
         if (url and held.base_url == url and ran.get('model') == model and _managed_local(name, config)
                 and str(model_cfg.get('base_url') or url).rstrip('/') == url.rstrip('/')):
             return provider, url
-    if not provider:
-        # Config names no route of its own. A session picked on a named entry (its turns record a bare
+    if not provider and not model_cfg.get('base_url'):
+        # Config names no provider and no endpoint. A session picked on a named entry (its turns record a bare
         # ``custom``, #171933) runs the route the row holds, at the address config declares for that entry
         # now: a moved entry answers at its new address, never the one a turn recorded before the move.
         picked, picked_url = _row_pick(model_config)

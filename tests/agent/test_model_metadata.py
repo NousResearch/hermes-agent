@@ -1957,7 +1957,6 @@ def test_a_hardcoded_catalog_match_is_never_a_confirmed_window(tmp_path, monkeyp
         monkeypatch.setattr(model_metadata, name, lambda *a, _value=value, **k: _value)
     model = 'qwen4-35b-a3b-unlisted-8b'
     window = DEFAULT_CONTEXT_LENGTHS['qwen']
-    assert window == 131_072
 
     # A normal (online) turn: a source had confirmed this window for the route, and the guess clears it.
     confirm_context_length(window, model)

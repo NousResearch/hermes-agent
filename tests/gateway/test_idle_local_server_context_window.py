@@ -134,6 +134,22 @@ def test_a_named_entries_window_never_survives_a_switch_away_from_it(tmp_path, m
         CONTEXT_ROUTE_MODEL_CONFIG_KEY: _record(BASALT)})
     assert _idle_route(config, MODEL, picked) == ('team-gw', TEAM)
     assert _idle_lookup(config, MODEL, picked) == 64_000
+    # Config names no provider: the row's top-level pick still outranks the nested route left beside it.
+    unnamed = {'model': {'default': MODEL}, 'providers': entries}
+    assert _idle_route(unnamed, MODEL, picked) == ('team-gw', TEAM)
+    assert _idle_lookup(unnamed, MODEL, picked) == 64_000
+
+
+def test_a_bare_model_base_url_outranks_a_stale_row_pick():
+    """A frozen ``model.base_url`` with no provider (an edited endpoint) is the route: a pick from an earlier
+    entry never answers for it."""
+    from gateway.session_tui_reads import _idle_route
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+
+    stale = SimpleNamespace(model_config={'provider': 'basalt-pc', 'base_url': BASALT,
+                                          CONTEXT_ROUTE_MODEL_CONFIG_KEY: _record(BASALT)})
+    provider, url = _idle_route({'model': {'default': MODEL, 'base_url': SERVER}}, MODEL, stale)
+    assert url.rstrip('/') == SERVER.rstrip('/') and provider != 'basalt-pc'
 
 
 def test_a_moved_named_entry_answers_at_the_address_config_declares_now(tmp_path, monkeypatch):

@@ -35,14 +35,14 @@ def test_macos_sshd_service_state_comes_from_launchctl(
 ):
     """launchd service presence is the macOS Remote Login signal."""
 
-    class Result:
-        def __init__(self, code):
-            self.returncode = code
+    def run_launchctl(command, **kwargs):
+        assert command == ["/bin/launchctl", "print", "system/com.openssh.sshd"]
+        return audit.subprocess.CompletedProcess(command, returncode)
 
     monkeypatch.setattr(
         audit.subprocess,
         "run",
-        lambda *args, **kwargs: Result(returncode),
+        run_launchctl,
     )
 
     assert audit._macos_sshd_service_active() is expected
@@ -83,6 +83,18 @@ def test_non_macos_skips_launchctl_and_preserves_warning(monkeypatch):
 
     assert audit._macos_sshd_service_active() is None
     assert audit._ssh_password_auth_enabled() is not None
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("lines", [[], ["PasswordAuthentication no"]])
+def test_macos_skips_launchctl_when_config_rules_out_warning(monkeypatch, lines):
+    def unexpected_launchctl(*args, **kwargs):
+        pytest.fail("launchctl must not run when the config rules out a warning")
+
+    monkeypatch.setattr(audit.subprocess, "run", unexpected_launchctl)
+    monkeypatch.setattr(audit, "_iter_sshd_config_lines", lambda: lines)
+
+    assert audit._ssh_password_auth_enabled() is None
 
 
 def test_macos_inactive_sshd_suppresses_password_auth_warning(monkeypatch):
@@ -137,6 +149,29 @@ def test_unknown_sshd_state_keeps_conservative_warning(monkeypatch):
     )
 
     assert audit._ssh_password_auth_enabled() is not None
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize(("returncode", "should_warn"), [(0, True), (113, False), (1, True)])
+def test_macos_stock_sshd_config_warns_unless_remote_login_is_off(
+    monkeypatch, returncode, should_warn
+):
+    monkeypatch.setattr(
+        audit, "_iter_sshd_config_lines", lambda: ["Include /etc/ssh/sshd_config.d/*"]
+    )
+    monkeypatch.setattr(
+        audit.subprocess,
+        "run",
+        lambda command, **kwargs: audit.subprocess.CompletedProcess(command, returncode),
+    )
+
+    finding = audit._ssh_password_auth_enabled()
+
+    if should_warn:
+        assert finding is not None
+        assert "(default — no explicit directive)" in finding
+    else:
+        assert finding is None
 
 
 # ── container / volume-mount check ──────────────────────────────────────────

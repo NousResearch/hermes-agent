@@ -89,15 +89,14 @@ def _ssh_password_auth_enabled() -> Optional[str]:
     badly with a root-capable agent box. None when there is no sshd config to read or when macOS
     Remote Login is disabled.
     """
-    if _macos_sshd_service_active() is False:
-        return None
-
     lines = _iter_sshd_config_lines()
     if not lines:
         return None
     # Last directive wins in sshd_config. Default (no directive) is "yes".
     directives = [m.group(1).lower() for m in map(re.compile(r"(?i)^PasswordAuthentication\s+(\w+)").match, lines) if m]
     if directives and directives[-1] == "no":
+        return None
+    if _macos_sshd_service_active() is False:
         return None
     qualifier = "" if directives else " (default — no explicit directive)"
     return (f"SSH password authentication is ENABLED{qualifier}. Password auth is brute-forceable and dangerous "

@@ -68,7 +68,12 @@ const agentState = (page: Page): Promise<LocalAgentState> => page.evaluate(async
 
 async function waitForState(page: Page, wanted: string, minutes: number): Promise<void> {
   for (const deadline = Date.now() + minutes * 60_000; ;) {
-    const state = await agentState(page)
+    // The app reloads its page once the agent is gone.
+    const state = await agentState(page).catch((error: Error): LocalAgentState => {
+      if (!/context was destroyed/i.test(error.message)) { throw error }
+
+      return { status: 'reloading', error: null }
+    })
 
     if (state.status === wanted && !state.error) { return }
     if (state.error || Date.now() > deadline) { throw new Error(`Expected the agent to be ${wanted}: ${JSON.stringify(state)}`) }
@@ -89,6 +94,8 @@ async function removeFromSettings(app: ElectronApplication, page: Page, out: str
   await page.screenshot({ path: path.join(out, 'light-agent-remove.png') }).catch((): void => {})
   await page.getByRole('button', { name: 'Remove', exact: true }).first().click({ timeout: 60_000 })
   await waitForState(page, 'available', 10)
+  await page.getByRole('button', { name: 'Run Hermes on this computer' }).waitFor({ timeout: 60_000 })
+  await page.screenshot({ path: path.join(out, 'light-agent-removed.png') }).catch((): void => {})
 }
 
 async function launch<T>(options: Options, phase: string, env: NodeJS.ProcessEnv, use: (app: ElectronApplication, page: Page) => Promise<T>): Promise<T> {

@@ -1156,7 +1156,7 @@ jobs:
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux record-evidence
 
   stage-light-evidence:
-    name: Record Hermes Light AppImage smoke evidence
+    name: Record diagnostic Hermes Light AppImage smoke evidence
     # The same receipt for Light's AppImages (releases/tag/<claim>/light-linux-evidence.json): the
     # sequencer moves releases/linux/light/stable/ only with it. macOS and Windows need none, because
     # a stable release cannot be published with either red. A retry that reuses the Light build, which

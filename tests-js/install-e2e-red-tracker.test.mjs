@@ -99,7 +99,10 @@ function* jobsOf(file, gating, prefix = '') {
 test('the tracker counts exactly the jobs that can fail a canary', () => {
   const release = workflow('stable-release.yml')
   const gating = new Set(['complete'])
-  for (const id of gating) for (const need of [release[id].needs ?? []].flat()) gating.add(need)
+  for (const id of gating) {
+    // No canary runs these two (lanes.POLICY_JOBS), so what only they require, Hermes Light, gates no canary.
+    if (!['publishable', 'publish-commit'].includes(id)) for (const need of [release[id].needs ?? []].flat()) gating.add(need)
+  }
   // The first two run only on stable releases. A failed purge already leaves purge-cdn green, so its red is a setup failure.
   const exempt = new Set(['canary-catch-up', 'stable-store', 'purge-cdn'])
   const jobs = [...jobsOf('stable-release.yml', (id) => gating.has(id))].filter((job) => !exempt.has(job.id))

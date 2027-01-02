@@ -34,6 +34,7 @@ import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { sshFailureCopy } from './ssh-failure-copy'
 
 const NO_CONNECTIONS: readonly DesktopRegistryConnection[] = []
 
@@ -46,6 +47,7 @@ export interface EditorState {
   keyPath: string
   remoteHermesPath: string
   agentExec: boolean
+  description: string
   // ssh remote profile, hydrated on edit so the duplicate key matches the
   // main-process one (user@host:port + profile); the editor doesn't expose it.
   remoteProfile: string
@@ -71,6 +73,7 @@ function editorFromConnection(conn: DesktopRegistryConnection): EditorState {
     keyPath: conn.keyPath || '',
     remoteHermesPath: conn.remoteHermesPath || '',
     agentExec: Boolean(conn.agentExec),
+    description: conn.description || '',
     remoteProfile: conn.remoteProfile || '',
     headers: (conn.headerNames || []).map(name => ({ name, stored: true, value: '' }))
   }
@@ -85,6 +88,7 @@ function emptyEditor(kind: DesktopConnectionKind): EditorState {
     keyPath: '',
     remoteHermesPath: '',
     agentExec: false,
+    description: '',
     remoteProfile: '',
     headers: []
   }
@@ -262,8 +266,6 @@ function ComposeCard({ dialogs, fields }: { dialogs: ReactNode; fields: ReactNod
 interface ConnectionsRegistrySectionProps {
   /** Page-owned rows the redesign files under Advanced, after the launch policy's own row. */
   advanced?: ReactNode
-  /** How many settings `advanced` holds, for the disclosure's count badge. */
-  advancedCount?: number
   /** Redesign-only: sections the page files under the saved-connections card, above Advanced
    *  (This computer, the Web access link), so Advanced stays the page's last section. */
   afterMachines?: ReactNode
@@ -273,7 +275,6 @@ interface ConnectionsRegistrySectionProps {
 
 export function ConnectionsRegistrySection({
   advanced,
-  advancedCount = 0,
   afterMachines,
   compose
 }: ConnectionsRegistrySectionProps = {}) {
@@ -434,6 +435,7 @@ export function ConnectionsRegistrySection({
           payload.keyPath = editor.keyPath || undefined
           payload.remoteHermesPath = editor.remoteHermesPath.trim()
           payload.agentExec = editor.agentExec
+          payload.description = editor.description.trim()
         }
 
         const result = await bridge.save(payload)
@@ -556,7 +558,13 @@ export function ConnectionsRegistrySection({
           // roster missed; explicit recovery should bypass its cache window.
           void refreshFleetRoster({ force: true })
         } else {
-          notifyError(new Error(result.error || conn.label), s.testFailed)
+          const reason = sshFailureCopy(t.settings.gateway, result.sshError)
+
+          if (reason) {
+            notify({ kind: 'error', title: s.testFailed, message: reason, detail: result.error ?? undefined })
+          } else {
+            notifyError(new Error(result.error || conn.label), s.testFailed)
+          }
         }
       } catch (err) {
         notifyError(err, s.testFailed)
@@ -564,7 +572,7 @@ export function ConnectionsRegistrySection({
         setTestingId(null)
       }
     },
-    [bridge, s.testFailed, s.testOk]
+    [bridge, s.testFailed, s.testOk, t.settings.gateway]
   )
 
   const kindMeta = useMemo<ConnectionKindMeta>(
@@ -796,9 +804,9 @@ export function ConnectionsRegistrySection({
   )
 
   // Redesign (856:5142): the saved connections as one list card, the editor as its own card under
-  // it, and the launch policy plus page extras under Advanced. Adding machine is the page header's
-  // action (HADESK-627), and the fleet-wide restart rides inside Advanced with the other machine
-  // chores instead of a footer bar on the list.
+  // it, the launch policy on the page, and page extras under Advanced. Adding machine is the page
+  // header's action (HADESK-627), and the fleet-wide restart rides inside Advanced with the other
+  // machine chores instead of a footer bar on the list.
   return (
     <>
       <SettingsPageHeaderActions>
@@ -821,17 +829,36 @@ export function ConnectionsRegistrySection({
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
       {afterMachines}
-      <SettingsDisclosure
-        count={advancedCount + 1 + (updateAllRow ? 1 : 0)}
-        description={pages.gateway.advancedDesc}
-        title={t.settings.sections.advanced}
-      >
-        {advanced}
-        {launchPolicy}
-        {updateAllRow && <SettingsCard>{updateAllRow}</SettingsCard>}
-      </SettingsDisclosure>
+      {launchPolicy}
+      <MachinesAdvanced advanced={advanced} description={pages.gateway.advancedDesc} title={t.settings.sections.advanced}>
+        {updateAllRow}
+      </MachinesAdvanced>
       {dialogs}
     </>
+  )
+}
+
+/** Advanced is the page's last section; an empty one (webapp, devices subpage) renders nothing. */
+function MachinesAdvanced({
+  advanced,
+  children,
+  description,
+  title
+}: {
+  advanced?: ReactNode
+  children: ReactNode
+  description: string
+  title: string
+}) {
+  if (!advanced && !children) {
+    return null
+  }
+
+  return (
+    <SettingsDisclosure description={description} title={title}>
+      {advanced}
+      {children && <SettingsCard>{children}</SettingsCard>}
+    </SettingsDisclosure>
   )
 }
 

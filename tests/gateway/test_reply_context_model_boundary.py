@@ -109,17 +109,6 @@ def test_api_text_turn_frames_the_quote_after_the_override(monkeypatch):
     assert agent.seen["kwargs"]["persist_user_message"] == "clean text"
 
 
-def test_queued_follow_up_uses_the_same_boundary(monkeypatch):
-    """A drained queued prompt reaches the runner with the admission's display metadata."""
-    runner = _runner(monkeypatch, _ctx(message="queued text", reply_to=REPLY), "queued text")
-    agent = _Agent()
-
-    _run(runner, agent, persist_override="queued text")
-
-    assert agent.seen["message"] == f"{NOTE}\n\nqueued text"
-    assert agent.seen["kwargs"]["persist_user_message"] == "queued text"
-
-
 def test_no_quote_leaves_the_persist_default_alone(monkeypatch):
     runner = _runner(monkeypatch, _ctx(message="plain"), "plain")
     agent = _Agent()

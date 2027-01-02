@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -109,9 +109,9 @@ afterEach(() => {
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
 })
 
-const renderPage = () =>
+const renderPage = (entry = '/settings?tab=backup') =>
   render(
-    <MemoryRouter initialEntries={['/settings?tab=backup']}>
+    <MemoryRouter initialEntries={[entry]}>
       <BackupSettings />
     </MemoryRouter>
   )
@@ -133,15 +133,6 @@ async function openPick() {
 const copyButton = () => screen.getByRole('button', { name: /^Copy \d+ agents? to Agent One$/ })
 
 describe('Transfer to Hermes Cloud', () => {
-  it('pitches the move to Hermes Cloud, mobile app included, above the transfer', async () => {
-    renderPage()
-
-    expect(screen.getByText('Why move to Hermes Cloud?')).toBeTruthy()
-    expect(screen.getByText(/Seamless on the mobile app: .*from your phone/)).toBeTruthy()
-    expect(await screen.findByRole('button', { name: /Agent One/ })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /Replace/ })).toBeNull()
-  })
-
   it('lists every local agent ticked, with a prefilled rename on each collision', async () => {
     renderPage()
     await openPick()
@@ -385,26 +376,38 @@ describe('Back up this agent', () => {
 })
 
 describe('Portal shell layout & functionality', () => {
-  it('renders Backup, the pitch and Transfer inside Portal settings cards and runs a copy end-to-end', async () => {
+  it('backs up and runs a copy end-to-end in the Portal shell', async () => {
     $shellChoice.set(true)
     mocks.backup.mockResolvedValueOnce({ archive: '/tmp/backup.tar.gz', saved: true })
     mocks.transferAgents.mockResolvedValueOnce(RESULT)
 
-    const { container } = renderPage()
-
-    expect(container.querySelectorAll('.global-settings-card')).toHaveLength(3)
+    renderPage()
 
     fireEvent.click(screen.getByRole('button', { name: 'Back up' }))
     await waitFor(() => expect(mocks.backup).toHaveBeenCalledTimes(1))
     expect(await screen.findByText('Saved.')).toBeTruthy()
 
-    const agentRow = await screen.findByRole('button', { name: /Agent One/ })
-    expect(agentRow.classList.contains('portal-row-bleed-hover')).toBe(true)
-    fireEvent.click(agentRow)
+    fireEvent.click(await screen.findByRole('button', { name: /Agent One/ }))
     await screen.findByText('Agents to copy')
     fireEvent.click(copyButton())
 
     await waitFor(() => expect(mocks.transferAgents).toHaveBeenCalledTimes(1))
     expect(await screen.findByRole('button', { name: 'Open agent' })).toBeTruthy()
+  })
+
+  it('lands on Transfer to Hermes Cloud, scrolled to and focused, when opened with section=transfer', async () => {
+    $shellChoice.set(true)
+    // jsdom has no layout: give the scroll a body to observe.
+    Element.prototype.scrollIntoView ??= () => undefined
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+
+    renderPage('/settings?tab=backup&section=transfer')
+
+    await waitFor(() => expect((window.document.activeElement as HTMLElement | null)?.id).toBe('backup-transfer-to-cloud'))
+    const section = window.document.activeElement as HTMLElement
+    expect(within(section).getByText('Transfer to Hermes Cloud')).toBeTruthy()
+    expect(within(section).getByText('Choose the cloud machine')).toBeTruthy()
+    expect(scrolled.mock.contexts).toContain(section)
+    scrolled.mockRestore()
   })
 })

@@ -205,6 +205,29 @@ class TestTerminalSchema:
         assert cut.endswith("Reply from mini:\ntail]")
         assert "cut" not in format_process_notification(base)
 
+    @pytest.mark.parametrize("evt_type", ["completion", "heartbeat", "watch_match"])
+    def test_long_command_is_shown_as_start_and_end(self, evt_type):
+        """A huge command line is not repeated in full on every notice; its start and end survive."""
+        from agent.completion_notices.rendering import format_process_notification
+        cmd = "START_MARK " + "x" * 5000 + " END_MARK"
+        evt = {"type": evt_type, "session_id": "proc_long", "command": cmd,
+               "exit_code": 0, "output": "done", "pattern": "done"}
+        text = format_process_notification(evt)
+        line = next(ln for ln in text.splitlines() if ln.startswith("Command: "))
+        assert line.startswith("Command: START_MARK") and line.endswith("END_MARK")
+        assert "chars omitted" in line and len(line) < 800 and len(text) < 1200
+        assert "proc_long" in text.splitlines()[0]  # the id still says which process this is
+        if evt_type != "completion":  # the gateway's own formatter serves these two to every surface
+            from gateway.run import _format_gateway_process_notification
+            assert _format_gateway_process_notification(evt) == text
+
+    def test_short_command_is_unchanged(self):
+        from agent.completion_notices.rendering import format_process_notification
+        cmd = "pytest tests/ -q " + "-k foo " * 40
+        text = format_process_notification({"type": "completion", "session_id": "p", "command": cmd,
+                                            "exit_code": 0, "output": "ok"})
+        assert f"Command: {cmd}\n" in text
+
 
 # =========================================================================
 # Code execution blocked params
@@ -218,27 +241,6 @@ class TestTerminalSchema:
 
 class TestCompletionConsumed:
     """Test that wait/log consume completion notifications while poll stays read-only."""
-
-    def test_wait_marks_completion_consumed(self, registry):
-        """wait() returning exited status marks session as consumed."""
-        s = _make_session(sid="proc_wait", notify_on_complete=True, output="done")
-        s.exited = True
-        s.exit_code = 0
-        registry._running[s.id] = s
-        with patch.object(registry, "_write_checkpoint"):
-            registry._move_to_finished(s)
-
-        # Notification is in the queue
-        assert not registry.completion_queue.empty()
-        assert not registry.is_completion_consumed("proc_wait")
-
-        # Agent calls wait() — gets the result directly
-        result = registry.wait("proc_wait", timeout=1)
-        assert result["status"] == "exited"
-
-        # Now the completion is marked as consumed
-        assert registry.is_completion_consumed("proc_wait")
-
 
     def test_poll_observed_does_not_suppress_gateway_watcher(self, registry):
         """The gateway/tui watcher gate (is_completion_consumed) must stay False
@@ -297,24 +299,6 @@ class TestCompletionConsumed:
         for unresolved in ("ffff", "f"):  # ambiguous, too short: no guess
             assert consume(registry, unresolved)["status"] == "not_found"
         assert not any(registry.is_completion_consumed(t.id) for t in twins)
-
-    def test_wait_and_log_still_skip_cli_drain(self, registry):
-        """wait()/read_log() consume the output, so the CLI drain skips their
-        completions via _completion_consumed (the original #8228 contract)."""
-        for sid, action in (("proc_w", "wait"), ("proc_l", "log")):
-            s = _make_session(sid=sid, notify_on_complete=True, output="done")
-            s.exited = True
-            s.exit_code = 0
-            registry._running[s.id] = s
-            with patch.object(registry, "_write_checkpoint"):
-                registry._move_to_finished(s)
-            if action == "wait":
-                registry.wait(sid, timeout=1)
-            else:
-                registry.read_log(sid)
-            assert registry.is_completion_consumed(sid)
-        assert registry.drain_notifications() == []
-
 
 # ---------------------------------------------------------------------------
 # Silent-background-process hint

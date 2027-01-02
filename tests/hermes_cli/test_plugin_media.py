@@ -28,6 +28,11 @@ class Reader(TranscriptionProvider):
         return {"success": True, "transcript": options["language"], "provider": self.name}
 
 
+class HearingReader(Reader):
+    def transcribe(self, file_path: str, **options: object) -> dict[str, object]:
+        return {**super().transcribe(file_path, **options), "language": "fra", "language_probability": 0.93}
+
+
 class Speaker(TTSProvider):
     name = "studio-speaker"
     streams_pcm = True
@@ -54,7 +59,7 @@ def register(ctx):
         selected = ctx.media.settings()
         assert isinstance(selected.wake_surfaces, tuple)
         transcript = ctx.media.transcribe(args["path"])
-        clip = ctx.media.synthesize(transcript.text)
+        clip = ctx.media.synthesize(transcript.text, previous_text="never spoken")
         assert isinstance(clip.paths, tuple)
         chunks = []
 
@@ -71,15 +76,17 @@ def register(ctx):
             pass
         else:
             raise AssertionError("async callback accepted")
-        assert ctx.media.stream_pcm(transcript.text, take)
+        assert ctx.media.stream_pcm(transcript.text, take, previous_text="never spoken")
         return json.dumps([os.getpid(), asdict(selected), asdict(transcript), asdict(clip), chunks])
 
     ctx.register_tool(name="speak_clip", toolset="studio", schema={"parameters": {"type": "object"}}, handler=speak)
 """
 
 
-@pytest.mark.parametrize("mode", ["in_process", "host"])
-def test_speech_uses_the_calling_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+@pytest.mark.parametrize(("mode", "reports"), [("in_process", False), ("host", True)])
+def test_speech_uses_the_calling_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, reports: bool,
+) -> None:
     home = _home_with_plugins(tmp_path, monkeypatch, {"studio": _CONSUMER}, isolation=mode)
     with (home / "config.yaml").open("a", encoding="utf-8") as file:
         file.write("stt: {provider: studio-reader, language: fr}\ntts: {provider: studio-speaker, voice: Reed}\n"
@@ -91,7 +98,7 @@ def test_speech_uses_the_calling_profile(tmp_path: Path, monkeypatch: pytest.Mon
         manager.discover_and_load(force=True)
         assert not manager.failed_loads()
         owner = plugins.PluginContext(plugins.PluginManifest(name="offline"), manager)
-        owner.register_transcription_provider(Reader())
+        owner.register_transcription_provider(HearingReader() if reports else Reader())
         owner.register_tts_provider(Speaker())
         with bind_state(scope_for_profile(home), secrets={"STUDIO_VARIANT": "selected"}, terminal=False):
             result = registry.dispatch("speak_clip", {"path": str(path)}, scope=manager.scope_key)
@@ -103,7 +110,8 @@ def test_speech_uses_the_calling_profile(tmp_path: Path, monkeypatch: pytest.Mon
         assert selected == {"transcription_enabled": True, "transcription_provider": "studio-reader", "language": "fr",
                             "synthesis_provider": "studio-speaker", "voice": "Reed", "wake_phrase": "studio",
                             "wake_surfaces": ["tui"]}
-        assert transcript == {"text": "fr", "provider": "studio-reader"}
+        assert transcript == {"text": "fr", "provider": "studio-reader",
+                              "language": "fr" if reports else None, "language_probability": 0.93 if reports else None}
         audio = Path(clip["paths"][0])
         assert audio.is_relative_to(home) and audio.read_bytes() == b"Reed:fr"
         assert clip["provider"] == "studio-speaker" and chunks == [["ab", 16000]]

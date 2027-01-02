@@ -8,7 +8,7 @@ export const enSharedMetrics: Translations['sharedMetrics'] = {
   whatIsCollected: 'What is counted',
   collectedActivity: 'Sessions: length, outcome, error type, active time per day',
   collectedModels: 'Models, token totals, Welcome or Portal routes, retries and fallbacks. Also: what triggered installs, interrupted tasks and metrics delivery status',
-  collectedNames: 'Features: built-in tools, commands and app areas used, settings changed or turned off',
+  collectedNames: 'Features: built-in tools, commands and app areas used, settings changed or turned off. Daily layout: classic or redesigned interface, saved sidebar style, interface density and chat list density (including defaults). Feature tests: a new install that shares may get a new feature later than others, and which half it is in is counted',
   collectedMilestones: 'Setup: which steps finished, provider connections, how many skills, plugins and jobs',
   collectedReliability: 'App health: crashes, startup and reply speed, updates, messaging connections, how many gateways of each type you connect to, how they sign in and start up, and whether connecting works',
   collectedUsage: 'Agent quality: missed edits, broken tool calls, stuck loops, cost per task',

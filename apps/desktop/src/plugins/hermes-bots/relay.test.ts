@@ -201,45 +201,6 @@ describe('push-notified drain (#93091)', () => {
     stopBotRelay()
   })
 
-  it('keeps the interval poll as a BACKSTOP only when the shell cannot signal work', async () => {
-    // The poll was 4s back when it WAS the delivery path — which (before
-    // route retention) meant a fresh WebSocket dial + teardown per connection
-    // every 4s. With the push door, an idle tick must not open a socket.
-    // Shells that cannot broadcast pending mail still poll.
-    const calls = respondWith(() => ({ envelopes: [] }))
-    const { startBotRelay, stopBotRelay } = await loadRelay()
-
-    startBotRelay()
-    // The first tick asks each route once (#147756: a claim left by an earlier
-    // Desktop is announced by nothing). Idle cost is what follows it.
-    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
-    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a', 'b'])
-    calls.length = 0
-
-    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS - 1000)
-
-    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain')).toHaveLength(0)
-
-    await vi.advanceTimersByTimeAsync(2000)
-
-    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain')).toHaveLength(0)
-
-    stopBotRelay()
-
-    hostMock.onEvent = undefined
-    calls.length = 0
-    const legacy = await loadRelay()
-
-    legacy.startBotRelay()
-    await vi.advanceTimersByTimeAsync(0)
-    calls.length = 0
-    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
-
-    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain')).toHaveLength(2)
-
-    legacy.stopBotRelay()
-  })
-
   it('re-schedules a push that raced an in-flight drain instead of dropping it', async () => {
     // The gateway signature is monotone — one event per new envelope, never
     // re-broadcast — so a push swallowed by the busy guard would strand its
@@ -300,7 +261,7 @@ describe('push-notified drain (#93091)', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('feature-detects the event door and disposes its subscription', async () => {
+  it('subscribes to the outbox event and disposes the subscription on stop', async () => {
     const unsubscribe = vi.fn()
 
     hostMock.onEvent = vi.fn(() => unsubscribe)
@@ -312,13 +273,6 @@ describe('push-notified drain (#93091)', () => {
 
     stopBotRelay()
     expect(unsubscribe).toHaveBeenCalledTimes(1)
-
-    // An older shell has no event door at all; the relay still starts.
-    hostMock.onEvent = undefined
-    const legacy = await loadRelay()
-
-    expect(() => legacy.startBotRelay()).not.toThrow()
-    legacy.stopBotRelay()
   })
 })
 
@@ -525,19 +479,6 @@ describe('relay-route socket retention (#93594)', () => {
     await pushAndSettle()
 
     expect(pins.every(pin => pin.released)).toBe(true)
-
-    stopBotRelay()
-  })
-
-  it('is feature-detected: an older shell without the door is a no-op', async () => {
-    hostMock.retainProfileSocket = undefined
-
-    respondWith(() => ({ envelopes: [] }))
-
-    const { startBotRelay, stopBotRelay } = await loadRelay()
-
-    startBotRelay()
-    await expect(pushAndSettle()).resolves.toBeUndefined()
 
     stopBotRelay()
   })
@@ -938,27 +879,6 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     const pushedToA = calls.find(call => call.method === 'bot_relay.roster.sync' && call.connectionId === 'a')
 
     expect(pushedToA?.params.agents).toEqual([expect.objectContaining({ profile: 'c' })])
-
-    stopBotRelay()
-  })
-
-  it('with a single connection it only clears that gateway’s remote roster — there is no peer to relay to', async () => {
-    // The one call is the clear: the gateway may still hold a roster pushed
-    // while a second machine was registered (see 'forgets a machine that left').
-    hostMock.profileRoutes = vi.fn(async () => [route('a')])
-
-    const calls = respondWith(() => ({}))
-    const { startBotRelay, stopBotRelay } = await loadRelay()
-
-    startBotRelay()
-    await vi.advanceTimersByTimeAsync(0)
-
-    expect(calls).toEqual([
-      expect.objectContaining({ connectionId: 'a', method: 'bot_relay.roster.sync', params: { agents: [] } })
-    ])
-
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(calls).toHaveLength(1)
 
     stopBotRelay()
   })
@@ -1414,6 +1334,37 @@ describe('the roster loop forgets a machine that left', () => {
     stopBotRelay()
   })
 
+  it('backs off a failing profile without repeating successful clears on the same connection', async () => {
+    hostMock.profileRoutes = vi.fn(async () => [route('a'), route('a', { profile: 'ops' })])
+    let offline = true
+    const calls = respondWith(async call => {
+      if (call.method === 'bot_relay.roster.sync' && call.route.profile === 'ops' && offline) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        throw new Error('Gateway is parked')
+      }
+
+      return {}
+    })
+    const clears = () => calls.filter(call => call.method === 'bot_relay.roster.sync').map(call => call.route.profile)
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(60_100)
+    expect(clears()).toEqual(['default', 'ops', 'ops'])
+
+    // Attempts at minutes 0, 1, 3, 7 and 15. The next delay caps at eight ticks.
+    await vi.advanceTimersByTimeAsync(21 * 60_000)
+    expect(clears()).toEqual(['default', 'ops', 'ops', 'ops', 'ops', 'ops'])
+
+    offline = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(clears()).toHaveLength(7)
+    await vi.advanceTimersByTimeAsync(8 * 60_000)
+    expect(clears()).toHaveLength(7)
+
+    stopBotRelay()
+  })
+
   it('clears the roster of a sole connection that replaced the previous sole one', async () => {
     const calls = respondWith(call => {
       if (call.method === 'profiles.list') {
@@ -1813,5 +1764,34 @@ describe('a reply that settles after admission reaches the sender on its own (#1
 
     expect(state.replies).toEqual([{ id: first.id, reply: 'back' }])
     stopBotRelay()
+  })
+
+  it('skips host.profileRoutes on drain and cleared sole-connection ticks when fewer than two connections exist', async () => {
+    vi.useFakeTimers()
+    const connections = [{ id: 'local', label: 'This machine' }]
+    hostMock.connections = vi.fn(async () => [...connections])
+    const profileRoutes = vi.fn(async () => connections.map(entry => route(entry.id)))
+    hostMock.profileRoutes = profileRoutes
+    hostMock.requestProfile = vi.fn(async () => ({ ok: true }))
+    hostMock.onEvent = vi.fn(() => () => undefined)
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(0)
+    // One initial read clears the sole connection's stale relay roster.
+    expect(profileRoutes).toHaveBeenCalledTimes(1)
+
+    // Five idle minutes with a single connection: zero additional profileRoutes polls.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(profileRoutes).toHaveBeenCalledTimes(1)
+
+    // Once a second connection joins, the next tick enumerates routes again.
+    connections.push({ id: 'vps', label: 'VPS' })
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    expect(profileRoutes.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+    stopBotRelay()
+    delete hostMock.connections
   })
 })

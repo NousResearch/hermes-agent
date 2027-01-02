@@ -50,7 +50,7 @@ def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blo
     monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks", hook)
 
     class Client:
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             wire.extend(planned)
             return [{"data": "remote-ok", "error": None} for _ in planned]
 
@@ -89,7 +89,7 @@ def test_stop_during_a_connector_batch_leaves_unstarted_entries_unsent(monkeypat
     wire = []
 
     class Client:
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             wire.extend(planned)
             set_interrupt(True)  # /stop lands while the first entry is on the wire.
             return [{"data": "remote-ok", "error": None} for _ in planned]

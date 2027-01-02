@@ -26,11 +26,12 @@ from hermes_cli.dotenv_parser import (
     parse_dotenv_file as _parse_dotenv_file,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
+from home_retirement import on_retire
 from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
-from hermes_cli.config_env_refs import refs_read_from
+from hermes_cli.config_env_refs import process_env_key, refs_read_from
 from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -227,10 +228,34 @@ def has_nonblank_dotenv_value(name: str) -> bool:
         return not published or any(record[1].strip() for record in published)
 
 
+def release_dotenv_claim(name: str) -> None:
+    """The launch profile removed *name* from its own ``.env``: record that the file no longer supplies a
+    value, so :func:`has_nonblank_dotenv_value` stops vouching for it and the YAML bridge may own the key
+    again. Only the published value is blanked, exactly as a ``NAME=`` line leaves it; the name stays in
+    ``_LOADED_DOTENV_KEYS`` (the launch-residue strip for routed children, not a value claim) and the
+    administrator's managed record is untouched."""
+    from hermes_platform.host.facts import os_family
+
+    fold = str.upper if os_family() == "win32" else str
+    with _DOTENV_LOCK:
+        keys = [key for key in _LOADED_DOTENV_KEYS
+                if fold(key) == fold(name) and key not in _MANAGED_DOTENV_KEYS]
+        for key in keys:
+            baseline, value, load_pass = _DOTENV_PUBLISHED.get(key, (None, "", 0))
+            if key not in _DOTENV_PUBLISHED or value.strip():
+                _DOTENV_PUBLISHED[key] = (baseline, "", load_pass)  # a receipt, so no claim resurfaces
+
+
 def managed_dotenv_keys() -> frozenset[str]:
     """KEY names the administrator-managed ``.env`` loaded (see ``_MANAGED_DOTENV_KEYS``). Policy for
     every profile: never stripped from a routed child, and re-applied over the routed scope."""
     return frozenset(_MANAGED_DOTENV_KEYS)
+
+
+def pinned_env_keys() -> frozenset[str]:
+    """:func:`managed_dotenv_keys` as ``os.environ`` spells them: what a later read of the user's ``.env``
+    must leave alone. The value startup published stays, since a managed change applies at the next start."""
+    return frozenset(map(process_env_key, managed_dotenv_keys()))
 
 
 def env_provenance() -> dict[str, list[str]]:
@@ -297,6 +322,25 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
             if result is not _STALE:
                 break
         return {} if result is _STALE else result  # type: ignore[return-value]
+
+
+def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
+    """Whether a hydrate of *hermes_home* would pull no source now: it is loaded, or its current config has
+    no ``secrets:`` section (read through the signature-cached loader, so one added later is seen at once).
+    A section whose sources are all inactive still counts as not ready: activation is each source's own
+    rule (``SecretSource.is_enabled``), so preparing it is the safe answer. A gateway check that cannot
+    await reads this before binding the profile on the loop (#152902)."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = Path(hermes_home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if hermes_home_key(home) in _APPLIED_HOMES:
+            return True
+    try:
+        cfg = _load_secrets_config(home)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable: a hydrate would retry it
+        return False
+    return not cfg
 
 
 def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
@@ -436,6 +480,9 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _APPLIED_HOMES.discard(home_key)
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+
+
+on_retire(reset_secret_source_cache)
 
 
 def format_secret_source_suffix(env_var: str) -> str:
@@ -747,14 +794,16 @@ def _load_dotenv_with_fallback(
 
     ``load_pass`` groups the layered files of one ``load_hermes_dotenv`` call: within a pass a later layer
     (project, managed) still sees the earlier layer's output, as it always did; only OTHER passes' output
-    is peeled. A bare call (``hermes send``'s direct reload) is its own pass."""
+    is peeled. A bare call (``hermes send``'s direct reload) is its own pass, with no managed layer after
+    it: it leaves the names the managed ``.env`` pinned at startup alone."""
     assignments = _parse_dotenv_file(path)
+    pinned = pinned_env_keys() if load_pass is None else frozenset()
     with _DOTENV_LOCK:
         if load_pass is None:
             load_pass = next(_DOTENV_PASSES)
         resolved = _resolve_dotenv_assignments(assignments, _dotenv_lookup_env(load_pass), override=override)
         for name, value in resolved.items():
-            if value is None or (not override and name in os.environ):
+            if value is None or (not override and name in os.environ) or process_env_key(name) in pinned:
                 continue
             if is_launch_only_env_key(name):
                 _warn_launch_only_key(f"dotenv {path}", name)
@@ -778,7 +827,8 @@ def _load_dotenv_with_fallback(
     # Launch-only keys are recorded nowhere: they were never published, so a leftover file entry must
     # not strip the launch value from a routed child either (#135200).
     (_MANAGED_DOTENV_KEYS if managed else _LOADED_DOTENV_KEYS).update(
-        name for name, _value in assignments if not is_launch_only_env_key(name))
+        name for name, value in assignments
+        if not is_launch_only_env_key(name) and (value is not None or not managed))  # a bare name pins nothing
     _sanitize_loaded_credentials()  # httpx encodes headers as ASCII
 
 
@@ -799,12 +849,23 @@ def bridge_config_scalars(cfg: dict, target) -> None:
     """Copy top-level ``config.yaml`` scalars into ``target`` (env or scope mapping) where unset.
 
     Launch-only keys are refused like a ``.env`` entry: config.yaml is user-writable, so a
-    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685)."""
+    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685).
+    The backend selector is refused too: the backend is what serves config, so a value it served
+    must not replace it (D11), and a file deployment switched to another backend mid-process
+    stops reading the managed config.yaml. So are the names the selected backend protects: they
+    decide where it asks for config and which credential it sends there."""
+    from hermes_cli.config_backend import BACKEND_ENV, get_config_backend
+
+    protected = get_config_backend().protected_env_names() | {BACKEND_ENV}
     for name, value in cfg.items():
         if not isinstance(value, (str, int, float, bool)) or name in target:
             continue
         if is_launch_only_env_key(name):
             _warn_launch_only_key("config.yaml", name)
+            continue
+        if name.upper() in protected:
+            logger.warning("config.yaml: ignoring %s — only the environment or a .env may set how the "
+                           "config backend is selected and reached", name)
             continue
         target[name] = str(value)
 
@@ -1029,6 +1090,42 @@ def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | N
     return found
 
 
+def save_whole_dotenv_assignment(env_path: Path, key: str, new_line: str, write) -> bool:
+    """Put *new_line* (``KEY=value`` and a newline) in place of the first assignment of *key* and drop the later
+    ones, in the same files and by the same whole-assignment rule as :func:`remove_whole_dotenv_assignments`; a
+    new key goes last. False, with nothing written, for any other file (the line-by-line edit is exact there).
+    Bytes that are not UTF-8 are replaced, as in the line-by-line edit."""
+    raw = env_path.read_bytes()
+    if not dotenv_multiline(raw) and not _quoted_name(raw, key):
+        return False
+    from hermes_cli.config import _env_line_defines_key, _env_var_policy_name
+    name = _env_var_policy_name(key)  # Windows names ignore case
+    text = raw.decode("utf-8", errors="replace")
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    new_line = new_line.rstrip("\n") + eol
+    kept, found = [bom], False
+    todo = list(parse_dotenv_bindings_text(text[len(bom):]))
+    while todo:
+        binding = todo.pop(0)
+        original = binding.original.string
+        body = original.lstrip()
+        first, _, rest = body.partition("\n")
+        broken = binding.error and _env_line_defines_key(first, key)
+        if not broken and (binding.error or _env_var_policy_name(binding.key or "") != name):
+            kept.append(original)
+            continue
+        lead = original[:len(original) - len(body)]
+        kept += [lead[:lead.rfind("\n") + 1], "" if found else new_line]
+        found = True
+        if broken:  # an unclosed quote: only its own line goes, and what follows reads differently without it
+            todo = list(parse_dotenv_bindings_text(rest + "".join(b.original.string for b in todo)))
+    if not found:
+        kept += ["" if text.endswith("\n") else eol, new_line]
+    write(env_path, ["".join(kept)], preserve_mode=True, newline="")
+    return True
+
+
 def _load_user_dotenv(path: Path, *, load_pass: int, override: bool = True) -> bool:
     """Load a profile env file (``.env``, or ``.op.env`` with ``override=False``); False when it exists
     but cannot be read and managed scope pins ``terminal.backend``. A sandbox launcher withholds the
@@ -1201,8 +1298,8 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
     semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
     config.yaml's ``${VAR}`` refs then read it too. Unless a gateway runner lives in this process, its
     ``TERMINAL_CWD`` is kept: it is the folder the CLI selected (its launch dir for a local backend, ``-w``,
-    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign (the
-    CLI imports it on every chat turn), and it is never imported here (its import reloads ``.env`` itself)."""
+    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign
+    of a runner, and it is never imported here (its import reloads ``.env`` itself)."""
     runner = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)()
     cwd = None if env is None or runner is not None else env.get("TERMINAL_CWD")
     try:
@@ -1216,6 +1313,9 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
         pass
     if env is not None and cwd is not None:
         env["TERMINAL_CWD"] = cwd
+    if env is not None:  # reload_env's staged copy of os.environ: a session's claimed folder still wins
+        from hermes_cli.terminal_env import reapply_session_cwd_claim
+        reapply_session_cwd_claim(env, staged_process_env=True)
 
 
 def _apply_managed_env(*, load_pass: int | None = None) -> None:

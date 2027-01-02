@@ -23,11 +23,14 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Any, Deque, Dict, Optional
+from typing import Any, Callable, Coroutine, Deque, Dict, Optional
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -50,12 +53,39 @@ from hermes_cli.dashboard_auth.registry import ProviderEntry, list_interactive_e
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path, keyed_identity)
 from hermes_cli.web_server_surface import private_launch, surface
+from hermes_cli.webapp_page_policy import FRAME_POLICY
 
 _log = logging.getLogger(__name__)
 
-router = APIRouter()
 
-_NO_STORE = {"Cache-Control": "no-store, no-cache, must-revalidate"}
+class _NoEchoAPIRoute(APIRoute):
+    """An ``APIRoute`` whose 422 responses never echo the submitted request body.
+
+    FastAPI's default handler returns each error's ``input`` (the offending value, for a missing field the
+    whole body) and ``ctx``. On these routes that is a password or a token, so both keys are dropped here;
+    the status and the other keys stay for clients that need to know what was wrong.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def no_echo_route(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                # Same envelope as FastAPI's handler, minus the request-body echo.
+                errors = [
+                    {key: value for key, value in err.items() if key not in ("input", "ctx")}
+                    for err in exc.errors()
+                ]
+                return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+        return no_echo_route
+
+
+router = APIRouter(route_class=_NoEchoAPIRoute)
+
+_PAGE_HEADERS = {"Cache-Control": "no-store, no-cache, must-revalidate", **FRAME_POLICY}
 _NATIVE_EXPIRED_DETAIL = "Native login expired or unknown; restart sign-in."
 _PRIVATE_LAUNCH_LOGIN_DETAIL = (
     "This local loopback Webapp opens through a private launch link, not browser login cookies. "
@@ -184,12 +214,30 @@ def _set_session(resp, request: Request, session: Session) -> None:
     webapp_sign_in.bind(resp, request)
 
 
-def _bearer_payload(session: Session) -> dict[str, Any]:
-    """JSON body for the native token/refresh endpoints (tokens in body, no cookie)."""
-    return {
+def _reads_login_from_body(request: Request, redirect_uri: str = "") -> bool:
+    """Whether a v1.1.0 client, which looks for its login id only in the body, sent *request*. Its
+    Desktop has no session token for these two routes and sends that null as the header's text; its
+    gateway connections sign in through *redirect_uri*'s path and use httpx's default User-Agent, which
+    a proxy may replace, so the login remembers the answer. This picks a response format and
+    authenticates nothing. Frozen: never add a client (they read the header; the released mobile apps
+    refuse the body copy), and drop it once v1.1.0 is unsupported."""
+    return (request.headers.get("x-hermes-session-token") == "null"
+            or request.headers.get("user-agent", "").startswith("python-httpx/")
+            or urlsplit(redirect_uri).path == "/webapp/gateway-connections/oauth/callback")
+
+
+def _native_tokens(session: Session, login: str | None, in_body: bool) -> JSONResponse:
+    """The native token/refresh answer: tokens in the body (no cookie), the login they belong to in a
+    header, because the released mobile apps refuse a body with a key they do not know (#174565)."""
+    body = {
         "access_token": session.access_token, "refresh_token": session.refresh_token,
         "token_type": "Bearer", "expires_at": session.expires_at,
         "provider": session.provider, "user_id": session.user_id}
+    if not login:
+        return JSONResponse(body)
+    if in_body:
+        body["login_id"] = login
+    return JSONResponse(body, headers={"X-Hermes-Login-Id": login})
 
 
 def _finish_native_login(
@@ -261,6 +309,8 @@ def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool
     server-controlled channel surviving the round trip (IDPs echo back only code+state), so it
     carries the provider's registry key *name* plus ``extra_pkce``, over whatever the provider's
     own payload says for those fields."""
+    if name == "nous" and webapp_sign_in.applies(request):
+        webapp_sign_in.warn_lost_lan_address(request)
     try:
         ls = p.start_login(redirect_uri=_redirect_uri(request))
     except ProviderError as e:
@@ -281,11 +331,11 @@ def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool
 @router.get("/login", name="login_page")
 async def login_page(request: Request) -> HTMLResponse:
     if private_launch(request.app.state) and not _has_active_native_broker(request):
-        return HTMLResponse(render_private_launch_html(surface(request.app.state)), headers=_NO_STORE)
+        return HTMLResponse(render_private_launch_html(surface(request.app.state)), headers=_PAGE_HEADERS)
     # ``next=`` is set by the gate's redirect but /login is reachable directly.
     next_path = _validate_post_login_target(request.query_params.get("next", ""))
     return HTMLResponse(
-        render_login_html(next_path=next_path, prefix=_prefix(request)), headers=_NO_STORE)
+        render_login_html(next_path=next_path, prefix=_prefix(request)), headers=_PAGE_HEADERS)
 
 
 @router.get("/api/auth/providers", name="auth_providers")
@@ -417,7 +467,7 @@ async def auth_native_authorize(
                     code_challenge_method=code_challenge_method,
                     redirect_uri=redirect_uri, state=state,
                     prefix=_prefix(request)),
-                headers=_NO_STORE)
+                headers=_PAGE_HEADERS)
     if selected is None:
         raise _http(404, f"Unknown provider: {provider!r}")
     name, p = selected
@@ -454,7 +504,7 @@ def _repeated_callback(request: Request, state: str):
         return None
     _log.info("dashboard-auth: repeated /auth/callback for a completed sign-in; not redeemed again")
     if done.native:
-        resp = HTMLResponse(render_native_sign_in_done_html(), headers=_NO_STORE)
+        resp = HTMLResponse(render_native_sign_in_done_html(), headers=_PAGE_HEADERS)
     else:
         resp = RedirectResponse(url=done.landing, status_code=302)
     # Clear only this sign-in's PKCE cookie: one holding another state is a newer sign-in in progress.
@@ -723,14 +773,35 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
     on every path (no verifier oracle, no replay); any failure is a generic 400. Tokens go in
     the JSON body; no cookie is set."""
     try:
-        session = native_flow.redeem_code(code=body.code, code_verifier=body.code_verifier)
+        issued = native_flow.redeem_code(code=body.code, code_verifier=body.code_verifier)
     except native_flow.CodeInvalid:
         _audit(request, AuditEvent.NATIVE_TOKEN_FAILURE, reason="invalid_code_or_pkce")
         raise _http(400, "Invalid or expired authorization code.")
-    webapp_sign_in.gave_native_app(request, session)
+    session = issued.session
+    login, in_body = webapp_sign_in.gave_native_app(
+        request, session, reads_body=_reads_login_from_body(request, issued.redirect_uri))
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
-    return _bearer_payload(session)
+    return _native_tokens(session, login, in_body)
+
+
+class _NativeLogoutBody(BaseModel):
+    login_id: str = ""
+    token: str
+    access_token: str = ""
+
+
+@router.post("/auth/native/logout", name="auth_native_logout")
+async def auth_native_logout(request: Request, body: _NativeLogoutBody):
+    from hermes_cli import web_session_sockets as sockets
+
+    # A running pre-update listener cannot account for its open native sockets.
+    if not webapp_sign_in.applies(request) or not hasattr(sockets, "_admission_current"):
+        return {"revoked": False}
+    login, saved = webapp_sign_in.revoke_native(request, body.login_id, body.token, body.access_token)
+    if login:
+        sockets.close_all(login)
+    return {"revoked": saved}
 
 
 class _NativeRefreshBody(BaseModel):
@@ -767,10 +838,11 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
-        webapp_sign_in.gave_native_app(request, session)
+        login, in_body = webapp_sign_in.gave_native_app(
+            request, session, renewal=body.refresh_token, reads_body=_reads_login_from_body(request))
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)
-        return _bearer_payload(session)
+        return _native_tokens(session, login, in_body)
     _audit(request, AuditEvent.REFRESH_FAILURE, reason="all_providers_rejected_rt")
     return JSONResponse(
         {"error": "session_expired",

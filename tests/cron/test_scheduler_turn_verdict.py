@@ -1,4 +1,4 @@
-"""A cron run whose every tool call was refused is booked as a failure (#135544)."""
+"""A cron run that did no work or wrote no report is booked as a failure (#135544, #118367)."""
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -40,6 +40,21 @@ def test_only_an_all_refused_turn_fails_the_run(outcomes, answer, refused):
     result = {**_tally(*outcomes), "final_response": answer}
     if refused:
         with pytest.raises(RuntimeError, match="Every tool call in this run was refused before it ran"):
+            s._final_response_from_result(result, "job", "Job", MagicMock())
+    else:
+        assert s._final_response_from_result(result, "job", "Job", MagicMock()) == answer
+
+
+@pytest.mark.parametrize("answer, unfinished", [
+    *((stub, True) for stub in ("🔍 **", "**", "📊 ##", "\n```\n")),
+    *((ok, False) for ok in ("OK", "42", "½", "No changes", "変更なし", "Готово", "✅", "🔍", "👍🏽", "#️⃣", "—", "...", "{}", ":)",
+                             "#", "***", "****", "---", "**Done**", "C#", "[SILENT]", "🔍 **Report")),
+])
+def test_an_answer_that_is_only_an_opened_markdown_mark_fails_the_run(answer, unfinished):
+    """#118367: "🔍 **" was delivered as the report of a successful run."""
+    result = {"final_response": answer, "completed": True}
+    if unfinished:
+        with pytest.raises(RuntimeError, match="stopped before writing its report"):
             s._final_response_from_result(result, "job", "Job", MagicMock())
     else:
         assert s._final_response_from_result(result, "job", "Job", MagicMock()) == answer

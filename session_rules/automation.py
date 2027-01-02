@@ -14,6 +14,16 @@ from typing import Any, Optional
 DEFAULT_MAX_TURNS = 250
 
 
+def goal_round_key(state: Any) -> str:
+    """The goal round a continuation serves (the goal's identity and its round), as a digest so no
+    goal text lands in an admission id."""
+    import hashlib
+    if key := getattr(state, "edited_round_key", ""):
+        return key
+    ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
+    return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
+
+
 # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
 # failed gate short-circuits the judge — its output IS the continuation prompt, so the agent works
 # on concrete evidence instead of a vibe check.
@@ -120,6 +130,9 @@ class GoalState:
     contract: GoalContract = field(default_factory=GoalContract)
     # /goal gate add <cmd>: ALL must pass before the judge may declare done.
     gates: list[GoalGate] = field(default_factory=list)
+    round: int = 0
+    resumed_at: float = 0.0
+    edited_round_key: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -132,6 +145,9 @@ class GoalState:
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since")}
         return cls(
             goal=data.get("goal", ""),
+            round=int(data.get("round") or 0),
+            resumed_at=float(data.get("resumed_at") or 0),
+            edited_round_key=str(data.get("edited_round_key") or ""),
             status=data.get("status", "active"),
             max_turns=int(data.get("max_turns") or DEFAULT_MAX_TURNS),
             last_verdict=data.get("last_verdict"),
@@ -212,6 +228,9 @@ class LoopState:
     queued_turn: str = ""
     # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
     quiet: bool = False
+    # Files the loop was set with, ``[{"path", "mime"}]``: every run's text names them, and an active or
+    # paused loop's row keeps them on disk (``_admission_media._loop_file_paths``).
+    files: list[dict[str, str]] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -227,6 +246,8 @@ class LoopState:
             "paused_reason": data.get("paused_reason"),
             "last_stop_reason": data.get("last_stop_reason"),
             "route": route if isinstance(route, dict) else {},
+            "files": [{"path": f["path"], "mime": str(f.get("mime") or "")} for f in data.get("files") or ()
+                      if isinstance(f, dict) and isinstance(f.get("path"), str)],
         }
         # Remaining scalar fields: missing key -> dataclass default; present-but-falsy -> type zero.
         casts = {"str": str, "int": int, "float": float, "bool": bool}

@@ -47,7 +47,6 @@ function renderAlerts() {
       <NotificationsSettings subpage="alerts" />
     </MemoryRouter>
   )
-  fireEvent.click(screen.getByText('Advanced'))
 }
 
 it.each([
@@ -56,7 +55,10 @@ it.each([
 ] as const)('the permission row follows an answer given through Send test notification (%s)', async (answer, state) => {
   FakeNotification.answer = answer
   renderAlerts()
-  expect(screen.getByRole('button', { name: 'Allow' })).toBeTruthy()
+  const allow = screen.getByRole('button', { name: 'Allow' })
+  expect(allow).toBeTruthy()
+  // The permission answer is an everyday control, not something behind Advanced.
+  expect(allow.closest('details')).toBeNull()
 
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send test notification' }))

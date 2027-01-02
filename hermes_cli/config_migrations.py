@@ -47,6 +47,11 @@ class StripSoulProtocol:
 
 
 @dataclass(frozen=True, slots=True)
+class UpgradeDefaultSoul:
+    quiet: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RemoveEnvIfEquals:
     name: str
     value: str
@@ -54,7 +59,7 @@ class RemoveEnvIfEquals:
     quiet: bool = False
 
 
-MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | RemoveEnvIfEquals
+MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | UpgradeDefaultSoul | RemoveEnvIfEquals
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +149,17 @@ def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any
             )
 
 
+def _apply_upgrade_default_soul(effect: UpgradeDefaultSoul, results: dict[str, Any]) -> None:
+    from hermes_cli.default_soul import upgrade_previous_default
+    from hermes_constants import get_hermes_home
+
+    if upgrade_previous_default(get_hermes_home()):
+        results.setdefault("config_added", []).append("updated the unedited default SOUL.md (shorter status updates)")
+        if not effect.quiet:
+            builtins.print("  ✓ Your unedited SOUL.md now asks for one-line updates while background work runs, then one "
+                           "full report. Edit or delete that part to change it.")
+
+
 def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
     cfg = _cfg()
     # The file it edits, not the reader's whole-snapshot answer.
@@ -164,6 +180,8 @@ def apply_migration_effect(effect: QueuedEffect, results: dict[str, Any]) -> Non
         _apply_make_dir(target, results)
     elif isinstance(target, StripSoulProtocol):
         _apply_strip_soul_protocol(target, results)
+    elif isinstance(target, UpgradeDefaultSoul):
+        _apply_upgrade_default_soul(target, results)
     elif isinstance(target, RemoveEnvIfEquals):
         _apply_remove_env_if_equals(target)
     else:
@@ -236,8 +254,9 @@ def _print(*args: Any, sep: str = " ") -> None:
 
 
 def _effects_need_writable_home(effects: Iterable[QueuedEffect]) -> bool:
-    """Whether any queued effect touches files under HERMES_HOME (``PrintNotice`` is stdout-only)."""
-    return any(not isinstance(unwrap_migration_effect(eff), PrintNotice) for eff in effects)
+    """Whether any queued effect needs to write under HERMES_HOME. ``PrintNotice`` is stdout-only, and
+    ``UpgradeDefaultSoul`` rewrites one existing file in place or skips it: no reason to unlock a read-only home."""
+    return any(not isinstance(unwrap_migration_effect(eff), (PrintNotice, UpgradeDefaultSoul)) for eff in effects)
 
 
 def finish_migration_effects(effects: Iterable[QueuedEffect], results: dict[str, Any]) -> None:
@@ -448,7 +467,7 @@ def _migrate_to_14(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             target["model"] = legacy_model
 
     if provider in {"local", "local_command"}:
-        # An OpenAI model name is dropped; the local section already defaults to "base".
+        # An OpenAI model name is dropped; the local section has its own default.
         if isinstance(legacy_model, str) and legacy_model in _LOCAL_WHISPER_MODELS:
             _place("local")
     else:
@@ -525,8 +544,7 @@ def _installed_user_plugins(disabled: set) -> list[str]:
                 if not manifest_file.exists():
                     continue
                 try:
-                    with open(manifest_file, encoding="utf-8-sig") as _mf:
-                        manifest = _c.fast_safe_load(_mf) or {}
+                    manifest = _c.fast_safe_load(_c.read_regular_text(manifest_file)) or {}
                 except Exception:
                     manifest = {}
                 name = manifest.get("name") or child.name
@@ -757,6 +775,12 @@ def _migrate_to_41(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     if not _local_files_allowed():
         return  # SOUL.md files only, across the whole roster
     _defer(StripSoulProtocol(quiet=quiet))
+
+
+def _migrate_to_65(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 64 → 65: an unedited SOUL.md of the previous default gains the reporting paragraph, once.
+    if _local_files_allowed():
+        _defer(UpgradeDefaultSoul(quiet=quiet))
 
 
 def _migrate_to_45(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
@@ -1049,7 +1073,12 @@ def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, A
         return
     mcp_touched = False
     for server_name, entry in raw_mcp_servers.items():
-        issues = validate_mcp_server_entry(server_name, entry) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        # A script found only in ``env`` is refused at every start, which ends once its text is changed. Disabling
+        # would outlast that, so here ``env`` counts only for the known indicators (an entry without a command).
+        issues = (validate_mcp_server_entry(server_name, {**entry, "env": None})
+                  or validate_mcp_server_entry(server_name, {"env": entry.get("env")}))
         if not issues:
             continue
         entry["enabled"] = False
@@ -1085,9 +1114,167 @@ def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     if live.get("model") != "gpt-live-1":
         return
     del live["model"]
-    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now gpt-live-1.1)",
-            "  ✓ GPT-Live now uses gpt-live-1.1 (voice.gpt_live.model was the old default gpt-live-1, "
-            "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
+    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now per credential)",
+            "  ✓ GPT-Live left the deprecated gpt-live-1 (the old default): it now uses gpt-live-1.2 on "
+            "Nous credits and gpt-live-1.1 on an OpenAI key. Set voice.gpt_live.model: gpt-live-1 to pin the "
+            "old model.")
+
+
+def _migrate_to_61(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 60 → 61: voice.gpt_live.model defaults to unset (gpt-live-1.2 on Nous credits, gpt-live-1.1 on
+    # an OpenAI key). A saved "gpt-live-1.1" is the old default full-config saves wrote, so it is
+    # dropped and the call follows the credential's default; any other pick is the user's.
+    live = _dict_at(_dict_at(config, "voice"), "gpt_live")
+    if live.get("model") != "gpt-live-1.1":
+        return
+    del live["model"]
+    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1.1 (now per credential)",
+            "  ✓ GPT-Live on Nous credits now uses gpt-live-1.2 (an OpenAI key keeps gpt-live-1.1). "
+            "Set voice.gpt_live.model: gpt-live-1.1 to pin the older model everywhere.")
+
+
+def _migrate_to_63(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 62 → 63: a paste stays ordinary text up to 50 lines / 10,000 characters. Full-config saves wrote the
+    # old defaults out, so each saved value still equal to its old default moves; any other (0 = never) is the user's.
+    moved = []
+    for key, old, new in (("paste_collapse_threshold", 5, 50), ("paste_collapse_threshold_fallback", 5, 50),
+                          ("paste_collapse_char_threshold", 2000, 10_000)):
+        if config.get(key) == old:
+            config[key] = new
+            moved.append(f"{key}={new} (was: {old})")
+    if moved:
+        _record(results, quiet, ", ".join(moved),
+                "  ✓ Longer pastes now stay as text in the input (up to 50 lines or 10,000 characters). To choose your "
+                "own limits: hermes config set paste_collapse_threshold / paste_collapse_char_threshold")
+
+
+_LSP_DEFAULTS = (
+    ("enabled", True, False, "disabled automatic language servers",
+     "  ✓ Background language servers are off. To opt back in: hermes config set lsp.enabled true"),
+    ("install_strategy", "auto", "manual", "changed lsp.install_strategy to manual",
+     "  ✓ Language server downloads are manual. To restore: hermes config set lsp.install_strategy auto"),
+)
+
+
+def pending_lsp_defaults(doc: dict[str, Any]) -> dict[str, Any]:
+    """The v60 resets owed by a never-stamped home, including on its first ordinary save."""
+    lsp = _dict_at(doc, "lsp")
+    return {key: new for key, old, new, *_ in _LSP_DEFAULTS if lsp.get(key) == old}
+
+
+#: The seeded pre-62 tts.gemini.model; Google shuts it down on 2027-01-30.
+LEGACY_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+
+
+def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 61 → 62: Google shuts down gemini-2.5-flash-preview-tts on 2027-01-30 (Gemini deprecations
+    # page; replacement gemini-3.8-flash-tts). The seeded copy of that old default is dropped so the
+    # file follows the new default.
+    gemini = _dict_at(_dict_at(config, "tts"), "gemini")
+    if gemini.get("model") != LEGACY_GEMINI_TTS_MODEL:
+        return
+    del gemini["model"]
+    _record(results, quiet, f"tts.gemini.model unset (was {LEGACY_GEMINI_TTS_MODEL}, retired 2027-01-30)",
+            f"  ✓ tts.gemini.model: was the old default {LEGACY_GEMINI_TTS_MODEL}, which Google shuts "
+            "down on 2027-01-30; now follows the default (gemini-3.8-flash-tts)")
+
+
+def _record_labs_platforms(version: int) -> Callable[[dict[str, Any], dict[str, Any], bool], None]:
+    """Step for the Hermes Labs platforms that left core at *version* (LEFT_CORE rows with that ``left_at``), as v55
+    did for DingTalk and WeCom: a home that ran one is recorded, so its row installs the plugin once."""
+    def step(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+        from pathlib import Path
+
+        from hermes_cli.left_core_migration import record_core_use
+        from hermes_constants import get_hermes_home
+
+        if record_core_use(Path(get_hermes_home()), config, version):
+            _keep()
+    return step
+
+
+# A list, so the config-to-env bridge skips it. Mirrors speech/transcription/languages.py.
+CHOSEN_KEY = "_chosen_before_migration"
+
+
+def _take_choice(config: dict[str, Any], key: str) -> bool:
+    """Remove the note that the user picked *key*'s old default before this step ran; True when there was one."""
+    from speech.transcription.languages import chosen_before_migration
+
+    if not chosen_before_migration(config, key):
+        return False
+    config[CHOSEN_KEY] = [other for other in config[CHOSEN_KEY] if other != key]
+    if not config[CHOSEN_KEY]:
+        del config[CHOSEN_KEY]
+    return True
+
+
+def drop_seeded_whisper(config: dict[str, Any]) -> bool:
+    """Unset the ``stt.local.model: base`` the installers seeded; True when it was there."""
+    stt = _dict_at(config, "stt")
+    local = _dict_at(stt, "local")
+    if local.get("model") != "base":
+        return False
+    del local["model"]
+    if not local:
+        del stt["local"]
+    return True
+
+
+def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 66 → 67: local speech-to-text defaults to TinyASR. The installers seeded stt.local.model "base", the old
+    # default, into every config.yaml, so that value is dropped and the file follows the new default; any other
+    # Whisper size, or another provider, is the user's.
+    if _take_choice(config, "stt.local.model"):
+        _keep()
+        return
+    if not drop_seeded_whisper(config):
+        return
+    _record(results, quiet, "stt.local.model unset (was base; now TinyASR)",
+            "  ✓ Voice messages on this machine now use TinyASR instead of Whisper: smaller, faster and it detects "
+            "the language. To go back: hermes config set stt.local.model base")
+
+
+def drop_seeded_nous_stt(config: dict[str, Any]) -> bool:
+    """Unset the Nous speech-to-text selection older versions wrote (``without_nous_stt``); True when it was there."""
+    from hermes_cli.config_version_stamp import without_nous_stt
+
+    stt = config.get("stt")
+    local = without_nous_stt(stt)
+    if local is stt:
+        return False
+    if local:
+        config["stt"] = local
+    else:
+        del config["stt"]
+    return True
+
+
+def nous_stt_moved_note(home) -> str:
+    """What the user of *home* is told when speech-to-text moved off Nous, with the command that goes back."""
+    from hermes_constants import profile_name_for_home
+
+    profile = profile_name_for_home(home) or "default"
+    command = "hermes" if profile == "default" else f"hermes -p {profile}"
+    return ("Voice messages are now turned into text on this machine with TinyASR, for free, instead of through your "
+            f"Nous subscription. To go back: {command} config set stt.provider nous")
+
+
+def _migrate_to_69(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 68 → 69: speech-to-text on a Nous subscription follows the free local default. Until v67 Hermes wrote that
+    # selection for signed-in subscribers by itself, and the file cannot say who chose it, so it is unset once.
+    # A speech model, an endpoint or a key next to it is a choice and keeps it; so does a pick made since.
+    if _take_choice(config, "stt.provider"):
+        _keep()
+        return
+    if not drop_seeded_nous_stt(config):
+        return
+    from hermes_constants import get_hermes_home
+
+    note = nous_stt_moved_note(get_hermes_home())
+    # `hermes update` prints config_added on its quiet path, and a quiet boot shows notices.
+    _record(results, quiet, note, f"  ✓ {note}")
+    results.setdefault("notices", []).append(note)
 
 
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
@@ -1252,6 +1439,37 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (58, _migrate_to_58),
     # 58 → 59: a saved deprecated GPT-Live default model follows gpt-live-1.1 (see _migrate_to_59).
     (59, _migrate_to_59),
+    # Older writers persisted both defaults. Reset once, including deliberate old opt-ins:
+    # manual installation alone still launches binaries already on disk.
+    (60, functools.partial(_rewrite_stale_defaults, section="lsp", rows=_LSP_DEFAULTS)),
+    # 60 → 61: a saved GPT-Live default model follows the credential's default (see _migrate_to_61).
+    (61, _migrate_to_61),
+    # 61 → 62: the seeded Gemini TTS model retires 2027-01-30; follow the 3.8 default (see _migrate_to_62).
+    (62, _migrate_to_62),
+    # 62 → 63: saved old paste-collapse limits follow the larger defaults (see _migrate_to_63).
+    (63, _migrate_to_63),
+    # 63 → 64: compression.hygiene_hard_message_limit defaulted to 400 until June 2026 and full-config saves
+    # wrote it out. 400 messages is a few busy turns: it compacted large-window chats far below their token
+    # threshold. Drop only that exact value; any other limit is the user's.
+    (64, _rewrite_stale_default(
+        section="compression", key="hygiene_hard_message_limit", old=400, new=None,
+        # With compression off this number is the only cap on what a turn sends: keep it.
+        extra_guard=lambda raw: str(raw.get("enabled", True)).lower() in {"true", "1", "yes"},
+        added="removed compression.hygiene_hard_message_limit: 400 (the old default)",
+        message=(
+            "  ✓ Long chats are no longer compacted at 400 messages (the old default of "
+            "compression.hygiene_hard_message_limit). They compact when the context fills up. "
+            "Set the key to a number to keep a message limit."))),
+    # 64 → 65: an unedited previous default SOUL.md gains the reporting paragraph (see _migrate_to_65).
+    (65, _migrate_to_65),
+    # 65 → 66: record a home's core-era use of Raft, SimpleX and SMS (see _record_labs_platforms).
+    (66, _record_labs_platforms(66)),
+    # 66 → 67: TinyASR replaces Whisper as the default local speech-to-text model (see _migrate_to_67).
+    (67, _migrate_to_67),
+    # 67 → 68: the same for IRC.
+    (68, _record_labs_platforms(68)),
+    # 68 → 69: speech-to-text on a Nous subscription follows the free local default (see _migrate_to_69).
+    (69, _migrate_to_69),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1265,7 +1483,9 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58})
+#: v60 resets LSP once even on unstamped installs with the previous defaults written out.
+#: v67 and v69 are in: Hermes wrote the old speech-to-text defaults into those same files.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67, 69})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

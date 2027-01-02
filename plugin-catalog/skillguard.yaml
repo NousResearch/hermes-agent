@@ -1,0 +1,27 @@
+name: skillguard
+title: SkillGuard
+repo: https://github.com/Kushygrows/skillguard
+sha: 9af69521c7498bb218b745cc9a9eb08021cac095
+version: "0.7.3"
+requires_hermes: ">=1.1.0"
+maintainer: Kushygrows
+tier: community
+category: tools
+description: >-
+  Review local skill changes, inspect risk indicators and record decisions without blocking execution.
+  Disclosure — Reads the active profile’s skill inventory, optional settings and size-limited
+  local skill files that may contain sensitive text; stores a fingerprint key, revision IDs,
+  risk labels, review decisions, mode and activity/notice state locally; names may appear in
+  prompts and history; uninstalling is not secure erasure; no network requests, telemetry,
+  shell commands or self-updates; denying a skill does not disable it.
+image: https://raw.githubusercontent.com/Kushygrows/skillguard/9af69521c7498bb218b745cc9a9eb08021cac095/docs/banner.jpg
+screenshots:
+  - https://github.com/Kushygrows/skillguard/releases/download/v0.7.3/skillguard-guide.png
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_finalize
+    - on_session_start
+    - on_skill_lifecycle
+  provides_middleware: []
+  requires_env: []

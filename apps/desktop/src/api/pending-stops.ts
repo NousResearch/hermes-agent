@@ -84,10 +84,8 @@ export class PendingStopBuffer {
       return stop.params
     }
 
-    const params = { ...stop.params }
-    delete params.hold_queue
-
-    return params
+    // The queue resumed, but this is still a person's Stop on a hold-capable owner.
+    return { ...stop.params, hold_queue: false }
   }
 
   /** A new Stop supersedes the one buffered for its session, so the attach it may trigger sends only it.

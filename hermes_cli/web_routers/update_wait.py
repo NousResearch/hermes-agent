@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -25,6 +26,9 @@ _log = logging.getLogger("hermes_cli.web_server")
 
 _WAITING_REMAINING_RE = re.compile(r"^\s*⏳\s+still waiting for idle\s+—\s+(\d+)s left\b")
 _WAITING_BUDGET_RE = re.compile(r"^\s*⏳\s+Waiting up to (\d+)s for in-flight turns\b")
+_WAITING_UNBOUNDED_RE = re.compile(
+    r"^\s*⏳\s+(?:Waiting without a time limit for in-flight turns|still waiting for idle — no time limit)\b"
+)
 _HEARTBEAT_START_RE = re.compile(r"^\s*⏳\s+still waiting for idle\b")
 _HEARTBEAT_CONT_RE = re.compile(
     r"^\s+(?:waiting on \d+ active work unit|•|\(|a chat turn waiting on|finish or kill the work above)"
@@ -141,8 +145,10 @@ def _candidate_gateway_homes() -> list[Path]:
     return homes
 
 
-def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str, Any]]:
-    """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``."""
+def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 1.5, *,
+                           skip_gateway: Callable[[int], bool] = lambda _pid: False) -> list[dict[str, Any]]:
+    """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``.
+    *skip_gateway*: gateway PIDs whose work is left out."""
     from gateway.control_socket import query_gateway_control
     from gateway.status import (
         read_runtime_status,
@@ -156,10 +162,10 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
         fallback_profile = _profile_name_from_home(home, root_home)
         answer = None
         with contextlib.suppress(Exception):
-            answer = query_gateway_control(home, "active-work", timeout=1.5)
+            answer = query_gateway_control(home, "active-work", timeout=timeout)
         if isinstance(answer, dict) and isinstance(answer.get("active_work"), list):
             pid = answer.get("pid")
-            if isinstance(pid, int) and pid in seen_pids:
+            if isinstance(pid, int) and (pid in seen_pids or skip_gateway(pid)):
                 continue
             if isinstance(pid, int):
                 seen_pids.add(pid)
@@ -176,7 +182,7 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
             if not runtime_status_pid_is_live(record) or runtime_status_is_stale(record):
                 continue
             pid = record.get("pid")
-            if isinstance(pid, int) and pid in seen_pids:
+            if isinstance(pid, int) and (pid in seen_pids or skip_gateway(pid)):
                 continue
             work = record.get("active_work")
             if isinstance(work, list):
@@ -313,11 +319,24 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     }
 
 
-def collect_update_active_work() -> list[dict[str, Any]]:
+def collect_update_active_work(
+    *, only_homes: Optional[set[Path]] = None, skip_gateway: Callable[[int], bool] = lambda _pid: False,
+) -> list[dict[str, Any]]:
     """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
-    homes = _candidate_gateway_homes()
+    homes = [home for home in _candidate_gateway_homes() if only_homes is None or home in only_homes]
     root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
-    raw_units = _raw_active_work_units(homes, root_home)
+    return _enriched_units(_raw_active_work_units(homes, root_home, skip_gateway=skip_gateway), root_home)
+
+
+def collect_gateway_active_work(homes: list[Path], *, timeout: float) -> list[dict[str, Any]]:
+    """The same for exactly the gateways of *homes*, asked at once: *timeout* seconds bound them all."""
+    root_home = get_default_hermes_root(home=get_hermes_home())
+    with ThreadPoolExecutor(max_workers=max(1, len(homes))) as pool:
+        answers = pool.map(lambda home: _raw_active_work_units([home], root_home, timeout), homes)
+        return _enriched_units([unit for units in answers for unit in units], root_home)
+
+
+def _enriched_units(raw_units: list[dict[str, Any]], root_home: Path) -> list[dict[str, Any]]:
     deduped: list[dict[str, Any]] = []
     seen_keys: set[tuple[Any, ...]] = set()
     for unit in raw_units:
@@ -408,6 +427,10 @@ def detect_update_wait_state(
             past_pause = True
             in_wait = False
             continue
+        if _WAITING_UNBOUNDED_RE.match(line):
+            in_wait = True
+            remaining_s = None
+            continue
         rem = _WAITING_REMAINING_RE.match(line)
         if rem:
             in_wait = True
@@ -428,19 +451,19 @@ def detect_update_wait_state(
     }
 
 
-def _verified_pause_targets(action_id: Optional[str]) -> list[Path]:
-    """Return homes of gateways recorded by *action_id* whose live PID still matches."""
+def _verified_pause_targets(action_id: Optional[str]) -> list[tuple[Path, bool]]:
+    """Return (home, wait-only) for this action's targets whose live PID still matches."""
     from gateway.control_socket import identify_gateway
     from hermes_cli.update_cancel_gate import read_pause_targets
 
-    verified: list[Path] = []
+    verified: list[tuple[Path, bool]] = []
     for target in read_pause_targets(action_id):
         home = Path(target["home"])
         expected_pid = target["pid"]
         with contextlib.suppress(Exception):
             ident = identify_gateway(home, timeout=2.0)
             if isinstance(ident, dict) and ident.get("pid") == expected_pid:
-                verified.append(home)
+                verified.append((home, target.get("wait_only") is True))
     return verified
 
 
@@ -461,7 +484,7 @@ def claim_action_cancel(action_id: str) -> bool:
 
 
 def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
-    """Force-stop only gateway identities this updater run actually asked to pause.
+    """Escalate only verified pause or read-only wait targets belonging to this update.
 
     Claims ``"forced"`` on the atomic per-action gate BEFORE sending any gateway force RPC,
     making Force and Cancel strictly mutually exclusive at admission even if a gateway force
@@ -480,7 +503,12 @@ def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
             return False
 
         escalated = False
-        for home in targets:
+        for home, wait_only in targets:
+            if wait_only:
+                # Windows hasn't armed a restart. The updater observes Force on the gate and
+                # records custody before sending the only stop, even if the RPC answers late.
+                escalated = True
+                continue
             with contextlib.suppress(Exception):
                 ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
                 if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):

@@ -362,9 +362,13 @@ def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> dict[str, str]:
     try:
         response = httpx.get(XAI_OAUTH_DISCOVERY_URL, headers={"Accept": "application/json"}, timeout=timeout_seconds)
     except Exception as exc:
-        raise _xai_err(f"xAI OIDC discovery failed: {exc}", "xai_discovery_failed") from exc
+        error = _xai_err(f"xAI OIDC discovery failed: {exc}", "xai_discovery_failed")
+        error.retryable = isinstance(exc, httpx.TransportError)  # no answer at all: nothing was said about the grant
+        raise error from exc
     if response.status_code != 200:
-        raise _xai_err(f"xAI OIDC discovery returned status {response.status_code}.", "xai_discovery_failed")
+        error = _xai_err(f"xAI OIDC discovery returned status {response.status_code}.", "xai_discovery_failed")
+        error.retryable = response.status_code >= 500
+        raise error
     try:
         payload = response.json()
     except Exception as exc:
@@ -454,9 +458,11 @@ def refresh_xai_oauth_pure(
                   " upgrade your subscription at https://x.ai/grok.",
                 "xai_oauth_tier_denied", relogin=False,
             )
-        raise _xai_err(
+        error = _xai_err(
             "xAI token refresh failed." + suffix, "xai_refresh_failed", relogin=response.status_code in {400, 401},
         )
+        error.retryable = response.status_code >= 500  # the endpoint failed, not the grant
+        raise error
     payload, refreshed_access = _refresh_payload_access_token(
         response, provider="xai-oauth",
         invalid_json=("xAI token refresh returned invalid JSON: {exc}", "xai_refresh_invalid_json"),
@@ -537,6 +543,7 @@ def _xai_oauth_inference_base_url() -> str:
 def resolve_xai_oauth_runtime_credentials(
     *, force_refresh: bool = False, refresh_if_expiring: bool = True,
     refresh_skew_seconds: Optional[int] = None,
+    expected_access_token: Optional[str] = None,
 ) -> dict[str, Any]:
     from hermes_cli.auth import _auth_store_lock, _is_terminal_xai_oauth_refresh_error, _refresh_xai_oauth_tokens
 
@@ -558,6 +565,13 @@ def resolve_xai_oauth_runtime_credentials(
             # Re-read under the lock: a concurrent caller may already have rotated the grant.
             data = _read_xai_oauth_tokens(_lock=False)
             tokens = dict(data["tokens"])
+            if expected_access_token and _clean(tokens.get("access_token")) != _clean(expected_access_token):
+                raise AuthError(
+                    provider="xai-oauth",
+                    code="account_changed",
+                    message="xAI OAuth singleton changed before refresh; refusing cross-account swap.",
+                    relogin_required=False,
+                )
             if _should_refresh(data):
                 discovery = data.get("discovery")
                 token_endpoint = _xai_resolve_token_endpoint(

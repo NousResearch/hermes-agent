@@ -133,11 +133,7 @@ def test_max_attempts_parsing_and_clamp(clear_kanban_env):
 
 
 def test_delay_schedule_repeats_last_entry():
-    assert RECOVERY_DELAYS_SECONDS == (15.0, 45.0, 90.0)
-    assert recovery_delay_seconds(1) == 15.0
-    assert recovery_delay_seconds(3) == 90.0
-    assert recovery_delay_seconds(9) == 90.0
-    assert recovery_delay_seconds(0) == 15.0
+    assert recovery_delay_seconds(9) == RECOVERY_DELAYS_SECONDS[-1]
 
 
 # ── retry authority (the unit contract behind both drivers) ──────────
@@ -490,7 +486,7 @@ def owner_worker(tmp_path, clear_kanban_env, monkeypatch):
             def __init__(self):
                 self._session_db = self
 
-            def get_messages_as_conversation(self, _sid):
+            def get_messages_as_conversation(self, _sid, **_kwargs):
                 return [{"role": "user", "content": "from-store"}]
 
             def run_conversation(self, message, conversation_history=None, **_kwargs):

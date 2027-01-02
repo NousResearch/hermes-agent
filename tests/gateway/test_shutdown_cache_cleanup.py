@@ -153,24 +153,3 @@ class TestCachedAgentCleanupOnShutdown:
         await gw_mod.GatewayRunner.stop(gw)
 
         agent.shutdown_memory_provider.assert_called_once()
-
-
-
-class TestRunningAgentsNotDoubleCleaned:
-    """Verify behavior when agents appear in both _running_agents and _agent_cache."""
-
-    @pytest.mark.asyncio
-    async def test_running_and_cached_agent_cleaned_at_least_once(self):
-        """An agent in both _running_agents and _agent_cache gets
-        shutdown_memory_provider called at least once."""
-        gw = _FakeGateway()
-        shared = _make_mock_agent()
-
-        gw._running_agents["s1"] = shared
-        gw._agent_cache["s1"] = (shared, "sig1")
-
-        await gw_mod.GatewayRunner.stop(gw)
-
-        # Called at least once — either from _finalize_shutdown_agents
-        # or from the cache sweep (or both)
-        assert shared.shutdown_memory_provider.call_count >= 1

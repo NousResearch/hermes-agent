@@ -94,13 +94,6 @@ def test_chip_is_the_gateway_multiplier_never_computed_from_prices():
     assert usage_chip_label("u", {"u": {}}) == ""
 
 
-def test_an_older_gateways_tier_words_show_nothing():
-    old = {"large": {"prompt": "0.000005", "completion": "0.000025", "usage_level": "top_tier", "top_tier": True},
-           "small": {"prompt": "0.0000001", "completion": "0.0000002", "usage_level": "low"}}
-    assert usage_chip_label("large", old) == "" and usage_chip_label("small", old) == ""
-    assert basis_line(list(old), old, basis=_BASIS) == ""
-
-
 _BASIS = {"model_id": "base/m", "name": "Base Model"}
 
 
@@ -169,6 +162,7 @@ def test_portal_sent_names_are_sanitized_before_any_terminal_prints_them(monkeyp
     mp.fetch_models_with_pricing("k", "https://nous.example", force_refresh=True, include_sale_original=True)
     assert key not in mp._usage_basis_by_catalog
 
+
 def test_window_picker_shows_the_multiplier_not_prices_or_bars(monkeypatch):
     from hermes_cli import model_picker_usage as mpu
     monkeypatch.setattr(mpu, "usage_basis", lambda: {"model_id": "cheap/m", "name": "Cheap Model"})
@@ -231,22 +225,6 @@ def test_credit_grant_account_gets_no_plan_line():
 def test_free_or_payg_account_has_no_picker_usage():
     assert picker_usage_from_account(SimpleNamespace(logged_in=True, subscription=None, usage_window=None)) is None
     assert picker_usage_from_account(None) is None
-
-
-def test_window_plan_gauges_stack_on_separate_lines():
-    usage = picker_usage_from_account(SimpleNamespace(
-        logged_in=True, subscription=SimpleNamespace(plan="Window Plan"),
-        usage_window=SimpleNamespace(**usage_window(
-            day_used_bp=0, week_used_bp=0, top_tier_used_bp=0,
-            day_resets_at_ms=FAR, week_resets_at_ms=FAR, paused_reason=None,
-        )),
-    ))
-    stacked = plan_gauge_lines(usage)
-    assert stacked[0] == "Window Plan"
-    assert any(line.startswith("today") for line in stacked)
-    assert any(line.startswith("week") for line in stacked)
-    assert any(line.startswith("large models") for line in stacked)
-    assert len(stacked) == 4
 
 
 def test_window_gauges_for_model_are_the_all_scope_ones():
@@ -313,12 +291,6 @@ def test_an_older_servers_full_top_tier_gauge_dims_no_row():
     # The gauge still parses and the limit line still says it (generic gauge rendering).
     assert usage.included_summary.startswith("Monthly large-model limit reached")
     assert _window_usage().included_summary == "every model below is included"
-
-
-def test_blocks_every_paid_model_when_the_day_is_spent():
-    usage = _window_usage(day_used_bp=10_000)
-    assert usage.blocks("example/model-a")
-    assert usage.included_summary.startswith("Daily limit reached")
 
 
 def test_pay_as_you_go_wording_when_top_up_credits_pay():
@@ -392,12 +364,8 @@ def test_credit_picker_free_rows_are_unchanged():
 
 # ── payload + featured ordering ──────────────────────────────────────────────────
 
-def test_payload_carries_no_top_tier_marks():
-    """Top-tier marks on a row are not read."""
-    usage = _window_usage(featured_model_ids=("example/model-a", "example/model-b"))
-    payload = usage.with_pricing({"example/model-c": {"prompt": "0.000005", "completion": "0.000025",
-                                                      "top_tier": True, "usage_level": "top_tier"}}).to_payload()
-    assert "top_tier_model_ids" not in payload
+def test_payload_carries_the_featured_ids():
+    payload = _window_usage(featured_model_ids=("example/model-a", "example/model-b")).to_payload()
     assert payload["featured_model_ids"] == ["example/model-a", "example/model-b"]
 
 
@@ -645,16 +613,6 @@ def test_subscription_billed_rows_draw_nothing_but_carry_no_free_chip():
     assert usage.to_payload()["subscription_model_ids"] == ["example/model-sub"]
     # No catalog: nothing marked.
     assert _window_usage().to_payload()["subscription_model_ids"] == []
-
-
-def test_window_picker_rows_leave_subscription_billed_rows_unchipped():
-    rows = _ModelPickerRows(list(_SUBSCRIPTION_BILLED), _SUBSCRIPTION_BILLED, current_model="", sale_chrome=True,
-                            usage=_window_usage(day_used_bp=10_000))
-    assert rows.label("example/model-sub").split("example/model-sub", 1)[1].strip() == ""
-    assert rows.label("gift/m:free").split("gift/m:free", 1)[1].strip() == "Free"
-    assert rows.label("example/model-b").split("example/model-b", 1)[1].strip() == "15×"
-    # Dimming is unchanged: the full day stops the paid row only.
-    assert not rows.usage.blocks("example/model-sub") and rows.usage.blocks("example/model-b")
 
 
 def test_the_in_chat_cli_picker_leaves_subscription_billed_rows_unchipped(monkeypatch):

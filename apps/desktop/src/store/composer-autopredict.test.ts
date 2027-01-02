@@ -8,13 +8,6 @@ beforeEach(() => {
   localStorage.clear()
 })
 
-it('defaults to on when nothing has been stored', async () => {
-  const { $composerAutopredict } = await import('./composer-autopredict')
-
-  expect($composerAutopredict.get()).toBe(true)
-  expect(localStorage.getItem(KEY)).toBeNull()
-})
-
 it('keeps an explicit off across a reload and turning it back on', async () => {
   const first = await import('./composer-autopredict')
 

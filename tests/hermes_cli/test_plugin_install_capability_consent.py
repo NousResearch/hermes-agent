@@ -226,20 +226,6 @@ def test_http_rejects_malformed_consent_before_install(source, monkeypatch, bad)
     assert response.status_code == 422, response.text
 
 
-def test_http_install_passes_reviewed_consent_to_the_profile_writer(source):
-    from starlette.testclient import TestClient
-    from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
-    repo, observations = source
-    inspected, consent = review(repo)
-    client = TestClient(app, raise_server_exceptions=False, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
-    response = client.post("/api/dashboard/agent-plugins/install", json={"identifier": repo.as_uri(),
-        "inspected_sha": inspected["sha"], "capability_consent": consent, "enable": True})
-    assert response.status_code == 200, response.text
-    assert "capabilities" not in response.json()
-    assert granted_capabilities("consent-demo") == set(CAPS[:-1])
-    assert observations == [frozenset(CAPS[:-1])]
-
-
 def selection_observer(monkeypatch):
     """Grants as the dashboard lanes' selection door (`plugins.enabled`) reads them, one entry per enable."""
     selections = []

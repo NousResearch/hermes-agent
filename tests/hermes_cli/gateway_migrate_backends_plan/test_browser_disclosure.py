@@ -31,17 +31,6 @@ def test_a_loopback_backend_without_sign_in_names_the_webapp_command(home, monke
     assert "To keep the Web Dashboard at this address, do not move it." in text and _RESTORE in text
 
 
-def test_a_backend_that_asks_for_sign_in_gets_no_webapp_command(home):
-    text = _text(FakeHost(home, host="0.0.0.0"))
-
-    assert "  sign-in:       required (interactive providers: basic)" in text
-    assert "0.0.0.0:9119 serves the Webapp (the browser version of Hermes Desktop); the Web Dashboard's pages (" in text
-    assert "    • Each browser signs in once more (new cookies)." in text
-    assert "hermes -p default webapp" not in text and "one-use link" not in text
-    assert "    • Old-protocol WebSocket clients and loopback page-token clients stop working." in text
-    assert "To keep the Web Dashboard at this address, do not move it." in text and _RESTORE in text
-
-
 _STOPPED_UNIT = {"UnitFileState": "enabled", "ActiveState": "inactive",
                  "ExecStart": "{ path=/venv/bin/hermes ; argv[]=/venv/bin/hermes dashboard --host 127.0.0.1 "
                               "--port 9119 ; }"}

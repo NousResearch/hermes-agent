@@ -1,5 +1,9 @@
+import { useStore } from '@nanostores/react'
 import { createContext, useContext } from 'react'
 
+import { useI18n } from '@/i18n'
+import { isBrowserHostedDesktop } from '@/lib/platform'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import type { LocalModelsOwner } from '@/store/local-runtime-jobs'
 
 // The pane remounts per owner and every request inside it must stay pinned to
@@ -17,4 +21,24 @@ export function useScopedLocalModelsOwner(): LocalModelsOwner {
   }
 
   return owner
+}
+
+/** The name of the machine these models run on when it is not the computer in front of the user, else null. In the
+ *  Webapp every machine is one, the serving host included: the browser may be anywhere. */
+export function useOtherMachine(connectionId: null | string): null | string {
+  const { t } = useI18n()
+  const registry = useStore($connectionsRegistry)
+  const row = registry?.connections.find(connection => connection.id === connectionId)
+
+  return connectionId && (isBrowserHostedDesktop() || (row && row.kind !== 'local'))
+    ? row?.label.trim() || t.settings.gateway.webappHostTitle
+    : null
+}
+
+/** What installing the engine does, naming the machine it lands on when that is another one. */
+export function useInstallDetail(connectionId: null | string): string {
+  const copy = useI18n().t.settings.localModels
+  const machine = useOtherMachine(connectionId)
+
+  return machine ? copy.installDetailOn(machine) : copy.installDetail
 }

@@ -35,18 +35,24 @@ const ALLOWED_SANDBOX_TOKENS = new Set([
   'allow-scripts'
 ])
 
-/** Keep only the allowed tokens from a caller's sandbox string (pure, for
- *  tests). Case-insensitive, because the attribute is: every token is
- *  lower-cased before the membership test, so no spelling of a forbidden token
- *  survives. Empty result falls back to the default posture rather than an
- *  unsandboxed frame — a frame with NO sandbox attribute is fully privileged. */
-export function sanitizeFrameSandbox(sandbox: string | undefined): string {
-  const tokens = (sandbox ?? '')
+/** Keep only the allowed tokens from a sandbox string; '' (no scripts, nothing
+ *  allowed) when none is left. Case-insensitive, because the attribute is:
+ *  every token is lower-cased before the membership test, so no spelling of a
+ *  forbidden token survives. */
+export function allowedSandboxTokens(sandbox: string): string {
+  const tokens = sandbox
     .split(/\s+/)
     .map(token => token.trim().toLowerCase())
     .filter(token => token && ALLOWED_SANDBOX_TOKENS.has(token))
 
-  return tokens.length > 0 ? [...new Set(tokens)].join(' ') : SANDBOXED_FRAME_DEFAULT_SANDBOX
+  return [...new Set(tokens)].join(' ')
+}
+
+/** The allowed tokens from a caller's sandbox string (pure, for tests). Empty
+ *  result falls back to the default posture rather than an unsandboxed frame —
+ *  a frame with NO sandbox attribute is fully privileged. */
+export function sanitizeFrameSandbox(sandbox: string | undefined): string {
+  return allowedSandboxTokens(sandbox ?? '') || SANDBOXED_FRAME_DEFAULT_SANDBOX
 }
 
 /** The sandbox a frame actually gets: the caller's allowed tokens, plus

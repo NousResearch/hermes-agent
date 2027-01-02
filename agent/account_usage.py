@@ -11,6 +11,7 @@ import httpx
 
 from agent.anthropic_credentials import _is_oauth_token
 from agent.allowance.anthropic import resolve_anthropic_usage_token as resolve_anthropic_token
+from agent.i18n_styles import styled
 from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
@@ -233,9 +234,9 @@ def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, mark
         return _render_persistent_usage_lines(snapshot, policy)
     if snapshot.usage_window:
         return _render_usage_window_lines(snapshot)
-    bold = "**" if markdown else ""
+    title = styled(snapshot.title, "strong") if markdown else snapshot.title
     plan = f" ({snapshot.plan})" if snapshot.plan else ""
-    lines = [f"📈 {bold}{snapshot.title}{bold}", f"Provider: {snapshot.provider}{plan}"]
+    lines = [f"📈 {title}", f"Provider: {snapshot.provider}{plan}"]
     for window in snapshot.windows:
         if window.used_percent is None:
             base = f"{window.label}: unavailable"
@@ -390,10 +391,11 @@ def _resolve_codex_usage_credentials(
         # setup this returns a usable ``source="credential_pool"`` token. A refresh/network error must
         # propagate — the outer ``fetch_account_usage`` guard fails open (shows nothing this turn) rather
         # than reporting the wrong account.
-        resolve_kwargs = {"refresh_if_expiring": True}
-        if force_refresh:
-            resolve_kwargs["force_refresh"] = True
-        creds = resolve_codex_runtime_credentials(**resolve_kwargs)
+        creds = (
+            resolve_codex_runtime_credentials(refresh_if_expiring=True, force_refresh=True)
+            if force_refresh
+            else resolve_codex_runtime_credentials(refresh_if_expiring=True)
+        )
         account_id: Optional[str] = None
         try:
             tokens = _read_codex_tokens().get("tokens") or {}
@@ -483,6 +485,29 @@ def _plural(count: int) -> str:
     return "s" if count != 1 else ""
 
 
+def _codex_credits_line(credits: Any) -> Optional[str]:
+    """The Codex CLI's credit row (``codex-rs/tui/src/status/rate_limits.rs::credit_status_row``).
+
+    ``balance`` arrives as a STRING (backend model ``CreditStatusDetails.balance: Option<Option<String>>``)
+    denominated in Codex credits, not dollars — a numeric-only gate dropped the line for every real
+    account. ``unlimited`` renders even without ``has_credits``; a hidden balance is "available".
+    """
+    if not isinstance(credits, dict):
+        return None
+    if credits.get("unlimited"):
+        return "Credits balance: unlimited"
+    if not credits.get("has_credits"):
+        return None
+    raw = credits.get("balance")
+    try:
+        value = float(str(raw).strip()) if raw is not None and not isinstance(raw, bool) else None
+    except ValueError:
+        value = None
+    if value is not None and math.isfinite(value) and value > 0:
+        return f"Credits balance: {math.floor(value + 0.5)} credits"  # Rust ``f64::round`` (half away from zero)
+    return "Credits balance: available"
+
+
 def _fetch_codex_account_usage(
     base_url: Optional[str] = None, api_key: Optional[str] = None, attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
@@ -533,11 +558,9 @@ def _fetch_codex_account_usage_impl(
     count = _codex_banked_resets(payload)
     if count > 0:
         details.append(f"You have {count} reset{_plural(count)} banked - use /usage reset to activate")
-    credits, balance = payload.get("credits") or {}, (payload.get("credits") or {}).get("balance")
-    if credits.get("has_credits") and _is_num(balance):
-        details.append(f"Credits balance: ${float(balance):.2f}")
-    elif credits.get("has_credits") and credits.get("unlimited"):
-        details.append("Credits balance: unlimited")
+    credits_line = _codex_credits_line(payload.get("credits"))
+    if credits_line:
+        details.append(credits_line)
     return _snapshot("openai-codex", "usage_api", windows, details, plan=_title_case_slug(payload.get("plan_type")),
                      identity=_codex_snapshot_identity(token), raw=payload)
 
@@ -857,7 +880,9 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: _UsageKey
     (``TimeoutError``), re-raise in the caller so ``fetch_account_usage`` fails open, names the
     cause, and prints no worker-thread traceback on ``/usage``."""
     from agent.deadline import run_bounded_sync
+    from hermes_sdk.models import AccountUsage
     from providers.base import ProviderProfile
+    from providers.model import usage_snapshot
 
     if api_key is not None and not isinstance(api_key, str):
         if not callable(api_key) or getattr(type(profile), "supports_callable_usage_key", False) is not True:
@@ -869,7 +894,8 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: _UsageKey
         PLUGIN_USAGE_HOOK_DEADLINE_S, label="plugin-account-usage")
     if bounded.timed_out:
         raise TimeoutError(f"provider usage hook exceeded {PLUGIN_USAGE_HOOK_DEADLINE_S:g}s")
-    return bounded.value
+    usage = bounded.value
+    return usage_snapshot(profile.name, usage) if isinstance(usage, AccountUsage) else usage
 
 
 def describe_fetch_error(exc: BaseException) -> str:

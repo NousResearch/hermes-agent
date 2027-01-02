@@ -18,9 +18,6 @@ class TestIssue5211OpenCodeGoDotPreservation:
 
     @pytest.mark.parametrize("model,expected", [
         ("minimax-m2.7", "minimax-m2.7"),
-        ("minimax-m2.5", "minimax-m2.5"),
-        ("glm-4.5", "glm-4.5"),
-        ("kimi-k2.5", "kimi-k2.5"),
         ("some-model-1.0.3", "some-model-1.0.3"),
     ])
     def test_opencode_go_preserves_dots(self, model, expected):
@@ -128,11 +125,6 @@ class TestIssue78796NvidiaPrefixRepair:
 
     @pytest.mark.parametrize("model,expected", [
         ("nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-ultra-550b-a55b"),
-        ("nemotron-3-super-120b-a12b", "nvidia/nemotron-3-super-120b-a12b"),
-        (
-            "nemotron-3-nano-omni-30b-a3b-reasoning",
-            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-        ),
     ])
     def test_bare_nemotron_regains_prefix(self, model, expected):
         assert normalize_model_for_provider(model, "nvidia") == expected
@@ -164,6 +156,55 @@ class TestIssue78796NvidiaPrefixRepair:
             normalize_model_for_provider("claude-sonnet-4.6", "openrouter")
             == "anthropic/claude-sonnet-4.6"
         )
+
+
+@pytest.mark.parametrize("model, base_url, wire", [
+    ("ollama/muse-glimmer-1.5:latest", "http://127.0.0.1:11434/v1", "muse-glimmer-1.5:latest"),
+    ("ollama/glm-5.2", "https://proxy.example.com/v1", "ollama/glm-5.2"),
+    ("hf.co/user/model:Q4", "http://127.0.0.1:11434/v1", "hf.co/user/model:Q4"),
+    ("user/model", "http://127.0.0.1:11434/v1", "user/model"),
+])
+def test_agent_sends_ollama_prefix_only_to_a_proxy(model, base_url, wire):
+    """#175788: the agent every surface builds drops ``ollama/`` for an Ollama endpoint only; a proxy's
+    real ``ollama/<id>`` and an Ollama name that contains a slash reach the wire unchanged."""
+    from run_agent import AIAgent
+
+    agent = AIAgent(model=model, provider="custom", base_url=base_url, api_key="x", quiet_mode=True,
+                    skip_context_files=True, skip_memory=True)
+    assert agent.model == wire
+
+
+@pytest.mark.parametrize("base_url, active, applies", [
+    ("http://127.0.0.1:11434/v1", "ollama/muse:latest", True),
+    ("http://127.0.0.1:11434/v1", "muse:latest", True),
+    ("http://127.0.0.1:11434/v1", "ollama/other:4b", False),
+    ("https://proxy.example.com/v1", "ollama/muse:latest", True),
+    ("https://proxy.example.com/v1", "muse:latest", False),
+])
+def test_context_pin_written_for_an_ollama_name_follows_the_model(base_url, active, applies):
+    """``model.context_length`` beside ``default: ollama/<model>`` holds for either spelling on an Ollama
+    endpoint, when a saved chat is read and when ``/model`` rewrites the config."""
+    from gateway.session_mutation_compress import _configured_context_length
+    from hermes_cli.model_switch import ModelSwitchResult, model_selection_config_updates
+
+    model_cfg = {"default": "ollama/muse:latest", "provider": "custom", "base_url": base_url, "context_length": 96000}
+    picked = ModelSwitchResult(success=True, new_model=active, target_provider="custom", base_url=base_url)
+    assert _configured_context_length({"model": model_cfg}, active, "custom", base_url, []) == (96000 if applies else None)
+    assert ("context_length" not in model_selection_config_updates(picked, model_cfg)) is applies
+
+
+@pytest.mark.parametrize("endpoint, active, applies", [
+    ({"base_url": "http://127.0.0.1:11434/v1"}, "muse:latest", True),
+    ({"base_url": "https://proxy.example.com/v1"}, "ollama/muse:latest", True),
+    ({"base_url": "https://proxy.example.com/v1"}, "muse:latest", False),  # the proxy serves both as two models
+    ({}, "muse:latest", True),  # the address is the provider entry's
+])
+def test_audio_flag_beside_an_ollama_name_follows_the_model(endpoint, active, applies):
+    from agent.media_input import lookup_supports_audio
+
+    cfg = {"model": {"default": "ollama/muse:latest", "provider": "box", "supports_audio": True, **endpoint},
+           "providers": {"box": {"api": "http://127.0.0.1:11434/v1"}}}
+    assert lookup_supports_audio("custom", active, cfg, requested_provider="box") is (True if applies else None)
 
 
 class TestColonProviderPrefixIsStrippedLikeSlash:

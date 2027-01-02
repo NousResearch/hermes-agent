@@ -39,9 +39,8 @@ export function deriveBusySubmitState({
   hasSteerHandler,
   isSteerableText
 }: BusySubmitInputs): BusySubmitState {
-  const canSubmit =
-    (busy || hasComposerPayload) &&
-    !(busy && isSteerableText && attachmentCount === 0 && !compacting && !blockingPrompt && busyInputMode === null)
+  // Also while the busy policy is unread: the submit engine holds that press until it is.
+  const canSubmit = busy || hasComposerPayload
 
   // Steer only makes sense mid-turn, text-only (the gateway can't carry images
   // into a tool result) and never for a slash command (those execute inline).

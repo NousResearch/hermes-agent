@@ -87,16 +87,6 @@ describe('@ folder navigation', () => {
     expect(editor.querySelector('[data-ref-text]')).toBeNull()
   })
 
-  it('descends repeatedly, one level per Tab', () => {
-    const { editor, result } = setup('@apps/desk')
-
-    act(() => {
-      result.current.replaceTriggerWithChip(folderItem('apps/desktop'), { descend: true })
-    })
-
-    expect(composerPlainText(editor)).toBe('@apps/desktop/')
-  })
-
   it('Enter on a folder commits it as a chip instead of descending', () => {
     const { editor, result } = setup('@app')
 

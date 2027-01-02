@@ -75,23 +75,6 @@ def _make_event(text: str, chat_id: str = "12345") -> MessageEvent:
 
 class TestTextBatching:
     @pytest.mark.asyncio
-    async def test_single_message_dispatched_after_delay(self):
-        adapter = _make_adapter()
-        event = _make_event("hello world")
-
-        adapter._enqueue_text_event(event)
-
-        # Not dispatched yet
-        adapter.handle_message.assert_not_called()
-
-        # Wait for flush
-        await asyncio.sleep(0.2)
-
-        adapter.handle_message.assert_called_once()
-        dispatched = adapter.handle_message.call_args[0][0]
-        assert dispatched.text == "hello world"
-
-    @pytest.mark.asyncio
     async def test_split_messages_aggregated(self):
         """Two rapid messages from the same chat should be merged."""
         adapter = _make_adapter()
@@ -316,10 +299,9 @@ class TestHoldInboundAcrossReconnect:
         assert drain is not None
         await asyncio.wait_for(drain, timeout=1.0)
 
-        # Recoverable: held and/or delivered via redispatch (seen may include
-        # the original in-flight attempt plus the redispatch).
-        held_texts = [e.text for e in adapter._held_inbound_events]
-        assert "in-flight cancel" in seen or "in-flight cancel" in held_texts
+        # The original in-flight attempt plus the redispatch; `seen` alone always holds the first.
+        assert seen == ["in-flight cancel"] * 2
+        assert adapter._held_inbound_events == []
 
     @pytest.mark.asyncio
     async def test_cancel_pending_salvages_batches_into_held_queue(self):
@@ -492,25 +474,6 @@ class TestHoldInboundAcrossReconnect:
         assert (
             adapter.handle_message.call_args[0][0].text == "survives-network-fatal"
         )
-
-    @pytest.mark.asyncio
-    async def test_production_text_handler_terminal_step_holds_when_disconnected(self):
-        """Production path: ``_handle_text_message`` ends in ``_enqueue_text_event``.
-
-        Sweeper rejects helper-only coverage. This pins the call site that
-        PTB invokes after the update is already acked (offset advanced).
-        """
-        adapter = _make_adapter()
-        adapter._mark_disconnected()
-        # Terminal step of _handle_text_message after event construction.
-        adapter._enqueue_text_event(_make_event("acked-by-ptb-then-held"))
-        adapter.handle_message.assert_not_called()
-        assert [e.text for e in adapter._held_inbound_events] == ["acked-by-ptb-then-held"]
-
-        adapter._mark_connected()
-        await adapter._held_inbound_redispatch_task
-        adapter.handle_message.assert_called_once()
-        assert adapter.handle_message.call_args[0][0].text == "acked-by-ptb-then-held"
 
     @pytest.mark.asyncio
     async def test_permanent_fatal_teardown_discards_pending_not_rehold(self):

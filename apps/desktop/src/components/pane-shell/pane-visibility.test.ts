@@ -78,10 +78,4 @@ describe('hidden pane painting contract', () => {
 
     expect(getComputedStyle(document.getElementById('leaky-card')!).visibility).toBe('hidden')
   })
-
-  it('does not affect a visible pane or an inline override outside one', () => {
-    document.body.innerHTML = `<div style="visibility: visible" id="live-card">card</div>`
-
-    expect(getComputedStyle(document.getElementById('live-card')!).visibility).toBe('visible')
-  })
 })

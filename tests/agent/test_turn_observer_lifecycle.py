@@ -31,13 +31,13 @@ def _agent():
         "session_completion_tokens", "session_total_tokens", "session_estimated_cost_usd",
     ):
         setattr(agent, token_key, 0)
-    agent._file_mutation_verifier_enabled = lambda: False
     agent._turn_completion_explainer_enabled = lambda: False
     agent._format_turn_completion_explanation = lambda *a, **k: ""
     agent._handle_max_iterations = lambda *a, **k: ""
     agent._drain_pending_steer = lambda: None
     agent._sync_external_memory_for_turn = lambda *a, **k: None
     agent._emit_status = agent._safe_print = lambda *a, **k: None
+    agent._fire_turn_finishing = lambda: None
     agent._save_trajectory = agent._cleanup_task_resources = lambda *a, **k: None
     agent._drop_trailing_empty_response_scaffolding = lambda messages: None
     agent._persist_session = lambda messages, history: None

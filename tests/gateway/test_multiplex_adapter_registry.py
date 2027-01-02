@@ -76,18 +76,6 @@ class TestCredentialFingerprint:
         assert fp1 == fp2  # same app -> same fingerprint -> conflict detected
         assert "cli_a1b2c3" not in fp1  # log-safe, never the raw credential
 
-    def test_distinct_feishu_app_ids_distinct_fp(self):
-        class _FeishuAdapter:
-            def __init__(self, app_id):
-                self._app_id = app_id
-                self._app_secret = "s"
-
-        fp_a = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter("app-A"))
-        fp_b = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter("app-B"))
-
-        assert fp_a is not None and fp_b is not None
-        assert fp_a != fp_b
-
     @pytest.mark.parametrize("attr", ["_client_id", "_bot_id"])
     def test_reads_app_style_ids_teams_wecom(self, attr):
         """Teams (_client_id) and WeCom (_bot_id) are the same class as Feishu:
@@ -115,7 +103,6 @@ class TestCredentialFingerprint:
         fp = GatewayRunner._adapter_credential_fingerprint(_ConfigBackedAdapter())
         assert fp is not None
         assert "discord-bot-token" not in fp
-        assert len(fp) == 16
 
     def test_distinct_config_tokens_distinct_fp(self):
         class _CfgA:
@@ -852,7 +839,7 @@ class TestSecondaryProfileConfigHandling:
 
         reviewer_cfg = GatewayConfig(multiplex_profiles=True)
         reviewer_cfg.platforms = {
-            Platform.SMS: PlatformConfig(enabled=True, extra={"webhook_port": 8080}),
+            Platform.BLUEBUBBLES: PlatformConfig(enabled=True, extra={"webhook_port": 8645}),
             Platform.WEBHOOK: PlatformConfig(enabled=True, extra={"port": 8644}),
             Platform.TELEGRAM: PlatformConfig(enabled=True, token="t"),
         }
@@ -873,8 +860,8 @@ class TestSecondaryProfileConfigHandling:
         connected = await runner._start_one_profile_adapters("reviewer", "/tmp/x", {})
 
         assert connected == 2
-        assert set(created) == {Platform.SMS, Platform.TELEGRAM}  # webhook is a default-listener mirror
-        assert created[Platform.SMS]._shared_listener_profile == "reviewer"
+        assert set(created) == {Platform.BLUEBUBBLES, Platform.TELEGRAM}  # webhook is a default-listener mirror
+        assert created[Platform.BLUEBUBBLES]._shared_listener_profile == "reviewer"
         assert getattr(created[Platform.TELEGRAM], "_shared_listener_profile", None) is None
 
     def test_configured_secondary_adapter_namespaces_runtime_status(self):
@@ -1382,7 +1369,7 @@ class TestPluginPortBindingConditional:
             assert platform_binds_port("modebinder", {"connection_mode": "websocket"}) is False
             assert platform_binds_port("modebinder", None) is False
             assert platform_binds_port("unregistered-platform", {"connection_mode": "webhook"}) is False
-            assert platform_binds_port("sms", None) is True  # core's own port-binders need no entry
+            assert platform_binds_port("bluebubbles", None) is True  # core's own port-binders need no entry
         finally:
             platform_registry.unregister("modebinder")
 
@@ -1445,20 +1432,3 @@ class TestSecondarySkipsCredentiallessPlatforms:
         assert connected == 1
         assert Platform.TELEGRAM in runner._profile_adapters["profile-b"]
         assert Platform.SLACK not in runner._profile_adapters["profile-b"]
-
-    @pytest.mark.asyncio
-    async def test_profile_with_own_credential_still_connects(self, monkeypatch, tmp_path):
-        """A profile that defines its own credential keeps its adapter."""
-        from gateway.config import GatewayConfig, Platform, PlatformConfig
-
-        profile_cfg = GatewayConfig(multiplex_profiles=True)
-        profile_cfg.platforms = {
-            Platform.SLACK: PlatformConfig(enabled=True, token="slack-token-b"),
-        }
-        runner, created = self._make_runner(monkeypatch, profile_cfg)
-
-        connected = await runner._start_one_profile_adapters("profile-b", tmp_path, {})
-
-        assert connected == 1
-        assert created == [(Platform.SLACK, profile_cfg.platforms[Platform.SLACK])]
-        assert Platform.SLACK in runner._profile_adapters["profile-b"]

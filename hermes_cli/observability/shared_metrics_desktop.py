@@ -27,6 +27,7 @@ from . import shared_metrics_contract as contract
 from .shared_metrics_desktop_contract import (
     DESKTOP_CONNECTION_KINDS, DESKTOP_CONNECTION_OUTCOMES, DESKTOP_CONNECTION_SWITCH_METRIC,
     DESKTOP_CONNECTION_TRIGGERS, DESKTOP_CONNECTIONS_METRIC, DESKTOP_LAUNCH_MODES,
+    DESKTOP_LAYOUT_METRIC, DESKTOP_LAYOUT_VALUES,
 )
 from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAMES_MARK, long_frame_rows
 from .shared_metrics_events import _emit
@@ -329,6 +330,15 @@ def _connection_inventory_row(inventory: Any, used_kinds: Any, used_count: Any) 
     }
 
 
+def _layout_rows(inventory: Any) -> list[tuple[str, dict[str, str], int]]:
+    if not isinstance(inventory, dict):
+        return []
+    layout = {key: inventory.get(key) for key in DESKTOP_LAYOUT_VALUES}
+    if not contract.counter_dimensions_are_valid(DESKTOP_LAYOUT_METRIC, layout):
+        return []
+    return [(DESKTOP_LAYOUT_METRIC, layout, 1)]
+
+
 def _connection_switch_rows(switches: Any) -> list[tuple[str, dict[str, str], int]]:
     totals: dict[tuple[str, str, str], int] = {}
     for entry in (switches if isinstance(switches, list) else [])[:CONNECTION_SWITCH_ROWS_MAX]:
@@ -345,11 +355,12 @@ def _connection_switch_rows(switches: Any) -> list[tuple[str, dict[str, str], in
 
 
 def record_desktop_connections(*, day: Any, inventory: Any, used_kinds: Any, used_count: Any, switches: Any) -> bool:
-    """One finished Desktop day of machine connections: one inventory row (saved connections by type as
-    of the report, the types used that day) plus a row per (type, trigger, outcome) of that day's
-    connects. Counts and closed words only. See ``_record_day`` for the result."""
+    """One finished Desktop day: saved connections and optional last active layout, types used
+    that day and a row per (type, trigger, outcome) of that day's connects. Counts and closed words
+    only. See ``_record_day`` for the result."""
     return _record_day(CONNECTIONS_REPORT_STATE_KEY, day, lambda: [
         (DESKTOP_CONNECTIONS_METRIC, _connection_inventory_row(inventory, used_kinds, used_count), 1),
+        *_layout_rows(inventory),
         *_connection_switch_rows(switches),
     ])
 

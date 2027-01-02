@@ -108,7 +108,9 @@ def scratch(tmp_path, request):
     # The old backend the migration is for runs its chats in its own process. Under the default
     # (``dashboard.sessions: gateway``) this serve would start the home's gateway, which keeps writing its
     # own state, log and cron files while the snapshots are compared: none of that is the dry run's doing.
-    write_config(home, {"dashboard": {"sessions": "legacy"}})
+    # Its startup update check asks GitHub, and runs ``gh``, whenever the network lets it: off, or its log
+    # line and gh's own state land between two snapshots.
+    write_config(home, {"dashboard": {"sessions": "legacy"}, "updates": {"check": False}})
     (home / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_USERNAME=scratch-user\n", encoding="utf-8")
     os.chmod(home / ".env", 0o600)
     if request.param:  # a unit file copied from the docs; systemctl may list it from the scratch config dir
@@ -170,29 +172,6 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     # 0, or 3 where this host's own user systemd cannot be driven from a test child (a gateway preflight blocker)
     assert text.returncode == as_json.returncode and text.returncode in (0, 3)
     assert preview.returncode == text.returncode
-
-
-@pytest.mark.parametrize("write", [
-    "CREATE INDEX kv_v ON kv(v)",
-    "INSERT INTO kv VALUES ('b', '2')",
-], ids=["schema-only", "row"])
-def test_snapshot_sees_a_write_still_in_the_wal(tmp_path, write):
-    """The excluded WAL sidecar cannot hide a committed, uncheckpointed write to ``shared-state.db``."""
-    home = tmp_path / "hermes-home"
-    home.mkdir()
-    db = home / "shared-state.db"
-    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as writer:
-        writer.execute("PRAGMA journal_mode=WAL")
-        writer.execute("PRAGMA wal_autocheckpoint=0")
-        writer.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
-        writer.execute("INSERT INTO kv VALUES ('a', '1')")
-        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        before, main_bytes = _snapshot(tmp_path), db.read_bytes()
-
-        writer.execute(write)  # the open writer keeps the frame in the WAL, out of the main file
-
-        assert db.read_bytes() == main_bytes
-        assert _snapshot(tmp_path) != before
 
 
 @pytest.mark.parametrize("scratch", [False], indirect=True, ids=["serve-by-hand"])

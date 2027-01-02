@@ -1,7 +1,7 @@
 name: duotask
 repo: https://github.com/tuancookiez-hub/hermes-duotask
-sha: b6bac01ed11e1405cbc5171670131b21fcba15b7
-version: "0.8.2"
+sha: 6875e849d2f91754bcd2285aab651d6d92edbb45
+version: "0.8.4"
 requires_hermes: ">=0.23.0"
 title: DuoTask
 description: >-

@@ -247,6 +247,8 @@ addresses by LID matches through the phone number Baileys supplies alongside it,
 needs the participant paired or `WHATSAPP_ALLOW_ALL_USERS=true`. By default the bot answers every admitted group
 message; set `require_mention: true` / `WHATSAPP_REQUIRE_MENTION=true` to answer only @mentions, replies to the
 bot, or slash commands such as `/help` (groups in `free_response_chats` are exempt). Regex wake words go in `mention_patterns`.
+A typed mention counts only as a standalone `@<number>` or `@+<number>` with the bot's full number; order numbers,
+invoices or emails that contain those digits do not wake it.
 A captionless voice note can only match them with `voice_mention_patterns: true`, which transcribes the group
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
@@ -374,7 +376,7 @@ whatsapp:
 
 Hermes supports voice on WhatsApp:
 
-- **Incoming:** Voice messages (`.ogg` opus) are automatically transcribed using the configured STT provider: local `faster-whisper`, Groq Whisper (`GROQ_API_KEY`), or OpenAI Whisper (`VOICE_TOOLS_OPENAI_KEY`)
+- **Incoming:** Voice messages (`.ogg` opus) are automatically transcribed using the configured STT provider: local transcription (the default, no key), Groq Whisper (`GROQ_API_KEY`), or OpenAI Whisper (`VOICE_TOOLS_OPENAI_KEY`)
 - **Outgoing:** TTS responses are sent as MP3 audio file attachments
 - Agent responses are prefixed with "☤ **Hermes Agent**" by default. You can customize or disable this in `config.yaml`:
 

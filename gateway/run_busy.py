@@ -20,10 +20,13 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
+from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
+from gateway.session_ingress_burst import send_beside_reader
+from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
@@ -678,42 +681,62 @@ class GatewayBusySessionMixin:
 
     async def _session_has_compression_in_flight(self, session_key: str) -> bool:
         """True when a compression lock is held for this session's id (callers demote interrupt →
-        queue, else a follow-up against the pre-rotation parent orphans compression siblings).
-        Both blocking reads run in a worker thread so a large state.db never freezes the loop.
+        queue, else a follow-up against the pre-rotation parent orphans compression siblings)."""
+        return (await self._read_stored_compression_lock(session_key)).active
 
-        Context compression is interrupt-protected (#23975) but gateway ``interrupt`` busy-input mode can
-        still start a follow-up turn against the pre-rotation parent while compression is mid-flight,
-        producing orphaned compression siblings (#56391).
-        """
+    async def _read_compression_lock(self, session_key: str) -> CompressionLockRead:
+        """This session's compression lock: held or not, and by which attempt when readable.
+        Both blocking reads run on the bounded compression-probe pool so a large state.db never
+        freezes the loop, and a read abandoned by a decision timeout never holds a turn-setup worker.
+        Shutdown fencing propagates; only a failed read is treated as an active lock.
+
+        The boolean wrapper calls storage directly so overrides can delegate to super().
+        A replaced ``_session_has_compression_in_flight`` (override, test double) owns the held/clear
+        verdict; it names no holder, so a hold behind it waits the full per-turn budget."""
+        probe = self._session_has_compression_in_flight
+        if getattr(probe, "__func__", None) is not GatewayBusySessionMixin._session_has_compression_in_flight:
+            return CompressionLockRead(bool(await probe(session_key)))
+        return await self._read_stored_compression_lock(session_key)
+
+    async def _read_stored_compression_lock(self, session_key: str) -> CompressionLockRead:
+        clear = CompressionLockRead(False)
         session_store = getattr(self, "session_store", None)
         if not session_key or session_store is None:
-            return False
-        def _assume_active(what: str, ident, exc: Exception) -> bool:
+            return clear
+        def _assume_active(what: str, ident, exc: Exception) -> CompressionLockRead:
             logger.warning(
                 "Compression in-flight check failed while reading %s %s; treating compression as "
                 "active to avoid interrupting a possible parent-session rotation", what, ident, exc_info=exc,
             )
-            return True
+            return CompressionLockRead(True)
 
         try:
-            session_id = await asyncio.to_thread(
-                self._lookup_session_id_under_store_lock, session_store, session_key
+            session_id = await run_compression_probe_io(
+                self, self._lookup_session_id_under_store_lock, session_store, session_key
             )
+        except ExecutorShutdownError:
+            raise
         except (AttributeError, TypeError):
-            return False
+            return clear
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
             return _assume_active("session", session_key, exc)
         store = getattr(self, "persistence", None)
         if not session_id or store is None:
-            return False
+            return clear
         try:
-            holder = await asyncio.to_thread(store.coordination.get_compression_lock_holder, session_id=str(session_id))
+            holder = await run_compression_probe_io(
+                self, store.coordination.get_compression_lock_holder, session_id=str(session_id)
+            )
             # Production returns Optional[str]. Reject non-strings so a MagicMock auto-attr (or any
             # unexpected truthy) cannot look like a held lock and skip hygiene.
             # See #96953.
-            return isinstance(holder, str) and bool(holder)
+            if not (isinstance(holder, str) and holder):
+                return clear
+            return CompressionLockRead(True, holder)
+        except ExecutorShutdownError:
+            raise
         except (AttributeError, TypeError):
-            return False
+            return clear
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
             return _assume_active("lock holder for session", session_id, exc)
 
@@ -862,19 +885,25 @@ class GatewayBusySessionMixin:
             return reply_anchor if event.source.chat_type == "dm" else None
         return None if getattr(event, "internal", False) else event.message_id
 
-    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False) -> None:
+    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False,
+                               own_task: bool = False) -> None:
         """Send a busy-path reply anchored to the event (thread metadata included). Never to a bot:
-        an ack, redirect or drain notice is a new inbound message for its turn loop (#137027)."""
+        an ack, redirect or drain notice is a new inbound message for its turn loop (#137027).
+        On a serial reader it is sent in the background, unless the caller is a task of its own already."""
         from gateway.bot_peer_notices import automatic_notices_allowed
         if not automatic_notices_allowed(event.source):
             logger.debug("Busy-path notice suppressed for bot-authored message in %s", event.source.chat_id)
             return
         reply_anchor = self._reply_anchor_for_event(event)
-        await adapter._send_with_retry(
+        send = adapter._send_with_retry(
             chat_id=event.source.chat_id, content=content,
             reply_to=reply_anchor if plain_anchor else self._busy_reply_to(event, reply_anchor),
             metadata=self._thread_metadata_for_source(event.source, reply_anchor),
         )
+        if own_task or getattr(adapter, "serial_receive_loop", False) is not True:
+            await send
+        else:
+            send_beside_reader(adapter, self._session_key_for_source(event.source), send)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _send_busy_drain_notice(self, event: MessageEvent, session_key: str, effective_mode: str) -> None:
         """Busy path while the gateway is restarting/stopping: queue (if allowed) and tell the user."""
@@ -912,7 +941,7 @@ class GatewayBusySessionMixin:
         # not queue behind a turn that can't start until it resolves (auto-deny deadlock). Gated on
         # has_blocking_approval so a conversational "yes" never fires a command.
         try:
-            from approval.gate import has_blocking_approval
+            from approval.schedule_card import has_required_approval
             # --- Approval response routing (#46866) --- When the agent is blocked waiting for a
             # dangerous-command approval, plain-text responses like "yes" or "approve" must be routed to the
             # approval handler instead of being steered/queued/interrupted. Slash forms (/approve, /deny)
@@ -924,8 +953,9 @@ class GatewayBusySessionMixin:
             # canonical /approve and /deny handlers rather than re-deriving the resolution + i18n messaging:
             # they resolve the waiting thread, resume typing, AND return a localized confirmation string.
             # The busy-handler path does not auto-send that return, so we deliver it ourselves (mirroring
-            # the draining-case send above).
-            if event.allow_gateway_control and has_blocking_approval(session_key):
+            # the draining-case send above). Only a person answers this way: a bot peer's "ok" is conversation.
+            # A job suggestion blocks nothing, so a bare "yes" never answers it: /approve jobs or its card does.
+            if event.allow_gateway_control and not event.source.is_bot and has_required_approval(session_key):
                 _raw_text = (event.text or "").strip().lower()
                 _match = self._plaintext_approval_words().get(_raw_text)
                 if _match is not None:
@@ -968,16 +998,12 @@ class GatewayBusySessionMixin:
         )
         if demoted_for_subagents:
             effective_mode = self._demote_interrupt(session_key, "the running agent has active subagents (#30170)")
-        demoted_for_compression = (
-            effective_mode == "interrupt" and await self._session_has_compression_in_flight(session_key)
-        )
-        if demoted_for_compression:
-            effective_mode = self._demote_interrupt(session_key, "context compression is in flight (#56391)")
+        compression = effective_mode == "interrupt" and await compression_active_for_decision(self, session_key)
+        if compression is not False:
+            effective_mode = self._demote_interrupt(session_key, "context compression active or unknown (#56391)")
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
-        plain_text = (
-            event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
-        )
+        plain_text = self._hm_text_only(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if effective_mode == "steer":
             steer_text = await self._prepare_busy_steer_text(event)
             # Steerable: plain text, OR every attachment is voice media folded into steer_text.
@@ -985,7 +1011,7 @@ class GatewayBusySessionMixin:
             # STT-eligible voice media whose transcript was just folded into steer_text — otherwise a voice
             # note in steer mode silently degrades to queue mode (#58780).
             _steer_media_urls = getattr(event, "media_urls", None) or []
-            _steer_all_voice = bool(_steer_media_urls) and (
+            _steer_all_voice = bool(_steer_media_urls) and not event.attachment_note and (
                 len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)
             )
             if steer_text and (plain_text or _steer_all_voice) and agent_live and hasattr(running_agent, "steer"):
@@ -1006,7 +1032,7 @@ class GatewayBusySessionMixin:
             )
         return self._BusySteerOutcome(
             effective_mode=effective_mode, demoted_for_subagents=demoted_for_subagents,
-            demoted_for_compression=demoted_for_compression, steered=steered, redirected=redirected,
+            demoted_for_compression=compression is True, steered=steered, redirected=redirected,
         )
 
     @staticmethod
@@ -1174,9 +1200,9 @@ class GatewayBusySessionMixin:
             logger.debug("Failed to apply busy-input onboarding hint: %s", _onb_err)
         return message
 
-    async def _send_busy_ack_reply(self, event: MessageEvent, adapter, message: str) -> None:
+    async def _send_busy_ack_reply(self, event: MessageEvent, adapter, message: str, own_task: bool = False) -> None:
         try:
-            await self._send_busy_reply(event, adapter, message)
+            await self._send_busy_reply(event, adapter, message, own_task=own_task)
         except Exception as e:
             logger.debug("Failed to send busy-ack: %s", e)
 
@@ -1195,7 +1221,7 @@ class GatewayBusySessionMixin:
         from gateway.run import _AGENT_PENDING_SENTINEL
         # See #17775. A primary transport can route a turn into a secondary
         # profile, so authorize in the stamped transport scope.
-        if not self._is_user_authorized_for_source(event.source):
+        if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.warning(
                 "Dropping message from unauthorized user in active session: "
                 "user=%s, platform=%s, session=%s", event.source.user_id,
@@ -1417,15 +1443,16 @@ class GatewayBusySessionMixin:
         self._revoke_slash_confirm_for_stop(event, quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Hard-kill: a soft interrupt can't reach a truly hung executor thread.
         from gateway.run import _INTERRUPT_REASON_STOP
-        from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+        from gateway.stop_processes import chat_process_ids, stopped_reply
         processes = chat_process_ids(  # before the slot is released: the next turn's stay
             {quick_key}, (getattr(self._running_agents.get(quick_key), "session_id", None),))
         await _busy_accepted()
+        process_kill = self._schedule_chat_process_stop(processes)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await self._interrupt_and_clear_session(
             quick_key, source, interrupt_reason=_INTERRUPT_REASON_STOP, invalidation_reason="stop_command",
         )
         logger.info("STOP for session %s — agent interrupted, session lock released", quick_key)
-        return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+        return stopped_reply("gateway.stop.stopped", await process_kill if process_kill else 0)
 
     async def _busy_new_command(self, event: MessageEvent, quick_key: str, source):
         # /reset and /new bypass the running-agent guard (else they'd queue as user text and replay
@@ -1470,7 +1497,7 @@ class GatewayBusySessionMixin:
             reply_to_author_name=event.reply_to_author_name,
             reply_to_is_own_message=event.reply_to_is_own_message, auto_skill=event.auto_skill,
             channel_prompt=event.channel_prompt, channel_context=event.channel_context,
-            internal=event.internal, timestamp=event.timestamp,
+            attachment_note=event.attachment_note, internal=event.internal, timestamp=event.timestamp,
             edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)
         )
 
@@ -1504,7 +1531,8 @@ class GatewayBusySessionMixin:
                 # object such as a Discord interaction is no chat message, so the turn gets none.
                 raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
-                channel_context=event.channel_context, edit_revision=event.edit_revision,
+                channel_context=event.channel_context, attachment_note=event.attachment_note,
+                edit_revision=event.edit_revision,
             ), adapter, reply):
                 return None  # its commit sends the reply
             return reply
@@ -1671,8 +1699,8 @@ class GatewayBusySessionMixin:
         self, source: SessionSource, canonical_cmd: str, *alternatives: str
     ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
-        use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
-        from gateway.slash_access import display_command, policy_for_runner_source
+        use it so an in-flight agent can't bypass admin gating; a person with no ``allow_admin_from`` → None)."""
+        from gateway.slash_access import admin_only_reply, display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
         policy = policy_for_runner_source(self, source)
@@ -1684,15 +1712,7 @@ class GatewayBusySessionMixin:
             "Slash command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
             canonical_cmd, source.platform.value if source.platform else "?", source.user_id,
         )
-        allowed_preview = sorted(policy.user_runnable_commands)
-        if allowed_preview:
-            suffix = (
-                t("gateway.unauthorized.admin_only_can_run") + ", ".join(map(display_command, allowed_preview[:12]))
-                + ("…" if len(allowed_preview) > 12 else "") + t("gateway.unauthorized.admin_only_whoami_hint")
-            )
-        else:
-            suffix = t("gateway.unauthorized.admin_only_none")
-        return t("gateway.unauthorized.admin_only", command=display_command(canonical_cmd).lstrip("/"), suffix=suffix)
+        return admin_only_reply(policy, display_command(canonical_cmd).lstrip("/"))
 
     async def _slash_access_reply(self, source: SessionSource, canonical: str, args: str) -> Optional[str]:
         """The denial when no key of ``invocation_keys`` admits ``/<canonical> <args>``, else None. A
@@ -1832,13 +1852,9 @@ class GatewayBusySessionMixin:
 
     async def _handle_suggestions_command(self, event: MessageEvent) -> str:
         """/suggestions via the shared handler (origin = event source so jobs deliver back here)."""
-        from gateway.run import _command_origin_for_source
+        from gateway.session_commands import suggestions_prompt_reply
         try:
-            from hermes_cli.suggestions_cmd import handle_suggestions_command
-            return handle_suggestions_command(
-                (event.get_command_args() or "").strip(),
-                origin=_command_origin_for_source(event.source), surface="gateway",
-            )
+            return suggestions_prompt_reply(event)  # a local session's arguments are refused there
         except Exception as e:
             logger.debug("suggestions command failed: %s", e)
             return t("gateway.suggestions.failed", error=e)

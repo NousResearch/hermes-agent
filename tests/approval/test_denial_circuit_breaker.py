@@ -85,10 +85,6 @@ def _denied_terminal(command="dangerous thing"):
     return A.check_all_command_guards(command, "local")
 
 
-def _denied_execute_code(code="print('x')"):
-    return A.check_execute_code_guard(code, "local")
-
-
 # ---------------------------------------------------------------------------
 # (a) Two denials -> normal message; third -> breaker text present
 # ---------------------------------------------------------------------------
@@ -143,21 +139,6 @@ def test_human_approval_resets_tally(breaker_session):
     after = _denied_terminal("dangerous again")
     assert after["approved"] is False
     assert BREAKER_MARKER not in after["message"]
-
-
-# ---------------------------------------------------------------------------
-# (c) Threshold 0 disables the breaker
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# (d) Tally is per-session — two session keys are independent
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# (e) BOTH call paths increment: terminal guard and execute_code guard
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------

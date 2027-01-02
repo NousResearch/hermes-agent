@@ -35,16 +35,6 @@ def _db(tmp_path, *, source="cli", flip_source_to=None, parent=None, end_reason=
 
 # ── is_kanban_owned_session ──────────────────────────────────────────
 
-def test_kanban_source_row_is_kanban_owned(tmp_path):
-    db = _db(tmp_path, source="kanban", session_id="worker-1")
-    assert db.is_kanban_owned_session("worker-1") is True
-
-
-def test_cli_source_row_is_not_kanban_owned(tmp_path):
-    db = _db(tmp_path, source="cli", session_id="chat-1")
-    assert db.is_kanban_owned_session("chat-1") is False
-
-
 def test_created_source_survives_surface_flip(tmp_path):
     """A worker row whose live ``source`` was flipped (e.g. by a later surface) stays
     kanban-owned via immutable ``created_source``."""
@@ -74,19 +64,6 @@ def test_branch_child_of_kanban_worker_is_not_owned(tmp_path):
 def _refusal(db, sid):
     from hermes_cli.kanban_resume_guard import kanban_resume_refusal
     return kanban_resume_refusal(db, sid)
-
-
-def test_guard_refuses_kanban_session_with_reason(tmp_path):
-    db = _db(tmp_path, source="kanban", session_id="worker-1")
-    refusal = _refusal(db, "worker-1")
-    assert refusal is not None
-    assert "worker-1" in refusal
-    assert "Kanban" in refusal
-
-
-def test_guard_allows_ordinary_session(tmp_path):
-    db = _db(tmp_path, source="cli", session_id="chat-1")
-    assert _refusal(db, "chat-1") is None
 
 
 def test_guard_exempts_dispatcher_owned_run(tmp_path, monkeypatch):

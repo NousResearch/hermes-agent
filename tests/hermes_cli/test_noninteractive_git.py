@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import http.server
 import os
+import shlex
 import shutil
 import subprocess
 import threading
@@ -40,15 +41,17 @@ class TestNoninteractiveGitEnv:
     def test_sets_prompt_kill_switches(self):
         env = noninteractive_git_env({})
         assert env["GIT_TERMINAL_PROMPT"] == "0"
+        assert env["GIT_OPTIONAL_LOCKS"] == "0"
         assert env["GCM_INTERACTIVE"] == "Never"
 
     def test_defaults_to_process_environ_copy(self, monkeypatch):
         monkeypatch.setenv("HERMES_TEST_SENTINEL", "xyz")
+        monkeypatch.delenv("GCM_INTERACTIVE", raising=False)
         env = noninteractive_git_env()
         assert env["HERMES_TEST_SENTINEL"] == "xyz"
         assert env["GIT_TERMINAL_PROMPT"] == "0"
         # Never mutates the live process environment.
-        assert "GCM_INTERACTIVE" not in os.environ or os.environ["GCM_INTERACTIVE"] == env["GCM_INTERACTIVE"]
+        assert "GCM_INTERACTIVE" not in os.environ
 
 
     def test_overrides_explicit_prompt_enable(self):
@@ -218,6 +221,25 @@ class TestNoninteractiveGitEnv:
         # explicit env var still takes precedence over core.sshCommand.
         override = "ssh -i custom-key -o BatchMode=no"
         assert noninteractive_git_env({"GIT_SSH_COMMAND": override})["GIT_SSH_COMMAND"] == override
+
+    def test_user_ssh_client_kept_and_batched(self):
+        """A custom GIT_SSH_COMMAND gets its no-prompt flag; GIT_SSH (outranked by the
+        core.sshCommand pin) becomes the pin, so a plink user's client is not swapped for ssh."""
+        def pin(env):
+            return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+                    for i in range(int(env["GIT_CONFIG_COUNT"]))}["core.sshCommand"]
+
+        assert noninteractive_git_env({"GIT_SSH_COMMAND": "ssh -i k"})["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes -i k"
+        assert noninteractive_git_env({"GIT_SSH_COMMAND": '"C:/T G/TortoiseGitPlink.exe" -i k.ppk'})[
+            "GIT_SSH_COMMAND"] == '"C:/T G/TortoiseGitPlink.exe" -batch -i k.ppk'
+        # Git runs core.sshCommand through a POSIX shell: an unquoted backslash would be eaten.
+        for path in (r"C:\Program Files\PuTTY\plink.exe", r"C:\PuTTY\plink.exe", "/opt/it's/$x/plink"):
+            assert shlex.split(pin(noninteractive_git_env({"GIT_SSH": path}))) == [path, "-batch"]
+        assert pin(noninteractive_git_env({"GIT_SSH": "/usr/bin/ssh"})) == "/usr/bin/ssh -o BatchMode=yes"
+
+    @pytest.mark.parametrize("command", ["SSH_AUTH_SOCK=/run/agent ssh -i k", "env X=1 ssh -i k", "nice ssh"])
+    def test_ssh_started_through_another_program_is_left_alone(self, command):
+        assert noninteractive_git_env({"GIT_SSH_COMMAND": command})["GIT_SSH_COMMAND"] == command
 
 
 # ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ _HSPACE = re.compile(r"[ \t]+")
 # line ("<uri>\nDone"), and same-line spaces only join base64-length chunks ("check <uri> now").
 _MAX_WRAPPED_LINE = 128
 _MIN_INLINE_WRAP_TOKEN = 32
-_PROMPT_METADATA_KEYS = frozenset({"withheld_prompt", "typed_ask"})
+_PROMPT_METADATA_KEYS = frozenset({"withheld_prompt", "typed_ask", "job_prompt"})
 
 
 def _scan_data_image_end(text: str, start: int) -> int:
@@ -92,7 +92,8 @@ def bounded_display_metadata(metadata: Any) -> Any:
     """Return a copy of ``metadata`` with string prompt mirrors bounded; stored rows stay untouched."""
     if not isinstance(metadata, dict):
         return metadata
+    from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY  # model-only speech, never displayed
     return {
         key: bounded_display_text(value) if key in _PROMPT_METADATA_KEYS and isinstance(value, str) else value
-        for key, value in metadata.items()
+        for key, value in metadata.items() if key != VOICE_TRANSCRIPT_METADATA_KEY
     }

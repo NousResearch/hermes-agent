@@ -12,6 +12,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from hermes_scope import carry as ctx_bound
@@ -53,6 +54,22 @@ class RecallStatus:
     glyph: str = INDICATOR_GLYPH
 
 
+class RecallOutcome(str, Enum):
+    """Why one provider's prefetch injected what it did this turn (``MemoryManager.recall_outcomes``).
+
+    Content-free by design: a code, never the query, the recalled text or a count of what a provider
+    held back, so it can be logged and shown without leaking what was (not) remembered."""
+
+    RECALLED = "recalled"
+    NO_MATCH = "no_match"            # the provider answered with nothing
+    TRUNCATED = "truncated"          # recalled, but cut to the prefetch size cap
+    TIMED_OUT = "timed_out"          # still running after the prefetch timeout; nothing injected
+    SKIPPED_STUCK = "skipped_stuck"  # an earlier call is still stuck, so this turn did not ask
+    FAILED = "failed"                # the provider raised
+    REFUSED = "refused"              # the caller is not the profile the provider is bound to
+    SKIPPED = "skipped"              # the prompt had no semantic signal ("thanks"), so no provider was asked
+
+
 # Prompts with no semantic signal; single source of truth for the core prefetch gate and
 # provider-side classifiers. Anchored and followed only by whitespace/punctuation, so
 # "k8s"/"yolo"/"note" do NOT match while "hi!"/"thanks :)"/"done???" do.
@@ -76,11 +93,15 @@ def is_trivial_prompt(text: Optional[str]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class MemoryMessage:
+    """One user or assistant message from the session."""
+
     role: str
     text: str
 
 
 class MemoryStore(Protocol):
+    """Read-only history of the session a memory provider is bound to."""
+
     def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
         """Read recent user and assistant text from the current session, oldest first."""
         ...
@@ -94,6 +115,34 @@ class SessionMemory:
 
     def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
         return tuple(MemoryMessage(role, text) for role, text in (self.read(limit) or ()))
+
+
+class CommittedScopeVersions:
+    """Scopes with committed memory changes a consolidating provider has not examined yet.
+
+    ``note(target, metadata["scope_version"])`` from ``on_memory_write``; repeated notes for a
+    scope keep one pending version. Before a review take ``pending()``, and after it succeeds
+    pass that snapshot to ``mark_examined``: a scope that received a newer version meanwhile
+    stays pending for the next review.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._latest: dict[str, str] = {}
+
+    def note(self, scope: str, version: str) -> None:
+        with self._lock:
+            self._latest[scope] = version
+
+    def pending(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._latest)
+
+    def mark_examined(self, examined: dict[str, str]) -> None:
+        with self._lock:
+            for scope, version in examined.items():
+                if self._latest.get(scope) == version:
+                    del self._latest[scope]
 
 
 class MemoryProvider(ABC):
@@ -155,7 +204,7 @@ class MemoryProvider(ABC):
         ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
 
-    def bind_store(self, store: SessionMemory) -> None:
+    def bind_store(self, store: MemoryStore) -> None:
         """Receive the session reader before initialization. It follows session changes and expires at shutdown."""
 
     def unavailable_reason(self) -> str:
@@ -254,7 +303,9 @@ class MemoryProvider(ABC):
         For replace/remove, ``metadata["previous_content"]`` is the full entry selected
         under the native-store lock. A memory-tool patch arrives as a replace whose
         ``content`` is the whole entry after the edit. Notifications follow a successful complete write
-        or batch; each batch operation sees the preceding operation's result. Older
+        or batch; each batch operation sees the preceding operation's result. An add of an entry
+        already present is not sent, and ``metadata["scope_version"]`` is the target's committed
+        content version after the write (see ``CommittedScopeVersions``). Older
         callers may omit this field: ``old_text`` alone is not authoritative identity.
         """
 

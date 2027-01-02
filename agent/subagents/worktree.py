@@ -112,6 +112,96 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
     return {"path": str(wt_path), "branch": branch, "repo_root": repo_root, "base_commit": base_commit}
 
 
+class WorktreeUnavailable(RuntimeError):
+    """A continued child's own worktree cannot be given back; the continue is refused, never run elsewhere."""
+
+
+def _restored_marker(path: str) -> Optional[Path]:
+    """Names the last run a tree given back here holds; in the checkout's own git dir, so it goes with the tree."""
+    res = _run_git(["rev-parse", "--absolute-git-dir"], cwd=path)
+    return Path(res.stdout.strip()) / "hermes-restored" if res.returncode == 0 else None
+
+
+def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
+    """The isolation worktree a stopped child worked in, for its next run -> creation-side info.
+
+    A tree still on disk is reused; an archived one is restored on its own branch, uncommitted edits included; one
+    discarded because the child left no work is made again. The record decides, not today's
+    ``delegation.worktree_isolation``: that setting is for new children. Raises :class:`WorktreeUnavailable`.
+    """
+    from hermes_cli.worktree_archive import ArchiveError, restore_archive
+    from hermes_cli.worktree_ops import _worktree_lock_is_live
+    from hermes_cli.worktree_space import shortfall_summary, worktree_space_shortfall
+    info = {k: str(recorded.get(k) or "") for k in ("path", "branch", "repo_root", "base_commit")}
+    path, branch, repo_root = info["path"], info["branch"], info["repo_root"]
+    advice = "Nothing was run. Resolve this and continue again, or spawn a new task."
+    if not local_backend_active():
+        raise WorktreeUnavailable(f"its worktree {path} is on this host and the terminal backend is no longer "
+                                  f"local. {advice}")
+
+    def out(cwd: str, *args: str) -> str:
+        res = _run_git(list(args), cwd=cwd)
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    last_run = str(recorded.get("archive_sha") or "clean")
+
+    def given_back() -> bool:
+        """This run's tree was made again for a continue that was then refused before it started."""
+        try:
+            return (marker := _restored_marker(path)) is not None and marker.read_text(encoding="utf-8-sig") == last_run
+        except OSError:
+            return False
+
+    def mark_given_back() -> None:
+        try:
+            if (marker := _restored_marker(path)) is not None:
+                marker.write_text(last_run, encoding="utf-8")
+        except OSError as exc:
+            logger.debug("subagent worktree: could not mark %s as restored: %s", path, exc)
+
+    if os.path.lexists(path) and not (os.path.isdir(path) and not os.listdir(path)):
+        common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        # A removed checkout that reappeared might be a different owner's tree, or a partial restore. Processes in
+        # the child's own tree (a preview server it started, a language server) do not matter, nor does a branch
+        # it switched to there: nothing is removed.
+        ours = (os.path.isdir(path) and bool(branch)
+                and os.path.realpath(resolve_repo_root(path) or "") == os.path.realpath(path)
+                and bool(out(path, *common)) and out(path, *common) == out(repo_root, *common)
+                and (not recorded.get("pruned") or given_back())
+                and _worktree_lock_is_live(repo_root, path) != "live")
+        if not ours:
+            raise WorktreeUnavailable(f"its worktree path {path} is occupied by something else. "
+                                      f"{advice}")
+        return info
+    if resolve_repo_root(repo_root) is None:
+        raise WorktreeUnavailable(f"its repository {repo_root} is gone. {advice}")
+    if (shortfall := worktree_space_shortfall(repo_root)) is not None:
+        raise WorktreeUnavailable(f"its worktree cannot be restored: {shortfall_summary(shortfall)} {advice}")
+    # A clean finish has no archive. Never guess one from a reused path or a second-resolution clock.
+    if recorded.get("pruned") and (ref := recorded.get("archive")):
+        if not (sha := recorded.get("archive_sha")):  # recorded before snapshots were bound: the name proves nothing
+            raise WorktreeUnavailable(
+                f"its record predates archive verification, so {ref} cannot be proven to be its own work. Nothing was "
+                f"run. Inspect it with `hermes worktree restore {ref.rsplit('/', 1)[-1]}` and spawn a new task.")
+        try:
+            restore_archive(repo_root, ref, path, require_branch=branch, require_sha=sha)
+        except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
+            raise WorktreeUnavailable(f"its worktree could not be restored from {ref}: {exc}. {advice}") from exc
+        mark_given_back()
+        return info
+    # Measured clean, whether its own finish or a later sweep removed it: nothing to lose, so make it again.
+    no_work = recorded.get("commits") == 0 and not any(
+        recorded.get(k) for k in ("dirty", "archive", "inspection_failed"))
+    if not no_work or out(repo_root, "for-each-ref", f"refs/heads/{branch}"):
+        raise WorktreeUnavailable(f"its worktree {path} was deleted and no archive of its last run exists (branch "
+                                  f"{branch} may still hold its commits). {advice}")
+    fresh = create_subagent_worktree(repo_root, os.path.basename(path).removeprefix("subagent-"))
+    if fresh is None:
+        raise WorktreeUnavailable(f"its worktree {path} could not be created again. {advice}")
+    mark_given_back()
+    return fresh
+
+
 def _base_payload(info: dict[str, str]) -> dict[str, Any]:
     """Result-entry schema the parent expects (no creation-side internals)."""
     return {"path": info.get("path", ""), "branch": info.get("branch", ""),
@@ -199,6 +289,10 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
         cwd = info.get("repo_root", "") or path
         try:
             from hermes_cli.worktree_ops import release_lsp_clients, removal_blocked
+            # A clean HEAD on a comparison branch says nothing about the child's own commits.
+            current = _run_git(["symbolic-ref", "-q", "HEAD"], cwd=path, env=probe[1], git=probe[0])
+            if current.returncode or current.stdout.strip() != f"refs/heads/{branch}":
+                return mark_worktree_payload_unproven(payload, "checkout left its recorded branch", unmeasured="commits")
             blocked = removal_blocked(path)  # an embedded repo / private ref dies with the tree
             if blocked:
                 payload["note"] = f"Worktree kept at {path}: {blocked[1]}."
@@ -239,10 +333,11 @@ def _archive_finished_worktree(info: dict[str, str], payload: dict[str, Any]) ->
             info.get("repo_root", "") or path, path, reason="subagent finished",
             max_untracked_mb=settings["archive_max_file_mb"], unlock=False, keep_branch=True,
             exclude_pids=(os.getpid(),))
+        sha = _run_git(["rev-parse", ref], cwd=info.get("repo_root", "") or path).stdout.strip()
     except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
         logger.warning("subagent worktree: archive failed, keeping %s: %s", path, exc)
         return payload
-    payload["archive"] = ref
+    payload["archive"], payload["archive_sha"] = ref, sha
     payload["pruned"] = removed
     if removed:
         payload["note"] = (f"Worktree archived to {ref} and removed; branch {info.get('branch')} kept. "

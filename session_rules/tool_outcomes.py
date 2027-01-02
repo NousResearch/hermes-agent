@@ -17,10 +17,11 @@ from typing import Any
 # (managed_modal.py, exit 130), "[execution interrupted ...]" (execute_code: exit 130 from a remote
 # sandbox, exit -1 from the local session kernel).
 _INTERRUPT_MARKER_LINE = re.compile(r"^\[(?:command|execution) interrupted\b[^\n]*\]\s*$", re.IGNORECASE)
-# agent/tool_executor.py writes a skipped or abandoned call as "[Tool execution cancelled — ...]" and a
-# mid-tool KeyboardInterrupt as a JSON envelope with ``status`` "cancelled"; execute_code
-# (code_execution_tool.py, code_kernel.py) writes "interrupted" and "timeout" in the same field.
-_CANCELLED_LINE_PREFIX = "[Tool execution cancelled"
+# agent/tool_executor.py writes a skipped or abandoned call as "[Tool execution cancelled — ...]" or
+# "[Tool execution skipped — ...]" and a mid-tool KeyboardInterrupt as a JSON envelope with ``status``
+# "cancelled"; execute_code (code_execution_tool.py, code_kernel.py) writes "interrupted" and "timeout"
+# in the same field.
+_NOT_EXECUTED_LINE_PREFIXES = ("[Tool execution cancelled", "[Tool execution skipped")
 _UNFINISHED_STATUSES = frozenset({"cancelled", "interrupted", "timeout"})
 # A terminal run killed by its own deadline ends on "[Command timed out after Ns]"
 # (terminal_backends/, exit 124); the other terminal timeout paths and timeout(1) also exit 124.
@@ -88,7 +89,7 @@ def _leading_envelope(text: str) -> dict | None:
 
 
 def _is_marker_line(line: str) -> bool:
-    return (line.startswith(_CANCELLED_LINE_PREFIX) or _INTERRUPT_MARKER_LINE.match(line) is not None
+    return (line.startswith(_NOT_EXECUTED_LINE_PREFIXES) or _INTERRUPT_MARKER_LINE.match(line) is not None
             or _TIMEOUT_MARKER_LINE.match(line) is not None)
 
 

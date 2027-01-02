@@ -32,7 +32,7 @@ import sys
 
 from docx import Document
 
-from docx_common import iter_part_roots
+from docx_common import check_package, iter_part_roots
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -120,6 +120,7 @@ def main() -> int:
         p.add_argument("--id", required=True, help="revision id (w:id)")
 
     args = ap.parse_args()
+    check_package(args.path)
     doc = Document(args.path)
 
     if args.cmd == "list":

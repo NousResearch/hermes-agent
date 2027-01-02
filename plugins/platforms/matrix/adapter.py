@@ -1,5 +1,5 @@
 # health: allow FILE_LINES -- platform-tables refactor: core's PLATFORM_HINTS/_PLATFORM_DEFAULTS rows for this platform moved onto its register() call (hint text lives in adapter_hint.py); the growth is only those kwargs
-"""Matrix gateway adapter (any homeserver, via mautrix; optional E2EE with ``mautrix[encryption]``).
+"""Matrix gateway adapter (any homeserver, via mautrix; optional E2EE on vodozemac, see crypto_backend).
 
 Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_HOMESERVER, MATRIX_ACCESS_TOKEN (preferred) | MATRIX_USER_ID + MATRIX_PASSWORD;
@@ -39,14 +39,15 @@ import shutil
 import subprocess
 import sys
 import time
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from dataclasses import dataclass, field
 
-from html import escape as _html_escape
+from html import escape as _html_escape, unescape as _html_unescape
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
 from agent.i18n import t
+from gateway.platforms.base import approval_expired_text, approval_kind_scope, ea_t
 from agent.secret_scope import get_secret
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, extra_or_secret as _extra_or_secret,
@@ -62,7 +63,7 @@ except ImportError:
     ContentURI = EventID = RoomID = UserID = str  # type: ignore[misc,assignment]
 
     EventType = type("_EventTypeStub", (), {  # type: ignore[misc,assignment]
-        "ROOM_MESSAGE": "m.room.message", "REACTION": "m.reaction",
+        "ROOM_MESSAGE": "m.room.message", "REACTION": "m.reaction", "ROOM_ENCRYPTION": "m.room.encryption",
         "ROOM_ENCRYPTED": "m.room.encrypted", "ROOM_NAME": "m.room.name"})
     PresenceState = type("_PresenceStateStub", (), {  # type: ignore[misc,assignment]
         "ONLINE": "online", "OFFLINE": "offline", "UNAVAILABLE": "unavailable"})
@@ -71,19 +72,23 @@ except ImportError:
     TrustState = type("_TrustStateStub", (), {"UNVERIFIED": 0, "VERIFIED": 1})  # type: ignore[misc,assignment]
 
 from gateway.approval_actor import approval_is_list_only, approval_refusal, picker_refusal, refusal_text
-from gateway.config import Platform, PlatformConfig
+from gateway.config import Platform, PlatformConfig, load_gateway_config
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, transcode_to_ogg_opus,
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, ThreadParticipationTracker, authorization_ready, hash_for_log, unescape_md_link_label)
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
+from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
+from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
+from plugins.platforms.matrix import crypto_backend as _crypto_backend
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +176,10 @@ def _normalize_matrix_bang_command(text: str) -> str:
         return text
     return f"/{resolved}{match.group(2) or ''}"
 
+
+# The user pill that opens ``formatted_body``, past any quoted reply: (linked user ID, visible label).
+_MATRIX_LEADING_PILL_RE = re.compile(
+    r"""\s*(?:<mx-reply>.*?</mx-reply>\s*)?(?:<p>\s*)?<a\s[^>]*?href=["']https://matrix\.to/#/([^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
 
 # Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
 _MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
@@ -260,6 +269,7 @@ class _MatrixApprovalPrompt:
     expires_at: float | None = None
     request_id: str | None = None  # the approval.gate request this prompt answers
     offered: tuple[str, ...] = ()  # choices the card seeded; a Deny-only card offers only "deny"
+    kind: str = "command"  # the card's kind: its expiry notice is rebuilt outside the send's binding
     bot_reaction_events: dict[str, str] = field(default_factory=dict, init=False)  # emoji -> event_id
 
 
@@ -325,8 +335,23 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-_E2EE_INSTALL_HINT = ("Install with: hermes pm install --extra matrix-e2ee (python-olm builds libolm: needs cmake + a C++ "
-                      "compiler; a venv Hermes does not manage: pip install 'mautrix[encryption]' asyncpg aiosqlite)")
+_E2EE_OFF = "set MATRIX_E2EE_MODE=off (or platforms.matrix.e2ee_mode: 'off' in config.yaml)"
+
+
+def _e2ee_installable() -> bool:
+    """Can pm install the E2EE extra on this host? The gate alone decides, as in pm's own install
+    policy: a package hand-installed into this environment is gone after the next sync."""
+    from pm import extra_supported
+
+    return extra_supported(_crypto_backend.e2ee_extra(), importable=lambda _anchor: False)
+
+
+def _e2ee_install_hint(installable: Optional[bool] = None) -> str:
+    """How to fix missing E2EE dependencies on this host: install them where pm can, else turn E2EE off."""
+    if _e2ee_installable() if installable is None else installable:
+        return f"Install them with {_crypto_backend.install_command()}, or {_E2EE_OFF}"
+    return f"{_crypto_backend.unsupported_reason()}; {_E2EE_OFF} to run Matrix unencrypted here, or use Proxy Mode"
+
 
 _MATRIX_IMAGE_FILENAME_EXTS = frozenset({
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".heic", ".heif", ".avif"})
@@ -399,9 +424,12 @@ def _create_matrix_session(proxy_url: str | None):
 
 
 def _check_e2ee_deps() -> bool:
-    """True if all four E2EE deps import: olm (via OlmMachine), PgCryptoStore (also drives the sqlite
-    backend in mautrix 0.21), asyncpg (upgrade_table machinery) and aiosqlite (the ``sqlite:///`` URL
-    passed to ``Database.create``). Without all four, encrypted rooms fail at connect (#31116)."""
+    """True if every E2EE dep imports: an Olm backend (vodozemac, or deprecated python-olm; see
+    ``crypto_backend``) under OlmMachine, PgCryptoStore (also drives the sqlite backend in mautrix 0.21),
+    asyncpg (upgrade_table machinery) and aiosqlite (the ``sqlite:///`` URL passed to
+    ``Database.create``). Without all of them, encrypted rooms fail at connect (#31116)."""
+    if _crypto_backend.select_backend() == _crypto_backend.NONE:
+        return False
     try:
         from mautrix.crypto import OlmMachine
         from mautrix.crypto.store.asyncpg import PgCryptoStore
@@ -558,7 +586,7 @@ def matrix_deps_present() -> bool:
 
 
 def check_matrix_requirements() -> bool:
-    """Credentials + deps answer for setup/status callers (credentials must NOT gate the installer)."""
+    """Credentials + deps + E2EE-mode answer for setup/status callers (credentials must NOT gate the installer)."""
     token = _get_scoped_secret("MATRIX_ACCESS_TOKEN", "").strip()
     password = _get_scoped_secret("MATRIX_PASSWORD", "").strip()
     homeserver = _get_scoped_secret("MATRIX_HOMESERVER", "").strip()
@@ -570,29 +598,36 @@ def check_matrix_requirements() -> bool:
         return False
     if not ensure_matrix_deps():
         return False
+    # The E2EE mode is judged HERE, not in ensure_matrix_deps(): the registry short-circuits
+    # create_adapter() when the installer returns False, so a required mode with vodozemac missing
+    # would stop the adapter from ever connecting — the point where [matrix-e2ee] is installed and,
+    # where it can never install, Matrix is parked with the remedy (#139398).
     e2ee_mode = _resolve_e2ee_mode()
     if e2ee_mode == "required" and not _check_e2ee_deps():
         logger.error(
-            "Matrix: E2EE is required but dependencies are missing. %s. Without this, encrypted "
-            "rooms will not work. Set MATRIX_E2EE_MODE=off to disable E2EE.",
-            _E2EE_INSTALL_HINT)
+            "Matrix: E2EE is required but dependencies are missing. %s. Without them, encrypted "
+            "rooms will not work.", _e2ee_install_hint())
         return False
     if e2ee_mode == "optional" and not _check_e2ee_deps():
-        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _E2EE_INSTALL_HINT)
+        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _e2ee_install_hint())
     return True
 
 
 def _extra_names(config: Any) -> list[str]:
     """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398), resolved
-    from the platform config the adapter connects with, so install and connect agree on the mode."""
-    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" else ["matrix"]
+    from the platform config the adapter connects with, so install and connect agree on the mode.
+    Where pm refuses it, naming it would make every update recommend an install that cannot work."""
+    return ["matrix", _crypto_backend.e2ee_extra()] if _resolve_e2ee_mode(config.extra) != "off" and _e2ee_installable() else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
     """ACTIVE deps-only installer (registry ``ensure_deps_fn``); rebinds the type globals. Installs the
     whole ``matrix`` extra when ANY declared package is missing (short-circuiting on ``import mautrix``
     left asyncpg/aiosqlite uninstalled forever, #31116). It sees no platform config, so ``[matrix-e2ee]``
-    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode.
+    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode — and it does NOT
+    judge that mode: returning False here makes the registry skip adapter creation entirely, which
+    would leave a required mode with vodozemac missing with no adapter to install it or to park
+    with a remedy. ``check_matrix_requirements`` judges the mode for setup/status callers.
     """
     from pm import extras
 
@@ -615,7 +650,7 @@ def ensure_matrix_deps() -> bool:
     if extras.missing("matrix") and not extras.ensure_and_bind("matrix", _import, globals()):
         logger.warning(
             "Matrix: required packages not installed or need a restart. "
-            "Run `hermes pm install`, then restart Hermes."
+            "Run `%s`, then restart Hermes.", extras.install_hint("matrix")
         )
         return False
     return True
@@ -1007,28 +1042,27 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _connect_setup_e2ee(self, client: Any, api: Any, state_store: Any) -> bool:
         """Set up the Olm machine + crypto store. Returns False when connect must abort."""
-        # E2EE off never reaches here: python-olm's libolm build needs cmake + a C++ compiler (#139398).
+        # E2EE off never reaches here, so it installs no crypto dependency (#139398).
         if not _check_e2ee_deps():
             from pm import extras
-            await asyncio.to_thread(extras.ensure_and_bind, "matrix-e2ee", dict, {})
+            await asyncio.to_thread(extras.ensure_and_bind, _crypto_backend.e2ee_extra(), dict, {})
         if not _check_e2ee_deps():
+            hint = _e2ee_install_hint()
             if self._e2ee_mode == "optional":
                 logger.warning(
                     "Matrix: E2EE optional but dependencies are missing. Continuing without "
-                    "encrypted-room support. %s", _E2EE_INSTALL_HINT)
+                    "encrypted-room support. %s", hint)
                 self._encryption = False
             else:
                 logger.error(
                     "Matrix: E2EE is required but dependencies are missing. %s. Refusing to connect — "
-                    "encrypted rooms would silently fail.", _E2EE_INSTALL_HINT)
+                    "encrypted rooms would silently fail.", hint)
                 return await self._abort_connect(api)
         if not self._encryption:
             return True
         phase = "import"
         try:
             from mautrix.crypto import OlmMachine
-            from mautrix.crypto.store.asyncpg import PgCryptoStore
-            from mautrix.util.async_db import Database
             if self._store_dir is None:
                 raise RuntimeError("Matrix E2EE store directory is not configured")
             mkdir_under_hermes_home(self._store_dir)
@@ -1036,29 +1070,18 @@ class MatrixAdapter(BasePlatformAdapter):
             if (self._store_dir / "crypto_store.pickle").exists():  # pre-SQLite era
                 logger.info("Matrix: removing legacy crypto_store.pickle (migrated to SQLite)")
                 (self._store_dir / "crypto_store.pickle").unlink()
-            crypto_db = Database.create(
-                f"sqlite:///{self._crypto_db_path}", upgrade_table=PgCryptoStore.upgrade_table)
-            await crypto_db.start()
+            from plugins.platforms.matrix.crypto_store import open_crypto_store
+            crypto_db, crypto_store = await open_crypto_store(
+                self._crypto_db_path, self._user_id or "hermes", client.device_id or "",
+                client.device_id or self._device_id or "default",
+                reset_if_device_changed=self._reset_crypto_store_if_device_changed,
+                repickle_legacy_account=self._migrate_legacy_crypto_pickle)
             self._crypto_db = crypto_db
-            _acct_id = self._user_id or "hermes"
-            # Key on the RESOLVED client.device_id (token's real device), not the configured
-            # one, or the Olm account is stored under a key that can never be looked up.
-            _pickle_key = f"{_acct_id}:{client.device_id or self._device_id or 'default'}"
-            crypto_store = PgCryptoStore(account_id=_acct_id, pickle_key=_pickle_key, db=crypto_db)
-            await crypto_store.open()
-            _store_was_reset = False
-            if client.device_id:
-                _store_was_reset = await self._reset_crypto_store_if_device_changed(crypto_store, client.device_id)
-                await crypto_store.put_device_id(client.device_id)
-            # A just-deleted store has no account to migrate.
-            if not _store_was_reset and not await self._migrate_legacy_crypto_pickle(
-                    crypto_store, crypto_db, _acct_id, _pickle_key):
-                logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
-            from plugins.platforms.matrix.adapter_crypto import _CryptoStateStore
+            from plugins.platforms.matrix.adapter_crypto import MissedKeyShares, _CryptoStateStore
             crypto_state = _CryptoStateStore(state_store, self._joined_rooms, client)
             olm = OlmMachine(client, crypto_store, crypto_state)
-            olm.share_keys_min_trust = TrustState.UNVERIFIED
-            olm.send_keys_min_trust = TrustState.UNVERIFIED
+            MissedKeyShares(olm)
+            olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.UNVERIFIED
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)
@@ -1075,21 +1098,22 @@ class MatrixAdapter(BasePlatformAdapter):
             await self._verify_or_bootstrap_cross_signing(olm, client)
             client.crypto = olm
             logger.info(
-                "Matrix: E2EE enabled (store: %s%s)", str(self._crypto_db_path),
+                "Matrix: E2EE enabled (%s, store: %s%s)", _crypto_backend.selected_backend(), str(self._crypto_db_path),
                 f", device_id={client.device_id}" if client.device_id else "")
         except Exception as exc:
             return await self._e2ee_setup_failed(phase, exc, api)
         return True
 
     async def _e2ee_setup_failed(self, what: str, exc: Exception, api: Any) -> bool:
-        """Optional mode: log + disable E2EE and return True; required mode: close + return False."""
+        """Optional mode: log + disable E2EE and return True; required mode: close + return False.
+        The E2EE deps already imported here, so the failure is not an install problem: no install hint."""
         if self._e2ee_mode == "optional":
             logger.warning(
                 "Matrix: failed to %s optional E2EE client; continuing without encrypted-room "
-                "support: %s. %s", what, exc, _E2EE_INSTALL_HINT)
+                "support: %s", what, exc)
             self._encryption = False
             return True
-        logger.error("Matrix: failed to %s E2EE client: %s. %s", what, exc, _E2EE_INSTALL_HINT)
+        logger.error("Matrix: failed to %s E2EE client: %s", what, exc)
         return await self._abort_connect(api)
 
     async def _verify_or_bootstrap_cross_signing(self, olm: Any, client: Any) -> None:
@@ -1160,6 +1184,12 @@ class MatrixAdapter(BasePlatformAdapter):
         from mautrix.client.state_store import MemoryStateStore, MemorySyncStore
         if not self._homeserver:
             logger.error("Matrix: homeserver URL not configured")
+            return False
+        if self._e2ee_mode == "required" and not _check_e2ee_deps() and not _e2ee_installable():
+            # Before any request: a failed login is retried forever, and no retry can install vodozemac here.
+            message = f"Matrix E2EE is required. {_e2ee_install_hint(False)}."
+            logger.error("Matrix: %s Refusing to connect.", message)
+            self._set_fatal_error("matrix_e2ee_unavailable", message, retryable=False)
             return False
         # Resolved here, inside the profile scope, so multiplexed profiles never share it.
         mkdir_under_hermes_home(self._resolve_store_dir())  # a dead profile home is never recreated
@@ -1346,7 +1376,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Matrix: blocked unsafe image URL (SSRF protection)")
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
         try:
@@ -1360,7 +1390,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _download_external_media_with_cap(self, url: str) -> tuple[bytes, str, str]:
         """Download external media while enforcing redirect safety and size caps."""
         from utils.url_safety import is_safe_url
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError("blocked unsafe media URL")
 
         async def _read_capped(resp, chunks, content_type) -> tuple[bytes, str]:
@@ -1374,7 +1404,8 @@ class MatrixAdapter(BasePlatformAdapter):
         try:
             import aiohttp as _aiohttp
             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(self._proxy_url)
-            async with _aiohttp.ClientSession(**_sess_kw) as http:
+            from utils.url_safety import create_ssrf_safe_aiohttp_session
+            async with create_ssrf_safe_aiohttp_session(**_sess_kw) as http:
                 fetch_url = url
                 for _ in range(20):
                     async with http.get(
@@ -1386,7 +1417,7 @@ class MatrixAdapter(BasePlatformAdapter):
                             # Re-validate EVERY hop: a public URL can 302 toward loopback/metadata endpoints,
                             # and checking only the final URL is too late (the hop already connected).
                             fetch_url = urljoin(fetch_url, location)
-                            if not is_safe_url(fetch_url):
+                            if not await asyncio.to_thread(is_safe_url, fetch_url):
                                 raise ValueError("blocked unsafe redirect URL")
                             continue
                         resp.raise_for_status()
@@ -1472,13 +1503,12 @@ class MatrixAdapter(BasePlatformAdapter):
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         return await self._send_local_file(chat_id, video_path, "m.video", caption, reply_to, metadata=metadata)
 
-    # Template attrs for the shared _format_exec_approval core (header + fence + reason only;
-    # the smart-deny/scope wording lives in the reaction legend below).
+    # Shared _format_exec_approval core attrs (header + fence + reason; smart-deny/scope wording is in the legend below).
     _EA_CMD_BUDGET = 2000
 
     @property
     def _EA_HEADER(self) -> str:
-        return f"⚠️ **{t('gateway.exec_approval.header')}**\n"
+        return f"⚠️ **{ea_t('gateway.exec_approval.header')}**\n"
 
     async def _send_reaction_prompt(
         self, chat_id: str, text: str, metadata: Optional[dict], make_prompt, registry: dict, emojis,
@@ -1518,7 +1548,7 @@ class MatrixAdapter(BasePlatformAdapter):
         if not prompt.smart_denied:
             tier = "always" if "always" in choices else ("session" if "session" in choices else "once")
         # A Deny-only card (command not shown in full) must not tell the user how to approve it.
-        hint = f"{t(self._EA_TYPED_HINT_KEYS[tier])}\n\n" if "once" in choices else ""
+        hint = f"{ea_t(self._EA_TYPED_HINT_KEYS[tier])}\n\n" if "once" in choices else ""
         text = (
             f"{prompt.text}\n\n{hint}"
             f"{t('platform.matrix.approval.legend_intro')}\n" + "\n".join(t(self._EA_LEGEND_KEYS[c]) for c in choices))
@@ -1532,7 +1562,7 @@ class MatrixAdapter(BasePlatformAdapter):
             self._approval_prompt_by_session[session_key] = message_id
             return _MatrixApprovalPrompt(
                 session_key=session_key, chat_id=chat_id, message_id=message_id, requester_user_id=requester,
-                expires_at=expires_at, request_id=prompt.request_id, offered=tuple(choices))
+                expires_at=expires_at, request_id=prompt.request_id, offered=tuple(choices), kind=prompt.kind)
         return await self._send_reaction_prompt(
             chat_id, text, prompt.metadata, _make, self._approval_prompts_by_event, reactions, "approval")
 
@@ -1614,16 +1644,14 @@ class MatrixAdapter(BasePlatformAdapter):
             return self._media_too_large(len(data))
         upload_data = data
         encrypted_file = None
-        if await self._room_needs_encrypted_upload(room_id):
-            try:
+        try:
+            encrypted = await self._room_needs_encrypted_upload(room_id)
+            if encrypted:
                 from mautrix.crypto.attachments import encrypt_attachment
                 upload_data, encrypted_file = encrypt_attachment(data)
-            except Exception as exc:
-                logger.error("Matrix: attachment encryption failed: %s", exc)
-                return SendResult(success=False, error=str(exc))
-        try:
             mxc_url = await self._client.upload_media(
-                upload_data, mime_type=content_type, filename=filename, size=len(upload_data))
+                upload_data, mime_type="application/octet-stream" if encrypted else content_type,
+                filename=None if encrypted else filename, size=len(upload_data))
         except Exception as exc:
             logger.error("Matrix: upload failed: %s", exc)
             return SendResult(success=False, error=str(exc))
@@ -1645,16 +1673,18 @@ class MatrixAdapter(BasePlatformAdapter):
         return await self._send_content_event(room_id, msg_content)
 
     async def _room_needs_encrypted_upload(self, room_id: str) -> bool:
-        """E2EE on, Olm machine loaded, and the state store says the room is encrypted."""
+        """Resolve unknown room state before uploading, just as for message events."""
         if not (self._encryption and getattr(self._client, "crypto", None)):
             return False
-        state_store = getattr(self._client, "state_store", None)
-        if not state_store:
-            return False
+        cached = await self._client.state_store.is_encrypted(RoomID(room_id))
+        if cached is not None:
+            return cached
+        from mautrix.errors import MNotFound
         try:
-            return bool(await state_store.is_encrypted(RoomID(room_id)))
-        except Exception:
+            await self._client.get_state_event(RoomID(room_id), EventType.ROOM_ENCRYPTION)
+        except MNotFound:
             return False
+        return True
 
     def _media_too_large(self, size: int) -> SendResult:
         return SendResult(
@@ -1756,8 +1786,12 @@ class MatrixAdapter(BasePlatformAdapter):
             events = room_data.get("timeline", {}).get("events", [])
             if any(isinstance(ev, dict) and ev.get("type") == "m.room.encrypted" for ev in events):
                 self._warned_encrypted_drop_rooms.add(room_id)
-                if self._e2ee_mode == "off":
-                    cause = f"{_E2EE_INSTALL_HINT}, then set MATRIX_E2EE_MODE=optional (or required)"
+                if self._e2ee_mode == "off" and _e2ee_installable():
+                    cause = (f"Install the E2EE dependencies with {_crypto_backend.install_command()}, "
+                             "then set MATRIX_E2EE_MODE=optional (or required)")
+                elif self._e2ee_mode == "off":
+                    # Enabling E2EE here would only park Matrix: the backend can never install.
+                    cause = f"{_crypto_backend.unsupported_reason()}; use Proxy Mode for encrypted rooms"
                 else:
                     cause = (f"E2EE mode is {self._e2ee_mode} but the decryptor was not set up at connect; "
                              "see the earlier Matrix E2EE warning for the cause")
@@ -1949,9 +1983,10 @@ class MatrixAdapter(BasePlatformAdapter):
             # pill; a hand-typed blockquote in a plain message is stripped whole as before.
             if relates_to.get("m.in_reply_to"):
                 quote_block, reply_text = _split_reply_fallback(body)
-                body = quote_block + self._strip_mention(reply_text)
+                # A bare display-name ping keeps its text, or the model would get an empty message.
+                body = quote_block + (self._strip_mention(reply_text, source_content) or self._strip_mention(reply_text))
             else:
-                body = self._strip_mention(body)
+                body = self._strip_mention(body, source_content) or self._strip_mention(body)
         # Real thread roots are preserved above; synthetic roots (this event) follow policy: DM
         # @mention threads / DM auto-thread, or room auto-thread unless session_scope pins the room.
         if not thread_id:
@@ -1976,9 +2011,9 @@ class MatrixAdapter(BasePlatformAdapter):
             is_bot=is_bot)
         # An unnamed m.direct room is classed "dm" whatever its size; its one room-keyed session is
         # shared unless it provably has at most two members, so session-scoped state (turning the /yolo
-        # bypass on) fails closed when the count is unknown.
-        members = getattr(identity, "joined_member_count", None)
-        source.shared_session = bool(is_dm and (members is None or members > 2))
+        # bypass on) fails closed when the count is unknown: a guess, good for this message only.
+        members = getattr(identity, "joined_member_count", None) if is_dm else 2
+        source.shared_session, source.shared_session_assumed = members is None or members > 2, members is None
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
         self._background_read_receipt(room_id, event_id)
@@ -2037,7 +2072,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # Dict lookup first: the mention regexes only run when a voice is parked or being gated
         # (both only happen under require_mention).
         if (self._parked_voices.pending(room_id, sender)
-                and not self._strip_mention(body).strip() and self._content_mentions_bot(body, source_content)):
+                and not self._strip_mention(body, source_content).strip() and self._content_mentions_bot(body, source_content)):
             limit = self._parked_voices.mark()  # never claim a voice sent after this mention
             await self._parked_voices.settle(room_id, sender)  # same-/sync-batch voice still gating
             parked = self._parked_voices.claim(room_id, sender, before=limit)
@@ -2140,6 +2175,7 @@ class MatrixAdapter(BasePlatformAdapter):
         """Download (and decrypt, when *encrypted_file* is given) media into the local cache."""
         file_bytes = await download_mxc_capped(self._client, url, self._max_media_bytes)
         if encrypted_file is not None:
+            _crypto_backend.select_backend()  # E2EE may be off, and mautrix.crypto needs an ``olm``
             from mautrix.crypto.attachments import decrypt_attachment
             hashes_value, key_value = encrypted_file.get("hashes"), encrypted_file.get("key")
             hash_value = hashes_value.get("sha256") if isinstance(hashes_value, dict) else None
@@ -2171,7 +2207,7 @@ class MatrixAdapter(BasePlatformAdapter):
         is_direct = bool(getattr(getattr(event, "content", None), "is_direct", False))
         inviter = str(getattr(event, "sender", ""))
         # Only authorized inviters — otherwise any federated user could pull the bot into rooms.
-        if not self._is_authorized_user(inviter, str(room_id)):
+        if not (await authorization_ready(self) and self._is_authorized_user(inviter, str(room_id))):
             logger.warning("Matrix: rejecting invite to %s from unauthorized user %s", room_id, inviter)
             return
         logger.info("Matrix: invited to %s — joining (is_direct=%s)", room_id, is_direct)
@@ -2307,28 +2343,22 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _redact_reaction(self, room_id: str, reaction_event_id: str, reason: str = "") -> bool:
         return await self.redact_message(room_id, reaction_event_id, reason)
 
-    def _schedule_reaction_redaction(self, room_id: str, reaction_event_id: str, reason: str = "") -> None:
-        """Redact a reaction after a short delay so message delivery settles."""
-
-        async def _redact_later() -> None:
-            try:
-                if self._reaction_redaction_delay_seconds:
-                    await asyncio.sleep(self._reaction_redaction_delay_seconds)
-                if not await self._redact_reaction(room_id, reaction_event_id, reason):
-                    logger.debug("Matrix: failed to redact reaction %s", reaction_event_id)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.debug("Matrix: delayed reaction redaction failed for %s: %s", reaction_event_id, exc)
-        task = asyncio.create_task(_redact_later())
-        self._reaction_redaction_tasks.add(task)
-        task.add_done_callback(self._reaction_redaction_tasks.discard)
+    def on_processing_abandoned(self, event: MessageEvent) -> None:
+        if not event.message_id:
+            return
+        room = event.source.chat_id
+        reaction = self._pending_reactions.pop((room, event.message_id), None)
+        if reaction and self._reaction_loop.is_running():
+            with suppress(RuntimeError):  # loop may close after is_running()
+                self._reaction_loop.call_soon_threadsafe(
+                    schedule_reaction_redaction, self, room, reaction, "processing abandoned")
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         msg_id, room_id = event.message_id, event.source.chat_id
         if self._reactions_enabled and msg_id and room_id:
             reaction_event_id = await self._send_reaction(room_id, msg_id, "\U0001f440")
             if reaction_event_id:
+                self._reaction_loop = asyncio.get_running_loop()
                 self._pending_reactions[(room_id, msg_id)] = reaction_event_id
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
@@ -2337,7 +2367,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return
         eyes_event_id = self._pending_reactions.pop((room_id, msg_id), None)
         if eyes_event_id:
-            self._schedule_reaction_redaction(room_id, eyes_event_id, "processing complete")
+            schedule_reaction_redaction(self, room_id, eyes_event_id, "processing complete")
         await self._send_reaction(room_id, msg_id, "\u2705" if outcome == ProcessingOutcome.SUCCESS else "\u274c")
 
     async def _on_reaction(self, event: Any) -> None:
@@ -2474,7 +2504,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _validate_matrix_prompt_reactor(
         self, room_id: str, target_event_id: str, sender: str, prompt: Any, prompt_label: str) -> bool:
-        if not self._is_authorized_user(sender, room_id):
+        if not (await authorization_ready(self) and self._is_authorized_user(sender, room_id)):
             logger.info("Matrix: ignoring %s reaction from unauthorized user %s on %s", prompt_label, sender, target_event_id)
             await self._send_invalid_reaction_feedback(room_id, target_event_id, t("platform.matrix.reaction.unauthorized"))
             return False
@@ -2502,9 +2532,9 @@ class MatrixAdapter(BasePlatformAdapter):
         self._approval_prompts_by_event.pop(target_event_id, None)
         self._approval_prompt_by_session.pop(prompt.session_key, None)
         await self._redact_bot_approval_reactions(room_id, prompt)
-        await self._send_invalid_reaction_feedback(
-            room_id, target_event_id,
-            t("platform.matrix.approval.expired"))
+        with approval_kind_scope(getattr(prompt, "kind", "command")):
+            expired = approval_expired_text("platform.matrix.approval.expired")
+        await self._send_invalid_reaction_feedback(room_id, target_event_id, expired)
 
     async def _expire_matrix_model_picker_prompt(self, room_id: str, target_event_id: str, prompt: Any) -> None:
         prompt.resolved = True
@@ -2516,7 +2546,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _redact_bot_approval_reactions(self, room_id: str, prompt: Any) -> None:
         """Redact the bot's seeded approval reactions (delayed), leaving only the user's reaction."""
         for emoji, evt_id in prompt.bot_reaction_events.items():
-            self._schedule_reaction_redaction(room_id, evt_id, "approval resolved")
+            schedule_reaction_redaction(self, room_id, evt_id, "approval resolved")
             logger.debug("Matrix: scheduled bot reaction redaction %s (%s)", emoji, evt_id)
 
     async def _redact_bot_model_picker_reactions(self, room_id: str, prompt: Any) -> None:
@@ -2627,20 +2657,11 @@ class MatrixAdapter(BasePlatformAdapter):
         return None
 
     async def _get_room_member_count(self, room_id: str) -> Optional[int]:
-        """state_store first (cached), then a direct joined_members API query."""
-        state_store = getattr(self._client, "state_store", None) if self._client else None
-        if state_store:
-            with suppress(Exception):
-                members = await state_store.get_members(room_id)
-                if members is not None:
-                    return len(members)
-        client = getattr(self, "_client", None)  # object.__new__-built test doubles may lack it
-        if client is not None and hasattr(client, "joined_members"):
-            with suppress(Exception):
-                resp = await client.joined_members(room_id)
-                if getattr(resp, "members", None) is not None:
-                    return len(resp.members)
-        return None
+        return await room_member_count(getattr(self, "_client", None), room_id)  # test doubles may lack it
+
+    async def is_joined_member(self, room_id: str, user_id: str) -> bool:
+        """Whether the homeserver confirms *user_id* is in *room_id* now (``/resume --cross-room``)."""
+        return await is_joined_member(self._client, room_id, user_id)
 
     async def _get_room_state_value(self, room_id: str, event_type: str, key: str) -> Optional[str]:
         """Fetch a stripped string field from a room state event, or None."""
@@ -2787,7 +2808,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return text
         protected, placeholders = self._protect_outbound_mention_regions(text)
         linked = _OUTBOUND_MENTION_RE.sub(lambda m: f"[{m.group(1)}](https://matrix.to/#/{m.group(1)})", protected)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             linked = linked.replace(f"\x00MENTION_PROTECTED{idx}\x00", original)
         return linked
 
@@ -2800,7 +2821,7 @@ class MatrixAdapter(BasePlatformAdapter):
             placeholders.append(fragment)
             return f"\x00MENTION_PROTECTED{idx}\x00"
         protected = text or ""
-        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[[^\]]+\]\([^)]+\)"):
+        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[" + MD_LINK_LABEL + r"\]\([^)]+\)"):
             protected = re.sub(pattern, lambda match: _protect(match.group(0)), protected)
         return protected, placeholders
 
@@ -2842,19 +2863,38 @@ class MatrixAdapter(BasePlatformAdapter):
         """``@bot:server`` -> ``bot``; empty when the user ID has no server part."""
         return self._user_id.split(":")[0].lstrip("@") if self._user_id and ":" in self._user_id else ""
 
-    def _strip_mention(self, body: str) -> str:
-        """Strip explicit ``@user:server`` / ``@localpart`` tokens only — never bare localpart
-        words, or "Hermes Agent" would become "Agent"."""
+    def _strip_leading_pill(self, body: str, formatted_body: Any) -> str:
+        """Drop our own mention pill from the start of ``body``. Clients write a pill there as the bare
+        display name (``Hermes Bot: !stop``), which hides the command behind it. The label is read from
+        the matrix.to link to us that opens ``formatted_body``, so a name typed as prose is never touched."""
+        if not self._user_id or not isinstance(formatted_body, str):
+            return body
+        pill = _MATRIX_LEADING_PILL_RE.match(formatted_body)
+        if not pill or unquote(_html_unescape(pill[1])).split("?", 1)[0] != self._user_id:
+            return body
+        name = _html_unescape(re.sub(r"<[^<>]+>", "", pill[2])).strip().lstrip("@").strip()
+        # Only as an address: before ":" or ",", before a command, or alone ("Hermes Bot's reply" is prose).
+        rest = body.lstrip().removeprefix("@").lstrip()
+        if not name or not rest.startswith(name):
+            return body
+        rest = rest[len(name):].lstrip()
+        if rest[:1] in (":", ","):
+            return rest[1:].lstrip()
+        return rest if not rest or re.match(r"[!/][A-Za-z]", rest) else body
+
+    def _strip_mention(self, body: str, content: Optional[dict] = None) -> str:
+        """Strip our leading pill and explicit ``@user:server`` / ``@localpart`` tokens only — never
+        bare localpart words, or "Hermes Agent" would become "Agent"."""
         if not body:
             return ""
-        if self._user_id:
-            body = body.replace(self._user_id, "")
-        localpart = self._user_localpart()
-        if localpart:
-            body = re.sub(r'(?<![\w])@' + re.escape(localpart) + r'\b', '', body, flags=re.IGNORECASE)
-        # Normalize spacing after mention removal.
-        body = re.sub(r'[ \t]{2,}', ' ', body)
-        body = re.sub(r'\s+([,.;:!?])', r'\1', body)
+        body = self._strip_leading_pill(body, (content or {}).get("formatted_body"))
+        tokens = [re.escape(self._user_id)] if self._user_id else []
+        if localpart := self._user_localpart():
+            tokens.append(r'(?<![\w])@' + re.escape(localpart) + r'\b')
+        for token in tokens:
+            # Only the mention's own spacing goes ("hi @bot, x" -> "hi, x"); indentation stays.
+            body = re.sub(r'[ \t]*' + token + r'(?=[,.;:!?])', '', body, flags=re.IGNORECASE)
+            body = re.sub(r'(?<!\S)' + token + r'[ \t]*|' + token, '', body, flags=re.IGNORECASE)
         return body.strip()
 
     async def _get_display_name(self, room_id: str, user_id: str) -> str:
@@ -2919,9 +2959,9 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"`([^`\n]+)`", lambda m: _protect_html(f"<code>{_html_escape(m.group(1))}</code>"), result)
         # Protect markdown links before escaping.
         result = re.sub(
-            r"\[([^\]]+)\]\(([^)]+)\)",
+            r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)",
             lambda m: _protect_html(
-                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(m.group(1))}</a>'),
+                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(unescape_md_link_label(m.group(1)))}</a>'),
             result)
         result = "".join(p if p.startswith("\x00PROTECTED") else _html_escape(p)
                          for p in re.split(r"(\x00PROTECTED\d+\x00)", result))
@@ -2969,7 +3009,7 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"\n", "<br>\n", result)
         result = re.sub(r"<br>\n(</?(?:pre|blockquote|h[1-6]|ul|ol|li|hr))", r"\n\1", result)
         result = re.sub(r"(</(?:pre|blockquote|h[1-6]|ul|ol|li)>)<br>", r"\1", result)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             result = result.replace(f"\x00PROTECTED{idx}\x00", original)
         return result
 
@@ -3063,19 +3103,36 @@ def interactive_setup() -> None:
         if _ask("MATRIX_PASSWORD", "Password", password=True):
             print_success("Matrix credentials saved")
     if token or get_env_value("MATRIX_PASSWORD"):
-        want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
-        if want_e2ee:
-            save_env_value("MATRIX_ENCRYPTION", "true")
-            print_success("E2EE enabled")
+        # Setup never turns a saved E2EE mode off: that would send plaintext without an explicit choice.
+        want_e2ee = False
+        if _e2ee_installable():
+            want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
+            if want_e2ee:
+                save_env_value("MATRIX_ENCRYPTION", "true")
+                # An off in .env or config.yaml outranks that flag, so ask what the gateway now resolves.
+                saved = load_gateway_config().platforms.get(Platform.MATRIX)
+                if saved is None or _resolve_e2ee_mode(saved.extra) == "off":
+                    save_env_value("MATRIX_E2EE_MODE", "required")
+                print_success("E2EE enabled")
+        else:
+            print_info(f"{_crypto_backend.unsupported_reason()}. Matrix runs unencrypted here. If E2EE is already set to required, "
+                       f"Matrix refuses to connect until you {_E2EE_OFF}.")
+        # The extras the sync asks for are the ones whose hint matters: a failed [matrix-e2ee]
+        # install is not fixed by reinstalling [matrix].
+        wanted = ["matrix", _crypto_backend.e2ee_extra()] if want_e2ee else ["matrix"]
         try:
             from pm import sync_venv
 
             print_info("Preparing Matrix dependencies...")
-            sync_venv(["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"], explicit=True)
+            sync_venv(wanted, explicit=True)
             print_success("Matrix dependencies prepared. Restart Hermes to use them.")
         except Exception as exc:
+            from pm import install_hint
+
             print_warning(f"Matrix dependencies could not be prepared: {exc}")
-            print_info("Run `hermes pm install`, then restart Hermes.")
+            for extra in wanted:
+                print_info(f"Run `{install_hint(extra)}`")
+            print_info("Then restart Hermes.")
         print_info("🔒 Security: Restrict who can use your bot")
         print_info("   Matrix user IDs look like @username:server")
         allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")

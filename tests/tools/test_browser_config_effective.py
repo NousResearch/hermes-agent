@@ -113,7 +113,7 @@ def test_browser_exec_cloud_routing_reads_the_managed_gateway_selection(homes):
 def test_real_profile_pin_follows_the_managed_overlay(homes):
     """The real-profile copy's source pin is a ``browser.*`` read too: a managed pin decides which identity
     the agent gets."""
-    from hermes_cli.browser_connect import _real_profile_pin
+    from hermes_cli.browser_connect import real_profile_choice
 
     home, managed = homes
     _write(home / "config.yaml", """
@@ -124,7 +124,7 @@ def test_real_profile_pin_follows_the_managed_overlay(homes):
         browser:
           real_profile_pin: Default
         """)
-    assert _real_profile_pin() == "Default"
+    assert real_profile_choice() == (None, "Default")
 
 
 def test_browser_status_reports_the_cdp_url_the_browser_tool_reads(homes, monkeypatch):

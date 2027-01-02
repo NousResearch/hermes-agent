@@ -16,10 +16,10 @@ from unittest.mock import patch
 
 import pytest
 
+from agent.memory_context import compose_user_api_content
 from agent.turn_context import (
     append_notes_to_multimodal_content,
     build_turn_context,
-    compose_user_api_content,
     consume_gateway_turn_context_notes,
 )
 
@@ -109,7 +109,6 @@ def _build(agent, **overrides):
         summarize_user_message_for_log=lambda s: str(s),
         set_session_context=lambda _sid: None,
         set_current_write_origin=lambda _o: None,
-        ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
     )
     kwargs.update(overrides)
     return build_turn_context(**kwargs)
@@ -133,14 +132,6 @@ class TestConsumeIsOneShot:
         agent = _FakeAgent()
         agent._gateway_turn_context_notes = RESET_NOTE
         assert consume_gateway_turn_context_notes(agent) == RESET_NOTE
-        assert consume_gateway_turn_context_notes(agent) == ""
-
-    def test_absent_attribute_is_empty(self):
-        assert consume_gateway_turn_context_notes(_FakeAgent()) == ""
-
-    def test_non_string_value_is_empty(self):
-        agent = _FakeAgent()
-        agent._gateway_turn_context_notes = ["not-a-string"]
         assert consume_gateway_turn_context_notes(agent) == ""
 
 

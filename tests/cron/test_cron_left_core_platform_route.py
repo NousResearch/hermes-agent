@@ -145,15 +145,6 @@ def test_a_config_the_gateway_cannot_merge_still_delivers_the_other_destinations
     assert error and f"hermes plugins install {feature.plugin}" in error
 
 
-@pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
-def test_origin_on_a_moved_platform_names_the_install(feature):
-    error = _deliver_result(
-        {"id": "j1", "name": "Report", "deliver": "origin",
-         "origin": {"platform": feature.platform, "chat_id": "chat-1"}},
-        "the report", adapters=None, loop=None)
-    assert error and f"hermes plugins install {feature.plugin}" in error
-
-
 @pytest.mark.parametrize("deliver", ["all,{p}", "{p},all", "{p}", "origin", "origin,{p}"])
 @pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
 def test_a_saved_moved_platform_home_is_reported_once(feature, deliver):

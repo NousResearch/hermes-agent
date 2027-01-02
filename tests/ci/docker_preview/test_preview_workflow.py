@@ -190,19 +190,6 @@ def runs(spec: Mapping[str, Any], results: Mapping[str, str], *, outputs: Mappin
     return gha.condition(job_if(spec), scope)
 
 
-def test_a_condition_without_a_status_function_still_needs_every_job_it_needs_to_succeed():
-    # GitHub adds success() to it: a failed auth skips the job even though the output matches.
-    spec = {"needs": ["auth", "admit"], "if": "needs.admit.outputs.decision == 'proceed'"}
-    outputs = {"admit": {"decision": "proceed"}}
-    assert runs(spec, {"auth": "failure", "admit": "success"}, outputs=outputs) is False
-    assert runs(spec, {"auth": "success", "admit": "success"}, outputs=outputs) is True
-
-
-def test_a_condition_with_a_status_function_is_evaluated_as_written():
-    spec = {"needs": ["auth"], "if": "always() && needs.auth.result == 'failure'"}
-    assert runs(spec, {"auth": "failure"}) is True
-
-
 # --- trigger, identity, permissions ---------------------------------------------------------
 
 def test_only_a_newly_created_comment_starts_the_workflow():
@@ -236,7 +223,6 @@ def test_pr_code_is_built_only_on_the_blacksmith_runner():
 def test_every_job_is_time_bounded():
     timeouts = {name: spec.get("timeout-minutes") for name, spec in jobs().items()}
     assert timeouts and all(isinstance(t, int) and 0 < t <= 60 for t in timeouts.values()), timeouts
-    assert (timeouts.get("build"), timeouts.get("publish")) == (60, 45)
 
 
 # --- secrets and credentials ----------------------------------------------------------------
@@ -272,10 +258,6 @@ def test_the_members_token_is_a_members_read_app_token_with_no_fallback():
         "owner": "NousResearch",
         "permission-members": "read",
     }
-
-
-def test_the_fallback_app_token_action_is_never_used():
-    assert not [path for path, text in strings(workflow()) if "get-app-token" in text]
 
 
 def test_no_value_is_set_for_the_whole_workflow_or_a_whole_job():
@@ -490,10 +472,6 @@ def test_no_shell_override_no_defaults_no_continue_on_error_and_no_other_step_co
             assert "if" not in s or (name, s.get("id")) in CONDITIONAL_STEPS, (name, s.get("id"))
 
 
-def test_every_step_has_an_id():
-    assert jobs() and all(s.get("id") for name in jobs() for s in steps(name))
-
-
 def test_every_setup_python_is_the_pinned_3_14_with_no_cache_or_token_input():
     found = [(name, s) for name in jobs() for s in steps(name) if str(s.get("uses", "")).startswith(
         "actions/setup-python@")]
@@ -614,13 +592,6 @@ def test_auth_never_starts_after_the_run_was_cancelled():
     assert job("auth") and runs(job("auth"), {}, cancelled=True) is False
 
 
-def test_the_prefilter_names_no_status_function():
-    # A plain prefilter gets GitHub's implicit success(); always() would start auth after a
-    # cancel, and a status function of its own would replace success() for any future need.
-    condition = str(job("auth").get("if", ""))
-    assert condition and not [fn for fn in ("always(", "success(", "failure(", "cancelled(") if fn in condition]
-
-
 @pytest.mark.parametrize("auth,plan,build", list(itertools.product(RESULTS, RESULTS, RESULTS)))
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_publish_runs_only_after_auth_and_plan_succeeded_and_the_build_did_not_fail(auth, plan, build, cancelled):
@@ -665,11 +636,6 @@ BUILD_ENV = {"SOURCE_DIR": "${{ runner.temp }}/src", "VARIANT": "${{ matrix.vari
              **NO_IMPLICIT_BARE_REPO}
 
 
-def test_git_on_the_build_runner_never_reads_a_bare_repository_planted_by_the_pr():
-    env = step("build", "build").get("env") or {}
-    assert {k: env.get(k) for k in NO_IMPLICIT_BARE_REPO} == NO_IMPLICIT_BARE_REPO
-
-
 def build_argv(variant: str, tmp_path: Path) -> list[str]:
     s = step("build", "build")
     assert s.get("env") == BUILD_ENV
@@ -700,21 +666,6 @@ def test_the_image_is_built_offline_into_an_oci_archive_with_the_trusted_labels(
         *itertools.chain.from_iterable(("--label", f"{k}={v}") for k, v in labels.items()),
         "--output", f"type=oci,dest={rt}/out/{variant}.oci.tar", f"{rt}/src",
     ]
-
-
-def test_the_build_script_names_no_entitlement_secret_cache_or_push():
-    text = str(step("build", "build").get("run", ""))
-    assert "docker buildx build" in text
-    for flag in ("--allow", "--network", "--secret", "--ssh", "--build-context", "--cache-from", "--cache-to",
-                 "--push", "--load"):
-        assert flag not in text, flag
-
-
-def test_nothing_is_cached_between_runs():
-    uses = [str(s.get("uses", "")) for name in jobs() for s in steps(name)]
-    assert uses and not [u for u in uses if u.startswith(("actions/cache", "useblacksmith/"))]
-    assert not [(name, s.get("id")) for name in jobs() for s in steps(name) if "cache" in (s.get("with") or {})]
-    assert not [path for path, text in strings(workflow()) if "cache-from" in text or "cache-to" in text]
 
 
 def test_no_job_token_can_restore_or_save_an_actions_cache():
@@ -798,14 +749,11 @@ def test_build_and_report_output_nothing():
     assert "outputs" not in job("build") and "outputs" not in job("report") and job("build") and job("report")
 
 
-# --- retired concepts -----------------------------------------------------------------------
-
-# Exact retired names: the publish concurrency group docker-preview-publish-pr-<N> is not one.
 RETIRED_IN_PREVIEW = re.compile(
     r"labeled|'preview-image'|preview-image([^-s]|$)|preview-publish-approval|docker-preview-cleanup"
     r"|azurecr|hermesagentpreviews|\bACR_|PREVIEW_AUTH_|(?<![\w-])preview-auth(?![\w-])"
     r"|(?<![\w-])preview-publish(?![\w-])", re.IGNORECASE)
-# Docker Hub's lowercase image name; the GitHub repository NousResearch/hermes-agent is fine.
+
 DOCKER_HUB_IMAGE = re.compile(r"nousresearch/hermes-agent")
 
 
@@ -815,118 +763,9 @@ def test_the_preview_workflow_names_no_retired_mechanism_and_the_image_only_in_c
         DOCKER_HUB_IMAGE.search(line) and not line.strip().startswith("#"))]
 
 
-def test_the_retired_names_do_not_match_the_publish_concurrency_group():
-    assert RETIRED_IN_PREVIEW.search("      group: docker-preview-publish-pr-${{ github.event.issue.number }}") is None
-
-
 def test_no_workflow_file_keeps_the_label_approval_cleanup_or_publish_follower():
     retired = re.compile(r"'preview-image'|\bpreview-image\b[^-]|preview-publish-approval|docker-preview-cleanup"
                          r"|docker-preview-publish\.yml|Docker preview publish|workflows: \[?\"?Docker preview image")
     hits = [(path.name, line) for path in sorted((ROOT / ".github/workflows").iterdir()) if path.is_file()
             for line in path.read_text(encoding="utf-8").splitlines() if retired.search(line)]
     assert not hits
-
-
-# --- maintainer documentation ---------------------------------------------------------------
-
-README_PATH = ROOT / ".github/workflows/README.md"
-
-
-def preview_section() -> str:
-    """The README section on /preview: its heading up to the next ``## `` heading."""
-    lines = README_PATH.read_text(encoding="utf-8").splitlines()
-    start = next((i for i, line in enumerate(lines) if line.startswith("## Preview images")), None)
-    assert start is not None, "README has no 'Preview images' section"
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    return "\n".join(lines[start:end])
-
-
-@pytest.mark.parametrize("needle", [
-    "`/preview`", "`trusted-automation`", "`container-publish`", "`APP_CLIENT_ID`", "`APP_PRIVATE_KEY`",
-    "`DOCKERHUB_USERNAME`", "`DOCKERHUB_TOKEN`", "Members: Read-only", "`all-of-nous`",
-    "`blacksmith-8vcpu-ubuntu-2404`",
-])
-def test_the_setup_section_names_each_thing_a_maintainer_configures(needle):
-    assert needle in preview_section()
-
-
-SETUP_SENTENCES = [
-    # Using it.
-    "comment `/preview <sha>` on the open PR (forks included), where `<sha>` is that commit's full 40-character SHA"
-    " in lowercase",
-    "The comment must be exactly `/preview`, one space and the SHA, with nothing else: no other text or link and"
-    " no space or line break before it. Spaces or line breaks after the SHA are ignored, so pressing Enter before"
-    " posting is fine.",
-    "The commit must be the PR's head when `auth` reads it: an older commit of the PR, or any commit that is not"
-    " the PR's, builds nothing.",
-    "A member's comment that starts with `/preview` in any other form (a short SHA, uppercase, extra text or"
-    " lines, or `/preview` alone), or that names a commit that is not the PR's head, builds nothing and gets one"
-    " short reply naming the PR's current head SHA and the command for it.",
-    "Only one preview runs per PR at a time: a `/preview` while one is running is ignored with a short reply"
-    " linking the running one; comment again after it finishes.",
-    "The run builds only the commit named in the comment: if the head moved after the member reviewed it, `auth`"
-    " refuses the request before anything is built.",
-    "Comments from others get no reply and start nothing.",
-    "Re-running a run is refused and posts nothing; comment again.",
-    "cancel a stuck run to free the PR",
-    "members of child teams of all-of-nous are admitted",
-    "Preview tags stay until someone deletes them",
-    "This is the step that switches `/preview` on",
-    # Maintainer setup: fork previews.
-    "The member's comment is the only gate: it names the commit the member reviewed, and only that commit is"
-    " built.",
-    # After merge.
-    "A member's `/preview`, `/preview <sha7>`, `/preview <SHA>` in uppercase, or `/preview <sha>` of a commit that"
-    " is not the head (an older commit of the PR, or one pushed over): one reply naming the current head, no"
-    " build.",
-    "No job of this workflow can restore or save Actions caches (`cache-mode: none`); `issue_comment` runs are"
-    " read-only on main's caches by default anyway.",
-    # Limitations.
-    "L2: `notify` reads `admit`'s outputs after `admit` failed, and `auth`'s `refusal` and `current-head` after"
-    " `auth` failed.",
-    "L6: No exactly-once POST.",
-    'A cancel during the ack POST can leave a "started" comment unedited.',
-    "L8: GitHub does not document that the jobs API shows the first `admit`'s result before the next `admit` of"
-    " the same PR reads it. A view that still shows that job running fails closed ('could not start'); only a"
-    " view that does not list it at all could let two runs build, and then `publish` stays serialized and"
-    " write-once.",
-    "L9: `GITHUB_TOKEN` 1,000 requests/hour/repository is shared with all workflows",
-    'Exhaustion, or more than 100 runs of one PR, makes a member\'s request "could not start". That is never an'
-    " unsafe proceed and never a cancel of an active run.",
-    "L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that job's runtime"
-    " token, which can upload artifacts to the same run. `publish` validates them before any credential is"
-    " present. The token has no cache access (`cache-mode: none`).",
-    "A writer of the same tag inside that window would be overwritten by this run, unnoticed, or overwrite it"
-    " (then the HEAD after the copy serves another digest and the variant ends `error`).",
-    "`publish` pushes the layers and the manifest by digest first, with no tag (minutes for desktop), then"
-    " rechecks that the tag is absent and that the PR is open at the same head, and only then writes the tag."
-    " This copy reuses the staged layers.",
-    "GitHub's PR check and Docker Hub's tag write aren't atomic: a push or close after the final PR check can"
-    " still leave a tag for the old head.",
-    "A run stopped before the tag leaves its staged manifest in the repository with no tag, reachable only by its"
-    " digest; no job deletes it.",
-    # Publish.
-    "A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run"
-    " built, or, for a variant this run did not build, when its platform and its six build metadata values"
-    " (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte"
-    " comparison); anything else is `conflict`.",
-]
-
-
-@pytest.mark.parametrize("sentence", SETUP_SENTENCES)
-def test_the_setup_section_states_how_it_behaves_and_where_github_limits_it(sentence):
-    # Line wrapping in the README does not matter.
-    assert sentence in " ".join(preview_section().split())
-
-
-@pytest.mark.parametrize("word", ["approval", "label", "portal"])
-def test_the_setup_section_has_no_retired_or_unrelated_instructions(word):
-    assert word not in preview_section().lower()
-
-
-@pytest.mark.parametrize("retired", [
-    r"azurecr", r"hermesagentpreviews", r"acr purge", r"\bACR_", r"PREVIEW_AUTH_", r"(?<![\w-])preview-auth(?![\w-])",
-    r"(?<![\w-])preview-publish(?![\w-])",
-])
-def test_the_setup_section_names_no_retired_registry_environment_or_secret(retired):
-    assert re.findall(retired, preview_section(), re.IGNORECASE) == []

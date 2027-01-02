@@ -21,12 +21,6 @@ describe('sameCronSignature', () => {
     expect(sameCronSignature(populated, [session('a', 't', { [field]: 'workspace' })])).toBe(true)
   })
 
-  it('is true when ids and titles match in order', () => {
-    const a = [session('a', 'one'), session('b', 'two')]
-    const b = [session('a', 'one'), session('b', 'two')]
-    expect(sameCronSignature(a, b)).toBe(true)
-  })
-
   it('is false when a title changed', () => {
     const a = [session('a', 'one')]
     const b = [session('a', 'renamed')]

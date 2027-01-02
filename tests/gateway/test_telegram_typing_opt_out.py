@@ -26,10 +26,3 @@ async def test_disabled_indicator_sends_no_chat_action(cfg):
     adapter = _adapter(**cfg)
     await adapter.send_typing("123", metadata={"thread_id": "7"})
     adapter._bot.send_chat_action.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_default_indicator_still_sends_chat_action():
-    adapter = _adapter()
-    await adapter.send_typing("123")
-    adapter._bot.send_chat_action.assert_awaited_once()

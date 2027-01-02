@@ -1,6 +1,6 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
+import { onThreadPageScrollRequest, threadScrollEndTolerance } from '@/store/thread-scroll'
 
 import {
   BOTTOM_EDGE_PX,
@@ -9,6 +9,7 @@ import {
   shouldAutoShowNewer,
   TOP_EDGE_PX
 } from './transcript-window'
+import { isScrollbarThumbDragging, markReaderInput, onScrollbarThumbDragEnd } from './use-thread-resize-pin'
 
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
 const SWIPE_INTENT_PX = 24
@@ -146,11 +147,13 @@ export function useTranscriptEdgePaging({
   onNewerRequested
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
+  const pendingEdgeRef = useRef<{ pending: boolean }>({ pending: false })
   const atLiveBottom = isAtBottom && !isHistorical
 
   useEffect(
     () => () => {
       newerRequestRef.current = null
+      pendingEdgeRef.current.pending = false
     },
     [paneVisible, sessionKey]
   )
@@ -223,7 +226,7 @@ export function useTranscriptEdgePaging({
 
         // A no-op PageDown at the live bottom must not escape sticky follow: the
         // browser will clamp the write and emit no scroll event to re-lock it.
-        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el, 1).kind === 'bottom') {
+        if (direction > 0 && !isHistorical && remaining <= threadScrollEndTolerance()) {
           if (!atLiveBottom) {
             requestToLatest()
           }
@@ -233,6 +236,8 @@ export function useTranscriptEdgePaging({
 
         cancelRestoreRef.current?.()
         stopScroll()
+        // The reader paged: the scroll this writes is theirs, not layout.
+        markReaderInput(el, direction < 0 ? 'up' : 'down')
 
         // At the clamped top there will be no native scroll event to trigger
         // the existing automatic "Show earlier" path. Treat PageUp there like
@@ -324,9 +329,15 @@ export function useTranscriptEdgePaging({
       }
     })
 
-    const tryShowEarlier = (wheelDeltaY?: number) => {
+    const tryShowEarlier = (wheelDeltaY?: number): boolean => {
       if (el.hasAttribute('data-timeline-jumping')) {
-        return
+        return false
+      }
+
+      if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
+        pendingEdgeRef.current.pending = true
+
+        return false
       }
 
       if (
@@ -340,11 +351,21 @@ export function useTranscriptEdgePaging({
         })
       ) {
         showEarlier()
+
+        return true
       }
+
+      return false
     }
 
     const tryShowNewer = (wheelDeltaY?: number) => {
       if (el.hasAttribute('data-timeline-jumping')) {
+        return
+      }
+
+      if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
+        pendingEdgeRef.current.pending = true
+
         return
       }
 
@@ -353,7 +374,7 @@ export function useTranscriptEdgePaging({
       // A collapse can clamp a reader to the end. A deliberate downward
       // gesture there emits no scroll event, but should resume follow.
       if (!isHistorical) {
-        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= 1) {
+        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= threadScrollEndTolerance()) {
           requestToLatest()
         }
 
@@ -444,12 +465,29 @@ export function useTranscriptEdgePaging({
       }
     }
 
+    const stopThumbDrag = onScrollbarThumbDragEnd(el, () => {
+      if (!pendingEdgeRef.current.pending) {
+        return
+      }
+
+      pendingEdgeRef.current.pending = false
+
+      if (el.scrollTop <= TOP_EDGE_PX && tryShowEarlier()) {
+        return
+      }
+
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_EDGE_PX) {
+        tryShowNewer()
+      }
+    })
+
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener('touchstart', onTouchStart, { passive: true })
     el.addEventListener('touchmove', onTouchMove, { passive: true })
 
     return () => {
+      stopThumbDrag()
       window.cancelAnimationFrame(seedFrame)
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)

@@ -43,7 +43,7 @@ class _Agent(VisionMessagePrepMixin):
 def _route_caps(monkeypatch):
     monkeypatch.setattr("hermes_cli.config.load_config", dict)
 
-    def decide(kind, provider, model, cfg, *, requested_provider="", api_mode=""):
+    def decide(kind, provider, model, cfg, *, requested_provider="", api_mode="", base_url=None):
         return "native" if model == "gpt-6.3-astra" or kind == "video" else "text"
 
     monkeypatch.setattr(media_input, "decide_media_input_mode", decide)
@@ -105,7 +105,7 @@ def test_audio_too_large_400_retires_and_retries_once():
 
 
 def test_compaction_budget_prices_audio_by_duration():
-    from agent.context_compressor import _estimate_msg_budget_tokens
+    from agent.compaction.context_compressor import _estimate_msg_budget_tokens
 
     # ~600 tokens per minute of audio: an 8-minute clip is thousands of tokens, never ~0.
     assert _estimate_msg_budget_tokens(_clip_turn(1)[0]) >= 4_000

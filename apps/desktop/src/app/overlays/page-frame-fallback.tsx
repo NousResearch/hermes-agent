@@ -1,9 +1,10 @@
-import { useLocation } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { PageHero } from '../redesign/page-hero'
+import { globalSettingsPage, handleSettingsBack } from '../settings/settings-back'
 
 import { type PageFrameKind, PageHeaderSkeleton, usePageFrame } from './page-header-skeleton'
 import { Panel } from './panel'
@@ -24,7 +25,11 @@ export function PageFrameFallback({ frame, onClose }: PageFrameFallbackProps) {
   }
 
   return (
-    <Panel contentClassName={cn('page-frame-fallback page-stage', page.breadcrumb && 'page-frame-breadcrumb')} onClose={onClose}>
+    <Panel
+      contentClassName={cn('page-frame-fallback page-stage', page.breadcrumb && 'page-frame-breadcrumb')}
+      hideClose={frame === 'settings'}
+      onClose={onClose}
+    >
       {page.hero && <PageHero art={page.hero} />}
       <PageHeaderSkeleton frame={page} />
     </Panel>
@@ -33,9 +38,14 @@ export function PageFrameFallback({ frame, onClose }: PageFrameFallbackProps) {
 
 /** The Settings route serves both the global settings and an agent's page. */
 export function SettingsFrameFallback({ onClose }: { onClose: () => void }) {
-  const agent = new URLSearchParams(useLocation().search).has('agentProfile')
+  const location = useLocation()
+  const navigate = useNavigate()
 
-  return <PageFrameFallback frame={agent ? 'agent' : 'settings'} onClose={onClose} />
+  return globalSettingsPage(location.search) ? (
+    <PageFrameFallback frame="settings" onClose={() => handleSettingsBack(navigate, location)} />
+  ) : (
+    <PageFrameFallback frame="agent" onClose={onClose} />
+  )
 }
 
 /** The Agents destination always lands on the full-page Agents list (HADESK-265 §6). */

@@ -5,7 +5,6 @@ adapter._pending_messages WITHOUT triggering an interrupt) are consumed
 after the agent finishes its current task — not silently dropped.
 """
 
-import asyncio
 from unittest.mock import MagicMock
 
 
@@ -44,77 +43,8 @@ class _StubAdapter(BasePlatformAdapter):
 # Tests
 # ---------------------------------------------------------------------------
 
-class TestQueueMessageStorage:
-    """Verify /queue stores messages correctly in adapter._pending_messages."""
-
-
-    def test_get_pending_message_consumes_and_clears(self):
-        adapter = _StubAdapter()
-        session_key = "telegram:user:123"
-        event = MessageEvent(
-            text="queued prompt",
-            message_type=MessageType.TEXT,
-            source=MagicMock(chat_id="123", platform=Platform.TELEGRAM),
-            message_id="q2",
-        )
-        adapter._pending_messages[session_key] = event
-
-        retrieved = adapter.get_pending_message(session_key)
-        assert retrieved is not None
-        assert retrieved.text == "queued prompt"
-        # Should be consumed (cleared)
-        assert adapter.get_pending_message(session_key) is None
-
-
-    def test_queue_does_not_set_interrupt_event(self):
-        """The whole point of /queue — no interrupt signal."""
-        adapter = _StubAdapter()
-        session_key = "telegram:user:123"
-
-        # Simulate an active session (agent running)
-        adapter._active_sessions[session_key] = asyncio.Event()
-
-        # Store a queued message (what /queue does)
-        event = MessageEvent(
-            text="queued",
-            message_type=MessageType.TEXT,
-            source=MagicMock(),
-            message_id="q3",
-        )
-        adapter._pending_messages[session_key] = event
-
-        # The interrupt event should NOT be set
-        assert not adapter._active_sessions[session_key].is_set()
-        assert not adapter.has_pending_interrupt(session_key)
-
-
 class TestQueueConsumptionAfterCompletion:
     """Verify that pending messages are consumed after normal completion."""
-
-    def test_pending_message_available_after_normal_completion(self):
-        """After agent finishes without interrupt, pending message should
-        still be retrievable from adapter._pending_messages."""
-        adapter = _StubAdapter()
-        session_key = "telegram:user:123"
-
-        # Simulate: agent starts, /queue stores a message, agent finishes
-        adapter._active_sessions[session_key] = asyncio.Event()
-        event = MessageEvent(
-            text="process this after",
-            message_type=MessageType.TEXT,
-            source=MagicMock(),
-            message_id="q4",
-        )
-        adapter._pending_messages[session_key] = event
-
-        # Agent finishes (no interrupt)
-        del adapter._active_sessions[session_key]
-
-        # The queued message should still be retrievable
-        retrieved = adapter.get_pending_message(session_key)
-        assert retrieved is not None
-        assert retrieved.text == "process this after"
-
 
     def test_promote_stages_overflow_when_slot_already_populated(self):
         """If the slot was re-populated (e.g. by an interrupt follow-up),

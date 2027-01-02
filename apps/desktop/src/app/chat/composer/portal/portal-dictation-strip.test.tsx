@@ -94,25 +94,6 @@ describe('PortalDictationStrip', () => {
     expect((screen.getByRole('button', { name: 'Cancel dictation' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('fills the strip with the dense 76-bar waveform (Yuna parity)', () => {
-    const view = render(
-      <PortalDictationStrip
-        activity={{ elapsedSeconds: 1, levelStore: atom(0.9), status: 'recording' }}
-        cancel={vi.fn()}
-        onStop={vi.fn()}
-        onStopAndSend={vi.fn()}
-      />,
-      { wrapper }
-    )
-
-    const strip = view.container.querySelector('[data-slot="portal-dictation-strip"]')
-
-    expect(strip?.classList.contains('portal-composer-strip')).toBe(true)
-    expect(view.container.querySelectorAll('.portal-dictation-wave-bar')).toHaveLength(76)
-    // Stop-and-send is the brand-blue circle, not a flat ghost button.
-    expect(screen.getByRole('button', { name: 'Stop and send' }).className).toContain('portal-composer-send')
-  })
-
   it('spans a wide lane with bars instead of leaving its left side empty (#167878)', async () => {
     const contentWidth = 826 // an 838px lane inside its 6px side padding
 
@@ -177,50 +158,24 @@ describe('PortalDictationStrip', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
   })
 
-  it('pins × / lane / timer / ■ / ↑ in place through recording → transcribing', () => {
+  it('keeps every control and the timer, all disabled, through recording → transcribing', () => {
     const levelStore = atom(0.4)
     const props = { cancel: vi.fn(), onStop: vi.fn(), onStopAndSend: vi.fn() }
     const view = render(
       <PortalDictationStrip activity={{ elapsedSeconds: 3, levelStore, status: 'recording' }} {...props} />,
       { wrapper }
     )
-    const strip = view.container.querySelector<HTMLElement>('[data-slot="portal-dictation-strip"]')
+    const names = () => screen.getAllByRole('button').map(button => button.getAttribute('aria-label'))
+    const recording = names()
 
-    expect(strip).toBeTruthy()
-
-    const layout = () => ({
-      buttons: [...strip!.querySelectorAll('button')].map(button => ({
-        className: button.className,
-        disabled: button.disabled,
-        name: button.getAttribute('aria-label')
-      })),
-      laneIndex: [...strip!.children].findIndex(child => child.classList.contains('portal-dictation-lane')),
-      lanes: strip!.querySelectorAll('.portal-dictation-lane').length,
-      timer: strip!.querySelector('[data-slot="portal-dictation-timer"]')?.textContent
-    })
-    const recording = layout()
-
-    // Recording: the waveform IS the flexible lane, not a bare SVG beside the timer.
-    expect(recording.laneIndex).toBeGreaterThan(-1)
-    expect(recording.lanes).toBe(1)
+    expect(recording).toHaveLength(3)
 
     view.rerender(
       <PortalDictationStrip activity={{ elapsedSeconds: 3, levelStore, status: 'transcribing' }} {...props} />
     )
-    const transcribing = layout()
 
-    // Only the lane's content swaps: its box (and therefore the timer and both 36px actions)
-    // keeps the same slot, and every action keeps the exact classes/size it had while recording.
-    expect(transcribing.laneIndex).toBe(recording.laneIndex)
-    expect(transcribing.lanes).toBe(1)
-    expect(transcribing.timer).toBe(recording.timer)
-    expect(transcribing.buttons.map(button => [button.name, button.className])).toEqual(
-      recording.buttons.map(button => [button.name, button.className])
-    )
-    expect(transcribing.buttons).toHaveLength(3)
-    expect(transcribing.buttons.every(button => button.disabled)).toBe(true)
-    expect(
-      strip!.querySelector('[data-slot="portal-dictation-processing"]')?.classList.contains('portal-dictation-lane')
-    ).toBe(true)
+    expect(names()).toEqual(recording)
+    expect(screen.getAllByRole('button').every(button => (button as HTMLButtonElement).disabled)).toBe(true)
+    expect(screen.getByText('0:03')).toBeTruthy()
   })
 })

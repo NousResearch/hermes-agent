@@ -88,13 +88,15 @@ hermes webapp --host 0.0.0.0
 
 Running `hermes webapp register` without a target flag also auto-detects the callback URL from `webapp.public_url`, else a specific `webapp.host`, else this machine's LAN IPv4 address and `webapp.port` (default `9120`).
 
+Sign-in is registered for one address. If your router later gives this machine another one, Nous Portal answers sign-in from other devices with `redirect_uri_mismatch`. `hermes webapp`, `hermes webapp --status`, the gateway log and Desktop's **Web Access** pane then name the old address: run `hermes webapp register --lan` again (or **Stop**, then **Start** in the pane) to register the new one. A DHCP reservation in your router keeps the address from changing. Inside a container Hermes cannot see the address other devices use, so it gives no such warning there.
+
 :::caution[What plain HTTP on another host loses]
-Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features and protect traffic in transit, serve the Webapp over HTTPS using [Tailscale Serve](#example-tailscale-serve), [Cloudflare Tunnel](#example-cloudflare-tunnel), or a TLS reverse proxy (`webapp.public_url`), or reach `127.0.0.1` over an SSH tunnel.
+Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (the terminal's right-click **Paste**, pasting images; **Ctrl+Shift+V** in the terminal still works), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features and protect traffic in transit, serve the Webapp over HTTPS using [Tailscale Serve](#example-tailscale-serve), [Cloudflare Tunnel](#example-cloudflare-tunnel), or a TLS reverse proxy (`webapp.public_url`), or reach `127.0.0.1` over an SSH tunnel.
 :::
 
 ## One owner per Hermes [#one-owner-per-hermes]
 
-Hermes is a personal agent with one owner. Sign-in only decides whether a browser or remote app may open the Webapp; it never creates a second identity. **Everyone who signs in acts as you**: they see and resume the same chats, share the same memory, drive the same agent with the same tools, and get the same terminal on this machine. There are no per-user chat lists, memories, or permissions inside one profile, and none are planned.
+Hermes is a personal agent with one owner. Sign-in only decides whether a browser or remote app may open the Webapp; it never creates a second identity. **Everyone who signs in acts as you**: they see and resume the same chats, share the same memory, drive the same agent with the same tools, and get the same terminal on this machine, running as the OS user the gateway runs as (so never run a gateway that other machines can reach as `root`). There are no per-user chat lists, memories, or permissions inside one profile, and none are planned.
 
 To give several people Hermes, give each person their own:
 
@@ -245,8 +247,8 @@ dashboard:
 | `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | `dashboard.basic_auth.secret` | Token-signing key (32+ random bytes) |
 | `HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS` | `dashboard.basic_auth.session_ttl_seconds` | Access-token lifetime in seconds |
 
-:::caution[Set an explicit `secret` for stable sessions]
-When `secret` is empty, a random per-process key is generated, so **every session is logged out on restart**. `hermes webapp password` generates and saves a persistent `secret` automatically; if configuring via env vars in Docker or systemd, set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a real random value (e.g. `openssl rand -base64 32`) — never a literal unexpanded shell string.
+:::note[Sign-ins survive a restart]
+When `secret` is empty, Hermes generates a signing key once and keeps it in `webapp/basic-auth-key` in its home, so a restart signs nobody out. To sign everyone out, delete that file and restart, or change the password. In Docker the key lives on the `/opt/data` volume. Set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` yourself only when several machines must share one key, to a real random value (e.g. `openssl rand -base64 32`), never a literal unexpanded shell string.
 :::
 
 The `/auth/password-login` endpoint is rate-limited per client IP (default 10 attempts/minute → HTTP `429`) and returns a single generic `401 Invalid credentials` for both unknown users and wrong passwords, preventing username enumeration.
@@ -411,6 +413,10 @@ hermes webapp --host 0.0.0.0 --port 9120 --no-open
 The gateway Webapp reads **`webapp.public_url`** in `config.yaml`. It **never** reads `dashboard.public_url` or `HERMES_DASHBOARD_PUBLIC_URL` — those legacy settings apply only to the deprecated standalone `hermes dashboard` / `hermes serve` process. If you are moving behind a reverse proxy or tunnel, set `webapp.public_url` (or run `hermes webapp register --public-url https://...`, which sets it for you).
 :::
 
+For the standalone `hermes dashboard`, a proxy that rewrites `Host` must set
+`X-Forwarded-Host` (and `X-Forwarded-Proto` when terminating TLS) or you must configure
+`dashboard.public_url` for [browser writes and sign-out](./web-dashboard.md#cookie-writes-behind-a-reverse-proxy).
+
 When `webapp.public_url` is set:
 
 - **Callback URL:** OAuth redirects use `<webapp.public_url>/auth/callback` verbatim (ignoring `X-Forwarded-Prefix`, so path prefixes baked into `webapp.public_url` are never doubled).
@@ -440,6 +446,21 @@ dashboard:
 - **Loopback proxies are trusted automatically.** If nginx, Caddy, or Tailscale Serve runs on the same machine and proxies to `http://127.0.0.1:9120`, you do not need to list `127.0.0.1` in `trusted_proxies`.
 - **Proxies in another container or host** must be listed explicitly by exact IP or a bounded CIDR for a dedicated proxy network. Hermes rejects `*`, `0.0.0.0/0`, and `::/0`.
 - Only trusted peers may supply `X-Forwarded-Proto` (which controls the `Secure` flag on session and PKCE cookies) and `X-Forwarded-For` (used for password-login rate limits, native sign-in caps, and auth audit log IPs). Without a trusted-proxy entry, clients behind that proxy share the proxy's rate-limit bucket and audit entries log the proxy IP.
+
+### `dashboard.hsts`
+
+HSTS (`Strict-Transport-Security`) tells a browser to use only HTTPS for a host name. Hermes does not send it unless you turn it on:
+
+```yaml
+dashboard:
+  hsts: true
+```
+
+With it on, the Webapp listener and `hermes dashboard` add `Strict-Transport-Security: max-age=86400` (one day) to the pages and API responses they serve for a request that arrived over HTTPS, as reported in `X-Forwarded-Proto` by a loopback or `trusted_proxies` TLS terminator behind the sign-in gate. A plain-HTTP response never carries it. Restart the gateway or the dashboard after changing the setting.
+
+- **It covers the host name, not the port.** A browser that received the header refuses plain `http://` for that name on every port until the day is over. Another service reached as `http://<same name>:3000` stops opening in that browser. Turn it on only when everything under that name is served over HTTPS.
+- **Turning it off does not clear browsers.** They keep the rule until it expires, at most a day after the last visit.
+- **Your TLS terminator may already send it.** nginx, Caddy and Cloudflare have their own HSTS setting, and a value sent there needs nothing from Hermes.
 
 ### Example: Tailscale Serve [#example-tailscale-serve]
 
@@ -527,6 +548,10 @@ Every login start, success, failure, session-verify failure, and `peer_control` 
 
 ## Custom providers [#custom-providers]
 
+:::caution[Not covered by the Python SDK yet]
+`hermes_sdk` does not cover `ctx.register_dashboard_auth_provider` yet. The catalog deadline applies to plugins that use it too: starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use the [Python SDK](../../developer-guide/plugins/sdk-guide.md). If your plugin needs this API, [ask for a seam now](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk).
+:::
+
 To plug in a custom OAuth, OIDC, or password identity provider, write a Hermes plugin that registers a `DashboardAuthProvider`:
 
 ```python
@@ -577,12 +602,13 @@ A provider can accept **peer passes** (`supports_peer_pass = True` + `verify_pee
 - Permissions are scoped per route:
   - `agents:message` covers what `hermes peer` uses in the agent's Bot Chat only (health, capabilities, finding/creating/reading Bot Chat, plain/streaming turns, and runs). Turns execute with the agent's tools (terminal included), so a messaging pass lets its holder ask the agent to perform tasks, while overriding model, system prompt, or history requires `agents:control`.
   - `agents:control` includes messaging in any session plus run approvals, clarify/steer/resolve-unknown, session listing/fork/messages/model/rename/delete, scheduled jobs (which keep running after the pass expires), models/skills/toolsets, and chat completions/responses. Only `agents:control` may set or receive `X-Hermes-Session-Key`.
+  - `agents:files` covers `/api/peer/files` only, and `agents:control` does not include it. Paths are relative to the agent's workspace: `GET files/<path>` downloads a file or lists a directory, and `POST` uploads one (multipart field `file`, up to 100 MB). Credential file names such as `.env` and `config.yaml` are refused. The agent may run or follow what is uploaded, so give this permission only to callers you trust with the agent.
 - Every chat turn and run is attributed to the verified pass holder regardless of the request body.
 - Non-allowlisted paths (including `/api/cron/fire`, platform event intake, RoomLink grants, and `/health/detailed`) are never forwarded.
 - A sleeping or restarting gateway returns `503` with `Retry-After`; a request dropped after receipt returns `502 peer_gateway_dropped` with no retry hint.
 - Peer passes are verified independently of `verify_token` and interactive sessions: a peer pass never authorizes other token routes or opens a Webapp session.
-- `GET /api/status` advertises `peer_access` (`1` when a registered provider accepts peer passes, else `0`). Issuers should mint passes only for agents reporting `peer_access >= 1`.
-- Control actions log `peer_control` events to `logs/dashboard-auth.log` and record `peer_principal` on created jobs.
+- `GET /api/status` advertises `peer_access` (`0` when no registered provider accepts peer passes). Issuers should mint passes only for agents reporting `peer_access >= 1`, or `>= 2` for `agents:files`.
+- Control actions log `peer_control` events, and file requests `peer_file` events, to `logs/dashboard-auth.log` and record `peer_principal` on created jobs.
 
 The bundled Nous provider verifies peer passes against the same Portal JWKS and audience, separating scopes cleanly: interactive sign-in requires `agent_dashboard:access` (a Portal token without it, or with no `scope` claim, never opens a Webapp session), while peer passes carry only peer permissions.
 

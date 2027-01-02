@@ -31,10 +31,11 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import redact_phone
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
 from plugins.platforms.signal.attachments import AttachmentStagingError, staged_signal_attachments
+from plugins.platforms.signal.rpc import SIGNAL_MAX_ATTACHMENT_SIZE, post_rpc
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -45,7 +46,6 @@ from utils import TRUTHY_STRINGS
 
 logger = logging.getLogger(__name__)
 
-SIGNAL_MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024  # 100 MB
 MAX_MESSAGE_LENGTH = 8000  # Signal message size limit
 SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
@@ -210,6 +210,10 @@ class SignalAdapter(BasePlatformAdapter):
         self._running = False
         self._last_sse_activity = 0.0
         self._sse_response: Optional[httpx.Response] = None
+        # signal-cli >= 0.14.x tags each SSE event with an ``id:`` and replays the events after a
+        # reconnect's ``Last-Event-ID`` from its in-memory buffer; older daemons send no id.
+        self._last_event_id: Optional[str] = None
+        self._pending_event_id: Optional[str] = None
         self._account_normalized = self.account.strip()
         # Recently sent timestamps filter echo-backs (Note to Self / linked-device sync-sents); LRU + TTL
         # so a pending echo in a chatty group isn't evicted by many outbounds.
@@ -287,6 +291,9 @@ class SignalAdapter(BasePlatformAdapter):
         """Dispatch one SSE line; keepalive comments (":") count as activity so the health monitor stays quiet."""
         if line.startswith(":"):
             self._last_sse_activity = time.time()
+        elif line.startswith("id:"):
+            # The id precedes its data line; it becomes the resume point only once that event ran.
+            self._pending_event_id = line[3:].strip() or None
         elif line.startswith("data:") and (data_str := line[5:].strip()):
             self._last_sse_activity = time.time()
             try:
@@ -295,6 +302,8 @@ class SignalAdapter(BasePlatformAdapter):
                 logger.debug("Signal SSE: invalid JSON: %s", data_str[:100])
             except Exception:
                 logger.exception("Signal SSE: error handling event")
+            if self._pending_event_id:
+                self._last_event_id, self._pending_event_id = self._pending_event_id, None
 
     async def _sse_listener(self) -> None:
         """Listen for SSE events from signal-cli daemon, reconnecting with jittered backoff."""
@@ -303,8 +312,11 @@ class SignalAdapter(BasePlatformAdapter):
         while self._running:
             try:
                 logger.debug("Signal SSE: connecting to %s", url)
-                async with self.client.stream("GET", url, headers={"Accept": "text/event-stream"},
-                                              timeout=None) as response:
+                headers = {"Accept": "text/event-stream"}
+                if self._last_event_id:  # resume: the daemon first replays what arrived while we were away
+                    headers["Last-Event-ID"] = self._last_event_id
+                self._pending_event_id = None  # an id whose data line never arrived is not consumed
+                async with self.client.stream("GET", url, headers=headers, timeout=None) as response:
                     self._sse_response = response
                     backoff = SSE_RETRY_DELAY_INITIAL  # Reset on successful connection
                     self._last_sse_activity = time.time()
@@ -471,7 +483,7 @@ class SignalAdapter(BasePlatformAdapter):
         # the runner applies denial/pairing.
         if attachments_data:
             # source.is_bot (bot_users) so a peer bot gets the gateway's bot verdict (loop-guard cooldown).
-            if self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
+            if await authorization_ready(self) and self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
                 media_urls, media_types = await self._collect_attachments(attachments_data)
             else:
                 logger.debug("Signal: skipping attachments for unauthorized sender %s", redact_phone(sender))
@@ -623,9 +635,7 @@ class SignalAdapter(BasePlatformAdapter):
                    "id": rpc_id if rpc_id is not None else f"{method}_{int(time.time() * 1000)}"}
         fail_level = logging.WARNING if log_failures else logging.DEBUG
         try:
-            resp = await self.client.post(f"{self.http_url}/api/v1/rpc", json=payload, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.json()
+            data = await post_rpc(self.client, self.http_url, payload, timeout)
             if "error" in data:
                 err = data["error"]
                 if raise_on_rate_limit and _is_signal_rate_limit_error(err):
@@ -767,8 +777,10 @@ class SignalAdapter(BasePlatformAdapter):
             recent.popitem(last=False)
 
     def _consume_sent_timestamp(self, ts) -> bool:
-        """Pop a timestamp if it matches one we sent. Returns True on echo."""
-        return bool(ts) and self._recent_sent_timestamps.pop(ts, None) is not None
+        """True for the echo of a message we sent. A replay after a reconnect can bring one back past the
+        recent map's TTL, so the longer-lived sent-message record counts too."""
+        return bool(ts) and (self._recent_sent_timestamps.pop(ts, None) is not None
+                             or str(ts) in self._sent_message_timestamps)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """Typing indicator (called every ~2s by base.py's ``_keep_typing``). Only the first consecutive
@@ -805,7 +817,8 @@ class SignalAdapter(BasePlatformAdapter):
                                    metadata: Optional[dict[str, Any]] = None, human_delay: float = 0.0) -> SendResult:
         """Send a batch of images via chunked Signal RPC calls. Alt texts are dropped (one shared body
         per send); bad images are skipped with a warning; ``human_delay`` is ignored (scheduler paces).
-        Returns success when at least one batch was accepted, so media-only turns report SUCCESS."""
+        A local staging failure stops the send and reports any accepted prefix as partial.
+        Otherwise one accepted batch counts as success for media-only turns."""
         if not images:
             return SendResult(success=False, error="no images to send")
         scheduler = get_scheduler()
@@ -843,7 +856,8 @@ class SignalAdapter(BasePlatformAdapter):
                     delivered = True
             except AttachmentStagingError as exc:
                 logger.error("Signal: attachment staging failed for batch %d/%d", idx, n_batches)
-                return SendResult(success=delivered, error=str(exc))
+                return SendResult(success=False, error=f"Batch {idx}/{n_batches}: {exc}",
+                                  raw_response={"partial_overflow": True} if delivered else None)
         return SendResult(
             success=delivered,
             error=None if delivered else "all Signal attachment batches failed")

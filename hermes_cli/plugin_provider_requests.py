@@ -206,8 +206,8 @@ def _credential_strings(auth_headers: Mapping[str, str]) -> list[str]:
         if name.lower() == "authorization" and value:
             values.add(value)
             values.add(value.split(" ", 1)[-1])
-    forms = {f for v in values for f in (v, _json.dumps(v)[1:-1]) if len(f) >= 8}
-    return sorted(forms, key=len, reverse=True)
+    forms: set[str] = {f for v in values for f in (v, _json.dumps(v)[1:-1]) if len(f) >= 8}
+    return sorted(forms, key=lambda text: len(text), reverse=True)
 
 
 def _scrub(text: str, secrets: list[str]) -> str:
@@ -274,15 +274,24 @@ def credentialed_provider_request(
     message of a request error. A failed Nous refresh is reported by type or known code.
     Hermes's own resolver errors (not signed in, re-login required) are its own text.
     """
-    from hermes_cli.plugin_oauth import _plugin_oauth_spec
-
     plugin_dir = _calling_plugin_dir()
     if plugin_dir is None:
         raise PermissionError("credentialed_provider_request must be called from an installed plugin's code")
+    return plugin_provider_request(plugin_dir, provider, method, url, json=json, headers=headers, timeout=timeout)
+
+
+def plugin_provider_request(
+    plugin_dir: Path, provider: str, method: str, url: str, *, json: Any = None, content: Optional[bytes] = None,
+    headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
+) -> ProviderResponse:
+    """:func:`credentialed_provider_request` for the plugin installed at *plugin_dir*, which the caller
+    identified itself (the SDK binds it at activation)."""
+    from hermes_cli.plugin_oauth import _plugin_oauth_spec
+
     _refuse_unsafe_transport(provider, url)
     # The plugin's own oauth: entry first, so a core provider added later under the same id cannot take it over.
-    spec = _plugin_oauth_spec(plugin_dir, provider)
-    if spec is None:
+    signer = _plugin_oauth_spec(plugin_dir, provider)
+    if signer is None:
         core = _PROVIDERS.get(provider)
         if core is None:
             raise ValueError(f"No signed-in requests for provider {provider!r} (supported: {', '.join(_PROVIDERS)}, "
@@ -292,52 +301,89 @@ def credentialed_provider_request(
                 f"Plugin '{plugin_dir.name}' must declare `requires_auth: [{provider}]` in plugin.yaml")
         core_origins, core_resolve = core
         try:  # reads the auth store: its frames hold the stored tokens
-            spec = (core_origins(), core_resolve)
+            signer = _Signer(core_origins(), core_resolve)
         except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
             raise _detached(exc) from None
-    origins, resolve = spec
-    if url_origin(url) not in origins:
+    return _send_signed(provider, signer, method, url, json=json, content=content, headers=headers, timeout=timeout)
+
+
+@dataclass(frozen=True)
+class _Signer:
+    """The origins a sign-in may reach and how Hermes attaches it. ``resolve(url)`` returns the auth headers
+    and the credential's base URL; ``renew(url, rejected)``, for grants Hermes can refresh, does the same
+    after the API answered 401 to the bearer *rejected*."""
+
+    origins: frozenset
+    resolve: Callable[[str], tuple[dict[str, str], str]]
+    renew: Optional[Callable[[str, str], tuple[dict[str, str], str]]] = None
+
+
+def _attach(request: Any, provider: str, signer: _Signer, url: str, rejected: Optional[str]) -> list[str] | BaseException:
+    """Put the credential on *request* and return its redaction strings, or the refusal to raise instead."""
+    import httpx
+
+    try:
+        if rejected is not None and signer.renew is not None:
+            auth_headers, credential_base = signer.renew(url, rejected)
+        else:
+            auth_headers, credential_base = signer.resolve(url)
+    except httpx.HTTPError as exc:
+        # A resolver's own refresh POST failed. Its request holds the refresh token and its text may
+        # quote the token endpoint's reply, before Hermes knows what to redact: keep only the type.
+        return _http_error(exc, f"Refreshing the {provider} sign-in failed ({type(exc).__name__})")
+    except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
+        return _detached(exc)
+    if url_origin(credential_base) not in signer.origins:
+        # A pooled gateway key belongs to its own host only (#121486).
+        return PermissionError(f"This profile's {provider} credential routes to a custom endpoint; refusing")
+    for name in auth_headers:
+        request.headers.pop(name, None)
+    request.headers.update(auth_headers)
+    return _credential_strings(auth_headers)
+
+
+def _send_signed(
+    provider: str, signer: _Signer, method: str, url: str, *, json: Any = None, content: Optional[bytes] = None,
+    headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
+) -> ProviderResponse:
+    """Send ``method url`` with *signer*'s credential, after the transport and origin checks. A 401 to a
+    renewable grant is sent once more with the renewed bearer; every credential sent is redacted."""
+    _refuse_unsafe_transport(provider, url)
+    if url_origin(url) not in signer.origins:
         raise PermissionError(f"Refusing to send the {provider} sign-in to {url_origin(url)[1] or url!r}")
     import httpx
 
-    # Every error the plugin receives past this point is rebuilt without traceback, chain or request: those
-    # reach the frames and httpx objects that hold the token, refresh token or client secret.
-    refusal: Optional[BaseException] = None
-    # A plaintext request (loopback only, checked above) must reach loopback itself: an environment proxy
-    # would get the bearer in clear text. HTTPS keeps proxy settings; a proxy only tunnels it.
+    # Raise outside the frame that held the signed request and redaction strings.
     plaintext = urlsplit(url).scheme.lower() == "http"
     with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not plaintext) as client:
-        request = client.build_request(method, url, json=json, headers=dict(headers or {}))  # no credential yet
-        try:
-            auth_headers, credential_base = resolve(url)
-        except httpx.HTTPError as exc:
-            # A resolver's own refresh POST failed. Its request holds the refresh token and its text may
-            # quote the token endpoint's reply, before Hermes knows what to redact: keep only the type.
-            refusal = _http_error(exc, f"Refreshing the {provider} sign-in failed ({type(exc).__name__})")
-        except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
-            refusal = _detached(exc)
-        else:
-            if url_origin(credential_base) not in origins:
-                # A pooled gateway key belongs to its own host only (#121486).
-                refusal = PermissionError(
-                    f"This profile's {provider} credential routes to a custom endpoint; refusing")
-            else:
-                for name in auth_headers:
-                    request.headers.pop(name, None)
-                request.headers.update(auth_headers)
-                try:
-                    response = client.send(request)
-                except httpx.HTTPError as exc:
-                    refusal = _http_error(exc, _scrub(str(exc), _credential_strings(auth_headers)))
-                else:
-                    result = _redacted(response, _credential_strings(auth_headers))
-            auth_headers = request = None
-    if refusal is not None:
-        raise refusal
+        result = _send_attempts(client, provider, signer, method, url, json, content, headers)
+    if isinstance(result, BaseException):
+        raise result
     return result
+
+
+def _send_attempts(client: Any, provider: str, signer: _Signer, method: str, url: str, payload: Any,
+                   content: Optional[bytes], headers: Optional[Mapping[str, str]]) -> ProviderResponse | BaseException:
+    import httpx
+
+    secrets: list[str] = []
+    rejected: Optional[str] = None
+    while True:
+        request = client.build_request(method, url, json=payload, content=content, headers=dict(headers or {}))
+        attached = _attach(request, provider, signer, url, rejected)
+        if isinstance(attached, BaseException):
+            return attached
+        secrets = sorted({*secrets, *attached}, key=lambda secret: -len(secret))
+        try:
+            response = client.send(request)
+        except httpx.HTTPError as exc:
+            return _http_error(exc, _scrub(str(exc), secrets))
+        if response.status_code != 401 or signer.renew is None or rejected is not None:
+            return _redacted(response, secrets)
+        rejected = request.headers.get("Authorization", "").removeprefix("Bearer ")
 
 
 __all__ = [
     "ProviderNotSignedIn", "ProviderResponse", "credentialed_provider_request", "declared_auth_providers",
-    "requires_auth_notice",
+    "plugin_provider_request", "requires_auth_notice",
 ]

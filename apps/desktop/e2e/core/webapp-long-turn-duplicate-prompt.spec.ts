@@ -11,9 +11,11 @@ import {
   renderedTranscript,
   send,
   webappLaunchLink,
-  withWebapp
+  withWebapp,
+  type WsRecorder
 } from './harness'
-import { gate } from './provider'
+import { installDuplicateSampler } from './oracle'
+import { gate, type ScriptedProvider } from './provider'
 
 const nonce = Math.random()
   .toString(36)
@@ -88,14 +90,108 @@ async function readJournalHasPrompt(page: Page, sessionId: string, marker: strin
 
 /**
  * The reopened latest page holds only the running turn's `todo_list` calls, which render no row of
- * their own; since 532a8133ae01 a chat run is one row per call instead of a "Used ..." summary, so
- * the painted page reads as its "Show earlier messages" pager plus the turn's live activity row.
+ * their own, so the painted page reads as the turn's live activity row.
  */
 async function expectRunningTurnPainted(page: Page, viewport: Locator): Promise<void> {
-  await expect(viewport.getByRole('button', { name: 'Show earlier messages' })).toBeVisible({ timeout: 30_000 })
   await expect(viewport.locator('[data-slot="aui_turn-activity"][data-state="active"]')).toBeVisible({
     timeout: 30_000
   })
+  await expect(page.locator('[data-slot="composer-root"]').getByRole('button', { name: 'Stop' })).toBeVisible({
+    timeout: 30_000
+  })
+}
+
+/** Run `open` and require that the newest page it reads starts inside the turn, past its prompt. */
+async function opensMidTurn(page: Page, sessionId: string, open: () => Promise<unknown>): Promise<void> {
+  const latestPagePromise = page.waitForResponse(
+    response =>
+      response.status() === 200 &&
+      response.url().includes(`/api/sessions/${encodeURIComponent(sessionId)}/messages?`) &&
+      response.url().includes('order=latest'),
+    { timeout: 60_000 }
+  )
+
+  await open()
+
+  const latestBody = (await (await latestPagePromise).json()) as {
+    messages?: { role?: string }[]
+    pagination?: { has_more?: boolean }
+  }
+
+  expect(latestBody.pagination?.has_more).toBe(true)
+  expect((latestBody.messages ?? []).some(row => row.role === 'user')).toBe(false)
+}
+
+async function expectPromptOnceAtTop(page: Page, marker: string): Promise<void> {
+  await expect.poll(() => userBubbleCount(page, marker), { timeout: 30_000 }).toBeGreaterThanOrEqual(1)
+  expect(await userBubbleCount(page, marker)).toBe(1)
+
+  const { bubbles } = await renderedTranscript(page)
+
+  expect(bubbles.findIndex(bubble => bubble.role === 'user' && bubble.text.includes(marker))).toBe(0)
+}
+
+const isOlderPage = (url: URL) => url.pathname.endsWith('/messages') && url.searchParams.has('before_cursor')
+
+/** No frame this document painted showed the prompt twice. Read it before leaving the document. */
+async function expectNeverDoubled(page: Page, marker: string): Promise<void> {
+  const seen = await page.evaluate(() => {
+    const sampler = (
+      window as Window & { __coreSampler?: { samples: number; violations: { marker: string; text: string }[] } }
+    ).__coreSampler
+
+    return sampler ? { samples: sampler.samples, violations: sampler.violations } : null
+  })
+
+  expect(seen?.samples ?? 0, 'the duplicate sampler never ran').toBeGreaterThan(0)
+  expect(seen?.violations.filter(violation => violation.marker === marker)).toEqual([])
+}
+
+/** Every older page fails, so the chat's own read of the prompt (#175109) brings nothing and the button has to. */
+async function promptComesBackByButton(
+  page: Page,
+  viewport: Locator,
+  sessionId: string,
+  marker: string,
+  open: () => Promise<unknown>
+): Promise<void> {
+  let refused = 0
+
+  await page.route(isOlderPage, route => {
+    refused += 1
+
+    return route.abort()
+  })
+  await opensMidTurn(page, sessionId, open)
+  await expectRunningTurnPainted(page, viewport)
+  await expect(viewport.getByRole('button', { name: 'Show earlier messages' })).toBeVisible({ timeout: 30_000 })
+  await expect.poll(() => refused, { timeout: 30_000 }).toBeGreaterThan(0)
+  expect(await userBubbleCount(page, marker)).toBe(0)
+
+  await page.unroute(isOlderPage)
+  await backfillToPrompt(page, sessionId, marker)
+  await expectPromptOnceAtTop(page, marker)
+  await expectNeverDoubled(page, marker)
+}
+
+/** Nobody presses anything: the chat reads the older page itself. */
+async function promptComesBackByItself(
+  page: Page,
+  viewport: Locator,
+  sessionId: string,
+  marker: string,
+  open: () => Promise<unknown>
+): Promise<void> {
+  const olderPage = page.waitForResponse(
+    response => response.status() === 200 && isOlderPage(new URL(response.url())),
+    { timeout: 90_000 }
+  )
+
+  await opensMidTurn(page, sessionId, open)
+  await olderPage
+  await expectPromptOnceAtTop(page, marker)
+  await expectRunningTurnPainted(page, viewport)
+  await expectNeverDoubled(page, marker)
 }
 
 async function backfillToPrompt(page: Page, sessionId: string, marker: string): Promise<void> {
@@ -133,10 +229,66 @@ async function backfillToPrompt(page: Page, sessionId: string, marker: string): 
   await expect.poll(() => userBubbleCount(page, marker), { timeout: 15_000 }).toBeGreaterThanOrEqual(1)
 }
 
+interface LongTurn {
+  n: number
+  tag: string
+  hold: ReturnType<typeof gate>
+}
+
+/** A new chat whose one turn outgrows a page and is still running. Returns its session id. */
+async function startLongTurn(
+  {
+    page,
+    provider,
+    sandbox,
+    viewport,
+    ws
+  }: {
+    page: Page
+    provider: ScriptedProvider
+    sandbox: CoreSandbox
+    viewport: Locator
+    ws: WsRecorder
+  },
+  { hold, n, tag }: LongTurn
+): Promise<string> {
+  await page.evaluate(() => {
+    window.location.hash = '#/'
+  })
+  await expect(composer(page)).toBeVisible({ timeout: 30_000 })
+
+  provider.script(U(n), [
+    ...Array.from({ length: TOOL_ROUNDS }, (_, k) => ({
+      text: [''],
+      toolCalls: todos(`${tag}-r${k}`, CALLS_PER_ROUND)
+    })),
+    { text: [`${A(n)} `, `${tag} `, 'turn ', 'complete'], holdAfterFirstChunk: hold }
+  ])
+
+  await send(page, `${U(n)} audit ${tag} release pipeline`, 'Enter', ws)
+  await provider.streamStarted(U(n), TOOL_ROUNDS)
+  const sessionId = await currentSessionId(page)
+
+  await expect
+    .poll(() => sessionRowCount(sandbox, sessionId), { timeout: 60_000 })
+    .toBeGreaterThanOrEqual(MIN_TURN_ROWS)
+  await expect(viewport).toContainText(A(n), { timeout: 30_000 })
+
+  return sessionId
+}
+
+async function finishLongTurn(page: Page, viewport: Locator, { hold, n, tag }: LongTurn): Promise<void> {
+  hold.open()
+  await expect(viewport).toContainText(`${tag} turn complete`, { timeout: 60_000 })
+  expect(await userBubbleCount(page, U(n))).toBe(1)
+  await expectNeverDoubled(page, U(n))
+}
+
 test('a single running turn exceeding one page never duplicates its user prompt on reopen, reload, or backfill', async () => {
   test.setTimeout(480_000)
-  const warmHold = gate()
-  const coldHold = gate()
+  const pressed: LongTurn = { n: 1, tag: 'pressed', hold: gate() }
+  const untouched: LongTurn = { n: 2, tag: 'untouched', hold: gate() }
+  const cold: LongTurn = { n: 3, tag: 'cold', hold: gate() }
 
   await withWebapp('webapp-long-turn-dup', async (sandbox, provider, browser) => {
     try {
@@ -144,136 +296,58 @@ test('a single running turn exceeding one page never duplicates its user prompt 
       const page = await context.newPage()
       const ws = recordWebSockets(page)
       const viewport = page.locator('[data-slot="aui_thread-viewport"]').filter({ visible: true }).first()
+      const chat = { page, provider, sandbox, viewport, ws }
 
-      await page.goto(webappLaunchLink(sandbox))
-      await expect(composer(page)).toBeVisible({ timeout: 180_000 })
-
-      await test.step('warm switch away/back and backfill on a >120-row running turn draw the prompt once', async () => {
-        provider.script(U(1), [
-          ...Array.from({ length: TOOL_ROUNDS }, (_, k) => ({
-            text: [''],
-            toolCalls: todos(`warm-r${k}`, CALLS_PER_ROUND)
-          })),
-          { text: [`${A(1)} `, 'warm ', 'turn ', 'complete'], holdAfterFirstChunk: warmHold }
-        ])
-
-        await send(page, `${U(1)} audit warm release pipeline`, 'Enter', ws)
-        await provider.streamStarted(U(1), TOOL_ROUNDS)
-        const sessionId = await currentSessionId(page)
-
-        await expect.poll(() => sessionRowCount(sandbox, sessionId), { timeout: 60_000 }).toBeGreaterThanOrEqual(
-          MIN_TURN_ROWS
-        )
-        await expect(viewport).toContainText(A(1), { timeout: 30_000 })
-
+      const switchAwayAndBack = async (sessionId: string, marker: string) => {
         await page.evaluate(() => {
           window.location.hash = '#/'
         })
-        await expect(viewport).not.toContainText(U(1))
-
-        const encodedId = encodeURIComponent(sessionId)
-        const latestPagePromise = page.waitForResponse(
-          response =>
-            response.status() === 200 &&
-            response.url().includes(`/api/sessions/${encodedId}/messages?`) &&
-            response.url().includes('order=latest'),
-          { timeout: 30_000 }
-        )
-
+        await expect(viewport).not.toContainText(marker)
         await page.evaluate(id => {
           window.location.hash = `#/${encodeURIComponent(id)}`
         }, sessionId)
+      }
 
-        const latestResp = await latestPagePromise
-        const latestBody = (await latestResp.json()) as {
-          messages?: { role?: string }[]
-          pagination?: { has_more?: boolean }
-        }
+      const reload = async () => {
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await installDuplicateSampler(page)
+        await expect(composer(page)).toBeVisible({ timeout: 180_000 })
+      }
 
-        expect(latestBody.pagination?.has_more).toBe(true)
-        expect((latestBody.messages ?? []).some(row => row.role === 'user')).toBe(false)
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 180_000 })
+      await installDuplicateSampler(page)
 
-        await expectRunningTurnPainted(page, viewport)
-        await expect(page.locator('[data-slot="composer-root"]').getByRole('button', { name: 'Stop' })).toBeVisible({
-          timeout: 30_000
-        })
-        expect(await userBubbleCount(page, U(1))).toBe(0)
-        await backfillToPrompt(page, sessionId, U(1))
-        expect(await userBubbleCount(page, U(1))).toBe(1)
+      // A chat each: a prompt one of them brought back stays in memory and would answer for the other.
+      await test.step('switch away and back: the button draws the prompt once', async () => {
+        const sessionId = await startLongTurn(chat, pressed)
+        const open = () => switchAwayAndBack(sessionId, U(pressed.n))
 
-        const { bubbles } = await renderedTranscript(page)
-
-        expect(bubbles.findIndex(bubble => bubble.role === 'user' && bubble.text.includes(U(1)))).toBe(0)
-
-        warmHold.open()
-        await expect(viewport).toContainText('warm turn complete', { timeout: 60_000 })
-        expect(await userBubbleCount(page, U(1))).toBe(1)
+        await promptComesBackByButton(page, viewport, sessionId, U(pressed.n), open)
+        await finishLongTurn(page, viewport, pressed)
       })
 
-      await test.step('cold reload with in-flight journal and backfill on a >120-row running turn draw the prompt once', async () => {
-        await page.evaluate(() => {
-          window.location.hash = '#/'
-        })
-        await expect(composer(page)).toBeVisible({ timeout: 30_000 })
+      await test.step('switch away and back: the chat draws the prompt once by itself', async () => {
+        const sessionId = await startLongTurn(chat, untouched)
+        const open = () => switchAwayAndBack(sessionId, U(untouched.n))
 
-        provider.script(U(2), [
-          ...Array.from({ length: TOOL_ROUNDS }, (_, k) => ({
-            text: [''],
-            toolCalls: todos(`cold-r${k}`, CALLS_PER_ROUND)
-          })),
-          { text: [`${A(2)} `, 'cold ', 'turn ', 'complete'], holdAfterFirstChunk: coldHold }
-        ])
+        await promptComesBackByItself(page, viewport, sessionId, U(untouched.n), open)
+        await finishLongTurn(page, viewport, untouched)
+      })
 
-        await send(page, `${U(2)} audit cold release pipeline`, 'Enter', ws)
-        await provider.streamStarted(U(2), TOOL_ROUNDS)
-        const sessionId = await currentSessionId(page)
+      await test.step('reload with an in-flight journal: the prompt is drawn once either way', async () => {
+        const sessionId = await startLongTurn(chat, cold)
+        const marker = U(cold.n)
 
-        await expect.poll(() => sessionRowCount(sandbox, sessionId), { timeout: 60_000 }).toBeGreaterThanOrEqual(
-          MIN_TURN_ROWS
-        )
-        await expect(viewport).toContainText(A(2), { timeout: 30_000 })
-        await expect.poll(() => readJournalHasPrompt(page, sessionId, U(2)), { timeout: 30_000 }).toBe(true)
-
-        const encodedId = encodeURIComponent(sessionId)
-        const latestPagePromise = page.waitForResponse(
-          response =>
-            response.status() === 200 &&
-            response.url().includes(`/api/sessions/${encodedId}/messages?`) &&
-            response.url().includes('order=latest'),
-          { timeout: 60_000 }
-        )
-
-        await page.reload()
-        await expect(composer(page)).toBeVisible({ timeout: 180_000 })
-
-        const latestResp = await latestPagePromise
-        const latestBody = (await latestResp.json()) as {
-          messages?: { role?: string }[]
-          pagination?: { has_more?: boolean }
-        }
-
-        expect(latestBody.pagination?.has_more).toBe(true)
-        expect((latestBody.messages ?? []).some(row => row.role === 'user')).toBe(false)
-
-        await expectRunningTurnPainted(page, viewport)
-        await expect(page.locator('[data-slot="composer-root"]').getByRole('button', { name: 'Stop' })).toBeVisible({
-          timeout: 30_000
-        })
-        expect(await userBubbleCount(page, U(2))).toBe(0)
-        await backfillToPrompt(page, sessionId, U(2))
-        expect(await userBubbleCount(page, U(2))).toBe(1)
-
-        const { bubbles } = await renderedTranscript(page)
-
-        expect(bubbles.findIndex(bubble => bubble.role === 'user' && bubble.text.includes(U(2)))).toBe(0)
-
-        coldHold.open()
-        await expect(viewport).toContainText('cold turn complete', { timeout: 60_000 })
-        expect(await userBubbleCount(page, U(2))).toBe(1)
+        await expect.poll(() => readJournalHasPrompt(page, sessionId, marker), { timeout: 30_000 }).toBe(true)
+        await promptComesBackByButton(page, viewport, sessionId, marker, reload)
+        await promptComesBackByItself(page, viewport, sessionId, marker, reload)
+        await finishLongTurn(page, viewport, cold)
       })
     } finally {
-      warmHold.open()
-      coldHold.open()
+      for (const { hold } of [pressed, untouched, cold]) {
+        hold.open()
+      }
     }
   })
 })

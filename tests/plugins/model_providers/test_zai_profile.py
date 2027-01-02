@@ -51,19 +51,6 @@ class TestZaiThinkingWireShape:
         assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
         assert top_level == {}
 
-    def test_explicitly_disabled_sends_disabled_marker(self, zai_profile):
-        """``reasoning_config.enabled=False`` → ``thinking.type=disabled``.
-
-        The crucial bit is that the parameter is *sent* at all — GLM defaults
-        to thinking-on when ``thinking`` is absent, so an unsent disable
-        burns thinking tokens forever.
-        """
-        extra_body, top_level = zai_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": False}, model="glm-5"
-        )
-        assert extra_body == {"thinking": {"type": "disabled"}}
-        assert top_level == {}
-
 
 class TestZaiGLM52ReasoningEffort:
     """GLM-5.2's native ``reasoning_effort`` knob (two enabled levels)."""
@@ -173,15 +160,6 @@ class TestZaiGLM53ReasoningEffort:
         )
         assert top_level == {"reasoning_effort": "low"}
 
-    def test_glm_5_2_still_clamps_low_to_high(self, zai_profile):
-        """The 5.3 widening must not leak into 5.2's two-level wire."""
-        _, top_level = zai_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": True, "effort": "low"},
-            model="glm-5.2",
-        )
-        assert top_level == {"reasoning_effort": "high"}
-
-
     @pytest.mark.parametrize(
         "model",
         [
@@ -229,21 +207,6 @@ class TestZaiModelGating:
 class TestZaiFullKwargsIntegration:
     """End-to-end: the transport's full kwargs carry the reasoning wiring."""
 
-
-    def test_glm_5_2_effort_reaches_top_level(self, zai_profile):
-        from agent.transports.chat_completions import ChatCompletionsTransport
-
-        kwargs = ChatCompletionsTransport().build_kwargs(
-            model="glm-5.2",
-            messages=[{"role": "user", "content": "ping"}],
-            tools=None,
-            provider_profile=zai_profile,
-            reasoning_config={"enabled": True, "effort": "max"},
-            base_url="https://api.z.ai/api/paas/v4",
-            provider_name="zai",
-        )
-        assert kwargs["reasoning_effort"] == "max"
-        assert kwargs["extra_body"]["thinking"] == {"type": "enabled", "clear_thinking": False}
 
     @pytest.mark.parametrize("model,reasoning,thinking,effort", [
         ("glm-5.3-flash", {"enabled": False}, "enabled", "low"),

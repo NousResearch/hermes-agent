@@ -225,6 +225,13 @@ def _catalog_skills(cat: _Catalog, skills: dict[str, dict], module_loader) -> st
     return "; ".join(filter(None, map(collision_note, names)))
 
 
+def _revoked_skill_notices(live: set[str], module_loader) -> dict[str, str]:
+    """``{"/command": reason}`` for revoked installed skills whose command nothing *live*, nor a bundle, owns."""
+    taken = live | set(module_loader("agent.skill_bundles").get_skill_bundles())
+    notices = module_loader("agent.skill_commands").revoked_command_notices()
+    return {name: notice for name, notice in notices.items() if name not in taken}
+
+
 _CATALOG_REVALIDATE_FLOOR_S = 2.0
 _MAX_CATALOG_SCOPES = 64
 _CATALOG_LOCK = threading.Lock()
@@ -365,6 +372,22 @@ def _copy_catalog(payload: dict) -> dict:
     }
 
 
+def standalone_desktop_catalog(payload: dict) -> dict:
+    """The in-process dispatcher's catalog copy (standalone ``hermes serve`` with
+    ``dashboard.sessions: legacy``, TUI/Ink, ACP): its ``slash.exec`` runs a command family itself
+    — the classic CLI's worker — so a registry-declared bare-only Desktop scope does not apply
+    there (``desktop_bare_only`` in ``hermes_cli/commands.py``). The shared gateway answers
+    through ``gateway/session_discovery.py`` with the shipped shape. Rewrites the returned copy
+    only: the cached payload keeps the shared-gateway metadata."""
+    from hermes_cli.commands import infer_argument_mode, resolve_command
+    for key, meta in payload["commands"].items():
+        if not meta.pop("desktop_bare_only", False):
+            continue
+        command = resolve_command(key.lstrip("/"))
+        meta["argument_mode"] = infer_argument_mode(command) if command is not None else None
+    return payload
+
+
 def _lookup_catalog_entry(scope_key: tuple) -> _CatalogCacheEntry | None:
     with _CATALOG_LOCK:
         entry = _CATALOG_CACHE.get(scope_key)
@@ -418,9 +441,11 @@ def _build_command_catalog(load_cfg, module_loader) -> tuple[dict, bool]:
         logger.debug("plugin command discovery failed", exc_info=True)
         plugin_error = str(e) or type(e).__name__
         warning = warning or f"plugin command discovery unavailable: {e}"
+    revoked: dict[str, str] = {}
     try:
         collision_note = _catalog_skills(cat, skills, module_loader)  # always runs: skills must list even when a loader failed
         warning = warning or collision_note
+        revoked = _revoked_skill_notices({*cat.canon, *skills}, module_loader)
     except Exception as e:
         loader_failed = True
         logger.debug("skill discovery failed", exc_info=True)
@@ -432,8 +457,9 @@ def _build_command_catalog(load_cfg, module_loader) -> tuple[dict, bool]:
         "categories": [{"name": c, "pairs": rows} for c, rows in cat.cat_map.items()],
         "skills": skills, "skill_count": len(skills), "warning": warning, "plugin_discovery_error": plugin_error,
         "plugin_commands": cat.plugin_commands, "plugin_busy_commands": cat.plugin_busy_commands,
-        # ``/old`` -> rendered rename notice: clients answer these before alias or fuzzy matching.
-        "retired": module_loader("hermes_cli.commands").retired_command_notices()}
+        # ``/old`` -> rendered rename notice: clients answer these before alias or fuzzy matching. A revoked
+        # skill's command answers its reason the same way, so it never widens into another command.
+        "retired": {**revoked, **module_loader("hermes_cli.commands").retired_command_notices()}}
     return payload, loader_failed
 
 

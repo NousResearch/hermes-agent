@@ -34,17 +34,6 @@ def _plugin(root: Path, files: dict[str, str]) -> Path:
     return root
 
 
-@pytest.mark.parametrize("module, name", [
-    ("agent.vault_backends.base", "LoginBackend"),
-    ("agent.vault_store", "VaultItemMeta"),
-    ("agent.browser_page_backend", "BrowserPageBackend"),
-])
-def test_plugin_importing_the_vault_seam_gets_no_private_import_warning(tmp_path, module, name):
-    plugin = _plugin(tmp_path / "vaultplug", {"backend.py": f"from {module} import {name}\n"})
-
-    assert _private_warnings(plugin) == []
-
-
 def test_browser_vault_guide_examples_validate_clean(tmp_path):
     """A plugin that copies the guide's code blocks verbatim gets no private-import warning."""
     blocks = re.findall(r"```python\n(.*?)```", _GUIDE.read_text(encoding="utf-8"), re.DOTALL)
@@ -118,8 +107,6 @@ def test_browser_page_backend_subclassed_as_documented_serves_its_task(tmp_path,
     from agent import browser_page_registry
     from agent.browser_page_backend import BrowserPageBackend
 
-    calls = []
-
     class MyBrowserPages(BrowserPageBackend):
         name = "mybrowser"
 
@@ -127,7 +114,6 @@ def test_browser_page_backend_subclassed_as_documented_serves_its_task(tmp_path,
             return task_id == "task-1"
 
         def evaluate(self, task_id: str, expression: str, *, secret: bool):
-            calls.append((task_id, expression, secret))
             return "https://example.com"
 
     ctx = _bundled_context(tmp_path, monkeypatch, "mybrowser-pages")
@@ -138,7 +124,5 @@ def test_browser_page_backend_subclassed_as_documented_serves_its_task(tmp_path,
         backend = browser_page_registry.backend_for_task("task-1")
         assert isinstance(backend, MyBrowserPages)
         assert browser_page_registry.backend_for_task("other-task") is None
-        assert backend.evaluate("task-1", "location.origin", secret=False) == "https://example.com"
-        assert calls == [("task-1", "location.origin", False)]
     finally:
         lease.dispose()

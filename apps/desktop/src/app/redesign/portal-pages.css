@@ -48,6 +48,16 @@
   scrollbar-gutter: stable both-edges;
 }
 
+/* Narrow windows cannot spare a 14px blank scrollbar reservation on the leading edge — keeping it
+   pushes Library and Routines titles 14px past the 16px compact menu glyph. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-page-surface] .page-stage[data-scrolls] {
+    --page-stage-scrollbar: 0px;
+
+    scrollbar-gutter: auto;
+  }
+}
+
 @media (min-width: 1024px) {
   /* Wide (breakpoints.ts): below it the panel is a sheet over the page, not a column beside it. */
   :where(:root[data-shell='portal']) [data-page-surface] .page-stage:has(> .page-sidebar-panel) {

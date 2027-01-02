@@ -126,8 +126,8 @@ def test_home_cli_files_are_not_reply_attachments(tmp_path, monkeypatch, strict)
     monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: strict)
     names = (".claude.json", ".claude/.credentials.json", ".codex/auth.json", "report.json")
     files = [_fixture(home / name) for name in names]
-    paths, _ = BasePlatformAdapter.extract_local_files("\n".join(f"~/{name}" for name in names))
-    assert len(paths) == len(files)
+    paths, text = BasePlatformAdapter.extract_local_files("\n".join(f"~/{name}" for name in names))
+    assert text.split() == [f"~/{name}" for name in names[:-1]]  # a refused path stays readable in the reply
     assert BasePlatformAdapter.filter_local_delivery_paths(paths) == [str(Path(files[-1]).resolve())]
 
 

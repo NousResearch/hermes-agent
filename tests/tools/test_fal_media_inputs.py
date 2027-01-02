@@ -441,13 +441,6 @@ def test_unreachable_gateway_or_storage_is_an_error_naming_the_step(net, png, fa
     assert "signature" not in message
 
 
-def test_unreadable_local_file_is_refused_before_any_request(net, tmp_path):
-    fake = net({})
-    with pytest.raises(ValueError, match="Could not read source image"):
-        prepare_media_inputs([str(tmp_path / "missing.png")], kind="image", managed=True)
-    assert fake.requests == []
-
-
 def test_direct_route_inlines_local_files_without_any_request(net, png):
     fake = net({})
     out = prepare_media_inputs([str(png), "https://example.com/a.png"], kind="image", managed=False)

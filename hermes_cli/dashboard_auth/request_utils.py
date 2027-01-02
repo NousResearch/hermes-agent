@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from hermes_cli.dashboard_auth.base import ProviderError, Session, TokenPrincipal
 from hermes_cli.dashboard_auth.registry import ProviderEntry, list_session_entries
+from hermes_cli.web_server_surface import surface
 
 # Paths a post-login redirect must never land on: the auth flow itself (would loop) and any
 # ``/api/*`` target (raw JSON in the address bar, indistinguishable from a weaponised redirect).
@@ -54,21 +55,12 @@ def _http_origin(value: str) -> tuple[str, str, int] | None:
 
 
 def cookie_origin_is_allowed(request: Request) -> bool:
-    """Cookie writes must come from the listener's own origin, not just its site. The gate asks
-    only where the surface policy says so (``SurfacePolicy.own_origin_cookie_writes``: the
-    gateway's Webapp); elsewhere the gate refuses only writes the browser marks as another page's.
+    """Cookie writes must come from the listener's own origin, not just its site.
 
-    ``SameSite=Lax`` keeps cross-site pages from sending the session cookies but
-    still admits same-site siblings (another port or subdomain). A write without
-    Origin passes only in a shape no page can produce (native Desktop's own
-    requests), and only after the Host guard. With an Origin, the browser's
-    ``Sec-Fetch-Site`` verdict decides when present: pages cannot set it, and the
-    browser computes it against the URL it actually addressed, so it stays right
-    behind a TLS-terminating or Host-rewriting proxy where this server's view of
-    its own URL differs. Only a browser without Fetch Metadata falls back to
-    comparing Origin with the OAuth public-URL authority, otherwise the request's
-    Host and ASGI scheme (uvicorn applies *trusted* proxy headers). Never trust
-    raw forwarded headers here or reuse WS's opaque/non-HTTP Origin exemption.
+    SameSite still admits siblings. Native Desktop sends no Origin; allow its header
+    shapes only after the Host check. The Webapp trusts the browser's same-origin
+    verdict behind proxies. The standalone dashboard also compares the external
+    URL, even with Fetch Metadata, and supports proxies that rewrite Host.
     """
     from hermes_cli.dashboard_auth.prefix import resolve_public_url
     from hermes_cli.web_server import _is_accepted_host
@@ -89,8 +81,23 @@ def cookie_origin_is_allowed(request: Request) -> bool:
     origin = _http_origin(origins[0]) if len(origins) == 1 else None
     if origin is None:
         return False
+    if fetch_sites and fetch_sites != ["same-origin"]:
+        return False
+    if surface(request.app.state) == "dashboard":
+        public_url = resolve_public_url(request.app.state)
+        if public_url:
+            target = urlsplit(public_url)
+            return origin == _http_origin(f"{target.scheme}://{target.netloc}")
+        host = request.headers.get("x-forwarded-host")
+        scheme = request.url.scheme
+        if host is not None:
+            host = host.partition(",")[0].strip()
+            scheme = request.headers.get("x-forwarded-proto", scheme).partition(",")[0].strip()
+        else:
+            host = request.headers.get("host", "")
+        return origin == _http_origin(f"{scheme}://{host}")
     if fetch_sites:
-        return fetch_sites == ["same-origin"]
+        return True
     target = urlsplit(resolve_public_url(request.app.state) or str(request.url))
     return origin == _http_origin(f"{target.scheme}://{target.netloc}")
 

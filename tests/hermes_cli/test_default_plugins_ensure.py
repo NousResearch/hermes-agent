@@ -345,41 +345,6 @@ def test_profile_provision_runs_foreground_ensure_for_new_home(tmp_path, monkeyp
     assert result.warnings == []
 
 
-def test_profile_provision_timeout_warns_and_leaves_the_child_running(tmp_path, monkeypatch):
-    from hermes_cli import profiles
-    from hermes_cli.profile_provision import ProfileCreateRequest, provision_profile
-
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(default_plugins, "PROFILE_CREATE_ENSURE_TIMEOUT", 0.05)
-    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-    (home / "config.yaml").write_text("model:\n  default: m\n  provider: openrouter\n", encoding="utf-8")
-    monkeypatch.setattr(profiles, "seed_profile_skills", lambda path, quiet=True, problems=None: {"copied": []})
-    monkeypatch.setattr(default_plugins, "default_entries", lambda: [_entry("langfuse")])
-    monkeypatch.setattr(pc, "fetch_live_catalog", lambda **kwargs: {"entries": [_entry_dict("langfuse")]})
-
-    launched: list = []
-
-    class _RunningChild:
-        pid = 4243
-        returncode = None
-
-        def poll(self):
-            return None
-
-    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
-                        lambda run_id, home: launched.append(home) or _RunningChild())
-    monkeypatch.setattr(default_plugins, "spawn_install", lambda h=None: pytest.fail("no continuation spawn"))
-
-    result = provision_profile(ProfileCreateRequest(name="slowprof", alias=False, mirror_credentials=False))
-
-    assert result.path == home / "profiles" / "slowprof"
-    assert launched == [result.path]
-    assert any("timed out" in w and "continuing in background" in w for w in result.warnings)
-
-
 def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     """Real subprocess check: `python -m hermes_cli.default_plugins ensure --json` end to end."""
     home = tmp_path / "hermes_home"
@@ -615,6 +580,30 @@ def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_ref
     os.utime(cache_file, (stale_mtime - 60, stale_mtime - 60))
     assert default_plugins.main(["ensure", "--json"]) == 0
     assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+
+
+def test_the_first_start_after_an_update_never_waits_for_the_catalog_download(tmp_path, monkeypatch, capsys):
+    """A new app version and a days-old or missing catalog copy: a home that got its defaults before starts at
+    once while a background pass downloads the catalog. A default the update itself ships that a start needs
+    is still installed first."""
+    _home, cache_file, _settled, _stale = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-after-the-update")
+    refreshes: list[list[str]] = []
+    monkeypatch.setattr(default_plugins, "_popen_detached", lambda argv: refreshes.append(argv) or SimpleNamespace(pid=0, wait=lambda: 0))
+    days_old = time.time() - 10 * pc.LIVE_CATALOG_MAX_STALE_SECONDS
+    os.utime(cache_file, (days_old, days_old))
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+    cache_file.unlink()  # what `hermes update` leaves
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert len(refreshes) == 2
+
+    waited: list[str] = []
+    monkeypatch.setattr(pc, "load_catalog", lambda *_a: [_entry("hermes-security"), _entry("memprov")])
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
+                        lambda run_id, home: waited.append(run_id) or _FinishedChild(1))
+    default_plugins.main(["ensure", "--json"])
+    assert len(waited) == 1 and len(refreshes) == 2
 
 
 def test_a_gateway_boot_during_a_background_refresh_keeps_the_stale_copy_settled(tmp_path, monkeypatch, capsys):

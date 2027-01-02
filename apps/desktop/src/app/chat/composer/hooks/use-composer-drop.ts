@@ -1,12 +1,14 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { type DragEvent as ReactDragEvent, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 
+import { draftTarget, dropLibraryPicks, type LibraryPick } from '@/app/library/library-attach'
+import { libraryDrag } from '@/app/library/library-drag'
 import { connectionAuthorityKey } from '@/app/session/hooks/use-prompt-actions/submission-destination'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $activeGatewayRoute } from '@/store/gateway'
 import { notify } from '@/store/notifications'
-import { $connection, $terminalBackend } from '@/store/session'
+import { $connection, $selectedStoredSessionId, $terminalBackend } from '@/store/session'
 import { isSessionRemote } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { windowProfileOverride } from '@/store/windows'
@@ -24,8 +26,18 @@ import { dragHasAttachments, droppedFileInlineRefs, type InlineRefInput } from '
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
+const carriesAttachments = (transfer: DataTransfer) =>
+  Boolean(libraryDrag(transfer)) || dragHasAttachments(transfer, HERMES_PATHS_MIME)
+
+function droppedCandidates(transfer: DataTransfer): DroppedFile[] {
+  const library = libraryDrag(transfer)
+
+  return library ? [{ library, path: '' }] : extractDroppedFiles(transfer)
+}
+
 interface UseComposerDropArgs {
   cwd: ChatBarProps['cwd']
+  fileGeneration?: { current: { pendingPastes: number } }
   inputDisabled: boolean
   insertInlineRefs: (refs: InlineRefInput[]) => boolean
   onAttachDroppedItems: ChatBarProps['onAttachDroppedItems']
@@ -45,6 +57,7 @@ interface UseComposerDropArgs {
  */
 export function useComposerDrop({
   cwd,
+  fileGeneration,
   inputDisabled,
   insertInlineRefs,
   onAttachDroppedItems,
@@ -57,10 +70,11 @@ export function useComposerDrop({
   const [dragActive, setDragActive] = useState(false)
   const dragDepthRef = useRef(0)
   const surfaceId = useComposerSurfaceId()
-  const { connectionId, profile } = useComposerScope()
+  const { attachments, connectionId, profile, target } = useComposerScope()
   const { t } = useI18n()
   const portal = usePortalShell()
-  const generation = useRef({ pendingPastes: 0 })
+  const ownGeneration = useRef({ pendingPastes: 0 })
+  const generation = fileGeneration ?? ownGeneration
 
   // File reads can span a chat, profile or queued draft change, including A → B → A.
   useLayoutEffect(() => {
@@ -80,7 +94,7 @@ export function useComposerDrop({
       offRoute()
       invalidate()
     }
-  }, [sessionKey, queueEntryId, connectionId, profile])
+  }, [sessionKey, queueEntryId, connectionId, profile, generation])
 
   const resetDragState = () => {
     dragDepthRef.current = 0
@@ -98,7 +112,7 @@ export function useComposerDrop({
   })
 
   const handleDragEnter = (event: ReactDragEvent<HTMLFormElement>) => {
-    if (!onAttachDroppedItems || !dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
+    if (!onAttachDroppedItems || !carriesAttachments(event.dataTransfer)) {
       return
     }
 
@@ -111,7 +125,7 @@ export function useComposerDrop({
   }
 
   const handleDragOver = (event: ReactDragEvent<HTMLFormElement>) => {
-    if (!onAttachDroppedItems || !dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
+    if (!onAttachDroppedItems || !carriesAttachments(event.dataTransfer)) {
       return
     }
 
@@ -132,7 +146,57 @@ export function useComposerDrop({
     }
   }
 
+  // Webapp stages on the window's route, which can already differ from this
+  // chat's owner. Reject the whole batch before its first byte.
+  const refusesUpload = () => {
+    if (!window.hermesDesktop?.stageFileForAttach) {
+      return false
+    }
+
+    const active = $connection.get()
+    const uploadProfile = active?.profile?.trim() || windowProfileOverride() || 'default'
+    const switchTarget = connectionId && connectionId !== (active?.connectionId ?? LOCAL_CONNECTION_ID)
+      ? t.profiles.switchToConnection(connectionId)
+      : profile && profile !== uploadProfile && t.profiles.switchToProfile(profile)
+
+    if (switchTarget) {
+      notify({ kind: 'warning', durationMs: 0, title: t.desktop.clipboardPasteFailed, message: switchTarget })
+    }
+
+    return Boolean(switchTarget)
+  }
+
+  const ingestLibrary = async (picks: readonly LibraryPick[]) => {
+    const attach = onAttachDroppedItems
+
+    if (!attach || inputDisabled) {
+      return
+    }
+
+    const started = generation.current
+    const isCurrent = () => started === generation.current
+
+    const attached = await dropLibraryPicks(picks, {
+      add: attachments.add,
+      attachFiles: (files, current) => !refusesUpload() && attach(files, current),
+      editingQueue: Boolean(queueEntryId),
+      isCurrent,
+      // A split names its own chat; the main composer sends to the selected one.
+      target: () => draftTarget(target.startsWith('tile:') ? target.slice(5) : $selectedStoredSessionId.get())
+    })
+
+    if (attached && isCurrent()) {
+      requestMainFocus()
+    }
+  }
+
   const ingestFiles = async (candidates: DroppedFile[]) => {
+    const library = candidates.flatMap(candidate => candidate.library ?? [])
+
+    if (library.length) {
+      return ingestLibrary(library)
+    }
+
     // In-app drags (project tree / gutter) are workspace-relative paths the
     // gateway resolves directly, so they stay inline @file:/@line: refs. OS
     // drops are absolute local paths a remote gateway can't read (and images
@@ -159,14 +223,25 @@ export function useComposerDrop({
     }
   }
 
+  // An immediate Enter or a reconnect can beat the first chip. Each upload
+  // belongs to the generation where its drop or paste started.
+  const stageFiles = (files: DroppedFile[]) => {
+    const draft = generation.current
+    draft.pendingPastes++
+    void ingestFiles(files).finally(() => {
+      draft.pendingPastes--
+    })
+  }
+
   const handleDrop = (event: ReactDragEvent<HTMLFormElement>) => {
     if (!onAttachDroppedItems) {
       return
     }
 
     event.preventDefault()
+    event.stopPropagation()
     resetDragState()
-    void ingestFiles(extractDroppedFiles(event.dataTransfer))
+    stageFiles(droppedCandidates(event.dataTransfer))
   }
 
   const pasteFiles = (files: DroppedFile[] | null) => {
@@ -177,6 +252,7 @@ export function useComposerDrop({
     if (!files.length) {
       notify({
         kind: 'warning',
+        durationMs: 0,
         title: t.desktop.clipboardPasteFailed,
         message: `${t.composer.attach}: + → ${portal ? t.composer.filesAndPhotos : t.composer.files}`
       })
@@ -185,29 +261,11 @@ export function useComposerDrop({
     }
 
     requestMainFocus()
-    // Webapp stages on the window's route, which can already differ from this
-    // chat's owner before the paste. Reject the whole batch before its first byte.
-    if (window.hermesDesktop?.stageFileForAttach) {
-      const active = $connection.get()
-      const uploadProfile = active?.profile?.trim() || windowProfileOverride() || 'default'
-      const switchTarget = connectionId && connectionId !== (active?.connectionId ?? LOCAL_CONNECTION_ID)
-        ? t.profiles.switchToConnection(connectionId)
-        : profile && profile !== uploadProfile && t.profiles.switchToProfile(profile)
-
-      if (switchTarget) {
-        notify({ kind: 'warning', title: t.desktop.clipboardPasteFailed, message: switchTarget })
-
-        return true
-      }
+    if (!files.some(file => file.library) && refusesUpload()) {
+      return true
     }
 
-    // Enter can beat both the first chip and the next render. Overlapping pastes
-    // own their original draft's count even if another draft replaces it.
-    const draft = generation.current
-    draft.pendingPastes++
-    void ingestFiles(files).finally(() => {
-      draft.pendingPastes--
-    })
+    stageFiles(files)
 
     return true
   }
@@ -230,7 +288,7 @@ export function useComposerDrop({
   }, [surfaceId])
 
   const handleInputDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
+    if (!carriesAttachments(event.dataTransfer)) {
       return
     }
 
@@ -240,7 +298,7 @@ export function useComposerDrop({
   }
 
   const handleInputDrop = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
+    if (!carriesAttachments(event.dataTransfer)) {
       // A plain text drag within the editor mutates the DOM without a
       // React-visible beforeinput (insertFromDrop), so the undo snapshot has
       // to be banked here — before Chromium applies the move.
@@ -249,7 +307,7 @@ export function useComposerDrop({
       return
     }
 
-    const candidates = extractDroppedFiles(event.dataTransfer)
+    const candidates = droppedCandidates(event.dataTransfer)
 
     if (!candidates.length) {
       return
@@ -259,7 +317,7 @@ export function useComposerDrop({
     event.stopPropagation()
     resetDragState()
 
-    void ingestFiles(candidates)
+    stageFiles(candidates)
   }
 
   return {

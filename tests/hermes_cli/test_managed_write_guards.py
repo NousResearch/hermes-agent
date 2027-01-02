@@ -72,6 +72,7 @@ def test_toolset_env_refuses_administrator_pinned_key(
     if not keys:  # pragma: no cover — build without an env-var-bearing web provider
         pytest.skip("no env-var-bearing web provider in this build")
     key = keys[0]
+    monkeypatch.delenv(key, raising=False)  # a value left by an earlier file is not this write's
     _pin_managed_env(tmp_path, monkeypatch, key)
 
     response = client.put("/api/tools/toolsets/web/env", json={"env": {key: "sk-test"}})

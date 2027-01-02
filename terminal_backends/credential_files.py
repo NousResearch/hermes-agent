@@ -344,11 +344,22 @@ _CACHE_DIRS: list[tuple[str, str]] = [
 ]
 
 
-def _cache_dir_roots(container_base: str, *, create_missing: bool) -> Iterator[tuple[Path, str]]:
-    """Yield ``(host_dir, container_root)`` per cache dir; always maps to the *new* container layout."""
+def _cache_dir_roots(container_base: str, *, create_missing: bool, holding: Path | None = None) -> Iterator[tuple[Path, str]]:
+    """Yield ``(host_dir, container_root)`` per cache dir; always maps to the *new* container layout.
+
+    *holding* skips the dirs whose name rules that host path out, before any of them is looked up on disk:
+    a caller translating one path needs one dir, not the whole table."""
     base = container_base.rstrip("/")
+    home = get_hermes_home()
+    if holding is not None:
+        try:
+            under_home = os.path.normcase(holding.relative_to(home)).replace("\\", "/") + "/"
+        except ValueError:
+            return  # every cache dir is spelled under the home
     for new_subpath, old_name in _CACHE_DIRS:
-        host_dir = get_hermes_dir(new_subpath, old_name)
+        if holding is not None and not under_home.startswith((f"{new_subpath}/", f"{old_name}/")):
+            continue
+        host_dir = get_hermes_dir(new_subpath, old_name, home=home)
         if not host_dir.is_dir():
             if not create_missing:
                 continue
@@ -373,6 +384,18 @@ def get_cache_directory_mounts(container_base: str = "/root/.hermes") -> list[di
     return [_mount(h, c) for h, c in _cache_dir_roots(container_base, create_missing=True)]
 
 
+def readonly_mount_targets(container_base: str = "/root/.hermes", *, include_caches: bool) -> list[str]:
+    """Container paths the credential-file, skills and (with *include_caches*) cache mounts bind, in
+    that order, read without their host-side work (no sanitized skills copy, no cache-dir creation):
+    what an approval card can disclose about a Docker sandbox without naming host paths."""
+    targets = [m["container_path"] for m in get_credential_file_mounts()]
+    targets += [cp for _, cp in _skill_dir_roots(container_base)]
+    if include_caches:  # the backend creates a missing cache dir, so every one is bound
+        base = container_base.rstrip("/")
+        targets += [f"{base}/{new_subpath}" for new_subpath, _ in _CACHE_DIRS]
+    return targets
+
+
 def _remap_cache_path(path: str, container_base: str, src: str, dst: str, join: Callable[[str, Path], str]) -> Optional[str]:
     """Translate *path* from the *src* side of a cache mount to its *dst* side; None if unmounted."""
     for mount in get_cache_directory_mounts(container_base=container_base):
@@ -390,9 +413,10 @@ def map_cache_path_to_container(host_path: str, container_base: str = "/root/.he
     def join(root: str, rel: Path) -> str:
         return posixpath.join(root, rel.as_posix())
 
-    mapped = _remap_cache_path(host_path, container_base, "host_path", "container_path", join)
-    if mapped is not None:
-        return mapped
+    path = Path(host_path)
+    for host_dir, container_root in _cache_dir_roots(container_base, create_missing=True, holding=path):
+        if path.is_relative_to(host_dir):
+            return join(container_root, path.relative_to(host_dir))
     try:
         real = Path(host_path).resolve()
         for mount in get_cache_directory_mounts(container_base=container_base):

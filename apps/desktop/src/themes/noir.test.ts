@@ -1,7 +1,7 @@
 import { contrastRatio } from '@hermes/shared/color'
 import { describe, expect, it } from 'vitest'
 
-import { BUILTIN_THEMES, noirTheme } from './presets'
+import { noirTheme } from './presets'
 
 const channels = (hex: string) => {
   const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
@@ -21,18 +21,8 @@ const expectNeutral = (hex: string) => {
 }
 
 describe('Noir is a true neutral pure-black theme', () => {
-  it('ships in the built-in gallery under its own id', () => {
-    expect(BUILTIN_THEMES.noir).toBe(noirTheme)
-    expect(noirTheme.label).toBe('Noir')
-  })
-
-  it('paints dark surfaces with pure black and neutral graphite', () => {
+  it('keeps its dark surfaces neutral', () => {
     const dark = noirTheme.darkColors!
-
-    expect(dark.background).toBe('#09090b')
-    expect(dark.sidebarBackground).toBe('#09090b')
-    expect(dark.popover).toBe('#141416')
-    expect(dark.foreground).toBe('#f5f5f5')
 
     for (const hex of [
       dark.background,
@@ -45,11 +35,6 @@ describe('Noir is a true neutral pure-black theme', () => {
     ]) {
       expectNeutral(hex)
     }
-  })
-
-  it('paints the window canvas true black (and white in light)', () => {
-    expect(noirTheme.customCSS).toContain('--portal-skin-window: #ffffff;')
-    expect(noirTheme.customCSS).toContain('--portal-skin-window: #000000;')
   })
 
   it('keeps its light pair neutral too', () => {

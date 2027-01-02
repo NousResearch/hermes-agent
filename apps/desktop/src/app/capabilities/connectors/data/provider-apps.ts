@@ -115,10 +115,12 @@ export function useProviderApps(scope: ProfileScope, enabled: boolean): Provider
   const query = useQuery(
     {
       enabled,
+      networkMode: 'always',
       queryFn: () => listOAuthProviders(owner),
       queryKey: providerAppsQueryKey(owner),
       // The Providers page signs in and out through its own list: a page that opens re-reads.
-      refetchOnMount: 'always'
+      refetchOnMount: 'always',
+      refetchOnReconnect: true
     },
     queryClient
   )

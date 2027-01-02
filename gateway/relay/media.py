@@ -7,28 +7,38 @@ re-hosted attachment to a local temp file (vision/file tools consume LOCAL paths
 like every native adapter); ``upload(path)`` POSTs local bytes to ``/relay/media``
 and returns the reference for a subsequent ``send_media`` op. Both present the
 per-gateway signed bearer the WS upgrade uses; stdlib ``urllib`` in a thread executor.
+A URL that is not a re-host is fetched without the bearer, from public addresses only.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import email.message
 import email.utils
+import functools
 import http.client
+import ipaddress
 import json
 import logging
 import mimetypes
 import os
+import socket
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Any, Iterator, Optional
 
+from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.event import clean_attachment_filename
 from gateway.relay.auth import make_upgrade_token
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
+from utils import normalize_proxy_url, sanitize_no_proxy_entries
+from utils.url_safety import (
+    SSRFConnectionBlocked, UrlVerdict, check_url, create_ssrf_safe_client, redirect_target_from_response)
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +76,114 @@ def media_base_url(relay_dial_url: str) -> str:
         raw = "https://" + raw[len("wss://") :]
     raw = raw.removesuffix("/relay")
     return require_tls_or_loopback(raw)
+
+
+class MediaAddressRefused(ValueError):
+    """A pass-through URL, a redirect from it or the address it dials is not public. Unlike a failed
+    download, the URL must not reach the turn either."""
+
+
+def _require_public(url: str, *, public_only: bool = False) -> None:
+    verdict = check_url(url, public_only=public_only)
+    if verdict is UrlVerdict.BLOCKED:
+        raise MediaAddressRefused(f"not an http(s) URL on a public address: {safe_url_for_log(url)}")
+    if verdict is UrlVerdict.UNRESOLVED:
+        raise OSError(f"host did not resolve: {safe_url_for_log(url)}")
+
+
+def _refuse_unsafe_redirect(response: Any, *, public_only: bool = False) -> None:
+    """httpx ``response`` hook: a public URL must not lead to an internal address."""
+    if target := redirect_target_from_response(response):
+        _require_public(target, public_only=public_only)
+
+
+def _environment_proxy_mounts() -> dict[str, Any]:
+    """The mounts httpx builds from the proxy environment, for the spellings it refuses too
+    (``socks://``, ``NO_PROXY=[::1]``). ``normalize_proxy_env_vars`` would rewrite them for the whole
+    process, and urllib, which fetches the re-hosts, needs the brackets to exclude an IPv6 connector.
+
+    httpx refuses to build a client over one value it cannot use; here such a value costs only the
+    downloads it applies to."""
+    import httpx
+
+    def unusable(_request: Any) -> Any:
+        raise httpx.ProxyError("the proxy configured for this scheme is not one httpx can use")
+
+    proxies = urllib.request.getproxies()
+    excluded = [entry.strip() for entry in sanitize_no_proxy_entries(proxies.get("no")).split(",")]
+    if "*" in excluded:
+        return {}
+    mounts: dict[str, Any] = {}
+    for scheme in ("http", "https", "all"):
+        if proxy := normalize_proxy_url(proxies.get(scheme)):
+            try:
+                mounts[f"{scheme}://"] = httpx.HTTPTransport(proxy=proxy)
+            except (ValueError, httpx.InvalidURL):
+                # Never the value: it can carry a password.
+                logger.debug("relay media: the %s proxy setting is not one httpx can use", scheme)
+                if scheme != "all":  # ALL_PROXY is ignored, as urllib does; the others must not become a direct dial
+                    mounts[f"{scheme}://"] = httpx.MockTransport(unusable)
+    for entry in filter(None, excluded):
+        try:
+            ipaddress.ip_network(entry, strict=False)
+            host = f"[{entry}]" if ":" in entry else entry
+        except ValueError:  # httpx takes ``bücher.de``, not ``*bücher.de``
+            host = entry if entry.lower() == "localhost" or not entry.isascii() else f"*{entry}"
+        pattern = entry if "://" in entry else f"all://{host}"
+        # ``x.example:*`` excludes nothing, as in urllib. The host is decoded only when read: ``http://xn--a``.
+        with contextlib.suppress(httpx.InvalidURL, UnicodeError):
+            _ = httpx.URL(pattern).host
+            mounts[pattern] = None
+    return mounts
+
+
+class _PublicReply:
+    """The part of urllib's reply the download reads (``headers``, ``read(n)``) over an httpx stream."""
+
+    def __init__(self, response: Any) -> None:
+        self.headers = response.headers
+        self._response = response
+
+    def read(self, limit: int) -> bytes:
+        data = bytearray()
+        # Raw, as urllib reads it: Content-Length counts the bytes on the wire.
+        for chunk in self._response.iter_raw():
+            data += chunk
+            if len(data) >= limit:
+                break
+        return bytes(data[:limit])
+
+
+@contextlib.contextmanager
+def _open_public_url(
+    url: str, *, headers: dict[str, str], timeout: float, public_only: bool = False
+) -> Iterator[_PublicReply]:
+    """GET a URL the connector passed through from the platform (a CDN link).
+
+    Unlike the operator's own connector, that host is not trusted: the URL and every redirect
+    must be ``http(s)`` on a public address, checked again on the address actually dialed
+    (``create_ssrf_safe_client``). ``security.allow_private_urls`` applies, as in native adapters,
+    unless ``public_only``.
+    """
+    import httpx
+    from socksio import SOCKSError
+
+    _require_public(url, public_only=public_only)
+    check_redirect = functools.partial(_refuse_unsafe_redirect, public_only=public_only)
+    try:
+        # An explicit transport keeps httpx from reading the proxy environment itself.
+        with create_ssrf_safe_client(
+            public_only=public_only, timeout=timeout, follow_redirects=True, event_hooks={"response": [check_redirect]},
+            transport=httpx.HTTPTransport(), mounts=_environment_proxy_mounts(),
+        ) as client, client.stream("GET", url, headers={**headers, "Accept-Encoding": "identity"}) as response:
+            response.raise_for_status()
+            yield _PublicReply(response)
+    except SSRFConnectionBlocked as exc:
+        if isinstance(exc.__context__, socket.gaierror):  # not __cause__: httpcore re-raises "from None"
+            raise OSError(str(exc)) from exc
+        raise MediaAddressRefused(str(exc)) from exc
+    except (httpx.HTTPError, httpx.InvalidURL, SOCKSError) as exc:  # httpx lets socksio's own errors through
+        raise OSError(f"{type(exc).__name__}: {exc}") from exc
 
 
 class RelayMediaClient:
@@ -224,11 +342,14 @@ class RelayMediaClient:
 
     async def download(self, url: str, *, suggested_name: Optional[str] = None) -> Optional[str]:
         """GET an attachment to a local temp file; return its path or None on any failure."""
-        result = await self.download_with_name(url, suggested_name=suggested_name)
+        try:
+            result = await self.download_with_name(url, suggested_name=suggested_name)
+        except MediaAddressRefused:
+            return None
         return result[0] if result else None
 
     async def download_with_name(
-        self, url: str, *, suggested_name: Optional[str] = None
+        self, url: str, *, suggested_name: Optional[str] = None, public_only: bool = False
     ) -> Optional[tuple[str, str]]:
         """GET an attachment to a local temp file; return ``(path, original_name)`` or None.
 
@@ -237,7 +358,9 @@ class RelayMediaClient:
         The file is always a random ``relay_media_*`` temp name (the name only picks the
         extension), so identical names never collide.
         The bearer is presented only for connector re-host URLs; public URLs
-        (e.g. a Discord CDN pass-through) are fetched without it.
+        (e.g. a Discord CDN pass-through) are fetched without it, and one that is not on a
+        public address raises ``MediaAddressRefused``. ``public_only`` ignores
+        ``security.allow_private_urls``: the caller could not read whose setting applies.
         """
         if not url:
             return None
@@ -250,11 +373,15 @@ class RelayMediaClient:
         if needs_auth:
             headers["Authorization"] = f"Bearer {self._bearer()}"
 
-        def _get() -> Optional[tuple[str, str]]:
+        def _get(public_only: bool) -> Optional[tuple[str, str]]:
             try:
                 # Inside the try: a malformed URL (`https://[::1/…`) raises ValueError here.
-                req = urllib.request.Request(url, headers=headers)
-                with open_credentialed_url(req, timeout=_REQUEST_TIMEOUT_S) as resp:
+                opened: Any = (
+                    open_credentialed_url(urllib.request.Request(url, headers=headers), timeout=_REQUEST_TIMEOUT_S)
+                    if needs_auth
+                    else _open_public_url(url, headers=headers, timeout=_REQUEST_TIMEOUT_S, public_only=public_only)
+                )
+                with opened as resp:
                     length = resp.headers.get("Content-Length")
                     declared = int(length) if length else None
                     if declared is not None and declared > MEDIA_MAX_BYTES:
@@ -267,26 +394,37 @@ class RelayMediaClient:
                         return None
                     if not data or len(data) > MEDIA_MAX_BYTES:
                         return None
-                    # Extension matters: vision/file tools sniff by extension.
-                    # Prefer suggested/content-disposition name, then mime, then .bin.
-                    name = clean_attachment_filename(suggested_name) or _content_disposition_filename(
-                        resp.headers.get("Content-Disposition") or ""
-                    )
-                    ext = Path(name).suffix if name else ""
-                    if not ext.isascii() or not ext[1:].isalnum() or len(ext) > 16:
-                        ext = ""
-                    if not ext:
-                        mime = (resp.headers.get("Content-Type") or "").split(";")[0]
-                        ext = mimetypes.guess_extension(mime) or ".bin"
-                    fd, tmp_path = tempfile.mkstemp(prefix="relay_media_", suffix=ext)
-                    with os.fdopen(fd, "wb") as fh:
-                        fh.write(data)
-                    return tmp_path, name
+                # Saved only once the connection closed: an error there would lose the file's path.
+                # Extension matters: vision/file tools sniff by extension.
+                # Prefer suggested/content-disposition name, then mime, then .bin.
+                name = clean_attachment_filename(suggested_name) or _content_disposition_filename(
+                    resp.headers.get("Content-Disposition") or ""
+                )
+                ext = Path(name).suffix if name else ""
+                if not ext.isascii() or not ext[1:].isalnum() or len(ext) > 16:
+                    ext = ""
+                if not ext:
+                    mime = (resp.headers.get("Content-Type") or "").split(";")[0]
+                    ext = mimetypes.guess_extension(mime) or ".bin"
+                fd, tmp_path = tempfile.mkstemp(prefix="relay_media_", suffix=ext)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+                return tmp_path, name
+            except MediaAddressRefused as exc:
+                logger.warning("relay media download refused: %s", exc)
+                raise
             except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as exc:
                 logger.warning("relay media download failed for %s: %s", url, exc)
                 return None
 
-        return await asyncio.get_running_loop().run_in_executor(None, _get)
+        def _fetch() -> Optional[tuple[str, str]]:
+            try:
+                return _get(public_only)
+            except ConfigBackendUnavailable:  # a SystemExit; an opt-out that cannot be read is off
+                return _get(True)
+
+        # to_thread keeps the caller's profile scope: the public-address check reads its config.
+        return await asyncio.to_thread(_fetch)
 
 
 def _content_disposition_filename(header: str) -> str:

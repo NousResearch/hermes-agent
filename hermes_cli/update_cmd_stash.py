@@ -53,8 +53,9 @@ def _intent_to_add_paths(porcelain_z: str) -> tuple[str, ...]:
     ``git stash push`` rejects the whole stash with ``Entry 'X' not uptodate. Cannot merge.`` - a dead
     end for the user, because that is the state an editor leaves behind when it shows a new file in
     diffs. Porcelain marks it ``" A"`` (in the worktree, absent from the index); a real staged add is
-    ``"A "`` and an untracked file ``"??"``. Rename records carry a second, prefix-less field, which
-    the leading ``" A"`` test cannot match.
+    ``"A "`` and an untracked file ``"??"``. Callers must pass ``--no-renames``: with rename detection
+    on, an i-t-a path whose bytes match a deleted file is reported as `` R new\0old`` and never as
+    ``" A"``, so it escapes promotion and the stash still fails.
     """
     return tuple(
         record[3:] for record in porcelain_z.split("\0")
@@ -156,7 +157,7 @@ def _scan_local_changes(git_cmd: list[str], cwd: Path, untracked_targets=()) -> 
     from hermes_cli.update_cmd_git import _git_run
     # Explicit mode: status.showUntrackedFiles=no would hide every untracked entry, and an empty
     # leave-set means the stash takes them all.
-    status = _git_run(git_cmd, ["status", "--porcelain", "-z", "--untracked-files=normal"], cwd, check=True)
+    status = _git_run(git_cmd, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], cwd, check=True)
     if not status.stdout.strip():
         return None
     records = _porcelain_records(status.stdout)
@@ -248,7 +249,7 @@ def _stash_local_changes_if_needed(
     intent_to_add = _intent_to_add_paths(status.stdout)
     if intent_to_add:
         print(f"→ Making {len(intent_to_add)} intent-to-add file(s) stashable...")
-        add = _git_run(git_cmd, ["add", "--", *intent_to_add], cwd)
+        add = _git_run(git_cmd, ["add", "--", *(_literal(p) for p in intent_to_add)], cwd)
         if add.returncode != 0:
             _print_nonempty(add.stderr)
 

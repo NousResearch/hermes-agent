@@ -1,12 +1,12 @@
 name: lebrel
 title: Lebrel
 repo: https://github.com/LEBREL-AI/hermes-provider-lebrel
-sha: 177c8e639401e50657758e2e92c60aa248cf1235
+sha: 43d9cf05908dfe5a41ab9217291b175252cec4b2
 description: >-
   Lebrel as a Hermes model provider (`--provider lebrel`, alias `lebrel-ai`) over its OpenAI-compatible
   Chat Completions endpoint: Lebrel's own uncensored edition of DeepSeek V4.1 Flash plus the DeepSeek,
   Qwen, Kimi and GLM models its router relays. The /model picker reads the live public GET /v1/models
-  catalog (ten models built in as offline fallback); the plugin declares per-model context windows,
+  catalog (eleven models built in as offline fallback); the plugin declares per-model context windows,
   image input and tool calling, sends each lab's own reasoning fields only when a reasoning effort is
   set, and caps a step's output at 32,768 tokens when max_tokens is unset. Disclosure: registers one
   model provider at import and nothing else (no tools, hooks, middleware, commands, background threads,

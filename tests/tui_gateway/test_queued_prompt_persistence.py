@@ -11,6 +11,8 @@ instead of writing a duplicate.
 
 import types
 
+import pytest
+
 from agent.turn_context import _stage_turn_user_message
 from persistence.conversation.messages import ConversationRequest, HeldCoverage, NewMessage, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
@@ -264,13 +266,40 @@ def test_cleared_queue_keeps_the_queued_row_as_the_interrupted_shape(monkeypatch
         db.close()
 
 
-def test_drained_turn_adopts_the_replaced_row_and_writes_no_duplicate(monkeypatch, tmp_path):
-    """Four active rows after the whole flow (uA, aA, uB, aB): the drained turn adopted the
-    re-placed row instead of appending a fifth."""
-    db, sid, key = _accept_busy_then_run_both_turns(monkeypatch, tmp_path)
+@pytest.mark.parametrize("mixed", [False, True])
+def test_stale_resume_retires_only_its_accepted_row(monkeypatch, tmp_path, mixed):
+    from hermes_cli.goal_command import resume_token
+    from hermes_cli.goals import GoalManager
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    manager = GoalManager(key)
     try:
-        assert len(conversation(db, key)) == 4
+        server._ensure_session_db_row(session)
+        manager.set("stale objective")
+        manager.resume()
+        original = manager.next_continuation_prompt()
+        token = resume_token(manager.state, original)
+        _busy(session)
+        server._handle_busy_submit("1", sid, session, original, None, queued=True, goal_resume=token)
+        assert any(original in row["content"] for row in _active_rows(db, key))
+        if mixed:
+            session["attached_images"] = ["photo.png"]
+            server._handle_busy_submit("2", sid, session, "human", None, queued=True)
+        manager.pause()
+        session["running"] = False
+        server._clear_inflight_turn(session)
+        turns = []
+        monkeypatch.setattr(server, "_run_prompt_submit",
+                            lambda rid, s, sess, text, **kw: turns.append((text, kw.get("image_paths"))))
+        assert server._drain_queued_prompt("3", sid, session) is mixed
+        assert turns == ([("human", ["photo.png"])] if mixed else [])
+        assert not any(original in row["content"] for row in _active_rows(db, key))
+        if not mixed:
+            assert not session["running"]
     finally:
+        manager.clear()
         server._sessions.pop(sid, None)
         db.close()
 

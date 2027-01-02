@@ -7,6 +7,8 @@
  * image section still appears because the target carries both.
  */
 
+import { previewSelectAllText } from '@/app/chat/right-rail/preview-select-all'
+import { linkSource } from '@/lib/external-link'
 import { replyExcerpt, type ReplyTarget } from '@/store/reply-target'
 
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
@@ -21,6 +23,8 @@ export interface ContextMenuDomTarget {
   editable: HTMLElement | null
   /** `href` of the enclosing anchor, as written (never absolutized). */
   linkUrl: string
+  /** The chat the link or image belongs to, when that is not the one in front. */
+  linkChat?: string
   /** Source URL of the clicked image, when the click landed on one. */
   imageUrl: string
   /** True when the click landed on an `<img>` (imageUrl may still be empty
@@ -106,9 +110,12 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
     editable,
     // A placeholder anchor is not a link the menu can act on.
     linkUrl: linkUrl === '#' ? '' : linkUrl,
+    linkChat: linkSource(element),
     imageUrl: image instanceof HTMLImageElement ? image.currentSrc || image.src : '',
     onImage: Boolean(image),
-    selectionText: window.getSelection()?.toString().trim() ?? '',
+    // An intact select-all of a windowed file preview copies its whole buffer,
+    // not the rendered rows the DOM selection holds.
+    selectionText: previewSelectAllText() ?? window.getSelection()?.toString().trim() ?? '',
     reply: replyMenuTarget(element, window.getSelection()?.toString().trim() ?? '')
   }
 }

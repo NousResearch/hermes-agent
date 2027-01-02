@@ -35,7 +35,7 @@ async def _native(tmp_path, monkeypatch):
 
 
 def _seed(db):
-    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.compaction.context_compressor import SUMMARY_PREFIX
     from agent.prompt_builder import steer_user_row
     seed_session(db, 'old-tui', 'tui', model='fake-model')
     seed_messages(db, 'old-tui', {'role': 'user', 'content': SUMMARY_PREFIX

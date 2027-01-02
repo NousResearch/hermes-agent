@@ -604,30 +604,6 @@ describe('ProfileRail fleet mode', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('confirms before installing and offers connect-to-existing inline', async () => {
-    armFleet()
-    probeLocalBackend.mockResolvedValue({ bootstrapNeeded: true })
-    await renderFleet()
-
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: 'This device (local backend — installs Hermes if missing, otherwise opens a fresh session)'
-      })
-    )
-
-    expect(selectConnection).not.toHaveBeenCalled()
-    expect(
-      await screen.findByText(
-        'This will install Hermes locally, then open a fresh session on this computer. Nothing is installed until you confirm.'
-      )
-    ).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Connect to existing instead' }))
-
-    expect(selectConnection).not.toHaveBeenCalled()
-    expect(await screen.findByText('Connect to existing Hermes')).toBeTruthy()
-  })
-
   // The install gate's "Connect to existing" step must outlive the sidebar
   // picker that opened it: the confirm host and the remote-setup host are
   // shell-level, so a resize that unmounts the picker mid-question still opens

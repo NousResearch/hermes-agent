@@ -1,0 +1,127 @@
+/* Light is shown before the shell has a connected stage. Use its own veil and the
+   Throne illustration from the onboarding design (812:3166), not a mock sidebar. */
+.light-setup [data-step='welcome'] {
+  max-inline-size: var(--portal-column-landing, 40rem);
+}
+
+.light-setup [data-step='account'] {
+  max-inline-size: 53rem;
+}
+
+.light-setup [data-step='picker'] {
+  max-inline-size: 51.5rem;
+}
+
+.light-setup-remote .light-setup-card {
+  inline-size: min(43rem, 100%);
+  padding: 2rem clamp(1.25rem, 6vw, 3.25rem);
+}
+
+.light-setup-title {
+  font-family: var(--portal-font-display, var(--dt-font-sans));
+  font-size: min(var(--portal-type-display-xl-size, 2.5rem), 8vw);
+  font-weight: var(--portal-weight-display, 400);
+  letter-spacing: var(--portal-tracking-display, normal);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+:root[data-shell='portal'] .light-setup {
+  background: var(--artwork-stage-noise), linear-gradient(var(--portal-surface-stage-veil)), var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: normal, normal, var(--artwork-blend);
+  color: var(--portal-text-primary);
+}
+
+:root.dark[data-shell='portal']:not([data-custom-skin]) .light-setup {
+  --light-setup-veil: color-mix(in srgb, var(--portal-surface-elevated) 88%, transparent);
+  background:
+    linear-gradient(var(--light-setup-veil)),
+    var(--artwork-panel-noise),
+    url('../../assets/artwork-throne.avif') center 41% / cover no-repeat var(--portal-surface-canvas);
+}
+
+:root[data-shell='portal'] .light-setup [data-variant][data-size] {
+  --portal-radius-control: var(--portal-radius-floating);
+}
+
+:root[data-shell='portal'] .light-setup [data-variant='default'][data-size] {
+  background-color: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+}
+
+:root[data-shell='portal'] .light-setup [data-variant='text'][aria-expanded]:has(> svg, > .codicon) {
+  padding-inline: 0;
+}
+
+:root[data-shell='portal'] .light-account-menu[data-slot='dropdown-menu-content'] {
+  padding: 0.625rem 0.375rem;
+  border-radius: var(--portal-radius-floating);
+}
+
+:root[data-shell='portal'].dark .light-account-menu[data-slot='dropdown-menu-content'] {
+  border-width: 0;
+  background-color: color-mix(in srgb, var(--portal-surface-floating) 94%, var(--portal-text-primary));
+}
+
+:root[data-shell='portal'] .light-setup [data-slot='checkbox'] {
+  --portal-stroke-strong: var(--portal-text-secondary);
+  --portal-surface-brand: var(--portal-text-brand);
+  --portal-text-on-brand: var(--portal-surface-elevated);
+}
+
+:root[data-shell='portal'] .light-setup-card {
+  border-radius: var(--portal-radius-frame);
+  background-color: var(--portal-surface-floating);
+  box-shadow: var(--portal-shadow-floating);
+}
+
+:root[data-shell='portal'] [data-step='welcome'] .light-setup-card {
+  background:
+    var(--artwork-panel-noise), color-mix(in srgb, var(--portal-welcome-card) 55%, var(--portal-surface-floating));
+}
+
+:root[data-shell='portal'] [data-step='picker'] .light-setup-card {
+  padding: 1.5rem min(5vw, 1.75rem);
+  background-color: color-mix(in srgb, var(--portal-surface-floating) 75%, var(--portal-surface-elevated));
+}
+
+:root[data-shell='portal'] .light-setup [data-slot='input-group'],
+:root[data-shell='portal'] .light-setup-remote [data-slot='input'] {
+  background-color: var(--portal-surface-row-hover);
+  padding-inline: 0.75rem;
+}
+
+:root[data-shell='portal'] .light-setup :is([data-slot='input-group'], [data-slot='input']):not(:focus-within) {
+  box-shadow: none;
+  border-color: transparent;
+}
+
+:root[data-shell='portal'] .light-setup [data-size='lg'] {
+  min-block-size: var(--portal-row-panel);
+  padding-inline: 1rem;
+}
+
+:root[data-shell='portal'] .light-setup [data-variant='secondary'][data-size='touch'] {
+  --portal-stroke-control: transparent;
+  --portal-surface-control: var(--portal-surface-row-hover);
+}
+
+:root[data-shell='portal'] .light-setup [data-variant='link'],
+:root[data-shell='portal'] .light-setup [data-variant='secondary'][data-size='touch'] > :first-child {
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] .light-setup-remote {
+  box-shadow: inset 0 0 0 100vmax var(--portal-surface-scrim);
+}
+
+:root.dark[data-shell='portal']:not([data-custom-skin]) .light-setup-remote .light-setup-card {
+  background:
+    url('../../assets/light-setup-rider.avif') right top / min(66%, 28.5rem) auto no-repeat,
+    linear-gradient(160deg, var(--portal-surface-elevated), transparent 55%) var(--portal-surface-floating);
+}
+
+:root[data-shell='portal'] .light-setup-remote [data-slot='input'] {
+  min-height: var(--portal-dialog-action-height);
+}

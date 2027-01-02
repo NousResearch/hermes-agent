@@ -11,7 +11,7 @@ auto-compaction) the ledger asserts:
 (c) durable row counts never shrink, active rows only shrink at compaction, and every message
     the model ever saw is still in the display history exactly once (compaction archives, it
     never drops or duplicates — the kept window survives);
-(f) sessions + session_model_usage totals equal what the provider billed;
+(f) sessions + session_model_usage totals equal what the provider served (a cut reply counts as a call);
 and at the end of every scenario a FRESH ``hermes chat --resume`` process replays the persisted
 history as a byte-identical request prefix (d), and the whole request stream only breaks its
 prefix at the declared compaction boundaries (C17).
@@ -33,7 +33,6 @@ from tests.e2e.core.history._helpers import (
     OFFLINE_CONFIG,
     InProcessSession,
     Ledger,
-    assert_inputs_shown_once,
     is_summary,
     lineage,
     Spawned,
@@ -146,25 +145,14 @@ def scenario(name: str, script: Script) -> list[Step]:
                 ("script", [Text("reply under pressure", prompt_tokens=120_000, completion_tokens=9)]),
                 ("turn", "this reply reports context pressure"),
                 ("turn", "the turn that must compact first"), ("turn", "a turn past auto compaction")]
-    if name == "micro_compaction":
-        # Opt-in rolling micro-compaction folds the oldest exchange (tool rows included) into a
-        # summary after every turn; summarized rows must stay in the durable archive.
-        steps: list[Step] = []
-        for label in ("romeo", "sierra", "tango", "uniform", "victor", "whiskey"):
-            steps += [("script", [ToolCall("terminal", {"command": f"echo tool-{label}"}),
-                                  Text(big(f"answer-{label}", 6000))]),
-                      ("turn", f"run a tool about {label}")]
-        return steps
     raise AssertionError(name)
 
 
-SCENARIO_CONFIG = {
-    "micro_compaction": "compression:\n  micro_compact: true\n  micro_compact_every_n_turns: 1\n",
-}
+SCENARIO_CONFIG: dict[str, str] = {}
 
 SCENARIOS = ["plain", "tool_batches", "steer", "interrupt", "stream_faults",
-             "manual_compress", "compress_here", "auto_compaction", "micro_compaction"]
-COMPACTING = {"manual_compress", "compress_here", "auto_compaction", "micro_compaction"}
+             "manual_compress", "compress_here", "auto_compaction"]
+COMPACTING = {"manual_compress", "compress_here", "auto_compaction"}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -221,8 +209,7 @@ def test_transcript_ledger(world, name):
                         f"{result.get('interrupted')!r} after {took:.1f}s)")
                 else:
                     assert result.get("final_response") is not None, f"{label}: {result}"
-                compaction = name == "micro_compaction" or (
-                    name == "auto_compaction" and arg == "the turn that must compact first")
+                compaction = name == "auto_compaction" and arg == "the turn that must compact first"
                 ledger.step(session.sid, label, compaction=compaction)
             elif kind == "compress":
                 res = session.compress(arg)
@@ -248,7 +235,7 @@ def test_transcript_ledger(world, name):
     assert not unexpected, "prompt-cache prefix broke outside compaction:\n" + "\n".join(
         f"  request {i}: {why}" for i, why in unexpected)
     if name in COMPACTING:
-        assert len(breaks) == (len(breaks) if name == "micro_compaction" else 1) and breaks, (
+        assert len(breaks) == 1, (
             f"expected the compaction boundary to break the prefix (exactly once for one-shot compaction), "
             f"got {breaks} (declared at {sorted(allowed)})")
         model, _ = views(hermes_home, sid)
@@ -271,31 +258,10 @@ def test_transcript_ledger(world, name):
     assert len(after) > n_before, "the resumed process sent no request"
     first, last = after[n_before], main[-1]
     assert_replay_equals_persisted(first, persisted, f"fresh-process resume of {name}")
-    if name != "micro_compaction":  # a post-turn micro pass legitimately rewrote history after `last`
-        for j, (a, b) in enumerate(zip(last["messages"], first["messages"])):
-            assert canon(a) == canon(b), (
-                f"fresh-process resume changed messages[{j}] ({a.get('role')}): "
-                f"{first_divergence(canon(a), canon(b))}")
-        assert len(first["messages"]) > len(last["messages"])
-    ledger.step(sid, "fresh-process resume", compaction=name == "micro_compaction")
+    for j, (a, b) in enumerate(zip(last["messages"], first["messages"])):
+        assert canon(a) == canon(b), (
+            f"fresh-process resume changed messages[{j}] ({a.get('role')}): "
+            f"{first_divergence(canon(a), canon(b))}")
+    assert len(first["messages"]) > len(last["messages"])
+    ledger.step(sid, "fresh-process resume", compaction=False)
     assert_usage_matches(hermes_home, lineage(hermes_home, sid), srv.requests, f"scenario {name} after resume")
-
-
-def test_micro_compaction_resumed_display_shows_each_input_once(world):
-    srv, script, hermes_home = world["srv"], world["script"], world["hermes_home"]
-    write_hermes_home(hermes_home, srv.base_url,
-                      extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW + SCENARIO_CONFIG["micro_compaction"])
-    session = InProcessSession(srv.base_url, hermes_home, "ledger-micro-display")
-    inputs: list[str] = []
-    try:
-        for kind, arg in scenario("micro_compaction", script):
-            if kind == "script":
-                script.actions.extend(arg)
-            else:
-                inputs.append(arg)
-                session.turn(arg)
-        sid = session.sid
-    finally:
-        session.close()
-    model, display = views(hermes_home, sid)
-    assert_inputs_shown_once(inputs, display, model, "after six micro-compacted turns")

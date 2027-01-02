@@ -12,6 +12,14 @@ import { hostHas } from '@/lib/host-capabilities'
  * evaluate, so `hostHas` must be asked at the moment the step is produced.
  */
 
+/** Main can only send text across invoke(). Translate the cooldown line alone:
+ *  the gateway's own reason and recovery instructions follow it verbatim. */
+export function sshAttachMessage(message: string): string {
+  return message.replace(/^Retry paused for (\d+) s\.(?=\n)/, (_, seconds) =>
+    translateNow('settings.gateway.sshRetryPaused', Number(seconds))
+  )
+}
+
 type BootStepKey = 'startingDesktopConnection' | 'startingHermesDesktop'
 
 /** The Webapp step that replaces each native step (see `boot.webapp.steps`). */

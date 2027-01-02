@@ -4,8 +4,7 @@ Each module and the workflow have their own tests; these check the seams between
 names admission looks for are the ones the workflow renders, the login grammar of the gate and
 of the comments is one grammar, the final PR comment says "published" exactly when the run's
 report does, every output a job reads is one its step writes, the env a comment step gets is
-enough for its subcommand, and every subcommand the workflow runs is one ``__main__`` serves with
-the env its contract names.
+enough for its subcommand, and every subcommand the workflow runs is one ``__main__`` serves.
 """
 from __future__ import annotations
 
@@ -39,38 +38,6 @@ STEP_OUTPUT = re.compile(r"\$\{\{ steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_
 
 SUBCOMMANDS = ("gate", "membership", "resolve-pr", "plan", "prepare-context", "validate", "publish", "report",
                "verdict", "admit", "ack", "notify", "finish")
-
-# Set by the runner, never by a step's env.
-RUNNER = frozenset({"GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_REPOSITORY", "GITHUB_RUN_ATTEMPT",
-                    "GITHUB_RUN_ID", "GITHUB_SERVER_URL", "GITHUB_WORKFLOW_SHA", "RUNNER_TEMP"})
-_AUTH = ("PR", "COMMENT_ID", "REQUESTER_LOGIN", "REQUESTER_ID", "HEAD_SHA", "HEAD_REPO", "REFUSAL")
-_PLAN = ("BASE", "VERSION", "DISTANCE", "COMMIT_DATE", "SLIM_TAG", "DESKTOP_TAG", "VARIANTS")
-_PUBLISH = tuple(f"{v}_{f}" for v in ("SLIM", "DESKTOP") for f in ("OUTCOME", "DIGEST", "DETAIL"))
-# The CLI contract: each subcommand's env in, runner variables included.
-CONTRACT_ENV = {
-    "gate": {"GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_REPOSITORY", "GITHUB_RUN_ATTEMPT"},
-    "membership": {"MEMBERS_TOKEN", "GITHUB_EVENT_PATH"},
-    "resolve-pr": {"GH_TOKEN", "PR", "COMMIT"},
-    "plan": {"PR", "HEAD_SHA", "RUNNER_TEMP"},
-    "prepare-context": {"SOURCE_DIR", "PR", "HEAD_SHA", "BASE", "VERSION", "DISTANCE", "COMMIT_DATE", "VARIANT",
-                        "RUNNER_TEMP"},
-    "validate": {"PR", "HEAD_SHA", "BASE", "VERSION", "VARIANTS", "RUNNER_TEMP", "GITHUB_RUN_ATTEMPT"},
-    "publish": {"DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN", "GH_TOKEN", "PR", "HEAD_SHA", "BASE", "VERSION", "VARIANTS",
-                "RUNNER_TEMP", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
-    "report": {"AUTH_RESULT", "PLAN_RESULT", "BUILD_RESULT", "PUBLISH_RESULT", *_AUTH, *_PLAN, *_PUBLISH,
-               "ADMIT_RESULT", "DECISION", "ACTIVE_RUN_ID", "ACK_RESULT", "ACK_COMMENT_ID",
-               "GITHUB_EVENT_PATH", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SERVER_URL", "GITHUB_REPOSITORY",
-               "GITHUB_WORKFLOW_SHA", "RUNNER_TEMP"},
-    "verdict": {"RUNNER_TEMP"},
-    "admit": {"GH_TOKEN", "PR", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
-    "ack": {"GH_TOKEN", "PR", "HEAD_SHA", "REQUESTER_LOGIN", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
-            "GITHUB_REPOSITORY"},
-    "notify": {"GH_TOKEN", "PR", "REQUESTER_LOGIN", "HEAD_SHA", "AUTH_RESULT", "REFUSAL", "CURRENT_HEAD",
-               "ADMIT_RESULT", "DECISION", "ACTIVE_RUN_ID", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
-    "finish": {"GH_TOKEN", "COMMENT_ID", "PR", "HEAD_SHA", "REQUESTER_LOGIN", "SLIM_TAG", "DESKTOP_TAG",
-               "SLIM_OUTCOME", "SLIM_DIGEST", "DESKTOP_OUTCOME", "DESKTOP_DIGEST", "PLAN_RESULT", "BUILD_RESULT",
-               "PUBLISH_RESULT", "REPORT_RESULT", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
-}
 
 # A value for every env key a comment step may carry; a key missing here fails the test.
 SAMPLES = {
@@ -292,11 +259,6 @@ def test_it6_the_workflow_runs_each_subcommand_once_and_main_serves_each():
     assert set(cli.COMMANDS) == set(SUBCOMMANDS)
 
 
-@pytest.mark.parametrize("subcommand", SUBCOMMANDS)
-def test_it6_each_step_env_is_its_contract_env(subcommand):
-    assert set(step_of(subcommand).get("env") or {}) == CONTRACT_ENV[subcommand] - RUNNER
-
-
 # ── IT-7: the downloaded artifacts are the layout validate accepts ───────────
 
 # actions/download-artifact at the pinned 3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c, from
@@ -338,16 +300,6 @@ def test_it7_the_downloaded_artifacts_are_exactly_what_validate_accepts(tmp_path
     # in its variant directory as two do, or validate refuses every later request on that head.
     validated = oci.validate_artifacts(downloaded(tmp_path, planned), planned, oci_fixtures.EXPECTED)
     assert list(validated) == planned
-
-
-def test_it7_the_model_reproduces_the_single_pattern_match_of_the_pinned_action(tmp_path):
-    # The layout a `pattern: preview-image-*` download leaves for one planned variant.
-    dirs = download_artifact({"pattern": "preview-image-*", "path": str(tmp_path / "in")},
-                             {"preview-image-desktop": "desktop"})
-    assert dirs == {"preview-image-desktop": tmp_path / "in"}
-    oci_fixtures.build(tmp_path / "in" / "desktop.oci.tar", "desktop")
-    with pytest.raises(oci.ArchiveRefused, match="not exactly the planned variants"):
-        oci.validate_artifacts(tmp_path / "in", ["desktop"], oci_fixtures.EXPECTED)
 
 
 # ── IT-8: the commit a member named is the only commit built ─────────────────

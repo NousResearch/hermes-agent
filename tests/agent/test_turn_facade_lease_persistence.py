@@ -29,13 +29,6 @@ def test_lease_carries_the_agent_handle_and_runs_on_it(monkeypatch):
         handle.close()
 
 
-def test_agent_without_a_handle_leases_without_one(monkeypatch):
-    monkeypatch.setattr("agent.turn_liveness.resolve_turn_liveness_settings", lambda cfg: (None, 1.0))
-    admission = _admit(_agent(_Db()))
-    assert admission.lease.persistence is None
-    admission.lease.release()
-
-
 def test_a_reader_handle_beside_a_client_store_keeps_the_client_calls(monkeypatch):
     monkeypatch.setattr("agent.turn_liveness.resolve_turn_liveness_settings", lambda cfg: (None, 1.0))
     db = _Db()

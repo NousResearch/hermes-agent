@@ -71,14 +71,18 @@ def _is_off_anthropic(base_url: Any) -> bool:
     return _is_third_party_anthropic_endpoint(base_url) and not _is_nous_portal_endpoint(base_url)
 
 
-# First match wins; an unmatched relay host is ``third_party``. DeepSeek models never sign, so they keep
-# the unsigned-only contract on any host but Anthropic's own, Claude platforms included.
+# First match wins; an unmatched relay host is ``third_party``. DeepSeek models never sign, so they
+# keep the unsigned-only contract on any host but Anthropic's own, Claude platforms included.
+# The MiniMax endpoint rule comes FIRST: MiniMax serves third-party models (DeepSeek-Flash) under
+# its OWN contract — it returns SIGNED thinking blocks and accepts them back unchanged — so the
+# DeepSeek model-name heuristic must not strip them there (it would silently drop the model's
+# prior-turn reasoning on every multi-turn tool loop).
 _ROUTE_RULES = (
     ("kimi", lambda url, model: _is_kimi_family_endpoint(url, model)),
+    ("minimax", lambda url, model: _is_minimax_anthropic_endpoint(url)),
     ("deepseek", lambda url, model: _is_deepseek_anthropic_endpoint(url)
         or (_is_off_anthropic(url) and _model_name_is_deepseek_thinking(model))),
     ("native", lambda url, model: not _is_off_anthropic(url) or _is_claude_platform_endpoint(url)),
-    ("minimax", lambda url, model: _is_minimax_anthropic_endpoint(url)),
 )
 
 

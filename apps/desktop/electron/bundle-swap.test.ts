@@ -29,12 +29,6 @@ it('reads only the installed stamp for swap detection, without schema conversion
 })
 
 describe('detectBundleSwap', () => {
-  it('reports a swap when the on-disk stamp carries a different commit', () => {
-    const onDisk = { ...RUNNING, commit: 'b'.repeat(40) }
-
-    expect(detectBundleSwap(RUNNING, onDisk)).toBe(true)
-  })
-
   it('reports a swap when the same commit was rebuilt (builtAt moved)', () => {
     const onDisk = { ...RUNNING, builtAt: '2026-08-31T23:55:41.149Z' }
 

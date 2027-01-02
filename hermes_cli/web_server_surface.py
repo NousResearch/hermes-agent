@@ -63,7 +63,7 @@ POLICIES: dict[str, SurfacePolicy] = {
         desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
     "dashboard": SurfacePolicy(
         serves_spa=True, html_token=False, host_terminal=False, launch_link=True, gateway_ticket=False,
-        own_origin_cookie_writes=False, web_access=False, browser_files=False,
+        own_origin_cookie_writes=True, web_access=False, browser_files=False,
         desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
     "gateway": SurfacePolicy(
         serves_spa=True, html_token=True, host_terminal=True, launch_link=False, gateway_ticket=False,

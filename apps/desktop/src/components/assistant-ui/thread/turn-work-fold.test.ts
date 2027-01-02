@@ -82,6 +82,18 @@ describe('turnWorkFold', () => {
     expect(turnWorkFold([turnWorkRow('a', [answer, thought])], 100)).toBeNull()
   })
 
+  it('a line of several names no length longer than the measured turn (a gateway whose clock differs)', () => {
+    const lines = (skew: number) => {
+      const call = (at: number) => ({ ...ran(at + skew), timestamp: at })
+      const parts = [call(104), { text: 'x '.repeat(700), type: 'text' }, call(108), { text: 'Done.', type: 'text' }]
+
+      return turnWorkFold([turnWorkRow('a', parts, { durationS: 10 })], 100)?.runs.map(run => run.durationS)
+    }
+
+    expect(lines(2)).toEqual([2, 2])
+    expect(lines(300)).toEqual([undefined, undefined])
+  })
+
   it('leaves a turn whose only calls stay outside the fold unfolded, so no empty "Worked for" line', () => {
     // Generated images stay in the chat when the work folds; a fold over them alone would open onto nothing.
     const image = { args: { prompt: 'orb' }, completedAt: 120, toolName: 'image_generate', type: 'tool-call' }
@@ -91,6 +103,144 @@ describe('turnWorkFold', () => {
     expect(turnWorkFold([turnWorkRow('a', [image, ran(130)]), turnWorkRow('b', [said])], 100)?.cutoffs).toEqual({
       a: 1,
       b: -1
+    })
+  })
+})
+
+const connection = (result?: unknown) => ({
+  args: { action: 'status' },
+  completedAt: 156,
+  result,
+  timestamp: 100,
+  toolName: 'manage_connections',
+  toolResultMetadata: result === undefined ? undefined : { duration_s: 4 },
+  type: 'tool-call'
+})
+
+describe('work summary actions', () => {
+  it('folds a settled connection into its own action with its own duration', () => {
+    const fold = turnWorkFold([turnWorkRow('a', [connection({ targets: [] }), { text: 'Done', type: 'text' }])], 100)
+
+    expect(fold?.actions).toHaveLength(1)
+    expect(fold?.actions[0]).toMatchObject({
+      connection: { action: 'status', failed: false, names: [] },
+      durationS: 4
+    })
+    // The call's reported length wins over the turn's own span (100 -> 156).
+    expect(fold?.actions[0]?.durationS).toBe(4)
+  })
+
+  it('keeps a live connection offer out of the fold, and settled work still folds', () => {
+    const fold = turnWorkFold(
+      [turnWorkRow('a', [connection(undefined), ran(130)]), turnWorkRow('b', [{ text: 'Answer', type: 'text' }])],
+      100
+    )
+
+    expect(fold?.actions.map(action => action.toolName)).toEqual(['terminal'])
+    // Only the live card stays out; the terminal call still folds.
+    expect(fold?.cutoffs).toEqual({ a: 1, b: -1 })
+  })
+
+  it('carries delegated children as named tasks, with each child’s own length', () => {
+    const delegate = {
+      args: { tasks: [{ goal: "Tomorrow's events" }, { goal: 'Inbox reminders' }] },
+      completedAt: 160,
+      result: {
+        results: [
+          { duration_seconds: 56, status: 'ok', summary: 'Checked calendar connection' },
+          { duration_seconds: 4, status: 'ok', summary: 'Checked inbox connection' }
+        ]
+      },
+      timestamp: 100,
+      toolCallId: 'delegate-1',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+    const fold = turnWorkFold([turnWorkRow('a', [delegate, { text: 'Done', type: 'text' }])], 100)
+    const tasks = fold?.actions[0]?.tasks
+
+    expect(tasks?.map(task => [task.goal, task.status, task.durationSeconds])).toEqual([
+      ["Tomorrow's events", 'complete', 56],
+      ['Inbox reminders', 'complete', 4]
+    ])
+    // The fold's own duration is the turn's, never passed off as one child's.
+    expect(fold?.actions[0]?.durationS).toBe(60)
+  })
+
+  it('reports only targets that actually connected on partial multi-app settlement', () => {
+    const partial = {
+      args: { action: 'connect', targets: ['gmail', 'googlecalendar'] },
+      completedAt: 112,
+      result: {
+        targets: [
+          { name: 'gmail', state: 'connected' },
+          { name: 'googlecalendar', state: 'not_connected' }
+        ]
+      },
+      timestamp: 100,
+      toolName: 'manage_connections',
+      type: 'tool-call'
+    }
+    const fold = turnWorkFold([turnWorkRow('a', [partial, { text: 'Done', type: 'text' }])], 100)
+
+    expect(fold?.actions[0]?.connection).toEqual({
+      action: 'connect',
+      failed: false,
+      names: ['gmail']
+    })
+  })
+
+  it('keeps sub-second child durations unrounded and does not own failed/sealed/dispatched delegations', () => {
+    const fast = {
+      args: { tasks: [{ goal: 'Quick lookup' }] },
+      completedAt: 101,
+      result: { results: [{ duration_seconds: 0.4, status: 'ok', summary: 'Checked cache' }] },
+      timestamp: 100,
+      toolCallId: 'delegate-fast',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+    const failed = {
+      args: { tasks: [{ goal: 'Broken task' }] },
+      completedAt: 102,
+      isError: true,
+      result: { error: 'batch rejected' },
+      timestamp: 100,
+      toolCallId: 'delegate-err',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+    const dispatched = {
+      args: { tasks: [{ goal: 'Background crawl' }] },
+      completedAt: 102,
+      result: { status: 'dispatched' },
+      timestamp: 100,
+      toolCallId: 'delegate-bg',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+
+    expect(turnWorkFold([turnWorkRow('a', [fast, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks?.[0]?.durationSeconds).toBe(0.4)
+    expect(turnWorkFold([turnWorkRow('a', [failed, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
+    expect(turnWorkFold([turnWorkRow('a', [dispatched, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
+  })
+
+  it('marks an all-skipped connection offer as skipped rather than failed', () => {
+    const skipped = {
+      args: { action: 'connect', targets: ['gmail'] },
+      completedAt: 105,
+      result: { targets: [{ name: 'gmail', state: 'skipped' }] },
+      timestamp: 100,
+      toolName: 'manage_connections',
+      type: 'tool-call'
+    }
+    const fold = turnWorkFold([turnWorkRow('a', [skipped, { text: 'Okay', type: 'text' }])], 100)
+
+    expect(fold?.actions[0]?.connection).toEqual({
+      action: 'connect',
+      failed: false,
+      names: ['gmail'],
+      skipped: true
     })
   })
 })

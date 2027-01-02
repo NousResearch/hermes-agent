@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { useActiveOption } from '@/lib/active-option'
 
 import { ComposerTriggerPopover } from './trigger-popover'
 
@@ -55,6 +56,7 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
           activeIndex={activeIndex}
           items={nextItems}
           kind="/"
+          listId="list"
           loading={false}
           onHover={onHover}
           onPick={vi.fn()}
@@ -66,7 +68,7 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
   it('keeps keyboard navigation visible and restores the group header on wrap', () => {
     const { rerender } = render(popover(0))
     const drawer = document.querySelector('[data-slot="composer-completion-drawer"]') as HTMLElement
-    const secondRow = screen.getAllByRole('button')[1]
+    const secondRow = screen.getAllByRole('option')[1]
 
     // The drawer is portalled out of the clipped pane; the page behind it must
     // still never be scrolled by keyboard navigation.
@@ -91,7 +93,7 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
   it('uses the nearest drawer edge for upward, visible, and oversized rows', () => {
     const { rerender } = render(popover(0))
     const drawer = document.querySelector('[data-slot="composer-completion-drawer"]') as HTMLElement
-    const rows = screen.getAllByRole('button')
+    const rows = screen.getAllByRole('option')
 
     mockDrawerViewport(drawer)
     mockRowPosition(rows[1], 80, 120)
@@ -122,7 +124,7 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
   it('does not scroll for a hover echo and consumes the hover marker', () => {
     const onHover = vi.fn()
     const { rerender } = render(popover(0, onHover))
-    const rows = screen.getAllByRole('button')
+    const rows = screen.getAllByRole('option')
     const drawer = document.querySelector('[data-slot="composer-completion-drawer"]') as HTMLElement
 
     mockDrawerViewport(drawer)
@@ -145,7 +147,7 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
     const onHover = vi.fn()
     const { rerender } = render(popover(1, onHover))
     const drawer = document.querySelector('[data-slot="composer-completion-drawer"]') as HTMLElement
-    const activeRow = screen.getAllByRole('button')[1]
+    const activeRow = screen.getAllByRole('option')[1]
 
     mockDrawerViewport(drawer)
     mockRowPosition(activeRow, 311, 331)
@@ -155,6 +157,24 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
     rerender(popover(1, onHover, [...items, slashItem('/fourth')]))
 
     expect(drawer.scrollTop).toBe(30)
+  })
+
+  it('reports a pointer the user moved, not a row that opened under a resting one', () => {
+    const onHover = vi.fn()
+    render(popover(0, onHover))
+    const row = screen.getAllByRole('option')[2]
+
+    const move = (movementX: number) => {
+      const event = createEvent.mouseMove(row)
+      Object.defineProperty(event, 'movementX', { value: movementX })
+      fireEvent(row, event)
+    }
+
+    move(0)
+    expect(onHover).not.toHaveBeenCalledWith(2, true)
+
+    move(3)
+    expect(onHover).toHaveBeenCalledWith(2, true)
   })
 
   it('portals the drawer out of a clipping ancestor and flips below when space above is tight', () => {
@@ -182,7 +202,6 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
 
     view.rerender(<div data-testid="clip">{popover(0)}</div>)
 
-    expect(drawer.className).toContain('fixed')
     // 4px gap below a 300px anchor; the 352px cap is the drawer's 22rem maximum.
     expect(drawer.style.top).toBe('304px')
     expect(drawer.style.maxHeight).toBe('352px')
@@ -233,7 +252,7 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
       expect(drawer.style.top).toBe('236px')
 
       // Keyboard scroll-into-view compares zoomed rects in layout space against layout clientHeight/scrollTop.
-      const secondRow = screen.getAllByRole('button')[1]
+      const secondRow = screen.getAllByRole('option')[1]
       Object.defineProperty(secondRow, 'currentCSSZoom', { configurable: true, value: 1.25 })
       Object.defineProperty(drawer, 'clientHeight', { configurable: true, value: 200 })
       Object.defineProperty(drawer, 'clientTop', { configurable: true, value: 1 })
@@ -247,4 +266,33 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
       window.document.documentElement.style.removeProperty('--browser-ui-scale')
     }
   })
+})
+
+it('lets the message box name the row Tab would insert, by its real place in the list', () => {
+  const items = [slashItem('/first'), slashItem('/second')]
+
+  function Harness({ active }: { active: number }) {
+    const { fieldProps, listId } = useActiveOption(true, items[active].id)
+
+    return (
+      <I18nProvider configClient={null} initialLocale="en">
+        <div role="textbox" {...fieldProps} />
+        <ComposerTriggerPopover
+          activeIndex={active}
+          items={items}
+          kind="/"
+          listId={listId}
+          loading={false}
+          onHover={vi.fn()}
+          onPick={vi.fn()}
+        />
+      </I18nProvider>
+    )
+  }
+
+  render(<Harness active={1} />)
+  const row = window.document.getElementById(screen.getByRole('textbox').getAttribute('aria-activedescendant')!)
+
+  expect(row).toBe(screen.getByRole('option', { name: '/second', selected: true }))
+  expect(row?.closest('[role="listbox"]')?.id).toBe(screen.getByRole('textbox').getAttribute('aria-controls'))
 })

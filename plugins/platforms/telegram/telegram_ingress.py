@@ -15,6 +15,7 @@ from copy import copy
 from typing import Any
 
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import authorization_ready
 from agent.context_references import inert_references
 
 
@@ -54,7 +55,7 @@ class TelegramContactMixin:
         contact = getattr(msg, "contact", None) if msg else None
         if not contact:
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         proceed = self._should_process_message(msg)

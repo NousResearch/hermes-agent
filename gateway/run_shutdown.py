@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import json
 import logging
 import os
 import shlex
@@ -22,12 +21,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from agent.i18n import t
+from gateway import room_link_listener
 from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
     effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget
 )
-from gateway.run_common import _UNSET
+from gateway.run_common import _UNSET, wake_sleeping_watchers
 from gateway.run_runtime import interrupt_side_agents, managed_turn_count, stop_managed_turns
 from gateway.session_runtime_workers import uncounted_runtime_work_units, wedged_managed_turn_count
 from gateway.run_shutdown_home_notice import (
@@ -148,6 +148,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         started_at: Optional[float] = None
         active_agents: dict = dataclasses.field(default_factory=dict)
         timed_out: bool = False
+        # Turns still running when the drain timed out, ``{key: (conversation, turn_token)}``: the only
+        # ones a restart counts as stuck. Taken before the interrupt, while each marker is still held.
+        stuck_strikes: dict = dataclasses.field(default_factory=dict)
         drain_elapsed: float = 0.0
         # API-server runs still live when the adapters were released; the adapter map is empty by the
         # time the SessionDB close gate runs, so the count has to be taken before ``adapters.clear()``.
@@ -197,12 +200,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return 0
 
     def _api_server_hook(self, name: str, *args: Any) -> int:
-        """Call the primary API-server adapter's ``name`` hook, clamped >= 0 (0 when the hook is absent).
-
-        Only the primary API server owns the HTTP listener, so only it is a source of this work.
-        """
-        helper = getattr(getattr(self, "adapters", {}).get(Platform.API_SERVER), name, None)
-        return max(0, int(helper(*args))) if callable(helper) else 0
+        """Sum the ``name`` hook over the adapters owning API work (the api_server platform and the
+        internal RoomLink listener), clamped >= 0 (0 when the hook is absent)."""
+        helpers = [getattr(adapter, name, None) for adapter in room_link_listener.api_adapters(self)]
+        return sum(max(0, int(helper(*args))) for helper in helpers if callable(helper))
 
     def _active_api_run_count(self) -> int:
         """API-server work that is outside ``_running_agents``."""
@@ -1016,10 +1017,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 adapter = self._delivery_adapter_for(source) if source is not None else None
                 if adapter is None:
                     adapter = self._authorization_adapter(platform, profile)
-                if not adapter:
+                if not adapter or not self._notice_allowed(platform, "active session"):
                     continue
-                if not self._notice_allowed(platform, "active session"):
-                    continue
+                if platform == Platform.WEBHOOK and adapter.replies_on_github(chat_id):
+                    continue  # a public PR is no place for a restart notice
                 reply_to_message_id = getattr(source, "message_id", None)
                 if reply_to_message_id is None and restart_key == dedup_key:
                     reply_to_message_id = getattr(restart_source, "message_id", None)
@@ -1224,45 +1225,15 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         from gateway.run import _hermes_home
         return _hermes_home / self._STUCK_LOOP_FILE
 
-    @staticmethod
-    def _read_json_counts(path: Path) -> Optional[dict]:
-        """Parsed counter dict, or None when the file is missing/unreadable (no exists() pre-check needed)."""
-        try:
-            return json.loads(path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            return None
-
-    def _increment_restart_failure_counts(self, active_session_keys: set) -> None:
-        """Increment persisted restart-failure counters for active sessions; drop the rest (loop broken)."""
+    def _increment_restart_failure_counts(self, strikes) -> None:
         from gateway.stuck_loop_counts import increment_restart_failure_counts
-        increment_restart_failure_counts(self._stuck_loop_counts_path(), active_session_keys)
+        increment_restart_failure_counts(self._stuck_loop_counts_path(), strikes)
 
     def _suspend_stuck_loop_sessions(self) -> int:
         """Suspend sessions active across too many restarts (startup, AFTER crash-turn recovery)."""
-        path = self._stuck_loop_counts_path()
-        if not path.exists():
-            return 0
-        counts = self._read_json_counts(path)
-        if counts is None:
-            return 0
-        suspended = 0
-        for session_key in [k for k, v in counts.items() if v >= self._STUCK_LOOP_THRESHOLD]:
-            with suppress(Exception):
-                entry = self.session_store._entries.get(session_key)
-                if entry and not entry.suspended:
-                    entry.suspended = True
-                    suspended += 1
-                    logger.warning(
-                        "Auto-suspended stuck session %s (active across %d consecutive restarts — likely a stuck loop)",
-                        session_key, counts[session_key],
-                    )
-        if suspended:
-            with suppress(Exception):
-                self.session_store._save()
-        # Clear the file — counters start fresh after suspension
-        with suppress(Exception):
-            path.unlink(missing_ok=True)
-        return suspended
+        from gateway.stuck_loop_counts import suspend_stuck_loop_sessions
+        return suspend_stuck_loop_sessions(
+            self._stuck_loop_counts_path(), self.session_store, self._STUCK_LOOP_THRESHOLD)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _clear_restart_failure_count(self, session_key: str) -> None:
         """Clear a completed session's restart-failure counter off-loop (atomic_json_write fsyncs)."""
@@ -1486,7 +1457,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 units.append({"kind": "cron", "job_id": job["job_id"], "elapsed_s": job["elapsed_s"],
                               "pid": job["worker_pid"] or os.getpid(), "external": bool(job["worker_pid"]),
                               "wedged": job["job_id"] in wedged,
-                              "restart_safe": bool(job.get("restart_safe"))})
+                              "restart_safe": bool(job.get("restart_safe")), "profile_home": job["profile_home"]})
         units.extend(uncounted_runtime_work_units(self))
         for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count())):
             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))
@@ -1624,6 +1595,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         logger.info("Stopping gateway%s...", " for restart" if self._restart_requested else "")
         ctx.started_at = time.monotonic()
         self._running = False
+        wake_sleeping_watchers(self)
         self._clear_plugin_message_injector()
         self._draining = True
         from gateway.run_runtime import drain_gateway_runtime
@@ -1712,6 +1684,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             "interrupting remaining work.", ctx.drain_elapsed, self._running_agent_count(),
             self._active_cron_job_count(), self._active_api_run_count(), ctx.deferred_count(),
         )
+        stuck_keys = list(self._snapshot_running_agents())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        ctx.stuck_strikes = dict.fromkeys(stuck_keys)
+        if stuck_keys:  # must never abort the teardown; a bare key still counts, just undeduplicated
+            from gateway.session_lifecycle import crash_turn_max_age
+            with _log_suppressed(logging.DEBUG, "Stuck-turn snapshot failed: %s"):
+                ctx.stuck_strikes.update(await self.async_session_store.turn_strikes(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    crash_turn_max_age(), keys=stuck_keys))
         # Mark resume_pending BEFORE interrupting so the next message auto-resumes (stuck sessions
         # still escalate via .restart_failure_counts). CURRENT _running_agents, not the drain snapshot.
         await GatewayRunner._mark_running_sessions_resume_pending(self, "mark_resume_pending")
@@ -1768,7 +1747,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         cancel_completion_batches = getattr(self, "_cancel_process_completion_batch_tasks", None)
         if cancel_completion_batches is not None:
             await cancel_completion_batches()
-        for platform, adapter in list(self.adapters.items()):
+        for platform, adapter in [*self.adapters.items(), *room_link_listener.internal(self)]:
             await self._bounded_adapter_teardown(adapter, platform)
         # Disconnect secondary-profile adapters (multiplex mode).
         _profile_adapters = getattr(self, "_profile_adapters", {})
@@ -1923,8 +1902,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.info("Skipping .clean_shutdown marker — drain timed out with interrupted agents; "
                         "next startup will recover their interrupted turns.")
         # Stuck-loop counter: sessions active across 3 consecutive restarts are auto-suspended next boot.
-        if ctx.active_agents:
-            self._increment_restart_failure_counts(set(ctx.active_agents.keys()))
+        # Only turns the drain could not finish count; on a clean stop clear any leftover file so
+        # prior subthreshold strikes do not carry across an intervening clean restart.
+        if ctx.stuck_strikes or (callable(getattr(self, "_stuck_loop_counts_path", None)) and self._stuck_loop_counts_path().exists()):
+            self._increment_restart_failure_counts(ctx.stuck_strikes)
         if self._restart_requested and self._restart_command_source is None:
             # One writer for the marker (gateway/restart_notice.py): the CLI restart stamps the same
             # file, and a rename on either side must not strand the other's write.
@@ -1987,10 +1968,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     async def _stop_impl(self) -> None:
         """Run every ``_stop_*`` phase under the thread-based shutdown watchdog."""
         from gateway.run import GatewayRunner
-        # Thread-based watchdog (asyncio timeouts cannot recover a frozen loop): dumps stacks and
-        # os._exit past drain+grace so the service manager revives us. Skipped under pytest.
-        # Arm a plain OS thread at the start of stop(); if teardown never finishes within drain+grace it
-        # dumps faulthandler stacks and os._exit so KeepAlive/systemd can revive. Skip under pytest so
+        # Thread-based watchdog (asyncio timeouts cannot recover a frozen loop): a plain OS thread armed
+        # at the start of stop(); if teardown never finishes within drain+grace it dumps faulthandler
+        # stacks and os._exit so KeepAlive/systemd can revive. Skip under pytest so
         # stop()-driving unit tests don't get a delayed hard-exit in the worker. See #66892.
         _watchdog_done = threading.Event()
         self._shutdown_watchdog_done = _watchdog_done

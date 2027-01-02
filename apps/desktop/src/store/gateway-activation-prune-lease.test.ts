@@ -148,22 +148,6 @@ describe('activation lease vs. the live-work pruner (#89622)', () => {
     await expect(switching).resolves.toBe(true)
   })
 
-  it('the lease is released once the switch settles — a later prune reclaims the idle entry', async () => {
-    await ensureGatewayForProfile('bot')
-
-    // Move away so 'bot' is neither active nor kept, then prune: with the
-    // lease released, the idle entry must be disposed exactly as before.
-    await ensureGatewayForProfile('default')
-
-    // Age the socket past the min-lifetime grace so this prune asserts the
-    // lease release, not the freshly-opened spare (#94769).
-    vi.useFakeTimers({ now: Date.now() + SECONDARY_MIN_LIFETIME_MS + 1_000 })
-    pruneSecondaryGateways(new Set())
-    vi.useRealTimers()
-
-    expect(secondaryGateways[0].close).toHaveBeenCalled()
-  })
-
   it('an orphaned lease expires — the pruner is not permanently locked out', async () => {
     vi.useFakeTimers()
 

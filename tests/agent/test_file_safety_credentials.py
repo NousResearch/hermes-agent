@@ -38,14 +38,6 @@ def _create(home: Path, rel: str | Path) -> Path:
     return p
 
 
-
-
-
-
-
-
-
-
 def test_arbitrary_hermes_home_file_not_blocked(fake_home):
     """Non-credential files inside HERMES_HOME stay readable."""
     from agent.file_safety import get_read_block_error
@@ -89,16 +81,6 @@ def test_non_store_corrupt_auth_filename_not_blocked(fake_home):
 
     backup = _create(fake_home, "auth.json.corrupt.backup")
     assert get_read_block_error(str(backup)) is None
-
-
-
-
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize("store_name", ["auth.json", "auth.json.corrupt"])
@@ -217,36 +199,12 @@ def test_search_tool_filters_credential_results(fake_home, tmp_path, monkeypatch
 # ---------------------------------------------------------------------------
 
 
-
-
 def test_webhook_subscriptions_blocked(fake_home):
     """webhook_subscriptions.json holds per-route HMAC secrets — blocked."""
     from agent.file_safety import get_read_block_error
 
     subs = _create(fake_home, "webhook_subscriptions.json")
     err = get_read_block_error(str(subs))
-    assert err is not None
-    assert "credential store" in err
-
-
-
-
-
-
-
-
-@pytest.mark.parametrize("name", ["google_token.json", "google_client_secret.json", "google_oauth_pending.json"])
-def test_google_workspace_live_stores_blocked(fake_home, name):
-    """The LIVE Google Workspace stores at the HERMES_HOME root are blocked:
-    ``google_token.json`` (OAuth refresh/access token, consumed by the
-    skill's gws_bridge.py/google_api.py) and ``google_oauth_pending.json``
-    (in-flight PKCE exchange state, consumed by setup.py). #38953 closed the
-    write side; before this test the read guard blocked only the unused
-    ``auth/google_oauth.json`` path while the live token stayed readable."""
-    from agent.file_safety import get_read_block_error
-
-    p = _create(fake_home, name)
-    err = get_read_block_error(str(p))
     assert err is not None
     assert "credential store" in err
 

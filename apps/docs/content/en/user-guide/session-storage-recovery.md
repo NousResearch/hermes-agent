@@ -123,3 +123,5 @@ hermes sessions recover --source saved/state.db --output recovered.db
 ```
 
 If normal recovery fails, `hermes sessions recover --source saved/state.db --output partial.db --allow-partial` attempts to salvage readable ranges. Use a **new output path**. Check `partial.db.recovery.json` for skipped ranges before relying on the result: a verified output can still be missing data. Recovery does not replace the active database. `--allow-partial` cannot be combined with `--inspect-only`.
+
+If the table schemas themselves are unreadable, `--allow-partial` falls back to last-resort page-level salvage through the `sqlite3` command-line shell. That lane requires `sqlite3` 3.55.0 or newer built with `sqlite_dbpage` (for example from `brew install sqlite` or the precompiled `sqlite-tools` from sqlite.org) on `PATH`. Ordinary recovery and row-range salvage run through Python's SQLite library and do not require the `sqlite3` shell.

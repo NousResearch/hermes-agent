@@ -1,28 +1,22 @@
 name: hermes-team-radar
 title: Hermes Team Radar
-version: "0.3.0"
+version: "0.4.0"
 repo: https://github.com/pricioricardo/hermes-team-radar
-sha: 066d866969f79ea8373a73bc38ed01bfd5925959
-description: >-
-  Live, read-only observability radar for Hermes Agent multi-agent teams and Kanban boards.
-  Adds an auto-docking Desktop right pane with 1-click titlebar toggle, a full /team-radar page,
-  a statusbar chip, and /radar slash & CLI commands showing active workers, real vs. fallback
-  models and providers, active subagents, session token/cost telemetry, STALLED and HIGH BURN
-  alerts, and expandable block reasons. Disclosure — reads local kanban.db and sibling profile
-  state.db files exclusively in SQLite read-only URI mode (?mode=ro), reads profile config.yaml
-  model/provider settings, and checks local worker PID liveness via os.kill(pid, 0) on POSIX and
-  OpenProcess/GetExitCodeProcess on Windows; no writes, no shell commands, no external network
-  calls, no telemetry, no credential reads, and no self-updating code.
+sha: b08ecd5d27b609c6ec402489933259711d1c654e
+description: "Live, read-only observability radar for Hermes Agent multi-agent teams and Kanban boards. Adds a Desktop right pane (Auto / Pinned / Hidden) with titlebar toggle, a full /team-radar page with Overview, Activity, Usage and Alerts tabs, a statusbar health chip, and /radar slash & CLI commands. Shows active workers, real vs. fallback models and providers, subagents, session token/cost estimates, STALLED, HIGH BURN and possible-loop warnings, a rolling activity timeline, daily UTC usage with model/agent breakdowns and CSV export, configurable transition alerts, and a local synthetic demo. English by default, Portuguese (pt-BR) optional. Disclosure — reads local kanban.db and sibling profile state.db files exclusively in SQLite read-only URI mode (?mode=ro), reads profile config.yaml model/provider settings and the last 64 KiB of Kanban worker logs for session ids, and checks local worker PID liveness via os.kill(pid, 0) on POSIX and OpenProcess/GetExitCodeProcess on Windows. Desktop alerts use the SDK's ctx.os.notify and ctx.pet.say when available; preferences stay in plugin/browser storage; CSV export is a user-initiated browser download. No writes to Hermes data, no shell commands, no external network calls, no telemetry, no credential reads, and no self-updating code. To detect loops, Team Radar also reads recent tool arguments and excerpts of tool results from workers’ session databases locally. The loop warning reports a reason, not the arguments or results."
 maintainer: pricioricardo
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/pricioricardo/hermes-team-radar/blob/066d866969f79ea8373a73bc38ed01bfd5925959/README.md
-image: https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/066d866969f79ea8373a73bc38ed01bfd5925959/docs/images/desktop-radar-hero.png
+docs_url: https://github.com/pricioricardo/hermes-team-radar/blob/b08ecd5d27b609c6ec402489933259711d1c654e/README.md
+image: https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/b08ecd5d27b609c6ec402489933259711d1c654e/docs/images/en/overview.png
 screenshots:
-  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/066d866969f79ea8373a73bc38ed01bfd5925959/docs/images/desktop-radar-hero.png
-  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/066d866969f79ea8373a73bc38ed01bfd5925959/docs/images/full-page-radar.png
-  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/066d866969f79ea8373a73bc38ed01bfd5925959/docs/images/cli-slash-radar.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/b08ecd5d27b609c6ec402489933259711d1c654e/docs/images/en/overview.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/b08ecd5d27b609c6ec402489933259711d1c654e/docs/images/en/dock.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/b08ecd5d27b609c6ec402489933259711d1c654e/docs/images/en/activity.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/b08ecd5d27b609c6ec402489933259711d1c654e/docs/images/en/usage.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/b08ecd5d27b609c6ec402489933259711d1c654e/docs/images/en/alerts.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/b08ecd5d27b609c6ec402489933259711d1c654e/docs/images/en/health.png
 readme: true
 platforms: []
 capabilities:

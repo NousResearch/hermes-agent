@@ -7,11 +7,12 @@ the model.
 
 import difflib
 import os
+import posixpath
 import re
 import stat
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -35,10 +36,13 @@ class ReadResult:
     not_found: bool = False
     similar_files: list[str] = field(default_factory=list)
     _snapshot: Optional[tuple] = None
+    _tail_offset: Optional[int] = None  # set only for a completed native tail, never a fallback
     # sha256 of the exact on-disk bytes ``read_file_raw`` decoded (BOM included).
     _content_sha256: Optional[str] = None
     # read_file_raw refused the file for exceeding its size cap: it exists, but no content came back.
     _too_large: bool = False
+    # The path exists but is no regular file: it may be a folder read_file_tool can list instead.
+    _not_regular: bool = False
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if not k.startswith("_") and v is not None and v != []}
@@ -111,6 +115,26 @@ class SearchMatch:
     mtime: float = 0.0  # Modification time for sorting
 
 
+@dataclass(frozen=True)
+class ZeroMatchHint:
+    """One zero-match probe sentence and the per-file match counts it is formatted from."""
+    template: str
+    hits: tuple[tuple[str, int], ...]
+
+    def text(self) -> str:
+        paths = [path for path, _count in self.hits]
+        extra = len(paths) - 5
+        shown = ", ".join(paths[:5]) + (f" (+{extra} more)" if extra > 0 else "")
+        return self.template.format(total=sum(count for _path, count in self.hits), n=len(paths), paths=shown)
+
+
+def _replace_sentence(text: Optional[str], old: str, new: str) -> Optional[str]:
+    """``text`` with the space-joined sentence ``old`` replaced by ``new`` (removed when empty)."""
+    if text is None or new:
+        return text.replace(old, new) if text else text
+    return " ".join(piece.strip() for piece in text.split(old) if piece.strip()) or None
+
+
 @dataclass
 class SearchResult:
     """Result from searching."""
@@ -127,6 +151,9 @@ class SearchResult:
     # one sentence from this data instead of parsing the text. Never serialized.
     skipped_paths: list[str] = field(default_factory=list)
     skipped_omitted: int = 0
+    # Probe hits behind each zero-match hint sentence in ``warning``, so the read-block
+    # filter can drop a denied path without parsing the text. Never serialized.
+    zero_match_hints: list[ZeroMatchHint] = field(default_factory=list)
 
     # Below this many matches the verbose array is already compact enough that
     # a path-grouping header would cost more tokens than it saves.
@@ -147,6 +174,19 @@ class SearchResult:
             # rstrip only: leading indentation is meaningful code and kept verbatim.
             lines.append(f"  {m.line_number}: {m.content.rstrip()}")
         return "\n".join(lines)
+
+    def drop_hint_paths(self, blocked: Callable[[str], bool]) -> None:
+        """Remove ``blocked`` paths from every zero-match hint and recompose its sentence in
+        ``warning`` from the remaining hits; a hint left with no hit is removed outright."""
+        kept = []
+        for hint in self.zero_match_hints:
+            hits = tuple((path, count) for path, count in hint.hits if not blocked(path))
+            narrowed = ZeroMatchHint(hint.template, hits) if hits else None
+            if len(hits) != len(hint.hits):
+                self.warning = _replace_sentence(self.warning, hint.text(), narrowed.text() if narrowed else "")
+            if narrowed:
+                kept.append(narrowed)
+        self.zero_match_hints = kept
 
     def to_dict(self, densify: bool = False) -> dict:
         result: dict[str, object] = {"total_count": self.total_count}
@@ -443,6 +483,31 @@ def _has_bom(text: Optional[str]) -> bool:
     return bool(text) and text.startswith(_UTF8_BOM)
 
 
+# UTF-16 files Windows tools write (PowerShell 5 ``>``, Notepad "Unicode", .reg). The mark
+# names the encoding for certain, so an edit writes the file back in it.
+_UTF16_BOMS = ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+
+
+def _utf16_bom_encoding(head: bytes) -> Optional[str]:
+    """``utf-16-le``/``utf-16-be`` when ``head`` starts with that BOM, else None.
+    ``FF FE 00 00`` is a UTF-32-LE mark and is not UTF-16."""
+    if head[:4] == b"\xff\xfe\x00\x00":
+        return None
+    return next((enc for bom, enc in _UTF16_BOMS if head.startswith(bom)), None)
+
+
+def _decode_utf16_bom(data: bytes) -> Optional[tuple[str, str]]:
+    """``(text without the BOM, encoding)`` for a BOM-marked UTF-16 file that decodes
+    cleanly, else None (callers keep their UTF-8 behaviour)."""
+    enc = _utf16_bom_encoding(data)
+    if enc is None:
+        return None
+    try:
+        return data[2:].decode(enc), enc
+    except UnicodeDecodeError:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Pagination clamps
 # ---------------------------------------------------------------------------
@@ -459,6 +524,12 @@ def _coerce_int(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def past_eof_note(offset: int, total_lines: int) -> str:
+    """Recovery hint for an ``offset`` past the last line, shared by every read path."""
+    return (f"Note: offset {offset} is beyond the end of the file "
+            f"({total_lines} lines total). Retry with offset <= {total_lines}.")
 
 
 def normalize_read_pagination(offset: Any = DEFAULT_READ_OFFSET,
@@ -512,12 +583,16 @@ def cell_read_fields(content: str, programmatic: bool, *, offset: int, limit: in
     return fields
 
 
+def entry_kind(mode: int) -> str:
+    return next((name for test, name in _KINDS if test(mode)), "other")
+
+
 def _dir_entry(entry: os.DirEntry) -> dict | None:
     try:
         st = entry.stat(follow_symlinks=False)
     except FileNotFoundError:  # removed between scandir and stat
         return None
-    kind = next((name for test, name in _KINDS if test(st.st_mode)), "other")
+    kind = entry_kind(st.st_mode)
     # Every kind carries its lstat size, as ``ls -la`` shows it: a "-" for a directory sent the
     # model back to ``stat`` in the live eval when it was asked for every entry's size.
     item = {"name": entry.name, "type": kind, "size": st.st_size,
@@ -537,16 +612,15 @@ def _dir_row(item: dict) -> str:
     return f"{size:>10}  {item['mtime']}  {display}"
 
 
-def directory_listing(path: str, *, structured: bool, max_chars: int | None = None) -> dict:
-    """``ls -la`` for one directory: dirs first, then by name, capped at ``DIR_LISTING_MAX_ENTRIES``
-    and, when given, at ``max_chars`` in whole rows (the model's read budget).
-    ``structured`` (a cell's read) adds the same shown entries as a list of dicts."""
-    with os.scandir(path) as it:
-        items = [e for e in map(_dir_entry, it) if e is not None]
-    items.sort(key=lambda e: (e["type"] != "dir", e["name"]))
-    shown = items[:DIR_LISTING_MAX_ENTRIES]
-    dirs = sum(1 for e in items if e["type"] == "dir")
-    header = f"{path}: {len(items)} entries ({dirs} dirs, {len(items) - dirs} other). size  mtime  name"
+def format_directory_listing(
+    path: str, items: list[dict], *, structured: bool, max_chars: int | None = None
+) -> dict:
+    """Format pre-collected directory entries using the shared ``read_file`` listing schema:
+    dirs first, then by name, capped at ``DIR_LISTING_MAX_ENTRIES`` and optional ``max_chars``."""
+    sorted_items = sorted(items, key=lambda e: (e["type"] != "dir", e["name"]))
+    shown = sorted_items[:DIR_LISTING_MAX_ENTRIES]
+    dirs = sum(1 for e in sorted_items if e["type"] == "dir")
+    header = f"{path}: {len(sorted_items)} entries ({dirs} dirs, {len(sorted_items) - dirs} other). size  mtime  name"
     rows, used = [header], len(header)
     for item in shown:
         row = _dir_row(item)
@@ -555,14 +629,81 @@ def directory_listing(path: str, *, structured: bool, max_chars: int | None = No
             shown = shown[:len(rows) - 1]
             break
         rows.append(row)
-    result = {"path": path, "is_directory": True, "total_entries": len(items), "content": "\n".join(rows)}
-    if len(items) > len(shown):
+    result: dict[str, Any] = {
+        "path": path,
+        "is_directory": True,
+        "total_entries": len(sorted_items),
+        "content": "\n".join(rows),
+    }
+    if len(sorted_items) > len(shown):
         result["truncated"] = True
-        result["hint"] = (f"Showing {len(shown)} of {len(items)} entries. Use search_files with "
+        result["hint"] = (f"Showing {len(shown)} of {len(sorted_items)} entries. Use search_files with "
                           "target='files' and a glob to narrow it.")
     if structured:
         result["entries"] = shown
     return result
+
+
+def skip_dense_prefix(chunk: bytes, remaining: int) -> int:
+    """Return the line count only when this entire chunk precedes the requested page."""
+    if remaining <= 0 or chunk.count(b"\n", 0, 4096) < 8:
+        return 0
+    count = chunk.count(b"\n")
+    return count if count < remaining else 0
+
+
+def page_chunks(fh, size: int, tail: int | None, sample: bytes):
+    """Yield (prefix, bytes); never cross the tail start or read past the captured tail size."""
+    # A short sample followed by an append is valid: compare only the bytes we observed.
+    prefix = tail_start_byte(fh, size, tail) if tail is not None else 0
+    fh.seek(0)
+    while tail is None or size > 0:
+        want = 1 << 20 if tail is None else min(1 << 20, prefix or size)
+        chunk = fh.read(want)
+        if not chunk:
+            if tail is not None:
+                raise EOFError("file truncated during tail read")
+            break
+        if tail is not None and sample:
+            if not chunk.startswith(sample[:len(chunk)]):
+                raise EOFError("file prefix replaced during tail read")
+            sample = sample[len(chunk):]
+        yield bool(prefix), chunk
+        size -= len(chunk)
+        if prefix:
+            prefix -= len(chunk)
+            if not prefix and not chunk.endswith(b"\n"):
+                raise EOFError("tail boundary moved during read")
+
+
+def tail_start_byte(fh, size: int, lines: int) -> int:
+    """Byte where the last ``lines`` lines of the first ``size`` bytes of ``fh`` begin, scanning backwards."""
+    pos, left = size, lines
+    while pos:
+        step = min(1 << 20, pos)
+        pos -= step
+        fh.seek(pos)
+        block = fh.read(step)
+        end = len(block)
+        if pos + step == size and block.endswith(b"\n"):
+            end -= 1  # terminates the last line, does not precede it
+        found = block.count(b"\n", 0, end)
+        if found < left:
+            left -= found
+            continue
+        for _ in range(left):
+            end = block.rfind(b"\n", 0, end)
+        return pos + end + 1
+    return 0
+
+
+def directory_listing(path: str, *, structured: bool, max_chars: int | None = None) -> dict:
+    """``ls -la`` for one directory: dirs first, then by name, capped at ``DIR_LISTING_MAX_ENTRIES``
+    and, when given, at ``max_chars`` in whole rows (the model's read budget).
+    ``structured`` (a cell's read) adds the same shown entries as a list of dicts."""
+    with os.scandir(path) as it:
+        items = [e for e in map(_dir_entry, it) if e is not None]
+    return format_directory_listing(path, items, structured=structured, max_chars=max_chars)
 
 
 def tail_offset(file_ops, path: str, lines: int | None, offset: int) -> int:
@@ -585,3 +726,39 @@ def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int,
     if not retry.error and not retry.is_binary and tail_start(retry.total_lines, lines, settled) != settled:
         raise ValueError("File changed during tail read; retry with the same negative offset.")
     return settled, retry
+
+
+def similar_names(names: list, filename: str, dir_path: str) -> list:
+    """Up to 5 entries of ``names`` (one directory's listing) that look like ``filename``, best first."""
+    basename_no_ext = os.path.splitext(filename)[0].lower()
+    ext = os.path.splitext(filename)[1].lower()
+    lower_name = filename.lower()
+    # The listing came from a shell: a POSIX folder (SSH/Docker from a Windows host) keeps its "/".
+    join = posixpath.join if dir_path.startswith("/") else os.path.join
+    scored: list = []  # (score, filepath) — higher is better
+    for f in names:
+        if not f:
+            continue
+        lf = f.lower()
+        score = 0
+        if lf == lower_name:
+            score = 100
+        elif os.path.splitext(f)[0].lower() == basename_no_ext:  # config.yml vs config.yaml
+            score = 90
+        elif lf.startswith(lower_name) or lower_name.startswith(lf):
+            score = 70
+        elif lower_name in lf:
+            score = 60
+        elif lf in lower_name and len(lf) > 2:
+            score = 40
+        elif ext and os.path.splitext(f)[1].lower() == ext:
+            common = set(lower_name) & set(lf)
+            if len(common) >= max(len(lower_name), len(lf)) * 0.4:
+                score = 30
+        # Near-miss spelling (AGENT.md -> AGENTS.md) the substring checks miss.
+        if score == 0 and difflib.SequenceMatcher(None, lower_name, lf).ratio() >= 0.8:
+            score = 50
+        if score > 0:
+            scored.append((score, join(dir_path, f)))
+    scored.sort(key=lambda x: -x[0])
+    return [fp for _, fp in scored[:5]]

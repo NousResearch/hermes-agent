@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.desktop_rig import __main__ as cli
 from scripts.desktop_rig import paths, procs, rig, trees
 from tests.waiting import wait_until
 
@@ -58,6 +60,52 @@ def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
         trees.git("worktree", "remove", "--force", str(slot))
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass  # real signals to the test's own spawned tree are the contract
+def test_bare_down_stops_only_this_checkouts_single_live_run(tmp_path: Path, monkeypatch):
+    """Lanes share the host: a bare `down` never stops another lane's run, not even the only live one
+    or one still building in `up` with no recorded root yet; it asks which run is meant."""
+    mine = rig.Run("m1", {"run": "m1", "created": 1, "procs": [], "legs": [], "machines": [], "ports": [],
+                          "owner": rig._owner()})
+    mine.dir.mkdir(parents=True)
+    # Another lane's `up`, still building: its run is newer and has no recorded roots.
+    builder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        theirs = rig.Run("t2", {"run": "t2", "created": 2, "procs": [], "legs": [], "machines": [], "ports": [],
+                               "owner": {"pid": builder.pid, "start": procs.start_ticks(builder.pid),
+                                         "cwd": "/lanes/other"}})
+        theirs.dir.mkdir(parents=True)
+        theirs.save()
+        with pytest.raises(SystemExit, match=r"(?s)which run.*t2.*/lanes/other.*--run"):
+            cli.main(["down"])
+
+        root = mine.spawn("root", [sys.executable, "-c", "import time; time.sleep(120)"],
+                          env={"PATH": "/usr/bin:/bin"}, cwd=tmp_path)
+        with pytest.raises(SystemExit, match=r"(?s)which run.*m1.*t2"):
+            cli.main(["down"])
+        assert procs.is_alive(root)
+        assert "stopped" not in rig.Run.load("t2").state, "bare down tore down another lane's building run"
+
+        builder.kill()
+        builder.wait()
+
+        def checking_out(*_args):  # `up`'s first slow step: the older run is not the only live one any more
+            with pytest.raises(SystemExit, match="which run"):
+                cli.main(["down"])
+            raise SystemExit("checkout failed")
+        monkeypatch.setattr(rig, "_claim_slots", checking_out)
+        with pytest.raises(SystemExit, match="checkout failed"):
+            rig.up([rig.Named("head", ".")], [], None)
+        assert procs.is_alive(root)
+
+        cli.main(["down"])
+        assert not procs.is_alive(root)
+    finally:
+        builder.kill()
+        builder.wait()
+        rig.down(mine)
+
+
 def test_allocated_ports_are_bindable_and_never_busy_or_taken(monkeypatch):
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
@@ -100,3 +148,30 @@ def test_allocated_ports_are_bindable_and_never_busy_or_taken(monkeypatch):
     finally:
         for sock in listeners:
             sock.close()
+
+
+def test_gc_drops_a_stamp_whose_tree_is_gone_and_still_reaps_the_rest(tmp_path: Path, monkeypatch):
+    """A tree deleted by hand leaves its `.used` stamp behind; gc must not abort on it."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "init"], check=True)
+    real_git = trees.git
+    monkeypatch.setattr(trees, "git", lambda *args, cwd=repo: real_git(*args, cwd=cwd))
+    root = paths.trees_root()
+    root.mkdir(parents=True)
+    gone = root / "leg-gone"
+    (root / "leg-gone.used").write_text("x", encoding="utf-8")
+    stale = root / "leg-stale"
+    trees.git("worktree", "add", "--quiet", "--detach", "--no-checkout", str(stale), "HEAD")
+    (root / "leg-stale.used").write_text("x", encoding="utf-8")
+    old = 1_000_000_000
+    for stamp in root.glob("*.used"):
+        os.utime(stamp, (old, old))
+
+    result = rig.gc(3)
+
+    assert sorted(result["removed_trees"]) == [str(gone), str(stale)]
+    assert result["failed"] == []
+    assert not stale.exists()
+    assert not list(root.glob("*.used"))

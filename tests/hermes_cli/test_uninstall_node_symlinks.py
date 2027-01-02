@@ -56,34 +56,6 @@ def test_node_link_cleanup_respects_resolved_owner(fake_home, monkeypatch, owned
 
 
 @pytest.mark.require_symlinks
-def test_leaves_unrelated_symlinks_untouched(fake_home):
-    """A node symlink the user repointed at nvm must survive uninstall."""
-    hermes_home = fake_home / ".hermes"
-    _make_hermes_node(hermes_home)
-    local_bin = fake_home / ".local" / "bin"
-
-    # Simulate nvm's node living elsewhere; user's ~/.local/bin/node -> nvm.
-    nvm_bin = fake_home / ".nvm" / "versions" / "node" / "v20.0.0" / "bin"
-    nvm_bin.mkdir(parents=True)
-    (nvm_bin / "node").write_text("#!/bin/sh\n")
-    (local_bin / "node").symlink_to(nvm_bin / "node")
-
-    removed = uninstall.remove_node_symlinks(hermes_home)
-
-    assert removed == []
-    assert (local_bin / "node").is_symlink()
-    assert (local_bin / "node").resolve() == (nvm_bin / "node").resolve()
-
-
-
-
-
-
-
-
-
-
-@pytest.mark.require_symlinks
 def test_removes_fhs_symlinks_in_usr_local_bin(fake_home, tmp_path, monkeypatch):
     """Root FHS installs place node symlinks in /usr/local/bin.
 

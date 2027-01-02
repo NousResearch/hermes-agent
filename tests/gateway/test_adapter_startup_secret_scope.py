@@ -1,7 +1,7 @@
 """Regression tests — Slack-pattern scoped credential reads at adapter startup.
 
 Class-closure follow-up to the profile secret-scope cluster (#76462, Slack
-pattern #59739, WhatsApp ``_get_wsecret``): the 13 platform adapters below
+pattern #59739, WhatsApp ``_get_wsecret``): the platform adapters
 read credentials at ``__init__`` / availability-check / standalone-send time
 with bare ``os.getenv`` (SMS even used ``os.environ[...]``, which KeyErrors).
 Under ``gateway.multiplex_profiles`` those reads leak the default profile's
@@ -28,17 +28,10 @@ from agent import secret_scope as ss
 
 # (module path, representative credential env var owned by that adapter)
 MIGRATED_ADAPTER_MODULES = [
-    ("plugins.platforms.irc.adapter", "IRC_SERVER_PASSWORD"),
-    ("plugins.platforms.line.adapter", "LINE_CHANNEL_ACCESS_TOKEN"),
-    ("plugins.platforms.teams.adapter", "TEAMS_CLIENT_SECRET"),
-    ("plugins.platforms.mattermost.adapter", "MATTERMOST_TOKEN"),
-    ("plugins.platforms.ntfy.adapter", "NTFY_TOKEN"),
-    ("plugins.platforms.sms.adapter", "TWILIO_AUTH_TOKEN"),
-    ("plugins.platforms.photon.adapter", "PHOTON_PROJECT_SECRET"),
-    ("plugins.platforms.photon.auth", "PHOTON_PROJECT_SECRET"),
-    ("plugins.platforms.buzz.adapter", "BUZZ_PRIVATE_KEY"),
-    ("plugins.platforms.bluebubbles.adapter", "BLUEBUBBLES_PASSWORD"),
+    # The other adapters alias the same gateway.platforms._shared.get_scoped_secret.
     ("gateway.platforms.api_server", "API_SERVER_KEY"),
+    # Buzz wraps it with an external-secret fallback.
+    ("plugins.platforms.buzz.adapter", "BUZZ_PRIVATE_KEY"),
 ]
 
 MODULE_IDS = [m for m, _ in MIGRATED_ADAPTER_MODULES]
@@ -60,8 +53,6 @@ def _helper(module_name):
         "(Slack pattern #59739 / whatsapp_common._get_wsecret)"
     )
     return helper
-
-
 
 
 @pytest.mark.parametrize(("module_name", "var"), MIGRATED_ADAPTER_MODULES, ids=MODULE_IDS)

@@ -13,7 +13,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, ContextManager, Iterator, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, ContextManager, Iterable, Iterator, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..core.conventions import RowVisibility
 from ..core.errors import PersistenceError
@@ -137,7 +137,7 @@ TOOL_PREVIEW_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tu
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"
 
-#: The born-durable marker every replay dict carries (``agent.context_compressor._DB_PERSISTED_MARKER``).
+#: The born-durable marker every replay dict carries (``agent.compaction.context_compressor._DB_PERSISTED_MARKER``).
 DB_PERSISTED_MARKER_KEY = "_db_persisted"
 
 #: The ``display_metadata`` key marking a user row accepted while a turn was running and not yet drained.
@@ -201,7 +201,7 @@ class NewMessage:
 
     ``timestamp`` ``None`` takes the store's clock; ``message_uid`` ``None`` is minted at insert. ``repair_target`` and ``db_row_snapshot`` name the stored row a batch row already has and its ownership version, so ``append_batch`` repairs or adopts that row instead of inserting a duplicate; ``compact`` reads them too, to tell a replacement message that carries a row newer than its watermark (see ``MessageRepository.compact``). ``append_batch`` folds ``data_use`` into ``display_metadata`` as the store keeps it; a single ``append`` drops it. String ``content`` reads back as written (lone surrogates replaced), including a string that starts with the store's reserved ``\\x00json:`` prefix, which the store escapes on write; structured content reads back as its JSON round trip.
 
-    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a tool batch or an input-only write. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own tool-batch write still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
+    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a batch write. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own reserved batch write (tool or tool-free) still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
 
     ``merged_durable_rows``, ``unnamed_durable_rows`` and ``absorbed_row_ids`` are the alternation repair's markers, named as on ``HeldMessage``; they name no column and no read returns them: the user rows merged into the message (two or more; 0 for none), the further durable rows it stands for on a reload without row ids (rows the repair dropped behind it or folded into it), and the row ids merged into it. A ``compact`` without a holding coverage proof widens the carried tail's rewind by them for each carried row without a ``repair_target``.
     """
@@ -373,7 +373,7 @@ class HeldMessage:
 
     Identity is ``(role, content, tool_call_id, tool_calls)`` through the loaded-view lens; ``row_id`` is the id the holder believes the message has, ``timestamp`` the exact stored epoch, ``persisted`` whether it still carries the born-durable marker. ``db_row_snapshot`` (the row's ownership version) wins over the identity compare when given; ``absorbed_row_ids`` names rows the alternation repair merged into it.
 
-    The rest names, for a ``compact`` coverage proof, the durable rows a message stands for on a reload without row ids: ``merged_durable_rows`` counts the user rows the repair merged into it (two or more; 0 for none), and ``retired_durable_rows`` records each row the repair dropped or folded behind it by role, content, ``tool_call_id`` and ``tool_call_ids`` (the ids of its tool calls), ``own_row`` marking the record of the message's own row taken before a fold rewrote its text. A message with ``retired_row`` is one such record offered on its own, matched to one active row by those fields.
+    The rest names, for a ``compact`` coverage proof, the durable rows a message stands for on a reload without row ids: ``merged_durable_rows`` counts the user rows the repair merged into it (two or more; 0 for none), and ``retired_durable_rows`` records each row the repair dropped or folded behind it by role, content, ``tool_call_id`` and ``tool_call_ids`` (the ids of its tool calls), ``own_row`` marking the record of the message's own row taken before a fold rewrote its text. A message with ``retired_row`` is one such record offered on its own, matched to one active row by those fields. Any other unresolved message is named by ``message_uid`` first: the active row carrying it is covered unless ``db_row_snapshot`` shows it was edited after the load, and that row then stays live. Text names a row only when no active row carries the uid; an unpersisted message never names a row with another uid.
     """
 
     role: str
@@ -749,15 +749,16 @@ class ConversationMessage:
 
 @dataclass(frozen=True, slots=True)
 class ResumeConversations:
-    """The two projections a resume loads from one read: ``model``, the tip's active rows alternation-repaired with row ids, and ``display``, the lineage's deduped display history with row ids."""
+    """Resume projections from one lineage read: ``model`` (tip's active rows, alternation-repaired with row ids), ``display`` (lineage's deduped display history with row ids), and optional ``ancestor_prefix`` (``ancestor_display_prefix`` from the same read; ``None`` unless requested via ``read_resume_with_prefix``)."""
 
     model: tuple[ConversationMessage, ...]
     display: tuple[ConversationMessage, ...]
+    ancestor_prefix: Optional[tuple[ConversationMessage, ...]] = None
 
 
 @dataclass(frozen=True, slots=True)
 class ConversationRevision:
-    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``."""
+    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``. A ``DISPLAY`` revision counts the shown rows instead (live plus compaction-archived, over the lineage a display page crosses)."""
 
     lineage_ids: tuple[SessionId, ...]
     active_count: int
@@ -990,6 +991,7 @@ class TranscriptRead:
     ``before_cursor`` requires ``latest=True``, matching ``view``, and zero ``offset`` / no ``after_id``.
     ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
     structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
+    ``omit_tool_outputs`` leaves out every ``tool`` row but the card results (``WHOLE_CARD_TOOL_NAMES``) and pages the rest.
     """
 
     view: TranscriptView = TranscriptView.ACTIVE
@@ -1001,6 +1003,7 @@ class TranscriptRead:
     include_lineage: bool = False
     tool_preview_chars: Optional[int] = None
     extra_whole_tool_names: frozenset[str] = frozenset()
+    omit_tool_outputs: bool = False
 
     def __post_init__(self) -> None:
         if self.after_id is not None and (self.latest or self.offset):
@@ -1220,8 +1223,10 @@ class MessageRepository(Protocol):
         """Take a safety-refused turn out of the model context while its user row stays in the display projection. The target is ``boundary_row_id`` when it is an active ``user`` row of the session, else the newest user-originated turn (``False`` when there is none). In one write, under the transcript write guards of ``rewind_user_turn`` and pinned to the active ids read before it (``RewindRefused`` on a change), the target and every later active row are rewound (a composite carrier's handoff scaffold becomes the new head, ``rewind_count`` and the counters move as a rewind's), and the target row is shown again as compacted history with display kind ``CONTENT_REFUSED_DISPLAY_KIND`` and ``{"notice": notice}`` under ``CONTENT_REFUSED_METADATA_KEY`` in its display metadata. Returns True when a turn was retained."""
         ...
 
-    def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None, carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None, carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None, held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+    def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None, carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None, carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None, held_for_cas: Optional[Sequence[HeldMessage]] = None, system_prompt: Optional[str] = None) -> CompactionResult:
         """Archive the active rows and insert ``replacement`` as the live transcript in one transaction, cloning rows newer than ``watermark`` (or outside a ``coverage`` proof that holds) after it and merging ``model_config_patch``. With ``lock_holder`` the compression lock on the session must be live and name that holder (an expired lock is lost, never renewed), else ``CompressionInProgress``; ``None`` compacts unfenced. A rewritten ``held_for_cas`` row raises ``HeldRowRewritten``; both refusals come before any row moves.
+
+        A supplied ``system_prompt`` replaces the saved prompt in the same transaction. ``None`` retains it.
 
         A row that would be cloned but that a replacement message already carries is not cloned. The replacement must name the row (``repair_target``, else ``message_uid``, with the row's role, content, tool call id and tool calls) and replay as it (its ``api_content`` and reasoning sidecars); that row is rewound, and the positional rewind of the carried tail's originals takes one row fewer for each of the last ``carried_tail_count`` replacement messages that carries a row. A replacement still unclaimed that names the row (``repair_target`` with the row's uid, else the uid alone, the uid on no other row of the tail and no active row outside it) claims it weakly when the compressor's rewrite explains the difference: image parts replaced by text parts, or, for a copy carrying the row's current ``db_row_snapshot``, the row's text kept as whole lines inside a longer text. A weakly claimed row is archived as compacted history instead of rewound. Each replacement claims at most one row; anything unproven is cloned.
         """
@@ -1276,11 +1281,11 @@ class MessageRepository(Protocol):
         ...
 
     def record_compression_cooldown(self, session_id: SessionId, until: float, error: Optional[str] = None) -> None:
-        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. Store failures are logged, never raised."""
+        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. A store failure raises, so the caller knows the row was not written."""
         ...
 
     def clear_compression_cooldown(self, session_id: SessionId) -> None:
-        """Clear the cooldown deadline and error. Store failures are logged, never raised."""
+        """Clear the cooldown deadline and error. A store failure raises."""
         ...
 
     def restore_compression_cooldown(self, session_id: SessionId, snapshot: CooldownSnapshot) -> None:
@@ -1291,8 +1296,9 @@ class MessageRepository(Protocol):
         """Set, replace or clear (same emoji again, or ``None``) ``author``'s one reaction on a row the session's display resume shows, and return the row's reactions after the write; ``None`` for any other row, with nothing written."""
         ...
 
-    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user") -> tuple[UnseenReaction, ...]:
-        """Return ``author``'s not yet announced reactions on the active and compaction-archived rows of the session's resume lineage, in row order, and mark them seen in the same transaction."""
+    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user", mark: bool = True,
+                              only: Optional[Iterable[UnseenReaction]] = None) -> tuple[UnseenReaction, ...]:
+        """Return ``author``'s not yet announced reactions on the active and compaction-archived rows of the session's resume lineage, in row order, and mark them seen in the same transaction. ``mark=False`` only reads them; ``only`` limits the take to such a read's entries, so a reaction set since then stays unseen."""
         ...
 
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
@@ -1319,8 +1325,9 @@ class MessageRepository(Protocol):
         """How many logical messages a display read of this session shows."""
         ...
 
-    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False) -> ConversationRevision:
-        """The fingerprint of the session's live rows (with ``include_lineage``, of its resume lineage); any append, rewind, compaction or in-place rewrite changes it."""
+    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False,
+                              view: TranscriptView = TranscriptView.ACTIVE) -> ConversationRevision:
+        """The fingerprint of the rows ``view`` reads (with ``include_lineage``, of the lineage a display page crosses, overflow resets included); any append, rewind, compaction or in-place rewrite changes it. ``DISPLAY`` also counts the compaction-archived rows such a page still shows."""
         ...
 
     def read_conversation(self, session_id: SessionId, request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:
@@ -1331,15 +1338,25 @@ class MessageRepository(Protocol):
         """Both resume projections from one read, each equal to its separate ``read_conversation``."""
         ...
 
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        """``read_resume_conversations`` plus ``ancestor_prefix`` (equal to ``lineage.ancestor_display_prefix``) from the same lineage read, decoded independently of ``display``."""
+        ...
+
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:
         """Count the rows a resume would load (the lineage display set, or with ``tip_only`` the tip's active rows) up to ``max_messages + 1`` and raise ``ResumeTooLarge`` above the limit. ``max_messages`` 0 returns 0 without counting; a negative limit is a ``ValueError``."""
         ...
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
-        """Up to ``window`` rows of every visibility either side of ``anchor``; an anchor outside the session reads an empty window."""
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        """First id after the missing ``anchor`` that an ``exclude_rewound`` read shows, otherwise the last one; ``None`` when there is none."""
         ...
 
-    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
+        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). ``exclude_rewound`` leaves out, before counting, every message whose newest stored copy was undone; an original that compaction replaced with a later copy stays. Missing or excluded anchors give empty windows."""
+        ...
+
+    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         """``read_around`` filtered to ``keep_roles`` (``None`` keeps every role) plus the session bookends outside the window."""
         ...
 
@@ -1353,6 +1370,10 @@ class MessageRepository(Protocol):
 
     def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0) -> SessionTimeline:
         """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot."""
+        ...
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        """The first ``limit`` human prompts first stored in this session after ``message_id``'s message was, oldest first and once each, with the user's own words as ``content`` (no skill body, steer marker or compaction summary around them). Each is its newest stored copy; one whose newest copy was undone is left out. Work grows with the prompts read, not with the chat. Empty for a message of another session, and on a SQLite store without the uid index."""
         ...
 
     def read_prompt_page(
@@ -1449,8 +1470,8 @@ class MessageRepository(Protocol):
         """``(content, api_content)`` of every row that references spilled-over tool results or proactive-prune originals (``session_rules.media.ARCHIVE_POINTER_MARKERS``), in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed: no row cap, so memory is bounded by what the caller keeps."""
         ...
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        """Every read this thread makes through this store inside the block sees one generation of the scope: one read transaction where the backend has one to give (``ReadCheck.pinned``), whose ``consistent()`` turns false when it ended early, so the caller reads again. Without one each read is its own and ``consistent()`` is false once any write landed since the block began, so the reads saw one generation exactly when it is true. No lock is held across the block, and a write from inside it never waits on the block. Re-entrant."""
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        """Every read this thread makes through this store inside the block sees one generation of the scope: one read transaction where the backend has one to give (``ReadCheck.pinned``), whose ``consistent()`` turns false when it ended early, so the caller reads again. Without one each read is its own and ``consistent()`` is false once any write landed since the block began, so the reads saw one generation exactly when it is true. No lock is held across the block, and a write from inside it never waits on the block. ``pinned_only``: when no read transaction can be given right away, ``consistent()`` is always false and entering never waits on a writer, for a caller that then makes one read of its own. Re-entrant."""
         ...
 
     def display_index_complete(self, session_id: SessionId) -> bool:

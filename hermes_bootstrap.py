@@ -16,6 +16,7 @@ here may pull in a Hermes package that a project-local directory could shadow.
 from __future__ import annotations
 from typing import Any
 
+import contextlib
 import errno
 import importlib.abc
 import importlib.util
@@ -392,6 +393,75 @@ def suppress_platform_ver_console() -> None:
         pass  # hardening only — never break an entry point
 
 
+_WINDOWS_VERSION_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+_WINDOWS_MACHINE_ENV_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+_WMI_ARCHITECTURE = {"x86": "0", "AMD64": "9", "ARM64": "12"}
+
+
+def _os_answers(windows: Any, registry: dict) -> dict[str, str]:
+    """The WMI ``OS`` fields from ``sys.getwindowsversion()`` and the registry's version key.
+
+    The registry names the installed build. ``windows`` can be behind it: a program without a compatibility
+    manifest sees an old version, and kernel32.dll keeps its number through feature updates.
+    """
+    seen = [tuple(windows[:3]), tuple(windows.platform_version or ())]
+    with contextlib.suppress(KeyError, ValueError):  # before Windows 10 there is no major number
+        seen.append((int(registry["CurrentMajorVersionNumber"]), int(registry["CurrentMinorVersionNumber"]),
+                     int(registry["CurrentBuildNumber"])))
+    return {"Version": ".".join(map(str, max(seen))),
+            "ProductType": str(windows.product_type),
+            "BuildType": registry.get("CurrentType") or "Multiprocessor Free",
+            "ServicePackMajorVersion": str(windows.service_pack_major),
+            "ServicePackMinorVersion": str(windows.service_pack_minor)}
+
+
+def _registry_values(path: str, *names: str) -> dict:
+    winreg: Any = importlib.import_module("winreg")
+    found = {}
+    # The 64-bit view: the copy a 32-bit program sees can miss a feature update.
+    access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+    with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, access) as key:
+        for name in names:
+            with contextlib.suppress(FileNotFoundError):
+                found[name] = winreg.QueryValueEx(key, name)[0]
+    return found
+
+
+def _platform_answer(table: str, *keys: str) -> tuple:
+    """What ``platform`` asks WMI, from calls that stay inside this process and import nothing of Hermes."""
+    if table == "CPU" and keys == ("Architecture",):
+        # The computer's own processor, also for an x64 or 32-bit Python on ARM.
+        machine = _registry_values(_WINDOWS_MACHINE_ENV_KEY, "PROCESSOR_ARCHITECTURE")["PROCESSOR_ARCHITECTURE"]
+        return (_WMI_ARCHITECTURE[machine],)
+    if table != "OS":
+        raise OSError(f"{table} {keys} needs WMI")
+    windows: Any = getattr(sys, "getwindowsversion")()  # noqa: B009 -- typed for Windows only
+    answers = _os_answers(windows, _registry_values(_WINDOWS_VERSION_KEY, "CurrentMajorVersionNumber",
+                                                    "CurrentMinorVersionNumber", "CurrentBuildNumber", "CurrentType"))
+    return tuple(answers[key] for key in keys)
+
+
+def answer_platform_without_wmi() -> None:
+    """Keep ``platform.uname()`` and everything built on it off WMI on Windows (#177122).
+
+    Since Python 3.12 ``platform.system()``, ``machine()`` and ``win32_ver()`` ask the WMI service, which takes
+    seconds on a computer where it is damaged, in every process. Libraries ask too (truststore at import), so
+    this is done once here. A question not answered here raises ``OSError``: ``platform``'s own fallback.
+    """
+    if not _IS_WINDOWS:
+        return
+    import platform
+
+    if hasattr(platform, "_wmi_query"):
+        def _without_wmi(table, *keys):
+            try:
+                return _platform_answer(table, *keys)
+            except Exception as exc:
+                raise OSError("not supported") from exc
+
+        platform._wmi_query = _without_wmi
+
+
 def _glibc_frees_environ() -> bool:
     """True on glibc < 2.41, whose ``setenv`` of a NEW name reallocs the ``environ`` array
     and frees the old one (2.41+ never frees it, so a concurrent ``getenv`` stays safe)."""
@@ -591,6 +661,7 @@ enable_windows_vt()
 
 disable_cwd_executable_search()
 suppress_platform_ver_console()
+answer_platform_without_wmi()
 install_never_free_environ()
 
 # Every entry point imports this module before its dependency graph.
@@ -698,18 +769,52 @@ class RelaunchExit(SystemExit):
     relaunched = True
 
 
-from pm.environments import activate_dependencies, install_state_permission_message
+from pm.environments import activate_dependencies, install_key, install_state_permission_message
 from hermes_cli._early_recovery import recover_if_needed
 
 from hermes_cli._parser import command_argv
+
+
+def _dependency_home_behind_sudo() -> Path | None:
+    """The home whose dependencies a root process started by another account's ``sudo`` runs on.
+
+    sudo drops ``HERMES_HOME`` and sets ``HOME=/root``, where nothing is installed for this checkout,
+    so ``sudo hermes gateway ...`` died before it reached its command (#170320). The interpreter still
+    tells: launchers run ``<home>/tools/<python>``. That home wins over an environment root built for
+    itself, which no update of this install refreshes. ``None`` for a home the caller named.
+    """
+    from hermes_constants import _get_platform_default_hermes_home, get_default_hermes_root, sudo_invoker_default_home
+
+    own = get_default_hermes_root()
+    if sudo_invoker_default_home() is None or own != _get_platform_default_hermes_home():
+        return None
+    facts = Path("installs", install_key(_root), "facts.json")
+    return next((store.parent for store in Path(sys.executable).parents
+                 if store.name == "tools" and store.parent != own and (store.parent / facts).is_file()), None)
+
+
+def _activate_borrowed_dependencies(home: Path) -> None:
+    """Load *home*'s committed dependencies and nothing else of it: this process keeps its own home, so
+    root writes no config, plugins or logs into the user's. Syncs and repairs stay the owner's too, and
+    so does the bytecode cache: the owner cannot delete a tree holding root's ``__pycache__``."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    token = set_hermes_home_override(home)  # health: allow HX016 -- runs before agent.* can be imported; reset below
+    sys.dont_write_bytecode = True
+    try:
+        activate_dependencies(_root, borrowed=True)
+    finally:
+        reset_hermes_home_override(token)
+
 
 # Repair needs only stdlib. Do not activate the damaged tree to reach it.
 _pm_repair = command_argv(sys.argv[1:])[:2] == ["pm", "repair"]
 if not _pm_repair:
     from hermes_cli.venv_sync import prepare_launch, relaunch_command
 
+    _borrowed_home = _dependency_home_behind_sudo()
     try:
-        _launch_python = prepare_launch(_root, sys.argv[1:])
+        _launch_python = prepare_launch(_root, sys.argv[1:]) if _borrowed_home is None else None
         if _launch_python is not None:
             _main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
             _command = relaunch_command(
@@ -734,8 +839,11 @@ if not _pm_repair:
               "running with the previous dependencies — run `hermes update` to finish it",
               file=sys.stderr)
     try:
-        recover_if_needed(_root)
-        activate_dependencies(_root)
+        if _borrowed_home is not None:
+            _activate_borrowed_dependencies(_borrowed_home)
+        else:
+            recover_if_needed(_root)
+            activate_dependencies(_root)
     except (RuntimeError, OSError) as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):
             print(f"hermes: {message}", file=sys.stderr)

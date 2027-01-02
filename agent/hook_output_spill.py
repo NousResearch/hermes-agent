@@ -1,35 +1,44 @@
-"""Spill oversized hook-injected context to disk with a preview placeholder.
+"""Text Hermes puts into the conversation itself (hook context, webhook payloads, script output):
+whole up to the tool-result limit, beyond it a head/tail preview plus the file holding all of it.
 
-Hook ``{"context": ...}`` output rides EVERY subsequent API call, so a large blob
-inflates every turn and breaks the prompt-cache prefix. Above
-``hooks.output_spill.max_chars`` (default 10000) the text is written under
-``hooks.output_spill.directory`` (default ``<HERMES_HOME>/hook_outputs/<session>``)
-and the payload becomes a ``preview_head``/``preview_tail`` excerpt plus the path.
-``enabled: false`` disables. Never raises: an I/O failure still returns a preview.
+``spill_injected`` is the entry point. ``spill_if_oversized`` is the same with an explicit config:
+hook context uses it because ``hooks.output_spill`` in config.yaml may pin its own ``max_chars``,
+preview sizes and ``directory``, or turn spilling off (``enabled: false``).
+
+Without a configured directory the text goes to ``cache/spillover``, beside oversized tool results:
+that folder reaches the sandboxes and is swept once no message names the file. Never raises: an I/O
+failure still returns the preview and says the full text is unavailable.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from terminal_backends.credential_files import to_agent_visible_cache_path
-from tools.results import _coerce_int, _coerce_positive_int
+from tools.results import (
+    DEFAULT_RESULT_SIZE_CHARS, _coerce_int, _coerce_positive_int, _prune_spillover_once, get_spillover_dir,
+)
+from utils.spill_safety import ensure_spill_dir, write_text_exclusive
 
 logger = logging.getLogger(__name__)
 
 
-DEFAULT_MAX_CHARS = 10_000
+DEFAULT_MAX_CHARS = DEFAULT_RESULT_SIZE_CHARS
 DEFAULT_PREVIEW_HEAD = 500
 DEFAULT_PREVIEW_TAIL = 500
 DEFAULT_ENABLED = True
+# Each end of ``spill_injected``'s preview unless the caller asks for a wider one.
+INJECTED_PREVIEW_CHARS = 4_000
 
 
-def get_spill_config() -> dict[str, Any]:
-    """Return resolved hook output-spill config. Never raises."""
+def get_spill_config(default_max_chars: int = DEFAULT_MAX_CHARS) -> dict[str, Any]:
+    """Return resolved hook output-spill config; *default_max_chars* applies when config.yaml sets no
+    ``max_chars``. Never raises."""
     section: dict[str, Any] = {}
     try:
         from hermes_cli.config import load_config
@@ -43,7 +52,7 @@ def get_spill_config() -> dict[str, Any]:
     directory = section.get("directory")
     return {
         "enabled": bool(enabled_raw) if enabled_raw is not None else DEFAULT_ENABLED,
-        "max_chars": _coerce_positive_int(section.get("max_chars"), DEFAULT_MAX_CHARS),
+        "max_chars": _coerce_positive_int(section.get("max_chars"), default_max_chars),
         # head/tail allow zero (empty tail), max_chars must be positive.
         "preview_head": _coerce_int(section.get("preview_head"), DEFAULT_PREVIEW_HEAD, 0),
         "preview_tail": _coerce_int(section.get("preview_tail"), DEFAULT_PREVIEW_TAIL, 0),
@@ -51,19 +60,40 @@ def get_spill_config() -> dict[str, Any]:
     }
 
 
-def _resolve_spill_dir(directory_override: Optional[str], session_id: Optional[str]) -> Path:
-    """Per-session spill directory; session id is sanitised so it can't escape ``base``."""
-    if directory_override:
-        base = Path(os.path.expanduser(directory_override))
-    else:
-        from hermes_constants import get_hermes_home
-        base = Path(get_hermes_home()) / "hook_outputs"
+def _configured_spill_dir(directory: str, session_id: Optional[str]) -> Path:
+    """Per-session folder under a configured directory; the session id is sanitised so it can't escape."""
     session_segment = (session_id or "no-session").replace("/", "_").replace("\\", "_").replace("..", "_")
-    return base / session_segment
+    return Path(os.path.expanduser(directory)) / session_segment
+
+
+def save_full_text(
+    text: str, *, directory: Optional[str] = None, session_id: Optional[str] = None, by_content: bool = False,
+) -> str:
+    """Save *text* and return the clause a notice carries about it: ``full content saved to <path>``, or
+    why the agent cannot read it. ``by_content`` names the file after the text, so saving the same text
+    again gives the same clause (system prompt bytes must not change between renders)."""
+    # Trailing newline so tail readers don't report "missing newline".
+    data = text if text.endswith("\n") else text + "\n"
+    name = hashlib.sha256(data.encode("utf-8", errors="replace")).hexdigest()[:32] if by_content else uuid.uuid4().hex
+    try:
+        # Injected text may embed raw secrets: private files, and an exclusive create that refuses
+        # symlinks. The shared spillover folder keeps its own mode, because the sandboxes mount it.
+        spill_dir = _configured_spill_dir(directory, session_id) if directory else get_spillover_dir()
+        ensure_spill_dir(spill_dir, private=bool(directory))
+        path = spill_dir / f"{name}.txt"
+        write_text_exclusive(path, data, private=True, overwrite=by_content, errors="replace")
+        visible = to_agent_visible_cache_path(str(path), host_spill=True)
+    except Exception as exc:  # health: allow BLE001 -- a disk failure must never blow up the turn; logged, and the notice says so
+        logger.warning("saving oversized injected text failed: %s", exc)
+        return "full content unavailable — spill write failed"
+    if not directory:
+        _prune_spillover_once()
+    # Never a "." right after the path: the archive sweep reads the file name out of this text.
+    return f"full content saved to {visible}; open it with read_file" if visible else "full content unavailable in this sandbox"
 
 
 def spill_if_oversized(
-    text: str, *, session_id: Optional[str] = None, source: str = "hook", config: Optional[dict[str, Any]] = None,
+    text: str, *, session_id: Optional[str] = None, source: str = "hook output", config: Optional[dict[str, Any]] = None,
 ) -> str:
     """Spill ``text`` to disk if it exceeds the configured cap.
 
@@ -85,30 +115,9 @@ def spill_if_oversized(
         return text
     head = int(cfg.get("preview_head") or 0)
     tail = int(cfg.get("preview_tail") or 0)
-
-    # A disk failure must never blow up the turn — fall through to a preview
-    # without a saved path.
-    saved_path: Optional[str] = None
-    try:
-        spill_dir = _resolve_spill_dir(cfg.get("directory"), session_id)
-        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
-        # Hook context may embed raw secrets: private perms + exclusive,
-        # symlink-refusing create (the per-session dir is predictable).
-        ensure_spill_dir(spill_dir, private=True)
-        spill_path = spill_dir / f"{uuid.uuid4().hex}.txt"
-        # Trailing newline so tail readers don't report "missing newline".
-        write_text_exclusive(spill_path, text if text.endswith("\n") else text + "\n", private=True)
-        saved_path = to_agent_visible_cache_path(str(spill_path), host_spill=True)
-        unavailable = "unavailable in this sandbox"
-    except Exception as exc:
-        logger.warning("hook output spill failed: %s", exc)
-        unavailable = "unavailable — spill write failed"
-
     total = len(text)
-    parts = [
-        f"[{source} output truncated — {total:,} chars; full content "
-        + (f"saved to {saved_path}]" if saved_path else f"{unavailable}]"),
-    ]
+    parts = [f"[{source} truncated — {total:,} chars; "
+             f"{save_full_text(text, directory=cfg.get('directory'), session_id=session_id)}]"]
     if head > 0 and text[:head]:
         parts.extend(["--- head ---", text[:head]])
     if tail > 0 and total > head:
@@ -116,11 +125,22 @@ def spill_if_oversized(
     return "\n".join(parts)
 
 
+def spill_injected(text: str, *, source: str, limit: int = DEFAULT_MAX_CHARS, head: int = INJECTED_PREVIEW_CHARS,
+                   tail: int = INJECTED_PREVIEW_CHARS) -> str:
+    """*text* whole up to *limit* characters, else its preview plus the saved file. Not configurable:
+    ``hooks.output_spill`` is about hooks."""
+    return spill_if_oversized(text, source=source, config={
+        "max_chars": limit, "preview_head": head, "preview_tail": tail})
+
+
 __all__ = [
     "DEFAULT_ENABLED",
     "DEFAULT_MAX_CHARS",
     "DEFAULT_PREVIEW_HEAD",
     "DEFAULT_PREVIEW_TAIL",
+    "INJECTED_PREVIEW_CHARS",
     "get_spill_config",
+    "save_full_text",
     "spill_if_oversized",
+    "spill_injected",
 ]

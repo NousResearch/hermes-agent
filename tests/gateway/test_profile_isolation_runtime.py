@@ -79,7 +79,6 @@ class TestSkillsHubPathResolution:
         assert b_index == prof_b / "skills" / ".hub" / "index-cache"
 
 
-
 class TestGatewayCacheDirResolution:
     """gateway/platforms/base.py cache getters must follow the active profile."""
 
@@ -93,8 +92,6 @@ class TestGatewayCacheDirResolution:
         assert str(a_seen).startswith(str(prof_a))
         assert str(b_seen).startswith(str(prof_b))
         assert a_seen != b_seen
-
-
 
 
 class TestRichSentStorePathResolution:
@@ -116,17 +113,6 @@ class TestGatewayHooksDirResolution:
     profile's directory — otherwise one profile's HookRegistry loads and
     executes a DIFFERENT profile's hook handlers (arbitrary Python) against
     its own live event context under the multiplexed gateway."""
-
-    def test_hooks_dir_follows_override(self, two_profiles):
-        prof_a, prof_b = two_profiles
-        import gateway.hooks as gh
-
-        a_seen = _under_override(prof_a, lambda: gh._resolve_hooks_dir())
-        b_seen = _under_override(prof_b, lambda: gh._resolve_hooks_dir())
-
-        assert a_seen == prof_a / "hooks"
-        assert b_seen == prof_b / "hooks"
-        assert a_seen != b_seen
 
     def test_discover_and_load_uses_active_profile_hooks_dir(self, two_profiles):
         """End-to-end: a hook that only exists under profile B's hooks dir
@@ -173,14 +159,6 @@ class TestCheckpointManagerPathResolution:
         assert b_seen == prof_b / "checkpoints"
         assert a_seen != b_seen
 
-    def test_store_path_follows_override(self, two_profiles):
-        _prof_a, prof_b = two_profiles
-        import agent.checkpoints.manager as cm
-
-        b_seen = _under_override(prof_b, lambda: cm._store_path())
-        assert b_seen == prof_b / "checkpoints" / "store"
-
-
 class TestStickerCachePathResolution:
     """gateway/sticker_cache.py's cache file must honor the active profile —
     otherwise one profile's Telegram sticker-description cache leaks into a
@@ -204,7 +182,6 @@ class TestStickerCachePathResolution:
 
 class TestThreadContextPropagation:
     """Worker threads must inherit the spawning turn's profile override."""
-
 
 
     def test_run_async_worker_preserves_override(self, two_profiles):

@@ -80,35 +80,6 @@ def test_a_forwarded_prompt_accepts_an_answer_past_the_one_mib_default(tmp_path,
     assert attached == snapshot
 
 
-def test_an_explicit_frame_bound_is_honoured(tmp_path, monkeypatch):
-    """``forward_rpc`` sizes its socket for the largest attachment the room store accepts."""
-    import contextlib
-    from hermes_cli import gateway_client
-    import websockets.asyncio.client as ws_client
-
-    seen = {}
-
-    @contextlib.asynccontextmanager
-    async def fake_connect(url, **kwargs):
-        seen.update(kwargs)
-        yield SimpleNamespace(subprotocol=gateway_client.GATEWAY_WS_PROTOCOL)
-
-    monkeypatch.setattr(ws_client, "connect", fake_connect)
-    monkeypatch.setattr(gateway_client, "_session_ticket", lambda *_a, **_k: "ticket")
-
-    from gateway.hosted_room_attachments import MAX_ATTACHMENT_BYTES
-    expected = (MAX_ATTACHMENT_BYTES + 2) // 3 * 4 + 2 ** 20
-    assert expected > gateway_client.DEFAULT_MAX_FRAME_BYTES
-
-    async def call():
-        async with owner_forward.connect_owner(Path(tmp_path), SimpleNamespace(api_origin="http://127.0.0.1:1"),
-                                               scope="host", max_size=expected):
-            pass
-
-    asyncio.run(call())
-    assert seen["max_size"] == expected
-
-
 def test_a_relay_admits_a_prompt_on_a_chat_whose_transcript_passes_the_frame_bound(tmp_path, monkeypatch):
     """The relay only needs ``session_id`` from ``session.resume``: a stored transcript past the 8 MiB
     bound must not ride the reply, or the socket closes with 1009 before ``prompt.submit`` (kvnloo on

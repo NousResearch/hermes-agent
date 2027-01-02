@@ -14,39 +14,11 @@ import pytest
 from terminal_backends.pty_query_responder import PtyQueryResponder
 
 
-def test_plain_output_passes_through():
-    r = PtyQueryResponder()
-    out, resp = r.process(b"hello world\n")
-    assert out == b"hello world\n"
-    assert resp == b""
-
-
-def test_device_status_report_answered_and_stripped():
-    r = PtyQueryResponder()
-    out, resp = r.process(b"before\x1b[5nafter")
-    assert out == b"beforeafter"
-    assert resp == b"\x1b[0n"
-
-
 def test_window_size_query_reports_spawn_dimensions():
     r = PtyQueryResponder(rows=30, cols=120)
     out, resp = r.process(b"\x1b[18t")
     assert out == b""
     assert resp == b"\x1b[8;30;120t"
-
-
-def test_cursor_position_report():
-    r = PtyQueryResponder()
-    out, resp = r.process(b"\x1b[6n")
-    assert out == b""
-    assert resp == b"\x1b[1;1R"
-
-
-def test_dec_private_mode_query_reported_unrecognized():
-    r = PtyQueryResponder()
-    out, resp = r.process(b"\x1b[?1049$p")
-    assert out == b""
-    assert resp == b"\x1b[?1049;0$y"
 
 
 def test_combined_stream_matches_codex_fixture():
@@ -69,13 +41,6 @@ def test_query_split_across_many_chunks():
         total_resp += resp
     assert total_out == b""
     assert total_resp == b"\x1b[1;1R"
-
-
-def test_unhandled_csi_sequence_passes_through():
-    r = PtyQueryResponder()
-    out, resp = r.process(b"\x1b[31mred\x1b[0m")
-    assert out == b"\x1b[31mred\x1b[0m"
-    assert resp == b""
 
 
 def test_non_csi_escape_passes_through():

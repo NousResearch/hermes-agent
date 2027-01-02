@@ -1,0 +1,30 @@
+name: codex-workspace
+title: Codex Workspace
+repo: https://github.com/echodyn/hermes-codex-theme
+sha: 72b14413ffdde62b64404f339b1b9a6c1645408a
+description: >-
+  A Codex-inspired theme for Hermes Desktop and Webapp. Follow the system appearance,
+  read replies in a centered column and scan tool calls with more space between steps.
+  Registers a single theme via the Desktop SDK. Scoped CSS styles the conversation,
+  code, diffs and composer only while the theme is selected. No network requests,
+  telemetry, agent tools or background processes.
+maintainer: echodyn
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "1.0.1"
+docs_url: https://github.com/echodyn/hermes-codex-theme/blob/72b14413ffdde62b64404f339b1b9a6c1645408a/README.md
+image: https://raw.githubusercontent.com/echodyn/hermes-codex-theme/72b14413ffdde62b64404f339b1b9a6c1645408a/previews/dark.png
+screenshots:
+  - https://raw.githubusercontent.com/echodyn/hermes-codex-theme/72b14413ffdde62b64404f339b1b9a6c1645408a/previews/light.png
+  - https://raw.githubusercontent.com/echodyn/hermes-codex-theme/72b14413ffdde62b64404f339b1b9a6c1645408a/previews/dark.png
+  - https://raw.githubusercontent.com/echodyn/hermes-codex-theme/72b14413ffdde62b64404f339b1b9a6c1645408a/previews/activity-light.png
+  - https://raw.githubusercontent.com/echodyn/hermes-codex-theme/72b14413ffdde62b64404f339b1b9a6c1645408a/previews/activity-dark.png
+  - https://raw.githubusercontent.com/echodyn/hermes-codex-theme/72b14413ffdde62b64404f339b1b9a6c1645408a/previews/activity-expanded.png
+  - https://raw.githubusercontent.com/echodyn/hermes-codex-theme/72b14413ffdde62b64404f339b1b9a6c1645408a/previews/activity-phone.png
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

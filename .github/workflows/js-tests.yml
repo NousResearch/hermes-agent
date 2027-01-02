@@ -165,6 +165,24 @@ jobs:
             echo "base=" >> "$GITHUB_OUTPUT"
           fi
 
+      # Typechecks are incremental (scripts/build/run-tsrs.mjs `withIncremental`): the checker's
+      # build info for each project lives under node_modules/.cache/hermes-tsbuildinfo (web's
+      # `-b` build under web/node_modules/.tmp). Restoring the newest one main saved lets a run
+      # re-check only the files that differ from it; the checker hashes every input, so a stale
+      # file costs time, never a verdict. One key per shard: each shard typechecks its own set.
+      - name: Restore TypeScript build info
+        id: tsbuildinfo-cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &tsbuildinfo |
+            node_modules/.cache/hermes-tsbuildinfo
+            web/node_modules/.tmp
+          key: tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-shard${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-shard${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
       # Every check runs at the same time. The step fails only after all of
       # them finish. There are two reasons this is not ``pnpm -r run check``.
       #
@@ -186,6 +204,16 @@ jobs:
         env:
           OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
         run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
+
+      # Pull requests only read it: a PR's cache is visible to that PR alone.
+      - name: Save TypeScript build info
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *tsbuildinfo
+          key: ${{ steps.tsbuildinfo-cache.outputs.cache-primary-key }}
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

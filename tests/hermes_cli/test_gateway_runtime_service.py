@@ -143,6 +143,7 @@ def test_manager_environment_decodes_only_systemd_quoting(line, expected):
     ("requested", "echo", "service_identity_unverified"),
     (None, "gateway", "service_identity_unverified"),
     ("requested", "unsupervised", "service_identity_unverified"),
+    ("requested", "unsupervised_replace_force", "service_identity_unverified"),  # no installer wrote this one
     ("requested", "wrong_account", "service_account_mismatch"),
 ])
 def test_loaded_launchd_identity_is_independent_of_disk(configured, command, reason, tmp_path):
@@ -151,9 +152,11 @@ def test_loaded_launchd_identity_is_independent_of_disk(configured, command, rea
     argv = [sys.executable, "-m", "hermes_cli.main", "gateway", "run"]
     if command == "echo":
         argv = ["/bin/echo", "hermes_cli.main", "gateway", "run"]
+    if command == "unsupervised_replace_force":
+        argv += ["--replace", "--force"]
     environment = f"HERMES_HOME => {tmp_path / configured}" if configured else ""
     output = "gui/123/ai.hermes.gateway = {\n\tstate = not running\n\tprogram = " + argv[0] + "\n\targuments = {\n" + "\n".join("\t\t" + a for a in argv) + "\n\t}\n\tenvironment = {\n\t\t" + environment + "\n\t}\n}"
-    if command != "unsupervised":
+    if not command.startswith("unsupervised"):
         output = output.replace("\n\tenvironment = {\n", "\n\tenvironment = {\n\t\tHERMES_SUPERVISED_CHILD => 1\n")
     if command == "wrong_account":
         output = output.replace("\n\tstate", "\n\tusername = other\n\tstate")
@@ -381,6 +384,60 @@ def test_task_discovery_skips_listing_lines_that_are_not_task_rows(tmp_path, mon
         assert found is not None and found.start_argv == ("schtasks.exe", "/Run", "/TN", name)
     else:
         assert found is None and len(queries) == 1
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("gui_code,user_code", [(125, 113), (125, 125), (113, 113), (5, 113)])
+@pytest.mark.parametrize("installed", [False, True])
+def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatch, gui_code, user_code, installed):
+    """Exercise launchctl response classification directly, without pretending to be macOS."""
+    import plistlib
+    import pwd
+    from types import SimpleNamespace
+    from hermes_cli import gateway_runtime_service as service
+
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(tmp_path), pw_name="owner"))
+    label = "ai.hermes.gateway-" + service.service_suffix(home)
+    plist = tmp_path / "Library/LaunchAgents" / (label + ".plist")
+    original = None
+    if installed:
+        plist.parent.mkdir(parents=True)
+        original = plistlib.dumps(dict(Label=label,
+            ProgramArguments=[sys.executable, "-m", "hermes_cli.main", "gateway", "run"],
+            EnvironmentVariables=dict(HERMES_HOME=str(home), HERMES_SUPERVISED_CHILD="1")))
+        plist.write_bytes(original)
+
+    peer = tmp_path / "launchctl_peer.py"
+    peer.write_text("import sys\n" +
+                    f"sys.exit({gui_code} if sys.argv[-1].startswith('gui/') else {user_code})\n",
+                    encoding="utf-8")
+    actual = subprocess.run
+    calls = []
+
+    def boundary(argv, **kwargs):
+        assert argv[:2] == ["launchctl", "print"]
+        calls.append(argv)
+        return actual([sys.executable, str(peer), *argv[1:]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", boundary)
+    if gui_code == 5:
+        with pytest.raises(service.RuntimeStartError, match="service_manager_unavailable"):
+            service._launchd(home, time.monotonic() + 5)
+        assert len(calls) == 1
+    else:
+        found = service._launchd(home, time.monotonic() + 5)
+        if installed:
+            # A headless account (gui/<uid> answers 125) loads the plist into user/<uid>.
+            domain = "user" if gui_code == 125 else "gui"
+            assert found == service.ExistingService("launchd", (
+                "launchctl", "bootstrap", f"{domain}/{os.getuid()}", str(plist)))
+        else:
+            assert found is None
+        assert [argv[2] for argv in calls] == [f"{domain}/{os.getuid()}/{label}" for domain in ("gui", "user")]
+    assert plist.read_bytes() == original if installed else not plist.exists()
 
 
 @pytest.mark.platforms("macos")

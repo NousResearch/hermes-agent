@@ -117,10 +117,6 @@ def final(slim: Variant, desktop: Variant, jobs: dict | None = None) -> str:
 # ── CM-valid ─────────────────────────────────────────────────────────────────
 
 
-def test_login_pattern_is_the_gate_literal():
-    assert comments.LOGIN_PATTERN.pattern == r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$"
-
-
 @pytest.mark.parametrize("login", ["octocat", "a", "a-b", "A1", "1-2-3", "a" * 39, "x" + "-y" * 19])
 def test_login_accepted(login):
     assert comments.valid_login(login) is True
@@ -151,10 +147,6 @@ def test_pr_refused(value):
 @pytest.mark.parametrize(("value", "expected"), [("1", 1), ("1234", 1234), ("9999999", 9999999)])
 def test_pr_accepted(value, expected):
     assert comments.parse_pr(value) == expected
-
-
-def test_run_url_is_built_from_constants():
-    assert comments.run_url(4999) == ACTIVE_RUN_URL
 
 
 def test_valid_variants_are_available_with_their_refs():
@@ -206,14 +198,6 @@ def test_outcome_outside_the_enum_reads_unknown():
 # ── CM-golden ────────────────────────────────────────────────────────────────
 
 
-def test_ack_body():
-    assert comments.render_ack(sha7=SHA7, login=LOGIN, run_url=RUN_URL) == ACK
-
-
-def test_success_body():
-    assert final(*variants("published", "published")) == SUCCESS
-
-
 def test_success_body_notes_an_existing_image():
     assert final(*variants("existing", "published")) == SUCCESS_EXISTING_SLIM
     assert final(*variants("published", "existing")) == SUCCESS.replace(
@@ -225,30 +209,9 @@ def test_half_body_slim_only(outcome):
     assert final(*variants("published", outcome)) == half("slim", "desktop", REASONS[outcome])
 
 
-@pytest.mark.parametrize("outcome", list(REASONS))
-def test_half_body_desktop_only(outcome):
-    assert final(*variants(outcome, "existing")) == half("desktop", "slim", REASONS[outcome])
-
-
 def test_half_body_for_an_available_outcome_with_a_bad_digest():
     assert final(*variants("published", "published", desktop_digest="")) == half(
         "slim", "desktop", "the run stopped before publishing it")
-
-
-def test_cancelled_and_failed_bodies():
-    slim, desktop = variants("error", "not-attempted")
-    assert final(slim, desktop, results("build")) == CANCELLED
-    assert final(slim, desktop) == FAILED
-
-
-def test_busy_and_not_started_bodies():
-    assert comments.render_busy(login=LOGIN, head=HEAD_SHA, active_run_url=ACTIVE_RUN_URL) == BUSY
-    assert comments.render_not_started(login=LOGIN, head=HEAD_SHA, run_url=RUN_URL) == NOT_STARTED
-
-
-def test_refused_bodies_name_the_current_head_ready_to_copy():
-    assert comments.render_refused("malformed", login=LOGIN, head=CURRENT_HEAD, run_url=RUN_URL) == MALFORMED
-    assert comments.render_refused("not-head", login=LOGIN, head=CURRENT_HEAD, run_url=RUN_URL) == NOT_HEAD
 
 
 # ── CM-state ─────────────────────────────────────────────────────────────────

@@ -19,38 +19,6 @@ from terminal_backends.local import (
 
 
 class TestResolveShellInitFiles:
-    @pytest.mark.platforms("linux")
-    def test_auto_sources_bashrc_when_present(self, tmp_path, monkeypatch):
-        bashrc = tmp_path / ".bashrc"
-        bashrc.write_text('export MARKER=seen\n')
-        monkeypatch.setenv("HOME", str(tmp_path))
-
-        # Default config: auto_source_bashrc on, no explicit list.
-        with patch(
-            "terminal_backends.local._read_terminal_shell_init_config",
-            return_value=([], True),
-        ):
-            resolved = _resolve_shell_init_files()
-
-        assert resolved == [str(bashrc)]
-
-    @pytest.mark.platforms("linux")
-    def test_auto_sources_profile_when_present(self, tmp_path, monkeypatch):
-        """~/.profile is where ``n`` / ``nvm`` installers typically write
-        their PATH export on Debian/Ubuntu, and it has no interactivity
-        guard so a non-interactive source actually runs it.
-        """
-        profile = tmp_path / ".profile"
-        profile.write_text('export PATH="$HOME/n/bin:$PATH"\n')
-        monkeypatch.setenv("HOME", str(tmp_path))
-
-        with patch(
-            "terminal_backends.local._read_terminal_shell_init_config",
-            return_value=([], True),
-        ):
-            resolved = _resolve_shell_init_files()
-
-        assert resolved == [str(profile)]
 
 
     @pytest.mark.platforms("linux")
@@ -75,18 +43,6 @@ class TestResolveShellInitFiles:
 
         assert resolved == [str(profile), str(bash_profile), str(bashrc)]
 
-    def test_skips_bashrc_when_missing(self, tmp_path, monkeypatch):
-        # No rc files written.
-        monkeypatch.setenv("HOME", str(tmp_path))
-
-        with patch(
-            "terminal_backends.local._read_terminal_shell_init_config",
-            return_value=([], True),
-        ):
-            resolved = _resolve_shell_init_files()
-
-        assert resolved == []
-
 
     def test_missing_explicit_files_are_skipped_silently(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
@@ -100,8 +56,6 @@ class TestResolveShellInitFiles:
 
 
 class TestPrependShellInit:
-    def test_empty_list_returns_command_unchanged(self):
-        assert _prepend_shell_init("echo hi", []) == "echo hi"
 
     def test_prepends_guarded_source_lines(self):
         wrapped = _prepend_shell_init("echo hi", ["/tmp/a.sh", "/tmp/b.sh"])

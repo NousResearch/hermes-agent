@@ -114,21 +114,22 @@ describe('contributed @ completion sources', () => {
     expect(rows.some(label => label.toLowerCase() === '@default')).toBe(true)
   })
 
-  it('keeps a same-named gateway row that no source claims', async () => {
+  it('asks again for the same query once the composer shows another chat', async () => {
     vi.useFakeTimers()
-    // The claim is per-identity: a remote bot listed under its title slug
-    // must not swallow the LOCAL gateway's same-named profile.
-    addSource('bots', q => ('cos'.startsWith(q) ? [{ insert: '@cos-bot', meta: 'Bot · CoS Bot · VPS' }] : []))
+    let mentionable = '@atlas'
+    addSource('bots', () => [{ insert: mentionable }])
+    const gateway = gatewayStub() as never
 
-    const gateway = gatewayStub([
-      { text: '@default', display: '@default', meta: 'agent profile' },
-      { text: '@file:src/a.md', display: 'a.md', meta: 'file' }
-    ])
+    const { rerender, result } = renderHook(
+      ({ sessionId }) => useAtCompletions({ gateway, sessionId, cwd: '/repo' }),
+      { initialProps: { sessionId: 's1' } }
+    )
 
-    const { result } = renderHook(() => useAtCompletions({ gateway: gateway as never, sessionId: 's1', cwd: '/repo' }))
+    expect((await searchAndRead(result, ''))[0]).toBe('@atlas')
 
-    const rows = await searchAndRead(result, 'def')
-    expect(rows.some(label => label.toLowerCase() === '@default')).toBe(true)
+    mentionable = '@nova'
+    rerender({ sessionId: 's2' })
+    expect((await searchAndRead(result, ''))[0]).toBe('@nova')
   })
 
   it('keeps a contributed row that declares its own text as a handle', async () => {

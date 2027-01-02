@@ -127,23 +127,6 @@ describe('kanban board switcher placement (#123597)', () => {
     expect(screen.getAllByRole('button', { name: SWITCHER })).toHaveLength(1)
   })
 
-  it("a tile's switcher does not leak into an available page-header slot", async () => {
-    render(
-      withQuery(
-        <>
-          {pageHeader()}
-          {tile()}
-        </>
-      )
-    )
-
-    const inTile = screen.getByTestId('tile')
-
-    await within(boardHeader(inTile)).findByRole('button', { name: SWITCHER })
-    expect(switchers(boardHeader(inTile))).toHaveLength(1)
-    expect(switchers(screen.getByTestId('page-header'))).toHaveLength(0)
-  })
-
   it('the full page and a tile each keep one switcher, and closing the tile leaves the page its own', async () => {
     const view = render(
       withQuery(

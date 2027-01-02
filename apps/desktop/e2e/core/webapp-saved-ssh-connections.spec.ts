@@ -305,7 +305,7 @@ test('a cold saved SSH machine lists and opens profiles end to end in the Webapp
       await expect(sshHeading).toBeVisible({ timeout: 60_000 })
       await expect(sshHeading).toHaveAttribute('data-tone', 'online', { timeout: 60_000 })
 
-      const defaultAgent = page.locator('[data-slot="agent-group"][aria-label="Hermes · SSH Box"]')
+      const defaultAgent = page.locator('[data-slot="agent-group"][aria-label="SSH Box"]')
       const researchAgent = page.locator('[data-slot="agent-group"][aria-label="research · SSH Box"]')
       await expect(defaultAgent).toBeVisible({ timeout: 30_000 })
       await expect(researchAgent).toBeVisible({ timeout: 30_000 })

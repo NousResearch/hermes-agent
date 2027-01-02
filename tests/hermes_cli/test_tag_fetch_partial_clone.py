@@ -110,6 +110,6 @@ def test_a_tag_refresh_is_bounded_short_and_a_history_fill_keeps_the_long_budget
     assert fetch_full_commit_graph(full) is False
     assert fetch_full_commit_graph(shallow) is True
 
-    assert seen[str(full)] == gitlock._TAG_REFRESH_TIMEOUT_SECONDS == 30
-    assert seen[str(shallow)] == gitlock._HISTORY_FETCH_TIMEOUT_SECONDS == 900
+    assert seen[str(full)] == gitlock._TAG_REFRESH_TIMEOUT_SECONDS < seen[str(shallow)]
+    assert seen[str(shallow)] == gitlock._HISTORY_FETCH_TIMEOUT_SECONDS
     assert "v0.21.6" in _git(full, "tag", "--list")

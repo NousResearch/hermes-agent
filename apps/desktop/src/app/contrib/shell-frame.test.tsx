@@ -21,7 +21,6 @@ afterEach(() => {
 describe('ContribShellFrame data-auxiliary-window stamp', () => {
   it.each([
     { expected: true, label: 'secondary popout window (?win=secondary)', search: '?win=secondary' },
-    { expected: true, label: 'subagent watch window (?win=secondary&watch=1)', search: '?win=secondary&watch=1' },
     { expected: false, label: 'primary main window (no query)', search: '' },
     { expected: false, label: 'peer window (?peer=1)', search: '?peer=1' }
   ])('$label -> data-auxiliary-window=$expected', async ({ expected, search }) => {

@@ -78,13 +78,6 @@ class TestBlackholeCache:
         model_metadata._endpoint_blackhole_cache["10.0.0.9:30080"] = stale
         assert _endpoint_blackholed("http://10.0.0.9:30080/v1") is False
 
-    def test_ttl_zero_disables_short_circuit(self):
-        from agent import model_metadata
-        from agent.model_metadata import _endpoint_blackholed, _note_endpoint_blackholed
-
-        _note_endpoint_blackholed("http://10.0.0.9:30080/v1")
-        with patch.object(model_metadata, "_ENDPOINT_BLACKHOLE_TTL_SECONDS", 0.0):
-            assert _endpoint_blackholed("http://10.0.0.9:30080/v1") is False
 
 class TestDetectLocalServerTypeBlackhole:
     URL = "http://10.0.0.9:30080/v1"

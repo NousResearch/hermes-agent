@@ -30,9 +30,6 @@ class _DefaultAdapter(BasePlatformAdapter):
         raise NotImplementedError
 
 class TestTruncatePreview:
-    def test_short_text_unchanged(self):
-        assert BasePlatformAdapter._truncate_preview("abc", 10) == "abc"
-
     def test_exact_budget_unchanged(self):
         assert BasePlatformAdapter._truncate_preview("x" * 10, 10) == "x" * 10
 

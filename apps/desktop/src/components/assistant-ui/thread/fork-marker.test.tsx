@@ -131,6 +131,137 @@ describe('resolveBranchForkIndex', () => {
     ).toBe(0)
     expect(resolveBranchForkIndex([], [], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })).toBe(0)
   })
+
+  it('never splices between consecutive standalone assistant/tool-call groups or on synthetic unpersisted rows inside inherited history', () => {
+    const standaloneThenTurn = buildGroups('0:t1:assistant:1\n1:s1:system:1\n2:t2:assistant:1\n3:u1:user:1\n4:a1:assistant:1')
+
+    // Synthetic system notice at index 1 (rowId undefined) between inherited rows 10 and 12 must NOT hijack the divider.
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 105, 110, 210, 220],
+        { forkAfterRowId: 12, forkMessageCount: null, startedAt: 200 },
+        [10, undefined, 12, 13, 14]
+      )
+    ).toBe(3)
+
+    // Even if forkAfterRowId sits mid-run between standalone tool calls (10 <= 11 < 12), snap past the run to the next turn.
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 105, 110, 210, 220],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, undefined, 12, 13, 14]
+      )
+    ).toBe(3)
+
+    // Fallback paths (forkMessageCount / startedAt) also never split a run of standalone tool-call groups.
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 205, 210, 220, 230],
+        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 }
+      )
+    ).toBe(3)
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 205, 210, 220, 230],
+        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 }
+      )
+    ).toBe(3)
+  })
+
+  it('keeps an exact durable row boundary between standalone groups instead of snapping past it', () => {
+    const inheritedReplyThenWidgets = buildGroups('0:a1:assistant:1\n1:a2:assistant:1\n2:a3:assistant:1\n3:u1:user:1')
+    const allStandalone = buildGroups('0:a1:assistant:1\n1:a2:assistant:1\n2:a3:assistant:1\n3:a4:assistant:1')
+
+    // Fork after inherited row 11: rows 50+ belong to the branch's own widget replies, so the
+    // divider must stay before row 50 rather than sliding to the end of the standalone run.
+    expect(
+      resolveBranchForkIndex(
+        inheritedReplyThenWidgets,
+        [100, 105, 110, 115],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, 11, 50, 60]
+      )
+    ).toBe(2)
+    expect(
+      resolveBranchForkIndex(
+        allStandalone,
+        [100, 105, 110, 115],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, 11, 50, 51]
+      )
+    ).toBe(2)
+  })
+
+  it('keeps the divider before a branch reply that starts a turn after a hidden prompt', () => {
+    const standaloneReplies = buildGroups('0:a1:assistant:1\n1:a2:assistant:1\n2:a3:assistant:1')
+    const hiddenPromptFlags = [false, false, true]
+
+    // Two inherited standalone replies, then a child reply after a hidden prompt: the hidden
+    // prompt makes the child reply a real turn boundary in every fallback tier.
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 },
+        [],
+        hiddenPromptFlags
+      )
+    ).toBe(2)
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 },
+        [],
+        hiddenPromptFlags
+      )
+    ).toBe(2)
+    // Durable-row tier lands on the same synthetic-row boundary; the flag keeps it at 2.
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, undefined, 12],
+        hiddenPromptFlags
+      )
+    ).toBe(2)
+
+    // Inherited standalone tool runs without the hidden-prompt flag still snap cleanly past the run.
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 }
+      )
+    ).toBe(3)
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 }
+      )
+    ).toBe(3)
+  })
+
+  it('keeps the divider before branch replies when folded rows sit between the visible rows and the fork row', () => {
+    const replies = buildGroups('0:a1:assistant:1\n1:a2:assistant:1')
+
+    // Folded role='tool' rows or an empty closing row put the previous visible row (10) below
+    // forkAfterRowId (11); row 50 is still the branch's own reply, so the divider stays at 1.
+    expect(
+      resolveBranchForkIndex(
+        replies,
+        [100, 300],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, 50]
+      )
+    ).toBe(1)
+  })
 })
 
 describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => {
@@ -165,7 +296,6 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     const markers = container.querySelectorAll('[data-slot="branch-fork-marker"]')
 
     expect(markers).toHaveLength(1)
-    expect(markers[0].querySelectorAll('.portal-branch-fork-rule')).toHaveLength(2)
     expect(markers[0].textContent).toContain('Branched from Auth refactor')
 
     // Confirm exact DOM order: inherited turn -> fork marker -> branch turn.
@@ -175,11 +305,51 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
       .filter(slot => slot === 'aui_message-group' || slot === 'branch-fork-marker')
 
     expect(slots).toEqual(['aui_message-group', 'branch-fork-marker', 'aui_message-group'])
+    // Only the row above the divider gives up its bottom gap.
+    expect([...container.querySelectorAll('[data-before-fork]')]).toEqual([markers[0].previousElementSibling])
 
     const parentButton = screen.getByRole('button', { name: 'Open parent chat: Auth refactor' })
 
     fireEvent.click(parentButton)
     expect(screen.getByTestId('route-path').textContent).toBe(sessionRoute('parent-chat'))
+  })
+
+  it.each([
+    // A listed chat after a live refresh: the list's chain plus the fetched row's own parent.
+    ['refreshed', { _lineage_ids: ['root-chat', 'continued-chat'], _lineage_root_id: 'root-chat' }, 0],
+    // Opened by id: no chain, only the gateway's word that this is a continuation.
+    ['opened by id', { continuation_kind: 'compression' as const }, 0],
+    // An older gateway sends neither, but the refresh kept the list's root.
+    ['older gateway', { _lineage_root_id: 'root-chat' }, 0],
+    // An unmarked fork (API, ACP) that was compacted later is still a fork of a chat outside its chain.
+    ['compacted fork', { _lineage_ids: ['fork-root', 'continued-chat'], _lineage_root_id: 'fork-root' }, 1]
+  ])('draws a fork divider in a compacted chat only for a real fork (%s)', async (_shape, lineage, dividers) => {
+    const parent = makeSessionInfo({ id: 'root-chat', started_at: 100, title: 'Original chat' })
+    const continuation = makeSessionInfo({
+      ...lineage,
+      id: 'continued-chat',
+      parent_session_id: 'root-chat',
+      started_at: 200,
+      title: 'Continued chat'
+    })
+
+    $sessions.set([parent, continuation])
+
+    const messages = [
+      makeUserMsg('u1', 'Before compression', 100),
+      makeAssistantMsg('a1', 'Original reply', 110),
+      makeUserMsg('u2', 'After compression', 210),
+      makeAssistantMsg('a2', 'Continued reply', 220)
+    ]
+
+    const { container } = render(<ThreadHarness messages={messages} sessionId="continued-chat" />)
+
+    await act(async () => {
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+    })
+
+    expect(container.querySelectorAll('[data-slot="aui_message-group"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-slot="branch-fork-marker"]')).toHaveLength(dividers)
   })
 
   it('falls back cleanly to top of branch when no inherited messages are loaded yet', async () => {

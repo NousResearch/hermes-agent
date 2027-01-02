@@ -21,6 +21,8 @@ import path from 'node:path'
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
 import { rebaseWrite } from '../../shared/src/ui-preferences-merge'
 
+import { watchFileInParentDir } from './watch-storm-breaker'
+
 export const UI_PREFERENCES_FILE = 'ui-preferences.json'
 const KEY_PREFIXES = ['hermes.desktop.', 'hermes-desktop-', 'hermes-onboarding-']
 const MAX_KEY_CHARS = 256
@@ -30,7 +32,7 @@ const MAX_TOTAL_CHARS = 2 * 1024 * 1024
 const LOCK_WAIT_MS = 3000
 const LOCK_STALE_MS = 10_000
 const LOCK_POLL_MS = 20
-const WATCH_INTERVAL_MS = 1500
+const WATCH_POLL_INTERVAL_MS = 5000
 
 export interface UiPreferencesSnapshot {
   exists: boolean
@@ -381,7 +383,5 @@ export function registerUiPreferencesIpc({ ipcMain, hermesHome, broadcast }: UiP
 
   const onStat = () => publish(tryReadUiPreferences(file))
 
-  fs.watchFile(file, { interval: WATCH_INTERVAL_MS, persistent: false }, onStat)
-
-  return () => fs.unwatchFile(file, onStat)
+  return watchFileInParentDir(file, onStat, { pollMs: WATCH_POLL_INTERVAL_MS })
 }

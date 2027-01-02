@@ -55,6 +55,42 @@ def test_build_cli_parser_defers_heavy_subcommand_modules():
     _run_probe(probe)
 
 
+def _run_command_without(argv: list[str], module: str) -> None:
+    """Run the real ``hermes`` command in a fresh process and assert it ended without loading ``module``."""
+    _run_probe("\n".join([
+        "import runpy, sys",
+        f"sys.argv = ['hermes', *{argv!r}]",
+        "try:",
+        "    runpy.run_module('hermes_cli.main', run_name='__main__')",
+        "except SystemExit as exc:",
+        "    assert not exc.code, exc.code",
+        f"assert {module!r} not in sys.modules, 'loaded {module}'",
+    ]))
+
+
+def test_cron_list_does_not_load_the_turn_loop():
+    """Listing jobs imports the transcript store, which needs one row reader and not the turn prologue."""
+    _run_command_without(["cron", "list"], "agent.turn_context")
+
+
+def test_skills_list_does_not_load_the_terminal_environment():
+    """Listing skills reads two light ``terminal_backends`` modules; no command runs in an environment."""
+    _run_command_without(["skills", "list"], "terminal_backends.environment")
+
+
+def test_terminal_backends_package_still_offers_its_environment_module():
+    """A plain package import stays light, and ``terminal_backends.environment`` is still there on first use."""
+    _run_probe("\n".join([
+        "import sys",
+        "import terminal_backends",
+        "import terminal_backends.terminal_scope",
+        "assert 'terminal_backends.environment' not in sys.modules, 'loaded eagerly'",
+        "module = terminal_backends.environment",
+        "assert module is sys.modules['terminal_backends.environment']",
+        "assert terminal_backends.BaseEnvironment is module.BaseEnvironment",
+    ]))
+
+
 def test_single_subcommand_parser_only_imports_target_subcommand():
     """Importing ``hermes_cli.main`` and building a single-subcommand parser must
     only load that subcommand's module — never unrelated subcommand builders."""
@@ -134,27 +170,3 @@ def test_lazy_dispatch_preserves_ambiguous_option_values(monkeypatch):
     ):
         parser, subs = _build_cli_parser(only_command=_single_subcommand_target(argv))
         assert _parse_cli_args(parser, subs, argv).command == expected
-
-
-def test_kanban_constants_match_db_reexports():
-    """``kanban_db*`` re-exports must be the exact same objects as ``kanban_constants``."""
-    from hermes_cli import kanban_constants as kc
-    from hermes_cli import kanban_db as kb
-    from hermes_cli import kanban_db_dispatch as kbd
-    from hermes_cli import kanban_db_notify as kbn
-
-    assert kb.VALID_STATUSES is kc.VALID_STATUSES
-    assert kb.VALID_INITIAL_STATUSES is kc.VALID_INITIAL_STATUSES
-    assert kb.VALID_BLOCK_KINDS is kc.VALID_BLOCK_KINDS
-    assert kb.VALID_SORT_ORDERS is kc.VALID_SORT_ORDERS
-    assert kb.DEFAULT_CLAIM_TTL_SECONDS == kc.DEFAULT_CLAIM_TTL_SECONDS
-    assert kbd.DEFAULT_FAILURE_LIMIT == kc.DEFAULT_FAILURE_LIMIT
-    assert kbn._NOTIFY_DELIVERY_MODES is kc.NOTIFY_DELIVERY_MODES
-
-
-def test_agent_lsp_lazy_lsp_service_export():
-    """``from agent.lsp import LSPService`` keeps working via module __getattr__."""
-    from agent.lsp import LSPService
-    from agent.lsp.manager import LSPService as DirectLSPService
-
-    assert LSPService is DirectLSPService

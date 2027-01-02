@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type * as RadixUi from 'radix-ui'
 import { createRef, type ReactElement, type ReactNode, type Ref } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,11 +7,13 @@ import { Tip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '.
 
 const { contentProps } = vi.hoisted(() => ({ contentProps: vi.fn() }))
 
-vi.mock('radix-ui', async () => {
+vi.mock('radix-ui', async importOriginal => {
+  const { Slot } = await importOriginal<typeof RadixUi>()
   const { cloneElement, createElement, forwardRef } = await import('react')
   const passthrough = ({ children }: { children: ReactNode }) => children
 
   return {
+    Slot,
     Tooltip: {
       Arrow: passthrough,
       Content: ({ children, ...props }: { children: ReactNode }) => {
@@ -37,7 +40,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const latestContent = () => contentProps.mock.calls.at(-1)?.[0]
+const latestContent = () => {
+  // The content attaches on the first hover.
+  fireEvent.pointerMove(screen.getByRole('button'))
+
+  return contentProps.mock.calls.at(-1)?.[0]
+}
 
 describe('tooltip placement', () => {
   it('uses the owning pane for a control without changing its trigger', () => {
@@ -98,6 +106,17 @@ describe('tooltip placement', () => {
     )
 
     expect(latestContent().collisionBoundary).toBeUndefined()
+  })
+
+  it('builds no tooltip for a control nobody has pointed at', () => {
+    render(
+      <Tip label="Details">
+        <button>Trigger</button>
+      </Tip>
+    )
+
+    expect(contentProps).not.toHaveBeenCalled()
+    expect(latestContent()).toBeDefined()
   })
 
   it('forwards object refs and clears them on unmount', () => {

@@ -372,10 +372,18 @@ export function stripRuntimeStatusLines(text: string): string {
   return text.replace(RUNTIME_STATUS_LINE_RE, '')
 }
 
+// A line that is only `::name{…}` directives (lib/transcript-directives.ts) is a card on screen: silence
+// aloud. The first alternative consumes a fenced block whole, so an example inside one is left alone.
+// Mirrored by speech/synthesis/text_normalize.py (`_DIRECTIVE_LINE_RE`).
+const DIRECTIVE_LINE_RE =
+  /(^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\2|$(?![\s\S])))|^ {0,3}(?:::[a-z][a-z0-9-]{0,63}\{[^{}]{0,2048}\}[ \t]*)+$/gm
+
 export function sanitizeTextForSpeech(text: string): string {
   // Tables first: their right-align marker is a trailing colon (":-"), and
   // closing colons before the table detector runs would mangle it.
-  const withoutTables = summarizeMarkdownTables(stripRuntimeStatusLines(String(text)))
+  const withoutTables = summarizeMarkdownTables(
+    stripRuntimeStatusLines(String(text)).replace(DIRECTIVE_LINE_RE, '$1')
+  )
 
   // Close line-final colons BEFORE newlines are flattened: "the regex list:"
   // followed by a code block keeps its colon if this runs after the flatten,

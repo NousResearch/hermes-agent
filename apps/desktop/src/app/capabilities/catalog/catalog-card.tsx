@@ -65,7 +65,9 @@ export type CatalogCardVariant = 'default' | 'hero' | 'showcase' | 'compact' | '
 interface CatalogCardProps {
   variant?: CatalogCardVariant
   entry: CatalogEntry
-  action: ReactNode
+  action?: ReactNode
+  /** Replaces the footer's source and version. */
+  meta?: ReactNode
   accentIndex: number
   onOpen: (entry: CatalogEntry) => void
   onCategory: (category: string) => void
@@ -79,10 +81,17 @@ const isEditorialArt = (entry: CatalogEntry) => Boolean(entry.imageUrl?.includes
 /** Every card shows its artwork, the hero included (its slot is the right 42%, see catalog-discovery.css). */
 const showsCardImage = (entry: CatalogEntry) => Boolean(entry.imageUrl)
 
-function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; action: ReactNode; hero: boolean }) {
+interface CatalogCardFooterProps {
+  entry: CatalogEntry
+  action: ReactNode
+  hero: boolean
+  meta?: ReactNode
+}
+
+function CatalogCardFooter({ entry, action, hero, meta }: CatalogCardFooterProps) {
   return (
     <div className="catalog-card-footer">
-      <CatalogHeaderMeta entry={entry} />
+      {meta ?? <CatalogHeaderMeta entry={entry} />}
       <span className="flex shrink-0 items-center gap-3">
         <CatalogRating entry={entry} />
         {hero && <span className="catalog-hero-action relative z-10 shrink-0">{action}</span>}
@@ -91,7 +100,7 @@ function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; actio
   )
 }
 
-export const CatalogCard = memo(function CatalogCard({ entry, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
+export const CatalogCard = memo(function CatalogCard({ entry, action, meta, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
   return (
     <article
       className={cn(
@@ -109,7 +118,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
         <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>{catalogAuthor(entry)}</span>
         {/* z-10: this slot precedes the title button, whose card-wide ::after
             would otherwise paint over it and swallow the click. */}
-        {variant !== 'hero' && <span className="relative z-10 shrink-0">{action}</span>}
+        {variant !== 'hero' && action && <span className="relative z-10 shrink-0">{action}</span>}
       </div>}
       <div className="catalog-card-copy flex min-h-0 w-full flex-col gap-2 p-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -118,7 +127,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
           <RowButton
             aria-haspopup="dialog"
             aria-label={entry.name}
-            className="min-w-0 flex-1 text-left font-semibold leading-snug after:absolute after:inset-0 after:rounded-[inherit] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-primary focus-visible:after:-outline-offset-2"
+            className="catalog-card-trigger min-w-0 flex-1 text-left font-semibold leading-snug after:absolute after:inset-0 focus-visible:outline-none"
             onClick={() => onOpen(entry)}
           >
             <span className="catalog-card-title line-clamp-2 min-w-0 break-words text-lg">{variant === 'default' ? entry.name : catalogLabel(entry.name)}</span>
@@ -161,7 +170,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
           ) : null}
         </div>
       )}
-      {variant !== 'default' && <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} />}
+      {variant !== 'default' && <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} meta={meta} />}
     </article>
   )
 })

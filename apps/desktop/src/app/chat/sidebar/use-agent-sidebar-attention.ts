@@ -4,12 +4,13 @@ import { useMemo } from 'react'
 
 import { jobDeliveryFailed, jobLastRunFailed } from '@/app/cron/job-state'
 import { jobRunInFlight } from '@/app/cron/run-control'
+import { $routineJobs } from '@/app/routines/routine-dismissal'
 import type { ClientSessionState } from '@/app/types'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { stableRecord } from '@/lib/stable-array'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $clarifyRequests } from '@/store/clarify'
-import { $cronJobs, getCronJobsSnapshotScope } from '@/store/cron'
+import { getCronJobsSnapshotScope } from '@/store/cron'
 import {
   $approvalRequests,
   $secretRequests,
@@ -22,7 +23,7 @@ import {
 import { $cronSessions, $messagingSessions, $unlistedSessionOwnerRows } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState, showsRunningArc } from '@/store/session-dot-state'
 import { $sessionStates, knownOwnerForSession, runtimeSessionOwner } from '@/store/session-states'
-import { $unreadFinishedMarkers } from '@/store/session-unread'
+import { $unreadFinishedMarkers, splitUnreadMarkers } from '@/store/session-unread'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedOwner } from './use-simplified-agents'
@@ -325,11 +326,15 @@ function collectUnreadAttention(
     }
   }
 
-  // Profile-only legacy markers are attributable only to a single machine.
   for (const [profile, ids] of Object.entries(markers)) {
-    const owners = keysByProfile.get(profile)
+    const { bare, connections } = splitUnreadMarkers(profile, ids)
+    for (const connectionId of connections) {
+      claim(agentSidebarKey({ connectionId, profile }), { kind: 'unread' })
+    }
 
-    if (ids.length && owners?.size === 1 && ids.some(id => !storedIds.has(id))) {
+    // Profile-only legacy markers are attributable only to a single machine.
+    const owners = keysByProfile.get(profile)
+    if (owners?.size === 1 && bare.some(id => !storedIds.has(id))) {
       claim([...owners][0], { kind: 'unread' })
     }
   }
@@ -362,7 +367,7 @@ function collectScheduleAttention(jobs: CronJob[], claim: ClaimAttention): void 
       continue
     }
 
-    if (jobLastRunFailed(job) || jobDeliveryFailed(job)) {
+    if (!job.failure_dismissed && (jobLastRunFailed(job) || jobDeliveryFailed(job))) {
       const since = job.last_run_at ? Date.parse(job.last_run_at) : NaN
       claim(owner, { kind: 'failed', ...(Number.isFinite(since) ? { since } : {}) })
     }
@@ -382,7 +387,7 @@ export function useAgentSidebarAttention(
   const dots = useStore($sessionDotStateById)
   const approvals = useStore($approvalRequests)
   const inputs = useStore($pendingInputs)
-  const jobs = useStore($cronJobs)
+  const jobs = useStore($routineJobs)
   const markers = useStore($unreadFinishedMarkers)
   const unreadGuard = useStore($unreadWriteGuard)
 

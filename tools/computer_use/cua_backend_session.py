@@ -199,6 +199,8 @@ class _CuaDriverSession:
     # See #74799.
     _timeout_suspect = False
 
+    notebook_start = False
+
     def __init__(self, bridge: _AsyncBridge, embedded_daemon: Optional[Any] = None) -> None:
         self._bridge, self._embedded_daemon, self._session = bridge, embedded_daemon, None
         self._lock, self._started = threading.Lock(), False
@@ -211,6 +213,7 @@ class _CuaDriverSession:
         # #47072.
         self._capabilities: dict[str, set] = {}
         self._tool_schemas: dict[str, dict[str, Any]] = {}
+        self.event_waits = False
         self._ready_event = threading.Event()
         self._shutdown_event: Optional[asyncio.Event] = None  # created on bridge loop
         self._lifecycle_future = None  # concurrent.futures.Future
@@ -241,34 +244,51 @@ class _CuaDriverSession:
             if not driver_cmd and sandbox_inv is None:
                 raise RuntimeError(_driver.cua_driver_install_hint())
             self._startup_phase = "manifest-discovery"
-            daemon = self._embedded_daemon
-            if daemon is not None:
-                (command, args), child_env = daemon.proxy_invocation(), daemon.child_env()
-            elif sandbox_inv is not None:
+            daemon, start_failure = self._embedded_daemon, ""
+            if sandbox_inv is not None:  # placement outranks the permission mode: never a host daemon for a sandbox
+                _cb.refuse_manifest_in_sandbox(daemon)  # also when placement moved under a running session
                 (command, args), child_env = sandbox_inv
+            elif daemon is not None:
+                (command, args), child_env = daemon.proxy_invocation(), daemon.child_env()
             else:
                 assert driver_cmd is not None
-                # macOS: start the shared daemon from the pinned bundle so `mcp` never falls back to the
-                # driver's hardcoded /Applications/CuaDriver.app (#159687, #142314). No-op elsewhere.
+                # macOS: start the shared daemon from the pinned bundle so `mcp` finds it and does not fall back
+                # to the driver's hardcoded /Applications/CuaDriver.app (#159687, #142314, #167160). The driver
+                # still relaunches /Applications if no daemon answers when `mcp` connects (one that exits after
+                # this start included); see the except below. No-op elsewhere.
                 self._startup_phase = "standard-daemon"
-                await asyncio.to_thread(_daemon.ensure_standard_daemon_from_pinned_app, driver_cmd)
+                start_failure = await asyncio.to_thread(_daemon.start_standard_daemon, driver_cmd)
                 (command, args), child_env = _driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()
+                if self.notebook_start:
+                    child_env.setdefault("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", "0")
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.
             params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env))
-            async with stdio_client(params) as (read, write):
-                self._startup_phase = "mcp-initialize"
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    _t_init = _time.monotonic()
-                    # Capabilities BEFORE exposing the session: the first call sees them.
-                    self._startup_phase = "capability-discovery"
-                    await self._populate_capabilities(session)
-                    self._session, self._startup_phase = session, "ready"
-                    self._ready_event.set()
-                    logger.info("cua-driver session ready in %.1fs (manifest=%.1fs, mcp_init=%.1fs)",
-                                _time.monotonic() - _t0, _t_manifest - _t0, _t_init - _t_manifest)
-                    await self._shutdown_event.wait()
+            try:
+                async with stdio_client(params) as (read, write):
+                    self._startup_phase = "mcp-initialize"
+                    async with ClientSession(read, write) as session:
+                        info = _mcp_field(await session.initialize(), "server_info", "serverInfo")
+                        # Older drivers advertise wait_for too, but implement it by polling.
+                        self.event_waits = (getattr(info, "name", None) == "cua-driver"
+                                            and getattr(info, "version", None) == "0.82.1")
+                        _t_init = _time.monotonic()
+                        # Capabilities BEFORE exposing the session: the first call sees them.
+                        self._startup_phase = "capability-discovery"
+                        await self._populate_capabilities(session)
+                        self._session, self._startup_phase = session, "ready"
+                        self._ready_event.set()
+                        logger.info("cua-driver session ready in %.1fs (manifest=%.1fs, mcp_init=%.1fs)",
+                                    _time.monotonic() - _t0, _t_manifest - _t0, _t_init - _t_manifest)
+                        await self._shutdown_event.wait()
+            except Exception as exc:
+                # The start's failure explains a failed connect only while it still does: no /Applications
+                # copy for the driver's relaunch and, rechecked now, still no daemon answering (#167160).
+                if start_failure and not self._ready_event.is_set() and (reason := await asyncio.to_thread(
+                        _daemon.connect_failure_reason, driver_cmd, start_failure)):
+                    raise RuntimeError(f"computer use could not start its cua-driver daemon: {reason}. Run "
+                                       "`hermes computer-use doctor` for details.") from exc
+                raise
         except BaseException as e:
             # Ordinary errors and anyio CancelledError alike: start() surfaces this.
             self._setup_error = e
@@ -394,6 +414,15 @@ class _CuaDriverSession:
         False before discovery — callers treat that as "unknown"."""
         return name in self._capabilities
 
+    def supports_event_wait(self, args: dict[str, Any]) -> bool:
+        """Open step schemas also accept unknown keys; require an explicit wait_for declaration."""
+        if not self.event_waits or not all(self.supports_input_value("run_steps", k, v) for k, v in args.items()):
+            return False
+        steps = self._tool_schemas["run_steps"]["properties"]["steps"]
+        items = steps.get("items") if isinstance(steps, dict) else None
+        properties = items.get("properties") if isinstance(items, dict) else None
+        return isinstance(properties, dict) and isinstance(properties.get("wait_for"), dict)
+
     def supports_input_property(self, tool: str, property_name: str) -> bool:
         """Live tools/list schema accepts *property_name* (fails closed; no version guessing)."""
         schema = getattr(self, "_tool_schemas", {}).get(tool, {})
@@ -471,6 +500,7 @@ class _CuaDriverSession:
                     logger.debug("cua-driver session cleanup before reconnect failed: %s", e)
                 self._started = False
                 self._capabilities, self._tool_schemas = {}, {}
+                self.event_waits = False
                 self._start_lifecycle_locked()
                 self._started = True
             if clear_timeout_suspect:
@@ -489,21 +519,33 @@ class _CuaDriverSession:
         from terminal_backends.local import _sanitize_subprocess_env
 
         call_args, shot_file = dict(args), None
-        if name == "get_window_state" and "screenshot_out_file" not in call_args:
-            fd, shot_file = _tempfile.mkstemp(prefix="cua_shot_", suffix=".png")
-            os.close(fd)
-            call_args["screenshot_out_file"] = shot_file
-        driver_command = _driver.resolve_cua_driver_cmd()
-        if not driver_command:
-            raise RuntimeError(_driver.cua_driver_install_hint())
-        child_env, socket_args = _cb.cua_driver_child_env(), []
-        daemon = getattr(self, "_embedded_daemon", None)
-        if daemon is not None:
-            driver_command, child_env = daemon.proxy_invocation()[0], daemon.child_env()
-            socket_args = ["--socket", daemon.socket_path]
-        cmd = [driver_command, "call", name, json.dumps(call_args), *socket_args]
+        # Same placement as the MCP transport this falls back from: inside the sandbox when the Bot Desktop lives
+        # there, never a bare host driver (whose screenshot temp file the sandboxed driver could not see either).
+        placed = _cb.sandbox_invocation(["cua-driver", "call", name, json.dumps(call_args)], interactive=False)
+        if placed is not None:
+            _cb.refuse_manifest_in_sandbox(getattr(self, "_embedded_daemon", None))
+            (command, cli_args), child_env = placed
+            cmd = [command, *cli_args]
+        else:
+            if name == "get_window_state" and "screenshot_out_file" not in call_args:
+                fd, shot_file = _tempfile.mkstemp(prefix="cua_shot_", suffix=".png")
+                os.close(fd)
+                call_args["screenshot_out_file"] = shot_file
+            driver_command = _driver.resolve_cua_driver_cmd()
+            if not driver_command:
+                raise RuntimeError(_driver.cua_driver_install_hint())
+            child_env, socket_args = _cb.cua_driver_child_env(), []
+            daemon = getattr(self, "_embedded_daemon", None)
+            if daemon is not None:
+                driver_command, child_env = daemon.proxy_invocation()[0], daemon.child_env()
+                socket_args = ["--socket", daemon.socket_path]
+            cmd = [driver_command, "call", name, json.dumps(call_args), *socket_args]
         try:
-            return _cli_result(_cli_run_json(cmd, _sanitize_subprocess_env(child_env), name, timeout), shot_file)
+            parsed = _cli_run_json(cmd, _sanitize_subprocess_env(child_env), name, timeout)
+            if placed is not None and isinstance(parsed, dict):
+                # A path in the sandbox's reply names a file on the sandbox's filesystem: never one to open here.
+                parsed.pop("screenshot_file_path", None)
+            return _cli_result(parsed, shot_file)
         finally:
             if shot_file and os.path.exists(shot_file):
                 with contextlib.suppress(OSError):
@@ -544,7 +586,14 @@ class _CuaDriverSession:
                 return self._call_tool_via_cli(name, args, timeout)
             if not self._is_closed_session_error(e):
                 raise
-            self._recreate_session(name, timeout, "cua-driver MCP session closed during %s; reconnecting once")
+            try:
+                self._recreate_session(name, timeout, "cua-driver MCP session closed during %s; reconnecting once")
+            except Exception:
+                if name in self._TRANSPORT_REPLAY_SAFE_TOOLS:
+                    raise
+                # A failed reconnect says nothing about the input already sent.
+                logger.warning("cua-driver reconnect failed after lost %s reply", name, exc_info=True)
+                return _outcome_unknown(name, e, "transport_outcome_unknown")
             if name not in self._TRANSPORT_REPLAY_SAFE_TOOLS:
                 return _outcome_unknown(name, e, "transport_outcome_unknown")
             result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)

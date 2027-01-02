@@ -40,6 +40,22 @@ describe('packageAnnotatePin', () => {
     expect(packed.prompt).toContain('font-size: 14px')
   })
 
+  it('does not speak of a picture that could not be taken', () => {
+    expect(packageAnnotatePin(pin()).prompt).toContain('Image 1 marks the target')
+    expect(packageAnnotatePin(pin({ imageDataUrl: '' })).prompt).not.toContain('Image')
+  })
+
+  it('names the page each comment was left on, not the one open when they are added', async () => {
+    const ports = { attachImage: vi.fn(), insertText: vi.fn() }
+    const elsewhere = pin({ number: 2, pageUrl: 'http://127.0.0.1:4173/about' })
+
+    await flushAnnotateStack([pin()], ports, 'http://127.0.0.1:4173/help')
+    expect(ports.insertText.mock.lastCall![0]).toContain('comment on http://127.0.0.1:4173/ in')
+
+    await flushAnnotateStack([pin(), elsewhere], ports, 'http://127.0.0.1:4173/')
+    expect(ports.insertText.mock.lastCall![0]).toContain('Comment 2\nPage: http://127.0.0.1:4173/about')
+  })
+
   it('keeps the target line prose while the DOM detail rides its own labelled lines', () => {
     const text = 'גם בקיבוץ חולית הקטן יש ילד שעושה את הצעד הראשון במערכת החינוך'
 
@@ -182,13 +198,6 @@ describe('flushAnnotateStack', () => {
     expect(insertText.mock.calls[0]?.[0]).toContain('I left 2 comments')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 1')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 2')
-  })
-
-  it('a pin save is stacking, not flushing', () => {
-    const stacked = packageAnnotateStack([pin(), pin({ id: 'annotate-2', number: 2, note: 'second' })])
-
-    expect(stacked).toHaveLength(2)
-    expect(annotateFlushPrompt(stacked)).toContain('2 comments')
   })
 })
 

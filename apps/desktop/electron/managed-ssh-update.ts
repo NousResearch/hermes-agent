@@ -18,7 +18,7 @@ import { rerunFinishesFollowup } from '../../shared/src/update-debt'
 
 import { expandRemotePath, shq } from './remote-lifecycle'
 import { REMOTE_MARKER_JUDGE_PY } from './remote-update-marker-programs'
-import { encodedPowerShell, powerShellCommand, psLiteral } from './windows-remote-lifecycle'
+import { compressedPowerShellCommand, encodedPowerShell, psLiteral } from './windows-remote-lifecycle'
 
 const UPDATE_EXIT_INDEPENDENT_HANDOFF = 75
 const DEFAULT_REMOTE_UPDATE_TIMEOUT_MS = 60 * 60 * 1000
@@ -328,7 +328,7 @@ function buildWindowsManagedUpdateLaunch(target: RemoteUpdateTarget, correlation
     '[ordered]@{started=$true;pid=$child.Id}|ConvertTo-Json -Compress'
   ].join(';')
 
-  return powerShellCommand(outer)
+  return compressedPowerShellCommand(outer)
 }
 
 const OBSERVATION_SCRIPT = String.raw`
@@ -486,7 +486,7 @@ function buildRemoteUpdateObservationCommand(target: RemoteUpdateTarget, correla
       'if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}'
     ].join(';')
 
-    return powerShellCommand(script)
+    return compressedPowerShellCommand(script)
   }
 
   return `python3 -c ${shq(OBSERVATION_SCRIPT)} ${shq(home)} ${shq(correlation)}`

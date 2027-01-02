@@ -292,6 +292,8 @@ gateway:
       crashed: "✖ {head} — seu worker parou inesperadamente; será tentada novamente automaticamente."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}: não foi possível entregar {files}. Nada se perdeu: o histórico da tarefa indica onde está cada arquivo."
+      artifact_unconfirmed: "⚠️ {head}: {files} pode não ter chegado. Verifique este chat antes de pedir de novo; o histórico da tarefa indica onde está cada arquivo."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

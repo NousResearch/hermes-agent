@@ -14,7 +14,7 @@ import contextlib
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from gateway.kanban_watchers_common import (
     _acquire_singleton_lock,
@@ -147,14 +147,21 @@ class GatewayKanbanWatchersMixin:
         """Undo a claimed notification cursor after send failure."""
         self._kanban_sub_op(board, "rewind_notify_cursor", sub, claimed_cursor=claimed_cursor, old_cursor=old_cursor)
 
-    async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task) -> None:
+    async def _deliver_kanban_artifacts(
+        self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task,
+    ) -> tuple[list[str], list[str]]:
         """Upload artifact files referenced by a completed kanban task.
 
         Sources, in priority order: ``event_payload['artifacts']``,
         ``event_payload['summary']``, then ``task.result`` (legacy). Paths are
         deduplicated, missing files are skipped (may be mentioned for
         reference only), and upload errors are logged, never raised.
+
+        Returns the file names the chat still has to be told about: ``(refused, unconfirmed)``. A send
+        that raised or returned an ambiguous receipt is unconfirmed: the platform may have taken the file.
         """
+        refused: list[str] = []
+        unconfirmed: list[str] = []
         raw_paths: list[str] = []
         prose_paths: list[str] = []
         if isinstance(event_payload, dict):
@@ -170,42 +177,66 @@ class GatewayKanbanWatchersMixin:
         # same deliverable; on a review handoff the original still exists, so
         # prose mentions of it must not upload the file a second time.
         staged_names = {os.path.basename(p) for p in raw_paths}
+        declared = set(raw_paths)
         raw_paths += [p for p in prose_paths if os.path.basename(p) not in staged_names]
         candidates: list[str] = []
         for path in raw_paths:
             expanded = os.path.expanduser(path) if path else ""
             if expanded and expanded not in candidates and os.path.isfile(expanded):
                 candidates.append(expanded)
-        if not candidates:
-            return
-
+                if path in declared:
+                    declared.add(expanded)
         from gateway.platforms.base import BasePlatformAdapter
-        candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates)
-        if not candidates:
-            return
+        accepted: list[str] = []
+        for path in candidates:
+            safe = BasePlatformAdapter.filter_local_delivery_paths([path])
+            accepted += safe
+            if not safe and path in declared:
+                refused.append(os.path.basename(path))
+        if not accepted:
+            return refused, unconfirmed
 
         from urllib.parse import quote as _quote
         from gateway.platforms.docker_media_paths import stage_docker_media
 
+        async def upload(paths: list[str], send: Callable[..., Awaitable[Any]], **kwargs: Any) -> None:
+            names = [os.path.basename(p) for p in paths]
+            try:
+                result = await send(chat_id=chat_id, metadata=metadata, **kwargs)
+            except Exception as exc:  # health: allow BLE001 -- adapters raise anything; the chat is told by name
+                logger.warning("kanban notifier: artifact upload (%s) failed: %s", ", ".join(names), exc, exc_info=True)
+                unconfirmed.extend(names)
+                return
+            raw = getattr(result, "raw_response", None)
+            told = getattr(result, "link_fallback", False) or (
+                isinstance(raw, dict) and any(raw.get(k) for k in ("failure_notice_sent", "linked", "deferred")))
+            # Telegram marks a lost reply successful to prevent retries. Plugins may mark it failed.
+            if isinstance(raw, dict) and (raw.get("ambiguous") or raw.get("delivery_uncertain")):
+                if not told:
+                    unconfirmed.extend(names)
+            elif getattr(result, "success", True) is False:
+                logger.warning("kanban notifier: artifact upload (%s) refused: %s", ", ".join(names),
+                               getattr(result, "error", None))
+                if not told:
+                    refused.extend(names)
+
         async with contextlib.AsyncExitStack() as cleanup:
-            _, candidates = await stage_docker_media([], candidates, cleanup)
+            dropped: set[str] = set()
+            _, candidates = await stage_docker_media([], accepted, cleanup, dropped_paths=dropped)
+            refused += [os.path.basename(p) for p in sorted(dropped)]
             # Images ride one send_multiple_images call (batch uploads on Signal/Slack).
             image_paths = [p for p in candidates if Path(p).suffix.lower() in _IMAGE_EXTS]
             other_paths = [p for p in candidates if Path(p).suffix.lower() not in _IMAGE_EXTS]
             if image_paths:
-                try:
-                    batch = [(f"file://{_quote(p)}", "") for p in image_paths]
-                    await adapter.send_multiple_images(chat_id=chat_id, images=batch, metadata=metadata)
-                except Exception as exc:
-                    logger.warning("kanban notifier: image batch upload failed: %s", exc)
+                batch = [(f"file://{_quote(p)}", "") for p in image_paths]
+                await upload(image_paths, adapter.send_multiple_images, images=batch)
             for path in other_paths:
-                try:
-                    if Path(path).suffix.lower() in _VIDEO_EXTS:
-                        await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
-                    else:
-                        await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
-                except Exception as exc:
-                    logger.warning("kanban notifier: artifact upload (%s) failed: %s", path, exc)
+                if Path(path).suffix.lower() in _VIDEO_EXTS:
+                    await upload([path], adapter.send_video, video_path=path)
+                else:
+                    # file_name: an adapter that posts its own refusal notice can then name the file.
+                    await upload([path], adapter.send_document, file_path=path, file_name=os.path.basename(path))
+        return refused, unconfirmed
 
     def _kanban_dispatcher_boot(self) -> Optional[tuple]:
         """Resolve config, kanban_db and the singleton lock; None when the dispatcher must not run.

@@ -318,6 +318,8 @@ gateway:
       crashed: "✖ {head} — son worker s'est arrêté de façon inattendue ; elle sera réessayée automatiquement."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head} : impossible de livrer {files}. Rien n'est perdu : l'historique de la tâche indique où se trouve chaque fichier."
+      artifact_unconfirmed: "⚠️ {head} : {files} n'est peut-être pas arrivé. Vérifiez cette discussion avant de le redemander ; l'historique de la tâche indique où se trouve chaque fichier."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

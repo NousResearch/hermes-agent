@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 
 from gateway.config import Platform
 from gateway.kanban_watchers_common import (
@@ -47,6 +48,61 @@ def _make_runner(adapter):
     # singleton lock. Tests for startup or non-owner gateways clear this.
     runner._kanban_dispatcher_lock_handle = object()
     return runner
+
+
+@pytest.mark.parametrize(("outcomes", "failed", "unconfirmed"), [
+    (["ok"], [], []),
+    (["told"], [], []),  # the adapter already posted its own notice
+    (["refused", "raised", "ok"], ["0.csv"], ["1.csv"]),
+    (["lost", "uncertain", "ok"], [], ["0.csv", "1.csv"]),
+    (["refused"] * 40, [f"{n}.csv" for n in range(40)], []),  # the list exceeds 300 characters
+])
+def test_files_that_do_not_arrive_are_named_once_without_replaying_the_ping(
+    tmp_path, monkeypatch, outcomes, failed, unconfirmed,
+):
+    from unittest.mock import AsyncMock
+
+    from agent.i18n import t
+    from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
+    from gateway.platforms.base import BasePlatformAdapter, SendResult
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "kanban.db"))
+    monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path))
+    paths = [str(tmp_path / f"{n}.csv") for n in range(len(outcomes))]
+    for path in paths:
+        open(path, "w").close()
+    kb.init_db()
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="report", assignee="worker", workspace_kind="dir",
+                             workspace_path=str(tmp_path))
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1",
+                           thread_id="42", delivery_mode="notify", chat_type="dm")
+        assert kb.claim_task(conn, tid)
+        assert kb.complete_task(conn, tid, summary="report ready", metadata={"artifacts": paths},
+                                expected_run_id=kb.get_task(conn, tid).current_run_id)
+
+    adapter = RecordingAdapter()
+    adapter.extract_local_files = BasePlatformAdapter.extract_local_files
+    results = {"ok": SendResult(success=True), "refused": SendResult(success=False, error="too large"),
+               "lost": SendResult(success=True, raw_response={"ambiguous": True}),
+               "uncertain": SendResult(success=False, raw_response={"delivery_uncertain": True}),
+               "raised": OSError("reset"), "told": SendResult(success=False, raw_response={"failure_notice_sent": True})}
+    adapter.send_document = AsyncMock(side_effect=[results[o] for o in outcomes])
+    runner = _make_runner(adapter)
+
+    def collect():
+        return _notifier_collect(runner, kb, notifier_profile="default", gc_due=False, gc_retention_days=30)
+
+    row, = collect()
+    notification = _KanbanNotification(runner, row, platform_cls=Platform, sub_fail_counts={})
+    asyncio.run(notification.deliver())
+    assert [call.kwargs["file_path"] for call in adapter.send_document.await_args_list] == paths
+    assert not collect()  # nothing is retried
+    assert "report ready" in adapter.sent[0]["text"]
+    notice = "\n".join(t(f"gateway.kanban.ping.{key}", head=notification.head, files=", ".join(names))
+                       for key, names in (("artifact_failed", failed), ("artifact_unconfirmed", unconfirmed)) if names)
+    assert [sent["text"] for sent in adapter.sent[1:]] == ([notice] if notice else [])
+    assert all(sent["metadata"]["thread_id"] == "42" for sent in adapter.sent)
 
 
 def test_kanban_notifier_replays_telegram_dm_topic_delivery_metadata(tmp_path, monkeypatch):

@@ -295,6 +295,8 @@ gateway:
       crashed: "✖ {head} — a feldolgozója váratlanul leállt; automatikusan újrapróbáljuk."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}: nem sikerült kézbesíteni: {files}. Semmi sem veszett el: a feladat előzményei mutatják, hol vannak a fájlok."
+      artifact_unconfirmed: "⚠️ {head}: lehet, hogy nem érkezett meg: {files}. Nézd meg ezt a csevegést, mielőtt újra kéred; a feladat előzményei mutatják, hol vannak a fájlok."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

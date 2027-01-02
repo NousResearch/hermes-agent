@@ -292,6 +292,8 @@ gateway:
       crashed: "✖ {head} — ワーカーが予期せず停止しました。自動的に再試行されます。"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}: {files} を届けられませんでした。ファイルは失われていません。保存場所はタスクの履歴で確認できます。"
+      artifact_unconfirmed: "⚠️ {head}: {files} が届いていない可能性があります。再送を頼む前にこのチャットを確認してください。保存場所はタスクの履歴で確認できます。"
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

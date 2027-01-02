@@ -292,6 +292,8 @@ gateway:
       crashed: "✖ {head} — 워커가 예기치 않게 중지됐어요. 자동으로 다시 시도할게요."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}: {files} 파일을 전달하지 못했습니다. 파일은 사라지지 않았으며, 위치는 작업 기록에서 확인할 수 있습니다."
+      artifact_unconfirmed: "⚠️ {head}: {files} 파일이 도착하지 않았을 수 있습니다. 다시 요청하기 전에 이 채팅을 확인하세요. 파일 위치는 작업 기록에서 확인할 수 있습니다."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}칸반 {task_id}"
   personality:

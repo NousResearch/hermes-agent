@@ -292,6 +292,8 @@ gateway:
       crashed: "✖ {head}——其工作进程意外停止；将自动重试。"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}：未能送达 {files}。文件没有丢失，任务历史记录中有每个文件的位置。"
+      artifact_unconfirmed: "⚠️ {head}：{files} 可能没有送达。再次索取前请先查看此聊天；任务历史记录中有每个文件的位置。"
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}看板 {task_id}"
   personality:

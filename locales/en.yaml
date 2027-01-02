@@ -295,6 +295,8 @@ gateway:
       crashed: "✖ {head} — its worker stopped unexpectedly; it will be retried automatically."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}: could not deliver {files}. Nothing is lost: the task's history says where each file is."
+      artifact_unconfirmed: "⚠️ {head}: {files} may not have arrived. Check this chat before asking for it again; the task's history says where each file is."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
 

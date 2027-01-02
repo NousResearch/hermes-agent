@@ -292,6 +292,8 @@ gateway:
       crashed: "✖ {head} — воркер неожиданно остановился; повтор будет выполнен автоматически."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}: не удалось доставить {files}. Ничего не потеряно: в истории задачи указано, где лежит каждый файл."
+      artifact_unconfirmed: "⚠️ {head}: возможно, {files} не дошли. Проверьте этот чат, прежде чем просить снова; в истории задачи указано, где лежит каждый файл."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

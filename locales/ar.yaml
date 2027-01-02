@@ -292,6 +292,8 @@ gateway:
       crashed: "✖ {head} — توقّف عاملها بشكل غير متوقّع؛ ستُعاد المحاولة تلقائيًا."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "⚠️ {head}: تعذّر تسليم {files}. لم يُفقد شيء: سجل المهمة يوضح مكان كل ملف."
+      artifact_unconfirmed: "⚠️ {head}: ربما لم يصل {files}. تحقق من هذه المحادثة قبل طلبه مجددًا؛ سجل المهمة يوضح مكان كل ملف."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}كانبان {task_id}"
   personality:

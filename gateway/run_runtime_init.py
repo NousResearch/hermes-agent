@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from gateway.turn_setup_io import GATEWAY_POOLS
+from persistence import DeletedWalGeneration
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
 
@@ -177,6 +178,8 @@ class GatewayRuntimeInitMixin:
             handles=self._session_db_handles, lock=self._session_db_handles_lock)
         try:
             self._open_session_db_for_active_scope(raise_on_error=True)
+        except DeletedWalGeneration:
+            raise
         except Exception as e:
             # WARNING (not DEBUG) so it lands in errors.log; else an NFS HERMES_HOME silently loses /resume etc.
             logger.warning("SQLite session store not available: %s", e, exc_info=True)

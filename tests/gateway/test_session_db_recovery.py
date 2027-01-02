@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import persistence_assembly
+import pytest
 from gateway.session_db_recovery import RecoverableHandleCache
+from persistence import DeletedWalGeneration
 
 
 class _Clock:
@@ -171,6 +173,132 @@ def test_session_store_and_runner_reopen_after_failed_construction(monkeypatch, 
     clock.now = 2.0
     assert runner._session_db is runner_opened[-1]
     assert runner._session_db_init_error is None
+
+
+@pytest.mark.parametrize(
+    "surface",
+    [
+        "constructor",
+        "store",
+        "runner",
+        "borrowed",
+        "routing",
+        "default-key",
+        "named-key",
+        "prewarm",
+    ],
+)
+def test_deleted_wal_refusal_survives_gateway_acquisition(
+    monkeypatch, tmp_path, surface
+):
+    """A terminal refusal must not become JSONL availability or a second cache's generic error."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner, _SESSION_DB_UNPINNED
+    from gateway.run_runtime import pin_launch_store
+    from gateway.session import SessionStore
+    from gateway.session_persistence import _DB_UNPINNED
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    failure = DeletedWalGeneration("the old WAL generation is still held")
+
+    def refuse(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence", refuse)
+    config = GatewayConfig(sessions_dir=tmp_path / "sessions", multiplex_profiles=True)
+    store = object.__new__(SessionStore)
+    store.config = config
+    store._db_pinned = _DB_UNPINNED
+    store._routing_home = tmp_path
+    store._db_handle_cache = RecoverableHandleCache()
+    monkeypatch.setattr(store, "_profile_home_for_key", lambda key: tmp_path / "named")
+    runner = object.__new__(GatewayRunner)
+    runner._session_db_pinned = _SESSION_DB_UNPINNED
+    runner._session_db_handle_cache = RecoverableHandleCache()
+    if surface == "borrowed":
+        runner.session_store = store
+    calls = {
+        "constructor": lambda: SessionStore(config.sessions_dir, config),
+        "store": lambda: store.persistence,
+        "runner": lambda: runner._session_db,
+        "borrowed": lambda: runner._session_db,
+        "routing": lambda: store._routing_persistence,
+        "default-key": lambda: store._persistence_for_key("agent:main:telegram:dm:one"),
+        "named-key": lambda: store._persistence_for_key("agent:named:telegram:dm:one"),
+        "prewarm": pin_launch_store,
+    }
+    for _ in range(2):
+        with pytest.raises(DeletedWalGeneration) as caught:
+            calls[surface]()
+        assert caught.value is failure
+    assert not store._db_handle_cache.last_error(tmp_path)
+    assert not runner._session_db_handle_cache.last_error(tmp_path)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("surface", ["constructor", "runner", "prewarm"])
+def test_real_deleted_wal_refuses_gateway_open(monkeypatch, tmp_path, surface):
+    """A second gateway opener must report the real backend refusal before minting another WAL."""
+    import sqlite3
+
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner, _SESSION_DB_UNPINNED
+    from gateway.run_runtime import pin_launch_store
+    from gateway.session import SessionStore
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    database = tmp_path / "state.db"
+    wal = tmp_path / "state.db-wal"
+    writer = sqlite3.connect(database)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE held(value TEXT)")
+        writer.execute("INSERT INTO held VALUES ('committed but not checkpointed')")
+        writer.commit()
+        assert wal.stat().st_size > 0
+        wal.unlink()
+        runner = object.__new__(GatewayRunner)
+        runner._session_db_pinned = _SESSION_DB_UNPINNED
+        runner._session_db_handle_cache = RecoverableHandleCache()
+        config = GatewayConfig(sessions_dir=tmp_path / "sessions")
+        calls = {
+            "constructor": lambda: SessionStore(config.sessions_dir, config),
+            "runner": lambda: runner._session_db,
+            "prewarm": pin_launch_store,
+        }
+        with pytest.raises(DeletedWalGeneration):
+            calls[surface]()
+        assert not wal.exists()
+        assert (
+            writer.execute("SELECT value FROM held").fetchone()[0]
+            == "committed but not checkpointed"
+        )
+    finally:
+        writer.close()
+
+
+def test_deleted_wal_init_does_not_run_housekeeping(monkeypatch, tmp_path):
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+
+    failure = DeletedWalGeneration("saving is refused until the holders are retired")
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(sessions_dir=tmp_path / "sessions")
+    chores = []
+
+    def refuse(**kwargs):
+        raise failure
+
+    monkeypatch.setattr(runner, "_open_session_db_for_active_scope", refuse)
+    monkeypatch.setattr(
+        "gateway.run._housekeeping_chore", lambda *args: chores.append(args)
+    )
+    with pytest.raises(DeletedWalGeneration) as caught:
+        runner._init_session_db()
+    assert caught.value is failure
+    assert chores == []
+
 
 
 def test_non_cacheable_guard_is_retried_immediately() -> None:

@@ -15,6 +15,7 @@ from utils import atomic_json_write
 from gateway.session_context import bound_session_env
 from gateway.session_routing_state import SessionStoreHost
 from hermes_constants import get_hermes_home_override
+from persistence import DeletedWalGeneration
 from session_rules.route_entries import _session_key_namespace
 
 if TYPE_CHECKING:
@@ -75,6 +76,11 @@ def _messaging_labels():
 def _is_live_system_guard(exc: BaseException) -> bool:
     """Test-isolation guard: must stay a loud failure and is never cached."""
     return isinstance(exc, RuntimeError) and "live-system guard" in str(exc)
+
+
+def _is_non_cacheable_store_error(exc: BaseException) -> bool:
+    """A refused WAL generation is not a transient open failure or JSONL availability."""
+    return isinstance(exc, DeletedWalGeneration) or _is_live_system_guard(exc)
 
 
 def _fails_only_on_platform(data: dict) -> bool:
@@ -183,11 +189,11 @@ class SessionPersistenceMixin(SessionStoreHost):
             try:
                 return open_persistence(scope, eager=True)
             except Exception as e:
-                if not _is_live_system_guard(e):
+                if not _is_non_cacheable_store_error(e):
                     print(f"[gateway] Warning: SQLite session store unavailable, falling back to JSONL: {e}")
                 raise
 
-        return self._db_handle_cache.get(scope.profile_dir, _open, non_cacheable=_is_live_system_guard)
+        return self._db_handle_cache.get(scope.profile_dir, _open, non_cacheable=_is_non_cacheable_store_error)
 
     def _pinned_db(self):
         """Return the explicitly pinned DB (``store._db = x``), else ``_DB_UNPINNED``."""
@@ -230,6 +236,8 @@ class SessionPersistenceMixin(SessionStoreHost):
             if home is None:
                 return self._open_persistence_for_active_scope()
             return self._open_persistence_for_active_scope(home=home)
+        except DeletedWalGeneration:
+            raise
         except (AttributeError, RuntimeError):  # a bare instance without the cache, or the live-system guard
             return None
 
@@ -285,6 +293,8 @@ class SessionPersistenceMixin(SessionStoreHost):
                 return self._open_persistence_for_active_scope()
             try:
                 return self._open_persistence_for_active_scope(home=routing_home)
+            except DeletedWalGeneration:
+                raise
             except (AttributeError, RuntimeError):
                 return None
         home = self._profile_home_for_key(session_key)
@@ -297,6 +307,8 @@ class SessionPersistenceMixin(SessionStoreHost):
             return None
         try:
             return self._open_persistence_for_active_scope(home=home)
+        except DeletedWalGeneration:
+            raise
         except (AttributeError, RuntimeError):
             return None  # degrades to the JSONL fallback, as a failed open does
 

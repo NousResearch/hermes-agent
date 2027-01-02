@@ -1,0 +1,24 @@
+name: toolmaker
+repo: https://github.com/nathanqueme/hermes-toolmaker
+sha: 3b79946a0e2570e082237b47722724543a1dc691
+title: Hermes Toolmaker
+description: "When Hermes has no tool for what you ask, it can make one from the API's own spec, in the same chat. The tools match the spec one to one, down to every field, and the code is yours to keep and edit. Reads OpenAPI, Swagger and Google discovery files. You approve before tools are made, and before any call that sends or changes something. Disclosure — downloads the spec from the link you approve, then calls that API's host; its answers go to the model you use. Reads run without a prompt, even on an API that charges for them. API keys are saved in Hermes's .env from a terminal and each is sent only to the host it was saved for. Making tools runs a short local Python process."
+maintainer: nathanqueme
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "0.1.2"
+image: https://raw.githubusercontent.com/nathanqueme/hermes-toolmaker/3b79946a0e2570e082237b47722724543a1dc691/assets/banner.png
+readme: true
+platforms: []
+known_issues:
+  - No sign-in (OAuth), GraphQL, file uploads or APIs where each customer has their own address.
+  - The hermes toolmaker commands, which save keys, are not available with plugins.isolation set to host.
+capabilities:
+  provides_tools:
+    - toolmaker_list
+    - toolmaker_make
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

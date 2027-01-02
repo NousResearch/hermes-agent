@@ -17,6 +17,7 @@ import { LARGE_PASTE_MAX_BYTES } from '../composer/large-paste'
 
 import {
   attachmentPreviewDataUrl,
+  clipboardFileDrops,
   type DroppedFile,
   extractDroppedFiles,
   HERMES_PATHS_MIME,
@@ -33,7 +34,10 @@ afterEach(clearNotifications)
 // an inline @file: ref (in-app, workspace-relative, gateway-resolvable) or goes
 // through the upload pipeline (OS drop — absolute local path a remote gateway
 // can't read, plus image bytes for vision).
-const osDrop = (path: string): DroppedFile => ({ file: new File(['x'], path.split('/').pop() || 'f'), path })
+const osDrop = (path: string, type = ''): DroppedFile => ({
+  file: new File(['x'], path.split('/').pop() || 'f', { type }),
+  path
+})
 const inAppRef = (path: string, extra: Partial<DroppedFile> = {}): DroppedFile => ({ path, ...extra })
 
 describe('partitionDroppedFiles', () => {
@@ -59,23 +63,23 @@ describe('partitionDroppedFiles', () => {
     expect(osDrops).toEqual([b, d])
   })
 
-  it('routes a local non-image OS drop to inline refs; keeps images, remote, and cross-filesystem drops staged', () => {
-    // #52427: when the gateway shares this machine's filesystem, an OS drop's
-    // original path resolves on the backend as-is, so it stays an inline
-    // @file: ref — no staged copy, no lost path semantics. Only drops the
-    // backend cannot resolve keep the upload pipeline.
+  it('keeps workspace drops inline and stages files outside the session workspace', () => {
     const finderPdf = osDrop('/Users/mahmoud/Downloads/DEVIS_signed.pdf')
     const screenshot = osDrop('/var/folders/shot.png')
     const pathless = { file: new File(['x'], 'notes.txt'), path: '' }
-
-    const local = partitionDroppedFiles([finderPdf, screenshot, pathless], {
+    const score = osDrop('/Users/mahmoud/projects/app/demo.mid', 'audio/midi')
+    const sibling = osDrop('/Users/mahmoud/projects/app-old/song.mid', 'audio/midi')
+    const local = partitionDroppedFiles([finderPdf, screenshot, pathless, score, sibling], {
       backendCwd: '/Users/mahmoud/projects/app',
       remote: false,
       terminalBackend: 'local'
     })
 
-    expect(local.inAppRefs).toEqual([finderPdf])
-    expect(local.osDrops).toEqual([screenshot, pathless])
+    expect(local.inAppRefs).toEqual([score])
+    expect(local.osDrops).toEqual([finderPdf, screenshot, pathless, sibling])
+    expect(partitionDroppedFiles([score], { remote: false }).osDrops).toEqual([score])
+    const windows = osDrop('C:/Work/files/demo.mid')
+    expect(partitionDroppedFiles([windows], { backendCwd: 'c:\\work' }).inAppRefs).toEqual([windows])
 
     // Remote gateway: this machine's paths never resolve there.
     const remote = partitionDroppedFiles([finderPdf], {
@@ -210,6 +214,27 @@ describe('extractDroppedFiles', () => {
     expect(droppedFileInlineRefs(result, '/w')).toEqual(['@url:https://example.com/wiki/agent?x=1'])
   })
 
+  it.each(['song.mid', 'track.caf', 'README', 'notes.txt', 'photo.heic', 'photo.avif'])('keeps %s ahead of its source URL and rejects an empty paste', name => {
+    const transfer = stubTransfer([{ path: name, isDirectory: false }], '', 'https://example.com/' + name)
+    stubBridge(transfer)
+    const file = transfer.files.item(0)!
+    expect(clipboardFileDrops(transfer)).toEqual([{ file, path: '' }])
+
+    Object.defineProperty(file, 'size', { value: 0 })
+    expect(clipboardFileDrops(transfer)).toEqual([])
+  })
+
+  it('discards the browser shortcut even when the file arrives first', () => {
+    const transfer = stubTransfer(
+      [{ path: 'report.pdf', isDirectory: false }, { path: 'report.webloc', isDirectory: false }],
+      '',
+      'https://example.com/report.pdf'
+    )
+    stubBridge(transfer)
+
+    expect(extractDroppedFiles(transfer)).toEqual([{ file: transfer.files.item(0), path: '' }])
+  })
+
   it('keeps a path-less image dragged off a web page as an upload, not a link chip', () => {
     const transfer = stubTransfer(
       [{ path: 'logo.png', isDirectory: false }],
@@ -228,7 +253,7 @@ describe('extractDroppedFiles', () => {
 
   // The browser Webapp has no host path for a dropped folder: report it, never drop it silently.
   it('keeps a path-less dropped folder on the attach pipeline, where it is reported', async () => {
-    const transfer = stubTransfer([{ path: 'my-repo', isDirectory: true }])
+    const transfer = stubTransfer([{ path: 'samples.wav', isDirectory: true }])
     stubBridge(transfer)
 
     const result = extractDroppedFiles(transfer)
@@ -419,18 +444,63 @@ describe('useComposerActions audio and video clips', () => {
     vi.clearAllMocks()
   })
 
-  it('keeps a local clip drop on the attach pipeline instead of an inline @file: ref', () => {
+  it('stages local clips by path and keeps workspace files as inline refs', () => {
     const song = osDrop('/Users/me/Music/beeps.wav')
     const movie = osDrop('/Users/me/Movies/clip.mp4')
+    const mp2 = osDrop('/Users/me/Music/take.mp2', 'audio/mpeg')
+    const score = osDrop('/Users/me/Music/song.mid', 'audio/midi')
 
-    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie], {
-      backendCwd: '/Users/me/project',
+    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie, mp2, score], {
+      backendCwd: '/Users/me/Music',
       remote: false,
       terminalBackend: 'local'
     })
 
-    expect(inAppRefs).toEqual([])
+    expect(inAppRefs).toEqual([mp2, score])
     expect(osDrops).toEqual([song, movie])
+  })
+
+  it.each([
+    ['song.MIDI', 'audio/midi'],
+    ['take.caf', 'audio/x-caf'],
+    ['outline.svg', 'image/svg+xml'],
+    ['untyped.png', 'application/octet-stream'],
+    ['archive.tar.gz', 'application/gzip'],
+    ['notes.markdown', 'text/markdown'],
+    ['README', '']
+  ])('attaches a virtual %s as a file with its original bytes and name', async (name, type) => {
+    const bytes = new Uint8Array([0, 255, 3, 4])
+    const file = new File([bytes], name, { type })
+    const saveAttachmentBuffer = vi.fn(async () => `/cache/drop/${name}`)
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveAttachmentBuffer } })
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: 'a',
+        currentCwd: '',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }])
+    })
+
+    expect(saveAttachmentBuffer).toHaveBeenCalledWith(bytes, name)
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'file', label: name, refText: `@file:/cache/drop/${name}` }))
+  })
+
+  it('rejects empty and oversized files before buffering on Desktop', async () => {
+    const file = new File([], 'notes.txt')
+    const read = vi.fn()
+    Object.defineProperty(file, 'arrayBuffer', { value: read })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveAttachmentBuffer: vi.fn() } })
+
+    await expect(stageDroppedFilePath({ file, path: '' })).rejects.toThrow('empty')
+    Object.defineProperty(file, 'size', { value: 64 * 1024 * 1024 + 1 })
+    await expect(stageDroppedFilePath({ file, path: '' })).rejects.toThrow('64 MiB')
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('saves a pathless Desktop clip with its media extension and never writes a late chip into another draft', async () => {
@@ -468,7 +538,11 @@ describe('useComposerActions audio and video clips', () => {
     expect(add).toHaveBeenCalledTimes(1)
   })
 
-  it('turns a dropped audio file and video into clip chips, not file references', async () => {
+  it('rejects an oversized clip before reading it and attaches the remaining clips', async () => {
+    const oversized = new File([], 'large.mp4', { type: 'video/mp4' })
+    const read = vi.fn()
+    Object.defineProperties(oversized, { size: { value: 64 * 1024 * 1024 + 1 }, arrayBuffer: { value: read } })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer: vi.fn() } })
     const add = vi.fn<(attachment: ComposerAttachment) => void>()
 
     const { result } = renderHook(() =>
@@ -482,11 +556,14 @@ describe('useComposerActions audio and video clips', () => {
 
     await act(async () => {
       await result.current.attachDroppedItems([
+        { file: oversized, path: '' },
         osDrop('/Users/me/Music/beeps.wav'),
-        { file: new File(['x'], 'clip.mp4', { type: 'video/mp4' }), path: '/Users/me/Movies/clip.mp4' }
+        osDrop('/Users/me/Movies/clip.mp4', 'video/mp4')
       ])
     })
 
+    expect(read).not.toHaveBeenCalled()
+    expect($notifications.get().at(-1)).toMatchObject({ kind: 'warning', message: expect.stringMatching(/large.mp4.*64 MiB/) })
     expect(add.mock.calls.map(([attachment]) => [attachment.kind, attachment.path, attachment.refText])).toEqual([
       ['audio', '/Users/me/Music/beeps.wav', undefined],
       ['video', '/Users/me/Movies/clip.mp4', undefined]

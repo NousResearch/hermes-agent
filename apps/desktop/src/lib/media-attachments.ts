@@ -1,3 +1,5 @@
+import { normalize } from './text'
+
 /**
  * Audio files and videos the composer sends to the model natively (`media.attach`), as their own
  * chip kinds. The extension sets mirror AUDIO_EXTENSIONS / VIDEO_EXTENSIONS in
@@ -12,39 +14,29 @@ export type MediaAttachmentKind = 'audio' | 'video'
 /** Picker filter extensions for the audio/video entry. */
 export const MEDIA_PICKER_EXTENSIONS: readonly string[] = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
 
-// Pathless clips have to be buffered in full. Match /api/chat/media-upload (CHAT_MEDIA_MAX_BYTES).
-const MEDIA_BUFFER_MAX_BYTES = 64 * 1024 * 1024
+// Desktop buffers the whole drop. Match the clip upload ceiling before allocating.
+const ATTACHMENT_BUFFER_MAX_BYTES = 64 * 1024 * 1024
 
 const CLIP_MIME_EXTENSIONS = new Map([
   ['audio/aac', 'aac'], ['audio/aiff', 'aiff'], ['audio/amr', 'amr'], ['audio/flac', 'flac'],
-  ['audio/mp4', 'm4a'], ['audio/mpeg', 'mp3'], ['audio/ogg', 'ogg'], ['audio/opus', 'opus'],
-  ['audio/wav', 'wav'], ['audio/webm', 'weba'], ['audio/x-m4a', 'm4a'], ['audio/x-wav', 'wav'],
-  ['video/3gpp', '3gp'], ['video/mp4', 'mp4'], ['video/mpeg', 'mpeg'], ['video/quicktime', 'mov'],
-  ['video/webm', 'webm'], ['video/x-flv', 'flv'], ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'],
-  ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
+  ['audio/m4a', 'm4a'], ['audio/mp3', 'mp3'], ['audio/mp4', 'm4a'], ['audio/mpeg', 'mp3'],
+  ['audio/ogg', 'ogg'], ['audio/opus', 'opus'], ['audio/vnd.wave', 'wav'], ['audio/wav', 'wav'],
+  ['audio/wave', 'wav'], ['audio/webm', 'weba'], ['audio/x-aac', 'aac'], ['audio/x-aiff', 'aiff'],
+  ['audio/x-flac', 'flac'], ['audio/x-m4a', 'm4a'], ['audio/x-mpeg', 'mp3'], ['audio/x-pn-wav', 'wav'],
+  ['audio/x-wav', 'wav'],
+  ['video/3gpp', '3gp'], ['video/avi', 'avi'], ['video/mp4', 'mp4'], ['video/mpeg', 'mpeg'],
+  ['video/msvideo', 'avi'], ['video/quicktime', 'mov'], ['video/webm', 'webm'], ['video/x-flv', 'flv'],
+  ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'], ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
 ])
 
-/** Both the gateway and Desktop need a real clip extension, even for a nameless clipboard File. */
-export function bufferedClip(file: File): { extension: string; filename: string } {
+export function checkAttachmentBufferSize(file: File, kind: 'clip' | 'file'): void {
   if (!file.size) {
-    throw new Error('The clip is empty.')
+    throw new Error(`The ${kind} is empty.`)
   }
 
-  if (file.size > MEDIA_BUFFER_MAX_BYTES) {
-    throw new Error(`The clip exceeds the ${MEDIA_BUFFER_MAX_BYTES / (1024 * 1024)} MiB attachment limit.`)
+  if (file.size > ATTACHMENT_BUFFER_MAX_BYTES) {
+    throw new Error(`The ${kind} exceeds the ${ATTACHMENT_BUFFER_MAX_BYTES / (1024 * 1024)} MiB attachment limit.`)
   }
-
-  if (mediaAttachmentKind(file.name)) {
-    return { extension: `.${extensionOf(file.name)}`, filename: file.name }
-  }
-
-  const ext = CLIP_MIME_EXTENSIONS.get(file.type.split(';')[0]!.trim().toLowerCase())
-
-  if (!ext) {
-    throw new Error('Unsupported audio or video type')
-  }
-
-  return { extension: `.${ext}`, filename: `${file.name || 'clip'}.${ext}` }
 }
 
 function extensionOf(path: string): string {
@@ -54,28 +46,36 @@ function extensionOf(path: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
 }
 
-/** 'audio' / 'video' for a clip path by extension, else null. */
-export function mediaAttachmentKind(path: string): MediaAttachmentKind | null {
-  const ext = extensionOf(path)
-
+function clipKind(ext: string): MediaAttachmentKind | null {
   return AUDIO_EXTENSIONS.includes(ext) ? 'audio' : VIDEO_EXTENSIONS.includes(ext) ? 'video' : null
 }
 
-/** A dropped or pasted File that is a clip, by name first, then by MIME. Never a folder. */
-export function droppedMediaKind(file: File, filePath: string, isDirectory?: boolean): MediaAttachmentKind | null {
-  if (isDirectory) {
+/** The gateway accepts native clips by path extension alone. */
+export function mediaAttachmentKind(path: string): MediaAttachmentKind | null {
+  return clipKind(extensionOf(path))
+}
+
+export interface BufferedClip {
+  kind: MediaAttachmentKind
+  extension: string
+  filename: string
+}
+
+/** Only a buffered file can gain a supported extension from its MIME type. */
+export function bufferedClip(file: File): BufferedClip | null {
+  const ext = extensionOf(file.name)
+  const kind = clipKind(ext)
+  if (kind) {
+    return { kind, extension: `.${ext}`, filename: file.name }
+  }
+
+  const inferred = CLIP_MIME_EXTENSIONS.get(normalize(file.type.split(';', 1)[0]))
+  const inferredKind = inferred && clipKind(inferred)
+  if (!inferredKind) {
     return null
   }
 
-  const byName = mediaAttachmentKind(file.name) ?? mediaAttachmentKind(filePath)
-
-  if (byName) {
-    return byName
-  }
-
-  const mime = file.type.toLowerCase()
-
-  return mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : null
+  return { kind: inferredKind, extension: `.${inferred}`, filename: `${file.name || 'clip'}.${inferred}` }
 }
 
 export function isMediaAttachmentKind(kind: string): kind is MediaAttachmentKind {

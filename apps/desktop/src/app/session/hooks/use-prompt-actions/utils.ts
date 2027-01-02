@@ -518,7 +518,14 @@ export function base64FromDataUrl(dataUrl: string): string {
   return comma >= 0 ? dataUrl.slice(comma + 1) : ''
 }
 
+/** Legacy gateways reject these suffixes before their image decoder sees the bytes. */
+export const needsLegacyImageSniffing = (path: string) => /\.(?:heic|heif|avif)$/i.test(path)
+
 export function imageFilenameFromPath(filePath: string): string {
+  if (needsLegacyImageSniffing(filePath)) {
+    return ''
+  }
+
   return filePath.split(/[\\/]/).filter(Boolean).pop() || 'image.png'
 }
 

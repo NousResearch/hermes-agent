@@ -155,7 +155,7 @@ import { shouldAttemptCloudBootCascade } from './cloud-boot-cascade'
 import { routeCloudSignInToMainWindow } from './cloud-signin-window'
 import { installCommandScreenshot } from './command-screenshot'
 import { composerImageTimestamp } from './composer-image-name'
-import { writeComposerPaste } from './composer-paste'
+import { registerComposerPasteIpc } from './composer-paste'
 import { applyConnectionChange, cancelSshStateForward, teardownSshState } from './connection-apply'
 import {
   connectionInstallIds,
@@ -330,8 +330,7 @@ import { registerGitIpc } from './git-ipc'
 import {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
-  composerImageBufferFromIpc,
-  composerPasteTextFromIpc,
+  composerBufferFromIpc,
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret as encryptDesktopSecretStrict, errorCode, errorMessage,
@@ -14811,14 +14810,12 @@ ipcMain.handle('hermes:capturePreview', async (_event, payload) => {
   return capturePreviewContents(guest, payload?.rect, payload?.viewport)
 })
 
+registerComposerPasteIpc(ipcMain, app.getPath('userData'), HERMES_HOME)
+
 ipcMain.handle('hermes:saveImageBuffer', async (_event, payload) => {
-  const buffer = composerImageBufferFromIpc(payload?.data)
+  const buffer = composerBufferFromIpc(payload?.data)
 
   return writeComposerImage(buffer, payload?.ext || '.png', payload?.name)
-})
-
-ipcMain.handle('hermes:savePastedText', async (_event, payload) => {
-  return writeComposerPaste(HERMES_HOME, composerPasteTextFromIpc(payload?.text))
 })
 
 ipcMain.handle('hermes:saveClipboardImage', async () => {

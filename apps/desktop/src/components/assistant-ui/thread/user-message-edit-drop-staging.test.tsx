@@ -68,6 +68,22 @@ async function openEditor(gateway: HermesGateway) {
 }
 
 describe('edit composer drop staging failures', () => {
+  it('sends a virtual Desktop file through file.attach and inserts the gateway reference', async () => {
+    const saveAttachmentBuffer = vi.fn(async () => '/cache/drop/take.caf')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveAttachmentBuffer } })
+    const request = vi.fn(async () => ({ attached: true, ref_text: '@file:/workspace/take.caf' }))
+    const editor = await openEditor({ request } as unknown as HermesGateway)
+
+    await act(async () => {
+      fireEvent.drop(editor, { dataTransfer: fileDrop(new File(['data'], 'take.caf', { type: 'audio/x-caf' })) })
+    })
+
+    await waitFor(() => expect(request).toHaveBeenCalledWith('file.attach', expect.objectContaining({
+      name: 'take.caf', path: '/cache/drop/take.caf', session_id: 'session-1'
+    })))
+    expect(editor.textContent).toContain('take.caf')
+  })
+
   it('reports why a dropped file could not be staged', async () => {
     const stageFileForAttach = vi.fn(async () => {
       throw new Error(UPLOAD_413)

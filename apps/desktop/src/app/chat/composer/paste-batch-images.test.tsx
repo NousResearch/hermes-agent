@@ -73,7 +73,7 @@ function Harness({
 }
 
 /** Paste files into the editor or onto the transcript outside it. */
-function pasteFiles(editor: HTMLElement, files: File[], focused = true) {
+function pasteFiles(editor: HTMLElement, files: File[], focused = true, caption = '') {
   const items = files.map(file => ({
     kind: 'file',
     type: file.type,
@@ -88,7 +88,7 @@ function pasteFiles(editor: HTMLElement, files: File[], focused = true) {
         length: files.length,
         item: (index: number) => files[index] ?? null
       },
-      getData: () => '',
+      getData: (type: string) => type === 'text' || type === 'text/plain' ? caption : '',
       items
     }
   })
@@ -218,6 +218,35 @@ describe('clipboard file paste', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(attach).not.toHaveBeenCalled()
     expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'warning', message: expect.stringContaining('Files') }))
+  })
+
+  it.each([
+    ['editor', 'plan.svg', 'image/svg+xml'],
+    ['transcript', 'plan.svg', 'image/svg+xml'],
+    ['editor', 'photo.png', ''],
+    ['transcript', 'photo.heic', '']
+  ])('keeps the caption from the %s for %s', async (target, name, type) => {
+    const attach = vi.fn<NonNullable<ChatBarProps['onAttachDroppedItems']>>().mockResolvedValue(true)
+    const images = vi.fn()
+    const { container } = render(
+      <div data-composer-surface-id="caption" data-composer-target="main">
+        <ComposerSurfaceProvider value="caption">
+          <Harness onAttachDroppedItems={attach} onAttachImageBlob={images} sessionId="caption" />
+        </ComposerSurfaceProvider>
+      </div>
+    )
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    window.addEventListener('paste', handleWindowPaste)
+    try {
+      const drawing = new File(['image data'], name, { type })
+      const caption = `describe ${name} from the ${target}`
+      pasteFiles(editor, [drawing], target === 'editor', caption)
+      await vi.waitFor(() => expect(editor.textContent).toContain(caption))
+      expect(attach.mock.calls[0]?.[0][0]?.file).toBe(drawing)
+      expect(images).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('paste', handleWindowPaste)
+    }
   })
 
   it.each(['editor', 'transcript'])('attaches one ordered image and clip batch from the %s', async target => {

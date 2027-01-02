@@ -38,6 +38,7 @@ export {
   type SettlementDeps,
   type SettlementOutcome
 } from './charge-settlement'
+export { CHAT_IMAGE_EXTENSION_BY_MIME, CHAT_IMAGE_MIME_BY_EXTENSION } from './chat-image'
 export { type CloudSignInIpcFacts, cloudSignInIpcFacts, cloudSignInIpcSentinel, unwrapCloudSignInIpc } from './cloud-signin-ipc'
 export {
   contrastRatio,

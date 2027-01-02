@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import type { FileHandle } from 'node:fs/promises'
 import type { ClientRequest } from 'node:http'
+import { extname } from 'node:path'
 import { Readable } from 'node:stream'
+
+import { CHAT_IMAGE_MIME_BY_EXTENSION } from '../../shared/src/chat-image'
 
 import { readJsonErrorBody, readStatusCode } from './api-transport'
 import { formatApiRequestFailure } from './desktop-log-line'
@@ -254,7 +257,8 @@ export function createLocalFileUploader({ destination, imageMaxBytes, log, mimeT
 
     const filePath = await resolveIpcFileReadPath(request.filePath)
     const maxBytes = route === '/api/chat/image-upload' ? imageMaxBytes() : ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES
-    const mimeType = mimeTypeForPath(resolveRequestedPathForIpc(filePath, { purpose }))
+    const resolved = resolveRequestedPathForIpc(filePath, { purpose })
+    const mimeType = CHAT_IMAGE_MIME_BY_EXTENSION[extname(resolved).toLowerCase()] ?? mimeTypeForPath(resolved)
     const { handle, size } = await openFileForIpc(filePath, { maxBytes, purpose })
     const api = { connectionId, method: 'POST', passive, path: route, profile }
 

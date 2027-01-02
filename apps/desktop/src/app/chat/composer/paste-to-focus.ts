@@ -16,7 +16,7 @@ import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 
-import { clipboardFileDrops } from '../hooks/use-composer-actions'
+import { pasteClipboardFiles } from '../hooks/use-composer-actions'
 
 import { requestComposerAttachImages, requestComposerFilePaste, requestComposerFocus, requestComposerInsert } from './focus'
 import { chipPastedRefs } from './path-refs'
@@ -25,14 +25,13 @@ import { extractClipboardImageBlobs } from './text-utils'
 /** Route clipboard contents to the active composer. True when it carried
  *  something a composer can take (the caller should swallow the event). */
 export function routeClipboardToComposer(clipboard: DataTransfer): boolean {
-  const files = clipboardFileDrops(clipboard)
-
-  if (files) {
-    return requestComposerFilePaste(files)
+  const caption = pasteClipboardFiles(clipboard, requestComposerFilePaste)
+  if (caption === '') {
+    return true
   }
 
-  const clipboardText = clipboard.getData('text').trim()
-  const blobs = extractClipboardImageBlobs(clipboard, clipboardText)
+  const clipboardText = caption ?? clipboard.getData('text').trim()
+  const blobs = caption === null ? extractClipboardImageBlobs(clipboard, clipboardText) : []
   const text = sanitizeComposerInput(clipboardText)
 
   if (blobs.length > 0) {
@@ -55,7 +54,7 @@ export function routeClipboardToComposer(clipboard: DataTransfer): boolean {
     return true
   }
 
-  return false
+  return caption !== null
 }
 
 /** The window-level `paste` dispatcher (use-keybinds registers it beside the

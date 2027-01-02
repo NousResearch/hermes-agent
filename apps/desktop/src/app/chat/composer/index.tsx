@@ -936,14 +936,15 @@ export const ChatBar = memo(function ChatBar({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (handleFilePaste(event.clipboardData)) {
+    const caption = handleFilePaste(event.clipboardData)
+    if (caption === '') {
       event.preventDefault()
 
       return
     }
 
-    const clipboardText = event.clipboardData.getData('text').trim()
-    const imageBlobs = extractClipboardImageBlobs(event.clipboardData, clipboardText)
+    const clipboardText = caption ?? event.clipboardData.getData('text').trim()
+    const imageBlobs = caption === null ? extractClipboardImageBlobs(event.clipboardData, clipboardText) : []
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')

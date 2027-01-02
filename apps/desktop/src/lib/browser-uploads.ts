@@ -1,8 +1,10 @@
+import { CHAT_IMAGE_EXTENSION_BY_MIME, CHAT_IMAGE_MIME_BY_EXTENSION } from '@hermes/shared'
+
 import type { HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
 import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { browserApi, type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
-import { bufferedClip, droppedMediaKind } from '@/lib/media-attachments'
+import { bufferedClip, checkAttachmentBufferSize } from '@/lib/media-attachments'
 import { notify, readableError } from '@/store/notifications'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
@@ -13,14 +15,9 @@ const STAGED_UPLOAD_CACHE_LIMIT = 256
 export const BROWSER_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
-  '.bmp': 'image/bmp',
-  '.gif': 'image/gif',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.png': 'image/png',
+  ...CHAT_IMAGE_MIME_BY_EXTENSION,
   '.tif': 'image/tiff',
-  '.tiff': 'image/tiff',
-  '.webp': 'image/webp'
+  '.tiff': 'image/tiff'
 }
 
 // Image types the composer attaches but the browser cannot stage: /api/chat/image-upload
@@ -28,9 +25,10 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
 // back from that host path. A blob: URL here would become a chip whose Send fails.
 const UNSENDABLE_IMAGE_EXTENSIONS = new Set(['.ico', '.svg'])
 
-export const IMAGE_EXTENSION_BY_MIME: Record<string, string> = Object.fromEntries(
-  Object.entries(IMAGE_MIME_BY_EXTENSION).map(([extension, mime]) => [mime, extension])
-)
+export const IMAGE_EXTENSION_BY_MIME: Record<string, string> = {
+  ...CHAT_IMAGE_EXTENSION_BY_MIME,
+  'image/tiff': '.tiff'
+}
 
 function normalizedExtension(value: string): string {
   const clean = String(value || '').trim().toLowerCase()
@@ -128,10 +126,11 @@ type OnStaged = (path: string, name: string, staged?: HermesStagedUpload, mediaM
 async function stageBrowserMedia(
   bootstrap: BrowserBootstrap,
   file: File,
+  filename: string,
   profile: null | string,
   onStaged: OnStaged
 ): Promise<string> {
-  const { filename } = bufferedClip(file)
+  checkAttachmentBufferSize(file, 'clip')
 
   const { response, text } = await browserFetch(bootstrap, {
     body: JSON.stringify({ data_url: await blobToDataUrl(file), filename }),
@@ -159,8 +158,9 @@ async function stageBrowserFile(
   profile: null | string,
   onStaged: OnStaged
 ): Promise<string> {
-  if (droppedMediaKind(file, file.name)) {
-    return stageBrowserMedia(bootstrap, file, profile, onStaged)
+  const clip = bufferedClip(file)
+  if (clip) {
+    return stageBrowserMedia(bootstrap, file, clip.filename, profile, onStaged)
   }
 
   // The server refuses a larger file anyway, with a 413 that doesn't name the limit: say it here.

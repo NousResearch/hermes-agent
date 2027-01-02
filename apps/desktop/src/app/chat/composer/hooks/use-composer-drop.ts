@@ -14,12 +14,12 @@ import { usePortalShell } from '@/store/shell-variant'
 import { windowProfileOverride } from '@/store/windows'
 
 import {
-  clipboardFileDrops,
   type DroppedFile,
   extractDroppedFiles,
   HERMES_PATHS_MIME,
   type OsDropStagingContext,
-  partitionDroppedFiles
+  partitionDroppedFiles,
+  pasteClipboardFiles
 } from '../../hooks/use-composer-actions'
 import { onComposerFilePaste } from '../focus'
 import { dragHasAttachments, droppedFileInlineRefs, type InlineRefInput } from '../inline-refs'
@@ -101,10 +101,7 @@ export function useComposerDrop({
     setDragActive(false)
   }
 
-  // Staging inputs for OS drops, read at drop time (#52427): a local
-  // connection on a shared filesystem keeps non-image OS drops as
-  // original-path inline refs; remote / container / cross-filesystem
-  // backends still stage. Mirrors uploadComposerAttachment's byte decision.
+  // Use the destination session at drop time. Mirrors uploadComposerAttachment's byte decision.
   const osDropStaging = (): OsDropStagingContext => ({
     backendCwd: cwd,
     remote: isSessionRemote(sessionId),
@@ -197,11 +194,7 @@ export function useComposerDrop({
       return ingestLibrary(library)
     }
 
-    // In-app drags (project tree / gutter) are workspace-relative paths the
-    // gateway resolves directly, so they stay inline @file:/@line: refs. OS
-    // drops are absolute local paths a remote gateway can't read (and images
-    // need byte upload for vision), so route them through the upload pipeline
-    // — unless the backend resolves this machine's paths as-is (#52427).
+    // Workspace files can stay inline. Other OS files follow the picker's staging path.
     const attach = onAttachDroppedItems
     const { inAppRefs, osDrops } = partitionDroppedFiles(candidates, osDropStaging())
     const refs = droppedFileInlineRefs(attach ? inAppRefs : candidates, cwd)
@@ -327,7 +320,7 @@ export function useComposerDrop({
     handleDragLeave,
     handleDragOver,
     handleDrop,
-    handleFilePaste: (clipboard: DataTransfer) => pasteFiles(clipboardFileDrops(clipboard)),
+    handleFilePaste: (clipboard: DataTransfer) => pasteClipboardFiles(clipboard, pasteFiles),
     handleInputDragOver,
     handleInputDrop
   }

@@ -1,5 +1,8 @@
+import { CHAT_IMAGE_MIME_BY_EXTENSION } from '@hermes/shared'
+
 import { hermesApi, uploadLocalFile } from '@/api/client'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
+import { fileExtension } from '@/lib/preview-file-target'
 import type { ComposerAttachment } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
@@ -15,6 +18,16 @@ async function readAttachmentDataUrl(path: string, clip: boolean, label: string)
   }
 
   return dataUrl
+}
+
+/** Match the multipart uploader when native previews supply HEIC or AVIF as generic bytes. */
+function uploadDataUrl(dataUrl: string, path: string, clip: boolean): string {
+  if (clip || !dataUrl.startsWith('data:application/octet-stream;')) {
+    return dataUrl
+  }
+  const mime = CHAT_IMAGE_MIME_BY_EXTENSION[fileExtension(path)]
+
+  return mime ? dataUrl.replace('application/octet-stream', mime) : dataUrl
 }
 
 /**
@@ -84,7 +97,7 @@ export async function uploadServerOwnedImage(
       path: route,
       connectionId,
       profile,
-      body: { data_url: dataUrl, filename: label }
+      body: { data_url: uploadDataUrl(dataUrl, path, clip), filename: label }
     })
   }
 

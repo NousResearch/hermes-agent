@@ -60,6 +60,16 @@ test.each([
   }
 })
 
+test.each(['avif', 'heic', 'heif'])('sends a cached untyped %s preview as an image', async ext => {
+  const name = `photo.${ext}`
+  const previewUrl = 'data:application/octet-stream;base64,AAAAHGZ0eXA='
+  await uploadServerOwnedImage({ ...attachment, previewUrl }, destination, '/local/' + name, name, 's1')
+  expect(api).toHaveBeenCalledWith(expect.objectContaining({
+    body: { data_url: `data:image/${ext};base64,AAAAHGZ0eXA=`, filename: name },
+    path: '/api/chat/image-upload'
+  }))
+})
+
 test('a profile published during resume does not move the upload source to another connection', () => {
   const connection = $connection.get()
   const sessions = $sessions.get()

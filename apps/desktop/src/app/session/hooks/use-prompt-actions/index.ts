@@ -110,6 +110,7 @@ import {
   isDeepTruncateRefusal,
   isLocalFilePathReadFallbackError,
   markSessionRecentlyInterrupted,
+  needsLegacyImageSniffing,
   readFileDataUrlForAttach,
   readImageForRemoteAttach,
   shouldInterruptBeforeRewind,
@@ -183,7 +184,8 @@ const sendsBytes = (
   attachment: ComposerAttachment,
   remote: boolean,
   ...path: Parameters<typeof attachmentPathNeedsUpload>
-): boolean => remote || readsFromLibrary(attachment) || attachmentPathNeedsUpload(...path)
+): boolean => remote || readsFromLibrary(attachment) || attachmentPathNeedsUpload(...path) ||
+  (attachment.kind === 'image' && needsLegacyImageSniffing(path[0]))
 
 interface FileSource {
   dataUrl: string | null

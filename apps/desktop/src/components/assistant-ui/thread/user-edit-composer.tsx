@@ -60,7 +60,7 @@ import { type DropFailure, dropWarning } from '@/app/chat/hooks/drop-warning'
 import {
   extractDroppedFiles,
   HERMES_PATHS_MIME,
-  isImagePath,
+  isDroppedImage,
   partitionDroppedFiles,
   stageDroppedFilePath
 } from '@/app/chat/hooks/use-composer-actions'
@@ -534,7 +534,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
         try {
           const kind: ComposerAttachment['kind'] =
-            candidate.file?.type.startsWith('image/') || isImagePath(candidate.file?.name || path) ? 'image' : 'file'
+            candidate.file && isDroppedImage(candidate.file, candidate.path, candidate.isDirectory) ? 'image' : 'file'
 
           const uploaded = await uploadComposerAttachment(
             { detail: path, id: attachmentId(kind, path), kind, label: pathLabel(path), path },
@@ -617,11 +617,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     event.stopPropagation()
     resetDragState()
 
-    // In-app drags (project tree / gutter) are workspace-relative paths that
-    // resolve on the gateway as-is, so they stay inline refs. OS drops need to
-    // be staged + uploaded first, then their gateway-side ref is inserted —
-    // unless the backend resolves this machine's paths as-is, in which case
-    // the drop keeps its original-path inline ref too (#52427).
+    // Workspace files can stay inline. Other OS files follow the picker's staging path.
     const { inAppRefs, osDrops } = partitionDroppedFiles(candidates, {
       backendCwd: cwd,
       remote: isSessionRemote(sessionId),

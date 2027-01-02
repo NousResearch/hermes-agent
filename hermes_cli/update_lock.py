@@ -20,6 +20,7 @@ Two artifacts, one authority each:
 """
 
 from __future__ import annotations
+from typing import Callable
 
 import calendar
 import errno
@@ -315,8 +316,8 @@ class _World:
     pid: int
     ct: float | None
     now: float
-    alive: object  # Callable[[int], bool]
-    ct_of: object  # Callable[[int], float | None]
+    alive: Callable[[int], bool]
+    ct_of: Callable[[int], float | None]
 
 
 def _real_world() -> _World:
@@ -338,7 +339,7 @@ def _incarnation(pid: int, recorded: float | None, w: _World) -> bool | None:
     if not w.alive(pid):
         return False
     actual = None if recorded is None else w.ct_of(pid)
-    return None if actual is None else abs(actual - recorded) <= CREATE_TIME_TOLERANCE_SECONDS
+    return None if recorded is None or actual is None else abs(actual - recorded) <= CREATE_TIME_TOLERANCE_SECONDS
 
 
 def _identity_live(pid: int, create_time: float | None, age: float, world: _World | None = None) -> bool:
@@ -909,7 +910,7 @@ def _live_partners(marker: _Marker) -> list[int]:
     partners = []
     if marker.owner_live():
         partners.append(marker.pid)
-    if marker.delegate_live():
+    if marker.delegate_live() and marker.delegate_pid is not None:
         partners.append(marker.delegate_pid)
     return partners
 
@@ -1346,13 +1347,18 @@ def resume_suspended_child(proc: subprocess.Popen) -> None:
 
 
 def _bind_to_kill_on_close_job(proc: subprocess.Popen) -> None:
+    assign_to_job(update_tree_job(), proc)
+
+
+def assign_to_job(job: int, proc: subprocess.Popen) -> None:
+    """Windows: put ``proc`` (created :data:`CREATE_SUSPENDED`) in ``job``; raises ``OSError``."""
     import ctypes
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-    if not kernel32.AssignProcessToJobObject(update_tree_job(), int(proc._handle)):
+    if not kernel32.AssignProcessToJobObject(job, int(proc._handle)):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
@@ -1361,6 +1367,14 @@ def update_tree_job() -> int:
     closed: the handle closes when this process dies, killing every process still in it)."""
     if _JOBS:
         return _JOBS[0]
+    job = new_kill_on_close_job(0x0800)  # JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    _JOBS.append(job)  # never closed: the handle closes when this process dies, killing the tree
+    return job
+
+
+def new_kill_on_close_job(limit_flags: int) -> int:
+    """Windows: a new unnamed KILL_ON_JOB_CLOSE job with ``limit_flags`` added; raises ``OSError``.
+    The caller owns the handle; closing it kills every process still in the job."""
     import ctypes
     from ctypes import wintypes
 
@@ -1386,14 +1400,44 @@ def update_tree_job() -> int:
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
     limits = _Extended()
-    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK
-    limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800
+    limits.BasicLimitInformation.LimitFlags = 0x2000 | limit_flags  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
         error = ctypes.get_last_error()
         kernel32.CloseHandle(job)
         raise ctypes.WinError(error)
-    _JOBS.append(job)  # never closed: the handle closes when this process dies, killing the tree
     return job
+
+
+def call_relaunched(command: list[str]) -> int:
+    """Windows: ``subprocess.call(command)`` for a relaunch, in a job like the one hermes.exe gave us.
+
+    The launcher runs this interpreter in a KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK job, so a plain
+    child silently breaks away into the nearest enclosing job that forbids silent breakaway (an IDE or
+    agent host, the Multica daemon, the logon session). A process whose own job lacks breakaway cannot
+    spawn with CREATE_BREAKAWAY_FROM_JOB, so a relaunched client's detached gateway start failed with
+    WinError 5 (``windows_breakaway_unavailable``) where an un-relaunched one succeeds. An identical job
+    restores what the launcher gives an un-relaunched interpreter (detached spawns work, plain children
+    still escape) and its lifetime: the handle is never closed, so the child ends with this process. If
+    the job cannot be made, the child runs unbound, exactly as ``subprocess.call`` runs it.
+
+    Here, not in ``venv_sync``: the post-restore relaunch (``_early_recovery.relaunch_after_restore``)
+    runs from the recovery closure, which carries this module and not ``venv_sync``.
+    """
+    try:
+        job = new_kill_on_close_job(0x1000)  # JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, as the launcher sets
+    except OSError:
+        job = None
+    with subprocess.Popen(command, creationflags=CREATE_SUSPENDED if job else 0) as proc:
+        try:
+            if job:
+                with suppress(OSError):  # a refusal leaves it unbound, as subprocess.call runs it
+                    assign_to_job(job, proc)
+                resume_suspended_child(proc)
+            # health: allow HX006 -- unbounded by design: the child is this launch's client, as under subprocess.call
+            return proc.wait()
+        except BaseException:
+            proc.kill()
+            raise
 
 
 def holds_checkout_lock(install_root: Path | str | None = None) -> bool:
@@ -1459,7 +1503,7 @@ def _publish_exclusive(path: Path, body: bytes) -> bool:
             return True
         except FileExistsError:
             return False
-        except OSError as exc:
+        except (OSError, AttributeError) as exc:
             logger.debug("No hard link for the update marker (%s); exclusive create instead", exc)
     finally:
         with suppress(OSError):
@@ -1617,7 +1661,7 @@ class UpdateLock:
 
     @staticmethod
     def _is_partner(pid: int) -> bool:
-        return pid == os.getpid() or (pid and (pid == _handoff_pid() or _is_ancestor_pid(pid)))
+        return pid == os.getpid() or bool(pid and (pid == _handoff_pid() or _is_ancestor_pid(pid)))
 
     def _adopt_or_refuse(self, existing: _Marker) -> bool:
         """C1 rule 4: a LIVE claim by us, an ancestor or the hand-off partner is run under.
@@ -1667,6 +1711,51 @@ class UpdateLock:
 
     def __exit__(self, *_exc) -> None:
         self.release()
+
+
+def claim_marker_for(pid: int, *, path: Path | None = None) -> bytes | None:
+    """Publish the marker naming live process ``pid``, not this one: a helper claiming for the app
+    whose update outlives it (a Store install runs in the app). The claim ends when ``pid`` exits,
+    or at :func:`withdraw_marker_claim`. Returns the bytes written, or None when a live claim (which
+    fences on its own) or an unwritable marker kept ours out."""
+    path = path or update_marker_path()
+    # A delayed pause must not match a retry by the same app within the same second.
+    body = f"{pid}\n{int(time.time())}\n{_identity_line(pid)}\nstore:{secrets.token_hex(16)}\n".encode()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if _publish_exclusive(path, body) or (_reclaim_dead(path) == "reclaimed" and _publish_exclusive(path, body)):
+            return body
+        existing = _read_marker(path)
+        if existing is not None and existing.pid == pid and existing.delegate_pid is None and existing.owner_live():
+            return existing.raw  # an earlier attempt's claim for the same app, never withdrawn: adopt it
+    except OSError as exc:
+        logger.debug("Could not claim update marker %s for pid %s: %s", path, pid, exc)
+    return None
+
+
+def withdraw_marker_claim(body: bytes, *, path: Path | None = None) -> bool:
+    """Remove the marker only while it still holds exactly ``body`` (:func:`claim_marker_for`)."""
+    path = path or update_marker_path()
+    try:
+        with marker_mutex(path):
+            if _read_bytes(path) != body:
+                return False
+            path.unlink()
+            return True
+    except OSError as exc:
+        logger.debug("Could not withdraw update marker %s: %s", path, exc)
+        return False
+
+
+def marker_holds(body: bytes, *, path: Path | None = None) -> bool:
+    """Whether the marker still holds exactly ``body``: a claim :func:`withdraw_marker_claim` could not remove."""
+    path = path or update_marker_path()
+    try:
+        return path.read_bytes() == body
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # unreadable: assume it stands, so the caller keeps what withdraws it
 
 
 def _release_marker(path: Path) -> None:

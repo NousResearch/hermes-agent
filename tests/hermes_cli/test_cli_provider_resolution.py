@@ -1,7 +1,6 @@
 import importlib
 import sys
 import types
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +15,7 @@ from hermes_cli import model_switch
 # Module isolation: _import_cli() wipes tools.* / cli / run_agent from
 # sys.modules so it can re-import cli fresh.  Without cleanup the wiped
 # modules leak into subsequent tests, breaking
-# mock patches that target "tools.file_tools._get_file_ops" etc.
+# mock patches that target "tools.builtin.files.tool._get_file_ops" etc.
 # ---------------------------------------------------------------------------
 
 def _reset_modules(prefixes: tuple[str, ...]):
@@ -41,75 +40,6 @@ def _restore_cli_and_tool_modules():
         sys.modules.update(original_modules)
 
 
-def _install_prompt_toolkit_stubs():
-    class _Dummy:
-        def __init__(self, *args, **kwargs):
-            pass
-
-    class _Condition:
-        def __init__(self, func):
-            self.func = func
-
-        def __bool__(self):
-            return bool(self.func())
-
-    class _ANSI(str):
-        pass
-
-    root = types.ModuleType("prompt_toolkit")
-    history = types.ModuleType("prompt_toolkit.history")
-    styles = types.ModuleType("prompt_toolkit.styles")
-    patch_stdout = types.ModuleType("prompt_toolkit.patch_stdout")
-    application = types.ModuleType("prompt_toolkit.application")
-    layout = types.ModuleType("prompt_toolkit.layout")
-    processors = types.ModuleType("prompt_toolkit.layout.processors")
-    filters = types.ModuleType("prompt_toolkit.filters")
-    dimension = types.ModuleType("prompt_toolkit.layout.dimension")
-    menus = types.ModuleType("prompt_toolkit.layout.menus")
-    widgets = types.ModuleType("prompt_toolkit.widgets")
-    key_binding = types.ModuleType("prompt_toolkit.key_binding")
-    completion = types.ModuleType("prompt_toolkit.completion")
-    formatted_text = types.ModuleType("prompt_toolkit.formatted_text")
-
-    history.FileHistory = _Dummy
-    styles.Style = _Dummy
-    patch_stdout.patch_stdout = lambda *args, **kwargs: nullcontext()
-    application.Application = _Dummy
-    layout.Layout = _Dummy
-    layout.HSplit = _Dummy
-    layout.Window = _Dummy
-    layout.FormattedTextControl = _Dummy
-    layout.ConditionalContainer = _Dummy
-    processors.Processor = _Dummy
-    processors.Transformation = _Dummy
-    processors.PasswordProcessor = _Dummy
-    processors.ConditionalProcessor = _Dummy
-    filters.Condition = _Condition
-    dimension.Dimension = _Dummy
-    menus.CompletionsMenu = _Dummy
-    widgets.TextArea = _Dummy
-    key_binding.KeyBindings = _Dummy
-    completion.Completer = _Dummy
-    completion.Completion = _Dummy
-    formatted_text.ANSI = _ANSI
-    root.print_formatted_text = lambda *args, **kwargs: None
-
-    sys.modules.setdefault("prompt_toolkit", root)
-    sys.modules.setdefault("prompt_toolkit.history", history)
-    sys.modules.setdefault("prompt_toolkit.styles", styles)
-    sys.modules.setdefault("prompt_toolkit.patch_stdout", patch_stdout)
-    sys.modules.setdefault("prompt_toolkit.application", application)
-    sys.modules.setdefault("prompt_toolkit.layout", layout)
-    sys.modules.setdefault("prompt_toolkit.layout.processors", processors)
-    sys.modules.setdefault("prompt_toolkit.filters", filters)
-    sys.modules.setdefault("prompt_toolkit.layout.dimension", dimension)
-    sys.modules.setdefault("prompt_toolkit.layout.menus", menus)
-    sys.modules.setdefault("prompt_toolkit.widgets", widgets)
-    sys.modules.setdefault("prompt_toolkit.key_binding", key_binding)
-    sys.modules.setdefault("prompt_toolkit.completion", completion)
-    sys.modules.setdefault("prompt_toolkit.formatted_text", formatted_text)
-
-
 def _import_cli():
     for name in list(sys.modules):
         if name == "cli" or name == "run_agent" or name == "tools" or name.startswith("tools."):
@@ -118,10 +48,6 @@ def _import_cli():
     if "firecrawl" not in sys.modules:
         sys.modules["firecrawl"] = types.SimpleNamespace(Firecrawl=object)
 
-    try:
-        importlib.import_module("prompt_toolkit")
-    except ModuleNotFoundError:
-        _install_prompt_toolkit_stubs()
     return importlib.import_module("cli")
 
 
@@ -511,38 +437,6 @@ def test_model_flow_nous_does_not_restore_stale_custom_api_key(tmp_path, monkeyp
     assert "api_mode" not in model
 
 
-def _seed_stale_custom_model(tmp_path, monkeypatch):
-    import hermes_yaml as yaml
-
-    config_home = tmp_path / "hermes"
-    config_home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(config_home))
-    config_path = config_home / "config.yaml"
-    config_path.write_text(
-        yaml.safe_dump(
-            {
-                "model": {
-                    "provider": "custom",
-                    "default": "glm-5.2",
-                    "base_url": "https://api.neuralwatt.com/v1",
-                    "api_key": "${NEURALWATT_API_KEY}",
-                    "api": "legacy-stale-key",
-                    "api_mode": "anthropic_messages",
-                }
-            },
-            sort_keys=False,
-        )
-    )
-    (config_home / ".env").write_text("")
-    return config_path
-
-
-
-
-
-
-
-
 def test_codex_provider_uses_config_model(monkeypatch):
     """Model comes from config.yaml, not LLM_MODEL env var.
     Config.yaml is the single source of truth to avoid multi-agent conflicts."""
@@ -875,4 +769,3 @@ def test_custom_endpoint_key_env_is_a_valid_posix_name_for_ip_endpoints():
 
     for identity in ("127.0.0.1_8080", "0.0.0.0", "10.0.0.7:11434", "", "-–-"):
         assert _ENV_VAR_NAME_RE.match(custom_endpoint_key_env(identity)), identity
-

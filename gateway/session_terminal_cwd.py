@@ -32,7 +32,7 @@ def _local_backend(policy) -> bool:
         # Only the scope-aware backend name: the full tool config also parses timeouts, ports and
         # Docker JSON, and a typo there must not fail a turn that never runs a command.
         from tools.terminal_tool import _ensure_terminal_env_bridged
-        from tools.terminal_tool_config import _tenv
+        from terminal_backends.config import _tenv
         _ensure_terminal_env_bridged()
         backend = _tenv("TERMINAL_ENV", "local")
     return str(backend or "local").strip().lower() == "local"
@@ -81,8 +81,12 @@ def persist_turn_cwd(runner, session_key: str | None, token: object | None) -> N
     if not cwd or entry.metadata.get(_METADATA_KEY) == cwd:
         return
     try:
-        runner.session_store._update_entry(  # the conversation check and the write under one lock
-            session_key, lambda e: e.created_at == token and not e.metadata.update({_METADATA_KEY: cwd}))
+        runner.session_store._update_entry_metadata(  # check and mutate the conversation under one lock
+            session_key,
+            lambda e: (
+                e.created_at == token and not e.metadata.update({_METADATA_KEY: cwd})
+            ),
+        )
     except Exception as exc:  # health: allow BLE001 -- runs in the turn's finally: a failed save must not fail the finished turn
         logger.warning("Could not save the terminal cwd of %s: %s", session_key, exc)
 

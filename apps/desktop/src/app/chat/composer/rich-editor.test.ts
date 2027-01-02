@@ -1,11 +1,13 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 
-import { insertInlineRefsIntoEditor } from './inline-refs'
+import { droppedFileInlineRefs, insertInlineRefsIntoEditor } from './inline-refs'
 import {
   caretOffsetInEditor,
   caretRevealScrollTop,
+  composerHtml,
   composerPlainText,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
@@ -30,6 +32,13 @@ afterEach(() => {
 })
 
 describe('renderComposerContents', () => {
+  it('gives chip HTML its own dir so a Latin ref cannot flip the draft', () => {
+    const html = composerHtml('@file:`src/main.ts` שלום')
+
+    expect(html).toContain('data-ref-kind="file"')
+    expect(html).toMatch(/<span contenteditable="false" dir="auto"/)
+  })
+
   it('renders refs and raw text without interpreting user text as HTML', () => {
     const editor = document.createElement('div')
     editor.dataset.slot = RICH_INPUT_SLOT
@@ -68,16 +77,6 @@ describe('renderComposerContents', () => {
 
     expect(editor.querySelector('[data-slash-kind]')).toBeNull()
     expect(composerPlainText(editor)).toBe('/some-skil')
-  })
-
-  it('keeps an arg-taking command as text — its tail may be uncommitted prose', () => {
-    const editor = document.createElement('div')
-    editor.dataset.slot = RICH_INPUT_SLOT
-
-    renderComposerContents(editor, '/goal ship the redesign')
-
-    expect(editor.querySelector('[data-slash-kind]')).toBeNull()
-    expect(composerPlainText(editor)).toBe('/goal ship the redesign')
   })
 })
 
@@ -184,6 +183,112 @@ describe('normalizeComposerEditorDom', () => {
     }
   })
 
+  // #139578: placeCaretEnd (selectNodeContents + collapse) and paste's
+  // setStartAfter both leave the caret at the EDITOR's element position, not
+  // inside a text node. The unwrap used to skip restoring those selections —
+  // `wrapper.contains(editor)` is false — so the caret collapsed to offset 0
+  // and the next paste inserted at the very beginning of the draft.
+  it('restores an element-positioned caret after the wrapper instead of collapsing it to the editor start', () => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    const wrapper = document.createElement('div')
+    const first = document.createTextNode('still ')
+    const second = document.createTextNode('typing here')
+    wrapper.append(first, second)
+    editor.append(wrapper)
+    document.body.append(editor)
+    const selection = window.getSelection()!
+    // The editor's element end — offset 1 with the wrapper as its only child.
+    selection.setBaseAndExtent(editor, 1, editor, 1)
+
+    try {
+      normalizeComposerEditorDom(editor)
+
+      expect(composerPlainText(editor)).toBe('still typing here')
+      expect(selection.anchorNode).toBe(editor)
+      expect(selection.anchorOffset).toBe(editor.childNodes.length)
+      expect(selection.focusNode).toBe(editor)
+      expect(selection.focusOffset).toBe(editor.childNodes.length)
+    } finally {
+      editor.remove()
+    }
+  })
+
+  it('keeps an element-positioned caret before the wrapper at the editor start', () => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    const wrapper = document.createElement('div')
+    const text = document.createTextNode('still typing here')
+    wrapper.append(text)
+    editor.append(wrapper)
+    document.body.append(editor)
+    const selection = window.getSelection()!
+    selection.setBaseAndExtent(editor, 0, editor, 0)
+
+    try {
+      normalizeComposerEditorDom(editor)
+
+      expect(composerPlainText(editor)).toBe('still typing here')
+      expect(selection.anchorNode).toBe(editor)
+      expect(selection.anchorOffset).toBe(0)
+      expect(selection.focusNode).toBe(editor)
+      expect(selection.focusOffset).toBe(0)
+    } finally {
+      editor.remove()
+    }
+  })
+
+  it('restores a mixed selection with one endpoint at the editor and one inside the wrapper', () => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    const wrapper = document.createElement('div')
+    const text = document.createTextNode('still typing here')
+    wrapper.append(text)
+    editor.append(wrapper)
+    document.body.append(editor)
+    const selection = window.getSelection()!
+    // anchor inside the text, focus at the editor's element end.
+    selection.setBaseAndExtent(text, 6, editor, 1)
+
+    try {
+      normalizeComposerEditorDom(editor)
+
+      expect(composerPlainText(editor)).toBe('still typing here')
+      expect(selection.anchorNode).toBe(text)
+      expect(selection.anchorOffset).toBe(6)
+      expect(selection.focusNode).toBe(editor)
+      expect(selection.focusOffset).toBe(editor.childNodes.length)
+    } finally {
+      editor.remove()
+    }
+  })
+
+  // The user-visible #139578 flow end to end: a one-block draft with the caret
+  // parked at the editor end (placeCaretEnd), the draft sync's normalize, then
+  // a paste — every paste path (main composer, edit composer, large-paste
+  // fallback) goes through insertComposerContentsAtCaret.
+  it('pastes at the caret, not the draft start, after the draft sync unwraps a lone block', () => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    editor.innerHTML = '<div>Please review this </div>'
+    document.body.append(editor)
+
+    try {
+      editor.focus()
+      placeCaretEnd(editor)
+      normalizeComposerEditorDom(editor)
+      insertComposerContentsAtCaret(editor, 'the PR diff')
+
+      expect(composerPlainText(editor)).toBe('Please review this the PR diff')
+    } finally {
+      editor.remove()
+    }
+  })
+
   it('unwraps a single insertHTML wrapper div so plain text stays one line', () => {
     const editor = document.createElement('div')
     editor.dataset.slot = RICH_INPUT_SLOT
@@ -240,14 +345,12 @@ describe('normalizeComposerEditorDom', () => {
 })
 
 describe('insertInlineRefsIntoEditor', () => {
-  it('inserts chips without wrapper divs or spurious newlines', () => {
+  it('preserves literal punctuation on dropped paths through chip insertion and draft serialization', () => {
     const editor = document.createElement('div')
     editor.dataset.slot = RICH_INPUT_SLOT
-
-    insertInlineRefsIntoEditor(editor, ['@file:`src/foo.ts`'])
-
-    expect(editor.querySelector(':scope > div')).toBeNull()
-    expect(composerPlainText(editor)).toBe('@file:`src/foo.ts` ')
+    const refs = droppedFileInlineRefs([{ path: '/w/notes?' }, { path: '/w/v1.2!', isDirectory: true }], '/w')
+    insertInlineRefsIntoEditor(editor, refs)
+    expect(composerPlainText(editor)).toBe('@file:`notes?` @folder:`v1.2!` ')
   })
 
   it('separates a chip from the word the caret sits after', () => {
@@ -321,6 +424,7 @@ describe('insertComposerContentsAtCaret', () => {
     insertComposerContentsAtCaret(editor, 'read @url:`https://example.dev/a` now')
 
     expect(editor.querySelectorAll('[data-ref-kind="url"]').length).toBe(1)
+    expect(editor.querySelector('[data-ref-kind="url"]')?.getAttribute('dir')).toBe('auto')
     expect(composerPlainText(editor)).toBe('read @url:`https://example.dev/a` now')
 
     editor.remove()
@@ -337,6 +441,7 @@ describe('insertComposerContentsAtCaret', () => {
     insertComposerContentsAtCaret(editor, '/some-skill')
 
     expect(editor.querySelector('[data-slash-kind]')?.getAttribute('data-ref-text')).toBe('/some-skill')
+    expect(editor.querySelector('[data-slash-kind]')?.getAttribute('dir')).toBe('auto')
     // Committed pills carry the trailing space the typed path appends, so a
     // later full re-render doesn't read the token as half-typed.
     expect(composerPlainText(editor)).toBe('/some-skill ')

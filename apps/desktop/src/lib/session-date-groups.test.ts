@@ -5,7 +5,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { makeSessionInfo } from '../test/session-info'
 
 import type { SidebarSessionEntry } from './session-branch-tree'
-import { groupEntriesByRecency, hideCollapsedGroupRows, toSessionRows } from './session-date-groups'
+import { groupEntriesByRecency, hideCollapsedGroupRows } from './session-date-groups'
 
 const session = (id: string, overrides: Partial<SessionInfo> = {}): SessionInfo =>
   makeSessionInfo({ id, message_count: 1, source: 'cli', title: id, ...overrides })
@@ -253,17 +253,6 @@ describe('hideCollapsedGroupRows', () => {
       'a',
       'b',
       'yesterday'
-    ])
-  })
-})
-
-describe('toSessionRows', () => {
-  it('wraps entries as session rows with no dividers', () => {
-    const entries = [entry(session('a')), entry(session('b'), '└─ ')]
-
-    expect(toSessionRows(entries)).toEqual([
-      { entry: entries[0], kind: 'session' },
-      { entry: entries[1], kind: 'session' }
     ])
   })
 })

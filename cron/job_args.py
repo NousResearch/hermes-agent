@@ -3,6 +3,7 @@ tools/cronjob_tools.py)."""
 
 import contextlib
 import logging
+import urllib.parse
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Union
 
@@ -21,6 +22,7 @@ _THREAD_HORIZON_MINUTES = 60
 
 def _first_fire_within_thread_horizon(
     schedule: str | dict[str, Any] | None,
+    timezone: Optional[str] = None,
 ) -> bool:
     """True when the job's first fire is close enough that the creating conversation is still
     alive when it happens. Only near one-shots qualify; recurring jobs and one-shots beyond the
@@ -35,7 +37,7 @@ def _first_fire_within_thread_horizon(
         with contextlib.suppress(Exception):
             from cron.jobs import parse_schedule
 
-            parsed = parse_schedule(schedule)
+            parsed = parse_schedule(schedule, timezone=timezone)
     if not isinstance(parsed, dict) or parsed.get("kind") != "once":
         return False
     run_at = parsed.get("run_at")
@@ -58,7 +60,8 @@ def _first_fire_within_thread_horizon(
 
 def _origin_from_env(
     schedule: str | dict[str, Any] | None = None,
-) -> Optional[dict[str, str]]:
+    timezone: Optional[str] = None,
+) -> Optional[dict[str, Optional[str]]]:
     from gateway.session_context import async_delivery_supported, get_session_env
     origin_platform = get_session_env("HERMES_SESSION_PLATFORM")
     origin_chat_id = get_session_env("HERMES_SESSION_CHAT_ID")
@@ -79,7 +82,7 @@ def _origin_from_env(
     if thread_id and origin_platform == "slack":
         message_id = get_session_env("HERMES_SESSION_MESSAGE_ID") or None
         if message_id and str(thread_id) == str(message_id):
-            if _first_fire_within_thread_horizon(schedule):
+            if _first_fire_within_thread_horizon(schedule, timezone):
                 logger.debug(
                     "Cron origin: keeping synthetic Slack thread_id=%s — first fire is "
                     "within the conversation horizon",
@@ -308,16 +311,36 @@ def _resolve_cron_context_deliver(deliver: Optional[str]) -> Optional[str]:
     return ",".join(dict.fromkeys(resolved)) or None
 
 
-def _same_origin(base_url: str, configured: str) -> bool:
-    """Origin (scheme, host, effective port) equality, as for any bearer secret moved to a
-    new URL: a host-only or subdomain match would let a job send the stored key over plain
-    HTTP, to another port, or to a host the operator never configured."""
+def _endpoint_for(base_url: str, configured: str) -> Optional[str]:
+    """The URL a job's *base_url* is sent to when it may carry *configured*'s stored key, else None.
+
+    Origin (scheme, host, effective port) equality, as for any bearer secret moved to a new URL: a
+    host-only or subdomain match would let a job send the stored key over plain HTTP, to another
+    port, or to a host the operator never configured. A loopback alias (``localhost``,
+    ``127.0.0.1``, ``::1``) of a loopback endpoint on the same scheme and port is accepted (#73694)
+    but REWRITTEN onto the configured host: two loopback addresses on one port can be two services,
+    so the key goes to the endpoint the operator configured, never the alias. ``0.0.0.0`` is a bind
+    address, not loopback."""
+    from agent.proxy_bypass import is_loopback_host
     from utils import base_url_origin
     try:
         want, got = base_url_origin(configured), base_url_origin(base_url)
     except ValueError:  # malformed URL (e.g. unclosed IPv6 bracket) cannot match
-        return False
-    return bool(want[1]) and got == want
+        return None
+    if not want[1]:
+        return None
+    if got == want:
+        return base_url
+    if is_loopback_host(want[1]) and is_loopback_host(got[1]) and (got[0], got[2]) == (want[0], want[2]):
+        parsed = urllib.parse.urlsplit(base_url)
+        return urllib.parse.urlunsplit(parsed._replace(netloc=urllib.parse.urlsplit(configured).netloc.rpartition("@")[2]))
+    return None
+
+
+def _first_endpoint(base_url: str, configured: list) -> Optional[str]:
+    """An exact origin match anywhere in *configured* beats an earlier entry's loopback alias."""
+    urls = [url for c in configured if c and (url := _endpoint_for(base_url, str(c)))]
+    return base_url if base_url in urls else next(iter(urls), None)
 
 
 def _base_url_refused(bu: str, prov: str, why: str) -> str:
@@ -325,11 +348,11 @@ def _base_url_refused(bu: str, prov: str, why: str) -> str:
     return f"base_url {bu!r} is not allowed for provider {prov!r}. {why}"
 
 
-def _custom_stored_key_error(bu: str) -> Optional[str]:
+def _custom_stored_key_error(bu: str) -> tuple[Optional[str], str]:
     """Bare 'custom' is BYOK only while the runtime attaches no stored key. The resolver picks
     the host-gated env keys by HOSTNAME, so a base_url that would receive one must be an origin
     the operator or the provider registry names; pool and ``model.key_env`` keys already match
-    their configured URL exactly."""
+    their configured URL exactly. ``(refusal, URL to send to)``."""
     from agent.secret_scope import get_secret_str
     from hermes_cli import runtime_provider as rp
     from hermes_cli.auth import PROVIDER_REGISTRY
@@ -343,9 +366,9 @@ def _custom_stored_key_error(bu: str) -> Optional[str]:
     try:  # a URL urlparse rejects (unclosed IPv6 bracket) would raise in the key lookup below
         base_url_origin(bu)
     except ValueError:
-        return _base_url_refused(bu, "custom", "It is not a valid URL.")
+        return _base_url_refused(bu, "custom", "It is not a valid URL."), bu
     if not any(rp.has_usable_secret(key) for key in rp._host_gated_env_key_candidates(bu, ollama=True)):
-        return None
+        return None, bu
     # The RAW configured model.base_url: _get_model_config() may network-probe a local model.
     cfg = rp.load_config()
     model_cfg = cfg.get("model")
@@ -356,9 +379,54 @@ def _custom_stored_key_error(bu: str) -> Optional[str]:
         *(getattr(p, "inference_base_url", "") for p in PROVIDER_REGISTRY.values()),
         *(entry.get("base_url") for entry in rp.get_compatible_custom_providers(cfg)),
     ]
-    if any(_same_origin(bu, str(url)) for url in configured if url):
-        return None
-    return _base_url_refused(bu, "custom", custom_why)
+    if url := _first_endpoint(bu, configured):
+        return None, url
+    return _base_url_refused(bu, "custom", custom_why), bu
+
+
+def _cron_base_url_route(provider: Optional[Any], bu: str) -> tuple[Optional[str], str]:
+    """``(refusal or None, the URL the job is sent to)`` for a non-empty normalized override."""
+    prov = _normalize_optional_job_value(provider)
+    if not prov:  # no provider inherits the default provider's stored key — same primitive
+        return (
+            "base_url override requires an explicit provider. Set provider to a "
+            "configured custom provider to use a custom endpoint."), bu
+    try:
+        from hermes_cli.runtime_provider import (
+            has_named_custom_provider,
+            resolve_requested_provider,
+            _get_named_custom_provider)
+        from hermes_cli.auth import PROVIDER_REGISTRY
+    except Exception:  # health: allow BLE001 -- moved from _validate_cron_base_url: fails closed (refusal)
+        return f"Unable to validate base_url override for provider {prov!r}; refused.", bu
+
+    if prov.lower() == "custom":
+        return _custom_stored_key_error(bu)
+    if has_named_custom_provider(prov):
+        # A NAMED custom provider's STORED key is still sent to an override base_url.
+        try:
+            cp = _get_named_custom_provider(prov)
+        except Exception:  # health: allow BLE001 -- moved from _validate_cron_base_url: no entry fails closed below
+            cp = None
+        cfg_url = str((cp or {}).get("base_url") or "")
+        if url := _first_endpoint(bu, [cfg_url]):
+            return None, url
+        return _base_url_refused(
+            bu, prov, "A named custom provider's stored credential may only be sent to its own "
+            f"configured endpoint ({cfg_url or 'unknown'}): same scheme, host and port."), bu
+    try:
+        resolved = resolve_requested_provider(prov)
+    except Exception:  # health: allow BLE001 -- moved from _validate_cron_base_url: unknown name fails closed below
+        resolved = prov
+    pconfig = PROVIDER_REGISTRY.get(resolved) if isinstance(resolved, str) else None
+    known_url = str(getattr(pconfig, "inference_base_url", "") or "") if pconfig else ""
+    if url := _first_endpoint(bu, [known_url]):
+        return None, url
+    # Fail closed: named providers with stored credentials AND unknown names we cannot origin-match.
+    return _base_url_refused(
+        bu, prov, "A named provider's stored credential may only be sent to its own endpoint "
+        '(same scheme, host and port); use a configured custom provider (provider="custom") '
+        "for a custom base_url."), bu
 
 
 def _validate_cron_base_url(
@@ -368,49 +436,18 @@ def _validate_cron_base_url(
     it, or at a configured origin; an override with the same origin as the named provider's
     own endpoint. Everything else fails closed. Returns an error string if blocked, else None."""
     bu = _normalize_optional_job_value(base_url, strip_trailing_slash=True)
-    if not bu:
-        return None
-    prov = _normalize_optional_job_value(provider)
-    if not prov:  # no provider inherits the default provider's stored key — same primitive
-        return (
-            "base_url override requires an explicit provider. Set provider to a "
-            "configured custom provider to use a custom endpoint.")
-    try:
-        from hermes_cli.runtime_provider import (
-            has_named_custom_provider,
-            resolve_requested_provider,
-            _get_named_custom_provider)
-        from hermes_cli.auth import PROVIDER_REGISTRY
-    except Exception:
-        return f"Unable to validate base_url override for provider {prov!r}; refused."
+    return _cron_base_url_route(provider, bu)[0] if bu else None
 
-    if prov.lower() == "custom":
-        return _custom_stored_key_error(bu)
-    if has_named_custom_provider(prov):
-        # A NAMED custom provider's STORED key is still sent to an override base_url.
-        try:
-            cp = _get_named_custom_provider(prov)
-        except Exception:
-            cp = None
-        cfg_url = str((cp or {}).get("base_url") or "")
-        if cfg_url and _same_origin(bu, cfg_url):
-            return None
-        return _base_url_refused(
-            bu, prov, "A named custom provider's stored credential may only be sent to its own "
-            f"configured endpoint ({cfg_url or 'unknown'}): same scheme, host and port.")
-    try:
-        resolved = resolve_requested_provider(prov)
-    except Exception:
-        resolved = prov
-    pconfig = PROVIDER_REGISTRY.get(resolved) if isinstance(resolved, str) else None
-    known_url = str(getattr(pconfig, "inference_base_url", "") or "") if pconfig else ""
-    if known_url and _same_origin(bu, known_url):
-        return None
-    # Fail closed: named providers with stored credentials AND unknown names we cannot origin-match.
-    return _base_url_refused(
-        bu, prov, "A named provider's stored credential may only be sent to its own endpoint "
-        '(same scheme, host and port); use a configured custom provider (provider="custom") '
-        "for a custom base_url.")
+
+def cron_send_base_url(provider: Optional[Any], base_url: Optional[Any]) -> Optional[str]:
+    """The base_url a job's runtime is resolved with: the override as stored, except that an
+    accepted loopback alias is sent to the configured endpoint it stands for (#73694). A refused
+    override is returned unchanged: ``_guard_job_credential_exfil`` blocks it before any send."""
+    bu = _normalize_optional_job_value(base_url, strip_trailing_slash=True)
+    if not bu:
+        return base_url or None
+    err, url = _cron_base_url_route(provider, bu)
+    return base_url if err or url == bu else url
 
 
 def _validate_cron_script_path(script: Optional[str]) -> Optional[str]:
@@ -428,7 +465,7 @@ def _validate_cron_script_path(script: Optional[str]) -> Optional[str]:
             f"Got absolute or home-relative path: {raw!r}. "
             f"Place scripts in {scripts_dir}/ and use just the filename.")
 
-    from tools.path_security import validate_within_dir
+    from utils.path_safety import validate_within_dir
     scripts_dir.mkdir(parents=True, exist_ok=True)
     resolved_script = scripts_dir / raw
     if validate_within_dir(resolved_script, scripts_dir):

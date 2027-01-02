@@ -42,6 +42,7 @@ def _systemd_owned_dashboard(monkeypatch, systemctl_calls: list):
     manage verb would hit polkit (no TTY) and ``sudo -n`` would need a password."""
     monkeypatch.setattr(main_dashboard, "_get_pid_cgroup_path", lambda pid: CGROUP if pid == DASH_PID else None)
     monkeypatch.setattr(main_dashboard, "_get_systemd_service_for_pid", lambda pid: UNIT if pid == DASH_PID else None)
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", lambda pid: (UNIT, "system") if pid == DASH_PID else None)
 
     def run_probe(cmd, *, timeout):
         systemctl_calls.append(list(cmd))
@@ -136,7 +137,7 @@ def _verify(monkeypatch, restart, *, fleet_state="current", plan=None, dashboard
     monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update",
                         lambda **k: refreshed.append(k) or set(dashboards_down))
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **k: {})
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     monkeypatch.setattr("hermes_cli.update_cmd_stale_survivors.signal_stale_fleet_survivors", lambda *a: None)
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot",
                         lambda outcome, expected: [{"profile": "default", "pid": 1563620, "state": fleet_state}])

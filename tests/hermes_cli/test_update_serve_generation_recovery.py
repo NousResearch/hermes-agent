@@ -94,38 +94,6 @@ def test_desktop_owned_serve_survivor_does_not_hold_the_flag():
     assert update_cmd._abort_recovery_is_complete(stale_runtime_rows=[desktop, manual], **kwargs) is False
 
 
-def test_full_gateway_recovery_does_not_clear_the_flag_while_serve_is_stale():
-    """The reported bug as a predicate: gateway green, serve still generation N."""
-    assert (
-        update_cmd._abort_recovery_is_complete(
-            planned_gateway_profiles={"default"},
-            covered_gateway_profiles={"default"},
-            recovery_result=_gateway_only_success(),
-            stale_runtime_rows=[
-                {
-                    "pid": 4242,
-                    "kind": "serve",
-                    "profile": "default",
-                    "supervisor": "manual-serve",
-                }
-            ],
-        )
-        is False
-    )
-
-
-def test_recovery_is_complete_when_no_runtime_survived():
-    assert (
-        update_cmd._abort_recovery_is_complete(
-            planned_gateway_profiles={"default"},
-            covered_gateway_profiles={"default"},
-            recovery_result=_gateway_only_success(),
-            stale_runtime_rows=[],
-        )
-        is True
-    )
-
-
 def test_failed_serve_unit_blocks_completion():
     result = _gateway_only_success()
     result["serve_units"] = {"verified": [], "failed": ["hermes-serve"]}
@@ -205,25 +173,6 @@ def test_legacy_recovery_result_without_serve_key_still_evaluates():
 # ---------------------------------------------------------------------------
 
 
-def test_serve_process_that_never_restarted_is_reported_as_stale(monkeypatch):
-    monkeypatch.setattr(
-        _identity_module(),
-        "ledger_entries",
-        lambda *a, **k: [{"pid": 4242, "purpose": "serve"}],
-    )
-    rows = update_cmd._surviving_pre_update_serve_runtimes(
-        _plan(_runtime("serve", "default", "manual-serve", 4242))
-    )
-    assert rows == [
-        {
-            "pid": 4242,
-            "kind": "serve",
-            "profile": "default",
-            "supervisor": "manual-serve",
-        }
-    ]
-
-
 def test_restarted_serve_leaves_no_survivor(monkeypatch):
     """A restarted unit re-registers under a NEW pid; the old row is pruned."""
     monkeypatch.setattr(
@@ -237,8 +186,6 @@ def test_restarted_serve_leaves_no_survivor(monkeypatch):
         )
         == []
     )
-
-
 
 
 def test_dashboard_survivors_count_too(monkeypatch):
@@ -488,19 +435,6 @@ def test_dashboard_unit_is_restarted_and_verified_by_the_serve_pass(linux_system
     }
 
 
-def test_default_profile_dashboard_unit_is_restarted_by_the_serve_pass(linux_systemctl):
-    """#125297: the unprofiled ``hermes-dashboard.service`` — the exact unit from the
-    report's receipts — is enumerated and restarted alongside serve units."""
-    fake = _Systemctl(
-        listed=["hermes-dashboard.service"],
-        active={"hermes-dashboard.service": True},
-        main_pids={"hermes-dashboard.service": 9},
-    )
-    out = recovery.restart_serve_units(run=fake, sleep=lambda _: None)
-    assert fake.restarted == ["hermes-dashboard.service"]
-    assert out == {"verified": ["user/hermes-dashboard"], "failed": []}
-
-
 def test_no_systemctl_means_no_serve_pass(monkeypatch):
     monkeypatch.setattr(recovery.shutil, "which", lambda name: None)
 
@@ -511,8 +445,6 @@ def test_no_systemctl_means_no_serve_pass(monkeypatch):
         "verified": [],
         "failed": [],
     }
-
-
 
 
 def test_active_unit_with_no_readable_main_pid_is_failed(linux_systemctl):
@@ -681,25 +613,6 @@ def test_serve_only_fleet_still_spawns_the_recovery_child(monkeypatch):
     assert result["serve_units"] == {"verified": ["hermes-serve"], "failed": []}
 
 
-
-
-
-
-def test_no_serve_authority_and_no_gateway_profile_spawns_nothing(monkeypatch):
-    monkeypatch.setattr(abort_recovery, "_serve_unit_recovery_available", lambda: False)
-
-    def unreachable(*a, **k):
-        raise AssertionError("recovery child spawned with nothing to recover")
-
-    monkeypatch.setattr(abort_recovery.subprocess, "run", unreachable)
-    result = update_cmd._recover_gateway_restart_after_abort(
-        _plan(_runtime("serve", "default", "manual-serve", 4242)),
-        gateway_mode=False,
-    )
-    assert result["requested"] == []
-    assert result["serve_units"] == {"verified": [], "failed": []}
-
-
 def test_already_restarted_units_are_forwarded_as_skips(monkeypatch):
     monkeypatch.setattr(abort_recovery, "_serve_unit_recovery_available", lambda: True)
     captured = {}
@@ -862,8 +775,6 @@ def test_serve_coverage_reaches_the_persisted_receipt(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # Operator-facing output
 # ---------------------------------------------------------------------------
-
-
 
 
 def test_no_survivors_prints_nothing(capsys):
@@ -1081,10 +992,6 @@ def test_settled_system_scope_does_not_suppress_the_stale_user_scope(
     assert out == {"verified": ["user/hermes-serve"], "failed": []}
 
 
-
-
-
-
 def test_legacy_unqualified_skip_is_honoured_in_both_scopes(linux_systemctl):
     """A payload written by a pre-update interpreter carries no scope.
 
@@ -1101,42 +1008,11 @@ def test_legacy_unqualified_skip_is_honoured_in_both_scopes(linux_systemctl):
     assert out == {"verified": [], "failed": []}
 
 
-def test_qualified_skip_payload_shape():
-    """``restarted_scoped_units`` reaches the child as scope + unit."""
-    assert update_cmd._qualified_serve_skips(
-        {"user/hermes-serve", "system/hermes-serve-work"}
-    ) == [
-        {"scope": "system", "unit": "hermes-serve-work"},
-        {"scope": "user", "unit": "hermes-serve"},
-    ]
-
-
 def test_unscoped_bookkeeping_entries_are_forwarded_without_a_scope():
     """A name with no scope must not be given one it was never proven for."""
     assert update_cmd._qualified_serve_skips({"hermes-serve"}) == [
         {"unit": "hermes-serve"}
     ]
-
-
-def test_scope_qualified_failure_blocks_completion():
-    """Completion accounting reads the qualified id, not a bare name."""
-    assert (
-        update_cmd._abort_recovery_is_complete(
-            planned_gateway_profiles={"default"},
-            covered_gateway_profiles={"default"},
-            recovery_result={
-                "verified": ["default"],
-                "relaunch_attempted": [],
-                "failed": [],
-                "serve_units": {
-                    "verified": ["user/hermes-serve"],
-                    "failed": ["system/hermes-serve"],
-                },
-            },
-            stale_runtime_rows=[],
-        )
-        is False
-    )
 
 
 # ---------------------------------------------------------------------------

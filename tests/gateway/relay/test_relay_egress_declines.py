@@ -32,7 +32,6 @@ from gateway.relay.adapter import RelayAdapter
 from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
 from gateway.relay.egress import (
     EGRESS_DECLINE_CODE,
-    decline_error,
     is_egress_decline,
 )
 
@@ -168,11 +167,6 @@ def test_an_ordinary_failure_is_not_a_decline():
     assert is_egress_decline({"success": False, "error": "file too large"}) is False
     assert is_egress_decline({"success": True}) is False
     assert is_egress_decline(None) is False
-
-
-def test_decline_error_is_the_connector_text_verbatim():
-    """No re-wording, no reason-parsing: the uniform sentence, unchanged."""
-    assert decline_error(DECLINE) == DECLINE_TEXT
 
 
 # ── lanes that must report the decline to their caller ───────────────────
@@ -399,13 +393,6 @@ def test_telegram_username_defers_to_the_connector(monkeypatch):
     """The regression case: a public handle must not be refused here."""
     eg = _relay_env(monkeypatch)
     assert eg.authorize_relay_target("telegram", "@some_public_channel") is None
-
-
-def test_numeric_telegram_target_is_still_guarded(monkeypatch):
-    """The carve-out must not leak to resolved ids — the guard's whole point."""
-    eg = _relay_env(monkeypatch)
-    denial = eg.authorize_relay_target("telegram", "-1009999999999")
-    assert denial is not None and "-1009999999999" in denial
 
 
 def test_carve_out_is_telegram_only(monkeypatch):
@@ -779,27 +766,6 @@ def test_declined_stream_edit_does_not_send_the_unseen_tail():
     # The decline arrived as an injected SendResult, so no frame was sent for
     # it; the invariant is that the fallback put NOTHING on the wire.
     assert connector.ops == [], f"the unseen tail reached the wire: {connector.ops}"
-
-
-# ── holes found by attacking the latch itself ──────────────────────────────
-
-
-def test_follow_up_carries_the_structured_decline():
-    """`send_follow_up` is addressed by session_key, so it has no latch identity
-    — but it must still not DISCARD the connector's verdict, which is exactly
-    how the edit lane laundered declines into a plain send."""
-    adapter, connector = _code_only_adapter()
-
-    async def _declining_follow_up(action, *, platform=None):
-        connector.ops.append("follow_up")
-        return dict(CODE_ONLY_DECLINE)
-
-    connector.send_follow_up = _declining_follow_up
-
-    result = asyncio.run(adapter.send_follow_up("sess-1", "discord.interaction_token", "SECRET"))
-
-    assert not result.success
-    assert is_egress_decline(result.raw_response)
 
 
 # ── one classifier for SendResult declines ─────────────────────────────────

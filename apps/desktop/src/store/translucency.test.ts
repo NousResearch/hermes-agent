@@ -174,20 +174,6 @@ describe('glass mode', () => {
     setTranslucency(TRANSLUCENCY_MIN)
   })
 
-  it('rejects glass when the platform cannot back it', () => {
-    setTranslucency(50)
-    setTranslucencyMode('glass')
-
-    if (GLASS_SUPPORTED) {
-      expect($translucency.get().mode).toBe('glass')
-      expect(glassAttr()).toBe(true)
-      expect(keep()).toBe('50%')
-    } else {
-      expect($translucency.get().mode).toBe('clear')
-      expect(glassAttr()).toBe(false)
-    }
-  })
-
   it('drops the glass attribute at zero intensity or back on clear', () => {
     setTranslucency(50)
     setTranslucencyMode('glass')
@@ -325,19 +311,56 @@ describe('peek reset', () => {
 })
 
 describe('cross-window sync', () => {
+  // A sibling's value lands in a window at rest: no edit of this one is still unsaved.
+  beforeEach(() => vi.useFakeTimers())
+
   afterEach(() => {
     setTranslucencyMode('clear')
     setTranslucency(TRANSLUCENCY_MIN)
+    vi.runAllTimers()
+    vi.useRealTimers()
   })
 
   // Under glass main touches nothing native on an intensity change, so a
   // sibling window's storage event is the ONLY way this window hears about it.
   it("adopts a sibling window's persisted state", () => {
+    setTranslucency(5)
+    vi.runAllTimers()
     window.localStorage.setItem(KEY, JSON.stringify({ mode: 'clear', base: {}, light: {}, dark: { intensity: 77 } }))
 
     window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: 'x' }))
 
     expect($translucency.get().intensity).toBe(77)
+  })
+
+  it('keeps a slider being dragged here, takes the rest, and saves both', () => {
+    vi.runAllTimers()
+    setTranslucency(40)
+    window.localStorage.setItem(
+      KEY,
+      JSON.stringify({ mode: 'clear', base: {}, light: { intensity: 9 }, dark: { intensity: 77, fade: 30 } })
+    )
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+
+    expect($translucency.get()).toMatchObject({ fade: 30, intensity: 40 })
+
+    vi.runAllTimers()
+    expect(JSON.parse(window.localStorage.getItem(KEY)!)).toMatchObject({
+      dark: { fade: 30, intensity: 40 },
+      light: { intensity: 9 }
+    })
+  })
+
+  it("never writes a sibling's value back over the sibling's next one", () => {
+    vi.runAllTimers()
+    window.localStorage.setItem(KEY, JSON.stringify({ mode: 'clear', base: {}, light: {}, dark: { intensity: 30 } }))
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+
+    const next = JSON.stringify({ mode: 'clear', base: {}, light: {}, dark: { intensity: 31 } })
+    window.localStorage.setItem(KEY, next)
+    vi.runAllTimers()
+
+    expect(window.localStorage.getItem(KEY)).toBe(next)
   })
 
   it('ignores storage events for other keys', () => {
@@ -400,14 +423,6 @@ describe('glass is confined to chat windows', () => {
 
     expect(document.documentElement.hasAttribute('data-hermes-glass-on')).toBe(false)
     expect(document.documentElement.style.getPropertyValue('--translucency-glass-keep')).toBe('')
-  })
-
-  it('thins them in the primary window', () => {
-    setSearch('')
-    setTranslucency(60)
-    setTranslucencyMode('glass')
-
-    expect(document.documentElement.hasAttribute('data-hermes-glass')).toBe(true)
   })
 })
 

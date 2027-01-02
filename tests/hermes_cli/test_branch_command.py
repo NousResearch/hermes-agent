@@ -98,16 +98,16 @@ class TestBranchCommandCLI:
         """A gateway /branch step that fails (e.g. the child's YOLO could not be set, CLI-20) prints
         main's branch error and keeps the user on the original session, never a traceback."""
         from cli import HermesCLI
-        from hermes_cli.gateway_client import GatewayClientError
+        from hermes_cli.gateway_client import NO_ANSWER, GatewayClientError
 
         def refused(now, **kw):
-            raise GatewayClientError("Gateway did not answer config.set")
+            raise GatewayClientError(NO_ANSWER)
         gateway_cli._new_session_id = refused
         original = gateway_cli.session_id
         HermesCLI._handle_branch_command(gateway_cli, "/branch")
 
         assert gateway_cli.session_id == original
-        assert "Gateway did not answer config.set" in capsys.readouterr().out
+        assert NO_ANSWER in capsys.readouterr().out
         assert store.get_session(original)["end_reason"] is None
 
     def test_branch_copies_history(self, owner, gateway_cli, store):

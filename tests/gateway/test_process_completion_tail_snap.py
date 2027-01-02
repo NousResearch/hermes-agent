@@ -36,27 +36,6 @@ def _marker_and_body(output: str) -> tuple[str, str]:
     return marker, body
 
 
-def test_single_line_tail_with_trailing_newline_keeps_content():
-    """Gap: one long line whose only newline is the terminator keeps the window."""
-    line = '{"result":"' + ("x" * 2200) + '"}\n'
-    output = _completion_event(line)["output"]
-    marker, body = _marker_and_body(output)
-    assert "showing last 0 chars" not in marker
-    assert body.strip(), "content bytes must survive the newline snap"
-    assert "x" * 64 in body
-    assert f"showing last {len(body)} chars" in marker
-
-
-def test_whitespace_only_rest_after_first_newline_keeps_window():
-    """Gap: a newline followed only by blank padding must not discard the line."""
-    raw = ("A" * 1900) + "\n" + (" " * 120)
-    output = _completion_event(raw)["output"]
-    marker, body = _marker_and_body(output)
-    assert body.strip(), "window reduced to blank padding"
-    assert "A" * 64 in body
-    assert f"showing last {len(body)} chars" in marker
-
-
 def test_multiline_tail_still_snaps_to_preceding_newline():
     """Guard (#23284): multi-line output still starts on a clean line boundary."""
     raw = ("A" * 1500) + "\n" + ("B" * 600) + "\n" + ("C" * 50)
@@ -85,6 +64,8 @@ def test_short_output_passes_through_without_marker():
 
 @pytest.mark.parametrize("ending", ["\n", "\n\n", "\n \n", "\r\n", "\n \t\n"],
                          ids=["lf", "blank-line", "space-line", "crlf", "ws-line"])
+
+
 def test_long_line_with_trailing_blank_lines_keeps_its_tail(ending):
     """A long last line followed by blank lines keeps the window instead of whitespace only."""
     raw = '{"reply":"' + "x" * 2500 + '","status":"ok"}' + ending

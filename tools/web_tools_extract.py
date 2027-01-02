@@ -11,11 +11,13 @@ URL that was not requested (redirect targets). Logs under the origin
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
+from agent.redaction.url import url_carries_secret
 from tools.tool_backend_helpers import selection_error, selection_exists
-from tools.url_safety import normalize_url_for_request
-from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
+from utils.url_safety import normalize_url_for_request
+from tools.web_tools_rescue import _mask_keys, _mask_result_error, _rescue_eligible, _rescue_extract
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -25,6 +27,43 @@ _EXTRACT_BACKENDS_HINT = "firecrawl, tavily, keenable, exa, or parallel."
 _INVALID_ITEM_ERROR = (
     "Invalid URL item at index {}: expected a URL string or an object with a string 'url' or 'href' field"
 )
+_CHALLENGE_PAGE_ERROR = (
+    "Blocked by anti-bot verification: the site answered with a challenge page instead of its content, "
+    "so nothing was read. Extracting this URL again will likely meet the same page; use another source."
+)
+# A challenge page is a few lines of text; a longer body is a real page that mentions one.
+_CHALLENGE_PAGE_MAX_CHARS = 2000
+# Whole titles only a challenge page has: Cloudflare (en, zh-CN) and its block page, PerimeterX/HUMAN, Imperva.
+# "Access Denied" and "Are you a robot?" are not here: ordinary short pages carry them too.
+_CHALLENGE_TITLES = frozenset({
+    "just a moment...", "just a moment…", "请稍候…", "attention required! | cloudflare",
+    "access to this page has been denied", "access to this page has been denied.", "pardon our interruption",
+    "pardon our interruption...",
+})
+# Challenge text for backends that drop or rewrite the title. Two must match, outside quotation marks, in a very short
+# body: a help page quotes them and explains them.
+_CHALLENGE_PHRASES_MAX_CHARS = 600
+_QUOTED_RE = re.compile(r"""(?<!\w)["“'‘«`][^"”'’»`\n]{0,200}["”'’»`]""")
+_CHALLENGE_PHRASES = (
+    "performing security verification", "verifying you are human", "verify you are human",
+    "checking your browser before accessing", "checking if the site connection is secure",
+    "enable javascript and cookies to continue", "needs to review the security of your connection",
+    "sorry, you have been blocked", "made us think you were a bot", "unusual traffic from your computer network",
+    "unusual activity from your computer network", "let us know you're not a robot",
+)
+
+
+def _mark_challenge_pages(results: list[dict]) -> None:
+    """Turn anti-bot challenge pages, which backends report as a normal success, into per-URL errors, so the
+    model learns the page was not read and the challenge is never cached as its content."""
+    for result in results:
+        content = result.get("raw_content") or result.get("content") or ""
+        if result.get("error") or not isinstance(content, str) or len(content) > _CHALLENGE_PAGE_MAX_CHARS:
+            continue
+        title = " ".join(str(result.get("title") or "").split()).casefold()
+        body = _QUOTED_RE.sub("", content.casefold()) if len(content) <= _CHALLENGE_PHRASES_MAX_CHARS else ""
+        if title in _CHALLENGE_TITLES or sum(phrase in body for phrase in _CHALLENGE_PHRASES) >= 2:
+            result.update(content="", raw_content="", error=_CHALLENGE_PAGE_ERROR)
 
 
 def _web_extract_url(value: Any) -> Optional[str]:
@@ -66,6 +105,29 @@ def _result_entry(url: str, error: Optional[str]) -> dict[str, Any]:
     return {"url": url, "title": "", "content": "", "error": error}
 
 
+EMPTY_CONTENT_ERROR = (
+    "No content was extracted from this URL: the backend returned an empty page body without "
+    "reporting an error (the page may be JS-rendered, blocked, paywalled, or genuinely empty). Treat "
+    "the page as NOT retrieved — do not infer or describe its contents; try browser tools or another source."
+)
+
+
+def _signal_empty_content(results: list[dict]) -> list[dict]:
+    """Name the failure when a provider hands back an empty body with no ``error``.
+
+    A ``{"content": "", "error": null}`` entry reads to the model as a successful fetch of an empty
+    page, and models fill that gap with invented page content (arXiv:2609.14758; replay on this exact
+    envelope with three weak models: 9.0% fabricated/relayed answers unsignalled vs 0/144 signalled,
+    see #52120 / #99533). Provider-level errors (Firecrawl statusCode >= 400 etc.) are kept verbatim —
+    only a falsy ``error`` is filled in.
+    """
+    for entry in results:
+        body = (entry.get("content") or "") + (entry.get("raw_content") or "")
+        if not entry.get("error") and not body.strip():
+            entry["error"] = EMPTY_CONTENT_ERROR
+    return results
+
+
 def _extract_error_json(error: str) -> str:
     return json.dumps({"success": False, "error": error}, ensure_ascii=False)
 
@@ -91,9 +153,6 @@ def _validate_extract_urls(urls: list[Any]):
     """Normalize model-supplied items and block URLs carrying secrets (percent-encoded forms are unquoted
     and checked too). Returns ``(normalized_urls, normalized_indices, invalid_urls, blocked_json)``;
     ``blocked_json`` is a whole-call refusal (exfiltration prevention) or None."""
-    from agent.redact import _PREFIX_RE
-    from urllib.parse import unquote
-
     normalized_urls, normalized_indices, invalid_urls = [], [], {}
     for index, item in enumerate(urls):
         _url = _web_extract_url(item)
@@ -101,7 +160,7 @@ def _validate_extract_urls(urls: list[Any]):
             invalid_urls[index] = _result_entry("", _INVALID_ITEM_ERROR.format(index))
             continue
         normalized_url = normalize_url_for_request(_url)
-        if any(_PREFIX_RE.search(c) for c in (_url, unquote(_url), normalized_url, unquote(normalized_url))):
+        if url_carries_secret(_url) or url_carries_secret(normalized_url):
             return _refuse_all(
                 "Blocked: URL contains what appears to be an API key or token. "
                 "Secrets must not be sent in URLs."
@@ -117,7 +176,7 @@ def _resolve_extract_provider(backend: str):
     A registered search-only backend is a typed error (never a silent switch). An unregistered name with
     a stored web selection is a strict-selection error; with no selection, fall through to the walk.
     """
-    from agent.web_search_registry import get_active_extract_provider, get_provider as _wsp_get_provider
+    from agent.web_search_registry import get_active_extract_provider, get_provider as _wsp_get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
     provider = _wsp_get_provider(backend) if backend else None
     if provider is not None and provider.supports_extract():
         return provider, None
@@ -183,8 +242,9 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
     except Exception as exc:
         if not _rescue_eligible(provider):
             raise
-        failed = [_result_entry(u, str(exc)) for u in fetch_urls]
+        failed = [_result_entry(u, _mask_keys(exc)) for u in fetch_urls]
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, failed), True
+    results = [_mask_result_error(r) for r in results]
     if _backend_failed_whole_batch(results) and _rescue_eligible(provider):
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, results), True
     return results, False
@@ -194,7 +254,7 @@ async def _final_url_refusal(fetched: dict) -> Optional[dict]:
     """Refusal entry when a page's reported (post-redirect) URL fails the website policy or SSRF gate,
     in the shape Firecrawl's own redirect re-check returns; None when it passes. A policy check that
     raises refuses (fail closed): the requested URL passed, but nothing vouches for this one."""
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     from tools.website_policy import check_website_access
     final_url, title = fetched["url"], fetched.get("title", "")
     refusal = {"url": final_url, "title": title, "content": "", "raw_content": ""}
@@ -232,6 +292,7 @@ async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[st
     Rescued batches are never cached."""
     from tools.web_result_cache import extract_cache_put, extract_cache_record_final_url
     results, rescued = await _fetch_with_rescue(provider, fetch_urls, format)
+    _mark_challenge_pages(results)  # after the rescue decision: the site refused, so no other service gets the URL
     requested = set(fetch_urls)
     results = await _gate_final_urls(results, requested)
     if rescued:
@@ -260,7 +321,7 @@ async def _cached_final_url_allowed(hit: dict, requested: str) -> bool:
     final_url = hit.pop("final_url", requested)
     if final_url == requested:  # the requested URL already passed both gates
         return True
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     from tools.website_policy import check_website_access
     try:
         if check_website_access(final_url) is not None:

@@ -266,3 +266,77 @@ async def test_probe_reads_the_scope_the_handler_authorizes_under():
 
     assert adapter._keep_typing.await_count == 1
     assert adapter.hook_calls == ["start", "complete"]
+
+
+class _SendingAdapter(_StubAdapter):
+    """Records outbound sends: the turn-failure notice goes out through ``send``."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.sent = []
+
+    async def send(self, chat_id, content=None, **kwargs):
+        self.sent.append((chat_id, content))
+
+
+async def _fail_before_admission(_event):
+    raise ImportError("cannot import name 'x' from 'gateway.session_ingress'")
+
+
+def _failing_adapter(runner):
+    adapter = _SendingAdapter(
+        PlatformConfig(enabled=True, token="t", typing_indicator=True), Platform.SIGNAL,
+    )
+    adapter._message_handler = AsyncMock(side_effect=_fail_before_admission)
+    adapter._keep_typing = AsyncMock(return_value=None)
+    adapter.gateway_runner = runner
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_sender_gets_no_turn_failure_notice():
+    """A handler that raises before its own gate runs must not answer a sender the gate drops."""
+    adapter = _failing_adapter(_StubRunner(authorized=False))
+
+    await _drive_turn(adapter, _event())
+
+    assert adapter._message_handler.await_count == 1
+    assert adapter.sent == []
+
+
+@pytest.mark.asyncio
+async def test_authorized_sender_still_gets_turn_failure_notice():
+    adapter = _failing_adapter(_StubRunner(authorized=True))
+
+    await _drive_turn(adapter, _event(user_id=_OWNER))
+
+    assert [chat for chat, _ in adapter.sent] == [_OWNER]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed_by", ["receiving", "routed"])
+async def test_queued_failure_notice_uses_receiving_allowlist(tmp_path, allowed_by):
+    from gateway.session_identity import RoutingIdentity, receiving_bridge_home
+    from gateway.session_ingress import busy_acceptance, dispatch_shared_busy
+
+    class RoutedRunner(_StubRunner):
+        def _is_user_authorized_for_source(self, source):
+            home = receiving_bridge_home(source) or tmp_path / source.profile
+            return home == tmp_path / allowed_by
+
+    async def accept(event):
+        busy_acceptance.get().set_result(None)
+        return "queued reply"
+
+    adapter = _failing_adapter(RoutedRunner())
+    adapter._message_handler = accept
+    adapter._send_final_text = AsyncMock(side_effect=OSError("delivery failed"))
+    event = _event(user_id=_OWNER)
+    event.source.profile = "routed"
+    event.source._identity = RoutingIdentity(
+        "receiving", "routed", tmp_path / "receiving", tmp_path / "routed",
+    )
+    await dispatch_shared_busy(adapter, event, build_session_key(event.source))
+    await asyncio.gather(*adapter._background_tasks)
+
+    adapter._send_final_text.assert_awaited_once()
+    assert [chat for chat, _ in adapter.sent] == ([_OWNER] if allowed_by == "receiving" else [])

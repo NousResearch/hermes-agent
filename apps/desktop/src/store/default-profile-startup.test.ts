@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry, DesktopProfileRoute, HermesConnection } from '@/global'
@@ -128,8 +129,11 @@ describe('startup default route', () => {
     expect(ensureGatewayForAgent).toHaveBeenCalledWith('local', 'personal', expect.anything())
   })
 
-  it('leaves profile peer windows on their requested source rather than restoring the application default', async () => {
-    window.history.replaceState(null, '', '/?peer=1&profile=personal&connectionId=local')
+  it.each([
+    ['a profile peer window', '/?peer=1&profile=personal&connectionId=local'],
+    ['a window that restarted there because its gateway was removed', '/?restarted=1']
+  ])('leaves %s on its source rather than restoring the application default', async (_name, search) => {
+    window.history.replaceState(null, '', search)
     window.hermesDesktop.profile.getDefault = async () => ({ connectionId: 'lab', profile: 'research' })
     await initializeConnectionsRegistry()
     expect($connection.get()).toMatchObject({ connectionId: 'local', profile: 'personal' })

@@ -103,8 +103,8 @@ def test_bedrock_switch_at_request_time_preserves_only_explicit_pin(monkeypatch,
         else:
             result = assemble_api_request(
                 agent, messages=history, current_turn_user_idx=1, _ext_prefetch_cache="",
-                _plugin_user_context="", moa_config=None, active_system_prompt="Stable prompt",
-                original_user_message="Hello", pending_moa_prepared_request=None,
+                _plugin_user_context="", active_system_prompt="Stable prompt",
+                pending_moa_prepared_request=None,
                 request_logger=logging.getLogger(__name__),
             )
             messages = result.api_messages
@@ -176,8 +176,8 @@ def test_auto_chat_started_on_a_5m_route_sends_1h_after_switching_to_openrouter(
     def sent_markers():
         result = assemble_api_request(
             agent, messages=history, current_turn_user_idx=1, _ext_prefetch_cache="",
-            _plugin_user_context="", moa_config=None, active_system_prompt="Stable prompt",
-            original_user_message="Hello", pending_moa_prepared_request=None,
+            _plugin_user_context="", active_system_prompt="Stable prompt",
+            pending_moa_prepared_request=None,
             request_logger=logging.getLogger(__name__),
         )
         return [part["cache_control"] for message in result.api_messages

@@ -1,11 +1,16 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { DesktopConnectionsRegistry } from '@/global'
 import { __resetSessionLinkTitleCache } from '@/lib/session-link-title'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $previewTabs, closeRightRail } from '@/store/preview'
+import { $sessions } from '@/store/session'
 
-import { DirectiveContent } from './directive-text'
-import { MarkdownTextContent } from './markdown-text'
+import { DirectiveContent } from './directive-content'
+import { MarkdownTextContent, MessageTextContent } from './markdown-text'
+import { TranscriptOwnerContext } from './transcript-owner-context'
 
 const openSession = vi.fn()
 
@@ -44,6 +49,74 @@ describe('session refs open the session', () => {
     fireEvent.click(chip)
 
     await vi.waitFor(() => expect(openSession).toHaveBeenCalledWith('20260101_abc123', expect.any(Function), 'tab'))
+  })
+})
+
+describe('with two gateways connected', () => {
+  const text = 'Picked up in @session:20260101_abc123 last night.'
+  const writtenBy = { connectionId: 'gw-a', profile: 'default' }
+
+  const click = async (holding: string[]) => {
+    $connectionsRegistry.set({ connections: [{ id: 'gw-a' }, { id: 'gw-b' }] } as DesktopConnectionsRegistry)
+    desktopWindow.hermesDesktop = {
+      api: async ({ connectionId, path }: { connectionId: string; path: string }) => {
+        if (path === '/api/profiles') {
+          return { profiles: [{ name: 'default' }] }
+        }
+
+        if (!holding.includes(connectionId)) {
+          throw new Error('404: {"detail":"Session not found"}')
+        }
+
+        return { id: '20260101_abc123' }
+      }
+    } as unknown as Window['hermesDesktop']
+
+    return async () => fireEvent.click(await screen.findByTitle('20260101_abc123'))
+  }
+
+  afterEach(() => {
+    $connectionsRegistry.set(null)
+    $sessions.set([])
+    clearNotifications()
+  })
+
+  it('opens a link on the gateway of the agent that wrote it', async () => {
+    const open = await click(['gw-a', 'gw-b'])
+
+    render(<MessageTextContent media={false} owner={writtenBy} text={text} />)
+    await open()
+
+    await vi.waitFor(() =>
+      expect(openSession).toHaveBeenCalledWith('20260101_abc123', expect.any(Function), 'tab', {
+        ownerRoute: writtenBy,
+        workspaceMode: 'sessions'
+      })
+    )
+  })
+
+  it('gives the gateway that received a link no preference when a person sent it', async () => {
+    const open = await click(['gw-a', 'gw-b'])
+
+    render(
+      <TranscriptOwnerContext.Provider value={writtenBy}>
+        <DirectiveContent text={text} />
+      </TranscriptOwnerContext.Provider>
+    )
+    await open()
+
+    await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+    expect(openSession).not.toHaveBeenCalled()
+  })
+
+  it('says so when it cannot tell which gateway a link means', async () => {
+    const open = await click(['gw-a', 'gw-b'])
+
+    render(<MessageTextContent media={false} text={text} />)
+    await open()
+
+    await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+    expect(openSession).not.toHaveBeenCalled()
   })
 })
 

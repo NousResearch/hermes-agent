@@ -9,8 +9,8 @@ import pytest
 from agent.i18n import t
 from gateway.config import PlatformConfig
 from plugins.platforms.discord import adapter as discord_adapter
-from tools import approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval
+from approval.gateway_wait import _ApprovalEntry
 
 
 async def _pending_card(monkeypatch):

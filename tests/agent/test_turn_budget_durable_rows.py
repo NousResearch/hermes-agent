@@ -19,8 +19,8 @@ import pytest
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import store_location
 from tests.fixtures.storage_read import conversation
-from tools.budget_config import BudgetConfig
-from tools.tool_result_storage import PERSISTED_OUTPUT_TAG
+from tools.results import BudgetConfig
+from tools.results import PERSISTED_OUTPUT_TAG
 
 _LARGE = "L" * 4_000
 
@@ -41,8 +41,8 @@ def agent_and_db(tmp_path):
 
     db = open_persistence(profile_scope(home=tmp_path))
     with (
-        patch("model_tools.get_tool_definitions", return_value=_tool_defs("web_search", "terminal")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_tool_defs("web_search", "terminal")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}),
     ):
@@ -69,7 +69,7 @@ def _run_batch(agent, calls):
         return _LARGE if "large" in kwargs["tool_call_id"] else "small"
 
     with (
-        patch("model_tools.handle_function_call", side_effect=fake_handle),
+        patch("tools.calls.handle_function_call", side_effect=fake_handle),
         patch("agent.tool_executor._budget_for_agent", return_value=budget),
     ):
         agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=calls), messages, "task-1")

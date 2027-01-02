@@ -6,7 +6,7 @@ import time
 import pytest
 
 import tools.image_generation_tool as image_tool
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 
 
 class _SlowHandler:

@@ -1,4 +1,6 @@
-"""Shared pure rendering and ordering helpers for R2 release download pages."""
+"""Shared pure rendering and ordering helpers for R2 release download pages.
+
+The per-build pages render here; the canary and stable channel pages in ``channel_page``."""
 from __future__ import annotations
 
 import html
@@ -12,8 +14,17 @@ DEFAULT_REPO = "NousResearch/hermes-agent"
 
 _ASSET_RE = re.compile(
     r"^(?P<app>HermesBundled|HermesLight)-(?P<version>[^-]+)"
-    r"-(?P<os>mac|win|linux)-(?P<arch>x64|arm64)\.(?P<ext>dmg|msix|AppImage)$"
+    r"-(?P<os>mac|win|linux)-(?P<arch>x86_64|x64|arm64)\.(?P<ext>dmg|msixbundle|msix|AppImage)$"
 )
+_VALID_ASSETS = frozenset({
+    ("mac", "arm64", "dmg"),
+    ("win", "x64", "msixbundle"),
+    ("win", "arm64", "msixbundle"),
+    ("win", "x64", "msix"),
+    ("win", "arm64", "msix"),
+    ("linux", "x86_64", "AppImage"),
+    ("linux", "arm64", "AppImage"),
+})
 
 _OS_LABEL = {"mac": "macOS", "win": "Windows", "linux": "Linux (AppImage)"}
 _ARCH_LABEL = {
@@ -21,16 +32,25 @@ _ARCH_LABEL = {
     ("win", "x64"): "x86 (64-bit)",
     ("win", "arm64"): "ARM (arm64 / aarch64)",
     ("linux", "x64"): "x86 (64-bit)",
-    ("linux", "arm64"): "arm64",
+    ("linux", "arm64"): "ARM (arm64 / aarch64)",
 }
-_KIND_LABEL = {"dmg": "DMG", "msix": "MSIX", "AppImage": "AppImage"}
+_KIND_LABEL = {
+    "dmg": "DMG",
+    "msixbundle": "MSIXBUNDLE (manual install and updates)",
+    "msix": "MSIX",
+    "AppImage": "AppImage",
+}
+_BUNDLED_SECTION_TITLE = "Hermes Desktop"
+_LIGHT_SECTION_TITLE = "Hermes Light (remote-only client)"
+VERIFIED_MSIXBUNDLE_LABEL = "MSIXBUNDLE (automatic updates)"
+_EXT_PRIORITY = {"msixbundle": 2, "msix": 1}
 _ROW_ORDER = [("mac", "arm64"), ("win", "x64"), ("win", "arm64"),
               ("linux", "x64"), ("linux", "arm64")]
-_UNLISTED_OS = frozenset({"linux"})
 
 _SMOKE_SCOPE = (
     "Download availability is independent of smoke status. Each result covers all native legs "
-    "in that format group. Linux AppImages and unsigned Store envelopes are not install-smoked. "
+    "in that format group. Diagnostic Linux AppImage install/chat smokes run independently of "
+    "the required table below; unsigned Store envelopes are not install-smoked. "
     "No-upload dry tags have no download handoff and are not smoke-qualified."
 )
 
@@ -38,15 +58,18 @@ _PAGE_STYLE = (
     "body{font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;margin:2rem auto;"
     "max-width:54rem;padding:0 1rem;color:#1a1a1a;background:#fff}"
     "h1{font-size:1.4rem}h2{font-size:1.05rem;margin-top:1.75rem}"
-    "p{color:#444}table{border-collapse:collapse;width:100%}"
+    "p{color:#444}"
+    "table{border-collapse:collapse;width:100%}"
     "th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid #dcdcdc}"
     "th{font-weight:600}a{color:#0a58ca}code{font-size:.95em;white-space:pre-wrap;overflow-wrap:anywhere}"
 )
 
-_BUILD_META_RE = re.compile(r'<meta name="hermes-build" content="([^"]*)"')
+BUILD_META_RE = re.compile(r'<meta name="hermes-build" content="([^"]*)"')
 
 _COMMIT_CLAIM_ASSETS = (
     ("Windows", "Universal (x64 + arm64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win\.msixbundle$"),
+    ("Windows", "x86 (64-bit)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-x64\.msixbundle$"),
+    ("Windows", "ARM (arm64 / aarch64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-arm64\.msixbundle$"),
     ("Windows", "x86 (64-bit)", "MSIX", r"^HermesBundled-[^-]+-win-x64\.msix$"),
     ("Windows", "ARM (arm64 / aarch64)", "MSIX", r"^HermesBundled-[^-]+-win-arm64\.msix$"),
     ("macOS", "Apple Silicon (M-series)", "DMG", r"^HermesBundled-[^-]+-mac-arm64\.dmg$"),
@@ -61,34 +84,63 @@ def parse_assets(names: list[str]) -> dict[str, dict[tuple[str, str], tuple[str,
     for name in names:
         base = name.rsplit("/", 1)[-1]
         match = _ASSET_RE.match(base)
-        if match:
-            out[match.group("app")][(match.group("os"), match.group("arch"))] = (name, match.group("ext"))
+        if not match:
+            continue
+        os_name, arch, ext = match.group("os"), match.group("arch"), match.group("ext")
+        if (os_name, arch, ext) not in _VALID_ASSETS:
+            continue
+        norm_arch = "x64" if arch == "x86_64" else arch
+        slot = out[match.group("app")]
+        existing = slot.get((os_name, norm_arch))
+        if existing is not None and _EXT_PRIORITY.get(existing[1], 0) > _EXT_PRIORITY.get(ext, 0):
+            continue
+        slot[(os_name, norm_arch)] = (name, ext)
     return out
 
 
-def table_rows(assets_by_app: dict) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
+def table_rows(
+    assets_by_app: dict,
+    *,
+    windows_autoupdate_verified: bool = False,
+) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
     """[(section title, [(os label, arch label, kind label, object key), ...]), ...]."""
     sections: list[tuple[str, list[tuple[str, str, str, str]]]] = []
-    for app, title in (("HermesBundled", "Hermes Desktop"), ("HermesLight", "Hermes Light (remote-only client)")):
+    for app, title in (("HermesBundled", _BUNDLED_SECTION_TITLE), ("HermesLight", _LIGHT_SECTION_TITLE)):
         rows = []
         for key in _ROW_ORDER:
             entry = assets_by_app.get(app, {}).get(key)
-            if not entry or key[0] in _UNLISTED_OS:
+            if not entry:
                 continue
             name, ext = entry
-            rows.append((_OS_LABEL[key[0]], _ARCH_LABEL[key], _KIND_LABEL[ext], name))
+            kind = (
+                VERIFIED_MSIXBUNDLE_LABEL
+                if windows_autoupdate_verified and app == "HermesBundled" and ext == "msixbundle"
+                else _KIND_LABEL[ext]
+            )
+            rows.append((_OS_LABEL[key[0]], _ARCH_LABEL[key], kind, name))
         if rows:
             sections.append((title, rows))
     return sections
 
 
 def filter_names_for_version(names: list[str], version: str) -> list[str]:
-    """Table-shaped names whose embedded version equals `version` (exact, not prefix)."""
+    """Table-shaped names whose embedded version matches `version` (exact, not prefix).
+
+    Accepts both the canonical filename-safe form (``+`` -> ``_``) and legacy
+    ``+`` filenames so historical canary/commit archives render cleanly.
+    """
+    from hermes_cli.update_channel import artifact_version
+
+    accepted = {version, artifact_version(version)}
     out = []
     for name in names:
         base = name.rsplit("/", 1)[-1]
         match = _ASSET_RE.match(base)
-        if match and match.group("version") == version:
+        if (
+            match
+            and match.group("version") in accepted
+            and (match.group("os"), match.group("arch"), match.group("ext")) in _VALID_ASSETS
+        ):
             out.append(name)
     return out
 
@@ -159,36 +211,56 @@ def commit_claim_rows(names: list[str]) -> list[tuple[str, str, str, str]]:
     return rows
 
 
+def _page_intro(
+    tag: str,
+    repo: str,
+    *,
+    commit_page: bool,
+    commit: str | None,
+    bundle_env: dict[str, str | None] | None,
+) -> tuple[str, list[str]]:
+    if commit_page:
+        if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError("A commit build page needs its exact source commit")
+        commit_url = f"https://github.com/{quote(repo, safe='/')}/commit/{commit}"
+        title = "Hermes Desktop commit build"
+        return title, [
+            f"<h1>{html.escape(title)}</h1>",
+            f"<p>Commit build <code>{html.escape(tag)}</code> of {_link(commit_url)}<code>{commit}</code></a>. "
+            "It updates nothing: no release, channel, feed or Store listing. Only objects this build "
+            "actually staged in the bucket are listed.</p>",
+        ]
+    if bundle_env:
+        raise ValueError("Only a commit build page lists bundle defaults")
+    channel = r2.channel_for_tag(tag)
+    tag_url = f"https://github.com/{quote(repo, safe='/')}/releases/tag/{quote(tag, safe='')}"
+    title = f"Hermes Desktop {channel} builds"
+    return title, [
+        f"<h1>{html.escape(title)}</h1>",
+        f"<p>Release {_link(tag_url)}<code>{html.escape(tag)}</code></a>. Only objects this release "
+        "actually staged in the bucket are listed.</p>",
+    ]
+
+
 def render_page(tag: str, assets_by_app: dict, base_url: str,
                 incomplete_jobs: list[str] | None = None,
                 run_url: str | None = None, *, repo: str = DEFAULT_REPO,
                 smoke_results: dict | None = None, commit: str | None = None,
                 bundle_env: dict[str, str | None] | None = None,
-                commit_files: list[str] | None = None) -> str:
-    """The tag/channel page: the release-body download table as HTML."""
+                commit_files: list[str] | None = None,
+                windows_autoupdate_verified: bool = False) -> str:
+    """One build's own page: the release-body download table as HTML."""
     from hermes_cli.update_channel import is_commit_tag
 
     commit_page = is_commit_tag(tag)
-    if commit_page:
-        if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise ValueError("A commit build page needs its exact source commit")
-        commit_url = f"https://github.com/{quote(repo, safe='/')}/commit/{commit}"
-        body = [
-            "<h1>Hermes Desktop commit build</h1>",
-            f"<p>Commit build <code>{html.escape(tag)}</code> of {_link(commit_url)}<code>{commit}</code></a>. "
-            "It updates nothing: no release, channel, feed or Store listing. Only objects this build "
-            "actually staged in the bucket are listed.</p>",
-        ]
-    else:
-        if bundle_env:
-            raise ValueError("Only a commit build page lists bundle defaults")
-        tag_url = f"https://github.com/{quote(repo, safe='/')}/releases/tag/{quote(tag, safe='')}"
-        body = [
-            f"<h1>Hermes Desktop {r2.channel_for_tag(tag)} builds</h1>",
-            f"<p>Release {_link(tag_url)}<code>{html.escape(tag)}</code></a>. Only objects this release "
-            "actually staged in the bucket are listed.</p>",
-        ]
     attempt = versioning.parse_attempt_ref(tag)
+    title, body = _page_intro(
+        tag,
+        repo,
+        commit_page=commit_page,
+        commit=commit,
+        bundle_env=bundle_env,
+    )
     if attempt is not None:
         version = attempt[0]
         body.append("<p><strong>"
@@ -213,11 +285,11 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
                  for platform, arch, kind, key in rows],
             ))
     else:
-        sections = table_rows(assets_by_app)
+        sections = table_rows(assets_by_app, windows_autoupdate_verified=windows_autoupdate_verified)
         if not sections:
             body.append("<p>No downloadable artifacts were staged for this build.</p>")
-        for title, rows in sections:
-            body.append(f"<h2>{html.escape(title)}</h2>")
+        for section_title, rows in sections:
+            body.append(f"<h2>{html.escape(section_title)}</h2>")
             body.extend(_table(
                 ("OS", "Architecture", "Download"),
                 [[html.escape(os_name), html.escape(arch),
@@ -232,37 +304,12 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
         ))
     body.extend(smoke_html(smoke_results))
     body.extend(_bundle_env_html(bundle_env))
-    title = "Hermes Desktop commit build" if commit_page else f"Hermes Desktop {r2.channel_for_tag(tag)} builds"
     return _page(title, tag, body)
-
-
-def render_channel_page_from_manifest(
-    manifest: dict,
-    base_url: str,
-    *,
-    repo: str = DEFAULT_REPO,
-) -> str:
-    """Render a channel downloads page purely from receipt-backed candidate manifest files."""
-    from hermes_cli.update_channel import release_version
-
-    tag = manifest["tag"]
-    archive = manifest["archive"]
-    version = release_version(tag)
-    if version is None:
-        raise ValueError(f"Not a release tag: {tag!r}")
-    names = filter_names_for_version(
-        [r2.staging_key_for(archive, item["path"]) for item in manifest.get("files", [])],
-        version,
-    )
-    assets = parse_assets(names)
-    if not table_rows(assets):
-        raise ValueError(f"No downloadable desktop artifacts in candidate manifest for {tag}")
-    return render_page(tag, assets, base_url, repo=repo, smoke_results=manifest.get("smoke_results"))
 
 
 def recorded_build(page: str | None) -> str | None:
     """The release tag or commit a page in the bucket describes."""
-    match = _BUILD_META_RE.search(page or "")
+    match = BUILD_META_RE.search(page or "")
     return (match.group(1) or None) if match else None
 
 

@@ -339,3 +339,148 @@ class TestCmdGuiOnABundle:
         assert code == 1
         assert builds == []
         assert launches == []
+
+
+# --- Linux AppImage payload copy under <XDG data>/hermes/bundles/<key>/ -----
+
+_APPIMAGE_BYTES = b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * 64
+
+
+def _appimage(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_APPIMAGE_BYTES)
+    path.chmod(0o755)
+    return path
+
+
+def _store_copy(store: Path, key: str, *, marker: dict | None, stamp: dict | None = None) -> Path:
+    """Stage an unpacked AppImage payload copy the way appimage-payload.ts commits one."""
+    build = store / key
+    repo = build / "agent-payload" / "hermes-agent"
+    (repo / "apps" / "desktop").mkdir(parents=True)
+    (repo / "install-stamp.json").write_text(json.dumps(stamp or STAMP) + "\n", encoding="utf-8")
+    (build / "agent-payload" / "bin").mkdir()
+    _exe(build / "agent-payload" / "bin" / "hermes")
+    if marker is not None:
+        (build / "complete.json").write_text(json.dumps({"key": key, **marker}) + "\n", encoding="utf-8")
+    return repo
+
+
+@pytest.mark.platforms("linux")
+class TestAppImagePayloadCopy:
+    """`hermes desktop` from an AppImage's unpacked payload copy launches that AppImage."""
+
+    def test_missing_marker_never_selects_a_store_executable(self, tmp_path):
+        store = tmp_path / "hermes" / "bundles"
+        _exe(store / "stray-tool")
+        repo = _store_copy(store, "1.0.3-abc", marker=None)
+
+        layout = resolve_bundle_layout(repo)
+
+        assert layout.launcher is None
+        assert layout.app_root == store
+        assert "has no valid complete.json" in (layout.problem or "")
+
+    def test_cmd_gui_reports_a_missing_marker_and_launches_nothing(self, tmp_path, monkeypatch, capsys):
+        data = tmp_path / "Custom Data"
+        monkeypatch.setenv("XDG_DATA_HOME", str(data))
+        store = data / "hermes" / "bundles"
+        _exe(store / "stray-tool")
+        repo = _store_copy(store, "1.0.3-abc", marker=None)
+
+        code, builds, launches = TestCmdGuiOnABundle._run(monkeypatch, repo, TestCmdGuiOnABundle._args(skip_build=True))
+
+        assert "has no valid complete.json" in capsys.readouterr().out
+        assert code == 1
+        assert builds == []
+        assert launches == []
+
+    def test_unpacked_app_with_a_store_named_root_still_uses_its_launcher(self, tmp_path):
+        app = tmp_path / "hermes" / "bundles"
+        repo = _payload(app)
+        launcher = _exe(app / "Hermes")
+        assert resolve_bundle_layout(repo).launcher == launcher
+
+    def test_launcher_is_the_appimage_named_by_the_copy_marker(self, tmp_path):
+        image = _appimage(tmp_path / "Applications" / "Hermes-1.0.3.AppImage")
+        store = tmp_path / "bundles"
+        # Unrelated executables in the store must never be picked up.
+        _exe(store / "stray-tool")
+        repo = _store_copy(store, "1.0.3-abc", marker={"appImagePath": str(image), "channel": "stable"})
+
+        layout = resolve_bundle_layout(repo, platform="linux")
+
+        assert layout.appimage is True
+        assert layout.launcher == image
+        # app_root stays the shared store (uninstall protects it as code);
+        # resources is this copy's own build directory.
+        assert layout.app_root == store
+        assert layout.resources == store / "1.0.3-abc"
+
+    @pytest.mark.parametrize(
+        "marker, expect",
+        [
+            ({"channel": "stable"}, "appImagePath"),
+            ({"appImagePath": "MISSING", "channel": "stable"}, "missing or moved"),
+            ({"appImagePath": "IMAGE", "channel": "stable", "staged": True}, "staged"),
+            ({"appImagePath": "IMAGE", "channel": "canary"}, "canary"),
+            ({"appImagePath": "NOT_APPIMAGE", "channel": "stable"}, "not an executable AppImage"),
+        ],
+    )
+    def test_an_unowned_or_unfinished_copy_has_no_launcher(self, tmp_path, marker, expect):
+        image = _appimage(tmp_path / "Hermes.AppImage")
+        other = _exe(tmp_path / "unrelated-binary")
+        subst = {"IMAGE": str(image), "MISSING": str(tmp_path / "gone.AppImage"), "NOT_APPIMAGE": str(other)}
+        marker = {k: subst.get(v, v) if isinstance(v, str) else v for k, v in marker.items()}
+        repo = _store_copy(tmp_path / "bundles", "1.0.3-abc", marker=marker)
+
+        layout = resolve_bundle_layout(repo, platform="linux")
+
+        assert layout.launcher is None
+        assert expect in (layout.problem or "")
+
+    def test_a_copy_whose_appimage_was_adopted_by_a_newer_copy_is_stale(self, tmp_path):
+        import os
+
+        image = _appimage(tmp_path / "Hermes.AppImage")
+        store = tmp_path / "bundles"
+        old = _store_copy(store, "1.0.2-old", marker={"appImagePath": str(image), "channel": "stable"})
+        _store_copy(store, "1.0.3-new", marker={"appImagePath": str(image), "channel": "stable"})
+        os.utime(store / "1.0.2-old" / "complete.json", (1, 1))
+
+        assert resolve_bundle_layout(store / "1.0.3-new" / "agent-payload" / "hermes-agent").launcher == image
+        layout = resolve_bundle_layout(old, platform="linux")
+        assert layout.launcher is None
+        assert "1.0.3-new" in (layout.problem or "")
+
+    def test_cmd_gui_launches_the_owning_appimage_with_profile(self, tmp_path, monkeypatch):
+        image = _appimage(tmp_path / "Applications" / "Hermes.AppImage")
+        repo = _store_copy(tmp_path / "bundles", "1.0.3-abc", marker={"appImagePath": str(image), "channel": "stable"})
+        root = tmp_path / "hermes-root"
+        (root / "profiles" / "work").mkdir(parents=True)
+        (root / "profiles" / "work" / "config.yaml").write_text("{}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        monkeypatch.setattr(sys, "argv", ["hermes", "-p", "work", "desktop", "--skip-build"])
+        monkeypatch.setattr(cli_main, "_explicit_cli_profile", None)
+        cli_main._apply_profile_override()
+
+        code, builds, launches = TestCmdGuiOnABundle._run(
+            monkeypatch, repo, TestCmdGuiOnABundle._args(skip_build=True), launcher_ok=False
+        )
+
+        assert code == 0
+        assert builds == []
+        # The AppImage's own runtime owns its sandbox; no unpacked-tree fixup flags.
+        assert launches == [[str(image), "--profile", "work"]]
+
+    def test_cmd_gui_reports_a_missing_appimage_and_launches_nothing(self, tmp_path, monkeypatch, capsys):
+        repo = _store_copy(
+            tmp_path / "bundles", "1.0.3-abc",
+            marker={"appImagePath": str(tmp_path / "moved.AppImage"), "channel": "stable"},
+        )
+        code, builds, launches = TestCmdGuiOnABundle._run(monkeypatch, repo, TestCmdGuiOnABundle._args(skip_build=True))
+
+        assert code == 1
+        assert builds == []
+        assert launches == []
+        assert "missing or moved" in capsys.readouterr().out

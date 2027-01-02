@@ -7,14 +7,20 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import type { ErrorCardCopy } from '@/i18n/types'
+import { parseErrorSurface } from '@/lib/error-surface'
 import { $touchPointer } from '@/lib/touch-interaction'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $displayTimestamps } from '@/store/display-timestamps'
+import { $desktopOnboarding } from '@/store/onboarding'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import { $settingsScopeOverride, $settingsScopeProfile } from '@/store/settings-scope'
 
 import { stubThreadEnvironment } from '../test-utils'
 
@@ -184,6 +190,13 @@ function failedMessage(errorSurface: Record<string, unknown>, error = 'HTTP 400:
   } as unknown as ThreadMessage
 }
 
+function diskFullMessage(): ThreadMessage {
+  return failedMessage(
+    { code: 'disk_full', layer: 'disk', retryable: false },
+    'sqlite3.OperationalError: database or disk is full'
+  )
+}
+
 /** Renders the router's current URL so a test can assert where a deep link went. */
 function LocationProbe() {
   const location = useLocation()
@@ -191,8 +204,21 @@ function LocationProbe() {
   return <span data-testid="location">{`${location.pathname}${location.search}`}</span>
 }
 
+/** A background result delivered into the chat: `background` metadata as `toChatMessages` stamps it. */
+function noticeMessage(): ThreadMessage {
+  return {
+    id: 'notice-1',
+    role: 'system',
+    content: [{ type: 'text', text: 'Background process matched' }],
+    createdAt,
+    metadata: { custom: { asyncResult: 'READY', asyncResultKind: 'log' } }
+  } as unknown as ThreadMessage
+}
+
 function Harness({
   assistant = assistantMessage(),
+  before = [userMessage()],
+  connectionId,
   onBranchInNewChat,
   onCancel,
   onDismissError,
@@ -202,6 +228,10 @@ function Harness({
   isDisabled = false
 }: {
   assistant?: ThreadMessage
+  /** The rows above the reply. */
+  before?: ThreadMessage[]
+  /** Owner connection of this chat; absent = the window's primary backend. */
+  connectionId?: string
   onBranchInNewChat?: (messageId: string) => void
   onCancel?: () => void
   onDismissError?: (messageId: string) => void
@@ -211,14 +241,14 @@ function Harness({
   isDisabled?: boolean
 }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
-    messages: [userMessage(), assistant],
+    messages: [...before, assistant],
     isRunning,
     isDisabled,
     onNew: async () => {},
     ...(onReload ? { onReload } : {})
   })
 
-  return (
+  const thread = (
     <AssistantRuntimeProvider runtime={runtime}>
       <Thread
         onBranchInNewChat={onBranchInNewChat}
@@ -227,6 +257,13 @@ function Harness({
         onRestoreToMessage={onRestoreToMessage}
       />
     </AssistantRuntimeProvider>
+  )
+
+  // Only assert an owner when the spec names one; callers may wrap their own scope.
+  return connectionId ? (
+    <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId }}>{thread}</ComposerScopeProvider>
+  ) : (
+    thread
   )
 }
 
@@ -308,10 +345,60 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     fireEvent.click(refresh)
     expect(onReload).not.toHaveBeenCalled()
   })
-  it('shows the Branch in new chat button when a handler is provided (open chat)', async () => {
-    render(<Harness onBranchInNewChat={() => undefined} />)
 
-    expect(await screen.findByRole('button', { name: 'Branch in new chat' })).toBeTruthy()
+  it('offers no re-run on a reply to a delivered result, and keeps it on the reply to the next prompt', async () => {
+    $touchPointer.set(true)
+    const onReload = vi.fn(async () => {})
+    const next = { ...userMessage(), id: 'user-2' } as ThreadMessage
+    const delivered = [userMessage(), { ...assistantMessage(), id: 'assistant-0' } as ThreadMessage, noticeMessage()]
+
+    const view = render(<Harness before={delivered} onReload={onReload} />)
+
+    expect((await screen.findByRole('button', { name: 'Refresh' })).hasAttribute('disabled')).toBe(true)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }), { button: 0, pointerType: 'touch' })
+    expect((await screen.findByRole('menuitem', { name: 'Refresh' })).getAttribute('aria-disabled')).toBe('true')
+    view.unmount()
+
+    render(<Harness before={[...delivered, next]} onReload={onReload} />)
+    const enabled = (await screen.findAllByRole('button', { name: 'Refresh' })).at(-1)!
+    expect(enabled.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(enabled)
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([false, true])('announces deferred compression as a status (toolsMayHaveRun=%s)', async toolsMayHaveRun => {
+    const failed = failedMessage({
+      code: 'compression_deferred',
+      layer: 'gateway',
+      message: 'Context compression is already running for this session.',
+      retryable: !toolsMayHaveRun,
+      toolsMayHaveRun
+    })
+
+    render(<Harness assistant={failed} />)
+
+    const deferred = codes.compression_deferred
+    const title = await screen.findByText(copy(deferred.title))
+    const body = toolsMayHaveRun ? deferred.bodyNoRetry : deferred.body
+
+    expect(title.closest('[role="status"]')).toBeTruthy()
+    expect(body && screen.getByText(copy(body))).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorDetails })).toBeNull()
+    expect(Boolean(screen.queryByRole('button', { name: en.assistant.thread.errorRetry }))).toBe(!toolsMayHaveRun)
+  })
+
+  it('offers no Retry on the error card of a turn a delivered result started', async () => {
+    const failed = failedMessage({ code: 'stream_drop', layer: 'streaming', retryable: true })
+    const prompted = render(<Harness assistant={failed} />)
+
+    expect(await screen.findByRole('button', { name: en.assistant.thread.errorRetry })).toBeTruthy()
+    prompted.unmount()
+
+    render(<Harness assistant={failed} before={[userMessage(), noticeMessage()]} />)
+
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorRetry })).toBeNull()
   })
 
   it('hides the Branch in new chat button when no handler is provided (session-tile / branched chat)', async () => {
@@ -456,6 +543,52 @@ describe('code-keyed error card copy and actions', () => {
   })
 })
 
+describe('disk-full error card folder action', () => {
+  const logsRoot = vi.fn(async () => '/home/me/.hermes/logs')
+  const openDir = vi.fn(async () => ({ ok: true }))
+
+  beforeEach(() => {
+    logsRoot.mockClear()
+    openDir.mockClear()
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { logsRoot, openDir },
+      writable: true
+    })
+    $connectionsRegistry.set(null)
+  })
+
+  afterEach(() => {
+    $connectionsRegistry.set(null)
+    Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('hides Open Hermes folder when the chat is owned by another machine', async () => {
+    $connectionsRegistry.set({
+      connections: [{ id: 'homelab', kind: 'ssh', label: 'Homelab' }]
+    } as unknown as DesktopConnectionsRegistry)
+
+    render(<Harness assistant={diskFullMessage()} connectionId="homelab" />)
+
+    expect(await screen.findByText(copy(codes.disk_full.title))).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorOpenHermesFolder })).toBeNull()
+    // Freeing space on the gateway is the only action left once Retry is promoted.
+    expect(screen.getByRole('button', { name: en.assistant.thread.errorRetry })).toBeTruthy()
+    expect(logsRoot).not.toHaveBeenCalled()
+    expect(openDir).not.toHaveBeenCalled()
+  })
+
+  it('still opens the local Hermes home for a chat on this machine', async () => {
+    render(<Harness assistant={diskFullMessage()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenHermesFolder }))
+
+    await waitFor(() => expect(logsRoot).toHaveBeenCalledTimes(1))
+    expect(openDir).toHaveBeenCalledWith('/home/me/.hermes')
+    expect(openDir).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('error card layout (Error System Overhaul)', () => {
   const rateLimited = () =>
     failedMessage({ code: 'rate_limit', layer: 'provider', provider: 'openai', retryable: true }, 'HTTP 429: slow down')
@@ -549,7 +682,7 @@ describe('error card layout (Error System Overhaul)', () => {
       fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenBillingSettings }))
       expect(openExternalLink).toHaveBeenCalledWith('https://platform.openai.com/settings/organization/billing')
     } finally {
-      clearBillingBlock()
+      clearBillingBlock('wall-session')
       $activeSessionId.set(null)
     }
   })
@@ -580,7 +713,7 @@ describe('error card layout (Error System Overhaul)', () => {
       fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenBillingSettings }))
       expect(openExternalLink).not.toHaveBeenCalled()
     } finally {
-      clearBillingBlock()
+      clearBillingBlock('wall-session')
       $activeSessionId.set(null)
     }
   })
@@ -784,6 +917,39 @@ describe('rejected API key recovery', () => {
   })
 })
 
+describe('used-up free allowance', () => {
+  afterEach(() => $settingsScopeOverride.set(null))
+
+  it("opens Settings → Providers scoped to this chat's profile, not the last one Settings edited", async () => {
+    $settingsScopeOverride.set('elsewhere')
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, profile: 'work' }}>
+          <Harness assistant={failedMessage({ code: 'free_tier_rate_limited', layer: 'provider', retryable: true })} />
+        </ComposerScopeProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorConnectProvider })).click()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/\?tab=providers$/))
+    expect($settingsScopeProfile.get()).toBe('work')
+  })
+
+  it('signs in on the machine of the chat when the window is on another one', async () => {
+    const owner = { connectionId: 'studio', profile: 'work' }
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, ...owner }}>
+        <Harness assistant={failedMessage({ code: 'free_tier_rate_limited', layer: 'provider', retryable: true })} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorSignInFreeTier })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
+  })
+})
+
 describe('switch provider on a live session (#95066)', () => {
   const billingFailure = () =>
     // Out of credits is banner-only now, so a firewall block stands in for a card whose fix is another provider.
@@ -826,7 +992,43 @@ describe('switch provider on a live session (#95066)', () => {
   })
 })
 
+describe('a message sent before any provider was set up', () => {
+  it("opens provider setup for this chat's agent instead of blaming an API key", async () => {
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), firstRunSkipped: true, manual: false })
+    render(
+      <MemoryRouter>
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile: 'bot-b' }}>
+          <Harness
+            assistant={failedMessage({
+              ...parseErrorSurface({ code: 'auth_permanent', layer: 'auth', provider_missing: true, retryable: false })
+            })}
+          />
+        </ComposerScopeProvider>
+      </MemoryRouter>
+    )
+
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorProviderMissing.action })).click()
+
+    expect(screen.queryByRole('button', { name: 'Update API key' })).toBeNull()
+    expect($desktopOnboarding.get()).toMatchObject({
+      manual: true,
+      targetScope: { connectionId: 'gw-b', profile: 'bot-b' }
+    })
+  })
+})
+
 describe('expired OAuth grant recovery', () => {
+  it('signs in for the default agent when the chat is its own and the machine is unknown', async () => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: undefined, profile: 'default' }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'default')
+  })
+
   it('explains the expiry and re-runs that provider sign-in in one click', async () => {
     render(<Harness assistant={oauthExpiredMessage()} />)
 
@@ -836,6 +1038,53 @@ describe('expired OAuth grant recovery', () => {
 
     screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
+  })
+
+  it('offers Nous sign-in instead of API keys when an older backend sends a bare auth surface for a signed-out Nous turn', async () => {
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <Harness
+          assistant={failedMessage(
+            { code: 'auth_permanent', layer: 'auth', retryable: false },
+            '⚠️ Hermes is not logged into Nous Portal.'
+          )}
+        />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText(/Nous Portal sign-in expired/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Update API key' })).toBeNull()
+
+    const before = screen.getByTestId('location').textContent
+    screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
+    expect(screen.getByTestId('location').textContent).toBe(before)
+  })
+
+  it('targets the Bot tile owning connection and profile instead of the active gateway', async () => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile: 'bot-b' }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: 'bot-b' })
+  })
+
+  it.each([
+    ['default', 'default'],
+    [null, null]
+  ])('keeps an agent named %s apart from an unnamed one', async (profile, sent) => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: sent })
   })
 })
 

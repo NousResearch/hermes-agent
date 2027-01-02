@@ -4,6 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PageHeaderProvider } from "@/contexts/PageHeaderProvider";
+import { ProfileProvider } from "@/contexts/ProfileProvider";
+import { SystemActionsProvider } from "@/contexts/SystemActions";
+import { usePageHeader } from "@/contexts/usePageHeader";
+import { I18nProvider } from "@/i18n";
+
+// Static on purpose: a dynamic import inside a test charges the page's cold
+// module transform to that test's timeout, and a test that times out mid-import
+// resumes later and renders into the next test's DOM.
+import SessionsPage from "./SessionsPage";
+
 const apiMocks = vi.hoisted(() => ({
   getSessions: vi.fn(),
   getSessionMessages: vi.fn(),
@@ -65,14 +76,6 @@ async function renderSessionsPage(rows: Record<string, unknown>[]) {
     limit,
     offset: 0,
   }));
-  const [{ default: SessionsPage }, { I18nProvider }, { SystemActionsProvider }, { ProfileProvider }, { PageHeaderProvider }] =
-    await Promise.all([
-      import("./SessionsPage"),
-      import("@/i18n"),
-      import("@/contexts/SystemActions"),
-      import("@/contexts/ProfileProvider"),
-      import("@/contexts/PageHeaderProvider"),
-    ]);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -190,6 +193,50 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
   });
 });
 
+describe("paging back through a long chat (#173342)", () => {
+  it("loads every earlier page above the ones already shown, then drops the button", async () => {
+    const page = (content: string, next_cursor: string | null) => ({
+      session_id: "sid-long",
+      messages: [{ role: "user", content }],
+      pagination: { limit: 500, offset: 0, order: "latest", returned: 1, has_more: next_cursor !== null, next_cursor },
+    });
+    apiMocks.getSessionMessages
+      .mockResolvedValueOnce(page("newest turn", "c1"))
+      .mockResolvedValueOnce(page("middle turn", "c2"))
+      .mockResolvedValueOnce(page("oldest turn", null));
+    await renderSessionsPage([
+      { id: "sid-long", profile: "worker", source: "telegram", model: null, title: "Long", started_at: 1,
+        ended_at: null, last_active: 1, is_active: false, message_count: 3, tool_call_count: 0,
+        input_tokens: 1, output_tokens: 1, preview: "long" },
+    ]);
+    await act(async () => click(button("Delete session")!.closest("div.cursor-pointer")));
+    const shown = () => [...document.querySelectorAll('[data-testid="markdown"]')].map((el) => el.textContent);
+    const earlier = () =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent?.includes("Show earlier messages")) ?? null;
+
+    await waitFor(() => shown().length === 1);
+    await act(async () => click(earlier()));
+    await waitFor(() => shown().length === 2);
+    await act(async () => click(earlier()));
+    await waitFor(() => shown().length === 3);
+
+    expect(shown()).toEqual(["oldest turn", "middle turn", "newest turn"]);
+    expect(apiMocks.getSessionMessages.mock.calls).toEqual([
+      ["sid-long", "worker"], ["sid-long", "worker", "c1"], ["sid-long", "worker", "c2"],
+    ]);
+    expect(earlier()).toBeNull();
+  });
+});
+
+describe("SessionsPage lists internal runs (#172287)", () => {
+  it("asks /api/sessions for one-shot, kanban and tool runs, which the server hides by default", async () => {
+    await renderSessionsPage([{ id: "run-1", source: "oneshot", title: null, started_at: 1, message_count: 1 }]);
+    const calls = apiMocks.getSessions.mock.calls as [number, number, { includeInternal?: boolean }][];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call[2].includeInternal).toBe(true);
+  });
+});
+
 describe("structured reasoning rendering (#59957)", () => {
   const reasoningSession = () => {
     apiMocks.getSessionMessages.mockResolvedValue({
@@ -263,15 +310,6 @@ describe("structured reasoning rendering (#59957)", () => {
 describe("SessionsPage header slots across navigation", () => {
   it("leaves the next page's header action in place", async () => {
     apiMocks.getSessions.mockResolvedValue({ sessions: [], total: 0, limit: 20, offset: 0 });
-    const [{ default: SessionsPage }, { I18nProvider }, { SystemActionsProvider }, { ProfileProvider }, { PageHeaderProvider }, { usePageHeader }] =
-      await Promise.all([
-        import("./SessionsPage"),
-        import("@/i18n"),
-        import("@/contexts/SystemActions"),
-        import("@/contexts/ProfileProvider"),
-        import("@/contexts/PageHeaderProvider"),
-        import("@/contexts/usePageHeader"),
-      ]);
     function NextPage() {
       const { setEnd } = usePageHeader();
       useLayoutEffect(() => {

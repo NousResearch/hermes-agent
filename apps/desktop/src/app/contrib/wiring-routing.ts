@@ -6,7 +6,8 @@
  */
 
 import type { SessionOwnerRoute, SessionOwnerScope } from '@/store/session-request-router'
-
+import { sessionRowMatchesOwner } from '@/store/session-row-owner'
+import type { SessionInfo } from '@/types/hermes'
 
 /**
  * Resolve a runtime session id back to its stored id by reverse-scanning the
@@ -22,6 +23,33 @@ export function findStoredIdForRuntimeId(bindings: Map<string, string>, runtimeI
   }
 
   return undefined
+}
+
+/**
+ * The row a pin toggle acts on.
+ *
+ * A row the caller handed over wins — but only when it belongs to the owner the caller resolved:
+ * an id-only lookup could have handed over another owner's same-id copy, whose pin it would
+ * unpin (#148392). Otherwise the id is looked up under that owner. An explicit owner that no
+ * loaded row carries is a STRICT miss: the toggle stays id-only — never another owner's same-id
+ * copy — which is the local pin path for a chat whose row has not loaded yet.
+ */
+export function resolveTogglePinRow(args: {
+  owner?: SessionOwnerScope
+  row?: SessionInfo
+  sessionId: string
+  sessionRowForOwner: (
+    id: string,
+    owner?: { connectionId?: null | string; profile?: null | string }
+  ) => SessionInfo | undefined
+}): SessionInfo | undefined {
+  const owner = typeof args.owner === 'string' ? { profile: args.owner } : args.owner
+
+  if (args.row && (!owner || sessionRowMatchesOwner(args.row, owner))) {
+    return args.row
+  }
+
+  return args.sessionRowForOwner(args.sessionId, owner ?? undefined)
 }
 
 /**

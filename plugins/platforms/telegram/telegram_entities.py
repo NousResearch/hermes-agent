@@ -62,7 +62,7 @@ def _rich_lines(blocks: Any, prefix: str = "", depth: int = 0, skip_code: bool =
             lines.append(prefix + _CODE_PLACEHOLDER)
             prefix = ""
             continue
-        for key in ("text", "summary", "expression"):  # paragraph-like, details summary, math block
+        for key in ("text", "summary", "expression", "caption"):  # paragraph-like, details summary, math, media caption
             if key in block:
                 lines.append(prefix + _rich_inline(block[key], skip_code=skip_code, urls=urls))
                 prefix = ""
@@ -127,11 +127,13 @@ def addressing_text(message: Any) -> str:
 
 def rich_message_filter(filters: Any) -> Any:
     """A PTB message filter matching a text-less, attachment-less message that carries ``rich_message``
-    content (a caption-less photo with rich content stays with the media handler)."""
+    content: text or a media block (a top-level photo with rich content stays with the media handler)."""
+    from plugins.platforms.telegram.telegram_rich_media import rich_media_items
+
     class _RichMessage(filters.MessageFilter):
         def filter(self, message: Any) -> bool:
             return (not getattr(message, "text", None) and not getattr(message, "effective_attachment", None)
-                    and bool(rich_message_text(message)))
+                    and bool(rich_message_text(message) or rich_media_items(message)))
     return _RichMessage(name="rich_message")
 
 
@@ -201,12 +203,26 @@ def expand_link_entities(message: Any) -> str:
 _CRON_DELIVERY_PREFIX = "Cronjob Response: "
 
 
-def expand_quote_link_entities(quote: Any, replied: Any) -> str:
+def _quote_rich_text(quote: Any) -> str | None:
+    """Text of a quote chosen from a rich message (Bot API 10.4 ``TextQuote.rich_texts``, whose ``text``
+    is empty), one line per selected segment; None when the quote has no such field. PTB keeps the field
+    in ``api_kwargs`` until it models it."""
+    rich_texts = getattr(quote, "rich_texts", None)
+    if rich_texts is None and isinstance(kwargs := getattr(quote, "api_kwargs", None), Mapping):
+        rich_texts = kwargs.get("rich_texts")
+    if rich_texts is None:
+        return None
+    segments = rich_texts if isinstance(rich_texts, list) else [rich_texts]
+    return "\n".join(text for text in map(_rich_inline, segments) if text.strip())
+
+
+def expand_quote_link_entities(quote: Any, replied: Any) -> str | None:
     """A native partial quote, links inlined, led by the delivery's header line when the
     replied-to message is a wrapped cron delivery: a selected line ("Deploy prod now") must keep
-    reading as part of a past report, not as the user's own request (#26714)."""
-    text = _expand_quote_links(quote, replied)
-    source = getattr(replied, "text", None) or getattr(replied, "caption", None) or ""
+    reading as part of a past report, not as the user's own request (#26714). None when the quote
+    selects nothing readable, so the caller may use the whole message."""
+    text = _expand_quote_links(quote, replied) or _quote_rich_text(quote)
+    source = getattr(replied, "text", None) or getattr(replied, "caption", None) or rich_message_text(replied)
     if (text and isinstance(source, str) and source.startswith(_CRON_DELIVERY_PREFIX)
             and not text.startswith(_CRON_DELIVERY_PREFIX)):
         return f"{source.splitlines()[0]}\n…\n{text}"
@@ -223,7 +239,7 @@ def _expand_quote_links(quote: Any, replied: Any) -> str:
     text = getattr(quote, "text", None)
     source = getattr(replied, "text", None)
     if not text or not isinstance(text, str):
-        return text
+        return text or ""
     if source:
         entities = getattr(replied, "entities", None) or []
     else:

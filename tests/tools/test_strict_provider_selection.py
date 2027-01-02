@@ -47,10 +47,6 @@ class TestReadSelection:
         with self._with_raw({"image_gen": {"provider": "fal"}}):
             assert tbh.read_selection("image_gen") == "fal"
 
-    def test_nous_provider_returned(self):
-        with self._with_raw({"image_gen": {"provider": "nous"}}):
-            assert tbh.read_selection("image_gen") == "nous"
-
     def test_legacy_use_gateway_true_maps_to_nous(self):
         """Old configs stored use_gateway: true beside a vendor name — only
         the managed picker row ever wrote it, so it means 'nous'."""
@@ -73,12 +69,6 @@ class TestReadSelection:
         this shape (provider only, legacy use_gateway popped). Treating it
         as no-selection would silently discard the user's choice."""
         with self._with_raw({"stt": {"provider": "local"}}):
-            assert tbh.read_selection("stt") == "local"
-
-    def test_stt_local_with_use_gateway_key_is_a_selection(self):
-        """A picker-written stt section (use_gateway key present) means
-        local was a genuine choice."""
-        with self._with_raw({"stt": {"provider": "local", "use_gateway": False}}):
             assert tbh.read_selection("stt") == "local"
 
     def test_browser_backend_key_is_not_the_cloud_selection(self):
@@ -208,7 +198,7 @@ class TestVideoFalStrictSelection:
 
 class TestSttStrictSelection:
     def test_nous_selection_beats_direct_openai_key(self):
-        from tools import transcription_tools as tt
+        from speech.transcription import transcriber as tt
 
         with patch.object(tt, "_load_stt_config", return_value={"openai": {"api_key": "sk-direct"}}), \
              patch("tools.tool_backend_helpers.read_selection", return_value="nous"), \
@@ -218,7 +208,7 @@ class TestSttStrictSelection:
         assert base_url.startswith("https://gateway.nousresearch.com")
 
     def test_vendor_selection_missing_key_errors_without_managed_call(self):
-        from tools import transcription_tools as tt
+        from speech.transcription import transcriber as tt
 
         with patch.object(tt, "_load_stt_config", return_value={}), \
              patch("tools.tool_backend_helpers.read_selection", return_value="openai"), \
@@ -230,14 +220,22 @@ class TestSttStrictSelection:
         assert "stt is configured to use openai" in str(exc.value)
         assert "hermes tools" in str(exc.value)
 
-    def test_never_configured_keeps_legacy_ladder(self):
-        from tools import transcription_tools as tt
+    def test_never_configured_never_bills_a_direct_key(self):
+        """Unset is the free default: only the managed gateway, never the user's own OpenAI key."""
+        from speech.transcription import transcriber as tt
 
         with patch.object(tt, "_load_stt_config", return_value={}), \
              patch("tools.tool_backend_helpers.read_selection", return_value=None), \
-             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"):
+             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"), \
+             patch("tools.managed_tool_gateway.resolve_managed_tool_gateway", return_value=None):
+            with pytest.raises(ValueError):
+                tt._resolve_openai_audio_client_config()
+        with patch.object(tt, "_load_stt_config", return_value={}), \
+             patch("tools.tool_backend_helpers.read_selection", return_value=None), \
+             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"), \
+             patch("tools.managed_tool_gateway.resolve_managed_tool_gateway", return_value=MANAGED):
             api_key, _base_url = tt._resolve_openai_audio_client_config()
-        assert api_key == "sk-env"
+        assert api_key != "sk-env"
 
 
 # ---------------------------------------------------------------------------

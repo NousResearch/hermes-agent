@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Callable
 
@@ -10,6 +11,17 @@ from hermes_cli.subcommands._shared import add_json_flag, add_yes_flag
 
 def _flag(parser, *names, help, **kw):
     parser.add_argument(*names, action="store_true", help=help, **kw)
+
+
+class _RemovedCostFilter(argparse.Action):
+    """``--min-cost`` / ``--max-cost`` of an older script: stop before any session is selected."""
+
+    def __init__(self, option_strings, dest, **_kw):
+        super().__init__(option_strings, argparse.SUPPRESS, nargs="?", help=argparse.SUPPRESS)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from hermes_cli.session_filters import removed_cost_filter_error
+        parser.error(removed_cost_filter_error(self.option_strings[0]))
 
 
 def cmd_sessions_lazy(args, **kwargs):
@@ -95,10 +107,8 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
             help="Only match sessions with >= N total tokens (input+output)")),
         ("--max-tokens", dict(type=int,
             help="Only match sessions with <= N total tokens (input+output)")),
-        ("--min-cost", dict(type=float,
-            help="Only match sessions costing >= N USD (actual or estimated)")),
-        ("--max-cost", dict(type=float,
-            help="Only match sessions costing <= N USD (actual or estimated)")),
+        ("--min-cost", dict(action=_RemovedCostFilter)),
+        ("--max-cost", dict(action=_RemovedCostFilter)),
         ("--min-tool-calls", dict(type=int, help="Only match sessions with >= N tool calls")),
         ("--max-tool-calls", dict(type=int, help="Only match sessions with <= N tool calls")),
         ("--dry-run", dict(action="store_true",
@@ -301,8 +311,9 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     sessions_recover.add_argument("--chunk-size", type=int, default=1000,
         help="Rows committed per recovery batch (default: 1000)")
     _flag(sessions_recover, "--allow-partial",
-        help="Best-effort salvage across damaged row ranges; the output remains "
-            "separate and every skipped range is recorded")
+        help="Best-effort salvage across damaged row ranges (last-resort page-level "
+            "salvage when schemas are unreadable requires sqlite3 3.55.0+ on PATH); "
+            "the output remains separate and every skipped range is recorded")
     sessions_recover.add_argument(
         "--report", type=Path, help="JSON report path (defaults to <output>.recovery.json)")
 

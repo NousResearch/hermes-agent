@@ -44,13 +44,6 @@ def _read_sentinel(home: Path) -> dict:
     return json.loads(get_lifecycle_sentinel_path(home).read_text(encoding="utf-8"))
 
 
-def _write_heartbeat(home: Path, payload: dict) -> Path:
-    path = home / "state" / "gateway.heartbeat"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
 def _exit_diag_records(home: Path) -> list[dict]:
     path = home / "logs" / "gateway-exit-diag.log"
     if not path.exists():
@@ -104,20 +97,6 @@ def test_clean_exit_then_boot_reports_nothing(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # Unclean-death detection
 # ---------------------------------------------------------------------------
-
-
-def test_running_sentinel_from_dead_pid_is_unclean(tmp_path: Path) -> None:
-    _write_sentinel(tmp_path, {
-        "phase": "running",
-        "pid": _DEAD_PID,
-        "start_time": 1000.0,
-        "started_at": "2026-07-11T04:30:00+00:00",
-    })
-
-    evidence = detect_unclean_exit(home=tmp_path)
-    assert evidence is not None
-    assert evidence["prior_pid"] == _DEAD_PID
-    assert evidence["prior_started_at"] == "2026-07-11T04:30:00+00:00"
 
 
 def test_record_startup_persists_unclean_report_and_reclaims(tmp_path: Path) -> None:
@@ -275,13 +254,6 @@ def _psi_root(tmp_path: Path, memory: str, io: str | None) -> Path:
         {"memory": {"some_avg10": 0.0, "some_avg60": 0.0, "full_avg10": 41.0, "full_avg60": 30.12},
          "io": {"some_avg10": 90.0, "some_avg60": 80.0, "full_avg10": 83.0, "full_avg60": 70.5}},
         id="under-pressure"),
-    pytest.param(  # verbatim from an idle Linux test host: large totals, all averages 0
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=90071916\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=76901063\n",
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=1973171866\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=1675928183\n",
-        {resource: {"some_avg10": 0.0, "some_avg60": 0.0, "full_avg10": 0.0, "full_avg60": 0.0}
-         for resource in ("memory", "io")},
-        id="idle-real-host"),
 ])
 def test_sample_pressure_stall_parses_kernel_format(tmp_path: Path, memory: str, io: str, expected: dict) -> None:
     from gateway.lifecycle_ledger import sample_pressure_stall

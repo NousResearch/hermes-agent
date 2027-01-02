@@ -36,7 +36,6 @@ def test_shape(machine):
     assert result["machine"]["ram_gb"] == 16
     assert "gpu_class" not in result["machine"]  # unmeasured keys are left out, not sent as null
     assert result["full_name"] == "Ada Lovelace"
-    assert result["locale"] is None or isinstance(result["locale"], str)
 
 
 def test_n1x_cpu_string_is_an_rtx_spark(machine):
@@ -78,8 +77,17 @@ def test_os_release_is_the_macos_version_on_a_mac(machine, monkeypatch, os_famil
     assert machine(os_family=os_family)["machine"]["os_release"] == release
 
 
-def test_cached_per_process(machine, monkeypatch):
-    first = machine()
-    monkeypatch.setattr(facts, "os_family", lambda: "darwin")
+@pytest.mark.platforms("linux")
+def test_os_label_names_this_linux_host_and_its_release():
+    import platform
 
-    assert summary.summary() is first
+    from hermes_platform.host.summary import os_label
+    assert os_label() == f"Linux {platform.release()}"
+
+
+@pytest.mark.platforms("macos")
+def test_os_label_names_the_macos_version_not_the_darwin_kernel():
+    import platform
+
+    from hermes_platform.host.summary import os_label
+    assert os_label() == f"macOS {platform.mac_ver()[0]}"

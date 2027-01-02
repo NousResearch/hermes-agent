@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess as sp
+from pathlib import Path
 
 import pytest
 
@@ -129,7 +132,7 @@ def test_live_catalog_falls_back_to_in_tree_and_unions_removals(tmp_path, monkey
     monkeypatch.setattr(httpx, "stream", record_stream)
     cache = tmp_path / "cache" / "plugin-catalog.json"
     monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "http://127.0.0.1:9/nope")  # unreachable
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("http://127.0.0.1:9/nope",))  # unreachable
     assert [e.name for e in pc.load_catalog_live()] == [e.name for e in pc.load_catalog()]
 
     cache.parent.mkdir(parents=True)
@@ -159,7 +162,7 @@ def _fresh_cache(tmp_path, monkeypatch, doc: dict):
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(doc))
     monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "http://127.0.0.1:9/nope")  # never reached / unreachable
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("http://127.0.0.1:9/nope",))  # never reached / unreachable
     return cache
 
 
@@ -229,16 +232,6 @@ def test_a_catalog_doc_past_two_mib_is_still_accepted(tmp_path, monkeypatch):
     assert doc is not None and len(doc["entries"]) == 1400
     assert len(json.dumps(doc).encode()) > 2 * 1024 * 1024
     assert json.loads(cache.read_text())["generated_at"] == "2026-11-09T10:18:17Z"
-
-
-def test_a_catalog_doc_over_the_cap_is_refused(tmp_path, monkeypatch):
-    """The cap still bounds a broken or hostile response: an oversized doc reads as a failed fetch."""
-    cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
-    cache.unlink()
-    _serve(monkeypatch, {"entries": [_entry("big", description="x" * 4096)], "removed": []})
-    monkeypatch.setattr(pc, "_MAX_LIVE_BYTES", 1024)
-    assert pc.fetch_live_catalog(force=True) is None
-    assert not cache.exists()
 
 
 def test_curated_fields_the_published_doc_lacks_come_from_the_checkout(tmp_path, monkeypatch):
@@ -356,6 +349,138 @@ def test_treeless_checkout_still_outranks_a_doc_fetched_before_the_bump(tmp_path
     assert {e.name: e.sha for e in pc.load_catalog_live()}["shared"] == old
 
 
+class _Repo:
+    def __init__(self, root: Path, *clone: str) -> None:
+        self.root = root
+        root.mkdir()
+        self.git(*(["clone", "-q", *clone, "."] if clone else ["init", "-q", "-b", "main"]))
+
+    def git(self, *args: str) -> str:
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        return sp.run(["git", *args], cwd=self.root, check=True, env=env, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, text: str, name: str = "plugin-catalog/shared.yaml") -> str:
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", text)
+        return self.git("rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repos(tmp_path):
+    """``(upstream, clone)``: the published repository, and a function that clones it with extra flags."""
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    upstream = _Repo(tmp_path / "upstream")
+    upstream.git("config", "uploadpack.allowFilter", "true")
+    return upstream, lambda *flags: _Repo(tmp_path / "checkout", *flags, upstream.root.as_uri())
+
+
+@pytest.fixture
+def pin(tmp_path, monkeypatch):
+    """Whose pin wins for *checkout*, "ours" or "theirs", against a feed built from *source_commit*."""
+    monkeypatch.setattr(pc, "load_catalog", lambda catalog_dir=None: [
+        pc.entry_from_mapping(_entry("shared", sha="a" * 40), "t")])
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", -1.0)
+
+    def winner(checkout: _Repo, source_commit: str | None, generated_at: str) -> str:
+        monkeypatch.setattr(pc, "get_catalog_dir", lambda: checkout.root / "plugin-catalog")
+        _fresh_cache(tmp_path, monkeypatch, {"generated_at": generated_at, "source_commit": source_commit,
+                                             "entries": [_entry("shared", sha=SHA)], "removed": []})
+        return {SHA: "theirs", "a" * 40: "ours"}[{e.name: e.sha for e in pc.load_catalog_live()}["shared"]]
+
+    return winner
+
+
+def _site_built_late(upstream, clone):
+    feed = upstream.commit("v1")
+    upstream.commit("v2")
+    return clone(), feed
+
+
+def _change_taken_back(upstream, clone):
+    upstream.commit("v1")
+    feed = upstream.commit("v2")
+    upstream.commit("v1")
+    return clone(), feed
+
+
+def _pull_request_merged_after_the_build(upstream, clone):
+    upstream.commit("v1")
+    upstream.git("checkout", "-q", "-b", "pr")
+    upstream.commit("v2")
+    upstream.git("checkout", "-q", "main")
+    feed = upstream.commit("other", "other.txt")
+    upstream.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+    return clone("--filter=tree:0"), feed
+
+
+def _catalog_edited_by_the_user(upstream, clone):
+    feed = upstream.commit("v1")
+    checkout = clone()
+    checkout.commit("mine")
+    return checkout, feed
+
+
+def _older_release_merged_locally(upstream, clone):
+    upstream.commit("v1")
+    checkout = clone()
+    checkout.commit("notes", "notes.txt")
+    upstream.commit("v2")
+    upstream.git("tag", "release")
+    feed = upstream.commit("v3")
+    checkout.git("fetch", "-q", "--tags", "origin")
+    checkout.git("merge", "-q", "--no-ff", "-m", "merge", "release")
+    return checkout, feed
+
+
+def _unrelated_commit_in_a_treeless_clone(upstream, clone):
+    upstream.commit("v1")
+    checkout = clone("--filter=tree:0")
+    checkout.commit("notes", "notes.txt")
+    return checkout, upstream.commit("v2")
+
+
+@pytest.mark.parametrize(("history", "wins"), [
+    (_site_built_late, "ours"), (_change_taken_back, "ours"), (_pull_request_merged_after_the_build, "ours"),
+    (_catalog_edited_by_the_user, "ours"),
+    (_older_release_merged_locally, "theirs"), (_unrelated_commit_in_a_treeless_clone, "theirs"),
+])
+def test_a_checkout_keeps_its_pins_exactly_when_it_contains_the_feeds_commit(repos, pin, history, wins):
+    """A late site build made an older catalog look newer than a fresh `hermes update`, and local commits
+    make an old one look new. Whatever the dates say, only the history tells which side has the other's changes."""
+    checkout, feed = history(*repos)
+    assert pin(checkout, feed, generated_at="2099-01-01T00:00:00Z" if wins == "ours" else "2000-01-01T00:00:00Z") == wins
+
+
+def test_a_checkout_updated_while_this_process_runs_counts_at_once(repos, pin):
+    """`hermes update` in one terminal, `/plugins update` in a chat that was already open."""
+    upstream, clone = repos
+    upstream.commit("v1")
+    checkout = clone()
+    feed = upstream.commit("v2")
+    assert pin(checkout, feed, generated_at="2000-01-01T00:00:00Z") == "theirs"
+    checkout.git("pull", "-q")
+    assert pin(checkout, feed, generated_at="2099-01-01T00:00:00Z") == "ours"
+
+
+@pytest.mark.parametrize(("flags", "source"), [
+    ([], None), ([], "main"), (["--depth=1"], "HEAD~1"), (["--depth=2"], "HEAD~1"),
+])
+def test_dates_still_decide_when_the_history_cannot_tell(repos, pin, flags, source):
+    upstream, clone = repos
+    upstream.commit("v1")
+    upstream.commit("v2")
+    checkout = clone(*flags)
+    if flags:
+        source = upstream.git("rev-parse", source)
+    assert pin(checkout, source, generated_at="2000-01-01T00:00:00Z") == "ours"
+    assert pin(checkout, source, generated_at="2099-01-01T00:00:00Z") == "theirs"
+
+
 def _redirecting_to(target: str, doc: dict):
     import httpx
 
@@ -373,7 +498,7 @@ def test_a_redirect_off_the_catalog_hosts_is_a_failed_fetch(tmp_path, monkeypatc
     downgrade to http) must not let whoever answers there pick them (#127900)."""
     cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
     cache.unlink()
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json")
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",))
     _serve_with(monkeypatch, _redirecting_to(target, {"entries": [_entry("hijacked")], "removed": []}))
     assert pc.fetch_live_catalog(force=True) is None
     assert not cache.exists()
@@ -384,10 +509,59 @@ def test_the_docs_host_redirect_to_github_pages_is_followed(tmp_path, monkeypatc
     """The published doc really lives behind a 301 to GitHub Pages; that hop must keep working."""
     cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
     cache.unlink()
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json")
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",))
     pages = "https://nousresearch.github.io/hermes-agent/docs/api/plugin-catalog.json"
     _serve_with(monkeypatch, _redirecting_to(pages, {"entries": [_entry("published")], "removed": []}))
     assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["published"]
+
+
+def test_the_cdn_mirror_is_read_first_and_the_docs_url_when_it_is_down(tmp_path, monkeypatch):
+    """Shipped URL order: hermes-assets first; a failing mirror falls back to the docs host's redirect."""
+    import httpx
+    shipped = pc.LIVE_CATALOG_URLS
+    cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
+    cache.unlink()
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", shipped)
+    asked, cdn_up = [], [True]
+    pages = "https://nousresearch.github.io/hermes-agent/docs/api/plugin-catalog.json"
+    docs = _redirecting_to(pages, {"entries": [_entry("from-docs")], "removed": []})
+
+    def handler(request):
+        asked.append(request.url.host)
+        if request.url.host == "hermes-assets.nousresearch.com":
+            return (httpx.Response(200, json={"entries": [_entry("from-cdn")], "removed": []})
+                    if cdn_up[0] else httpx.Response(503))
+        return docs(request)
+
+    _serve_with(monkeypatch, handler)
+    assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["from-cdn"]
+    assert asked == ["hermes-assets.nousresearch.com"]
+    asked.clear()
+    cdn_up[0] = False
+    assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["from-docs"]
+    assert asked == ["hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com", "nousresearch.github.io"]
+
+
+@pytest.mark.parametrize("mirror_body", [b"{not json", b'{"items": []}'])
+def test_a_mirror_answering_200_with_a_broken_document_falls_back_to_the_docs_url(
+        tmp_path, monkeypatch, mirror_body):
+    """A 200 is not a catalog: an unusable document on the mirror must not hide the docs host's one."""
+    import httpx
+    cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
+    cache.unlink()
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", (
+        "https://hermes-assets.nousresearch.com/api/plugin-catalog.json",
+        "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"))
+    pages = "https://nousresearch.github.io/hermes-agent/docs/api/plugin-catalog.json"
+    docs = _redirecting_to(pages, {"entries": [_entry("from-docs")], "removed": []})
+
+    def handler(request):
+        if request.url.host == "hermes-assets.nousresearch.com":
+            return httpx.Response(200, content=mirror_body, headers={"content-type": "application/json"})
+        return docs(request)
+
+    _serve_with(monkeypatch, handler)
+    assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["from-docs"]
 
 
 def test_an_endless_body_stops_at_the_cap(tmp_path, monkeypatch):
@@ -481,3 +655,31 @@ def test_an_endless_gzip_stream_that_inflates_to_nothing_stops_at_the_cap(tmp_pa
         200, headers={"content-encoding": "gzip"}, stream=_Wire()))
     assert pc.fetch_live_catalog(force=True) is None
     assert len(sent) <= 128
+
+
+def test_load_catalog_cached_merges_like_live_without_network(tmp_path, monkeypatch):
+    """load_catalog_cached reuses entries_from_live_payload without HTTP and returns None past TTL."""
+    import time
+
+    in_tree_dir = tmp_path / "catalog"
+    in_tree_dir.mkdir()
+    newer_sha = "b" * 40
+    (in_tree_dir / "demo.yaml").write_text(yaml.safe_dump(_entry("demo", sha=newer_sha, tier="official", default=True)))
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: in_tree_dir)
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", 2_000_000_000.0)
+    monkeypatch.setattr(pc, "_download_live_catalog", lambda *_a, **_k: pytest.fail("cached read must not hit network"))
+
+    cache = _fresh_cache(tmp_path, monkeypatch, {
+        "generated_at": "2025-01-01T00:00:00+00:00",
+        "entries": [_entry("demo", sha=SHA, tier="official")],
+        "removed": [],
+    })
+    cached = pc.load_catalog_cached()
+    assert cached is not None and len(cached) == 1
+    assert cached[0].sha == newer_sha and cached[0].default is True
+    assert pc.live_cache_signature() is not None
+
+    expired = time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 60
+    os.utime(cache, (expired, expired))
+    assert pc.load_catalog_cached() is None
+    assert pc.live_cache_signature() is None

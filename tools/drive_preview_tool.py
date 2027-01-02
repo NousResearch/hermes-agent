@@ -57,7 +57,7 @@ def drive_preview_tool(
     if not raw:
         return tool_error(
             "No GUI window answered with a page: no preview tab is open. "
-            "Open a page with open_preview first. If the pane IS open, the desktop app "
+            "Open a page with desktop_preview (action=open) first. If the pane IS open, the desktop app "
             "may be older than this backend — its bridge-unavailable error names that case.")
     return redact_preview_result(passthrough_json(raw))
 
@@ -116,7 +116,8 @@ ACT_PREVIEW_SCHEMA = {
             },
             "allow_shortcut": {
                 "type": "boolean",
-                "description": "press: allow a printable key on body/html. Off by default.",
+                "description": "press: allow a printable key on body/html.",
+                "default": False,
             },
             "amount": {
                 "type": "integer",

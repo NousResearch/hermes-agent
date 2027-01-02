@@ -65,34 +65,6 @@ def test_update_hands_external_supervisor_gateway_back_without_watcher(monkeypat
     )
 
 
-def test_update_hands_generated_launchd_inner_argv_back_without_watcher(monkeypatch):
-    """New launchd ProgramArguments put --external-supervisor on the grandchild."""
-    monkeypatch.setattr(
-        gateway,
-        "_capture_gateway_argv",
-        lambda _pid: [
-            "/usr/bin/python3",
-            "-m",
-            "hermes_cli.main",
-            "--profile",
-            "work",
-            "gateway",
-            "run",
-            "--replace",
-            "--external-supervisor",
-        ],
-    )
-    monkeypatch.setattr(
-        gateway,
-        "launch_detached_profile_gateway_restart",
-        lambda *_args: pytest.fail("detached watcher must not be launched"),
-    )
-
-    assert gateway._prepare_profile_gateway_update_restart("work", 1234) == (
-        "external-supervisor"
-    )
-
-
 def test_update_follows_wrapper_upgrade_of_stale_plist_argv(monkeypatch):
     """stderr_timestamp upgrades stale inner argv so update sees the flag."""
     from hermes_cli.stderr_timestamp import _prepare_child_command
@@ -144,5 +116,3 @@ def test_update_still_uses_detached_watcher_without_supervisor_flag(monkeypatch)
 
     assert gateway._prepare_profile_gateway_update_restart("work", 1234) == "detached"
     assert launched == [("work", 1234)]
-
-

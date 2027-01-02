@@ -82,6 +82,7 @@ let
     dirs = [
       "apps/desktop"
       "apps/shared"
+      "pm/lock.json"
       "scripts/build/desktop.mjs"
       "scripts/build/freshness.mjs"
       "scripts/build/frontend-common.mjs"
@@ -189,8 +190,21 @@ stdenv.mkDerivation {
     # Standard nixpkgs pattern for electron-builder apps: patch process.resourcesPath
     # to point to the app's directory. In Nix, unpackaged electron defaults this
     # to the electron distribution's resources path, breaking extraResources lookups.
-    substituteInPlace $out/share/hermes-desktop/dist/electron-main.mjs \
-      --replace-fail "process.resourcesPath" "'$out/share/hermes-desktop'"
+    # esbuild code-splitting moves main-process code out of the electron-main.mjs
+    # entry stub into dist/electron-chunk-*.mjs, so patch every matching bundle and
+    # fail closed if none contain it.
+    patched=0
+    for f in "$out"/share/hermes-desktop/dist/electron-*.mjs; do
+      if [ -f "$f" ] && grep -Fq "process.resourcesPath" "$f"; then
+        substituteInPlace "$f" \
+          --replace-fail "process.resourcesPath" "'$out/share/hermes-desktop'"
+        patched=$((patched + 1))
+      fi
+    done
+    if [ "$patched" -eq 0 ]; then
+      echo "ERROR: process.resourcesPath not found in any $out/share/hermes-desktop/dist/electron-*.mjs file" >&2
+      exit 1
+    fi
 
     # Wrap the nixpkgs electron binary to launch our app.
     makeWrapper ${lib.getExe electron} $out/bin/hermes-desktop \

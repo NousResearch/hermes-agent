@@ -10,12 +10,13 @@ those source modules.
 import hermes_cli.config as config_mod
 import hermes_cli.cli_output as cli_output_mod
 from plugins.platforms.slack.adapter import interactive_setup
+from tests.gateway.platform_setup import patch_setup_env_reader
 
 
 def _patch_setup_io(monkeypatch, prompts, saved, removed, existing):
     """Wire interactive_setup's lazy-imported CLI helpers to test doubles."""
     prompt_iter = iter(prompts)
-    monkeypatch.setattr(config_mod, "get_env_value", lambda key: existing.get(key, ""))
+    patch_setup_env_reader(monkeypatch, existing)
     monkeypatch.setattr(config_mod, "save_env_value", lambda k, v: saved.update({k: v}))
 
     # Mirror remove_env_value's real semantics: True if removed, False if absent.

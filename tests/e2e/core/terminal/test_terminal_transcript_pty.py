@@ -71,15 +71,14 @@ class Scenario:
     rows: int = 80  # tall enough that the whole conversation stays on screen / in the TUI viewport
 
 
-def _scenarios(surface: str) -> dict[str, Scenario]:
+def _scenarios() -> dict[str, Scenario]:
     long_a = _long_reply("ALPHA", 140)
     long_r = _long_reply("RESIZE", 120)
     tool_cmd = "echo TOOLMARK-7f3a"
     # Classic CLI resizes are widen-only: a real terminal truncates or reflows narrowed rows
     # (emulator-specific), which is not the invariant under test. Two of them, because the CLI
     # seeds its width baseline on the first SIGWINCH and only repaints on an observed change.
-    # The TUI repaints its own fullscreen viewport, so it gets both directions.
-    widths = [(116,), (132,)] if surface == "cli" else [(128,), (84,)]
+    widths = [(116,), (132,)]
 
     def resize_turns(tag: str, rows: int) -> list[Turn]:
         return [
@@ -127,8 +126,7 @@ MATRIX = [
     ("cli", "turns"),
     ("cli", "resize"),
     ("cli", "resize_scrollback"),
-    ("tui", "turns"),
-    ("tui", "resize"),
+    ("tui", "turns"),  # TUI resizes: tui_pty/test_resize_ledger.py
 ]
 
 
@@ -139,7 +137,7 @@ def test_terminal_transcript_integrity(surface: str, scenario: str, tmp_path: Pa
             pytest.fail("ui-tui/dist/entry.js or node missing but HERMES_E2E_REQUIRE_TUI=1")
         pytest.skip("Ink TUI not built (cd ui-tui && pnpm run build) or node missing")
 
-    spec = _scenarios(surface)[scenario]
+    spec = _scenarios()[scenario]
     script = [r for turn in spec.turns for r in turn.responses]
     rows, cols = spec.rows, 100
     with FakeLLMServer(script, aux=lambda _req: Text(TITLE)) as llm:

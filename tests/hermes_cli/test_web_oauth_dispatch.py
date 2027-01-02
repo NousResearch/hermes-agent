@@ -164,6 +164,113 @@ def test_minimax_start_route_honors_poller_mock_on_owning_module(tmp_path, monke
     _web_server_oauth._oauth_sessions.pop(resp.json()["session_id"], None)
 
 
+def _write_anthropic_pool(home, rows):
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": rows}}), encoding="utf-8")
+
+
+def _anthropic_card():
+    resp = client.get("/api/providers/oauth", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    return {p["id"]: p for p in resp.json()["providers"]}["anthropic"]
+
+
+def test_anthropic_card_connected_by_pool_only_login(tmp_path, monkeypatch):
+    """`hermes auth add anthropic` writes only the pool: the card must read Connected (#130480),
+    even between refreshes when the stored access token has lapsed but a refresh token remains.
+    A Claude Code adoption row ahead of it belongs to the claude-code card, not this one."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    _write_anthropic_pool(tmp_path, [{
+        "id": "29621e", "label": "claude_code", "auth_type": "oauth", "priority": 0, "source": "claude_code",
+        "access_token": "sk-ant-oat01-cc", "refresh_token": "r", "expires_at_ms": int(time.time() * 1000) + 3_600_000,
+    }, {
+        "id": "f80eb6", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 1,
+        "source": "manual:hermes_pkce", "access_token": "sk-ant-oat01-pool-token",
+        "refresh_token": "sk-ant-ort01-refresh", "expires_at_ms": int(time.time() * 1000) - 60_000,
+    }])
+
+    card = _anthropic_card()
+
+    assert card["status"]["logged_in"] is True
+    assert card["status"]["source"] == "credential_pool"
+    assert card["status"]["source_label"] == "Credential pool (anthropic-oauth-1)"
+    assert card["disconnectable"] is True
+
+
+def test_anthropic_card_disconnect_removes_only_its_own_sign_in(tmp_path, monkeypatch):
+    """The card names one pooled sign-in, so its delete must not take the rest of the Anthropic pool
+    with it: a separately added API key and a Claude Code row survive the disconnect."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    far = int(time.time() * 1000) + 3_600_000
+    _write_anthropic_pool(tmp_path, [
+        {"id": "o1", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 0, "source": "manual:hermes_pkce",
+         "access_token": "sk-ant-oat01-x", "refresh_token": "r", "expires_at_ms": far},
+        {"id": "k1", "label": "work-api-key", "auth_type": "api_key", "priority": 1, "source": "manual",
+         "access_token": "sk-ant-api03-work"},
+        {"id": "c1", "label": "claude_code", "auth_type": "oauth", "priority": 2, "source": "claude_code",
+         "access_token": "sk-ant-oat01-cc", "refresh_token": "r", "expires_at_ms": far},
+    ])
+    assert _anthropic_card()["status"]["source_label"] == "Credential pool (anthropic-oauth-1)"
+
+    resp = client.delete("/api/providers/oauth/anthropic", headers=HEADERS)
+
+    assert resp.status_code == 200, resp.text
+    left = json.loads((tmp_path / "auth.json").read_text(encoding="utf-8"))["credential_pool"]["anthropic"]
+    assert sorted(row["id"] for row in left) == ["c1", "k1"]
+    assert _anthropic_card()["status"]["logged_in"] is False
+
+
+def test_profile_disconnect_never_rewrites_the_default_profiles_login(tmp_path, monkeypatch):
+    """A named profile reads the default profile's logins through the root fallback. Its Disconnect
+    must not delete them (root owns them) and must never write a profile copy of root's rows: that
+    copy left root's login in place and shadowed every later root change. The card says so instead;
+    the profile's own PKCE sign-in still disconnects, touching only the profile."""
+    profile_home = _make_profile_home(tmp_path, monkeypatch)
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    far = int(time.time() * 1000) + 3_600_000
+    (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {
+        "anthropic": [
+            {"id": "o1", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 0,
+             "source": "manual:hermes_pkce", "access_token": "sk-ant-oat01-root", "refresh_token": "r",
+             "expires_at_ms": far},
+            {"id": "k1", "label": "root-key", "auth_type": "api_key", "priority": 1, "source": "manual",
+             "access_token": "sk-ant-api03-root"}],
+        "xai-oauth": [
+            {"id": "x1", "label": "xai-1", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+             "access_token": "xai-root", "refresh_token": "r", "expires_at_ms": far}]},
+        "providers": {"xai-oauth": {"tokens": {"access_token": "xai-root", "refresh_token": "r"}}}}), encoding="utf-8")
+
+    def root_pool(provider):
+        return [row["id"] for row in json.loads((tmp_path / "auth.json").read_text())["credential_pool"][provider]]
+
+    def profile_pool(provider):
+        path = profile_home / "auth.json"
+        return json.loads(path.read_text()).get("credential_pool", {}).get(provider) if path.exists() else None
+
+    cards = {p["id"]: p for p in client.get("/api/providers/oauth?profile=coder", headers=HEADERS).json()["providers"]}
+    for provider_id in ("anthropic", "xai-oauth"):
+        assert cards[provider_id]["status"]["logged_in"] is True
+        assert cards[provider_id]["disconnectable"] is False
+        assert "default profile" in cards[provider_id]["disconnect_hint"]
+        resp = client.delete(f"/api/providers/oauth/{provider_id}?profile=coder", headers=HEADERS)
+        assert resp.status_code == 400 and "default profile" in resp.text
+        assert profile_pool(provider_id) is None
+    assert root_pool("anthropic") == ["o1", "k1"] and root_pool("xai-oauth") == ["x1"]
+
+    (profile_home / ".anthropic_oauth.json").write_text(json.dumps(
+        {"accessToken": "sk-ant-oat01-own", "refreshToken": "r", "expiresAt": far}), encoding="utf-8")
+    resp = client.delete("/api/providers/oauth/anthropic?profile=coder", headers=HEADERS)
+
+    assert resp.status_code == 200, resp.text
+    assert not (profile_home / ".anthropic_oauth.json").exists()
+    assert profile_pool("anthropic") is None
+    assert root_pool("anthropic") == ["o1", "k1"]
+
+
 def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
     from hermes_constants import get_hermes_home
 
@@ -172,7 +279,7 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     def fake_status():
         observed_homes.append(get_hermes_home())
-        return {"logged_in": False, "source": None}
+        return {"logged_in": False, "source": None, "expired": True, "email": "test@gmail.com"}
 
     fake_catalog = ({
         "id": "fake-oauth",
@@ -188,6 +295,8 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     assert resp.status_code == 200, resp.text
     assert observed_homes == [profile_home]
+    card = next(p for p in resp.json()["providers"] if p["id"] == "fake-oauth")
+    assert card["status"]["expired"] is True and card["status"]["email"] == "test@gmail.com"
 
 
 def test_oauth_start_stores_profile_for_background_completion(tmp_path, monkeypatch):
@@ -319,7 +428,7 @@ def test_codex_dashboard_worker_stops_polling_after_cancel(tmp_path, monkeypatch
     saved = []
     _make_profile_home(tmp_path, monkeypatch, profile="coder")
     monkeypatch.setattr(httpx, "Client", _Client)
-    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens: saved.append(tokens))
+    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens, **_kw: saved.append(tokens))
 
     sid, _ = _rt_oauth._new_oauth_session("openai-codex", "device_code", profile="coder")
 
@@ -403,7 +512,7 @@ def test_codex_worker_final_save_is_atomic_with_cancel_delete(tmp_path, monkeypa
     delete_started = threading.Event()
     delete_finished = threading.Event()
 
-    def fake_save(tokens):
+    def fake_save(tokens, **_kw):
         # We are inside the worker's critical section right now (holding
         # _oauth_sessions_lock). Fire a real DELETE from another thread and
         # prove it cannot complete until this section releases the lock.
@@ -737,3 +846,49 @@ def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_p
         _web_server_oauth._oauth_sessions.pop(sid, None)
 
     assert saved_into == ([] if event == "cancel" else [str(coder_home)])
+
+
+def _oauth_cards(profile=None):
+    response = client.get("/api/providers/oauth", params={"profile": profile} if profile else {}, headers=HEADERS)
+    assert response.status_code == 200
+    return {card["id"]: card for card in response.json()["providers"]}
+
+
+@pytest.mark.parametrize("profile", [None, "coder"])
+def test_unreadable_login_is_reported_as_a_failed_check_not_a_sign_out(tmp_path, monkeypatch, profile):
+    """#172611: the saved login may be fine, so only a status that was read says signed out. The
+    store really can't be read here: every card, and its command, goes through that failure."""
+    home = _make_profile_home(tmp_path, monkeypatch, "coder") if profile else tmp_path
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    readable = _oauth_cards(profile)
+    assert readable["openai-codex"]["status"]["logged_in"] is False
+    assert not any("check_failed" in card["status"] for card in readable.values())
+
+    (home / "auth.json").mkdir()  # exists, but reading it is an OSError on every OS, root included
+    cards = _oauth_cards(profile)
+    assert cards.keys() == readable.keys()
+    status = cards["openai-codex"]["status"]
+    assert status["check_failed"] is True and status["error"]
+    assert status["logged_in"] is False  # what an app that predates check_failed reads
+    assert cards["openai-codex"]["cli_command"] == "hermes auth add openai-codex"
+
+    (home / "auth.json").rmdir()
+    assert _oauth_cards(profile) == readable
+
+
+def test_sign_in_command_names_the_profile_whose_login_it_renews(tmp_path, monkeypatch):
+    """#177252: the expired agent is named only when the dead login is its own. One it inherits is
+    renewed on the default profile, or the agent would get a second grant shadowing root's."""
+    coder_home = _make_profile_home(tmp_path, monkeypatch, "coder")
+    dead = json.dumps({"version": 1, "credential_pool": {"anthropic": [
+        {"id": "a", "auth_type": "oauth", "source": "manual:hermes_pkce", "last_status": "dead"}]}})
+
+    (tmp_path / "auth.json").write_text(dead)
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes auth add anthropic"
+    (tmp_path / "active_profile").write_text("coder")  # a bare ``hermes`` would now sign in coder
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes -p default auth add anthropic"
+
+    (tmp_path / "auth.json").unlink()
+    (coder_home / "auth.json").write_text(dead)
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes -p coder auth add anthropic"
+    assert _oauth_cards("coder")["qwen-oauth"]["cli_command"].count("-p coder") == 1

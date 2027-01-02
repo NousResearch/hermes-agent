@@ -106,8 +106,6 @@ def test_passthrough_from_wire_stamps_routed_profile():
     assert fwd.profile == "reviewer"
 
 
-
-
 @pytest.mark.asyncio
 async def test_discord_interaction_routes_through_handle_message(adapter, monkeypatch):
     """A forwarded Discord application-command interaction is decoded and routed
@@ -266,8 +264,6 @@ async def test_dm_interaction_keys_as_discord_dm(adapter, monkeypatch):
     assert ev.source.scope_id is None
     assert ev.source.user_id == "u9"
     assert ev.source.delivered_via_upstream_relay is True
-
-
 
 
 @pytest.mark.asyncio

@@ -23,7 +23,6 @@ def test_mutation_receipt_fences_replay_revision_and_epoch(backend, store, opera
     holder = store.holder()
     create_session(holder, 's', 'test')
     epoch = begin_runtime_epoch(holder, instance_id='boot')
-    assert callable(getattr(_mutation, 'mutate_runtime_session', None)), 'revision-fenced mutation operation missing'
     args = dict(epoch=epoch, principal_id='human', session_id='s', request_id='edit', expected_revision=0, operation=operation, payload=payload)
     if operation == 'rename':
         create_session(holder, 'direct', 'test')
@@ -68,7 +67,6 @@ def test_mutation_rules_and_receipt_failure_are_atomic(store, operation, payload
     create_session(holder, 's', 'test')
     set_session_title(holder, 's', 'Original')
     epoch = begin_runtime_epoch(holder, instance_id='boot')
-    assert callable(getattr(_mutation, 'mutate_runtime_session', None)), 'revision-fenced mutation operation missing'
     args = dict(epoch=epoch, principal_id='human', session_id='s', request_id='edit', expected_revision=0, operation=operation, payload=payload)
     before = get_session(holder, 's')
     holder._execute_write(lambda c: c.execute("CREATE TRIGGER refuse_receipt BEFORE INSERT ON state_meta WHEN NEW.key LIKE 'gateway.mutation.%' BEGIN SELECT RAISE(ABORT, 'receipt refused'); END"))

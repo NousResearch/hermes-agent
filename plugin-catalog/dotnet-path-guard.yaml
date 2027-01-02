@@ -1,0 +1,21 @@
+name: dotnet-path-guard
+title: .NET PATH Guard
+repo: https://github.com/Kushygrows/dotnet-path-guard
+sha: "5d2a02809000daccb988a7f8f081992333ca9b39"
+maintainer: "Kushygrows"
+tier: community
+category: tools
+version: "1.1.0"
+requires_hermes: ">=1.0.7"
+description: "Keep .NET SDK first-use tool directories out of PATH in local Hermes sessions. Check Windows PATH changes in the PATH Health view. Disclosure — on Windows, the default \"protected\" mode reads your saved user and system PATH from the registry before each terminal or code call. If either has changed since the plugin loaded, or cannot be read, it blocks all new terminal and execute_code calls until you review the change and reload the plugin; installing ordinary software can cause this. Choose \"monitor\" mode to be told without blocking. PATH contents are never stored, shown or sent. On all systems the default mode sets DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0 for Hermes terminal sessions."
+readme: true
+known_issues:
+  - Session-aware local terminals only. Verify each execution route separately.
+  - In protected mode Windows PATH checks pause new terminal and execute_code calls after changes or read failures.
+  - Choose one provider for the SDK setting. Monitor mode supplies neither the setting nor a pause.
+  - The optional Desktop view requires a local Windows gateway with the active profile. Reload resets history and the baseline.
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_tool_call, transform_terminal_output]
+  provides_middleware: []
+  requires_env: []

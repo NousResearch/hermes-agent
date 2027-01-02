@@ -20,6 +20,17 @@
         "error_code": "slack_socket_closed"
       }
     },
-    "nous_session_valid": "valid"
+    "nous_session_valid": "valid",
+    "version": "1.2.3",
+    "memory": {
+      "pressure": "elevated",
+      "system_total_mb": 2048,
+      "system_available_mb": 256,
+      "last_boot_suspected_oom": true,
+      "boot_id": "2026-01-01T00:00:00.000000+00:00"
+    },
+    "disk": {
+      "pressure": "ok"
+    }
   }
 }

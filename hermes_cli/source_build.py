@@ -111,10 +111,11 @@ def _install_args(explicit: bool) -> tuple[str, ...]:
 
 
 def prepare_source_dependencies(project_root: Path, workspaces: tuple[str, ...], *, env: dict,
-                                explicit: bool = False) -> None:
+                                explicit: bool = False, reinstall: bool = False) -> None:
+    """``reinstall`` installs even over a matching receipt (``hermes desktop --force-build``)."""
     run_source_script(
         project_root, "scripts/build/node-deps.mjs", "--source", str(project_root), "--reuse",
-        *_install_args(explicit),
+        *(("--reinstall",) if reinstall else ()), *_install_args(explicit),
         *(arg for workspace in workspaces for arg in ("--workspace", workspace)), env=env,
         label="Preparing Node dependencies",
     )
@@ -303,7 +304,7 @@ def build_update_products(project_root: Path, *, desktop: bool, after_dependenci
     except Exception as exc:  # health: allow BLE001 -- post-commit boundary: printed as ⚠, never fails the committed update; every later update/tail re-runs it
         print(f"  ⚠ Memory provider migration skipped: {exc}")
     # Same for a gateway platform / toolset that left core (Home Assistant): every home that used
-    # it gets its catalog plugin (hermes_cli/left_core_migration.py).
+    # it gets its catalog plugin (hermes_cli/left_core_migration/).
     try:
         from hermes_cli.left_core_migration import migrate_all_homes as migrate_left_core
 
@@ -356,14 +357,18 @@ def _build_desktop_product(project_root: Path, env: dict, publish_stage) -> None
         # the in-flight build it queues behind produces the same fresh tree
         # this update needs.
         from hermes_cli.desktop_build_lock import DesktopBuildLock
+        from hermes_cli.desktop_parked_update import is_parked, settle_parked_update
 
         build_lock = DesktopBuildLock(project_root)
         build_lock.acquire(wait=True)
         try:
-            build_prepared_desktop(
-                desktop_dir, source_mode=False,
-                pnpm=shutil.which("pnpm", path=env["PATH"]), env=env, icons=project_root,
-            )
+            if not settle_parked_update(desktop_dir, env):
+                build_prepared_desktop(
+                    desktop_dir, source_mode=False,
+                    pnpm=shutil.which("pnpm", path=env["PATH"]), env=env, icons=project_root,
+                )
+            if is_parked(desktop_dir):
+                return  # ``release/`` is still the old build: installing the waiting one refreshes the copies
         finally:
             build_lock.release()
     # A current release/ can still sit beside a stale installed copy (an earlier

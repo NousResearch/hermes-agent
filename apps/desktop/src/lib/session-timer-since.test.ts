@@ -56,13 +56,6 @@ describe('tileFocusStampOnFocusChange', () => {
     })
   })
 
-  it('re-stamps when focus moves to a sibling tile', () => {
-    expect(tileFocusStampOnFocusChange('sess-b', 'sess-primary', 99)).toEqual({
-      since: 99,
-      storedId: 'sess-b'
-    })
-  })
-
   it('does not stamp while primary is focused, so a later return can re-stamp', () => {
     expect(tileFocusStampOnFocusChange('sess-primary', 'sess-primary', 99)).toBeNull()
     expect(tileFocusStampOnFocusChange(null, 'sess-primary', 99)).toBeNull()

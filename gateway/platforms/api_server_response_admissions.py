@@ -83,10 +83,14 @@ def admitted_context(admitted, *, replay=False):
     payload = row['payload']
     data = payload.get('api_turn_v1', {})
     from gateway.session_api_media import rehydrate_api_images
+    settings = data.get('settings', {})
     return dict(session_id=ref.session_id, user_message=rehydrate_api_images(payload.get('text', ''), data.get('media')),
                 conversation_history=data.get('history') or [],
-                instructions=data.get('settings', {}).get('ephemeral_system_prompt'),
+                instructions=settings.get('ephemeral_system_prompt'),
                 run_kwargs={}, run_agent=partial(observe_api_turn, admitted),
+                # The accepted model selection (route / honored model), for the response label
+                # and model_not_found errors (#118254); the turn itself runs from the row.
+                selection={k: settings.get(k) for k in ('route', 'requested_model', 'requested_provider')},
                 terminal_replay=replay or row['status'] == 'terminal')
 
 
@@ -155,7 +159,8 @@ async def _bind_successor(adapter, session_id, run_kwargs):
 
 async def prepare_context(adapter, request, body, gateway_session_key, durable_key, scope, key):
     """Validate first-time requests; exact retries use the accepted payload and result only."""
-    import asyncio
+    from gateway.platforms.api_server_drain import drain_gate
+    gate = drain_gate(adapter)
     from gateway.platforms.api_server import (
         _auto_truncate_response_history, _content_has_visible_payload, _error_response)
     from gateway.platforms.api_server_openai_routes import _parse_responses_input, _parse_conversation_history
@@ -168,7 +173,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
     response_store = adapter._current_response_store()
     if body.get('conversation'):
         previous = await response_store.off_loop(response_store.get_conversation, body['conversation'])
-    messages, error = _parse_responses_input(body['input'])
+    messages, error = _parse_responses_input(body['input'], allow_audio=True)
     if error is not None:
         return None, error
     history = []
@@ -183,7 +188,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
         if stored is None:
             return None, _error_response(f'Previous response not found: {previous}', 404)
         history = list(stored.get('conversation_history', []))
-        chain_root = await asyncio.to_thread(_stored_owner, adapter, stored.get('session_id'))
+        chain_root = await gate.to_thread(_stored_owner, adapter, stored.get('session_id'))
         from gateway.platforms.api_server_authority_runs import continued_session
         stored_session_id, error = await continued_session(adapter, chain_root, request_id)
         if error is not None:
@@ -197,7 +202,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
     if body.get('truncation') == 'auto':
         history = _auto_truncate_response_history(history)
     declared_selected = not stored_session_id and bool(gateway_session_key)
-    session_id = stored_session_id or await asyncio.to_thread(
+    session_id = stored_session_id or await gate.to_thread(
         adapter._declared_conversation_session, gateway_session_key) or str(uuid.uuid4())
     if durable_key and not stored_session_id and not gateway_session_key:
         session_id = 'response-' + hashlib.sha256(f'{scope}\0{key}'.encode()).hexdigest()
@@ -205,16 +210,25 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
         gateway_session_key=gateway_session_key, model_alias=body.get('model'))
     if error is not None:
         return None, error
+    from gateway.platforms.api_server_media_parts import audio_refusal
+    if (refused := await audio_refusal(adapter, messages, lambda: _parse_responses_input(body['input'])[1], route=route,
+            overrides=overrides, session_key=gateway_session_key or session_id, to_thread=gate.to_thread)) is not None:
+        return None, refused  # today's refusal: this model does not take audio
     from gateway.platforms.api_server import _request_relay_metadata
     run_kwargs = dict(user_message=user_message, conversation_history=history,
         ephemeral_system_prompt=instructions, session_id=session_id,
         gateway_session_key=gateway_session_key, bind_declared_conversation=declared_selected,
         **overrides, route=route, relay_metadata=_request_relay_metadata(body))
+    run_kwargs.update(adapter._request_runtime_kwargs(body, route, overrides))
     if stored_session_id and stored_session_id != chain_root:
         run_kwargs['walked_from'] = chain_root  # the chain moved past its swept stored session
     if durable_key:
+        # The durable key pins the label the client is answered with, so retries replay it: the
+        # planned model (never an unhonored echo, #118254), resolved once at acceptance.
+        planned, _ = adapter._planned_response_model(body.get('model', adapter._model_name), route, overrides,
+                                                     session_id=session_id, gateway_session_key=gateway_session_key)
         return await _admit(adapter, durable_key, request_id, request_binding(adapter, request, durable_key),
-                            run_kwargs, body.get('model', adapter._model_name)), None
+                            run_kwargs, planned), None
     if 'walked_from' in run_kwargs:
         await _bind_successor(adapter, session_id, run_kwargs)
     return dict(session_id=session_id, user_message=user_message, conversation_history=history,

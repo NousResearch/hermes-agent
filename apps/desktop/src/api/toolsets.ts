@@ -6,8 +6,9 @@ import type {
   ToolsetInfo,
   ToolsetModelsResponse
 } from '@/types/hermes'
+import type { RealProfileCandidates } from '@/types/real-profile'
 
-import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
+import { capabilityScoped, type ProfileScope } from './client'
 
 // The optional trailing `profile` on every capability fetcher below is the
 // Capabilities view's profile-scope override: it lets the Skills/Tools/MCP
@@ -74,6 +75,8 @@ export interface SelectToolsetProviderResponse {
   provider: string
   /** Present when the selection was scoped to one web capability. */
   capability?: string
+  /** Exactly what the pick wrote (dotted key -> value, null when removed). Absent on older backends. */
+  written?: Record<string, unknown>
   /** Present (true) when a managed Nous row was selected but the Portal
    *  entitlement is missing — the row won't activate until the user signs
    *  in to Nous Portal. */
@@ -128,16 +131,26 @@ export function selectTerminalBackend(
   })
 }
 
-export function getComputerUseStatus(): Promise<ComputerUseStatus> {
-  return hermesApi<ComputerUseStatus>({
-    ...profileScoped(),
+/** Read-only discovery for the real-profile browser/profile picker. Capability-scoped
+ *  like the other Capabilities fetchers, so it reports the browser and profile THAT
+ *  profile's config resolves to — on the gateway that actually launches the browser. */
+export function getBrowserRealProfile(profile?: ProfileScope): Promise<RealProfileCandidates> {
+  return window.hermesDesktop.api<RealProfileCandidates>({
+    ...capabilityScoped(profile),
+    path: '/api/tools/browser/real-profile'
+  })
+}
+
+export function getComputerUseStatus(profile?: ProfileScope): Promise<ComputerUseStatus> {
+  return window.hermesDesktop.api<ComputerUseStatus>({
+    ...capabilityScoped(profile),
     path: '/api/tools/computer-use/status'
   })
 }
 
-export function grantComputerUsePermissions(): Promise<ActionResponse> {
-  return hermesApi<ActionResponse>({
-    ...profileScoped(),
+export function grantComputerUsePermissions(profile?: ProfileScope): Promise<ActionResponse> {
+  return window.hermesDesktop.api<ActionResponse>({
+    ...capabilityScoped(profile),
     path: '/api/tools/computer-use/permissions/grant',
     method: 'POST'
   })

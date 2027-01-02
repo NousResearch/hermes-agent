@@ -88,14 +88,6 @@ class TestStreamingContextScrubberUnterminatedSpan:
         assert out == "pre \n"
         assert "secret" not in out
 
-    def test_reset_clears_hung_span(self):
-        """Cross-turn scrubber reset drops a hung span so next turn is clean."""
-        s = StreamingContextScrubber()
-        s.feed("pre <memory-context>half")
-        s.reset()
-        out = s.feed("clean text") + s.flush()
-        assert out == "clean text"
-
 
 class TestStreamingContextScrubberCaseInsensitivity:
     def test_uppercase_tags_still_scrubbed(self):

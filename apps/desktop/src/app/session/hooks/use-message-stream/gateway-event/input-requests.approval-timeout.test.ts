@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -174,7 +175,10 @@ describe('approval request.cancel', () => {
 
     expect(handleInputRequestEvent(context('answered', updateSessionState))).toBe(true)
     expect($approvalRequests.get()['s1']).toBeUndefined()
-    expect(updateSessionState).not.toHaveBeenCalled()
+    // Only the needs-input mark goes; no line is added to the chat.
+    expect(updateSessionState.mock.calls.map(([, change]) => change({ messages: [] }))).toEqual([
+      { messages: [], needsInput: false }
+    ])
     expect($notifications.get()).toHaveLength(0)
   })
 })

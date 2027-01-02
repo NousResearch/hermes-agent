@@ -204,3 +204,85 @@ async def test_forward_wakes_on_the_completion_frame_instead_of_a_fixed_100ms_po
     assert receipt['status'] == 'terminal'
     assert elapsed < 1.6, elapsed  # woken by the frame, not a late tick
     assert len(calls) <= 5, f'{len(calls)} a2a.forward RPCs for a 1 s turn'
+
+
+@pytest.mark.asyncio
+async def test_forward_to_owner_survives_stalled_loopback_gateway_without_ping_timeout(tmp_path, monkeypatch):
+    """Loopback A2A owner dials must disable client pings so a stalled gateway loop never drops the socket."""
+    import asyncio
+    import queue
+    import threading
+    from websockets.asyncio.client import connect as websocket_connect
+    from websockets.asyncio.server import serve
+    from hermes_cli import gateway_client, gateway_runtime
+    from gateway.session_a2a import forward_to_owner
+
+    ready = queue.Queue()
+    entered = threading.Event()
+    release = threading.Event()
+
+    async def owner(ws):
+        async for raw in ws:
+            request = json.loads(raw)
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError('test did not release stalled gateway')
+            await ws.send(json.dumps({
+                'jsonrpc': '2.0',
+                'id': request['id'],
+                'result': {'status': 'terminal', 'admission_id': 'adm', 'outcome': 'completed'},
+            }))
+
+    async def server_main():
+        async with serve(owner, '127.0.0.1', 0, ping_interval=None, subprotocols=['hermes-gateway-v1']) as server:
+            stopped = asyncio.Event()
+            ready.put((next(iter(server.sockets)).getsockname()[1], asyncio.get_running_loop(), stopped))
+            await stopped.wait()
+
+    worker = threading.Thread(target=lambda: asyncio.run(server_main()), name='a2a-keepalive-server')
+    worker.start()
+    port, loop, stopped = await asyncio.to_thread(ready.get, True, 10)
+
+    def accelerated_connect(*args, **kwargs):
+        kwargs.setdefault('ping_interval', 0.05)
+        kwargs.setdefault('ping_timeout', 0.05)
+        kwargs.setdefault('close_timeout', 0.05)
+        return websocket_connect(*args, **kwargs)
+
+    monkeypatch.setattr('websockets.asyncio.client.connect', accelerated_connect)
+    endpoint = SimpleNamespace(api_origin=f'http://127.0.0.1:{port}')
+    monkeypatch.setattr(gateway_runtime, 'ensure_gateway_runtime',
+                        lambda home: SimpleNamespace(state='ready', endpoint=endpoint, reason_code=None))
+    monkeypatch.setattr(gateway_client, '_session_ticket', lambda home, ep: 'fixture')
+
+    forward_task = None
+    try:
+        async with websocket_connect(
+            f'ws://127.0.0.1:{port}',
+            proxy=None,
+            ping_interval=0.05,
+            ping_timeout=0.05,
+            close_timeout=0.05,
+            subprotocols=['hermes-gateway-v1'],
+        ) as control:
+            forward_task = asyncio.create_task(
+                forward_to_owner(
+                    tmp_path, agent='dev', tenant='', peer='alice', context_id='ctx',
+                    input_id='i1', text='hello', timeout=10,
+                )
+            )
+            assert await asyncio.to_thread(entered.wait, 5)
+            await asyncio.wait_for(control.wait_closed(), 5)
+            assert control.protocol.close_sent.reason == 'keepalive ping timeout'
+            assert not forward_task.done()
+            release.set()
+            receipt = await asyncio.wait_for(forward_task, 5)
+            assert receipt['status'] == 'terminal'
+    finally:
+        release.set()
+        if forward_task is not None:
+            forward_task.cancel()
+            await asyncio.gather(forward_task, return_exceptions=True)
+        loop.call_soon_threadsafe(stopped.set)
+        await asyncio.to_thread(worker.join, 10)
+        assert not worker.is_alive()

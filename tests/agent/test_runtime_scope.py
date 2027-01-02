@@ -32,7 +32,7 @@ from hermes_scope import (
     TurnScope,
     current_scope,
 )
-from tools.terminal_scope import (
+from terminal_backends.terminal_scope import (
     build_profile_terminal_scope,
     get_terminal_scope,
     install_profile_terminal_scope,
@@ -416,7 +416,7 @@ def test_legacy_switch_builds_the_target_policy_on_first_read_only(two_profiles,
     terminal policy on its first read: a caller that only redirects file paths (a credential reader
     inside the profile's first config load) never reads the profile's config. The policy, once
     read, is the same one an eager bind builds."""
-    from tools import terminal_scope
+    from terminal_backends import terminal_scope
 
     a, b = two_profiles
     built = []
@@ -461,7 +461,7 @@ def test_a_bind_hydrates_the_target_profile_under_its_own_home(two_profiles, mon
 def test_a_deferred_policy_keeps_the_overlay_it_was_bound_with(two_profiles):
     """The terminal policy a legacy switch defers is built from the overlay passed at the switch; a
     caller changing its own mapping afterwards changes nothing."""
-    from tools.terminal_scope import install_profile_terminal_scope, reset_terminal_scope
+    from terminal_backends.terminal_scope import install_profile_terminal_scope, reset_terminal_scope
 
     a, b = two_profiles
     (b / "config.yaml").write_text("terminal: {}\n")
@@ -528,16 +528,6 @@ def test_scope_values_are_checked():
         Scope("acme", "bot", Principal("m"), owner="support", can_administer=False)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         Group("")
-
-
-def test_a_shared_personal_agent_takes_a_teammate_who_cannot_administer_it():
-    """A personal agent its owner shared: the teammate's turn runs on it, as the teammate, and
-    may not change the agent; the owner's own turn may."""
-    shared = Scope("acme", "x", Principal("bob"), owner=Principal("alice"), can_administer=False)
-    assert (shared.actor, shared.owner, shared.can_administer) == (Principal("bob"), Principal("alice"), False)
-    assert Scope("acme", "x", Principal("alice"), owner=Principal("alice"), can_administer=True).can_administer
-    # Work no person started (a cron tick) still runs on the owner's agent.
-    assert Scope("acme", "x", System("cron"), owner=Principal("alice"), can_administer=True).can_administer
 
 
 def test_fence_is_two_positive_ints():

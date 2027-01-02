@@ -1,0 +1,25 @@
+name: wet-paint
+repo: https://github.com/percyhendrux123-prog/caution-wet-paint
+sha: "5963ed30203461ebcfda4303fadd0cfd7134ea88"
+subdir: hermes-plugin
+version: "0.1.0"
+title: "Caution: Wet Paint"
+description: "Three tools that run Caution: Wet Paint on your own machine. wet_paint_demo serves marked fictional pages to scripted visitors on a loopback port, then traces a marked fixture and checks the local log. wet_paint_trace compares a text file's word and fictional-fact marks against the logged candidates and reports candidate counts and ambiguity. wet_paint_verify checks the log's hash chain against its local head. A match corroborates a candidate; it does not prove copying, receipt or identity. Disclosure — no hooks; each tool runs the bundled stdlib engine as a child Python process (argument list, no shell, 180 s timeout) and waits for it; the demo's server uses a temporary loopback port and stops before the call returns; writes to <HERMES_HOME>/plugin-data/wet-paint/ (a copy of the engine, a lab folder with a random key, the hash-chained log, sample texts and an evidence-pack draft, and a refusal log that keeps a digest, never the raw value), plus an empty evidence.jsonl.lock file inside a lab folder you name; reads any file whose path is passed to wet_paint_trace (regular UTF-8 file, up to 1 MiB; only match statistics are returned) and a lab folder only when you name one (it must be 0700); makes no network calls beyond loopback, stores no credentials, sends no telemetry and starts no Hermes children."
+maintainer: percyhendrux123-prog
+tier: community
+category: tools
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/percyhendrux123-prog/caution-wet-paint/blob/5963ed30203461ebcfda4303fadd0cfd7134ea88/hermes-plugin/README.md
+readme: true
+platforms: [macos, linux]
+capabilities:
+  provides_tools:
+    - wet_paint_demo
+    - wet_paint_trace
+    - wet_paint_verify
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "The local verifier trusts the local head: someone able to rewrite both the log and its head can pass it. The repository's opt-in witness (timestamp authority or append-only git remote) is not part of this plugin."
+  - "Heavy editing can erase the marks, and several candidates may match the same text."

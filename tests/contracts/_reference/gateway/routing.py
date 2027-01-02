@@ -376,16 +376,17 @@ class InMemoryRoutingRepository:
         return RecoveredPeerSession(session=max(tuple_rows, key=self._recency), has_messages=True)
 
     def session_for_origin(
-        self, *, platform: str, chat_id: str, thread_id: str | None = None, user_id: str | None = None
+        self, *, platform: str, chat_id: str | tuple[str, ...], thread_id: str | None = None, user_id: str | None = None
     ) -> str | None:
-        if not platform or chat_id in (None, ""):
+        chat_ids = [str(c) for c in (chat_id if isinstance(chat_id, tuple) else (chat_id,)) if c not in (None, "")]
+        if not platform or not chat_ids:
             return None
         rows = [
             row
             for row in self._sessions().values()
             if _ascii_lower(_blank(row["source"])) == _ascii_lower(platform)
             and row["session_key"] is not None
-            and row["chat_id"] == str(chat_id)
+            and row["chat_id"] in chat_ids
             and row["ended_at"] is None
             and (thread_id is None or _blank(row["thread_id"]) == str(thread_id))
         ]

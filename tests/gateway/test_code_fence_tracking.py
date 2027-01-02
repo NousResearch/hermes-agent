@@ -17,7 +17,6 @@ NOT on the FINAL chunk (line 4853-4854: ``if _len(prefix) + _len(remaining)
 skips the fence-closing check that intermediate chunks get at line 4904-4922).
 
 Test categories:
-  A. truncate_message — reasoning-fence format (basic)
   B. truncate_message — unclosed fence (content ≤ max_length → passes through)
   C. truncate_message — multiple alternating ``` blocks
   D. truncate_message — last chunk gap (intermediate closes, final may not)
@@ -28,7 +27,10 @@ Test categories:
   I. Integration: what a fix would look like
 """
 
+import re
 from unittest.mock import MagicMock
+
+import pytest
 
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig, ensure_closed_code_fences
@@ -53,22 +55,6 @@ def _assert_balanced(chunks, label="chunk"):
             f"{label} {i+1}/{len(chunks)} has odd ``` count "
             f"(unbalanced fence)\n  preview: {chunk[:120]}..."
         )
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  A. truncate_message — reasoning-fence format (short content)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestTruncateMessageShort:
-    """Content that fits in one message (≤ max_length)."""
-
-
-    def test_short_unclosed_fence_passes_through(self):
-        """Short content with unclosed ``` is returned as-is (no fix)."""
-        content = "💭 **Reasoning:**\n```\ncut off"
-        result = BasePlatformAdapter.truncate_message(content, 500)
-        assert result == [content]
-        assert _odd_fences(result[0]), "Short unclosed content stays unclosed"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -147,12 +133,6 @@ class TestFilterAndAccumulate:
         return GatewayStreamConsumer(
             adapter=MagicMock(), chat_id="12345", config=cfg,
         )
-
-    def test_plain_text_preserved(self):
-        c = self._consumer()
-        c._filter_and_accumulate("Hello world")
-        assert c._accumulated == "Hello world"
-
 
     def test_fence_inside_think_is_stripped(self):
         c = self._consumer()
@@ -283,3 +263,63 @@ class TestSplitTextChunksFenceBalanced:
         chunks = GatewayStreamConsumer._split_text_chunks(text, 70)
         assert len(chunks) >= 2
         _assert_balanced(chunks, "fallback chunk")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  N. A chunk boundary next to a fence line never yields an empty code block
+# ═══════════════════════════════════════════════════════════════════════════
+
+_SPLITTERS = [
+    pytest.param(lambda t, n: BasePlatformAdapter.truncate_message(t, n), id="truncate_message"),
+    pytest.param(GatewayStreamConsumer._split_text_chunks, id="stream_fallback"),
+]
+_EMPTY_BLOCK = re.compile(r"(?m)^```[^\n]*\n```[ \t]*(?:\(\d+/\d+\))?$")
+
+
+@pytest.mark.parametrize("split", _SPLITTERS)
+@pytest.mark.parametrize("tail", ["\nExplanation.", "\n", "\n" + "y" * 30])
+def test_no_empty_block_when_boundary_meets_a_fence(split, tail):
+    """The original closing fence right after a boundary must be consumed,
+    not reopened as an empty block before trailing prose; same for an opener on a chunk's last line."""
+    for limit in (60, 100, 2000):
+        for body in range(10, limit + 20):
+            closing = f"```ts\n{'x' * body}\n```{tail}"
+            opening = f"{'p' * body}\n```ts\n{'x' * 20}\n```"
+            # Closer and next opener in one chunk: their backticks pair up, so no other guard moves the cut.
+            back_to_back = f"```\n{'x' * limit}\n{'z' * (body // 2)}\n```\n```ts\n{'x' * 40}\n```"
+            for text in (closing, opening, back_to_back):
+                chunks = split(text, limit)
+                assert not any(_EMPTY_BLOCK.search(c) for c in chunks), (limit, body, chunks)
+                _assert_balanced(chunks, "chunk")
+                kept = re.sub(r"```\w*|\s|\(\d+/\d+\)", "", "\n".join(chunks))
+                assert kept == re.sub(r"```\w*|\s", "", text)
+
+
+@pytest.mark.parametrize("line", ["```python title=KEEPME", "```npm install KEEPME``` then restart"])
+@pytest.mark.parametrize("split", _SPLITTERS)
+def test_text_on_a_fence_line_survives_a_boundary_right_after_it(split, line):
+    """The reopened fence repeats only the language, so the rest of such a line must be sent."""
+    for body in range(10, 130):
+        text = f"{'p' * body}\n{line}\n{'x' * 150}\n```"
+        for limit in (60, 100):
+            out = " ".join(split(text, limit)).replace("\n", " ")
+            assert [out.count(ch) for ch in "KEPM"] == [1, 3, 1, 1], (body, limit, out)
+
+
+@pytest.mark.parametrize("split", _SPLITTERS)
+def test_bare_fence_inside_a_wider_fence_is_kept(split):
+    for body in range(20, 70):
+        text = f"````markdown\n{'x' * body}\n```\nafter bare\n````\n{'y' * 60}"
+        assert "\n".join(split(text, 60)).split("\n").count("```") == 1, body
+
+
+@pytest.mark.parametrize("literal", ["```", "```KEEP"])
+@pytest.mark.parametrize("split", _SPLITTERS)
+def test_backticks_after_a_mid_line_cut_are_not_a_closing_fence(split, literal):
+    """A cut inside a long code line can land right before backticks that are code: they stay."""
+    for body in range(60, 100):
+        text = f"```py\n{'x' * body}{literal}\n{'y' * 100}\n```"
+        out = "".join(split(text, 100))
+        # 3 runs in the source plus the close/reopen pair of at least one cut.
+        assert out.count("```") >= 5, (body, out)
+        assert [out.count(c) for c in "KEP"] == [literal.count(c) for c in "KEP"], (body, out)

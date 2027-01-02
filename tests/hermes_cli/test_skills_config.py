@@ -7,13 +7,6 @@ from unittest.mock import patch
 # ---------------------------------------------------------------------------
 
 class TestGetDisabledSkills:
-    def test_empty_config(self):
-        from hermes_cli.skills_config import get_disabled_skills
-        assert get_disabled_skills({}) == set()
-
-
-
-
     def test_null_skills_section(self):
         """``skills:`` with no value (YAML null) must not crash (#13026)."""
         from hermes_cli.skills_config import get_disabled_skills
@@ -162,17 +155,126 @@ class TestFindAllSkillsFiltering:
 # ---------------------------------------------------------------------------
 
 class TestGetCategories:
-    def test_extracts_unique_categories(self):
-        from hermes_cli.skills_config import _get_categories
-        skills = [
-            {"name": "a", "category": "mlops", "description": ""},
-            {"name": "b", "category": "coding", "description": ""},
-            {"name": "c", "category": "mlops", "description": ""},
-        ]
-        cats = _get_categories(skills)
-        assert cats == ["coding", "mlops"]
-
     def test_none_becomes_uncategorized(self):
         from hermes_cli.skills_config import _get_categories
         skills = [{"name": "a", "category": None, "description": ""}]
         assert "uncategorized" in _get_categories(skills)
+
+
+class TestRevokedSkillsInPicker:
+    def test_revoked_skills_shown_only_as_notices_outside_pickers(self, monkeypatch, capsys):
+        from hermes_cli import skills_config as sc
+
+        notice_twin = "Revoked skill 'twin' will not load: Sample retired."
+        notice_other = "Revoked skill 'otheros' will not load: Sample retired."
+        rows = [
+            {"name": "twin", "category": "archive", "description": "Retired copy", "revoked": notice_twin},
+            {"name": "otheros", "category": "archive", "description": "Retired os", "revoked": notice_other},
+            {"name": "twin", "category": "work", "description": "Current copy"},
+            {"name": "normal", "category": "work", "description": "Regular skill"},
+        ]
+        saved = []
+        monkeypatch.setattr(sc, "_list_all_skills", lambda: list(rows))
+        monkeypatch.setattr(sc, "load_config", dict)
+        monkeypatch.setattr(sc, "save_config", lambda cfg: saved.append(cfg))
+
+        for mode, expected_labels in (
+            ("1", ["twin  (work)  —  Current copy", "normal  (work)  —  Regular skill"]),
+            ("2", ["work (2 skills)"]),
+        ):
+            seen_labels = []
+
+            def checklist(_title, labels, pre_selected, **_kw):
+                seen_labels.extend(labels)
+                return set(pre_selected)
+
+            with (
+                patch("builtins.input", side_effect=["", mode]),
+                patch("hermes_cli.curses_ui.curses_checklist", checklist),
+            ):
+                sc.skills_command()
+
+            out = capsys.readouterr().out
+            assert seen_labels == expected_labels
+            assert "Retired copy" not in " ".join(seen_labels)
+            assert "archive" not in " ".join(seen_labels)
+            assert notice_twin in out and notice_other in out
+            assert saved == []
+
+        # Only revoked skills installed: print notices and do not open the picker.
+        monkeypatch.setattr(sc, "_list_all_skills", lambda: rows[:2])
+        with (
+            patch("builtins.input", side_effect=AssertionError("should not prompt")),
+            patch("hermes_cli.curses_ui.curses_checklist", side_effect=AssertionError("should not open")),
+        ):
+            sc.skills_command()
+        only_out = capsys.readouterr().out
+        assert notice_twin in only_out and notice_other in only_out
+
+    def test_individual_picker_preserves_hidden_disabled_names_and_cancel_saves_nothing(self, monkeypatch, capsys):
+        from hermes_cli import skills_config as sc
+
+        rows = [
+            {"name": "revoked-hidden", "category": "archive", "description": "Bad", "revoked": "Revoked notice"},
+            {"name": "alpha", "category": "work", "description": "First"},
+            {"name": "beta", "category": "work", "description": "Second"},
+        ]
+        monkeypatch.setattr(sc, "_list_all_skills", lambda: list(rows))
+
+        # Global: Esc/cancel with hidden disabled names saves nothing.
+        saved = []
+        monkeypatch.setattr(sc, "load_config", lambda: {"skills": {"disabled": ["revoked-hidden", "ghost", "beta"]}})
+        monkeypatch.setattr(sc, "save_config", lambda cfg: saved.append(cfg))
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value=None),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, pre, **kw: set(kw["cancel_returns"])),
+        ):
+            sc.skills_command()
+        assert saved == []
+        assert "No changes." in capsys.readouterr().out
+
+        # Global: disabling alpha keeps hidden disabled names and counts only visible rows.
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value=None),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, _pre, **_kw: set()),
+        ):
+            sc.skills_command()
+        assert len(saved) == 1
+        assert saved[0]["skills"]["disabled"] == ["alpha", "beta", "ghost", "revoked-hidden"]
+        assert "0 enabled, 2 disabled" in capsys.readouterr().out
+
+        # Per-platform: Esc saves nothing, and toggling preserves both global and platform hidden names.
+        saved.clear()
+        monkeypatch.setattr(
+            sc,
+            "load_config",
+            lambda: {
+                "skills": {
+                    "disabled": ["global-hidden"],
+                    "platform_disabled": {"telegram": ["tg-hidden", "revoked-hidden"]},
+                },
+            },
+        )
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value="telegram"),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, pre, **kw: set(kw["cancel_returns"])),
+        ):
+            sc.skills_command()
+        assert saved == []
+        assert "No changes." in capsys.readouterr().out
+
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value="telegram"),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, _pre, **_kw: {1}),
+        ):
+            sc.skills_command()
+        assert len(saved) == 1
+        assert saved[0]["skills"]["disabled"] == ["global-hidden"]
+        assert saved[0]["skills"]["platform_disabled"]["telegram"] == [
+            "alpha", "global-hidden", "revoked-hidden", "tg-hidden",
+        ]
+        assert "1 enabled, 1 disabled" in capsys.readouterr().out

@@ -71,7 +71,7 @@ def _compressor_blocked(agent: Any) -> Optional[str]:
 
 
 def _rough_tokens(agent: Any, messages: Optional[list] = None) -> int:
-    from agent.conversation_compression_manual import estimate_request_tokens
+    from agent.compaction.modes.manual import estimate_request_tokens
 
     return estimate_request_tokens(agent, list(getattr(agent, "_session_messages", None) or ())
                                    if messages is None else messages)
@@ -97,11 +97,8 @@ def _compaction_baseline(agent: Any) -> int:
 def _grew_enough(agent: Any) -> bool:
     """Growth guard: a chat that stays large after compacting must gain a floor's worth of new
     content (the compressor's post-compaction target) before it is summarised again."""
-    compressor = agent.context_compressor
-    try:
-        floor = int(compressor.threshold_tokens * compressor.summary_target_ratio)
-    except (AttributeError, TypeError, ValueError):
-        floor = 0
+    from agent.compaction.route_plan import summary_floor_tokens
+    floor = summary_floor_tokens(agent.context_compressor)
     baseline = _compaction_baseline(agent)
     return baseline <= 0 or _rough_tokens(agent) > baseline + floor
 
@@ -130,7 +127,7 @@ def _window_gate(agent: Any, spent: _Spent, now: float) -> Optional[str]:
     if window is None or window.confidence not in (PROVEN, DECLARED):
         return "window_not_proven"
     # No warmth check: the summary is a fresh auxiliary request, not a replay of the cached prefix, so
-    # a cold prefix costs it nothing extra (and the gateway's 300 s housekeeping lands past the 5/6 mark).
+    # a scan that lands just past the entry's end still compacts before the user's next message.
     if context_witness(agent) != spent.witness:
         return "context_changed"
     return None

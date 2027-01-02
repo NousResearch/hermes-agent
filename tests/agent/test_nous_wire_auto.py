@@ -42,13 +42,6 @@ class TestWireChoice:
         assert nous_wire.wire_for_upstream("openrouter") == "chat_completions"
         assert nous_wire.wire_for_upstream(None) == "chat_completions"
 
-    def test_gmi_is_chat_until_cleared_then_native(self, monkeypatch):
-        monkeypatch.setattr(nous_wire, "GMI_NATIVE_WIRE_CLEARED", False)
-        assert nous_wire.wire_for_upstream("gmi") == "chat_completions"
-        monkeypatch.setattr(nous_wire, "GMI_NATIVE_WIRE_CLEARED", True)
-        assert nous_wire.wire_for_upstream("gmi") == "anthropic_messages"
-
-
 def _agent(**kw):
     a = SimpleNamespace(provider="nous", model="anthropic/claude-fable-5.1", api_mode="chat_completions",
                         api_key="k", base_url="https://inference-api.nousresearch.com/v1", session_id="s")

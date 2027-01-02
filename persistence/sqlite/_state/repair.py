@@ -127,9 +127,11 @@ def _open_lock_file(db_path: Path, suffix: str, what: str, tail: str):
 
 
 def _msvcrt_lock(handle, flag_name: str) -> None:
+    if sys.platform != "win32":
+        return
     import msvcrt
     handle.seek(0)
-    msvcrt.locking(handle.fileno(), getattr(msvcrt, flag_name), 1)  # type: ignore[attr-defined]
+    msvcrt.locking(handle.fileno(), getattr(msvcrt, flag_name), 1)
 
 
 def _try_lock_nonblocking(handle) -> None:
@@ -771,6 +773,8 @@ class _ProbeFailure(str):
     """A ``_db_opens_cleanly`` reason raised by SQLite, keeping its result code so a caller probing a disposable
     copy can tell the copy's file failures from the store's state."""
 
+    sqlite_errorcode: int
+
     def __new__(cls, text: str, exc: BaseException):
         reason = super().__new__(cls, text)
         reason.sqlite_errorcode = getattr(exc, "sqlite_errorcode", 0)
@@ -824,6 +828,78 @@ def _retired_cjk_snapshot_health(db_path: Path, conn: sqlite3.Connection) -> Opt
     return reason
 
 
+# Integrity checks hold a phase-owned startup-watchdog lease renewed from a SQLite progress handler, so a full scan
+# of a multi-GB store is not killed mid-walk. Without a deadline the handler always returns 0 so it never aborts the
+# check, and the verdicts stay fail-closed. With a deadline the handler returns non-zero once it passes, so SQLite
+# aborts the scan and the caller can bound a pathological store.
+_INTEGRITY_CHECK_LEASE_S = 900.0
+# VM instructions between progress-handler invocations; each invocation is a
+# monotonic-clock compare, renewing at most every _INTEGRITY_CHECK_LEASE_RENEW_S.
+_INTEGRITY_CHECK_PROGRESS_OPS = 100_000
+_INTEGRITY_CHECK_LEASE_RENEW_S = 60.0
+_REPAIR_INTEGRITY_CHECK_LEASE_PHASE = "state_db_repair_integrity_check"
+
+
+def _install_integrity_check_lease(conn: sqlite3.Connection, *, phase: str,
+                                   deadline_at: Optional[float] = None) -> None:
+    """Claim *phase*'s integrity-check lease and renew it from a SQLite progress handler.
+
+    ``report_startup_progress`` is a no-op when no watchdog is armed and never raises.
+    Without ``deadline_at`` the handler always returns 0: it must never abort the verdict
+    PRAGMA. With ``deadline_at`` (a ``time.monotonic`` timestamp) it returns non-zero once
+    that instant is reached, so SQLite raises ``OperationalError: interrupted`` and the
+    caller can bound the scan. Synchronous by design: no checker worker thread can outlive
+    the check. The caller clears the handler with ``conn.set_progress_handler(None, 0)``.
+    """
+    # Looked up per call so a test's patched hermes_startup_watchdog.report_startup_progress is seen.
+    from hermes_startup_watchdog import report_startup_progress as renew
+
+    renew(_INTEGRITY_CHECK_LEASE_S, phase=phase)
+    last_renew = time.monotonic()
+
+    def _on_progress() -> int:
+        nonlocal last_renew
+        now = time.monotonic()
+        if now - last_renew >= _INTEGRITY_CHECK_LEASE_RENEW_S:
+            last_renew = now
+            renew(_INTEGRITY_CHECK_LEASE_S, phase=phase)
+        if deadline_at is not None and now >= deadline_at:
+            return 1
+        return 0
+
+    conn.set_progress_handler(_on_progress, _INTEGRITY_CHECK_PROGRESS_OPS)
+
+
+@contextlib.contextmanager
+def _integrity_check_lease(conn: sqlite3.Connection, *, phase: str,
+                           deadline_at: Optional[float] = None):
+    """Hold and renew *phase*'s startup-watchdog lease across a SQLite integrity scan.
+
+    SQLite's ``PRAGMA integrity_check`` can walk thousands of B-tree pages inside one ``OP_IntegrityCk``
+    opcode without invoking the progress handler. A daemon heartbeat thread therefore renews the lease
+    independently of SQLite callbacks, while the progress handler remains installed for ``deadline_at``
+    interruption and is cleared in ``finally`` alongside stopping the heartbeat thread.
+    """
+    from hermes_startup_watchdog import report_startup_progress as renew
+
+    _install_integrity_check_lease(conn, phase=phase, deadline_at=deadline_at)
+    stop = threading.Event()
+    interval = max(0.005, float(_INTEGRITY_CHECK_LEASE_RENEW_S))
+
+    def _heartbeat() -> None:
+        while not stop.wait(interval):
+            renew(_INTEGRITY_CHECK_LEASE_S, phase=phase)
+
+    thread = threading.Thread(target=_heartbeat, name=f"sqlite-lease-{phase}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+        conn.set_progress_handler(None, 0)
+
+
 def _db_opens_cleanly(db_path: Path) -> Optional[str]:
     """Probe a DB on a fresh connection. Returns None if healthy, else a reason.
 
@@ -846,7 +922,8 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
             # Retirement must not hold the live write lock across a full integrity scan.
             if retired_cjk_index_present(conn.cursor()):
                 return _retired_cjk_snapshot_health(db_path, conn)
-            rows = conn.execute("PRAGMA integrity_check").fetchall()
+            with _integrity_check_lease(conn, phase=_REPAIR_INTEGRITY_CHECK_LEASE_PHASE):
+                rows = conn.execute("PRAGMA integrity_check").fetchall()
             problems = [str(r[0]) for r in rows if r and str(r[0]).lower() != "ok"]
             if problems:
                 return "; ".join(problems[:3])
@@ -861,8 +938,10 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
                     # Builds without fts5/trigram raise "no such module|tokenizer"; calling that corruption would
                     # send the DB into repair, whose final fallback deletes messages_fts%. "no such table/column" =
                     # not built yet.
-                    benign = _is_fts5_unavailable_error(exc) or _schema_not_built(exc)
-                    if not (isinstance(exc, sqlite3.OperationalError) and benign):
+                    if not (
+                        isinstance(exc, sqlite3.OperationalError)
+                        and (_is_fts5_unavailable_error(exc) or _schema_not_built(exc))
+                    ):
                         # This is the corruption class #66724 actually wants caught: partial shadow-table
                         # damage where MATCH / snippet / rank queries raise DatabaseError("database disk
                         # image is malformed") while reads of the FTS5 table itself parse fine.
@@ -945,16 +1024,6 @@ def repair_state_db_schema(db_path: Path, *, backup: bool = True) -> dict[str, A
     if not db_path.exists():
         report["error"] = f"{db_path} does not exist"
         return report
-    # Cross-restart cap: the in-memory claim bounds one process, but unhealable b-tree damage used to re-run
-    # surgery + a fresh backup on EVERY restart.
-    # Cross-restart attempt cap (#86747): the in-memory claim bounds one process, but a corruption class the
-    # strategies below cannot heal (b-tree page damage) previously re-ran the whole surgery — and took a
-    # fresh multi-hundred-MB forensic backup — on EVERY restart, forever. After
-    # _MAX_PERSISTENT_REPAIR_ATTEMPTS failures against the same damaged file, stop retrying and surface a
-    # terminal, actionable error.
-    if _persistent_repair_attempts_exhausted(db_path):
-        return _repair_skip(report, "skipped", _persistent_repair_exhausted_error(db_path))
-
     with _cross_process_repair_lock(db_path) as holding_lock:
         if not holding_lock:
             # Another process holds the lock (or the lock file was unopenable); it may have healed the file
@@ -967,8 +1036,8 @@ def repair_state_db_schema(db_path: Path, *, backup: bool = True) -> dict[str, A
             return report
 
         result = report
-        # Recheck exhaustion after acquisition: a queued repairer can have recorded the final failure while
-        # this process waited.
+        # Check the latest ledger under the lock: even opening state.db to fingerprint it before
+        # acquisition would make us look like a foreign writer to the active repairer.
         if _persistent_repair_attempts_exhausted(db_path):
             _repair_skip(report, "skipped", _persistent_repair_exhausted_error(db_path))
         # WAL-holder preflight: fail closed for active readers before a backup is taken. Not the race defence — the

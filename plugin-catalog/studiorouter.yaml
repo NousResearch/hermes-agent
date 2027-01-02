@@ -1,0 +1,17 @@
+name: studiorouter
+title: Studio Router
+repo: https://github.com/studiorouter/hermes
+sha: 616dab4b4b71b7fcc78934d7a0542da57e446cd8
+subdir: connection
+version: "1.0.0"
+maintainer: studiorouter
+tier: community
+category: tools
+requires_hermes: ">=1.0.6"
+docs_url: https://studiorouter.com/agents/hermes-agent
+description: "Generate and edit videos, images and audio with models from multiple providers through one Studio Router account, with prices before you generate, projects and your earlier media. Connects to Studio Router's hosted MCP server with browser sign-in and adds one skill; settings and text only, no code. Generations use prepaid Studio Router credit. Prompts, settings, links and the files you ask to use go to api.studiorouter.com and on to the provider that runs the model. Disclosure — Prompts, settings, links and files you choose go to api.studiorouter.com and on to the provider running the model. Generations spend prepaid credit; Hermes asks before each tool call unless you remember the approval or bypass approvals. Hosted tools can change outside this commit and may also delete media, create top-up links and send feedback to the vendor. Hermes stores the browser sign-in."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -340,3 +340,82 @@ def test_an_earlier_runs_live_pid_does_not_hide_the_current_dead_run(board):
     board.event("t_ghost", run - 1, "spawned", {"pid": os.getpid()}, NOW - 100_000)
     board.conn.commit()
     assert [d.kind for d in board.diagnostics("t_ghost") if d.kind == "stale_running"] == ["stale_running"]
+
+
+def test_started_owner_admission_without_worker_pid_holds_claim_until_settled(board):
+    """A live owner actively executing a started admission with no recorded submitter PID must
+    never be reclaimed on TTL expiry, then releases once the owner settles the admission."""
+    board.dead_attempt(
+        "t_nopid_live",
+        record_worker_pid=False,
+        owner_pid=os.getpid(),
+        owner_birth=worker_birth(psutil.Process()),
+        admission=("started", None),
+    )
+    assert owner_reclaim_paused(board.conn, "t_nopid_live") is True
+    assert owner_reclaim_blocked(board.conn, "t_nopid_live") is True
+    assert kb.release_stale_claims(board.conn) == 0
+    assert kbd.detect_stale_running(board.conn, stale_timeout_seconds=1) == []
+    assert board.state("t_nopid_live")["status"] == "running"
+
+    raw_holder(board.store)._execute_write(
+        lambda conn: conn.execute(
+            "UPDATE session_admissions SET status = 'terminal', outcome = 'interrupted' "
+            "WHERE request_id = ?",
+            ('kanban:["default","t_nopid_live",1]',),
+        )
+    )
+    assert kb.release_stale_claims(board.conn) == 1
+    assert board.state("t_nopid_live")["status"] == "ready"
+
+
+def _dies(board, tid, *, stalled=True, admitted=False):
+    from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
+
+    log = kb.worker_log_path(tid)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    offset = log.stat().st_size if log.exists() else 0
+    with log.open("a", encoding="utf-8") as out:
+        out.write(f"{KANBAN_WORKER_EXIT_TRAILER}{kanban_owner_recovery.HOST_STALL_EXIT_CODE}\n" if stalled else "")
+    board.conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
+    run = board.dead_attempt(tid, admission=("terminal", "interrupted") if admitted else None)
+    board.conn.execute("UPDATE task_events SET payload = json_set(payload, '$.log_offset', ?) "
+                       "WHERE run_id = ? AND kind = 'spawned'", (offset, run))
+    if not admitted:
+        board.conn.execute("DELETE FROM task_events WHERE run_id = ? AND kind = 'owner_admitted'", (run,))
+
+
+def test_a_host_stall_costs_a_retry_only_once_the_gateway_admitted_the_card(board):
+    """Three cards stall in one tick, twice. None was admitted, so none is blocked and the respawn waits
+    its cooldown. The same exit after the gateway admitted the card, or a later run that left no exit of
+    its own, is an ordinary counted crash."""
+    cards = ["t_one", "t_two", "t_three"]
+    for _ in range(2):
+        for tid in cards:
+            _dies(board, tid)
+        assert sorted(kbd.detect_crashed_workers(board.conn)) == sorted(cards)
+    for tid in cards:
+        assert (board.state(tid)["status"], board.state(tid)["consecutive_failures"]) == ("ready", 0)
+        assert kbd.check_respawn_guard(board.conn, tid) == "infrastructure_cooldown"
+
+    _dies(board, "t_admitted", admitted=True)
+    _dies(board, "t_one", stalled=False)
+    assert sorted(kbd.detect_crashed_workers(board.conn)) == ["t_admitted", "t_one"]
+    assert [board.state(tid)["consecutive_failures"] for tid in ("t_admitted", "t_one")] == [1, 1]
+
+
+def test_a_gateway_that_never_comes_back_ends_in_a_blocked_card(board):
+    """Six stalls in a row are free and the seventh counts, so the default limit of two blocks the card at
+    the fourteenth, with a reason that names the gateway. Every retry waits the cooldown, the counted one too."""
+    failures = []
+    while len(failures) < 20:
+        _dies(board, "t_dead")
+        board.conn.execute("UPDATE tasks SET consecutive_failures = ? WHERE id = 't_dead'", (sum(failures[-1:]),))
+        assert kbd.detect_crashed_workers(board.conn) == ["t_dead"]
+        card = board.state("t_dead")
+        failures.append(card["consecutive_failures"])
+        if card["status"] == "blocked":
+            break
+        assert kbd.check_respawn_guard(board.conn, "t_dead") == "infrastructure_cooldown"
+    assert failures == [0] * 6 + [1] * 7 + [2]
+    assert "the gateway did not answer 7 attempts in a row" in card["last_failure_error"]

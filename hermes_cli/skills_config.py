@@ -102,7 +102,9 @@ def _toggle_by_category(skills: list[dict], disabled: set[str]) -> set[str]:
     chosen = curses_checklist("Categories — toggle entire categories",
                               cat_labels, pre_selected, cancel_returns=pre_selected)
     new_disabled = set(disabled)
-    for i, names in enumerate(cat_skills):
+    # A checked category can still contain individually disabled skills.
+    for i in chosen ^ pre_selected:
+        names = cat_skills[i]
         if i in chosen:
             new_disabled -= names  # category enabled → remove from disabled
         else:

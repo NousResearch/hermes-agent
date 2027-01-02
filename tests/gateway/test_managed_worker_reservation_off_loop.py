@@ -34,7 +34,7 @@ for line in sys.stdin.buffer:
     elif frame == {'type': 'finish'}:
         break
 """
-HOLD_S = 3.0
+HOLD_S = 4.0
 
 
 @pytest.mark.platforms("linux")

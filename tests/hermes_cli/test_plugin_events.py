@@ -77,7 +77,9 @@ def test_broadcast_from_a_turn_isolation_child_reaches_the_parent_gateways_clien
     assert not any(isinstance(t, compute_host._HostTransport) for t in list(server._live_transports))
 
     piped = [json.loads(line) for line in child_stdout.getvalue().splitlines()]
-    relayed = [f for f in piped if f.get("type") == "rpc"]
+    # The process-wide change watcher, once any earlier test started it, broadcasts to this child too.
+    relayed = [f for f in piped if f.get("type") == "rpc"
+               and f["message"]["params"]["type"].startswith("plugin.")]
     assert len(relayed) == 1 and relayed[0]["sid"] == ""
 
     # Parent side: the supervisor hands the child's frame to the bridge, which must broadcast it.

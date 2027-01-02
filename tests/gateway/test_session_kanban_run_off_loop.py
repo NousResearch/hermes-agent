@@ -9,7 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-HOLD_S = 3.0
+HOLD_S = 4.0
 
 
 def test_run_task_kanban_write_never_blocks_the_loop(tmp_path, monkeypatch):

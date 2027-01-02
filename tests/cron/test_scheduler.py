@@ -1737,7 +1737,7 @@ class TestDeliverResultTimeoutCancelsFuture:
     and kills it — these tests drive a real loop for that reason.
     """
 
-    def _deliver(self, monkeypatch, adapter, loop):
+    def _deliver(self, monkeypatch, adapter, loop, confirm_timeout=0.3):
         from cron import scheduler_delivery
         from gateway.config import Platform
 
@@ -1745,7 +1745,7 @@ class TestDeliverResultTimeoutCancelsFuture:
         pconfig.enabled = True
         mock_cfg = MagicMock()
         mock_cfg.platforms = {Platform.TELEGRAM: pconfig}
-        monkeypatch.setattr(scheduler_delivery, "_LIVE_SEND_CONFIRM_TIMEOUT_SECS", 0.3)
+        monkeypatch.setattr(scheduler_delivery, "_LIVE_SEND_CONFIRM_TIMEOUT_SECS", confirm_timeout)
         job = {"id": "timeout-job", "deliver": "origin", "origin": {"platform": "telegram", "chat_id": "123"}}
         standalone_send = AsyncMock(return_value={"success": True})
         with patch("gateway.config.load_gateway_config", return_value=mock_cfg), \
@@ -1755,25 +1755,26 @@ class TestDeliverResultTimeoutCancelsFuture:
         return result, standalone_send
 
     def test_in_flight_send_outlasting_the_wait_keeps_running_and_is_not_duplicated(self, monkeypatch):
-        import asyncio
-        import threading
-        import time
+        import asyncio, threading
 
         loop = asyncio.new_event_loop()
         threading.Thread(target=loop.run_forever, daemon=True).start()
         events = []
+        wait_over, finished = asyncio.Event(), threading.Event()
 
         async def slow_send(chat_id, content, **_kw):
             events.append("started")
-            await asyncio.sleep(0.6)  # outlasts the 0.3s confirmation wait
+            await wait_over.wait()  # outlasts the confirmation wait, however slow the runner
             events.append("finished")
+            finished.set()
             return MagicMock(success=True, message_id="m1", raw_response=None)
 
         adapter = MagicMock()
         adapter.send = slow_send
         try:
-            result, standalone_send = self._deliver(monkeypatch, adapter, loop)
-            time.sleep(0.6)
+            result, standalone_send = self._deliver(monkeypatch, adapter, loop, confirm_timeout=2.0)
+            loop.call_soon_threadsafe(wait_over.set)
+            finished.wait(30)  # a cancelled send never gets here: the assertion below names it
         finally:
             loop.call_soon_threadsafe(loop.stop)
         assert result is None, f"expected the in-flight send to count as delivered, got {result!r}"
@@ -1781,9 +1782,7 @@ class TestDeliverResultTimeoutCancelsFuture:
         assert events == ["started", "finished"], "the in-flight send must not be cancelled mid-way"
 
     def test_send_that_never_started_falls_back_to_standalone(self, monkeypatch):
-        import asyncio
-        import threading
-        import time
+        import asyncio, threading, time
 
         loop = asyncio.new_event_loop()
         threading.Thread(target=loop.run_forever, daemon=True).start()

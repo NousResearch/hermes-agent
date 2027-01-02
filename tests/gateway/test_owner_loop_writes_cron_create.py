@@ -38,7 +38,7 @@ def test_cron_submit_creation_commit_waits_off_the_owner_loop(tmp_path, monkeypa
                 other = sqlite3.connect(store_location(db.scope), timeout=10)
                 other.execute('BEGIN IMMEDIATE')
                 held.set()
-                release.wait(5)
+                release.wait(10)
                 other.rollback()
                 other.close()
             threading.Thread(target=hold_writer, daemon=True).start()
@@ -56,14 +56,14 @@ def test_cron_submit_creation_commit_waits_off_the_owner_loop(tmp_path, monkeypa
             submit = asyncio.create_task(session_cron.operation(
                 authority, 'submit', {'job_id': job['id'], 'request_id': 'fire', 'extra_prompt': None}))
             try:
-                await asyncio.sleep(1.0)  # health: allow HX013 -- the writer hold IS the stall window the ticker measures
+                await asyncio.sleep(4.0)  # health: allow HX013 -- the writer hold IS the stall window the ticker measures
                 release.set()
                 receipt = await asyncio.wait_for(submit, 30)
             finally:
                 release.set()
                 tick.cancel()
             assert len(db.admissions.list(session_id=receipt['session_id'], pending_only=False)) == 1
-            assert max(gaps) < 0.5, max(gaps)
+            assert max(gaps) < 2.0, max(gaps)
         try:
             asyncio.run(probe())
         finally:

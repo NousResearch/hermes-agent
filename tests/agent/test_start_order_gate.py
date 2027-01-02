@@ -28,6 +28,10 @@ def _make_agent(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
     monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "")
     import run_agent as _ra
+    from hermes_cli.plugins import discover_plugins
+    # A running agent has loaded its plugins. Left to the first tool call, the load is billed to
+    # the short batch deadlines below.
+    discover_plugins()
 
     class _Stub:
         _interrupt_requested = False
@@ -140,7 +144,7 @@ def test_wedged_dispatch_does_not_starve_later_tools(monkeypatch):
 
     agent = _make_agent(monkeypatch)
     monkeypatch.setattr(te, "_START_ORDER_GATE_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(te, "_resolve_concurrent_tool_timeout", lambda: 2.5)
+    monkeypatch.setattr(te, "_resolve_concurrent_tool_timeout", lambda: 6.0)
 
     dispatched: list = []
     stop = threading.Event()
@@ -179,7 +183,7 @@ def test_gate_timeout_stays_under_the_batch_deadline(monkeypatch):
     import agent.tool_executor as te
 
     agent = _make_agent(monkeypatch)
-    monkeypatch.setattr(te, "_resolve_concurrent_tool_timeout", lambda: 2.0)
+    monkeypatch.setattr(te, "_resolve_concurrent_tool_timeout", lambda: 6.0)
 
     dispatched: list = []
     stop = threading.Event()

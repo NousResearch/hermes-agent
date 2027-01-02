@@ -15,7 +15,7 @@ Starting January 31, 2027, plugin catalog CI rejects Python plugins that do not 
 
 The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Hermes Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
 
-Use `hermes_sdk.API_VERSION` (`"0.1.0-beta"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
+Use `hermes_sdk.API_VERSION` (`"0.1.1-beta"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
 
 ## Put one tool in a package
 
@@ -43,6 +43,8 @@ def attach_note(ctx: ToolCall, text: str) -> str:
 ```
 
 The model supplies `text`. Hermes supplies `ctx` and rejects a model argument named `ctx`. A tool that needs no session or services can omit `ctx` entirely. Strings pass through unchanged. Return a JSON-compatible object for structured output.
+
+Starting with SDK `0.1.1-beta`, a tool can return the native multimodal envelope used by Hermes tools, with `_multimodal: True`, a `content` list of text and image URL parts, and a `text_summary` fallback. Hermes preserves the envelope for its normal image routing instead of serializing the image data as text.
 
 Append this hook to the same file:
 

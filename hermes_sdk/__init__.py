@@ -70,7 +70,7 @@ from .services import (
     StateService,
 )
 
-API_VERSION: str = "0.1.0-beta"
+API_VERSION: str = "0.1.1-beta"
 """Version of the Python plugin API, independent of the Hermes release and plugin manifest version."""
 
 __all__ = [

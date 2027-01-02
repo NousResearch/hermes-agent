@@ -18,7 +18,7 @@ Version of the Python plugin API, independent of the Hermes release and plugin m
 `from hermes_sdk import API_VERSION`
 
 ```python
-API_VERSION: str = '0.1.0-beta'
+API_VERSION: str = '0.1.1-beta'
 ```
 
 ## HookContext [#hook-context]

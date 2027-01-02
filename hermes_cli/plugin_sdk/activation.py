@@ -119,15 +119,16 @@ class Activation:
             is_disposed=self._is_disposed,
         )
 
-    def tool_handler(self, tool: "Tool") -> Callable[..., str]:
+    def tool_handler(self, tool: "Tool") -> Callable[..., str | dict]:
         from hermes_sdk import ToolCall, ToolError
         from hermes_sdk.tools import ArgumentError
+        from session_rules.turns import _is_multimodal_tool_result
         from tools.registry import tool_error
 
         def handle(
             args: dict[str, object], session_id: str = "", task_id: str | None = None,
             conversation_id: str | None = None, user_task: str | None = None,
-        ) -> str:
+        ) -> str | dict:
             try:
                 values = tool.parse(args)
             except ArgumentError as refusal:
@@ -154,7 +155,11 @@ class Activation:
                     if detail_key != "error":
                         payload[detail_key] = detail_value
                 return json.dumps(payload, allow_nan=False, ensure_ascii=False)
-            return json.dumps(result, allow_nan=False, ensure_ascii=False)
+            encoded = json.dumps(result, allow_nan=False, ensure_ascii=False)
+            if _is_multimodal_tool_result(result):
+                # Keep the registry's native image envelope instead of sending its base64 as text.
+                return result
+            return encoded
 
         return handle
 

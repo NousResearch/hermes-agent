@@ -1,0 +1,24 @@
+name: hermes-excel-sidecar
+title: Hermes for Excel
+repo: https://github.com/lEWFkRAD/hermes-excel-sidecar
+sha: c6a244149767cf882c770732394037323096220e
+version: "0.2.0"
+description: "A Hermes side panel in Excel for Windows: it reads cells you ask about, writes tables and formulas into the cells you name, leaves neighbouring cells alone, refuses to put values over existing formulas unless asked, and re-reads the sheet after each write. Disclosure — workbook cells, sheet names and attached files are sent to the model your Hermes uses. While the gateway runs, the plugin keeps a token-authenticated listener on 127.0.0.1:8794. Nothing outside Hermes changes until you run `hermes excel-sidecar install`. That command installs Node.js with winget if it is missing, runs two pinned Microsoft npm tools, adds a localhost certificate authority to your Windows user's trusted roots, registers the add-in with Office, adds a logon Scheduled Task that keeps a second token-authenticated listener on 127.0.0.1:8788 (or the next free port), and restarts the gateway. `hermes excel-sidecar rollback` undoes this except for the certificate authority, which other Office add-ins may share. The pane loads Office.js from Microsoft. No telemetry, no self-updater, no Hermes core changes."
+maintainer: lEWFkRAD
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/lEWFkRAD/hermes-excel-sidecar#readme
+readme: true
+platforms: [windows]
+known_issues:
+  - "This version was tested with a real gateway and simulated sheets, not in desktop Excel. Try it on a copy of a workbook first."
+  - "Rollback leaves the localhost certificate authority trusted. Remove it with: npx office-addin-dev-certs@2.0.10 uninstall"
+  - "PDF, Office and image attachments need a separate Docling service. Text and CSV files work without it."
+capabilities:
+  provides_tools:
+    - excel_response
+  provides_hooks: []
+  provides_middleware:
+    - llm_request
+  requires_env: []

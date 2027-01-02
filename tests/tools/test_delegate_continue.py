@@ -690,3 +690,78 @@ def test_schema_retry_preserves_partial_answer_or_explicit_stop(blocked):
     assert outcome.valid is False and outcome.errors
     assert outcome.retries == (0 if blocked else 1)
     assert result["api_calls"] == 1 + outcome.retries
+
+
+@pytest.fixture
+def full_pool(monkeypatch):
+    """One background slot, held by another chat's unit until the returned event is set."""
+    from agent.subagents import background
+
+    release = threading.Event()
+    monkeypatch.setattr("agent.subagents.batch._get_max_async_children", lambda: 1)
+
+    def occupy():
+        background.dispatch_async_delegation(
+            goal="hold the only slot", context=None, toolsets=None, role="leaf", model="m", session_key="other-chat",
+            runner=lambda: release.wait(60) and {"status": "completed", "summary": "x"}, max_async_children=1)
+        return release
+    yield occupy
+    release.set()
+
+
+def test_a_full_pool_queues_spawns_and_continues_outside_the_turn(full_pool):
+    """Every call returns while the slot is taken; the calls then run one by one, oldest first, and report once.
+    One stopped while it waits never starts and reports at once."""
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "warm up")
+        release = full_pool()
+
+        def call(**kw):
+            out = json.loads(delegate_task(background=True, parent_agent=parent, **kw))
+            assert out["status"] == "dispatched" and out["queued"] is True, out
+            return out
+        stopped = call(tasks=[{"goal": "never"}])
+        follow_up = call(action="continue", subagent_id=sid, message="follow up")
+        spawned = call(tasks=[{"goal": "last"}])
+        listed = json.loads(delegate_task(action="list", parent_agent=parent))["subagents"]
+        assert [(e["status"], e["running_seconds"]) for e in listed] == [("queued", None)] * 3
+
+        delegate_task(action="stop", subagent_id=stopped["subagent_ids"][0], parent_agent=parent)
+        assert _completion(stopped["delegation_id"])["results"][0]["not_started"] is True
+        assert len(model.turns) == 1, "nothing may start while the slot is taken"
+
+        release.set()
+        assert _completion(follow_up["delegation_id"])["results"][0]["status"] == "completed"
+        assert _completion(spawned["delegation_id"])["results"][0]["status"] == "completed"
+    assert [turn["message"].splitlines()[-1] for turn in model.turns[1:]] == ["follow up", "last"]
+
+
+def test_a_continue_past_the_waiting_limit_is_refused_and_stays_continuable(full_pool):
+    from agent.subagents.background import interrupt_for_session
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "warm up")
+        release = full_pool()
+        for _ in range(40):  # a model that never stops asking
+            out = json.loads(delegate_task(tasks=[{"goal": "pile up"}], background=True, parent_agent=parent))
+            if out.get("status") != "dispatched":
+                break
+        assert out.get("reason") == "queue_full" and len(model.turns) == 1, "the pile must end in a refusal, never a run"
+
+        def follow_up():
+            return json.loads(delegate_task(action="continue", subagent_id=sid, message="follow up", background=True,
+                                            parent_agent=parent))
+        refused = follow_up()
+        assert (refused["status"], refused["reason"]) == ("rejected", "queue_full")
+        assert len(model.turns) == 1, "a refused continue must not run inline"
+        interrupt_for_session(parent_session_id=parent.session_id)
+        release.set()
+        from agent.subagents.background import active_count
+        wait_until(lambda: active_count() == 0, what="the slot to free")
+        _completion(follow_up()["delegation_id"])
+    assert len(model.turns) == 2

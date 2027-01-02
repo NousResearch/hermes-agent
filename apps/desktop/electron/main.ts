@@ -108,6 +108,7 @@ import {
   isSavedStateRefusedBoot,
   isSshAuthFailedBootFailure,
   isSshClientFailedBootFailure,
+  releaseSshAuthFailure,
   shouldHoldBootProgressForReauth,
   shouldLatchBackendStartFailure,
   shouldLatchHostKeyChangedFailure,
@@ -464,6 +465,7 @@ import { LEGACY_OAUTH_PARTITION, legacyJarHostShared, resolveOauthPartition } fr
 import {
   asUserWake,
   canShowInteractiveOauthLogin,
+  isUserWake,
   mintGatewayWsTicketWithRetries,
   requestWithOauthFallback,
   withoutInteractiveOauthLogin
@@ -5668,6 +5670,8 @@ function sendOpenFolderRequested() {
 // renderer WebSockets or skips change events; each window reconnects and
 // refreshes its slow-backstop state on this signal.
 function sendPowerResume() {
+  // Before the windows redial: a sign-in refused while the computer slept says nothing about now.
+  backendStartFailure = releaseSshAuthFailure(backendStartFailure)
   sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:power-resume', undefined)
 }
 
@@ -10307,7 +10311,7 @@ function rendererTeardownInProgress(): boolean {
 /**
  * The terminal boot failure currently latched in this process, if any. These
  * latches are cleared only by an explicit recovery path (reset, repair,
- * apply-config, confirmed sign-in), never by a retry.
+ * apply-config, confirmed sign-in), never by an automatic retry.
  */
 function latchedBootFailure(): Error | null {
   return bootstrapFailure ?? backendStartFailure ?? remoteReauthFailure ?? null
@@ -10341,6 +10345,10 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
   // latched (ensureBackend -> startHermes), so a log line here would flood the
   // bounded rememberLog ring and evict the lines that explain the original
   // failure. The supervisor logs the refusal once in runPrimaryRecoverySpawn.
+  if (isUserWake()) {
+    backendStartFailure = releaseSshAuthFailure(backendStartFailure)
+  }
+
   const latched = latchedBootFailure()
 
   if (latched) {
@@ -10566,29 +10574,12 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
       backendStartFailure = error instanceof Error ? error : new Error(message)
     }
 
-    // A host-key CHANGE is the terminal exception among remote failures: SSH
-    // fails closed until the user verifies the change and clears the stale
-    // known_hosts entry, so retrying re-drives the identical doomed boot (one
-    // bundle showed 157 consecutive failures over 2.5h). Latch it like a local
-    // failure — reset/repair/apply-config clear the latch after the user fixes
-    // known_hosts.
-    if (shouldLatchHostKeyChangedFailure({ attemptedRemote, isReauth: false, isHostKeyChanged: hostKeyChanged })) {
-      backendStartFailure = error instanceof Error ? error : new Error(message)
-    }
+    // Terminal exceptions among remote failures: a changed host key, refused SSH credentials and a dead
+    // local ssh client. Unlatched, each retry re-drives the same doomed boot and hides the overlay with
+    // the button that fixes it; the predicates say what releases each.
+    const sshFailure = { attemptedRemote, isReauth: false, isHostKeyChanged: hostKeyChanged, isSshAuthFailed: sshAuthFailed, isSshClientFailed: sshClientFailed }
 
-    // Rejected SSH credentials are just as terminal (#72698): BatchMode ssh
-    // keeps failing until the user loads the key or edits the connection, and
-    // an unlatched failure lets every api call re-drive boot and hide the
-    // overlay out from under its Gateway settings button.
-    if (shouldLatchSshAuthFailure({ attemptedRemote, isReauth: false, isSshAuthFailed: sshAuthFailed })) {
-      backendStartFailure = error instanceof Error ? error : new Error(message)
-    }
-
-    // A dead local ssh client (`ssh -G` failed) is terminal too (#103288):
-    // every retry re-runs the same local probe, so boot looped every ~2s and
-    // the user never reached Settings. Latch it so the overlay holds still;
-    // reset/repair/apply-config release it (desktop.ssh_path needs a restart).
-    if (shouldLatchSshClientFailure({ attemptedRemote, isReauth: false, isSshClientFailed: sshClientFailed })) {
+    if (shouldLatchHostKeyChangedFailure(sshFailure) || shouldLatchSshAuthFailure(sshFailure) || shouldLatchSshClientFailure(sshFailure)) {
       backendStartFailure = error instanceof Error ? error : new Error(message)
     }
 

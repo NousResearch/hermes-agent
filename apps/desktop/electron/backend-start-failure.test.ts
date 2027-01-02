@@ -9,6 +9,7 @@ import {
   isRetryableRemoteBootFailure,
   isSshAuthFailedBootFailure,
   isSshClientFailedBootFailure,
+  releaseSshAuthFailure,
   shouldHoldBootProgressForReauth,
   shouldLatchBackendStartFailure,
   shouldLatchHostKeyChangedFailure,
@@ -272,4 +273,14 @@ test('boot progress passes only structured cloud status, not hints in a message'
   for (const failure of [null, new Error('503'), { isCloudBackendDown: 1, statusCode: '503' }]) {
     assert.deepEqual(cloudBootFailureMetadata(failure), { isCloudBackendDown: undefined, statusCode: undefined })
   }
+})
+
+test('waking up or the user reconnecting releases a refused SSH sign-in, and only that', () => {
+  const refused = new SshConnection({ host: 'example.invalid', user: 'me' }, {})._fail('Permission denied (publickey).')
+  const hostKey = Object.assign(new Error('The host key for box has CHANGED'), { kind: 'host-key-changed' })
+  const local = new Error('Hermes gateway did not start')
+
+  assert.equal(releaseSshAuthFailure(refused), null)
+  assert.equal(releaseSshAuthFailure(hostKey), hostKey)
+  assert.equal(releaseSshAuthFailure(local), local)
 })

@@ -612,6 +612,9 @@ def _spawn_hermes_action(
     _ACTION_RESULTS.pop(name, None)
     _ACTION_COMMANDS[name] = tuple(subcommand)
     _ACTION_PROCS[name] = proc
+    if name == "gateway-stop":
+        from hermes_cli.gateway_process_context import record_dashboard_stop
+        record_dashboard_stop(proc.pid, _ACTION_LOG_DIR, action_env.get("HERMES_HOME"))
     # The handle stays here until /api/actions/<name>/status polls it, so CPython never reaps it: a
     # finished action nobody asked about would sit as a zombie under the dashboard. poll() still
     # reports the exit code the reaper collected.

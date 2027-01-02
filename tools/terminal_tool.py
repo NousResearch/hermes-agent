@@ -26,7 +26,6 @@ import time
 import threading
 import atexit
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
@@ -1118,7 +1117,7 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 
 from tools.terminal_tool_guards import (
-    _foreground_background_guidance, _safe_command_preview, _validate_workdir,
+    _PreConsentEnv, _foreground_background_guidance, _safe_command_preview, _validate_workdir,
     gateway_lifecycle_block, locked_skill_block, malformed_command_error, self_repo_block,
     trailing_amp_background_command,
 )
@@ -1488,8 +1487,7 @@ def _env_before_consent(plan: _ExecPlan, task_id: Optional[str]) -> Any:
 
 def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir: Optional[str], session_key: str) -> None:
     """:func:`_pre_exec_block` under the command's deadline (its psutil probe has wedged for an hour, #111922); no verdict
-    fails CLOSED. ``env=None`` (a sandbox not started yet) is guarded through a cwd-only stand-in; /stop still reaches it."""
-    env = SimpleNamespace(cwd=plan.cwd, host_cwd=plan.host_cwd) if env is None else env
+    fails CLOSED. /stop still reaches the guard."""
     timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
     token = acting_for_tid.set(threading.current_thread().ident)
     try:
@@ -1768,7 +1766,8 @@ def terminal_tool(
             # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
-            _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
+            guard_env = _PreConsentEnv(cwd, plan.host_cwd) if env is None else env
+            _bounded_pre_exec_block(command, env=guard_env, plan=plan, workdir=workdir, session_key=cwd_key)
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)

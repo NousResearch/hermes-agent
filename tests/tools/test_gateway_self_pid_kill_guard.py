@@ -5,6 +5,7 @@ import os
 import pytest
 
 from cron.lifecycle_guard import scan_gateway_lifecycle
+from terminal_backends.ssh import SSHEnvironment
 from tools.terminal_tool_guards import gateway_lifecycle_block
 
 PID = os.getpid()
@@ -17,7 +18,9 @@ def run(tmp_path, monkeypatch):
 
     def _run(command, env_type="local"):
         return gateway_lifecycle_block(
-            command=command, env=None, env_type=env_type, cwd=str(tmp_path),
+            command=command,
+            env=SSHEnvironment.__new__(SSHEnvironment) if env_type == "ssh" else None,
+            env_type=env_type, cwd=str(tmp_path),
             workdir=None, session_key="pid-test",
         )
     return _run

@@ -60,10 +60,11 @@ def probe_with_rollback(
                 raise
             tools, discovery_error = [], exception_message(exc)
 
-        def adopt() -> None:
+        def adopt() -> Optional[Callable[[], None]]:
             publish()
             if on_commit is not None:
-                on_commit()
+                return on_commit()
+            return None
 
         _commit(server_name, cfg, adopt, flow)
     if flow is not None:
@@ -129,19 +130,28 @@ def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[
         stale_flow.mark_error("canceled", cancelled=True)
 
 
-def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]], flow=None) -> None:
-    from hermes_cli.mcp_config import _save_mcp_server
+def _commit(
+        server_name: str, cfg: dict,
+        on_commit: Optional[Callable[[], Optional[Callable[[], None]]]], flow=None) -> None:
+    from hermes_cli.mcp_config import _mcp_server_entry, _restore_mcp_server_entry, _save_mcp_server  # health: allow PLC0415 -- keep CLI config off connector discovery
 
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
+        previous_entry = _mcp_server_entry(server_name)
         # Write .env before config.yaml so watchers never see an entry referencing a missing ${VAR}.
-        if on_commit is not None:
-            on_commit()
-        if getattr(flow, "persist_config", True):
-            if not _save_mcp_server(server_name, cfg):
-                raise _OAuthFlowError(f"'{server_name}' was rejected: suspicious command/args configuration",
-                                      failure_class="config_rejected")
+        # A config save that fails afterwards puts the previous .env values and server entry back.
+        rollback = on_commit() if on_commit is not None else None
+        try:
+            if getattr(flow, "persist_config", True):
+                if not _save_mcp_server(server_name, cfg):
+                    raise _OAuthFlowError(f"'{server_name}' was rejected: suspicious command/args configuration",
+                                          failure_class="config_rejected")
+        except Exception:
+            _restore_mcp_server_entry(server_name, previous_entry)
+            if callable(rollback):
+                rollback()
+            raise
         if flow is not None:
             flow.committed = True
 

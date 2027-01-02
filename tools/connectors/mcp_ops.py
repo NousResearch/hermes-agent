@@ -6,7 +6,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import build_profile_secret_scope
@@ -21,14 +21,23 @@ from approval.context import (
 )
 from approval.prompt import request_elicitation_consent
 from hermes_cli.config import (
+    get_env_value_prefer_dotenv,
     load_config,
     read_raw_config_readonly,
+    remove_env_value,
     require_env_writable,
     save_config,
     save_env_value,
     validate_env_var_name_for_write,
 )
-from hermes_cli.mcp_config import _get_mcp_servers, _probe_single_server, _remove_mcp_server, _save_mcp_server
+from hermes_cli.mcp_config import (
+    _get_mcp_servers,
+    _mcp_server_entry,
+    _probe_single_server,
+    _remove_mcp_server,
+    _restore_mcp_server_entry,
+    _save_mcp_server,
+)
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
 from hermes_cli.web_routers._common import config_write_scope
 from hermes_constants import get_hermes_home
@@ -158,17 +167,45 @@ def validate_env_writable(env_values: Mapping[str, str]) -> dict[str, str]:
     return cleaned
 
 
-def commit_env_secrets(env_values: Mapping[str, str]) -> None:
+def _restore_env_secrets(previous: Mapping[str, Optional[str]]) -> None:
+    """Put the touched ``.env`` keys back: the old value when there was one, removed otherwise.
+    Best-effort per key: a failed restore warns rather than masking the error the rollback answers."""
+    env_path = Path(get_hermes_home()) / ".env"
+    for key, value in previous.items():
+        try:
+            if value is None:
+                remove_env_value(key, only_if_stored=True)
+            else:
+                save_env_value(key, value, env_path=env_path)
+        except Exception:
+            logger.warning("MCP install rollback could not restore env %s", key, exc_info=True)
+
+
+def commit_env_secrets(env_values: Mapping[str, str]) -> Callable[[], None]:
+    """Validate and persist setup secrets, returning a rollback that restores what was there.
+
+    Every key is validated before the first write, and a failure mid-write restores the keys
+    already written, so a failed install leaves the previous ``.env`` state rather than a
+    half-written set.
+    """
     cleaned = validate_env_writable(env_values)
     if not cleaned:
-        return
+        return lambda: None
     env_path = Path(get_hermes_home()) / ".env"
-    for key, value in cleaned.items():
-        save_env_value(key, value, env_path=env_path)
+    previous = {key: get_env_value_prefer_dotenv(key) for key in cleaned}
+    written: list[str] = []
+    try:
+        for key, value in cleaned.items():
+            save_env_value(key, value, env_path=env_path)
+            written.append(key)
+    except Exception:
+        _restore_env_secrets({key: previous[key] for key in written})
+        raise
     try:
         os.chmod(env_path, 0o600)
     except OSError:
         logger.debug("could not chmod 0600 on %s", env_path, exc_info=True)
+    return lambda: _restore_env_secrets(previous)
 
 
 def sync_live_mcp_runtime() -> bool:
@@ -238,10 +275,16 @@ def _probe_with_submitted_env(server_name: str, cfg: dict[str, Any], cleaned_env
 def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submitted_env: Mapping[str, str]) -> McpInstallOutcome:
     cleaned_env = validate_env_writable(submitted_env)
     probed = _probe_with_submitted_env(server_name, cfg, cleaned_env)
-    commit_env_secrets(cleaned_env)
-    with config_write_scope(None):
-        if not _save_mcp_server(server_name, cfg):
-            raise _ConfigRejected(f"'{server_name}' was rejected: suspicious command/args configuration")
+    previous_entry = _mcp_server_entry(server_name)
+    rollback_env = commit_env_secrets(cleaned_env)
+    try:
+        with config_write_scope(None):
+            if not _save_mcp_server(server_name, cfg):
+                raise _ConfigRejected(f"'{server_name}' was rejected: suspicious command/args configuration")
+    except Exception:
+        _restore_mcp_server_entry(server_name, previous_entry)
+        rollback_env()
+        raise
     if not sync_live_mcp_runtime():
         return McpInstallOutcome(probed, False, "Live MCP reconciliation failed after saving configuration; retry enable to reload.")
     registered, reg_err = _live_server_registration_state(server_name, cfg)

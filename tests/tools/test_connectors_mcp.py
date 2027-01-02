@@ -511,3 +511,113 @@ def test_e2e_carded_oauth_park_and_adopt_stay_inside_their_profile(tmp_path):
             assert mcp.adopt_late_connections(agent_a) == ["linear"]
         assert registered == ["linear"] and agent_a.enabled_toolsets == ["linear"]
         assert mcp._LATE_ATTEMPTS == {}
+
+
+# ---------------------------------------------------------------------------
+# install commits are all-or-nothing: a failed commit restores config and env
+# ---------------------------------------------------------------------------
+
+
+def _write_install_home(home, servers: dict, env_text: str = "") -> None:
+    import hermes_yaml
+
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(hermes_yaml.safe_dump({"mcp_servers": servers}), encoding="utf-8")
+    if env_text:
+        (home / ".env").write_text(env_text, encoding="utf-8")
+
+
+def test_commit_env_secrets_mid_write_failure_restores_previous_env(tmp_path, monkeypatch):
+    """commit_env_secrets wrote key by key: a failure on the second key left the first one overwritten."""
+    from tools.connectors import mcp_ops
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("MCP_ROLLBACK_TOKEN=old-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    real_save = mcp_ops.save_env_value
+    calls = []
+
+    def flaky_save(key, value, *args, **kwargs):
+        calls.append(key)
+        if len(calls) == 2:
+            raise RuntimeError("disk full")
+        return real_save(key, value, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_ops, "save_env_value", flaky_save)
+    with pytest.raises(RuntimeError, match="disk full"):
+        mcp_ops.commit_env_secrets({"MCP_ROLLBACK_TOKEN": "new-token", "MCP_ROLLBACK_TEAM": "eng"})
+
+    env_text = (home / ".env").read_text(encoding="utf-8")
+    assert "MCP_ROLLBACK_TOKEN=old-token" in env_text
+    assert "new-token" not in env_text
+    assert "MCP_ROLLBACK_TEAM" not in env_text
+
+
+@pytest.mark.parametrize("config_save", ["rejected", "disk-full"])
+def test_plain_install_failure_restores_env_and_server_entry(tmp_path, monkeypatch, config_save):
+    """The probe passed and .env was written, then the config save failed: neither store keeps the new
+    values and the previous server entry is still configured."""
+    from hermes_cli.mcp_config import _get_mcp_servers
+    from tools.connectors import mcp_ops
+
+    home = tmp_path / "home"
+    _write_install_home(home, {"rollback": {"command": "old-server"}},
+                         "MCP_ROLLBACK_TOKEN=old-token\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(mcp_ops, "_probe_with_submitted_env", lambda *a, **k: ("read",))
+
+    def save(name, cfg):
+        if config_save == "rejected":
+            return False
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(mcp_ops, "_save_mcp_server", save)
+    with pytest.raises((mcp_ops._ConfigRejected, RuntimeError)):
+        mcp_ops.probe_and_commit_plain_install(
+            "rollback", {"command": "new-server"},
+            {"MCP_ROLLBACK_TOKEN": "new-token", "MCP_ROLLBACK_TEAM": "eng"})
+
+    assert _get_mcp_servers()["rollback"] == {"command": "old-server"}
+    env_text = (home / ".env").read_text(encoding="utf-8")
+    assert "MCP_ROLLBACK_TOKEN=old-token" in env_text
+    assert "new-token" not in env_text
+    assert "MCP_ROLLBACK_TEAM" not in env_text
+
+
+def test_oauth_install_failure_restores_env_and_server_entry(tmp_path, monkeypatch):
+    """The OAuth path writes .env before config.yaml: a rejected config must put the previous secret
+    back and leave the saved server entry untouched."""
+    from hermes_cli import mcp_config
+    from tools.connectors import mcp_oauth, mcp_ops
+
+    sdk_auth = pytest.importorskip("mcp.shared.auth")
+    from tools.mcp.auth import HermesTokenStorage
+
+    home = tmp_path / "home"
+    entry = {"url": "http://127.0.0.1:9/mcp", "enabled": True}
+    _write_install_home(home, {"notes": entry}, "MCP_ROLLBACK_TOKEN=old-token\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    def probe(name, cfg, *, connect_timeout, details):
+        import asyncio
+
+        details["initialized"] = True
+        asyncio.run(HermesTokenStorage(name).set_tokens(
+            sdk_auth.OAuthToken(access_token="t", token_type="Bearer")))
+        return [("read", "desc")]
+
+    monkeypatch.setattr(mcp_config, "_probe_single_server", probe)
+    monkeypatch.setattr(mcp_config, "_save_mcp_server", lambda name, cfg: False)
+
+    with pytest.raises(mcp_oauth._OAuthFlowError, match="rejected"):
+        mcp_oauth.probe_with_rollback(
+            "notes", {"url": entry["url"], "auth": "oauth"}, str(home),
+            None, reconnect_live=False,
+            on_commit=lambda: mcp_ops.commit_env_secrets({"MCP_ROLLBACK_TOKEN": "new-token"}))
+
+    assert mcp_config._get_mcp_servers()["notes"] == entry
+    env_text = (home / ".env").read_text(encoding="utf-8")
+    assert "MCP_ROLLBACK_TOKEN=old-token" in env_text
+    assert "new-token" not in env_text

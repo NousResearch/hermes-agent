@@ -71,6 +71,7 @@ class AnthropicTransport(ProviderTransport):
     def normalize_response(self, response: Any, **kwargs) -> NormalizedResponse:
         """Parse content blocks (text/thinking/tool_use), map stop_reason, collect reasoning_details."""
         import json
+        from agent.anthropic_adapter import strip_anthropic_boundary_markers
         from agent.anthropic_message_convert import _sanitize_replay_block, _to_plain_data
         strip_tool_prefix = kwargs.get("strip_tool_prefix", False)
         offered_tool_names = kwargs.get("tool_names") or ()
@@ -80,12 +81,17 @@ class AnthropicTransport(ProviderTransport):
         ordered_blocks = []
         for block in response.content:
             block_dict = _to_plain_data(block)
+            raw_text = block.text if block.type == "text" else None
+            clean_text = strip_anthropic_boundary_markers(raw_text) if isinstance(raw_text, str) else raw_text
+            if block.type == "text" and isinstance(block_dict, dict) and isinstance(clean_text, str):
+                block_dict = {**block_dict, "text": clean_text}
             # Sanitize at capture so output-only SDK fields never persist and replay (400).
             clean_block = _sanitize_replay_block(block_dict) if isinstance(block_dict, dict) else None
             if clean_block is not None:
                 ordered_blocks.append(clean_block)
             if block.type == "text":
-                text_parts.append(block.text)
+                if clean_text:
+                    text_parts.append(clean_text)
             elif block.type in _THINKING_TYPES:
                 if block.type == "thinking":
                     reasoning_parts.append(block.thinking)

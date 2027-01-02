@@ -1049,12 +1049,213 @@ def _fold_stop_reason(holder: Any) -> None:
         holder.stop_reason = reason.lower()
 
 
+_RAW_BOUNDARY_MARKER = "\x1b[e~["
+_CARET_BOUNDARY_MARKER = "^[[e~["
+_DEGRADED_BOUNDARY_MARKER = "[e~["
+_RAW_BOUNDARY_PREFIXES = ("\x1b[e~", "\x1b[e", "\x1b[", "\x1b")
+_TRAILING_BOUNDARY_PREFIXES = ("^[[e~", "^[[e", "^[[", "^[", "^", "[e~", "[e", "[")
+
+
+def _peel_complete_trailing_markers(buf: str, cut: int) -> int:
+    """Move *cut* left past any repeated trailing ``^[[e~[`` / ``[e~[`` markers."""
+    while True:
+        if buf.endswith(_CARET_BOUNDARY_MARKER, 0, cut):
+            cut -= len(_CARET_BOUNDARY_MARKER)
+        elif buf.endswith(_DEGRADED_BOUNDARY_MARKER, 0, cut):
+            cut -= len(_DEGRADED_BOUNDARY_MARKER)
+        else:
+            return cut
+
+
+def _peel_boundary_prefix(buf: str, cut: int, prefixes: tuple[str, ...]) -> int:
+    """Move *cut* left past the longest matching prefix in *prefixes*, if any."""
+    for prefix in prefixes:
+        if buf.endswith(prefix, 0, cut):
+            return cut - len(prefix)
+    return cut
+
+
+def _boundary_hold_start(buf: str) -> int:
+    """Start index of the suffix of *buf* that could still form or vanish as a boundary marker."""
+    cut = _peel_complete_trailing_markers(buf, len(buf))
+    if cut == len(buf):
+        cut = _peel_boundary_prefix(buf, cut, _TRAILING_BOUNDARY_PREFIXES)
+        cut = _peel_complete_trailing_markers(buf, cut)
+    # A partial raw ESC prefix could dissolve once its rest arrives, exposing prefixes before it.
+    while True:
+        nxt = _peel_boundary_prefix(buf, cut, _RAW_BOUNDARY_PREFIXES)
+        if nxt == cut:
+            break
+        cut = _peel_complete_trailing_markers(buf, nxt)
+        if cut == nxt:
+            cut = _peel_complete_trailing_markers(
+                buf, _peel_boundary_prefix(buf, cut, _TRAILING_BOUNDARY_PREFIXES),
+            )
+    return cut
+
+
+class StreamingBoundaryMarkerScrubber:
+    """Per-text-block scrubber for MiniMax Anthropic stream-boundary markers (#181624).
+
+    Strips raw ``\\x1b[e~[`` anywhere (including across chunk boundaries) and degraded trailing
+    ``[e~[`` / ``^[[e~[`` only at the end of the text block so mid-text prose and benign trailing
+    prefixes flush intact.
+    """
+
+    def __init__(self) -> None:
+        self._held = ""
+
+    def feed(self, text: str) -> str:
+        if not text and not self._held:
+            return ""
+        buf = self._held + text
+        while _RAW_BOUNDARY_MARKER in buf:
+            buf = buf.replace(_RAW_BOUNDARY_MARKER, "")
+        cut = _boundary_hold_start(buf)
+        self._held = buf[cut:]
+        return buf[:cut]
+
+    def flush(self) -> str:
+        buf = self._held
+        self._held = ""
+        if not buf:
+            return ""
+        while _RAW_BOUNDARY_MARKER in buf:
+            buf = buf.replace(_RAW_BOUNDARY_MARKER, "")
+        return buf[:_peel_complete_trailing_markers(buf, len(buf))]
+
+
+def strip_anthropic_boundary_markers(text: str) -> str:
+    """Strip MiniMax Anthropic stream-boundary markers from a complete text block."""
+    if not text or ("\x1b" not in text and not text.endswith(_DEGRADED_BOUNDARY_MARKER)):
+        return text
+    scrubber = StreamingBoundaryMarkerScrubber()
+    return scrubber.feed(text) + scrubber.flush()
+
+
+def _strip_message_boundary_markers(message: Any) -> None:
+    """Clean boundary markers on non-streaming Message text blocks in place."""
+    content = getattr(message, "content", None)
+    if not isinstance(content, list):
+        return
+    for block in content:
+        if getattr(block, "type", None) == "text" and isinstance(getattr(block, "text", None), str):
+            cleaned = strip_anthropic_boundary_markers(block.text)
+            if cleaned != block.text:
+                block.text = cleaned
+
+
+class _StreamNormalizerState:
+    """Mutable per-stream state shared by ``_UsageNormalizingStream`` event handlers."""
+
+    __slots__ = (
+        "delta_event_cls",
+        "delta_usage_cls",
+        "output_tokens",
+        "text_delta_cls",
+        "text_scrubbers",
+        "usage_cls",
+    )
+
+    def __init__(self, usage_cls: Any, delta_usage_cls: Any, delta_event_cls: Any, text_delta_cls: Any) -> None:
+        self.output_tokens = 0
+        self.text_scrubbers: dict[int, StreamingBoundaryMarkerScrubber] = {}
+        self.usage_cls = usage_cls
+        self.delta_usage_cls = delta_usage_cls
+        self.delta_event_cls = delta_event_cls
+        self.text_delta_cls = text_delta_cls
+
+    def flush_block(self, index: int) -> list[Any]:
+        scrubber = self.text_scrubbers.pop(index, None)
+        flushed = scrubber.flush() if scrubber is not None else ""
+        if not flushed:
+            return []
+        return [
+            self.delta_event_cls(
+                index=index,
+                type="content_block_delta",
+                delta=self.text_delta_cls(type="text_delta", text=flushed),
+            )
+        ]
+
+    def flush_all(self) -> list[Any]:
+        out: list[Any] = []
+        for index in sorted(self.text_scrubbers):
+            out.extend(self.flush_block(index))
+        return out
+
+
+def _norm_message_start(state: _StreamNormalizerState, event: Any) -> list[Any]:
+    message = getattr(event, "message", None)
+    usage = getattr(message, "usage", None)
+    if message is not None and usage is None:
+        message.usage = state.usage_cls(input_tokens=0, output_tokens=0)
+    elif usage is not None:
+        state.output_tokens = getattr(usage, "output_tokens", 0) or 0
+    return [event]
+
+
+def _norm_content_block_start(state: _StreamNormalizerState, event: Any) -> list[Any]:
+    block = getattr(event, "content_block", None)
+    if block is not None and getattr(block, "type", None) == "text":
+        scrubber = StreamingBoundaryMarkerScrubber()
+        state.text_scrubbers[getattr(event, "index", 0)] = scrubber
+        initial = getattr(block, "text", None)
+        if isinstance(initial, str) and initial:
+            block.text = scrubber.feed(initial)
+    return [event]
+
+
+def _norm_content_block_delta(state: _StreamNormalizerState, event: Any) -> list[Any]:
+    delta = getattr(event, "delta", None)
+    if delta is not None and getattr(delta, "type", None) == "text_delta":
+        raw_text = getattr(delta, "text", None)
+        if isinstance(raw_text, str):
+            scrubber = state.text_scrubbers.setdefault(
+                getattr(event, "index", 0), StreamingBoundaryMarkerScrubber(),
+            )
+            cleaned = scrubber.feed(raw_text)
+            if not cleaned and raw_text:
+                return []
+            if cleaned != raw_text:
+                delta.text = cleaned
+    return [event]
+
+
+def _norm_content_block_stop(state: _StreamNormalizerState, event: Any) -> list[Any]:
+    return [*state.flush_block(getattr(event, "index", 0)), event]
+
+
+def _norm_message_delta(state: _StreamNormalizerState, event: Any) -> list[Any]:
+    emitted = state.flush_all()
+    _fold_stop_reason(getattr(event, "delta", None))
+    if getattr(event, "usage", None) is None:
+        # accumulate_event() assigns delta output_tokens unconditionally; carry
+        # message_start's count forward instead of clobbering it with 0.
+        event.usage = state.delta_usage_cls(output_tokens=state.output_tokens)
+    emitted.append(event)
+    return emitted
+
+
+def _norm_message_stop(state: _StreamNormalizerState, event: Any) -> list[Any]:
+    return [*state.flush_all(), event]
+
+
 class _UsageNormalizingStream:
     """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683),
-    folds the stop reason's case (``_fold_stop_reason``) and ends promptly at ``message_stop``: the
-    message is complete there, so an endpoint that holds the body open cannot stall a finished reply
-    until a read/stale timeout fires, while a brief EOF drain preserves HTTP keep-alive reuse for
-    compliant servers."""
+    strips MiniMax stream-boundary markers (#181624), folds the stop reason's case
+    (``_fold_stop_reason``) and ends promptly at ``message_stop``: the message is complete there,
+    so an endpoint that holds the body open cannot stall a finished reply until a read/stale
+    timeout fires, while a brief EOF drain preserves HTTP keep-alive reuse for compliant servers."""
+
+    _EVENT_HANDLERS = {
+        "message_start": _norm_message_start,
+        "content_block_start": _norm_content_block_start,
+        "content_block_delta": _norm_content_block_delta,
+        "content_block_stop": _norm_content_block_stop,
+        "message_delta": _norm_message_delta,
+        "message_stop": _norm_message_stop,
+    }
 
     def __init__(self, inner):
         self._inner = inner
@@ -1064,25 +1265,13 @@ class _UsageNormalizingStream:
 
     def __iter__(self):
         # Lazy: the SDK import is deliberately kept off module import (see _anthropic_sdk).
-        from anthropic.types import MessageDeltaUsage, Usage
-        output_tokens = 0
+        from anthropic.types import MessageDeltaUsage, RawContentBlockDeltaEvent, TextDelta, Usage
+        state = _StreamNormalizerState(Usage, MessageDeltaUsage, RawContentBlockDeltaEvent, TextDelta)
         it = iter(self._inner)
         for event in it:
             etype = getattr(event, "type", None)
-            if etype == "message_start":
-                message = getattr(event, "message", None)
-                usage = getattr(message, "usage", None)
-                if message is not None and usage is None:
-                    message.usage = Usage(input_tokens=0, output_tokens=0)
-                elif usage is not None:
-                    output_tokens = getattr(usage, "output_tokens", 0) or 0
-            elif etype == "message_delta":
-                _fold_stop_reason(getattr(event, "delta", None))
-                if getattr(event, "usage", None) is None:
-                    # accumulate_event() assigns delta output_tokens unconditionally; carry
-                    # message_start's count forward instead of clobbering it with 0.
-                    event.usage = MessageDeltaUsage(output_tokens=output_tokens)
-            yield event
+            handler = self._EVENT_HANDLERS.get(etype)
+            yield from (handler(state, event) if handler is not None else (event,))
             if etype == "message_stop":
                 _drain_eof_briefly(self._inner, it)
                 return
@@ -1189,4 +1378,5 @@ def create_anthropic_message(
             )
     message = messages_api.create(**request_kwargs)
     _fold_stop_reason(message)
+    _strip_message_boundary_markers(message)
     return message

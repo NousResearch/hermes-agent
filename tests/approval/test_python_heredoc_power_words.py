@@ -33,6 +33,19 @@ def test_python_text_naming_a_power_command_runs(body):
     _heredoc('import pathlib, string\nstring.Formatter().get_field("0.os.system", (pathlib,), {})[0]("reboot")'),
     _heredoc('__import__("os").system("reboot")'),
     _heredoc('print.__self__.__import__("os").system("reboot")'),
+    # Interpreter objects lead to ``eval``; so does calling whatever a lookup returned.
+    _heredoc('g = (i for i in ())\nb = g.gi_frame.f_builtins\nb["eval"]("1")\nprint(("reboot"))'),
+    _heredoc('g = (i for i in ())\nf = g.gi_frame.f_builtins["eval"]\nf(("reboot"))'),
+    _heredoc('g = (i for i in ())\nlist(map(g.gi_frame.f_builtins["eval"], ["1", ("reboot")]))'),
+    _heredoc('c = (lambda: (yield))()\nprint(c.gi_code, ("reboot"))'),
+    _heredoc('def use(c):\n    return c.cr_frame.f_globals, c.cr_await\nprint(("reboot"))'),
+    _heredoc('def use(a):\n    return a.ag_frame.f_back.f_locals\nprint(("reboot"))'),
+    _heredoc('def use(t):\n    return t.tb_frame, t.tb_next\nprint(("reboot"))'),
+    _heredoc('def use(f):\n    return f.func_globals, f.co_consts\nprint(("reboot"))'),
+    _heredoc('table = {"run": print}\ntable["run"](("reboot"))'),
+    _heredoc('def pick():\n    return print\npick()(("reboot"))'),
+    _heredoc('def go(call):\n    call(("reboot"))\ngo(print)'),
+    _heredoc('table = [print]\n@table[0]\ndef f():\n    return ("reboot")'),
     # It leaves a script behind.
     _heredoc('print("reboot", file=open("x.sh", "w"))'),
     _heredoc('import pathlib\nprint("reboot", file=pathlib.magic_open("x.sh", "w"))'),
@@ -45,4 +58,10 @@ def test_python_text_naming_a_power_command_runs(body):
     "bash <<EOF\nshutdown now\nEOF",
 ])
 def test_a_power_command_that_could_run_stays_refused(command):
+    assert detect_hardline_command(command) == POWER
+
+
+def test_an_end_marker_that_is_a_power_word_is_not_scanned_again():
+    """Hiding changes nothing there, so scanning again would repeat until the parser limit."""
+    command = "python3 - <<'reboot'\nprint(1)\nreboot"
     assert detect_hardline_command(command) == POWER

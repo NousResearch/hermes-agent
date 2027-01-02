@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { stubStorage } from '@/test/jsdom'
+
 import { redactBrowserLogText } from './browser-client-log-redaction'
 import { createBrowserClientLogs, disposeActiveBrowserClientLogs } from './browser-client-logs'
 
@@ -645,7 +647,7 @@ describe('createBrowserClientLogs', () => {
     const fakeConsole = createFakeConsole()
     const fakeWindow = createFakeWindow()
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.reject(new Error('no network')))
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+    const storage = stubStorage()
 
     const logs = createBrowserClientLogs({
       targetConsole: fakeConsole.console,
@@ -688,7 +690,7 @@ describe('createBrowserClientLogs', () => {
     expect(joined).not.toContain('crash_hdr_secret_222')
 
     expect(fetchSpy).not.toHaveBeenCalled()
-    expect(setItemSpy).not.toHaveBeenCalled()
+    expect(storage.setItem).not.toHaveBeenCalled()
 
     // dispose() restores original console methods and stops capturing window events.
     logs.dispose()

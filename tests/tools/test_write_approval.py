@@ -300,6 +300,34 @@ def test_load_on_disk_store_honors_configured_limits_and_permissions(hermes_home
 # Shared command handler
 # ---------------------------------------------------------------------------
 
+def test_pending_consolidations_distinguish_targets_before_approval(hermes_home):
+    proposals = {}
+    for target in ("guide-a", "guide-b"):
+        payload = {"action": "delete", "name": "leaf", "absorbed_into": target}
+        record = wa.stage_write(wa.SKILLS, payload, summary="delete skill 'leaf'", origin="background_review")
+        proposals[record["id"]] = target
+
+    before = wa.list_pending(wa.SKILLS)
+    pending = commands.handle_pending_subcommand(wa.SKILLS, ["pending"])
+    for pid, target in proposals.items():
+        line = next(line for line in pending.splitlines() if pid in line)
+        assert "leaf" in line and target in line
+        diff = commands.handle_pending_subcommand(wa.SKILLS, ["diff", pid])
+        assert "leaf" in diff and target in diff and "scheduled job" in diff
+    assert wa.list_pending(wa.SKILLS) == before
+
+
+@pytest.mark.parametrize("origin,target", [("foreground", "guide"), ("background_review", "  ")])
+def test_delete_without_background_forwarding_keeps_plain_preview(hermes_home, origin, target):
+    payload = {"action": "delete", "name": "leaf", "absorbed_into": target}
+    summary = "delete skill 'leaf'"
+    pid = wa.stage_write(wa.SKILLS, payload, summary=summary, origin=origin)["id"]
+    pending = commands.handle_pending_subcommand(wa.SKILLS, ["pending"])
+    assert next(line for line in pending.splitlines() if pid in line).endswith(summary)
+    diff = commands.handle_pending_subcommand(wa.SKILLS, ["diff", pid])
+    assert "guide" not in diff and "scheduled job" not in diff
+
+
 @pytest.mark.parametrize("approve_all", [True, False])
 def test_consolidation_waits_for_pending_destination(hermes_home, monkeypatch, approve_all):
     def stage(payload):

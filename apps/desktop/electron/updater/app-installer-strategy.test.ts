@@ -72,6 +72,58 @@ describe('AppInstallerStrategy.apply', () => {
     expect(progress.some(message => message.includes('Reopen Hermes'))).toBe(true)
   })
 
+  it('marks the pinned download before it starts and the install only once Hermes has stopped', async () => {
+    const { deps, calls } = makeDeps({
+      feedBaseUrl: 'https://updates.example',
+      appVersion: '0.0.1.0',
+      emitUpdateProgress: event => {
+        calls.push(`ui:${event.stage}`)
+      },
+      feed: {
+        url: 'https://updates.example/releases/channel-builds/abc/win32/update.appinstaller',
+        version: '0.0.2.0',
+        verifyPrepared: async () => {
+          calls.push('verify')
+        }
+      }
+    })
+
+    await new AppInstallerStrategy(deps).apply({ onStep: step => calls.push(`step:${step}`) })
+
+    const order = ['step:fetch', 'prepare', 'verify', 'ui:restart', 'teardown', 'step:install', 'open']
+    expect(calls.filter(call => order.includes(call))).toEqual(order)
+  })
+
+  it.each([
+    [true, 'relaunch-marker'],
+    [false, 'teardown']
+  ])('a staged package is marked for install once its waiter is armed (automatic: %s)', async (automatic, before) => {
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => ({ stagedFullName: 'Hermes_2_x64__p', version: '2' }),
+      registerPendingRelaunch: async () => {
+        calls.push('relaunch-marker')
+
+        return { automatic, cancel: async () => {} }
+      }
+    })
+
+    await new AppInstallerStrategy(deps).apply({ onStep: step => calls.push(`step:${step}`) })
+    expect(calls[calls.indexOf('step:install') - 1]).toBe(before)
+  })
+
+  it('counts everything before the hand-off as the download step, from reading the registered feed on', async () => {
+    const checked = Promise.withResolvers<{ available: boolean; sourceUri: string }>()
+    const { deps, calls } = makeDeps({ feedBaseUrl: '', checkPackage: () => checked.promise })
+    const steps: string[] = []
+
+    const applied = new AppInstallerStrategy(deps).apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['fetch'])
+    expect(calls).not.toContain('prepare')
+    checked.resolve({ available: true, sourceUri: 'https://registered.example/channel.appinstaller' })
+    await applied
+    expect(steps).toEqual(['fetch', 'install'])
+  })
+
   it('uses the package registered source when no feed override is configured', async () => {
     const prepared: string[] = []
 
@@ -660,5 +712,88 @@ describe('AppInstallerStrategy.activeWork', () => {
   it('names what the package gateways are doing, and nothing for Light, which runs none', async () => {
     await expect(client(async () => [{ kind: 'chat' }]).activeWork()).resolves.toEqual([{ kind: 'chat' }])
     await expect(client().activeWork()).resolves.toEqual([])
+  })
+})
+
+describe('AppInstallerStrategy.check releaseTag', () => {
+  it('emits channel, preserves raw quad in latestTag for prestage, and attaches resolved releaseTag', async () => {
+    const resolveReleaseTag = vi.fn(async () => 'v0.28.0-canary.1')
+
+    const { deps } = makeDeps({
+      channel: 'canary',
+      appVersion: '26.1130.23.2922',
+      checkPackage: async () => ({ available: true }),
+      readDescriptorVersion: async () => '26.1201.2.4413',
+      resolveReleaseTag,
+      stagePackage: async () => ({
+        stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+        version: '26.1201.2.4413'
+      })
+    })
+
+    const strategy = new AppInstallerStrategy(deps)
+    expect(await strategy.prepare()).toEqual({ version: '26.1201.2.4413' })
+    expect(await strategy.check()).toMatchObject({
+      updateAvailable: true,
+      channel: 'canary',
+      latestTag: '26.1201.2.4413',
+      releaseTag: 'v0.28.0-canary.1',
+      prestageSupported: true,
+      preparedVersion: '26.1201.2.4413',
+      prestageStatus: 'ready'
+    })
+    expect(resolveReleaseTag).toHaveBeenCalledTimes(1)
+    expect(resolveReleaseTag).toHaveBeenCalledWith('26.1201.2.4413')
+  })
+
+  it.each([
+    ['returns null', async (): Promise<string | null> => null],
+    [
+      'rejects',
+      async (): Promise<string | null> => {
+        throw new Error('network error')
+      }
+    ]
+  ])('succeeds with channel and no releaseTag when resolveReleaseTag %s', async (_label, resolveReleaseTag) => {
+    const { deps } = makeDeps({
+      channel: 'canary',
+      checkPackage: async () => ({ available: true }),
+      readDescriptorVersion: async () => '26.1201.2.4413',
+      resolveReleaseTag,
+      stagePackage: async () => ({
+        stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+        version: '26.1201.2.4413'
+      })
+    })
+
+    const status = await new AppInstallerStrategy(deps).check()
+    expect(status).toMatchObject({
+      updateAvailable: true,
+      channel: 'canary',
+      latestTag: '26.1201.2.4413',
+      error: undefined
+    })
+    expect(status.releaseTag).toBeUndefined()
+    expect('releaseTag' in status).toBe(false)
+  })
+
+  it('does not invoke resolveReleaseTag when available is false', async () => {
+    const resolveReleaseTag = vi.fn(async () => 'v0.28.0')
+
+    const { deps } = makeDeps({
+      channel: 'stable',
+      checkPackage: async () => ({ available: false }),
+      readDescriptorVersion: async () => '26.1201.2.4413',
+      resolveReleaseTag,
+      stagePackage: async () => ({
+        stagedFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+        version: '26.1201.2.4413'
+      })
+    })
+
+    const status = await new AppInstallerStrategy(deps).check()
+    expect(status).toMatchObject({ updateAvailable: false, channel: 'stable' })
+    expect(status.releaseTag).toBeUndefined()
+    expect(resolveReleaseTag).not.toHaveBeenCalled()
   })
 })

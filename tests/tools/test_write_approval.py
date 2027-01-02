@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -61,6 +62,116 @@ def test_normalize_enabled_coerces_values():
     assert wa._normalize_enabled("off") is False
     assert wa._normalize_enabled("garbage") is False
     assert wa._normalize_enabled(None) is False
+    # YAML reads a bare 1 / 0 as a number, not as the string.
+    assert wa._normalize_enabled(1) is True
+    assert wa._normalize_enabled(0) is False
+    assert wa._normalize_enabled(2) is False
+
+
+_BROKEN_YAML = "\nmodel: [unclosed\n"
+
+
+@pytest.mark.parametrize("config, held", [
+    ("skills:\n  write_approval: true" + _BROKEN_YAML, True),
+    ("skills: {'write_approval': on}" + _BROKEN_YAML, True),
+    ("skills:\n  write_approval: true\n", True),
+    # A file that cannot turn the gate on keeps skill writes working while it is broken.
+    ("skills:\n  write_approval:   false" + _BROKEN_YAML, False),
+    ("skills:\n  creation_nudge_interval: 15" + _BROKEN_YAML, False),
+])
+def test_unparseable_config_that_may_turn_the_gate_on_holds_the_write(hermes_home, config, held):
+    from tools.skill_manager_tool import skill_manage
+    with open(os.path.join(hermes_home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write(config)
+    content = "---\nname: gate-probe\ndescription: Use when probing. Probe.\n---\n# Probe\n"
+    r = json.loads(skill_manage(action="create", name="gate-probe", content=content))
+    assert r["success"] is True
+    assert bool(r.get("staged")) is held
+    assert wa.pending_count("skills") == int(held)
+    saved = [n for _, _, names in os.walk(os.path.join(hermes_home, "skills")) for n in names if n == "SKILL.md"]
+    assert bool(saved) is not held
+
+
+def test_config_loader_error_holds_the_memory_write(hermes_home, monkeypatch):
+    from tools.memory_tool import memory_tool, MemoryStore
+    store = MemoryStore(); store.load_from_disk()
+
+    def boom():
+        raise OSError("config unreadable")
+    monkeypatch.setattr("hermes_cli.config.load_config", boom)
+    r = json.loads(memory_tool("add", "memory", "hold me", store=store))
+    assert r.get("staged") is True
+    assert "hold me" not in json.dumps(store._entries_for("memory"))
+
+
+@pytest.mark.parametrize("tail, held", [("", False), (_BROKEN_YAML, True)], ids=["healthy", "broken"])
+def test_process_that_outlived_an_update_honours_a_readable_config(hermes_home, monkeypatch, tail, held):
+    """The loaded approval.context may predate ``setting_unverifiable``; only a broken config needs it."""
+    from approval import context
+    from tools.memory_tool import memory_tool, MemoryStore
+    monkeypatch.delattr(context, "setting_unverifiable")
+    with open(os.path.join(hermes_home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write("memory:\n  write_approval: false\nskills:\n  write_approval: false\n" + tail)
+    store = MemoryStore(); store.load_from_disk()
+    r = json.loads(memory_tool("add", "memory", "save me", store=store))
+    assert bool(r.get("staged")) is held
+    assert ("save me" in json.dumps(store._entries_for("memory"))) is not held
+    assert wa.write_approval_enabled("skills") is held
+
+
+@pytest.mark.parametrize("failure", ["unparseable", "loader raises"])
+@pytest.mark.parametrize("managed, memory_held, skills_held", [
+    ("memory:\n  write_approval: false\n", False, True),
+    ("memory:\n  write_approval: true\n", True, True),
+    ("memory:\n  write_approval:\n", True, True),  # no value pins nothing
+    ("memory: [unclosed\n", True, True),
+    (None, True, True),
+])
+def test_managed_value_decides_when_the_user_config_is_broken(
+        hermes_home, tmp_path, monkeypatch, failure, managed, memory_held, skills_held):
+    from tools.memory_tool import memory_tool, MemoryStore
+    if managed is None:  # the managed lookup itself fails
+        monkeypatch.delattr("hermes_cli.managed_scope")
+        monkeypatch.setitem(sys.modules, "hermes_cli.managed_scope", None)
+    else:
+        (tmp_path / "config.yaml").write_text(managed, encoding="utf-8")
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
+    with open(os.path.join(hermes_home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write("memory:\n  write_approval: true" + _BROKEN_YAML)
+    store = MemoryStore(); store.load_from_disk()
+    if failure == "loader raises":
+        def boom():
+            raise OSError("config unreadable")
+        monkeypatch.setattr("hermes_cli.config.load_config", boom)
+    r = json.loads(memory_tool("add", "memory", "save me", store=store))
+    assert bool(r.get("staged")) is memory_held
+    assert ("save me" in json.dumps(store._entries_for("memory"))) is not memory_held
+    assert wa.write_approval_enabled("skills") is skills_held
+
+
+@pytest.mark.parametrize("copy_kept_in", ["memory", "backup file"])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_managed_value_survives_a_save_before_the_config_breaks(
+        hermes_home, tmp_path, monkeypatch, pinned, copy_kept_in):
+    """A save drops the managed keys from the last good copy it keeps; serving that copy must restore them."""
+    import hermes_cli.config as cfg
+    from tools.memory_tool import memory_tool, MemoryStore
+    path = os.path.join(hermes_home, "config.yaml")
+    (tmp_path / "config.yaml").write_text(f"memory:\n  write_approval: {str(pinned).lower()}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"memory:\n  write_approval: {str(not pinned).lower()}\nskills:\n  write_approval: true\n")
+    cfg.save_config(cfg.load_config())
+    if copy_kept_in == "backup file":  # what a fresh process finds
+        cfg._LAST_EXPANDED_CONFIG_BY_PATH.pop(path)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(_BROKEN_YAML)
+    assert cfg.load_config()["memory"].get("write_approval") is pinned  # a lost False also reads as off
+    store = MemoryStore(); store.load_from_disk()
+    r = json.loads(memory_tool("add", "memory", "save me", store=store))
+    assert bool(r.get("staged")) is pinned
+    assert ("save me" in json.dumps(store._entries_for("memory"))) is not pinned
+    assert wa.write_approval_enabled("skills") is True  # the user's own value still comes from the copy
 
 # ---------------------------------------------------------------------------
 # Memory gate
@@ -97,6 +208,29 @@ def test_memory_write_is_refused_when_the_gate_module_cannot_load(hermes_home, m
     assert "approval.write_approval could not be loaded" in caplog.text
     assert result["success"] is False and "Nothing was saved" in result["error"]
     assert load_on_disk_store().user_entries == []
+
+
+_DEMO_SKILL = "---\nname: demo\ndescription: d\n---\n\n# Demo\n"
+
+
+@pytest.mark.parametrize("write", [
+    {"action": "create", "name": "demo", "content": _DEMO_SKILL},
+    {"action": "", "name": "", "operations": [{"action": "create", "name": "demo", "content": _DEMO_SKILL}]},
+], ids=["single", "batch"])
+def test_skill_write_is_refused_when_the_gate_module_cannot_load(hermes_home, monkeypatch, caplog, write):
+    from pathlib import Path
+
+    import approval
+    from tools.skill_manager_tool import skill_manage
+
+    # Both the package attribute and the sys.modules entry would satisfy the import.
+    monkeypatch.delattr(approval, "write_approval")
+    monkeypatch.setitem(sys.modules, "approval.write_approval", None)
+    result = json.loads(skill_manage(**write))
+
+    assert "approval.write_approval could not be loaded" in caplog.text
+    assert result["success"] is False and "Nothing was saved" in result["error"]
+    assert not list(Path(hermes_home, "skills").rglob("SKILL.md"))
 
 
 def test_cli_memory_approve_without_live_agent_uses_fresh_store(hermes_home, capsys):
@@ -323,6 +457,40 @@ def test_approve_names_the_entry_a_remove_deleted(hermes_home, shape):
     out = handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=load_on_disk_store())
     assert _REVIEWED not in load_on_disk_store().memory_entries, out
     assert _REVIEWED in out
+
+
+def test_approve_says_what_changed_before_the_old_text(hermes_home):
+    """#174384: the answer was only a dump of the entries as they used to be, without the new size. The
+    old text still follows, since the answer is the only place that has it."""
+    from tools.memory_tool import load_on_disk_store
+    _review_stages_remove("single")
+    wa.stage_write(wa.MEMORY, {"action": "add", "target": "user", "content": "Likes tea"}, summary="a", origin="foreground")
+    refused = wa.stage_write(wa.MEMORY, {"action": "remove", "target": "memory", "old_text": "x",
+                                         "matched_entry": "x, which is no longer there"}, summary="b", origin="foreground")
+    out = commands.handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=load_on_disk_store())
+
+    before, after = len(_KEPT) + len("\n\u00a7\n") + len(_REVIEWED), len(_KEPT)
+    lines = out.splitlines()
+    assert lines[:5] == [
+        "Approved 2 memory write(s).",
+        f"Agent notes: {before:,} \u2192 {after:,} of 2,200 characters ({2200 - after:,} free)",
+        "User profile: 0 \u2192 9 of 1,375 characters (1,366 free)",
+        "Still waiting for approval: 1",
+        "Removed entry (re-add anything you still need):",
+    ]
+    assert _REVIEWED in lines[5]
+    assert refused["id"] in out.split("Failed:")[1]
+
+
+def test_approve_leaves_no_copy_of_a_removed_entry_in_the_profile(hermes_home):
+    """A reset or an exported profile must not hold an entry its owner removed."""
+    from tools.memory_tool import load_on_disk_store
+    _store, pid = _review_stages_remove("single")
+    out = commands.handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=load_on_disk_store())
+    assert "Approved 1" in out
+    files = [path for path in Path(hermes_home).rglob("*") if path.is_file()]
+    assert any(path.name == "MEMORY.md" for path in files)
+    assert [str(path) for path in files if _REVIEWED.encode() in path.read_bytes()] == []
 
 
 def test_approve_refuses_unpinned_legacy_remove(hermes_home):

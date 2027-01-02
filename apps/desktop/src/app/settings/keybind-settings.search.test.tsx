@@ -64,6 +64,30 @@ describe('Keyboard Shortcuts page search', () => {
     expect($commandPaletteSeed.get()).toBe('zzzz')
   })
 
+  it('lists Quick Entry with its configured global shortcut, and finds it by search', async () => {
+    vi.stubGlobal('hermesDesktop', {
+      quickEntry: {
+        getSettings: vi.fn().mockResolvedValue({ enabled: true, registered: true, shortcut: 'Control+Shift+Space' }),
+        setSettings: vi.fn()
+      }
+    })
+
+    try {
+      renderPage()
+      expect(await screen.findByDisplayValue('Control+Shift+Space')).toBeTruthy()
+
+      const field = screen.getByPlaceholderText('Search shortcuts…')
+
+      fireEvent.change(field, { target: { value: 'quick' } })
+      expect(screen.getByDisplayValue('Control+Shift+Space')).toBeTruthy()
+
+      fireEvent.change(field, { target: { value: 'palette' } })
+      expect(screen.queryByDisplayValue('Control+Shift+Space')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('restores the page categories when the query is cleared', () => {
     renderPage()
 

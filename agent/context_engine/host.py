@@ -183,6 +183,20 @@ def bind_engine_host(agent: _Agent, build_stock: Callable[[_Agent], ContextEngin
         logger.warning("context engine %s rejected its host binding", engine.name, exc_info=True)
 
 
+def engine_overrides_hook(engine: object, name: str) -> bool:
+    """True when ``engine`` implements ContextEngine hook ``name`` itself.
+
+    Non-implementing engines must pay nothing per turn; ``hasattr`` is not enough because
+    the ABC defines a no-op default."""
+    hook = getattr(engine, name, None)
+    if engine is None or not callable(hook):
+        return False
+    try:
+        return getattr(hook, "__func__", None) is not getattr(ContextEngine, name)
+    except AttributeError:  # not a ContextEngine hook name: nothing to compare with
+        return True
+
+
 def _is_engine(engine: object) -> TypeGuard[ContextEngine]:
     return issubclass(type(engine), ContextEngine)
 

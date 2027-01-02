@@ -72,6 +72,26 @@ describe('detectArtifact', () => {
     expect(detection?.title).toBe('server.py')
   })
 
+  // Each pair differs only in letters outside ASCII, or only in a mark (#174500).
+  it.each([
+    ['accents', 'données', 'donnèes'],
+    ['decomposed accents', 'donne\u0301es', 'donne\u0300es'],
+    ['Cyrillic', 'отчёт', 'отчет'],
+    ['Japanese', '設定が', '設定か'],
+    ['Hindi vowel signs', 'दिन', 'दीन']
+  ])('keeps code apart whose names differ only in %s', (_script, one, other) => {
+    const python = (head: string) => detectArtifact('python', `${head}\n${'x = 1\n'.repeat(60)}`)!
+
+    for (const head of [(name: string) => `# ${name}.py`, (name: string) => `def ${name}():`]) {
+      const [first, second] = [python(head(one)), python(head(other))]
+
+      expect(first.title.replace('.py', '')).toBe(one)
+      expect(artifactSlug(first)).not.toBe(artifactSlug(second))
+      // Both Unicode spellings of one name are one file.
+      expect(artifactSlug(python(head(one.normalize('NFD'))))).toBe(artifactSlug(python(head(one.normalize('NFC')))))
+    }
+  })
+
   it('never promotes prose-ish or terminal fences', () => {
     expect(detectArtifact('text', longCode(80))).toBeNull()
     expect(detectArtifact('diff', longCode(80))).toBeNull()
@@ -115,5 +135,10 @@ describe('artifactDownloadName', () => {
     expect(artifactDownloadName('svg', 'svg', 'Org Chart')).toBe('Org-Chart.svg')
     expect(artifactDownloadName('code', 'typescript', 'buildDashboard')).toBe('buildDashboard.ts')
     expect(artifactDownloadName('code', 'unknownlang', '')).toBe('artifact.txt')
+  })
+
+  it('keeps combining marks in the file name', () => {
+    expect(artifactDownloadName('code', 'python', 'दिन.py')).toBe('दिन.py')
+    expect(artifactDownloadName('code', 'python', 'donne\u0301es.py')).toBe('données.py')
   })
 })

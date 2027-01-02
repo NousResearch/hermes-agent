@@ -442,7 +442,7 @@ def test_the_inflight_task_restated_onto_the_carrier_records_its_uid():
 
 def test_the_real_user_anchor_folded_into_scaffolding_keeps_the_anchors_uid():
     """The anchor's text leads the composite, so its uid is the composite's; the scaffolding row's is absorbed."""
-    from agent.compaction.conversation_compression import _insert_real_user_anchor, _merge_anchor_into_user_message
+    from agent.compaction.transcript_anchors import _insert_real_user_anchor, _merge_anchor_into_user_message
 
     target = {"role": "user", "content": "[todo snapshot]", "message_uid": "t" * UID_LEN}
     anchor = {"role": "user", "content": "the real ask", "message_uid": "a" * UID_LEN,

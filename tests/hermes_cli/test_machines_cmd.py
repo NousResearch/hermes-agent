@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 
 import pytest
 
@@ -119,6 +121,20 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert fail["ok"] is False
     assert fail["error_kind"] == "auth-failed"
     assert "BatchMode" in fail["error"]
+
+
+@pytest.mark.platforms("posix")
+def test_probe_reads_facts_past_a_login_shell_greeting(monkeypatch):
+    """The remote login shell prints before the probe runs; that text is not the machine's OS."""
+    def run_ssh(_binary, args, **_kw):
+        done = subprocess.run(["sh", "-c", f"printf 'fish says hi'; {args[-1]}"],
+                              capture_output=True, text=True, timeout=60, check=False)
+        return SshResult(done.returncode, done.stdout, done.stderr)
+
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", run_ssh)
+    got = probe_ssh_machine({"id": "devbox", "label": "Devbox", "kind": "ssh", "host": "devbox.lan"})
+    assert (got["os"], got["arch"]) == (os.uname().sysname, os.uname().machine)
 
 
 _SPARK_PROBE = (

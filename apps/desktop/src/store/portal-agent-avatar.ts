@@ -163,7 +163,31 @@ function dropPortalAvatarKey(key: string): void {
   }
 }
 
+type AvatarField = 'color' | 'image' | 'orb'
+const avatarWrites = new Map<string, number>()
+let avatarClock = 0
+
+export const portalAvatarClock = (): number => avatarClock
+export const portalAvatarWrittenSince = (key: string, field: AvatarField, clock: number): boolean =>
+  (avatarWrites.get(`${field}:${key}`) ?? 0) > clock
+
+function stampAvatarWrite(key: string, field: AvatarField): void {
+  avatarClock += 1
+  avatarWrites.set(`${field}:${key}`, avatarClock)
+}
+
+function stampAvatarEdit(key: string, patch: PortalAgentAvatarConfig): void {
+  if ('color' in patch) {
+    stampAvatarWrite(key, 'color')
+  }
+
+  if (patch.index !== undefined || patch.inverted !== undefined) {
+    stampAvatarWrite(key, 'orb')
+  }
+}
+
 function setPortalPhotoKey(key: string, image: null | string | undefined): void {
+  stampAvatarWrite(key, 'image')
   const photos = $portalAgentPhotos.get()
   const nextPhoto = isSafeAvatarDataUrl(image) ? image : null
 
@@ -175,7 +199,9 @@ function setPortalPhotoKey(key: string, image: null | string | undefined): void 
 export function setPortalAgentAvatar(
   profile: string,
   patch: PortalAgentAvatarConfig | null,
-  connectionId?: null | string
+  connectionId?: null | string,
+  /** The user chose these values, so an older read must not replace them even if they look unchanged. */
+  edited = false
 ): void {
   const key = portalAgentAvatarKey(profile, connectionId)
 
@@ -183,6 +209,10 @@ export function setPortalAgentAvatar(
     dropPortalAvatarKey(key)
 
     return
+  }
+
+  if (edited) {
+    stampAvatarEdit(key, patch)
   }
 
   if ('image' in patch) {

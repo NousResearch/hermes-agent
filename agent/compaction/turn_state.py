@@ -8,8 +8,8 @@ reads a declared field.
 
 Rules it keeps (each matching today's behaviour in ``agent.compaction.turn.preflight_flow``):
 
-* A deferral streak and a cooldown-resend record belong to the session stamp they were recorded under: a
-  read under any other stamp sees no streak and no record.
+* A deferral streak, a cooldown-resend record and an overflow undercount belong to the session stamp they were
+  recorded under: a read under any other stamp sees no streak, no record and no undercount.
 * Progress (a committed compaction or an answered request) ends the streak and forgets the record.
 * A cooldown-resend record is consumed by the read that judges it.
 * The attempt counter never goes below zero; a refund of an attempt that was never counted is a no-op.
@@ -53,6 +53,10 @@ class CompactionTurnState:
     overflow_deferral_streak: int = 0
     overflow_deferral_session: Optional[SessionStamp] = None
     overflow_cooldown_resend: Optional[CooldownResend] = None
+    # How far the local estimate fell short of the prompt the provider last rejected; None = the rejection does not
+    # vouch for the window Hermes knows, so a local fit proves nothing.
+    overflow_undercount: Optional[int] = None
+    overflow_undercount_session: Optional[SessionStamp] = None
     compression_attempt_id: Optional[str] = None
     compression_skipped_due_to_lock: bool = False
     # Why compaction is blocked for now (``persistence.store.UNREAD_ROWS_BLOCK`` or a lock reason); None = clear.
@@ -61,8 +65,16 @@ class CompactionTurnState:
     # ``(session_id, pending pass)`` a prepared splice was deferred under (``modes.prepared``); None = none.
     deferred_prepared_pass: Optional[tuple[Any, Any]] = field(default=None, repr=False)
     native_compaction_rejected: bool = False
-    # ``(prompt-cache clock, display route)`` the route-change offload last checked (``stubs``); None = never.
+    # ``(prompt-cache clock event, display route)`` the route-change offload last checked
+    # (``stubs.route_change_offload``); None = never.
     route_offload_checked: Optional[tuple[Any, tuple[str, str, str]]] = field(default=None, repr=False)
+    # The last attempt's flush-baseline verdict (``transcript_anchors.conversation_history_after_compression``):
+    # ``last_compression_attempt_recorded`` says an attempt ran since the turn began, and then
+    # ``last_compression_attempt_in_place`` is True (committed in place), False (rotated) or None (aborted, no
+    # boundary). ``last_compaction_in_place`` is the older whole-turn flag the gateway re-baselines on.
+    last_compression_attempt_recorded: bool = False
+    last_compression_attempt_in_place: Optional[bool] = None
+    last_compaction_in_place: bool = False
     checkpoint_gate_suppression_count: int = 0
     last_compression_timed_out: bool = False
     # Usage anchors are owned by ``agent.compaction.usage_anchor``; held opaquely here.
@@ -105,6 +117,17 @@ class CompactionTurnState:
         """The conversation moved forward: end the deferral streak and forget a cooldown resend."""
         self.overflow_deferral_streak = 0
         self.overflow_cooldown_resend = None
+
+    # --- overflow undercount ---------------------------------------------------------------------------------
+
+    def record_overflow_undercount(self, stamp: SessionStamp, undercount: Optional[int]) -> None:
+        """Replace the last rejection's undercount. It survives a committed compaction: the rebuilt request is
+        exactly what it is for."""
+        self.overflow_undercount = None if undercount is None else max(0, int(undercount))
+        self.overflow_undercount_session = stamp
+
+    def undercount(self, stamp: SessionStamp) -> Optional[int]:
+        return self.overflow_undercount if self.overflow_undercount_session == stamp else None
 
     # --- cooldown resend ------------------------------------------------------------------------------------
 

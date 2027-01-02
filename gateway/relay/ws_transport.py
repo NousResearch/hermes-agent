@@ -22,7 +22,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.session import SessionSource
+from gateway.platforms.helpers import tag_safe_display_name
+from gateway.session import SessionSource, neutralize_untrusted_inline_text
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.redial_backoff import DEFAULT_FIRST_WINDOW_S, DEFAULT_MAX_WINDOW_S, RedialBackoff
 from gateway.relay.transport import InboundHandler, RelayCredentialsMissing
@@ -157,8 +158,12 @@ def _render_relay_context(context: Any) -> Optional[str]:
         if not text:
             continue
         src = item.get("source") or {}
-        author = (src.get("user_name") or src.get("user_id") or "") if isinstance(src, dict) else ""
-        lines.append(f"{author}: {text}" if author else str(text))
+        src = src if isinstance(src, dict) else {}
+        # Other participants set both fields: each message stays on one line that opens with its author, so
+        # none can start a line that reads as a heading, another author or the "[New message]" marker.
+        author = (tag_safe_display_name(src.get("user_name") or "")
+                  or tag_safe_display_name(src.get("user_id") or "") or "unknown")
+        lines.append(f"{author}: {neutralize_untrusted_inline_text(text, max_chars=0)}")
     if not lines:
         return None
     return "[Recent channel messages]\n" + "\n".join(lines)
@@ -1181,10 +1186,51 @@ class WebSocketRelayTransport:
             self._redial_release.clear()
 
     # ── inbound frame dispatch ───────────────────────────────────────────
+    async def _abort_pre_handshake(self, reason: str) -> None:
+        """End this dial when a frame is unusable before any descriptor.
+
+        Nothing is negotiated yet, so the connector's next drain would land on a
+        connection with no registered platform: admission would refuse those
+        frames AND ack them, losing them. A bounded close + raise makes the read
+        loop re-dial, and the next named handshake replays the unacked buffer.
+        """
+        if self._ws is not None:
+            try:
+                await asyncio.wait_for(self._ws.close(), timeout=_TEARDOWN_AWAIT_TIMEOUT_S)
+            except Exception:
+                # A hung or failing close must not delay the re-dial; CancelledError
+                # is not an Exception, so task cancellation still propagates.
+                logger.debug("relay: ws.close() failed during pre-handshake abort", exc_info=True)
+        raise ConnectionError(reason)
+
+    def _undescribed_platform(self) -> bool:
+        """An expected hello'd platform has no descriptor on THIS dial yet.
+
+        Each hello'd platform negotiates its own descriptor, so until every one is
+        registered a dropped frame could be the descriptor that would have covered
+        it — and that platform's buffered inbound would then be refused and acked
+        away. Once all are described, only stray garbage is left to drop.
+        """
+        described = self._descriptors_by_platform
+        return any(platform not in described for platform, _ in self._identities)
+
     async def _handle_frame(self, line: str) -> None:
         try:
             frame = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ValueError covers JSONDecodeError and a 4300+ digit int; RecursionError
+            # a pathologically nested frame. While an expected platform is still
+            # undescribed the remaining frames would be refused and acked away, so
+            # the dial must die; once all negotiated, the frame is only dropped.
+            if self._undescribed_platform():
+                await self._abort_pre_handshake("relay frame unreadable before handshake")
+            logger.warning("relay: skipping malformed frame")
+            return
+        # A frame that is not an object, or whose type is not a string, names no
+        # handler: dropping it keeps the read loop alive on a malformed peer.
+        if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
+            if self._undescribed_platform():
+                await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
         # hello/outbound/interrupt are gateway->connector; ignored if echoed.
@@ -1195,10 +1241,18 @@ class WebSocketRelayTransport:
     async def _on_descriptor(self, frame: dict[str, Any]) -> None:
         descriptor = CapabilityDescriptor.from_json(json.dumps(frame.get("descriptor", {})))
         platform = descriptor.platform
+        if not platform:
+            if self._undescribed_platform():
+                # Some expected platform is still unnamed here: tear the dial down
+                # (see _abort_pre_handshake) so its buffered traffic is not acked away.
+                await self._abort_pre_handshake("relay descriptor names no platform")
+            # Every expected platform negotiated: a stray malformed descriptor is
+            # not a revocation signal, so the live connection keeps serving.
+            logger.warning("relay: descriptor names no platform; ignoring it")
+            return
         newly_ready = self._bot_id_for(platform) is not None and platform not in self._descriptors_by_platform
         # One descriptor per hello'd identity, keyed by platform for per-chat caps.
-        if descriptor.platform:
-            self._descriptors_by_platform[descriptor.platform] = descriptor
+        self._descriptors_by_platform[platform] = descriptor
         # The FIRST descriptor of this generation is the session default; later
         # arrivals must NOT overwrite it (else last-writer-wins across platforms).
         if self._descriptor is None:
@@ -1225,14 +1279,28 @@ class WebSocketRelayTransport:
             )
         self._wake_progress.set()
 
+    def _refuses_platform(self, platform: str) -> bool:
+        """Whether a connector frame names a platform this connection never announced. Session keys are
+        built from the frame's own platform and chat id, so such a frame would act on the session a
+        native adapter (or another connection) keeps for that chat. ``relay`` names no platform.
+        Letter case is ignored: the announced name is the operator's spelling, a frame's is canonical."""
+        return platform != "relay" and platform.lower() not in {name.lower() for name, _ in self._identities}
+
     async def _on_inbound(self, frame: dict[str, Any]) -> None:
         if self._inbound is None:
             return
         from gateway.session_ingress_context import relay_callback
         event = _event_from_wire(frame.get("event", {}))
+        platform = event.source.platform.value
         try:
-            with relay_callback(self, event):
-                admitting = await self._inbound(event)
+            if self._refuses_platform(platform):
+                # Acknowledged below: a redelivery would be refused again.
+                logger.warning("relay inbound refused (permission_denied) for %s: this connection never "
+                               "announced that platform; acknowledged, not replayed", platform)
+                admitting = None
+            else:
+                with relay_callback(self, event):
+                    admitting = await self._inbound(event)
         except Exception:
             # A handler failure is not a socket failure: keep this reader, withhold the
             # ACK so the connector redelivers the buffered frame later.
@@ -1279,6 +1347,12 @@ class WebSocketRelayTransport:
         if self._passthrough_handler is not None:
             from gateway.session_ingress_context import relay_callback
             fwd = _passthrough_from_wire(frame.get("forward", {}))
+            if self._refuses_platform(fwd.platform):
+                logger.warning("relay passthrough refused (permission_denied) for %r: this connection never "
+                               "announced that platform", fwd.platform)
+                if buffer_id := frame.get("bufferId"):
+                    await self._send_inbound_ack(str(buffer_id))
+                return
             # Same authenticated-reader proof as _on_inbound, bound to the forward; the
             # adapter moves it onto the event it decodes from this forward.
             with relay_callback(self, fwd):

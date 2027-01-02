@@ -176,7 +176,7 @@ export function friendlyWait(seconds: number): string {
     return 'about a minute'
   }
 
-  if (s < 3600) {
+  if (Math.round(s / 60) < 60) {
     return `about ${Math.round(s / 60)} minutes`
   }
 

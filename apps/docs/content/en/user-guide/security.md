@@ -53,6 +53,7 @@ The full set of keys:
 | `approvers` | `["*"]` | Who may answer a pending approval from a messaging chat. `["*"]`: any admitted member. `[]` or a list of user ids: the requester, those ids and the platform admins only — see [Who can answer an approval in a shared chat](#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers). |
 | `approvers_only` | `false` | Opt-in for independent approval of dangerous commands: the requester is not automatically trusted, only explicitly listed ids or chat-scope admins may approve. Deny remains available to admitted members. Use a finite `approvers` list (not `["*"]`). |
 | `shared_chat_always` | `true` | Set `false` to drop **Always Allow** from dangerous-command cards in a group, channel or shared thread where `approvers` is narrowed or `approvers_only` is on. A typed `/approve always` there is granted for the session only and writes nothing to `command_allowlist`. See [Who can answer an approval in a shared chat](#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers). |
+| `ask_in_local_turns` | `{execute_code: false, browser_exec: false}` | Opt-in, one entry per script tool, written as a nested mapping (`ask_in_local_turns: {execute_code: true}`); a bare `true` on the block does nothing. When a tool's entry is true, a turn you typed in a local CLI, TUI, Desktop or ACP session gets the same whole-script approval for that tool that a messaging turn gets. See [`execute_code` scripts](#execute-code-scripts). |
 | `mcp_reload_confirm` | `true` | When true, `/reload mcp` asks before rebuilding the MCP tool set. Rebuilding invalidates the provider prompt cache (tool schemas live in the system prompt), so the next message re-sends full input tokens. Users who click **Always Approve** flip this key to `false`. |
 | `destructive_slash_confirm` | `true` | When true, destructive session slash commands (`/clear`, `/new`, `/reset`, `/undo`) prompt before discarding conversation state. Three-option dialog (Approve Once / Always Approve / Cancel) routed through native yes/no buttons on Telegram, Discord, and Slack; text fallback elsewhere. Users who click **Always Approve** flip this key to `false`. The TUI also honors this setting for its `/clear`, `/new`, and `/reset` modal; `HERMES_TUI_NO_CONFIRM=1` force-skips that modal regardless of the configured value. |
 
@@ -104,13 +105,13 @@ When YOLO is active, Hermes shows two persistent visual reminders so it's hard t
 - A `⚠ YOLO` fragment in the status bar across all width tiers, updated live as you toggle YOLO on or off (rich-text renderer and plain-text fallback).
 
 :::danger
-YOLO mode disables **all** dangerous command safety checks for the session — **except** the hardline blocklist (see below). Use only when you fully trust the commands being generated (e.g., well-tested automation scripts in disposable environments).
+YOLO mode disables **all** dangerous command safety checks for the session — **except** the hardline blocklist and the question before [erasing a disk](#erasing-a-disk) (see below). Use only when you fully trust the commands being generated (e.g., well-tested automation scripts in disposable environments).
 :::
 
 YOLO and `approvals.mode: off` also skip the [`trust: untrusted`](../reference/mcp-config-reference.md) MCP prompt: a write-capable tool on an untrusted server runs without asking, with each source's usual reach. `/yolo` covers only the chat it was typed in (another chat is still asked); `--yolo` and `HERMES_YOLO_MODE` cover the sessions of the Hermes process they were given to; `approvals.mode: off` covers every chat and cron job of that agent. They do **not** skip:
 
 - **An MCP server's spend limit.** A call that would take the chat past a declared [`spend_limit`](./features/mcp.md#tool-costs-and-spend-limits) still asks, and where nobody can answer (a cron job, `hermes chat -q`) it is refused. The limit is a budget you set, not a safety prompt.
-- **Questions from an MCP server** ([elicitation](./features/mcp.md#mcp-elicitation-support)), which ask you for input rather than for permission.
+- **Questions from an MCP server** ([elicitation](./features/mcp.md#mcp-elicitation-support)), permission forms included: the server is asking you, not Hermes.
 - **Payment-card fill prompts** from the [credential vault](./features/credential-vault.md#paying-and-filling-addresses), which hand a card to a page, and MCP event subscriptions, which install a standing trigger.
 
 For destructive session slash commands (`/clear`, `/new` / `/reset`, `/undo`, `/quit --delete` — `/exit --delete` is an alias), the CLI also prompts for confirmation before running them. See [Slash Commands — Confirmation prompts for destructive commands](../reference/slash-commands.md#confirmation-prompts-for-destructive-commands).
@@ -154,7 +155,7 @@ does not change the terminal guard's policy.
 
 ### Hardline Blocklist (Always-On Floor)
 
-Some commands are so catastrophic — irreversible filesystem wipes, fork bombs, direct block-device writes — that Hermes refuses to run them **regardless** of:
+Some commands are so catastrophic — irreversible filesystem wipes, fork bombs, shutting the machine down — that Hermes refuses to run them **regardless** of:
 
 - `--yolo` / `/yolo` toggled on
 - `approvals.mode: off`
@@ -169,17 +170,45 @@ The blocklist is the floor below `--yolo`. It trips **before** the approval laye
 | `rm -rf /` and obvious variants | Wipes the filesystem root |
 | `rm -rf --no-preserve-root /` | The explicit "yes I mean root" variant |
 | `:(){ :\|:& };:` (bash fork bomb) | Pegs the host until reboot |
-| `mkfs.*` on a mounted root device | Formats the live system |
-| `dd if=/dev/zero of=/dev/sd*` | Zeroes a physical disk |
 | `format C:`, `Format-Volume`, `Clear-Disk`, `rd /s /q C:\`, `Remove-Item -Recurse C:\` (a literal `-Include *.tmp` filter and a plain `Clear-Disk -WhatIf` preview stay approvable) | Windows analogues: format/wipe a volume or recursively delete a drive root |
 | `Restart-Computer` / `Stop-Computer` (a plain `-WhatIf` preview stays approvable) | Windows analogue of `shutdown`/`reboot` |
 | Piping untrusted URLs to `sh` at the rootfs top level | Remote-code-execution attack vector too broad to approve |
 
-If you hit the blocklist, the tool call returns an explanatory error to the agent and nothing runs. If a legitimate workflow needs one of these commands (you're the operator of a wipe-and-reinstall pipeline, for example), run it outside the agent.
+If you hit the blocklist, the tool call returns an explanatory error to the agent and nothing runs. If a legitimate workflow needs one of these commands, run it outside the agent. Erasing or formatting a disk (`mkfs`, `dd of=/dev/sda`, `wipefs -a`) is not on this list: a person can approve it, see [Erasing a disk](#erasing-a-disk).
 
 The floor also fails closed on a command whose shell quoting cannot be parsed (`grep 'unterminated`): the error says `malformed executable payload`. Quoting is judged on the command exactly as written, so shell-valid escapes inside a quoted pattern (`grep -o "[^\"]*" file`) are not malformed, and an escaped quote before a separator (`echo "a\"b"; reboot`) does not hide the command that follows it.
 
 Where the dangerous-command checks are active (not in the isolated container backends under **Container bypass** below, where only deny rules apply), a command that may expand a variable as a prompt string (any `${name@P}`, quoted, commented or not) or that contains the text `PS4` anywhere (it is expanded as a prompt string for each `set -x` trace line, and a name glued to an option such as `printf -vPS4` still sets it) is handled like a command too complex to scan fully; both are also looked for after `$'…'` escapes are decoded (`bash -c $'${a@\x50}'`). Only a person may approve such a command, once (smart approval does not decide it), and YOLO, `approvals.mode: off` and unattended approve modes refuse it. With Bash's `promptvars` option (on by default), prompt expansion runs command substitutions held in such a value, which the scan reads as plain data. Because quoting cannot be judged reliably here, a literal `@P}` or `PS4` in a quoted argument (a `grep` pattern, an `echo` text) gets the same prompt. The other `${name@…}` transforms (`@Q`, `@E`, `@A`, `@U` and so on) do not perform prompt expansion and are unaffected.
+
+### Erasing a disk
+
+Erasing, formatting or overwriting a disk is not on the blocklist, because wiping a spare disk is a normal job, but
+Hermes asks a person every single time:
+
+| Command | On |
+|---|---|
+| `wipefs -a`, `sgdisk --zap-all`/`--clear`, `blkdiscard`, `shred`, `mke2fs`, `mkswap`, `newfs_*`, `diskutil eraseDisk`/`zeroDisk`/`partitionDisk` | A whole disk, partition or LVM/RAID volume (`/dev/sda1`, `/dev/disk0`, `/dev/mapper/*`) |
+| `mkfs`, `mkfs.ext4` and the other `mkfs.*` | Anything, a disk image included |
+| `dd of=` and `>` (`cat x > /dev/sda`) | A disk or partition named `/dev/sd*`, `/dev/nvme*`, `/dev/hd*`, `/dev/vd*`, `/dev/xvd*` or `/dev/mmcblk*` |
+
+- **With a person there** (CLI, TUI, Desktop, a messaging app) the card shows the full command and the disk, also under
+  `--yolo`, `/yolo` and `approvals.mode: off`. The answer is **once** or **deny** and covers that one command. It cannot
+  be saved, a `command_allowlist` entry does not skip it, and smart approval does not decide it.
+- **With nobody there** (cron, `-q`, `hermes -z`, webhook and API sessions without a client that answers, turns Hermes
+  starts itself, a pre-confirmed internal command) it is refused, also with `cron_mode`, `single_query_mode` or
+  `unattended_mode` set to `approve`. The message says to run it from an interactive chat. The direct `!command` route
+  has no prompt, so it is refused there too: ask the agent to run it.
+
+Hermes recognizes these commands by their text. It does not look up what a path points to, so a relative path
+(`../dev/sda`), a symlink to a disk, or a device name held in a variable can get past the question. It guards against
+accidents and is not a security boundary: to protect a disk from the agent, run Hermes as a user or in a container that
+cannot write to it.
+
+Rehearsals (`wipefs -n`, `mke2fs -n`, `sgdisk --pretend`), disk images and loop devices (except with `mkfs`), and
+commands sent to another machine (`ssh host '...'`, `adb shell ...`, `fastboot ...`) are not affected, and neither is an
+isolated container backend. `dd` or `>` onto any other disk path (`/dev/rdisk4`, `/dev/disk/by-id/*`), as when flashing an SD card, is an
+ordinary prompt that YOLO skips and a saved approval covers. A line that also holds a command from the blocklist above
+(`mkfs.ext4 /dev/sdb1 && reboot`) is refused.
 
 ### User-Defined Deny Rules (`approvals.deny`)
 
@@ -202,7 +231,7 @@ Details:
 - In the additional executable candidates, whitespace **between** words is collapsed, but quoted argument content and argument paths are retained. An exact rule such as `git status` therefore also matches `env git\tstatus; echo done` (where `\t` represents a tab). Quoted mentions such as `echo 'sudo -n id'` are not promoted to commands. Existing whole-input globs such as `*sudo*` still intentionally match mentions anywhere.
 - **YAML quoting:** always quote patterns. A bare leading `*` is a YAML alias and fails to parse; `{`, `!`, and `: ` have their own YAML meanings. Single quotes are safest for shell-ish content.
 - User-defined deny rules apply to all terminal backends, including isolated containers, before any backend-specific approval shortcut.
-- A pre-confirmed internal command (`terminal(force=True)`) skips the approval layer (the prompt, smart approval, the allowlist, and the `cron_mode` / `single_query_mode` / `unattended_mode` deny) but not the floor: deny rules, the hardline blocklist and the `sudo -S` guard still apply, and a command too long or complex for the hardline scan to read to the end is refused, as it is under YOLO and `approvals.mode: off`. In an isolated container only the deny rules apply, as for any other command there.
+- A pre-confirmed internal command (`terminal(force=True)`) skips the approval layer (the prompt, smart approval, the allowlist, and the `cron_mode` / `single_query_mode` / `unattended_mode` deny) but not the floor: deny rules, the hardline blocklist and the `sudo -S` guard still apply, a command that [erases a disk](#erasing-a-disk) is refused, and a command too long or complex for the hardline scan to read to the end is refused, as it is under YOLO and `approvals.mode: off`. In an isolated container only the deny rules apply, as for any other command there.
 - A denied command returns a BLOCKED error to the agent telling it not to retry or rephrase. Nothing runs.
 - A `config.yaml` that cannot be read or parsed keeps its rules through the last-known-good copy. When there is none (typically a file that has never loaded on this machine) and the file might declare a `deny` or `tools` key, or cannot be read at all, **every** terminal command is blocked until the file is fixed (`hermes config check`): rules that could not be read are not treated as an empty list. A file that isn't UTF-8 text (for example UTF-16, which Windows PowerShell 5.1's `>` writes) counts as unreadable. A broken file that never mentions `deny` or `tools` keeps working as before.
 
@@ -263,9 +292,9 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `chmod 777/666` / `o+w` / `a+w` | World/other-writable permissions |
 | `chmod --recursive` with unsafe perms | Recursive world/other-writable (long flag) |
 | `chown -R root` / `chown --recursive root` | Recursive chown to root |
-| `mkfs` | Format filesystem |
+| `mkfs` | Format raw block device (asked every time, see [Erasing a disk](#erasing-a-disk)) |
 | `dd if=` | Disk copy |
-| `> /dev/sd` | Write to block device |
+| `tee`, `cp`, `mv` or `install` onto a disk, and `dd of=` or `>` onto a disk, partition or RAID volume such as `/dev/rdisk4`, `/dev/disk/by-id/*` or `/dev/mapper/*` (`/dev/sda` and the like: see [Erasing a disk](#erasing-a-disk)) | Write to block device |
 | `DROP TABLE/DATABASE` | SQL DROP |
 | `DELETE FROM` (without WHERE) | SQL DELETE without WHERE |
 | `TRUNCATE TABLE` | SQL TRUNCATE |
@@ -280,8 +309,10 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `bash <(curl ...)` / `sh <(wget ...)` | Execute remote script via process substitution |
 | `tee` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via tee |
 | `>` / `>>` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via redirection |
+| `git checkout --force`, `git switch --discard-changes` / `--force` | Discards uncommitted changes |
+| `git push --mirror` / `--prune` (not with `--dry-run`) | Deletes remote branches missing locally |
 | `xargs rm` | xargs with rm |
-| `find -exec rm` / `find -delete` | Find with destructive actions |
+| `find -exec rm` / `find -delete` | Find with destructive actions, in any `-exec` and behind a wrapper (`-exec sudo rm`) |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
 | `sed -i` / `sed --in-place` on `/etc/` | In-place edit of system config |
 | `pkill`/`killall` hermes/gateway | Self-termination prevention |
@@ -297,6 +328,20 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 **Container bypass**: When running in `docker`, `modal`, `daytona`, or `vercel_sandbox` backends (or a container plugin backend such as `singularity` or `sprites`), dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host. On Docker Desktop and OrbStack a networked container can still reach services on the host's loopback address; set `terminal.docker_network: false` to cut it off.
 :::
 
+A cron job or `-q` run with nobody to answer refuses these commands. If a job needs a forced checkout (for example
+`git fetch origin main && git checkout -f FETCH_HEAD`), allow only that instead of setting `cron_mode: approve`:
+
+```yaml
+command_allowlist:
+  - "git checkout --force (discards uncommitted changes)"
+```
+
+The entry also applies when the checkout follows other harmless commands, as in `cd repo && git checkout -f main`.
+
+For a mirror or prune push the refusal names the entry to add. `git push --all/--mirror (includes the default branch)`
+allows `git push --mirror`, and `git push --mirror/--prune (deletes remote branches missing locally)` is needed for
+`--prune`. **Upgrading:** a mirror job you already allowed with the first entry keeps running unchanged.
+
 ### Remote repository writes with nobody present
 
 A turn a person asked for merges, publishes and pushes with no prompt: an attended session, or your own
@@ -305,6 +350,10 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 `cron_mode`/`unattended_mode` is `deny`, refuses these instead:
 
 - `gh pr merge`
+- `gh repo delete`, `edit`, `archive`, `unarchive` and `rename`
+- `gh secret` and `gh variable` `set` / `delete`
+- `gh issue delete` and `gh issue transfer`
+- `gh workflow run`, and `gh run rerun` / `cancel` / `delete` (its own rule key)
 - `gh release create` / `gh release delete`, and `gh release edit` (its own rule key)
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
@@ -324,8 +373,14 @@ still apply). A `hermes -z` that a Hermes turn ran follows `single_query_mode` l
 blocks them. Set `approvals.single_query_mode: approve` if your agent's own one-shot runs need them.
 
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
-To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
+So do the other `gh` subcommands: opening, reviewing, commenting on, editing and closing pull requests and
+issues is ordinary unattended work. `gh repo sync --force` and `gh release upload --clobber` are not refused
+either: the rules for these subcommands do not read options.
+To let an unattended job run a refused command, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
+
+All of this comes on top of the dangerous-command rules above, which still apply to every push, your own `-q` runs
+included: a force, mirror or prune push asks first, and is refused where nobody can answer.
 
 ### What a connected-app action will do
 
@@ -404,6 +459,19 @@ Local sessions (classic CLI, TUI, Desktop, ACP editor) follow the interactive CL
 - `delegate_task` children and `/bg` / `/btw` side tasks
 - a viewer's turn that runs while no viewer who can approve is attached
 
+To be asked in the turns you type as well, turn it on per tool:
+
+```yaml
+approvals:
+  ask_in_local_turns:
+    execute_code: true   # execute_code scripts in the turns I type go through approval too
+    browser_exec: true   # the same for browser_exec
+```
+
+Both entries are off by default, and nothing above changes until one is set. With an entry on, a turn you typed is decided the way a messaging turn is: under `manual` the prompt carries the whole script (the classic CLI shows its first lines and a **Show full command** choice) and a denied or unanswered script never runs; under `smart` the reviewer reads the script first and may approve it without a prompt; YOLO and `mode: off` still skip it. Allowing it for the session covers every later script of that tool in the session, not only the one shown. **Always** saves the tool's name in the profile's `command_allowlist` (when the file can be written), which every session of that profile shares: it ends the prompt in messaging and API sessions too, and an entry already there keeps the prompt from appearing. Each profile reads its own value, and an administrator can pin it in the [managed scope](./managed-scope.md). The key adds no prompt anywhere else: cron jobs, `-q` runs, subagents and side tasks are decided as before.
+
+[`approvals.tools`](#per-tool-approval-policy-approvalstools) is the stricter choice: `execute_code: ask` there needs a person's answer for every script not yet allowed, in every session and under YOLO too. A session or Always answer covers only that exact script, and a script nobody has allowed is blocked where nobody can answer (cron jobs, `-q` runs).
+
 ### Text sent to a background process [#process-stdin]
 
 A shell or interpreter started as a background `terminal` command reads further commands from its stdin. Text sent there with `process_manage` (`write`, `submit`, `close`) is checked as the text of a `terminal` command is: the deny rules, the hardline blocklist and the patterns above apply, and a flagged line gets the same prompt, or the same `cron_mode`, `single_query_mode` or `unattended_mode` decision. A refused call writes nothing. A process that has exited or has no stdin answers with that error and nobody is asked.
@@ -457,6 +525,8 @@ On messaging platforms, the agent sends the dangerous command details to the cha
 - Reply **yes**, **y**, **approve**, **ok**, or **go** to approve
 - Reply **no**, **n**, **deny**, or **cancel** to deny
 
+When several commands wait in one chat (parallel subagents, for example), a **yes** or a plain `/approve` approves none of them, because Hermes cannot tell which prompt you read. It replies with a numbered list: use the buttons on the command's own card, `/approve 2` for one command (`/approve 2 session` works too; `/approve command 2` while a job card is waiting as well), or `/approve all`. A number stays with its command, so an old number never approves a newer command or a job (while a job card waits, `/approve jobs 1` picks a job). `/deny` still denies the oldest one.
+
 A messaging approval never asks you to approve a command you cannot read in full. When the command is too long for the approval card, Hermes first sends the whole command as its own message (split across several messages if needed), and the card says the preview was shortened. If the full command cannot be shown (the send fails, or the command itself contains a triple-backtick fence), the card offers **Deny** only. Review such a command in the CLI or the desktop app. On platforms that cut long messages instead of splitting them (ntfy, DingTalk, Photon, LINE), the plain-text prompt puts the answer instructions before the command. When the command would still be cut, the prompt offers only `/deny` and shows the same "preview shortened" notice.
 
 The `HERMES_EXEC_ASK=1` environment variable is automatically set when running the gateway.
@@ -474,8 +544,8 @@ approvals:
 With `approvers` narrowed from `["*"]`, only these people can approve or deny a command:
 
 - the user whose message started the turn that raised it;
-- the user ids listed in `approvers`, using each platform's own id form (Slack `U…`, Telegram numeric id, Matrix `@user:server`);
-- the platform's admins of the chat the approval came from: `allow_admin_from` in a DM, `group_allow_admin_from` in a group (the same scopes slash commands use; a DM admin is not a group admin), from the agent whose bot received the chat.
+- the user ids listed in `approvers`, using each platform's own id form (Slack `U…`, Telegram numeric id, Matrix `@user:server`, or the IRC nick, which identifies a person only on a network that [enforces nick registration](./messaging/irc.md#access-control));
+- the platform's admins of the chat the approval came from: `allow_admin_from` in a DM, `group_allow_admin_from` in a group (the same scopes slash commands use; a DM admin is not a group admin), from the agent whose bot received the chat. On IRC these lists match the nick only, with the [same limit](./messaging/irc.md#access-control).
 
 In a group, channel or shared thread (not a DM), a narrowed `approvers` (or `approvers_only: true`) also changes the card itself:
 
@@ -493,7 +563,7 @@ approvals:
 
 Identical commands raised at the same time by two different requesters get one prompt each, so one requester's answer never decides the other's. A turn that carries messages from two members (follow-ups merged while the agent was busy) has no single requester: its approvals go to the listed approvers and admins only.
 
-When anyone else clicks a button, adds a reaction, or sends `/approve`, `/deny` or a bare "yes", they get *Only &lt;name&gt; can answer this approval.* The command stays pending, so the requester can still answer it. Where the platform supports a private reply, only the clicker sees that note: a Slack ephemeral message, a Discord ephemeral reply, a Telegram callback alert, a Feishu toast or a Teams card response. Matrix, WhatsApp and the relay post it in the chat instead. A bare "yes" or "no" from an account the platform marks as a bot never answers an approval, even when that bot may answer it: it is read as conversation, and the bot has to send `/approve` or `/deny`. The relay marks no sender as a bot, so list peer bots in its [`bot_users`](./messaging/index.md#other-bots-in-a-chat) there.
+When anyone else clicks a button, adds a reaction, or sends `/approve`, `/deny` or a bare "yes", they get *Only &lt;name&gt; can answer this approval.* The command stays pending, so the requester can still answer it. Where the platform supports a private reply, only the clicker sees that note: a Slack ephemeral message, a Discord ephemeral reply, a Telegram callback alert, a Feishu toast or a Teams card response. Matrix, WhatsApp and the relay post it in the chat instead. A bare "yes" or "no" from an account the platform marks as a bot never answers an approval, even when that bot may answer it: it is read as conversation, and the bot has to send `/approve` or `/deny`, which runs only if the chat's admin list or allowed-commands list [permits that bot to](./messaging/index.md#other-bots-in-a-chat) (being listed in `approvers` is not enough). The relay marks no sender as a bot, so list peer bots in its [`bot_users`](./messaging/index.md#other-bots-in-a-chat) there.
 
 The same rule covers the other prompts a member can answer for someone else: a slash-command confirmation (`/reload mcp`'s Approve Once / Always / Cancel) and the agent's clarify question (a choice button, "Other", or a typed answer). Another member's tap gets the same note and the prompt stays pending; another member's typed message is handled as their own message, never as the answer.
 
@@ -503,7 +573,7 @@ When both are set, a narrowed `approvers` takes precedence: it is the explicit a
 
 | Config for the chat's scope | Who can answer |
 |---|---|
-| neither | any admitted member |
+| neither | any admitted member; a bot only with `approve` / `deny` or the confirmed command in `user_allowed_commands` |
 | `allow_admin_from` only | admins, plus members with `approve` (approve or deny) / `deny` (deny only) or the confirmed command in `user_allowed_commands` |
 | `approvers` narrowed (with or without `allow_admin_from`) | the requester, the listed ids, the scope's admins |
 
@@ -523,7 +593,7 @@ approvals:
   approvers_only: true
 ```
 
-This opt-in applies to **dangerous-command approvals**, not slash confirmations, clarify questions or host UI approvals. For those exec requests, only explicitly listed chat user ids and scoped admins can **approve** (once, session, or always); the requester is not trusted solely for asking. A listed requester can still approve, so omit bot ids from the list. Any admitted chat member can **deny** via a reaction or reply. With `approvers_only: true`, the default wildcard `approvers: ["*"]` grants **no** approval authority by itself (explicit admins still qualify). Matrix allows a separately listed approver to react even with `MATRIX_APPROVAL_REQUIRE_SENDER` enabled, and silently ignores unauthorized exec-approval reactions to avoid bot loops. Typed slash commands still honor the chat's command access policy.
+This opt-in applies to **dangerous-command approvals** and to an MCP server's [permission forms](./features/mcp.md#mcp-elicitation-support) in a chat, not slash confirmations, clarify questions or host UI approvals. For those requests, only explicitly listed chat user ids and scoped admins can **approve** (once, session, or always; an MCP form offers once only); the requester is not trusted solely for asking. A listed requester can still approve, so omit bot ids from the list. Any admitted chat member can **deny** via a reaction or reply. With `approvers_only: true`, the default wildcard `approvers: ["*"]` grants **no** approval authority by itself (explicit admins still qualify). Matrix allows a separately listed approver to react even with `MATRIX_APPROVAL_REQUIRE_SENDER` enabled, and silently ignores unauthorized exec-approval reactions to avoid bot loops. Typed slash commands still honor the chat's command access policy.
 
 ### Permanent Allowlist
 
@@ -660,7 +730,7 @@ These categories are always denied, even when `HERMES_WRITE_SAFE_ROOT` is unset:
 | Hermes secret stores | `.env`, `.anthropic_oauth.json`, `auth/google_oauth.json`, the google-workspace skill's `google_token.json`, `google_client_secret.json` and `google_oauth_pending.json`, Bitwarden and 1Password caches (`bws_cache.json`, `bws_cache.enc.json`, `op_cache.json`), the Photon sidecar token (`photon-sidecar.json`), `vault/`, `browser-profile/`, `mcp-tokens/`, `pairing/` under HERMES_HOME: the active agent, every agent under `profiles/`, and the global root. Control files (`auth.json`, `config.yaml`, `webhook_subscriptions.json`) are read-denied but stay writable. |
 | Windows NT/device-namespace paths | `\??\...`, `\\.\...`, `\\?\UNC\...`, `\\?\GLOBALROOT...` — rejected for both reads and writes on every platform. On Windows, merely *resolving* such a path (e.g. `\??\UNC\host\share`) triggers outbound SMB authentication and can leak the user's NTLM hash; the prefixes also bypass normal path normalization. Ordinary extended-length local paths (`\\?\C:\...`) and plain UNC shares (`\\server\share`) are unaffected. |
 
-Project-local `.env`, `.env.local`, `.env.production` and `.envrc` files are **read-denied** anywhere on disk (the file tools refuse to read them) but remain writable: the agent can create or edit them for you, it just cannot read the values back.
+Project-local `.env`, `.env.local`, `.env.production` and `.envrc` files, and backup copies of `.env` (`.env.bak*`, `.env.pre-docker-migrate.<stamp>`), are **read-denied** anywhere on disk (the file tools refuse to read them) but remain writable: the agent can create or edit them for you, it just cannot read the values back.
 
 Sensitive paths inside the safe root are still blocked — pointing `HERMES_WRITE_SAFE_ROOT` at `$HOME` does not allow writing `~/.ssh/id_rsa`.
 
@@ -986,7 +1056,7 @@ A provider plugin that drives Claude Code itself (for example the Claude Code su
 
 | Sandbox | Default Filter | Passthrough Override |
 |---------|---------------|---------------------|
-| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name and the secrets installed plugins declare (`type: secret` settings; for plugins other than platform plugins also `requires_env` entries marked `secret`/`password`); only allows safe-prefix vars through | ✅ Passthrough vars bypass these checks |
+| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name, names ending in `_PASS`, database URLs with a password in them, and the secrets installed plugins declare (`type: secret` settings; for plugins other than platform plugins also `requires_env` entries marked `secret`/`password`); only allows safe-prefix vars through | ✅ Passthrough vars bypass these checks |
 | **terminal** (local) | Blocks explicit Hermes infrastructure vars (provider keys, gateway tokens, tool API keys) and the secrets installed plugins declare (`type: secret` settings, `requires_env` entries marked `secret`/`password`) | ✅ Passthrough vars bypass the blocklist |
 | **terminal** (Docker) | No host env vars by default | ✅ Passthrough vars + `docker_forward_env` forwarded via `-e` |
 | **terminal** (SSH) | No host env vars by default | ✅ Passthrough vars forwarded via `SendEnv`; the remote `sshd_config` needs a matching `AcceptEnv` (see [SSH backend](configuration.mdx#ssh-backend)) |
@@ -1013,7 +1083,20 @@ Only these variables are passed through from the host to MCP stdio subprocesses:
 PATH, HOME, USER, LANG, LC_ALL, TERM, SHELL, TMPDIR
 ```
 
-Plus any `XDG_*` variables. All other environment variables (API keys, tokens, secrets) are **stripped**.
+Plus any `XDG_*` variables and `NODE_EXTRA_CA_CERTS`, which adds your company's CA to the ones a Node server already trusts. All other environment variables (API keys, tokens, secrets) are **stripped**.
+
+Proxy settings are not passed, because a proxy address may contain a password and `NO_PROXY` lists internal hosts. `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` are not passed either, because they replace the CAs a server trusts instead of adding to them. If a server needs any of these, name them in that server's `env`:
+
+```yaml
+mcp_servers:
+  github:
+    command: "npx"
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env:
+      HTTPS_PROXY: "${HTTPS_PROXY}"
+      NO_PROXY: "${NO_PROXY}"   # left out when it is not set
+      SSL_CERT_FILE: "${SSL_CERT_FILE}"
+```
 
 Variables supplied by an [external secret source](secrets/index.md) (Bitwarden, 1Password, a command helper) are also passed, except Hermes-managed credentials: model-provider keys, tool keys Hermes uses itself, and bot, gateway and relay tokens. That covers every name Hermes reads such a credential by: the numbered rotation keys (`DEEPSEEK_API_KEY_2`), any variable a [credential pool](features/credential-pools.md) entry points at (`source: env:MY_KEY`), any variable the agent's `config.yaml` names as a provider key (`key_env` / `api_key_env` on `model`, `custom_providers`, `providers`, `auxiliary` or fallback entries, or a credential field such as `api_key` written as `${VAR}` / `${env:VAR}`), any variable a remote MCP server's `headers` reference as `${VAR}` or `${env:VAR}`, and the agent-suffixed form the active agent uses (`TELEGRAM_BOT_TOKEN_<PROFILE>`). Those are stripped wherever they are stored. If a server needs one, declare it in that server's `env` (for example `OPENAI_API_KEY: "${OPENAI_API_KEY}"`).
 
@@ -1193,6 +1276,11 @@ keep working; if you did not write the flagged text, treat the warning as a sign
 the file. The exception does not extend to a `SOUL.md` shipped by an agent distribution: `hermes profile
 install <git-url>` and `hermes profile update` copy a third party's `SOUL.md` into the agent home without
 a scan or an approval prompt, so when `distribution.yaml` owns the file a scanner hit still blocks it.
+
+Skill names and descriptions in the system prompt's skills list are scanned too. A flagged description is
+replaced by `[BLOCKED: description contained potential prompt injection]` and the skill still loads by name.
+A skill with a flagged name is listed by its path, or left out if the path cannot be used. Hermes logs a
+warning with the original text.
 
 ## Best Practices for Production Deployment
 

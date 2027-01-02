@@ -19,7 +19,7 @@ import {
   routineStatus,
   routineTitle
 } from './routine-model'
-import { AgentTag, StatusChip, useAgentLabel } from './routine-parts'
+import { AgentTag, StatusChip, useOwnerLabel } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
@@ -41,9 +41,9 @@ interface RoutineGroupsProps {
 export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
-  const agentLabel = useAgentLabel()
+  const ownerLabel = useOwnerLabel()
   const [query, setQuery] = useState('')
-  const groups = groupRoutines(filterRoutines(source.jobs, query, agentLabel))
+  const groups = groupRoutines(filterRoutines(source.jobs, query, ownerLabel))
   const searching = source.jobs.length >= SEARCH_FROM
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
 
@@ -103,7 +103,7 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                         ) : (
                           <span className="sr-only">{copy.status[status]}</span>
                         )}
-                        <AgentTag label={agentLabel(job.profile ?? '')} />
+                        <AgentTag label={ownerLabel(job)} />
                         <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
                       </span>
                     </button>

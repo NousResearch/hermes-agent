@@ -14,6 +14,9 @@ const GUIDANCE = {
   usageStatsOffer: 'cleared'
 } as const
 
+/** 6rem. What it keeps beside Pinned and Group chats: webapp-portal-sidebar-agents-floor.spec.ts. */
+const AGENTS_FLOOR_PX = 96
+
 interface LibrarySectionRect {
   label: string
   top: number
@@ -352,7 +355,6 @@ async function assertSidebarSectionsPreserved(page: Page, shotDir: string) {
   const agentSection = page.locator('.portal-sidebar [data-slot="agent-section"]')
   await expect(agentSection).toHaveCSS('gap', 'normal')
   await expect(agentSection).toHaveCSS('flex-shrink', '1')
-  await expect(agentSection).toHaveCSS('min-height', '96px')
   await settleLayout(page, '.portal-sidebar .portal-section')
 
   const openReport = await measureSidebarSections(page)
@@ -366,6 +368,19 @@ async function assertSidebarSectionsPreserved(page: Page, shotDir: string) {
   expect(agentOpen!.bottom, 'open sidebar agent-section stays contained in short viewport').toBeLessThanOrEqual(
     openReport.containerBottom + 1
   )
+
+  // Squeezed into a column with no room at all, the section still keeps its floor: a caption and a few rows.
+  const squeezed = await agentSection.evaluate(section => {
+    const column = section.closest<HTMLElement>('.portal-sidebar-sections')!
+    const before = column.style.cssText
+    column.style.cssText += ';flex:none;height:40px;min-height:0'
+    const heights = { column: column.clientHeight, section: section.getBoundingClientRect().height }
+    column.style.cssText = before
+
+    return heights
+  })
+  expect(squeezed.column, 'the column is squeezed below the floor').toBeLessThan(AGENTS_FLOOR_PX)
+  expect(squeezed.section, 'sidebar agent-section keeps its floor').toBeGreaterThanOrEqual(AGENTS_FLOOR_PX)
   // Agents header is a plain caption (no collapse toggle, e032882f8a7), so its section stays open. A toggle
   // would be the title itself (`button.portal-section-title`), and the child combinators skip the
   // collapsible Bot Mode section headers nested in the section's body.

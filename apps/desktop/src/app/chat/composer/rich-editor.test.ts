@@ -7,6 +7,7 @@ import { droppedFileInlineRefs, insertInlineRefsIntoEditor } from './inline-refs
 import {
   caretOffsetInEditor,
   caretRevealScrollTop,
+  composerHtml,
   composerPlainText,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
@@ -31,6 +32,13 @@ afterEach(() => {
 })
 
 describe('renderComposerContents', () => {
+  it('gives chip HTML its own dir so a Latin ref cannot flip the draft', () => {
+    const html = composerHtml('@file:`src/main.ts` שלום')
+
+    expect(html).toContain('data-ref-kind="file"')
+    expect(html).toMatch(/<span contenteditable="false" dir="auto"/)
+  })
+
   it('renders refs and raw text without interpreting user text as HTML', () => {
     const editor = document.createElement('div')
     editor.dataset.slot = RICH_INPUT_SLOT
@@ -416,6 +424,7 @@ describe('insertComposerContentsAtCaret', () => {
     insertComposerContentsAtCaret(editor, 'read @url:`https://example.dev/a` now')
 
     expect(editor.querySelectorAll('[data-ref-kind="url"]').length).toBe(1)
+    expect(editor.querySelector('[data-ref-kind="url"]')?.getAttribute('dir')).toBe('auto')
     expect(composerPlainText(editor)).toBe('read @url:`https://example.dev/a` now')
 
     editor.remove()
@@ -432,6 +441,7 @@ describe('insertComposerContentsAtCaret', () => {
     insertComposerContentsAtCaret(editor, '/some-skill')
 
     expect(editor.querySelector('[data-slash-kind]')?.getAttribute('data-ref-text')).toBe('/some-skill')
+    expect(editor.querySelector('[data-slash-kind]')?.getAttribute('dir')).toBe('auto')
     // Committed pills carry the trailing space the typed path appends, so a
     // later full re-render doesn't read the token as half-typed.
     expect(composerPlainText(editor)).toBe('/some-skill ')

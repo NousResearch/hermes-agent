@@ -19,6 +19,7 @@ from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_
 from session_rules.replay_blocks import without_closed_summary_reasoning
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
+from tools.schema_sanitizer import cut_required_ref_loops
 from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
@@ -181,6 +182,8 @@ from agent.gemini_urls import (
 
 def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None, requested: Any) -> Any:
     """Raise Gemini output caps that thinking tokens (billed against max_tokens) would otherwise exhaust."""
+    if (model or "").lower().rsplit("/", 1)[-1].startswith("gemma"):
+        return requested  # open weights: Ollama, vLLM and aggregators serve it too, without Google's thinking config
     thinking_config = _build_gemini_thinking_config(model, reasoning_config)
     if not thinking_config:
         return requested
@@ -322,6 +325,25 @@ def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, param
             return
 
 
+_OUTPUT_CAP_KEYS = ("max_tokens", "max_completion_tokens")
+
+
+def sent_output_cap(model: str, params: dict, compat, profile_max: Any = None) -> int | None:
+    """The output cap a request this transport builds from *params* carries, by the builder's own steps: the
+    ``_apply_max_tokens`` pick, then ``request_overrides``, then ``unsupported_params``. None = no cap sent."""
+    keys = (*_OUTPUT_CAP_KEYS, compat.max_tokens_param) if compat.max_tokens_param else _OUTPUT_CAP_KEYS
+    kwargs: dict[str, Any] = {}
+    _apply_max_tokens(kwargs, model, None, params, compat, profile_max=profile_max)
+    kwargs.update({k: v for k, v in (params.get("request_overrides") or {}).items() if k in keys})
+    _drop_unsupported_params(kwargs, compat)
+    caps = [v for k in keys if isinstance(v := kwargs.get(k), int) and not isinstance(v, bool) and v > 0]
+    return max(caps) if caps else None
+
+
+def _drop_unsupported_params(api_kwargs: dict[str, Any], compat) -> None:
+    for name in compat.unsupported_params:
+        api_kwargs.pop(name, None)
+
 
 def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile: Any = None) -> dict[str, Any]:
     """Shared ``{model, messages[, temperature][, timeout][, tools]}`` scaffold for both build paths.
@@ -343,6 +365,8 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
     if tools:
         # Moonshot/Kimi uses a stricter JSON Schema flavor; rewriting here also covers aggregator routes.
         api_kwargs["tools"] = sanitize_moonshot_tools(tools) if is_moonshot_model(model) else tools
+        if "gemini" in str(model or "").lower():  # direct and aggregator routes alike
+            api_kwargs["tools"] = cut_required_ref_loops(api_kwargs["tools"])
     return api_kwargs
 
 
@@ -352,8 +376,7 @@ def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, co
         api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=compat.prompt_cache_key,
         session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
     )
-    for name in compat.unsupported_params:
-        api_kwargs.pop(name, None)
+    _drop_unsupported_params(api_kwargs, compat)
     return api_kwargs
 
 
@@ -377,6 +400,34 @@ def _route_requires_mistral_tool_ids(provider: str | None, model: str | None, ba
         return True
     model_lower = (model or "").lower()
     return any(marker in model_lower for marker in _MISTRAL_MODEL_MARKERS)
+
+
+def _is_mistral_native(provider: str | None, base_url: str | None) -> bool:
+    """A route on Mistral's native schema: the ``mistral`` provider or a ``mistral.ai`` host (the Mistral row
+    of ``_REASONING_CARRIER_ROUTES``), except the OpenAI-compatible ``/openai/v1`` route, on any host."""
+    from utils import base_url_host_matches, base_url_path
+
+    url = str(base_url or "")
+    is_mistral = base_url_host_matches(url, "mistral.ai") or (provider or "").strip().lower() == "mistral"
+    return is_mistral and base_url_path(url).strip("/").split("/")[0] != "openai"
+
+
+def _mistral_native_think_chunk(msg: Any) -> Any:
+    """Assistant ``reasoning_content`` as the leading ThinkChunk native Mistral reads (the key itself
+    is a 422 there); a blank value is dropped. Other messages are returned unchanged."""
+    if not isinstance(msg, dict) or msg.get("role") != "assistant" or "reasoning_content" not in msg:
+        return msg
+    out = {k: v for k, v in msg.items() if k != "reasoning_content"}
+    text = msg["reasoning_content"]
+    if isinstance(text, str) and text.strip():
+        content = msg.get("content")
+        parts: list = [{"type": "thinking", "thinking": [{"type": "text", "text": text}]}]
+        if isinstance(content, list):
+            parts.extend(content)
+        elif isinstance(content, str) and content:
+            parts.append({"type": "text", "text": content})
+        out["content"] = parts
+    return out
 
 
 def _mistral_tool_id(key: str) -> str:
@@ -581,9 +632,13 @@ class ChatCompletionsTransport(ProviderTransport):
         if claude:
             sanitized_pairs = [(m, _relabel_message_images(m, s)) for m, s in sanitized_pairs]
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
-        if all(s is None for _, s in sanitized_pairs):
-            return messages
-        return [m if s is None else s for m, s in sanitized_pairs]
+        if any(s is not None for _, s in sanitized_pairs):
+            messages = [m if s is None else s for m, s in sanitized_pairs]
+        if _is_mistral_native(provider, kwargs.get("base_url")):
+            shaped = [_mistral_native_think_chunk(m) for m in messages]
+            if any(a is not b for a, b in zip(shaped, messages)):
+                messages = shaped
+        return messages
 
     def convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Tools are already in OpenAI format — identity."""

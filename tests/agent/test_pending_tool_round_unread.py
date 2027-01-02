@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from agent.compaction.context_compressor import ContextCompressor, _summarize_tool_result
 from agent.compaction.stubs import tool_output_text
 
@@ -244,6 +246,42 @@ def test_no_call_number_when_a_provider_may_drop_an_intervening_pair():
     msgs[-4]["tool_calls"][1]["id"] = "c21|fc_21"
     pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
     assert "more recent call" in pruned[-3]["content"]
+
+
+def test_no_call_number_when_folded_batches_replay_in_different_orders():
+    # Each Responses turn numbered its own calls 0, 1. After folding, Responses sorts them as
+    # c0, c2, c1, c3 but a provider without those positions sees c0, c1, c2, c3.
+    msgs = _wide_round(*[_result(i, body=letter * 300) for i, letter in enumerate("ABAC")])[-5:]
+    for call, index in zip(msgs[0]["tool_calls"], (0, 1, 0, 1)):
+        call["_codex_output_index"] = index
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=5)
+    assert "more recent call" in pruned[1]["content"]
+
+
+def test_no_call_number_when_native_video_can_move_a_call_to_the_front():
+    video = {"role": "tool", "tool_call_id": "c3", "content": json.dumps({"duration_seconds": 3})}
+    msgs = _wide_round(_result(0, 500), _result(1, 600), _result(2, 500), video)[-5:]
+    msgs[0]["tool_calls"][-1]["function"] = {
+        "name": "video_read", "arguments": json.dumps({"type": "video_metadata_call", "video_id": "v-1"}),
+    }
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=5)
+    assert "more recent call" in pruned[1]["content"]
+
+
+@pytest.mark.parametrize("key, blocks", [
+    ("anthropic_content_blocks", [{"type": "tool_use", "id": f"c{i}", "name": "terminal", "input": {}} for i in range(3)]),
+    ("bedrock_content_blocks", [{"toolUse": {"toolUseId": f"c{i}", "name": "terminal", "input": {}}} for i in range(3)]),
+])
+def test_native_replay_must_include_the_call_named_by_a_duplicate(key, blocks):
+    # Folded turns can keep the first turn's native blocks but append both turns' tool_calls.
+    msgs = _wide_round(_result(0, 500), _result(1, 600), _result(2, 500))[-4:]
+    msgs[0][key] = blocks[:2]
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "more recent call" in pruned[1]["content"]
+
+    msgs[0][key] = blocks
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "call #3" in pruned[1]["content"]
 
 
 def test_no_call_number_when_replay_drops_a_conflicting_result():

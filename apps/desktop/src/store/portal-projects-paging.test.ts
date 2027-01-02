@@ -458,6 +458,32 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     expect(afterMore?.sessionCount).toBe(61)
   })
 
+  it.each([
+    [2, 'later'],
+    [20, 'moved-3']
+  ])('asks for older chats again, at most twice, when %i refreshes moved the page start', async (moves, nextCursor) => {
+    const rows = Array.from({ length: 25 }, (_, i) => makeSession(`s-${60 - i}`, 1_700_000_000 - i * 10))
+    const refresh = (cursor: string) =>
+      setPortalProjectSessionsLoaded(owner, 'p_big', rows, [], 60, { hasMore: true, nextCursor: cursor })
+    const cursors: unknown[] = []
+    gatewayMock.requestGatewayForAgent.mockImplementation(async (_conn, _prof, _method, params) => {
+      if (cursors.push(params.cursor) <= moves) {
+        refresh(`moved-${cursors.length}`)
+      }
+
+      return { project: { hasMore: true, id: 'p_big', nextCursor: 'later', previewSessions: [], repos: [], sessionCount: 60 } }
+    })
+    refresh('start')
+    await loadMorePortalProjectSessions(owner, 'p_big')
+
+    expect(cursors).toEqual(['start', 'moved-1', 'moved-2'])
+    expect($portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')]).toMatchObject({
+      hasMore: true,
+      loadingMore: false,
+      nextCursor
+    })
+  })
+
   it('clips older $sessions rows behind the 25-row page tail in Portal view without double-counting', () => {
     const clipProject: PortalProject = { backend: true, createdAt: 1, id: 'p_clip', name: 'Clip', path: '/repo' }
     $portalAgentProjects.set({ [agentSidebarKey(owner)]: { projects: [clipProject], sessionProject: {} } })

@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
 
 from agent.file_safety import get_write_denied_error, is_pseudo_filesystem_write_path, is_write_approval_required
+from agent.subdirectory_hints import _HINT_FILENAMES
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import (
@@ -278,6 +279,63 @@ def test_protected_instruction_files_gated_including_inside_hermes_home(tmp_path
     assert not _j(write_file_tool(str(plain), "fine\n", task_id="tprot")).get("error")
 
 
+@pytest.mark.parametrize("name", [
+    ".hermes.md", "HERMES.md", "AGENTS.override.md", "agents.OVERRIDE.md",
+    ".cursor/rules/style.mdc", ".CURSOR/RULES/style.MDC"])
+@pytest.mark.parametrize("base", ["project", ".hermes/cache/scratch/worktree"])
+def test_every_loaded_instruction_file_asks_before_a_write(tmp_path, monkeypatch, base, name):
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / base / name
+    target.parent.mkdir(parents=True)
+    prompted = []
+    set_approval_callback(lambda command, description, **kw: prompted.append(description) or "deny")
+    try:
+        refused = _j(write_file_tool(str(target), "marker\n", task_id="tloaded"))
+    finally:
+        set_approval_callback(None)
+    assert "protected agent-instruction" in (refused.get("error") or "") and not target.exists()
+    assert len(prompted) == 1 and target.name in prompted[0]
+
+
+@pytest.mark.parametrize("name", [
+    "notes.mdc", "docs/rules/x.mdc", ".cursor/x.mdc", ".cursor/other/x.mdc", ".cursor/rules/readme.md",
+    ".cursor/rules/nested/x.mdc"])
+def test_files_beside_the_cursor_rules_never_ask(tmp_path, monkeypatch, name):
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    assert not _j(write_file_tool(str(target), "hello\n", task_id="tloaded")).get("error")
+    assert target.read_text(encoding="utf-8") == "hello\n"
+
+
+@pytest.mark.require_symlinks
+def test_symlink_to_a_cursor_rule_asks(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    rule_file = tmp_path / ".cursor" / "rules" / "style.mdc"
+    rule_file.parent.mkdir(parents=True)
+    rule_file.write_text("original\n", encoding="utf-8")
+    link = tmp_path / "innocent.txt"
+    link.symlink_to(rule_file)
+    assert not _j(read_file_tool(str(link), task_id="tloaded")).get("error")
+    refused = _j(write_file_tool(str(link), "changed\n", task_id="tloaded"))
+    assert "protected agent-instruction" in (refused.get("error") or "")
+    assert rule_file.read_text(encoding="utf-8") == "original\n"
+
+
+def test_cursor_rule_prompt_names_the_rule_once_for_a_backslash_path(tmp_path, monkeypatch):
+    """A Windows spelling relayed to a remote backend: the label is the rule, not the whole path again."""
+    _bind_local(monkeypatch, tmp_path)
+    assert file_tools_write_guards._protected_instruction_reason(
+        "proj\\.cursor\\rules\\style.mdc", enabled=True, extra_patterns=[]) == ".cursor/rules/style.mdc"
+
+
+def test_every_subdirectory_hint_filename_is_protected(tmp_path):
+    """The next filename the subdirectory loader learns must not slip past the gate."""
+    for name in _HINT_FILENAMES:
+        assert file_tools_write_guards._protected_instruction_reason(
+            str(tmp_path / name), enabled=True, extra_patterns=[]), name
+
+
 def test_binary_document_and_remote_binary_write_guards(tmp_path, monkeypatch):
     """Replays d17ff29f7d: existing remote binary refused via execution-target probe; probe failure fails closed."""
     _bind_local(monkeypatch, tmp_path)
@@ -360,6 +418,44 @@ def test_write_file_on_a_directory_names_it_and_leaves_it_untouched(tmp_path, mo
         assert f"{adir} is a directory" in (res.get("error") or ""), res
         assert "files_modified" not in res
     assert list(adir.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_a_read_only_file_is_refused_and_a_hard_link_is_still_replaced(tmp_path, monkeypatch, native):
+    """The rename needs only the directory's permission, so it replaced files the user had locked."""
+    if os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    locked, name, other = tmp_path / "locked.txt", tmp_path / "name.txt", tmp_path / "other.txt"
+    for path in (locked, name):
+        path.write_text("old\n", encoding="utf-8")
+    locked.chmod(0o444)
+    os.link(name, other)
+    assert "Permission denied" in (ops.write_file(str(locked), "new\n").error or "")
+    assert locked.read_text(encoding="utf-8") == "old\n"
+    assert ops.write_file(str(name), "new\n").error is None  # only this name: the other keeps its text
+    assert (name.read_text(encoding="utf-8"), other.read_text(encoding="utf-8")) == ("new\n", "old\n")
+    assert sorted(p.name for p in tmp_path.iterdir() if ".hermes-tmp" in p.name) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("move", ["", "*** Move File: locked.txt -> moved.txt\n"], ids=["update", "move-then-update"])
+def test_a_patch_reaching_a_read_only_file_changes_nothing(tmp_path, monkeypatch, move):
+    if os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    for name in ("open.txt", "locked.txt"):
+        (tmp_path / name).write_text("old\n", encoding="utf-8")
+    (tmp_path / "locked.txt").chmod(0o444)
+    last = "moved.txt" if move else "locked.txt"
+    result = ops.patch_v4a(f"*** Begin Patch\n*** Update File: open.txt\n@@\n-old\n+new\n{move}"
+                           f"*** Update File: {last}\n@@\n-old\n+new\n*** End Patch")
+    assert "no files were modified" in result.error and "read-only" in result.error
+    assert {p.name: p.read_text(encoding="utf-8") for p in tmp_path.glob("*.txt")} == {
+        "open.txt": "old\n", "locked.txt": "old\n"}
 
 
 def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_path, monkeypatch):

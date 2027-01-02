@@ -84,6 +84,7 @@ def _turn_start(ask: str, *, gap: int = 0, provider: str = "openrouter", memory_
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", api_mode="chat_completions", tools=None,
             _compression_feasibility_checked=True, _emit_status=lambda _m: None, _compress_context=_summary,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             session_id="s", _interrupt_requested=False, compression_checkpoint_required=False,
             _emit_warning=lambda _m: None, _warn_context_overflow_blocked=lambda *_a, **_k: None,
             max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,

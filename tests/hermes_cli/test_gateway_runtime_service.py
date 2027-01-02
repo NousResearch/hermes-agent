@@ -143,6 +143,7 @@ def test_manager_environment_decodes_only_systemd_quoting(line, expected):
     ("requested", "echo", "service_identity_unverified"),
     (None, "gateway", "service_identity_unverified"),
     ("requested", "unsupervised", "service_identity_unverified"),
+    ("requested", "unsupervised_replace_force", "service_identity_unverified"),  # no installer wrote this one
     ("requested", "wrong_account", "service_account_mismatch"),
 ])
 def test_loaded_launchd_identity_is_independent_of_disk(configured, command, reason, tmp_path):
@@ -151,9 +152,11 @@ def test_loaded_launchd_identity_is_independent_of_disk(configured, command, rea
     argv = [sys.executable, "-m", "hermes_cli.main", "gateway", "run"]
     if command == "echo":
         argv = ["/bin/echo", "hermes_cli.main", "gateway", "run"]
+    if command == "unsupervised_replace_force":
+        argv += ["--replace", "--force"]
     environment = f"HERMES_HOME => {tmp_path / configured}" if configured else ""
     output = "gui/123/ai.hermes.gateway = {\n\tstate = not running\n\tprogram = " + argv[0] + "\n\targuments = {\n" + "\n".join("\t\t" + a for a in argv) + "\n\t}\n\tenvironment = {\n\t\t" + environment + "\n\t}\n}"
-    if command != "unsupervised":
+    if not command.startswith("unsupervised"):
         output = output.replace("\n\tenvironment = {\n", "\n\tenvironment = {\n\t\tHERMES_SUPERVISED_CHILD => 1\n")
     if command == "wrong_account":
         output = output.replace("\n\tstate", "\n\tusername = other\n\tstate")

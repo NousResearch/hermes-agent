@@ -3,6 +3,9 @@ import { atom } from 'nanostores'
 import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { group, split } from '@/components/pane-shell/tree/model'
+import { renameTreePane } from '@/components/pane-shell/tree/rename-pane'
+import { $layoutTree, adoptContributedPanes } from '@/components/pane-shell/tree/store'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
@@ -70,5 +73,32 @@ describe('paneMirror', () => {
     // so ContribRender re-renders the existing body instead of remounting it.
     expect(after?.render).toBe(before?.render)
     expect(screen.getByRole('button', { name: 'count 1' })).toBeTruthy()
+  })
+
+  it('keeps the split sizes when a pane gets a new id', () => {
+    const $chats = atom([{ id: 'old' }])
+
+    $layoutTree.set(
+      split('row', [group(['workspace'], { id: 'main' }), group(['chat:old'], { id: 'side' })], [0.5, 0.5])
+    )
+    const stop = registry.subscribe(adoptContributedPanes)
+    paneMirror({
+      source: $chats,
+      close: () => undefined,
+      key: tile => tile.id,
+      minWidth: '20rem',
+      prefix: 'chat',
+      render: () => null,
+      title: () => 'Chat'
+    })()
+
+    // What rekeySessionTile does: the tree first, then the tile list.
+    renameTreePane('chat:old', 'chat:new')
+    $chats.set([{ id: 'new' }])
+
+    expect($layoutTree.get()).toMatchObject({ children: [{ id: 'main' }, { id: 'side', panes: ['chat:new'] }], weights: [0.5, 0.5] })
+    $chats.set([])
+    stop()
+    $layoutTree.set(null)
   })
 })

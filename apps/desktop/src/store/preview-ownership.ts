@@ -15,7 +15,13 @@ import { desktopFsRequestRouteKey } from '@/lib/desktop-fs'
 import type { PreviewTab } from './preview'
 import { normalizeProfileKey } from './profile'
 import { roomPageOwner } from './room-views'
-import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from './session'
+import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  $sessions,
+  getSessionOwnerHint,
+  sessionMatchesStoredId
+} from './session'
 import { $focusedStoredSessionId, $visibleChatSessions } from './session-focus'
 
 // An ownerless tab opened while a live chat was on screen whose stored id had
@@ -30,6 +36,19 @@ export const $pendingRuntimeByTab = atom<ReadonlyMap<string, string>>(new Map())
 // window between the rotation and the focus following it cannot hide them —
 // a hidden Browser's pane leaves the tree and would lose its page.
 export const $rotatedSessionIds = atom<ReadonlyMap<string, string>>(new Map())
+
+/** The stored id the draft on screen is taking. Its tabs are handed over before
+ *  the selection names it, and that beat must not drop them out of the drawer:
+ *  the pane would leave the layout and come back somewhere else. */
+export const $adoptingDraftId = atom<null | string>(null)
+
+/** The draft on screen (null) is, for that beat, also the chat it is becoming. */
+const withAdopting = (ids: ReadonlyArray<null | string>, adoptingId: null | string) =>
+  adoptingId && ids.includes(null) ? [...ids, adoptingId] : ids
+
+/** Tab id to the tab whose page opened it: it sits beside that one, and shows wherever that one does.
+ *  Memory-only; the layout remembers the place once taken. */
+export const pageTabOpener = new Map<string, string>()
 
 export function latestSessionId(
   sessionId: null | string | undefined,
@@ -51,6 +70,45 @@ export function currentSessionId(sessionId: null | string | undefined): null | s
   return latestSessionId(sessionId, $rotatedSessionIds.get())
 }
 
+/** The machine (gateway connection id) the new chat on screen is for. */
+export const $draftMachine = atom<null | string>(null)
+
+/** The machine a saved chat lives on, when it is known. */
+export function sessionConnectionId(sessionId: null | string | undefined): string | undefined {
+  if (!sessionId) {
+    return undefined
+  }
+
+  const sid = currentSessionId(sessionId)
+
+  if (!sid) {
+    return undefined
+  }
+
+  const row = $sessions.get().find(session => sessionMatchesStoredId(session, sid))
+  const rowConnection = row?.connection_id?.trim()
+
+  if (rowConnection) {
+    return rowConnection
+  }
+
+  return getSessionOwnerHint(sid)?.connectionId?.trim() || undefined
+}
+
+/** The machine of the chat `sessionId`; null is the new chat on screen. */
+export const chatMachine = (sessionId: null | string | undefined): string | undefined =>
+  sessionId ? sessionConnectionId(sessionId) : ($draftMachine.get() ?? undefined)
+
+/** True when `tab` has no chat yet and was opened for another machine than
+ *  `machine`. The same agent name on two machines is two agents, so one never sees,
+ *  takes over or reads the page of the other's new chat. Once a tab names its chat,
+ *  the chat decides alone: older versions stamped the window's machine on it. */
+export function onOtherMachine(tab: PreviewTab, machine: null | string | undefined): boolean {
+  const own = tab.connectionId?.trim()
+
+  return tab.sessionId == null && Boolean(own) && machine != null && own !== machine
+}
+
 /** True when `sessionId`'s drawer shows `tab`: its own tabs plus every pin.
  *  With no session (a fresh draft) the true draft tabs are its own — never a
  *  runtime's pending tab, which only that runtime's drawer shows. */
@@ -60,11 +118,13 @@ function tabVisibleTo(
   rotated: ReadonlyMap<string, string>,
   pending: ReadonlyMap<string, string>
 ): boolean {
+  // The user pinned it to see it beside every chat. Seeing is all that shares:
+  // an agent on another machine still cannot read or drive it (`bucketTabsFor`).
   if (tab.pinned) {
     return true
   }
 
-  if (tab.sessionId == null && pending.has(tab.id)) {
+  if (tab.sessionId == null && (pending.has(tab.id) || onOtherMachine(tab, $draftMachine.get()))) {
     return false
   }
 
@@ -76,13 +136,22 @@ function tabVisibleTo(
  *  (the tabs it opened before that id bound are its own) and the profile it
  *  belongs to, whose bucket is the only one whose pins it may use. A bare id
  *  (no profile) is a request from the chat on screen: the viewed bucket's
- *  pins. */
+ *  pins. `connectionId` is its machine, when the caller knows it. */
 export type PreviewOwner =
   | null
   | string
-  | { ownOnly?: boolean; profile?: null | string; runtimeId: null | string; sessionId: null | string }
+  | {
+      connectionId?: null | string
+      ownOnly?: boolean
+      profile?: null | string
+      runtimeId: null | string
+      sessionId: null | string
+    }
 
 export interface OwnerIdentity {
+  /** The machine it runs on; undefined = not known. Named as in `PreviewOwner`:
+   *  an identity is passed back in as an owner, and must not lose it. */
+  connectionId?: string
   /** Leave out the pins of other chats: a chat tab working in the background
    *  must not reach a pinned page the user may be using in another chat. */
   ownOnly?: boolean
@@ -96,10 +165,21 @@ export interface OwnerIdentity {
 
 export function ownerIdentity(owner: PreviewOwner): OwnerIdentity {
   if (owner === null || typeof owner !== 'object') {
-    return { profile: null, room: roomPageOwner(owner), runtimeId: null, sessionId: owner }
+    return {
+      connectionId: chatMachine(owner),
+      profile: null,
+      room: roomPageOwner(owner),
+      runtimeId: null,
+      sessionId: owner
+    }
   }
 
+  // Only the new chat on screen speaks for the draft's machine: another runtime
+  // without a stored id is some other chat, whose machine the caller names.
+  const isDraft = owner.runtimeId === null || owner.runtimeId === $activeSessionId.get()
+
   return {
+    connectionId: owner.connectionId?.trim() || (owner.sessionId || isDraft ? chatMachine(owner.sessionId) : undefined),
     ownOnly: owner.ownOnly,
     profile: owner.profile ? normalizeProfileKey(owner.profile) || 'default' : null,
     room: roomPageOwner(owner.runtimeId, owner.sessionId),
@@ -148,7 +228,9 @@ export function bucketTabsFor(
   const sharesPins = !who.ownOnly && key === (who.profile ?? viewKey)
 
   return tabs.filter(tab =>
-    tab.room || who.room ? tab.room === who.room : (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey)
+    tab.room || who.room
+      ? tab.room === who.room
+      : !onOtherMachine(tab, who.connectionId) && ((tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
   )
 }
 
@@ -182,6 +264,7 @@ export const $primarySelectionIsListed = computed([$selectedStoredSessionId, $se
 /** What the FOCUSED session's drawer is showing for (see `$visiblePreviewTabs`). */
 export interface DrawerView {
   activeRuntime: null | string
+  adoptingId: null | string
   focusedIsTile: boolean
   pending: ReadonlyMap<string, string>
   rotated: ReadonlyMap<string, string>
@@ -233,7 +316,7 @@ export function drawerShowsTab(tab: PreviewTab, view: DrawerView): boolean {
     primary: !view.focusedIsTile,
     primarySelectionIsListed: view.selectionIsListed,
     rotated: view.rotated,
-    visibleSessionIds: [view.sessionId]
+    visibleSessionIds: withAdopting([view.sessionId], view.adoptingId)
   })
 }
 
@@ -254,7 +337,8 @@ export function drawerShowsTabAcrossChats(tab: PreviewTab, view: SplitDrawerView
 /** Every visible split chat's ALREADY-SHOWN tabs, with reference stability so
  *  unrelated layout edits do not re-mount panes. A brand-new preview opened by
  *  an unfocused background chat stays parked until its owner is focused so it
- *  cannot open a surprise column or take over a hidden tool panel. */
+ *  cannot open a surprise column or take over a hidden tool panel. A tab opened
+ *  by a mounted page is no surprise: it joins that page's strip. */
 export function createMountedPreviewTabs(
   tabsStore: ReadableAtom<PreviewTab[]>,
   focusedTabsStore: ReadableAtom<PreviewTab[]>
@@ -270,9 +354,11 @@ export function createMountedPreviewTabs(
       $rotatedSessionIds,
       $pendingRuntimeByTab,
       $activeSessionId,
-      $primarySelectionIsListed
+      $primarySelectionIsListed,
+      $adoptingDraftId,
+      $draftMachine
     ],
-    (tabs, focusedTabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed) => {
+    (tabs, focusedTabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed, adoptingId) => {
       const focusedIds = new Set(focusedTabs.map(tab => tab.id))
 
       for (const id of focusedIds) {
@@ -282,14 +368,14 @@ export function createMountedPreviewTabs(
       const next = tabs.filter(
         tab =>
           focusedIds.has(tab.id) ||
-          (mountedIds.has(tab.id) &&
+          ((mountedIds.has(tab.id) || mountedIds.has(pageTabOpener.get(tab.id) ?? '')) &&
             drawerShowsTabAcrossChats(tab, {
               activeRuntime,
               pending,
               primarySelectionIsListed,
               primaryVisible: visibleChats.primaryVisible,
               rotated,
-              visibleSessionIds: visibleChats.sessionIds
+              visibleSessionIds: withAdopting(visibleChats.sessionIds, adoptingId)
             }))
       )
 

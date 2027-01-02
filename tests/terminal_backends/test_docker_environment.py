@@ -264,7 +264,8 @@ def test_docker_exec_starts_at_root_before_session_workdir_recovery(monkeypatch)
 
     # Docker exec otherwise inherits the deleted -w and the OCI runtime aborts
     # before the wrapper can cd to the nearest surviving ancestor.
-    assert commands[0][:5] == ["/usr/bin/docker", "exec", "-w", "/", "test-container"]
+    assert commands[0][:4] == ["/usr/bin/docker", "exec", "-w", "/"]
+    assert "test-container" in commands[0]
 
 
 def test_runtime_exec_tracks_scope_and_clears_missing_value(monkeypatch):
@@ -305,7 +306,10 @@ def test_runtime_exec_tracks_scope_and_clears_missing_value(monkeypatch):
     second_env = (calls[1][2].get("env") or {})
     assert second_env.get("SERVICE_TOKEN") != "token-for-profile-a"
     assert not any("token-for-profile-a" in str(a) for a in second_cmd)
-    assert "unset SERVICE_TOKEN" in second_cmd[-1]
+    # The command is an -e value: off the in-container shell's argv, and independent of the client's env.
+    shell_at = second_cmd.index("test-container")
+    assert "unset SERVICE_TOKEN" in second_cmd[shell_at - 1]
+    assert not any("printf" in str(a) for a in second_cmd[shell_at:])
 
 
 def test_wrapped_exec_scopes_explicit_forward_env_across_profiles(monkeypatch, tmp_path):
@@ -334,9 +338,11 @@ def test_wrapped_exec_scopes_explicit_forward_env_across_profiles(monkeypatch, t
         index = 4
         while index < container_index:
             assert cmd[index] == "-e"
-            key = cmd[index + 1]
-            assert "=" not in key, f"secret value leaked into argv: {key}"
-            if key in client_env:
+            key, given, value = cmd[index + 1].partition("=")
+            assert not given or key == docker_env.COMMAND_ENV_VAR, f"secret value leaked into argv: {key}"
+            if given:
+                child_env[key] = value
+            elif key in client_env:
                 child_env[key] = client_env[key]
             index += 2
         assert cmd[container_index + 1 : container_index + 3] == ["bash", "-c"]

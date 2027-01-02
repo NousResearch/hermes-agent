@@ -1,6 +1,8 @@
 export interface CronJob {
   /** Missed-run policy: true runs one catch-up, false skips; null/absent follows the default. */
   catch_up?: boolean | null
+  /** Set by this app, never by the backend: the saved machine this row was read from. */
+  connection_id?: null | string
   /** Jobs whose last output is injected into each run; `"self"` is the job's own previous run. */
   context_from?: null | string[]
   deliver?: null | string

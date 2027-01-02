@@ -316,7 +316,12 @@ class PluginLedgerMixin:
         else:
             for key in target_keys:
                 self._plugins.pop(key, None)
+            self._drop_stopped_hosted_objects()
         return found
+
+    def _drop_stopped_hosted_objects(self) -> None:
+        if (host := getattr(self, "_plugin_host_instance", None)) is not None:
+            host.drop_stopped()
 
     def _unload_target_keys(self, requested: str) -> set[str]:
         """Resolve a targeted-unload request to canonical plugin keys (exact key, else by name)."""
@@ -367,4 +372,4 @@ class PluginLedgerMixin:
             self._hook_abandoned.clear()
             self._hook_timeout_suppressed_until.clear()
         self._hook_failures_reported.clear()
-        self._discovered = False
+        self._discovered = self._sweep_finished = False

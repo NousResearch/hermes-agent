@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 
+from agent.redact import redact_sensitive_text
 from agent.web_search_provider import WebSearchProvider
 
 SEARCH_LIMIT_CAP = 20  # every vendor here caps max_results at 20 server-side
@@ -40,8 +41,14 @@ def search_ok(web_results: list[dict[str, Any]]) -> dict[str, Any]:
     return {"success": True, "data": {"web": web_results}}
 
 
+def _mask_keys(error: str) -> str:
+    """*error* with key shapes masked: a vendor body or a transport error can quote our own request header,
+    and the result goes to the model and into the saved transcript."""
+    return redact_sensitive_text(error, force=True)
+
+
 def search_fail(error: str) -> dict[str, Any]:
-    return {"success": False, "error": error}
+    return {"success": False, "error": _mask_keys(error)}
 
 
 def web_hit(url: str, title: str, description: str, position: int) -> dict[str, Any]:
@@ -62,7 +69,7 @@ def document(url: str, title: str, content: str, *, source_url: Optional[str] = 
 
 
 def page_error(url: str, error: str) -> dict[str, Any]:
-    return {"url": url, "title": "", "content": "", "error": error}
+    return {"url": url, "title": "", "content": "", "error": _mask_keys(error)}
 
 
 def extract_fail(urls: list[str], error: str) -> list[dict[str, Any]]:

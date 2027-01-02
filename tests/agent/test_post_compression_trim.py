@@ -5,12 +5,12 @@ ever frees, but Python's arena allocator keeps those pages in the process heap
 — RSS retains the pre-compaction high-water mark until exit. #76905's
 trim_memory lifecycle covers the gateway/TUI housekeeping loops but not the
 CLI compression path, so compress() now calls
-``trim_memory(reason="post-compression")`` after a successful pass.
+``trim_memory(reason="post-compression", collect=False)`` after a successful
+pass (a full GC freezes every thread, #146375).
 
-trim_memory itself is glibc/Linux-gated (a fast no-op on macOS), so these
-tests monkeypatch the seam rather than asserting on RSS. Salvaged in spirit
-from #70782 (which reached for a bare gc.collect(); trim_memory is the
-house mechanism and already wraps a collect).
+Stand-ins: ``trim_memory`` is the allocator boundary (glibc ``malloc_trim``,
+a no-op elsewhere), so it is replaced by a recording function; RSS is not
+observable here. ``_generate_summary`` stands in for the summary LLM call.
 """
 from hermes_cli import mem_trim
 from agent.compaction.context_compressor import ContextCompressor
@@ -39,14 +39,18 @@ def _messages(n: int, size: int = 1500) -> list:
     return msgs
 
 
-def test_trim_failure_does_not_break_compression(monkeypatch):
-    def boom(*a, **kw):
+def test_successful_compression_trims_once_and_survives_a_trim_failure(monkeypatch):
+    calls = []
+
+    def failing_trim(*a, **kw):
+        calls.append((a, kw))
         raise RuntimeError("allocator says no")
 
-    monkeypatch.setattr(mem_trim, "trim_memory", boom)
+    monkeypatch.setattr(mem_trim, "trim_memory", failing_trim)
 
     cc = _compressor()
     out = cc.compress(_messages(14), current_tokens=100_000)
 
+    assert calls == [((), {"reason": "post-compression", "collect": False})]
     assert cc._last_compression_made_progress is True
     assert isinstance(out, list) and out, "compress() must still return messages"

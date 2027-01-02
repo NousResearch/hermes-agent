@@ -8,17 +8,18 @@ import type { HermesConfigRecord } from '@/types/hermes'
 
 import { hermesConfigCacheWriter, hermesConfigKey } from '../hooks/use-config-record'
 
-import { type ConfigSettingsDraft, importedOwnedWrites, withOwnedFrom, withWritten } from './config-draft'
-import { clearsEnabledToolsets, setNested } from './helpers'
+import { type ConfigSettingsDraft, importedOwnedWrites, withWritten } from './config-draft'
+import { clearsEnabledToolsets, isPlainObject, mergeConfig, setNested } from './helpers'
 import { STT_TOOLSET_QUERY_PREFIX } from './stt-provider-field'
 
 interface OwnedConfigWritesDeps {
   draft: RefObject<ConfigSettingsDraft | null>
-  config: HermesConfigRecord | null
   queryClient: QueryClient
   setConfig: (config: HermesConfigRecord) => void
   /** The page's ordinary edit (owned keys in *proposed* are ignored there). */
   applyConfig: (proposed: HermesConfigRecord) => void
+  /** Queue a save of the draft; resolves once it has run, saved or refused. */
+  saveDraft: () => Promise<void> | undefined
   failedMessage: string
   wipeConfirmTitle: string
 }
@@ -32,10 +33,10 @@ interface OwnedConfigWritesDeps {
  */
 export function ownedConfigWrites({
   draft,
-  config,
   queryClient,
   setConfig,
   applyConfig,
+  saveDraft,
   failedMessage,
   wipeConfirmTitle
 }: OwnedConfigWritesDeps) {
@@ -123,57 +124,75 @@ export function ownedConfigWrites({
     }, owned)
   }
 
-  // The only place an owned key is read from a whole config: each owned key the imported file
-  // contains is its own write, queued after any in flight (absent keys stay untouched); the rest
-  // is an ordinary edit. An import the user cancels (it would clear Enabled Toolsets) writes neither.
-  const importConfig = (imported: HermesConfigRecord) => {
-    const apply = () => {
-      const pending = draft.current
+  // Merged over the page as the backend merges it over the file, so what the file leaves out keeps
+  // showing its saved value. The only place an owned key is read from a whole config: each owned key
+  // the imported file contains is its own write, queued after any in flight (absent keys stay
+  // untouched); the rest is an ordinary edit, saved at once. An import the user cancels (it would
+  // clear Enabled Toolsets) writes neither. Resolves true once all of it is saved; a refused plain
+  // save has already said so.
+  const importConfig = async (imported: HermesConfigRecord): Promise<boolean> => {
+    const pending = draft.current
 
-      if (!pending) {
-        return
-      }
-
-      const owned = importedOwnedWrites(pending, imported)
-
-      if (Object.keys(owned).length > 0) {
-        void runOwnedSave(owned).catch(err => notifyError(err, failedMessage))
-      }
-
-      applyConfig(withOwnedFrom(imported, pending.config, pending.ownedKeys))
+    if (!pending) {
+      return false
     }
 
-    if (config && clearsEnabledToolsets(config, imported)) {
-      void confirm({ destructive: true, title: wipeConfirmTitle }).then(ok => ok && apply())
-
-      return
+    if (
+      clearsEnabledToolsets(pending.config, imported) &&
+      (!(await confirm({ destructive: true, title: wipeConfirmTitle })) || draft.current !== pending)
+    ) {
+      return false
     }
 
-    apply()
+    const owned = importedOwnedWrites(pending, imported)
+    const ownedSave = Object.keys(owned).length > 0 ? runOwnedSave(owned) : undefined
+
+    pending.imported = mergeConfig(pending.imported ?? {}, imported)
+    applyConfig(mergeConfig(pending.config, imported))
+    const version = pending.version
+
+    await Promise.all([ownedSave, saveDraft()])
+
+    return pending.savedVersion >= version
   }
 
   /** Read a settings file chosen in the import input and import it. */
-  const importFile = (
-    e: ChangeEvent<HTMLInputElement>,
-    copy: { imported: string; invalidJson: string; saving: string }
-  ) => {
+  const importFile = (e: ChangeEvent<HTMLInputElement>, copy: { imported: string; invalidJson: string }) => {
     const file = e.target.files?.[0]
 
     if (!file) {
       return
     }
 
-    const reader = new FileReader()
+    const importText = async (text: string) => {
+      let imported: unknown
 
-    reader.onload = () => {
       try {
-        importConfig(JSON.parse(String(reader.result)))
-        notify({ kind: 'success', title: copy.imported, message: copy.saving })
+        imported = JSON.parse(text)
       } catch (err) {
-        notifyError(err, copy.invalidJson)
+        notifyError(err, copy.invalidJson, { durationMs: 0 })
+
+        return
+      }
+
+      if (!isPlainObject(imported)) {
+        notify({ kind: 'error', durationMs: 0, message: copy.invalidJson })
+
+        return
+      }
+
+      try {
+        if (await importConfig(imported)) {
+          notify({ kind: 'success', message: copy.imported })
+        }
+      } catch (err) {
+        notifyError(err, failedMessage, { durationMs: 0 })
       }
     }
 
+    const reader = new FileReader()
+
+    reader.onload = () => void importText(String(reader.result))
     reader.readAsText(file)
     e.target.value = ''
   }
@@ -185,5 +204,5 @@ export function ownedConfigWrites({
     }
   }
 
-  return { afterPlainSave, importConfig, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave }
+  return { afterPlainSave, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave }
 }

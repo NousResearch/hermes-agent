@@ -6,6 +6,7 @@ import type { CronJob } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $cronJobs, $cronJobsSnapshotScope } from '@/store/cron'
 import { $dismissedRoutineRuns, type DismissedRoutineRun, dismissedRunKey } from '@/store/dismissed-routine-runs'
+import { machineOrderKey } from '@/store/portal-agent-order'
 
 // Dismissing a routine's failure hides that one run's alert in this app. Nothing is sent to the
 // backend: the routine, its schedule and its run history stay as they are, and the next failed run is
@@ -84,9 +85,12 @@ export function useMarkedRoutines(
   )
 }
 
-/** Dismiss the newest run's failure of a routine in the shared snapshot. */
+/** Dismiss the newest run's failure of a routine, on whichever machine it lives. */
 export function dismissRoutineFailure(job: CronJob): void {
-  const owner = snapshotOwner($cronJobsSnapshotScope.get(), $apiRequestScope.get().connectionId)
+  const own = snapshotOwner($cronJobsSnapshotScope.get(), $apiRequestScope.get().connectionId)
+  // Another machine's list always spans its agents.
+  const elsewhere = job.connection_id && machineOrderKey(job.connection_id) !== machineOrderKey(own.connectionId)
+  const owner = elsewhere ? { connectionId: job.connection_id!, profile: null } : own
 
   $dismissedRoutineRuns.set({
     ...$dismissedRoutineRuns.get(),

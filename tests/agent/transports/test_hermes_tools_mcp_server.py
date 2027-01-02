@@ -221,3 +221,27 @@ def test_disabled_toolsets_are_neither_listed_nor_callable(disabled, tmp_path, m
     with pytest.raises(Exception):
         asyncio.run(server.call_tool("web_search", {"query": "release notes"}))
     assert dispatched == []
+
+
+@pytest.mark.parametrize("disabled", ["[kanban, web]", "[all]"])
+@pytest.mark.parametrize("child", [False, True])
+def test_only_a_cards_worker_keeps_the_kanban_tools_its_profile_disables(disabled, child, tmp_path, monkeypatch):
+    """A card's worker on the Codex runtime reports its result through this server; its subagents do not."""
+    from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+    from tools.registry import invalidate_check_fn_cache
+    from agent.transports.hermes_tools_mcp_server import _build_server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_card")
+    monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, "1" if child else "")
+    (tmp_path / "config.yaml").write_text(
+        f"web:\n  backend: tavily\nagent:\n  disabled_toolsets: {disabled}\n"
+        "tools:\n  tool_search:\n    defer: [kanban_complete]\n")  # Codex has no tool_search to find it with
+    invalidate_check_fn_cache()
+
+    names = {t.name for t in asyncio.run(_build_server().list_tools())}
+    assert ({"kanban_complete", "kanban_block", "kanban_heartbeat"} <= names) is not child
+    assert not {"web_search", "web_extract"} & names
+    assert ("skills_list" in names) is (disabled != "[all]")
+    if child:
+        assert not any(name.startswith("kanban_") for name in names)

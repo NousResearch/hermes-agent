@@ -281,14 +281,14 @@ const collectModelMenuTargets = async (): Promise<string[]> => {
 }
 
 describe('requestModelMenuToggle', () => {
-  it('targets the pane under the pointer over the focused one (#74447 convention)', async () => {
+  it('targets the chat in use while the pointer rests on another one', async () => {
     mountZonedSurface('main', 'zone-a')
     mountZonedSurface('tile:hovered', 'zone-b')
     markActiveComposer('main')
     $hoveredTreeGroup.set('zone-b')
 
     expect(requestModelMenuToggle()).toBe(true)
-    expect(await collectModelMenuTargets()).toEqual(['tile:hovered'])
+    expect(await collectModelMenuTargets()).toEqual(['main'])
   })
 
   it('falls back to the active composer when the pointer is off every zone', async () => {

@@ -4,6 +4,7 @@ import type { TranslationOverrides } from './define-locale'
 import { zhHantDelegationRouting } from './zh-hant_delegation_routing'
 import { zhHantMemoryLayers } from './zh-hant_memory_layers'
 import { zhHantPersonalities } from './zh-hant_personalities'
+import { zhHantPluginSettings } from './zh-hant_plugins'
 import { zhHantUpdateChannel } from './zh-hant_update_channel'
 
 export const zhHantSettings = {
@@ -81,42 +82,7 @@ export const zhHantSettings = {
       billingOverview: '概覽',
       billingPlans: '方案'
     },
-    plugins: {
-      openFolder: '開啟桌面外掛資料夾',
-      installModal: {
-        runInBackground: '在背景執行',
-        installUncertain:
-          'Hermes 已停止等待安裝結果，但外掛可能仍在安裝中。請關閉此視窗，重新掃描外掛清單後再嘗試安裝。',
-        installFromGit: '從 Git 安裝',
-        reviewRepository: '檢查儲存庫',
-        repoPlaceholder: 'https://github.com/owner/repo',
-        toolsConnected: n => `已連線 ${n} 個工具`,
-        skillsReady: names => (names.length === 1 ? `技能 ${names[0]} 已就緒` : `${names.length} 個技能已就緒`),
-        nextChat: '更多工具將在下一次聊天中可用',
-        serverNotConnected: (server, reason) => `MCP 伺服器 ${server} 未連線${reason ? `：${reason}` : '。'}`,
-        verified: '已驗證',
-        unverified: '未驗證',
-        reviewedByNous: '已由 Nous 審核。',
-        installsAndEnables: profile => `安裝到 ${profile}，並立即啟用。`,
-        installsOnly: profile => `安裝到 ${profile}。`,
-        advanced: '進階',
-        versionLabel: '版本',
-        reviewedPin: sha => (sha ? `已審核的固定提交 ${sha}` : '已審核的固定提交'),
-        latestCommit: '最新提交',
-        sourceMoved: sha =>
-          sha
-            ? `自你審閱後儲存庫已變更。請先審閱新版本（提交 ${sha}）再安裝。`
-            : '自你審閱後儲存庫已變更。正在讀取新版本…',
-        legacyBackendConfirm:
-          '此後端比本應用程式舊，無法保證安裝的就是你審閱過的版本：如果儲存庫之後有變更，安裝的會是較新的版本。更新後端即可獲得這項保證。',
-        installAnyway: '仍要安裝',
-        partialInstall: sha =>
-          sha
-            ? `外掛只安裝了一部分：代理部分已安裝在提交 ${sha}，但由於儲存庫在你審閱後有變更，桌面部分未能隨之安裝。在「進階」中開啟強制重新安裝，可用顯示的版本取代兩部分；或取消，只保留代理部分。`
-            : '外掛只安裝了一部分：代理部分已安裝，但由於儲存庫在你審閱後有變更，桌面部分未能隨之安裝。在「進階」中開啟強制重新安裝，可用顯示的版本取代兩部分；或取消，只保留代理部分。',
-        nothingToInstall: '此套件在這裡沒有可安裝的內容。'
-      }
-    },
+    plugins: zhHantPluginSettings.plugins,
     closeSettings: '關閉設定',
     exportConfig: '匯出設定',
     importConfig: '匯入設定',
@@ -124,14 +90,7 @@ export const zhHantSettings = {
     resetConfirm: '要將所有設定恢復為 Hermes 預設值嗎？',
     exportFailed: '匯出失敗',
     resetFailed: '重設失敗',
-    pluginPages: {
-      blurb: '已安裝外掛程式加入的選項。每個外掛程式都有自己的頁面，有些還有子頁面。',
-      empty: '還沒有外掛程式提供設定。',
-      manage: '管理外掛程式',
-      agentSettings: '代理程式設定',
-      pageCount: (n: number) => `${n} 個頁面`,
-      missing: '這個外掛程式沒有設定頁面，可能已停用或解除安裝。'
-    },
+    pluginPages: zhHantPluginSettings.pluginPages,
     nav: {
       providers: '提供方',
       providerAccounts: '帳號',
@@ -357,6 +316,9 @@ export const zhHantSettings = {
       hideThreadTimelineDesc: '隱藏每個對話右側邊緣的導覽列。',
       reasoningCollapsedTitle: '預設摺疊推理過程',
       reasoningCollapsedDesc: '保留串流推理內容，但在您開啟前維持摺疊。',
+      turnWorkFoldTitle: '將結束的回合摺疊為一行',
+      turnWorkFoldDesc:
+        '回合結束後，把它的工具呼叫行與其中的說明摺疊成一行「已工作」。關閉後，工作記錄會保留在對話中。',
       uiScaleTitle: '介面縮放',
       uiScaleDesc: (percent: number) =>
         `縮放整個應用程式的文字與介面。也可使用 Cmd/Ctrl 加 +、- 或 0 調整。目前：${percent}%`,
@@ -749,7 +711,9 @@ export const zhHantSettings = {
       },
       memory: {
         memoryEnabled: '儲存有助於未來工作階段的持久記憶。',
-        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。'
+        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。',
+        memoryCharLimit: 'Hermes 對其工作和你的環境所做的筆記。以字元計算。',
+        userCharLimit: 'Hermes 對你的了解。以字元計算。'
       },
       context: {
         engine: '長對話接近上下文上限時的管理策略。'
@@ -890,7 +854,7 @@ export const zhHantSettings = {
       deleteFailed: '刪除失敗',
       title: '自訂端點',
       deleteEndpoint: '刪除端點',
-      emptyDescription: '在下方新增 OpenAI 相容端點。',
+      emptyDescription: '每個智慧體都有自己的自訂端點。在下方新增 OpenAI 相容端點。',
       emptyTitle: '尚無自訂端點',
       namePlaceholder: '我的代理',
       contextPlaceholder: '自動'
@@ -1141,7 +1105,8 @@ export const zhHantSettings = {
         '遠端主機上未安裝 Hermes。請在遠端安裝（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或設定 Hermes 路徑。',
       sshErrPlatform: '不支援的遠端平台。Hermes Desktop 的 SSH 模式支援 Linux、macOS 和 Windows 遠端主機。',
       sshRetryPaused: (seconds: number) => `重試已暫停，請在 ${seconds} 秒後再試。`,
-      sshErrTimeout: 'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。',
+      sshErrTimeout:
+        'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。如果使用 SSH 金鑰需要核准，請檢查是否有待處理的授權要求。',
       sshErrUpdateRequired: '使用 Desktop SSH 連線前，請更新遠端主機上的 Hermes。',
       sshErrInteractiveAuth:
         'Tailscale SSH 需要互動式瀏覽器驗證。請在終端機執行 `ssh <host> true` 完成驗證後重試——Hermes 以非互動方式執行 SSH。',
@@ -1370,6 +1335,10 @@ export const zhHantSettings = {
       installing: '正在安裝執行環境…',
       installFailed: '執行環境安裝失敗',
       hardwareTitle: '本機配置',
+      hardwareTitleOn: machine => `${machine} 的硬體配置`,
+      installDetailOn: machine => `將 llama.cpp 推理引擎（數百 MB）下載到 ${machine}。下載的模型完全在 ${machine} 上執行，無需帳號。`,
+      quickstartDetailOn: (model, size, machine) => `一鍵在 ${machine} 上完成所有設定：本機引擎、${model}（需下載 ${size}），並設為新工作階段的預設模型。`,
+      quickstartDetailReadyOn: (model, machine) => `一鍵將 ${model} 設為新工作階段的預設模型。所有內容都在 ${machine} 上執行。`,
       hardwareLoading: '正在檢測硬體…',
       vram: label => `${label} 顯示記憶體`,
       ram: label => `${label} 記憶體`,
@@ -1722,6 +1691,9 @@ export const zhHantSettings = {
       connectAnother: '連結其他提供方',
       otherProviders: '其他提供方',
       removeConfirm: provider => `移除 ${provider}？`,
+      openDefaultProfile: '開啟預設設定檔的帳號',
+      removeInherited: (provider, command) =>
+        `${provider} 的登入保存在預設設定檔中，請在那裡中斷連線。執行 \`${command}\` 可為本設定檔單獨登入。`,
       removeKeyManaged: provider => `${provider} 由 API 金鑰設定。請從 API Keys 中移除。`,
       removedTitle: '帳號已移除',
       removedMessage: provider => `${provider} 已移除。`,

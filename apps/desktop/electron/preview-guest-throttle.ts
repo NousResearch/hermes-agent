@@ -1,6 +1,7 @@
 import type { Session, WebContents } from 'electron'
 
 import { installPreviewGuestPermissionPolicy } from './preview-guest-permissions'
+import { applyPreviewWorkerUserAgent, chromiumUserAgent, type PreviewWorkerSession } from './preview-user-agent'
 
 /**
  * The launch/default preview jar. A tab owned by the default profile (or an
@@ -57,6 +58,7 @@ export function isPreviewPartition(partition: string | undefined): boolean {
 
 export interface PreviewGuestAttachPrefs {
   backgroundThrottling?: boolean
+  nodeIntegrationInSubFrames?: boolean
   preload?: string
   webSecurity?: boolean
 }
@@ -100,6 +102,9 @@ export function applyPreviewGuestAttachPrefs(
 
   webPreferences.preload = preloadPath
   webPreferences.backgroundThrottling = true
+  // Runs the preload in iframes too, still isolated and without Node: preview-guest-gesture.ts needs
+  // to know which frame the user pressed in.
+  webPreferences.nodeIntegrationInSubFrames = true
 
   // Remember the resolved preview jar so the activity gate recognizes this
   // guest's own (possibly non-default) session later.
@@ -107,6 +112,33 @@ export function applyPreviewGuestAttachPrefs(
     const session = resolveSession(partition)
     installPreviewGuestPermissionPolicy(session)
     previewGuestSessions.add(session)
+    applyPreviewGuestUserAgent(session, partition, preloadPath)
+  }
+}
+
+/**
+ * Present external browser checks with the preview's actual Chromium engine
+ * and unchanged platform version, rather than Electron/application wrappers.
+ */
+export function applyPreviewGuestUserAgent(
+  previewSession: Pick<Session, 'getUserAgent' | 'setUserAgent'> & PreviewWorkerSession,
+  partition: string | undefined,
+  preloadPath?: string
+): void {
+  if (!isPreviewPartition(partition)) {
+    return
+  }
+
+  const current = previewSession.getUserAgent()
+
+  const normalized = chromiumUserAgent(current)
+
+  if (normalized !== current) {
+    previewSession.setUserAgent(normalized)
+
+    if (preloadPath) {
+      applyPreviewWorkerUserAgent(previewSession, current, preloadPath)
+    }
   }
 }
 

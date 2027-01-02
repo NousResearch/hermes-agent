@@ -7,10 +7,7 @@
 import { gt as semverGt, parse as semverParse } from 'semver'
 
 import { authModeFromStatus, normalizeRemoteBaseUrl } from './connection-config'
-import {
-  type ProfileSessionAggregateFetchOptions,
-  resolveProfileSessionAggregateRoute
-} from './profile-session-routing'
+import { type OwnedAggregateFetchOptions, resolveProfileSessionAggregateRoute } from './profile-session-routing'
 
 // The full resolved connection (headers, connectionId, ...) rides through untouched: readiness and
 // requests must see exactly what the later session request sends.
@@ -67,11 +64,20 @@ export function createGlobalRemoteSessionRoute(deps: GlobalRemoteSessionDeps) {
   const connection = () => pending || (pending = connect())
 
   // A failed dial or request drops the cached connection so the next read redials.
-  const requestGlobal = async (path: string, method: string, body?: unknown) => {
+  const requestGlobal = async (
+    path: string,
+    method: string,
+    body?: unknown,
+    answeredBy?: (conn: RemoteConnection) => void
+  ) => {
     const attempt = connection()
 
     try {
-      return await deps.request(await attempt, path, method, body)
+      const conn = await attempt
+      const response = await deps.request(conn, path, method, body)
+      answeredBy?.(conn)
+
+      return response
     } catch (error) {
       if (pending === attempt) {
         pending = null
@@ -81,19 +87,32 @@ export function createGlobalRemoteSessionRoute(deps: GlobalRemoteSessionDeps) {
     }
   }
 
-  const fetchOptions = (): ProfileSessionAggregateFetchOptions => ({
-    globalRemote: deps.globalRemoteActive(),
-    primaryProfileRemoteOverride: deps.primaryHasRemoteOverride(),
-    // A budget, not the dial's readiness deadline: the read settles as a named error next to the
-    // healthy profiles' rows, and the dial keeps going so a slow boot lands on a later refresh.
-    fetchJsonForGlobalRemote: (_profile, path) =>
-      withinBudget(requestGlobal(path, 'GET'), deps.readBudgetMs ?? GLOBAL_REMOTE_READ_BUDGET_MS)
-  })
+  const fetchOptions = (): OwnedAggregateFetchOptions => {
+    let served: null | RemoteConnection = null
+
+    const route = {
+      globalRemote: deps.globalRemoteActive(),
+      primaryProfileRemoteOverride: deps.primaryHasRemoteOverride()
+    }
+
+    return {
+      ...route,
+      // A budget, not the dial's readiness deadline: the read settles as a named error next to the
+      // healthy profiles' rows, and the dial keeps going so a slow boot lands on a later refresh.
+      fetchJsonForGlobalRemote: (_profile, path) =>
+        withinBudget(
+          requestGlobal(path, 'GET', undefined, conn => (served = conn)),
+          deps.readBudgetMs ?? GLOBAL_REMOTE_READ_BUDGET_MS
+        ),
+      servedBy: async () =>
+        resolveProfileSessionAggregateRoute(route) === 'global-remote' ? served : deps.resolvePrimary()
+    }
+  }
 
   const usesGlobal = () => resolveProfileSessionAggregateRoute(fetchOptions()) === 'global-remote'
 
   return {
-    /** The backend the aggregate is read from: its owner tags the rows and its install id dedupes totals. */
+    /** The backend the aggregate is read from: its install id dedupes totals. */
     aggregateBackend: (): Promise<unknown> =>
       usesGlobal()
         ? withinBudget(connection(), deps.readBudgetMs ?? GLOBAL_REMOTE_READ_BUDGET_MS)

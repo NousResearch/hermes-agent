@@ -18,6 +18,8 @@ import {
   resolveGatewayWsUrl
 } from '@hermes/shared'
 
+import { localTicketWaitMs } from './with-timeout'
+
 const RESOLVE_TIMEOUT_MS = 15_000
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -103,7 +105,7 @@ export async function resolveSiblingWsUrl(
 
   const wsUrl = await withTimeout(
     resolveGatewayWsUrl(wsDeps, conn),
-    RESOLVE_TIMEOUT_MS,
+    RESOLVE_TIMEOUT_MS + localTicketWaitMs(conn),
     'Timed out minting the gateway WebSocket URL'
   )
 

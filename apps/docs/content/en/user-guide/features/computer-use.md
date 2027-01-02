@@ -469,8 +469,9 @@ and the agent delivers the real image as a native attachment, not just a
 description. On the CLI there is no attachment channel, so the agent gives
 you the saved file's path instead.
 
-Only the 20 most recent capture files are kept, and screenshots are never
-sent automatically — only when you ask for one.
+Only the 20 most recent capture files are kept, and a new capture removes
+those older than 24 hours. Screenshots are never sent automatically — only
+when you ask for one.
 
 ### Whole screen vs. desktop surface
 
@@ -672,7 +673,8 @@ from an elevated shell — Hermes does not re-register it once
 
 Swap the driver entirely: `computer_use.backend` in `config.yaml` names the one
 active provider (`cua`, the default, or an installed provider plugin; see
-[computer-use backend plugins](../../developer-guide/plugins/index.md#computer-use-backend-plugins)).
+[`ComputerUseProvider`](../../developer-guide/plugins/sdk/providers.md#computer-use-provider) in the Python SDK,
+or the [legacy guide](../../developer-guide/plugins/index.md#computer-use-backend-plugins)).
 `hermes tools` → Computer Use lists every installed provider.
 
 ### Telemetry

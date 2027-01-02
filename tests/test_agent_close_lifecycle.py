@@ -196,6 +196,7 @@ def _make_cli():
     cli.max_turns = 5
     cli.enabled_toolsets = []
     cli._session_db = None
+    cli.ignore_rules = False
     cli.reasoning_config = None
     cli.service_tier = None
     for attr in ("_providers_only", "_providers_ignore", "_providers_order", "_provider_sort",

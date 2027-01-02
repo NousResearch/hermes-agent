@@ -4,6 +4,10 @@ import type { TranslationOverrides } from './define-locale'
 export const arAssistant = {
   assistant: {
     mcpSetup: {
+      signInGatewayOld: 'إصدار Hermes على الجهاز الآخر قديم جدًا لإكمال تسجيل الدخول من هنا. حدّثه ثم حاول مرة أخرى.',
+      signInNoAddress: 'لا يملك الجهاز الذي يشغّل Hermes عنوان ويب عامًا، لذا لا يمكن لصفحة تسجيل الدخول العودة إلى هذا المتصفح. اضبط webapp.public_url هناك، أو سجّل الدخول من Hermes Desktop.',
+      signInDeclined: 'رُفض تسجيل الدخول في المتصفح.',
+      signInTimedOut: 'لم يكتمل تسجيل الدخول في الوقت المحدد.',
       launchCommand: target => `يشغّل: ${target}`,
       launchRemote: target => `يتصل بـ: ${target}`,
       updateTitle: 'تحديث خوادم MCP',
@@ -49,11 +53,14 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
+      waitingForNetwork: host =>
+        `بانتظار الشبكة: تعذّر الوصول إلى ${host}. سيتابع Hermes تلقائيًا عند عودتها. اضغط «إيقاف» للإنهاء.`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
       waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
       stillThinking: 'ما زال يفكّر',
       reviewingToolOutput: 'مراجعة مخرجات الأداة',
       continuingWithModel: model => `المتابعة مع ${model}`,
+      finishingUp: 'جارٍ الإنهاء',
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
       thinking: 'يفكر...',
@@ -89,6 +96,11 @@ export const arAssistant = {
         streaming: 'خطأ في اتصال البث'
       },
       errorCodes: {
+        compression_deferred: {
+          title: 'يجب تلخيص هذه المحادثة أولًا',
+          body: 'يختصر Hermes المحادثة الطويلة قبل أن يتمكن من الرد. لم يُفقد شيء. أرسل رسالتك مجددًا بعد قليل.',
+          bodyNoRetry: 'ربما نُفّذت بعض الأدوات بالفعل. تحقّق من النتائج قبل المتابعة.'
+        },
         auth: {
           title: provider => `رفض ${provider} مفتاح API الخاص بك`,
           body: () => 'المفتاح المحفوظ غير صالح أو أُلغي. حدّثه، ثم أرسل رسالتك مجددًا.'
@@ -245,6 +257,14 @@ export const arAssistant = {
           title: 'تغيّر مفتاح API لهذه المحادثة',
           body: 'بدأت هذه المحادثة بمفتاح API تم تغييره أو حذفه منذ ذلك الحين، لذا لم تُرسل رسالتك. المحادثة المفتوحة لا تنتقل أبدًا إلى مفتاح مختلف من تلقاء نفسها. استخدم «بدء جلسة جديدة» لاستخدام مفتاحك الحالي.'
         },
+        local_model_not_found: {
+          title: (_provider, model) => `لم يُعثر على ${model || 'هذا النموذج المحلي'} على هذا الكمبيوتر`,
+          body: 'ربما حُذف أو كُتب اسمه خطأ. لم تُرسل رسالتك إلى أي نموذج. اختر نموذجًا آخر.'
+        },
+        local_pick_pending: {
+          title: 'لم يكتمل التبديل إلى النموذج المحلي',
+          body: 'لم تُرسل رسالتك إلى أي نموذج. أعد المحاولة لإكمال التبديل وأكّده إن طُلب منك ذلك، أو اختر نموذجًا آخر.'
+        },
         local_runtime_unavailable: {
           title: 'تعذّر الوصول إلى خادم النماذج المحلي',
           body: 'خادم النماذج المحلي لا يعمل بعد: ربما لا يزال قيد التشغيل. أعد المحاولة بعد لحظة، أو انتقل إلى نموذج آخر.',
@@ -345,6 +365,8 @@ export const arAssistant = {
       sendFailed: 'فشل الإرسال',
       alreadyAnswered: 'سبق الرد على هذا الطلب. لم يتم تأكيد اختيارك.',
       permanentUnconfirmed: 'سبق الرد على هذا الطلب. لم يتم تأكيد منح الوصول الدائم.',
+      timedOutSystemLine:
+        'انتهت مهلة الموافقة — لم يُنفَّذ الأمر. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',
@@ -377,12 +399,29 @@ export const arAssistant = {
         alwaysDescription:
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
       },
+      spoken: {
+        asksCommand: who => `${who} يطلب تشغيل أمر`,
+        asksAccess: who => `${who} يطلب الوصول إلى مجلد`,
+        asksNetwork: who => `${who} يطلب الوصول إلى موقع`,
+        position: (index, total) => `${index} من ${total}`,
+        needed: card => `الموافقة مطلوبة: ${card}`,
+        runLasts: run => `«${run}» يسمح بذلك هذه المرة فقط.`,
+        allowLasts: (allow, until) => `«${allow}»: ${until}.`,
+        approvedOnce: target => `تمت الموافقة مرة واحدة: ${target}`,
+        allowed: target => `تم السماح: ${target}`,
+        allowedSession: target => `تم السماح لهذه الجلسة: ${target}`,
+        alwaysAllowed: target => `مسموح دائمًا: ${target}`,
+        rejected: target => `تم الرفض: ${target}`,
+        denied: target => `تم الرفض: ${target}`
+      },
       device: {
         badge: 'حاسوبك',
         badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
         askTitle: (agent, machine) => `السماح لـ ${agent} على ${machine} باستخدام هذا الحاسوب؟`,
         askBody:
           'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. «عدم السماح» يوقف ذلك لهذا الوكيل؛ ويمكنك إعادة تشغيله من صفحته.',
+        askBodyUnsaved:
+          'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. لن يُحفظ ردك: «السماح» يسري على هذه المحادثة، و«عدم السماح» على هذا الطلب فقط.',
         allow: 'السماح',
         deny: 'عدم السماح',
         askFailed: 'تعذّر حفظ إجابتك'
@@ -390,6 +429,11 @@ export const arAssistant = {
       fileEdit: {
         title: 'السماح بهذا التغيير في الملف؟',
         partial: 'هذا التغيير أطول من أن يُعرض كاملًا: تم حذف الجزء الأوسط.'
+      },
+      spend: {
+        title: 'بدء هذا الفيديو المدفوع؟',
+        timedOutSystemLine:
+          'انتهت مهلة الموافقة — لم يبدأ الفيديو ولم يُخصم أي مبلغ. اطلب من Hermes المحاولة مرة أخرى إن كنت لا تزال تريده.'
       },
       schedule: {
         title: 'جدولة هذه المهمة؟',
@@ -466,6 +510,16 @@ export const arAssistant = {
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
       notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,
+      drafting: {
+        browser: 'جارٍ تحضير إجراء المتصفح…',
+        command: 'جارٍ كتابة الأمر…',
+        delegate: 'جارٍ تحضير المهمة…',
+        edit: 'جارٍ تحضير التعديل…',
+        lookup: 'جارٍ تحضير الاطلاع على الملفات…',
+        other: 'جارٍ تحضير استدعاء الأداة…',
+        page: 'جارٍ التحضير لفتح الصفحة…',
+        search: 'جارٍ تحضير البحث…'
+      },
       skillActivity: {
         loading: 'جارٍ تحميل المهارة',
         loaded: 'تم تحميل المهارة',
@@ -506,6 +560,40 @@ export const arAssistant = {
       loadingFullOutput: 'جارٍ التحميل…',
       loadFullOutputFailed: 'تعذر تحميل المخرجات الكاملة',
       retryLoadFullOutput: 'إعادة المحاولة',
+      inputLabel: 'الإدخال',
+      outputLabel: 'الإخراج',
+      noOutput: 'لا توجد مخرجات.',
+      copyInput: 'نسخ الإدخال',
+      inputTruncated: (shown, total) => `… (يتم عرض ${shown} من ${total} حرفًا — استخدم «نسخ الإدخال» للقيمة الكاملة)`,
+      usingIntegration: service => `جارٍ استخدام ${service}`,
+      usedIntegration: service => `تم استخدام ${service}`,
+      usedIntegrationsTwo: (first, second) => `تم استخدام ${first} و${second}`,
+      usedIntegrationsMore: (first, second, extra) => `تم استخدام ${first} و${second} و${extra} غيرها`,
+      nativeTitles: {
+        delegate_task: { done: 'تم تفويض مهمة', pending: 'جارٍ تفويض مهمة' },
+        desktop_project: { done: 'تم تحديث مساحة العمل', pending: 'جارٍ تحديث مساحة العمل' },
+        kanban_attach: { done: 'تم إرفاق ملف بمهمة', pending: 'جارٍ إرفاق ملف بمهمة' },
+        kanban_attach_url: { done: 'تم إرفاق رابط بمهمة', pending: 'جارٍ إرفاق رابط بمهمة' },
+        kanban_attachments: { done: 'تم التحقق من مرفقات المهمة', pending: 'جارٍ التحقق من مرفقات المهمة' },
+        kanban_block: { done: 'تم حظر مهمة', pending: 'جارٍ حظر مهمة' },
+        kanban_comment: { done: 'تم التعليق على مهمة', pending: 'جارٍ التعليق على مهمة' },
+        kanban_complete: { done: 'تم إكمال مهمة', pending: 'جارٍ إكمال مهمة' },
+        kanban_create: { done: 'تم إنشاء مهمة', pending: 'جارٍ إنشاء مهمة' },
+        kanban_heartbeat: { done: 'تم تحديث تقدم المهمة', pending: 'جارٍ تحديث تقدم المهمة' },
+        kanban_link: { done: 'تم ربط المهام', pending: 'جارٍ ربط المهام' },
+        kanban_list: { done: 'تم التحقق من المهام', pending: 'جارٍ التحقق من المهام' },
+        kanban_request_changes: { done: 'تم طلب تعديلات على المهمة', pending: 'جارٍ طلب تعديلات على المهمة' },
+        kanban_request_review: { done: 'تم طلب مراجعة المهمة', pending: 'جارٍ طلب مراجعة المهمة' },
+        kanban_schedule: { done: 'تمت جدولة مهمة', pending: 'جارٍ جدولة مهمة' },
+        kanban_show: { done: 'تم فتح مهمة', pending: 'جارٍ فتح مهمة' },
+        kanban_unblock: { done: 'تم إلغاء حظر مهمة', pending: 'جارٍ إلغاء حظر مهمة' },
+        manage_connections: { done: 'تم التحقق من الاتصالات', pending: 'جارٍ التحقق من الاتصالات' },
+        session_search: { done: 'تم البحث في المحادثات السابقة', pending: 'جارٍ البحث في المحادثات السابقة' },
+        skill_manage: { done: 'تم تحديث مهارة', pending: 'جارٍ تحديث مهارة' },
+        skill_view: { done: 'تم تحميل مهارة', pending: 'جارٍ تحميل مهارة' },
+        skills_list: { done: 'تم التحقق من المهارات', pending: 'جارٍ التحقق من المهارات' },
+        text_to_speech: { done: 'تم إنشاء الصوت', pending: 'جارٍ إنشاء الصوت' }
+      },
       actions: {
         read: 'قراءة',
         reading: 'جار القراءة',
@@ -606,6 +694,7 @@ export const arAssistant = {
         },
         image_generate: {
           done: 'تم إنشاء الصورة',
+          failed: 'تعذّر إنشاء الصورة',
           pending: 'جار إنشاء الصورة',
           pendingAction: 'جار الإنشاء'
         },

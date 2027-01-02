@@ -74,6 +74,10 @@ class WorkerCompressionRepository(Protocol):
         """``compression.ineffective`` with ``{"value"}``: a non-negative int."""
         ...
 
+    def set_compression_count(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, count: int) -> None:
+        """``compression.count`` with ``{"value"}``: a non-negative int, the session's committed compactions (#146153). An owner from before this verb refuses it as an unknown operation."""
+        ...
+
     def set_compression_recovery_deadline(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, deadline: float | None) -> None:
         """``compression.recovery`` with ``{"value"}``: a finite number of epoch seconds, or ``None`` to disarm."""
         ...

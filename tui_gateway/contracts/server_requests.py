@@ -180,6 +180,7 @@ class ApprovalKind(WireEnum):
     network = "network"
     schedule = "schedule"
     schedule_edit = "schedule_edit"
+    spend = "spend"
 
 
 class ApprovalAccessLevel(WireEnum):
@@ -216,6 +217,7 @@ class ApprovalRequestParams(ServerRequestParams):
     the agent creating a scheduled job: ``description`` is the job as the user will see it,
     ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``
     is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.
+    ``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``.
     A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry
     ``include`` (the 1-based indices to keep, absent = all).
 
@@ -354,7 +356,8 @@ server_request("preview.read", params=ReadRangeRequestParams, result=ValueResult
 class PreviewTabRequestParams(ServerRequestParams):
     """``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and
     ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``
-    changes nothing: of the windows showing the group chat, the first to answer it gets the real request."""
+    changes nothing: of the windows showing the group chat, the first to answer it gets the real request.
+    With an empty ``room_id`` it is an ordinary chat's (``gateway/local_desktop_ui.py``)."""
 
     action: Literal["open", "close", "claim"]
     room_id: str

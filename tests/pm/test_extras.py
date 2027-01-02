@@ -119,7 +119,7 @@ def test_declared_extra_gates_match_dependency_selection():
 
 
 @pytest.mark.parametrize(("system", "base", "e2ee"), [
-    ("linux", True, True), ("darwin", True, False), ("win32", True, False), ("android", False, False),
+    ("linux", True, True), ("darwin", True, True), ("win32", True, True), ("android", False, False),
 ])
 def test_matrix_platforms_select_complete_extras(system, base, e2ee):
     """A fresh install needs both PM admission and every package in the extra."""
@@ -142,8 +142,7 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
     An extra whose anchor can never import there must be refused up front: without the gate,
     ensure_import rebuilt the whole dependency environment and still failed the anchor — on every
     status probe, forever. ``voice`` is deliberately NOT gated (its sounddevice/numpy are
-    installable on those targets; see the selection test above), so the lazy STT path asks for
-    ``stt-whisper``, the extra that carries only faster-whisper.
+    installable on those targets; see the selection test above); Whisper has its own extra.
     """
     monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
     targets = {
@@ -155,11 +154,69 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
                       "platform_machine": "x86_64", "os_name": "posix"},
     }
     supported = {
-        target: extras.extra_supported("stt-whisper", environment=environment,
+        target: extras.extra_supported("whisper", environment=environment,
                                        importable=lambda _: False)
         for target, environment in targets.items()
     }
     assert supported == {"win32-arm64": False, "darwin-x64": False, "linux-x64": True}
+
+
+def test_an_update_keeps_whisper_only_for_a_home_that_uses_it(tmp_path, monkeypatch):
+    """Every voice user's environment holds faster-whisper, the old default engine. TinyASR replaced it, so the
+    update carries it over for a chosen Whisper model or a plugin that imports it, and drops it for the rest."""
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "captions"
+    plugin.mkdir(parents=True)
+    monkeypatch.setattr("pm.plugins_state.dependency_homes", lambda: [home])
+    config, code = home / "config.yaml", plugin / "tools.py"
+    held = ["edge-tts", "whisper"]
+
+    config.write_text("_config_version: 66\nstt:\n  local:\n    model: base\n", encoding="utf-8")
+    code.write_text("import json\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == ["edge-tts"]
+
+    code.write_text("def run():\n    from faster_whisper import WhisperModel\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == held
+
+    code.unlink()
+    config.write_text("_config_version: 66\nstt:\n  local:\n    model: small\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == held
+
+
+def test_plugins_can_still_ask_for_whisper_by_its_former_name(monkeypatch):
+    asked = []
+    monkeypatch.setattr(extras, "available", lambda extra: asked.append(extra) or True)
+    extras.ensure_import("stt-whisper")
+    assert asked == ["whisper"]
+
+    # `pm.sync_venv(['stt-whisper'], explicit=True)` was the documented install command; `hermes pm install
+    # --extra stt-whisper` reaches the same function.
+    import pm.install
+
+    class Reached(Exception):
+        pass
+
+    def policy(names, *, repair):
+        raise Reached(names)
+
+    monkeypatch.setattr("pm.environments.refuse_dependency_change", lambda: None)
+    monkeypatch.setattr(pm.install, "_feature_policy", policy)
+    with pytest.raises(Reached) as sent:
+        pm.install.sync_venv(["stt-whisper"], explicit=True)
+    assert sent.value.args == (["whisper"],)
+
+    # Side environments (`hermes pm environment NAME --extra ...`) and the test environment take it too.
+    from pathlib import Path
+
+    from pm import cli, testenv
+
+    root = Path(__file__).resolve().parents[2]
+
+    assert cli._extra_requirements(root, ["stt-whisper"]) == cli._extra_requirements(root, ["whisper"])
+    built = []
+    monkeypatch.setattr("pm.ensure_project_environment", lambda *_a, extras, **_kw: built.append(extras))
+    testenv.ensure_testenv(root, ["stt-whisper"])
+    assert built == [["whisper"]]
 
 
 def test_faster_whisper_carriers_pin_av_below_pyav19():
@@ -195,44 +252,19 @@ def test_faster_whisper_carriers_pin_av_below_pyav19():
         assert av_reqs[0].marker == fw.marker, f"{extra}: av must share faster-whisper's marker"
 
 
-def test_plaintext_matrix_never_needs_python_olm(monkeypatch):
-    """#62401: only Matrix E2EE needs python-olm, whose vendored libolm builds on Linux only, yet the
-    whole ``matrix`` extra was gated to Linux, so macOS could not install plaintext Matrix at all.
-
-    ``matrix`` must be supported on darwin. Wherever it is supported but ``matrix-e2ee`` is not, it
-    must select nothing olm-bound, and a working plaintext install there (everything but olm
-    imports) must not read as E2EE-capable. Its availability must never depend on olm either, or
-    each adapter start would re-sync and still report Matrix missing.
-    """
+def test_only_the_libolm_fallback_needs_python_olm():
+    """#62401: python-olm builds on Linux only, and it kept Matrix, then encryption, off macOS and
+    Windows. Neither extra may select it, or read as available only when olm imports."""
     import tomllib
     from pathlib import Path
-    from packaging.markers import default_environment
     from packaging.requirements import Requirement
 
-    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
-    root = Path(__file__).resolve().parents[2]
-    matrix = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"]["optional-dependencies"]["matrix"]
-
-    def supported(extra, environment, importable=lambda _anchor: False):
-        return extras.extra_supported(extra, environment=environment, importable=importable)
-
-    assert "olm" not in extras._anchors("matrix")
-    plaintext_only = []
-    for system, platform_system, machine in _TARGETS:
-        environment = {**default_environment(), "sys_platform": system,
-                       "platform_system": platform_system, "platform_machine": machine}
-        assert system != "darwin" or supported("matrix", environment), machine
-        if not supported("matrix", environment) or supported("matrix-e2ee", environment):
-            continue
-        plaintext_only.append((system, machine))
-        olm_bound = [str(req) for req in map(Requirement, matrix)
-                     if (req.marker is None or req.marker.evaluate(environment))
-                     and ("encryption" in req.extras or req.name == "python-olm")]
-        assert not olm_bound, (system, machine, olm_bound)
-        assert not supported("matrix-e2ee", environment, importable=lambda anchor: anchor != "olm"), (
-            system, machine)
-    assert plaintext_only, "no target runs Matrix without E2EE, so the olm checks never ran"
+    table = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"]["optional-dependencies"]
+    olm_bound = {extra for extra in ("matrix", "matrix-e2ee", "matrix-libolm") for req in map(Requirement, table[extra])
+                 if "encryption" in req.extras or req.name == "python-olm"}
+    assert olm_bound == {"matrix-libolm"}
+    assert not {"olm"} & {*extras._anchors("matrix"), *extras._anchors("matrix-e2ee")}
 
 
 @pytest.fixture

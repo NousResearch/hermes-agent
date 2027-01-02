@@ -516,6 +516,26 @@ class _ManagedRotatingFileHandler(RotatingFileHandler):
         super().__init__(*args, **kwargs)
         self._record_stream_stat()
 
+    def close(self) -> None:
+        """Close the file without holding this handler's lock while taking ``logging._lock``.
+
+        The stdlib nests them in that order, while ``dictConfig`` holds ``logging._lock`` and then
+        acquires every live handler's lock, so a close on the listener thread could hang both.
+        """
+        if RotatingFileHandler.close is not logging.FileHandler.close:
+            super().close()  # concurrent-log-handler (Windows) also releases its lock file here
+            return
+        self.acquire()
+        try:
+            self._closed = True  # before the lock is dropped: an emit in between must not reopen
+            stream, self.stream = self.stream, None  # type: ignore[assignment]
+            if stream is not None:
+                _quietly(stream.flush)
+                _quietly(stream.close)
+        finally:
+            self.release()
+        logging.Handler.close(self)
+
     def _chmod_if_managed(self):
         if self._managed:
             try:

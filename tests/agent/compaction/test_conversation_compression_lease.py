@@ -37,7 +37,7 @@ class _FakeDb:
     )
 )
 def test_heartbeat_interval_is_always_finite_and_at_least_point_one(interval):
-    agent = SimpleNamespace()
+    agent = SimpleNamespace(_compression_activity_heartbeat_interval=60.0)
     hb = _CompressionActivityHeartbeat(agent, interval_seconds=interval)
     assert math.isfinite(hb._interval_seconds)
     assert hb._interval_seconds >= 0.1
@@ -45,7 +45,7 @@ def test_heartbeat_interval_is_always_finite_and_at_least_point_one(interval):
 
 def test_heartbeat_latches_suppressed_once_fence_cancels():
     touches: list[str] = []
-    agent = SimpleNamespace(_touch_activity=lambda desc, **kw: touches.append(desc))
+    agent = SimpleNamespace(_touch_activity=lambda desc, **kw: touches.append(desc), _last_activity_provenance=None)
     fence = CompressionCommitFence(total_ceiling_seconds=3600.0)
     hb = _CompressionActivityHeartbeat(agent, interval_seconds=1.0, commit_fence=fence)
     hb._touch("tick-1")

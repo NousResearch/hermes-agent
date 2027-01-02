@@ -95,8 +95,10 @@ export function identityKit(naming: NamingKit): IdentityKit {
    *  bar on its own, and carrying coordinates through the book to buy a
    *  tie-break is not worth the measurement. */
   const affinity = (was: PreviewActBinding, now: PreviewActBinding): number => {
-    // A button is not a link, however alike the rest of it reads.
-    if (was.role !== now.role) {
+    // A button is not a link, however alike the rest of it reads. And two
+    // components or frames can agree on every id, name and label, so across
+    // them nothing is evidence: a rebuilt component's controls are new ones.
+    if (was.role !== now.role || was.home !== now.home) {
       return 0
     }
 
@@ -129,11 +131,19 @@ export function identityKit(naming: NamingKit): IdentityKit {
   const coin = (coined: Record<string, number>, role: string, name: string): string => {
     const named = naming.slug(name)
     const stem = naming.stemOf(role) + (named ? '-' + named : '')
-    const nth = coined[stem] || 0
+    let nth = coined[stem] || 0
+
+    // A name can end in a number itself: the second "Item" is not "Item 1".
+    while (nth && coined[stem + '-' + nth]) {
+      nth++
+    }
+
+    const ref = nth ? stem + '-' + nth : stem
 
     coined[stem] = nth + 1
+    coined[ref] = coined[ref] || 1
 
-    return nth ? stem + '-' + nth : stem
+    return ref
   }
 
   return { affinity, alike, coin, shifted }

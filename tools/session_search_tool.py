@@ -10,6 +10,7 @@ alone; whole session or head/tail), BROWSE (no args).
 No LLM calls — every shape returns actual DB messages.
 """
 
+import contextvars
 import heapq
 import json
 import logging
@@ -24,15 +25,22 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Union
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from agent.redaction.derived import DerivedTextCache
+from agent.runtime_scope import bind_profile_scope
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
-from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
+from persistence.conversation.sessions import (
+    BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord, continues_by_compression,
+)
 from tools.connectors.data_use import record_data_use
 from gateway.session_context import get_session_env
+from hermes_cli import managed_scope
 from hermes_cli.config import cfg_get
+from hermes_cli.config_backend import ConfigBackendUnavailable, keeping_read_base, read_config_doc
+from hermes_cli.config_env_refs import _expand_env_vars
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+from utils import is_truthy_value
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -159,6 +167,19 @@ def _resolve_to_parent(persistence, session_id: str) -> tuple[str, bool]:
 
 def _resolve_lineage(persistence, session_id: str) -> str:
     return _resolve_to_parent(persistence, session_id)[0]
+
+
+def _conversation_root(persistence, session_id: str) -> str:
+    """The first segment of *session_id*'s compression chain: one hit per conversation. ``_resolve_lineage`` also climbs
+    /new, /branch and delegation links, which start other conversations; it answers only what is in live context."""
+    visited, meta = {session_id}, _get_session_meta(persistence, session_id)
+    while meta and (parent_id := meta.parent_session_id) and parent_id not in visited:
+        parent = _get_session_meta(persistence, parent_id)
+        if parent is None or not continues_by_compression(meta, parent):
+            break
+        visited.add(parent_id)
+        session_id, meta = parent_id, parent
+    return session_id
 
 
 def _parse_iso_bound(value: Optional[str]) -> Optional[int]:
@@ -513,7 +534,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     if session_id in excluded_roots or lineage_root in excluded_roots:
         return None
     if after_ts is not None or before_ts is not None:
-        root_meta = _get_session_meta(persistence, lineage_root) or _get_session_meta(persistence, session_id)
+        root_meta = _get_session_meta(persistence, _conversation_root(persistence, session_id))
         if not _in_time_window(_coerce_started_ts(root_meta.started_at if root_meta else None), after_ts, before_ts):
             return None
     # Same-lineage title hits are in-context only while the session is live;
@@ -553,7 +574,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
         messages=shape(view and view.window, messages[:5], anchor_id, max_content_len=4000),
         bookend_end=shape(view and view.bookend_end, tail), messages_before=view.before if view else 0,
         messages_after=view.after if view else max(len(messages) - 5, 0), detail="full"),
-        "_lineage_root": lineage_root}
+        "_conversation": _conversation_root(persistence, session_id)}
 
 
 def _discover_payload(persistence, query: str, detail: str, results: list, **extra) -> str:
@@ -719,15 +740,15 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
     # order within each class.
     raw_results = sorted(raw_results, key=lambda r: (r.source or "") in _DEMOTED_SESSION_SOURCES)
-    seen_sessions: dict[str, Optional[SearchHit]] = {}
+    seen_sessions: dict[str, Optional[tuple[str, SearchHit]]] = {}
     results = [title_result] if title_result else []
-    if title_result and (title_lineage := title_result.pop("_lineage_root", None)):
-        seen_sessions[title_lineage] = None  # the title match holds this lineage
+    if title_result and (title_conversation := title_result.pop("_conversation", None)):
+        seen_sessions[title_conversation] = None  # the title match holds this conversation
     # Same-lineage rows dropped by the live-context skip below (#103184): counted per
     # FTS row and deduped per session so the payload can disclose the hiding instead of
     # returning 0 results with no signal.
     hidden_rows, hidden_sessions = 0, {}
-    # Dedupe by lineage (lineage_root -> first surviving FTS row) up to `limit`. The raw
+    # Dedupe by conversation (compression root -> lineage root and first surviving FTS row) up to `limit`. The raw
     # owning session_id stays on the row — only it pairs validly with the FTS match id.
     for r in raw_results:
         if len(seen_sessions) >= limit:
@@ -767,9 +788,10 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             continue
         if current_session_id and raw_sid == current_session_id and not is_compacted_hit:
             continue
-        if resolved_sid not in seen_sessions and _is_search_echo(persistence, r):
+        conversation = _conversation_root(persistence, raw_sid)
+        if conversation not in seen_sessions and _is_search_echo(persistence, r):
             continue
-        seen_sessions.setdefault(resolved_sid, r)
+        seen_sessions.setdefault(conversation, (resolved_sid, r))
     # Retry a hit hidden by the asking session, or a plain question that failed before
     # any-term fallback. Never retry a hidden-lineage disclosure or an explicit operator.
     if not seen_sessions and not hidden_rows and relaxed_from is None and not title_result:
@@ -784,9 +806,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             "phrases, exclude with NOT, or prefix-match with `deploy*`."),
             **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
     redact = DerivedTextCache()
-    for lineage_root, hit in seen_sessions.items():
-        if hit is None:
-            continue
+    for lineage_root, hit in filter(None, seen_sessions.values()):
         # Adaptive: only the top-ranked result is fully hydrated.
         first = not results
         entry = _hydrate_hit(persistence, lineage_root, hit, "full" if detail == "full" or first else "compact", redact)
@@ -902,6 +922,37 @@ def _cross_profile_reads_confined(*policy) -> bool:
     return hermes_home_key(get_hermes_home()) != hermes_home_key(get_profile_dir("default"))
 
 
+def _allows_cross_profile(home: Path) -> bool:
+    """*home*'s ``session_search.allow_cross_profile`` (default true). A config that cannot be read, or
+    a value that is neither a boolean nor text for one, says no.
+
+    Reads the profile's own file, never the active config: a managed worker's frozen snapshot and
+    ``--ignore-user-config`` describe the calling session, and would hide the other profile's opt-out.
+    ``read_config_doc``, not a ``ConfigStore`` layer: those save a copy of a broken file into its home.
+    A ``${VAR}`` takes *home*'s own value, before the managed overlay so that it cannot answer a managed one.
+    """
+    try:
+        try:
+            raw = keeping_read_base(lambda: read_config_doc(home / "config.yaml"))
+        except FileNotFoundError:
+            raw = None
+        if not isinstance(raw, (dict, type(None))):
+            raise TypeError("config.yaml root is not a mapping")
+        raw = raw or {}
+        if "${" in str(raw.get("session_search")):
+            with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
+                raw = {**raw, "session_search": _expand_env_vars(raw["session_search"])}
+        # No scope bound: the calling turn's profile scope would answer a managed ``${VAR}`` from that profile's .env.
+        section = contextvars.Context().run(managed_scope.apply_managed_overlay, raw, strict=True).get("session_search")
+    except (Exception, ConfigBackendUnavailable):
+        logging.warning("session_search: cannot read the config of %s; refusing the cross-profile read", home, exc_info=True)
+        return False
+    if section is None:
+        return True
+    value = section.get("allow_cross_profile", True) if isinstance(section, dict) else None
+    return isinstance(value, (bool, str)) and is_truthy_value(value)
+
+
 def _resolve_profile_db(profile: str, handles: ExitStack):
     """Another profile's store opened read-only (safe on a live DB) and closed with *handles*; None = current."""
     if profile is None or not str(profile).strip():
@@ -912,11 +963,16 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     canon = profiles_mod.normalize_profile_name(profile)
     profiles_mod.validate_profile_name(canon)
     target = profiles_mod.get_profile_dir(canon)
-    if hermes_home_key(target) != hermes_home_key(get_hermes_home()) and _cross_profile_reads_confined():
+    cross_profile = hermes_home_key(target) != hermes_home_key(get_hermes_home())
+    if cross_profile and _cross_profile_reads_confined():
         raise PermissionError("this profile may only search its own sessions; reading another "
                               "profile's sessions is limited to the default profile")
+    # Before the configs: a remote config backend would fetch, retry and keep polling an unknown name.
     if not profiles_mod.profile_exists(canon):
         raise ValueError(f"profile '{canon}' does not exist")
+    if cross_profile and not (_allows_cross_profile(get_hermes_home()) and _allows_cross_profile(target)):
+        raise PermissionError("cross-profile session search is turned off for this profile or the one it names "
+                              "(session_search.allow_cross_profile), or one of their configs could not be read")
     reader = handles.enter_context(open_persistence_reader(target))
     reader.ready()
     return reader

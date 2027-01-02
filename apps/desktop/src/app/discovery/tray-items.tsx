@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentType, createContext, use, useEffect, useId } from 'react'
+import { type ComponentType, createContext, type ReactNode, use, useEffect, useId } from 'react'
 import { useNavigate } from 'react-router'
 
 import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
@@ -216,7 +216,18 @@ function TrayCardFoot({
 /** The tray's one card (HADESK-1076): a 32px pixel tile, the title and its lines, then the action
  *  at the bottom-left and the relative sent date at the bottom-right. Native notices and editorial
  *  notices compose it so every entry reads alike. */
-export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?: () => void; unseen: boolean }) {
+export function TrayCard({
+  children,
+  data,
+  onRead,
+  unseen
+}: {
+  /** What only this card has, between its lines and its foot. */
+  children?: ReactNode
+  data: TrayCardData
+  onRead?: () => void
+  unseen: boolean
+}) {
   const copy = useDiscoveryCopy()
   const clearItem = use(TrayItemClearContext)
   const readFromContext = use(TrayItemReadContext)
@@ -245,6 +256,7 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
         <TrayCardHeading badge={data.badge} headline={data.headline} unseen={unseen} />
         <TrayCardLines sourceLabel={data.sourceLabel} summary={data.summary} />
         {data.qr && <TrayQrAttachment qr={data.qr} />}
+        {children}
         <TrayCardFoot
           cta={data.cta}
           emphasis={ctaEmphasis(data, unseen)}

@@ -91,7 +91,6 @@ def _computer_use_call(agent: Any, task_id: str | None, args: dict[str, Any], ex
 def _answer(agent: Any, command: Any, target: dict[str, Any], text: str, history: list[dict],
             kwargs: dict[str, Any]) -> dict[str, Any] | None:
     from agent.agent_init_session import agent_interface
-    from agent.conversation_loop import _ra
     from agent.message_metadata import begin_turn_token
     from agent.turn_context import _bind_interrupt_scope
     from agent.turn_facade import _close_turn
@@ -114,7 +113,7 @@ def _answer(agent: Any, command: Any, target: dict[str, Any], text: str, history
         lease.build_threads()
         lease.start()
         agent._touch_activity("browser tab switch")
-        _bind_interrupt_scope(agent, _ra)  # Stop also ends a wait on the approval card
+        _bind_interrupt_scope(agent)  # Stop also ends a wait on the approval card
         # Hooks and guardrails see a turn of its own, not the previous one's id and counters.
         agent._current_turn_id, agent._current_api_request_id = f'{session_id}:hud-tab:{uuid.uuid4().hex[:8]}', ''
         agent._tool_guardrails.reset_for_turn()

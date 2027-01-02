@@ -48,7 +48,7 @@ def _tool_calling_reply_is_summary(message):
     ("is_summary", "role", "content", "expected"),
     [
         (is_compaction_summary_message, "assistant", PARAPHRASED_HANDOFF, True),
-        (is_compaction_summary_message, "assistant", "live tail " + _MERGED_SUMMARY_DELIMITER + "\n" + PARAPHRASED_HANDOFF, True),
+        (is_compaction_summary_message, "assistant", "live tail\n\n" + _MERGED_SUMMARY_DELIMITER + "\n" + PARAPHRASED_HANDOFF, True),
         (is_compaction_summary_message, "assistant", _HANDOFF_MARKER_PREFIX + " is the header string; formatting only.", False),
         (is_compaction_summary_message, "assistant", _HANDOFF_MARKER_PREFIX + " is the marker; the summary follows it.", False),
         # Explains the marker with trigger vocabulary and its own section, but no task snapshot: a real reply.
@@ -60,7 +60,7 @@ def _tool_calling_reply_is_summary(message):
         (_acp_tags_summary, "user", PARAPHRASED_HANDOFF, False),
         # A tool result quoting the marker is real output: classifying it drops it and orphans its call.
         (is_compaction_summary_message, "tool", PARAPHRASED_HANDOFF, False),
-        (_completed_merged_reply_drives, "assistant", "live tail " + _MERGED_SUMMARY_DELIMITER + "\n" + PARAPHRASED_HANDOFF, True),
+        (_completed_merged_reply_drives, "assistant", "live tail\n\n" + _MERGED_SUMMARY_DELIMITER + "\n" + PARAPHRASED_HANDOFF, True),
         (_hidden_from_display, "assistant", PARAPHRASED_HANDOFF, True),
         # An assistant row that issued tool calls is live work; dropping it would orphan its tool results.
         (_tool_calling_reply_is_summary, "assistant", PARAPHRASED_HANDOFF, False),

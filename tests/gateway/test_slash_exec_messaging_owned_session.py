@@ -241,6 +241,9 @@ async def test_session_control_writes_on_a_messaging_session_name_the_owning_cha
     detail = (error.get('data') or {}).get('detail') or ''
     assert detail == f'{shown} runs in the telegram chat that owns this session, not from this viewer', reply
     assert '/heartbeat.clear' not in detail and '/subgoal.clear' not in detail
+    # What a client words in the user's language: the app's name only, nothing about the chat (#173492).
+    assert set(error['data']) == {'reason', 'field', 'detail', 'platform'}
+    assert error['data']['platform'] == 'telegram' and 'card-chat' not in str(error)
 
 
 @pytest.mark.asyncio
@@ -260,6 +263,7 @@ async def test_matrix_and_api_sessions_use_chat_or_session_wording(owner):
     detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
     assert detail == '/goal runs in the api session, not from this viewer', reply
     assert 'chat' not in detail
+    assert 'platform' not in reply['error']['data']
 
     webhook = owner.authority.register(SessionSource(
         platform=Platform.WEBHOOK, chat_id='hook-chat', chat_type='dm', user_id='human'))
@@ -473,3 +477,17 @@ async def test_a_viewer_read_reports_the_attached_sessions_agent_after_a_groupin
     reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
     assert 'result' in reply, reply
     assert asked and set(asked) == {route}
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_of_a_chat_a_bot_wrote_in_sees_the_whole_help(owner):
+    """The bot's command limits (no list permits it here) are not the viewer's."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    listed = {}
+    for is_bot in (False, True):
+        ref = owner.authority.register(SessionSource(
+            platform=Platform.TELEGRAM, chat_id=f"c-{is_bot}", chat_type="group", user_id="b", is_bot=is_bot))
+        listed[is_bot] = (await owner.dispatch("slash.exec", session_id=ref.session_id, command="help"))["result"]["output"]
+    assert listed[True] == listed[False]

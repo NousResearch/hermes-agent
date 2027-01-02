@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { requestComposerSubmit } from '@/app/chat/composer/focus'
+import { composerSubmitOutcome, requestComposerSubmit } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
@@ -51,9 +51,10 @@ import { markReaderInput } from './thread/use-thread-resize-pin'
  * wakes and the durable row exists (context, resume, audit via the DB), but
  * no bubble renders — the widget updating is the visible response. It is
  * always a turn: text shaped like a slash command is not run as one. Token-
- * gated, length-capped, throttled to human speed. Nothing is lost silently:
- * `send()` resolves a delivery ack, and an over-length, throttled, or
- * undeliverable intent resolves `{ ok: false, error }` instead of being
+ * gated, length-capped, throttled to human speed, and taken only right after
+ * the person clicked or typed (#168852). Nothing is lost silently:
+ * `send()` resolves a delivery ack, and an over-length, throttled, unprompted
+ * or undeliverable intent resolves `{ ok: false, error }` instead of being
  * truncated or dropped behind the widget's back (#118973).
  *
  * Non-HTML targets and remote gateways (no local file access) fall back to
@@ -98,14 +99,17 @@ export const MAX_INTENT_LENGTH = 500
  *  is rejected with `retryAfterMs`, not dropped silently. */
 export const INTENT_THROTTLE_MS = 1000
 /** How long `hermes.send()` waits for the parent's ack before resolving
- *  `timeout` (the parent acks synchronously; this only fires if it's gone). */
+ *  `undelivered` (the parent always acks sooner; this only fires if it's gone). */
 const INTENT_ACK_TIMEOUT_MS = 5000
+/** How long the parent waits to hear whether the chat accepted a prompt. One
+ *  still on its way then (a slow connection) counts as sent: calling it
+ *  undelivered would invite a second press, and a second message. */
+const INTENT_DELIVERY_WAIT_MS = 4000
 
-export type IntentError = 'invalid' | 'too_long' | 'throttled' | 'undelivered'
+export type IntentError = 'invalid' | 'no_user_activity' | 'too_long' | 'throttled' | 'undelivered'
 
-/** What `hermes.send()` resolves to inside the frame. `ok` means the prompt
- *  was handed to the owning composer's send path — not that the agent has
- *  answered. */
+/** What `hermes.send()` resolves to inside the frame. `ok` means the chat took
+ *  the prompt — not that the agent has answered. */
 export type IntentAck = { ok: true } | { error: IntentError; maxLength?: number; ok: false; retryAfterMs?: number }
 
 /** The script that gives the widget its ONE voice: `hermes.send(prompt)`.
@@ -482,6 +486,8 @@ function InlineHtmlFrame({
     // Human-speed gate on widget intents. A closure local, not state: it's
     // a rate limiter read inside the handler, never rendered.
     let lastIntentAt = 0
+    // Prompts still on their way: pressing again meanwhile waits for the same answer, never sends it twice.
+    const sending = new Map<string, Promise<boolean>>()
 
     const onMessage = (event: MessageEvent) => {
       // Sandboxed origins all serialize as "null", so identify the sender by its window.
@@ -502,27 +508,43 @@ function InlineHtmlFrame({
       const decision = evaluateIntent(event.data, token, Date.now(), lastIntentAt)
 
       if (decision !== null) {
-        let ack: IntentAck
+        // Reply only to the sender that proved it holds this mount's token.
+        // The ack carries status, never app data; '*' because the sandboxed
+        // frame's origin is opaque.
+        const reply = (ack: IntentAck) => {
+          if (decision.id !== null) {
+            source.postMessage(intentAckMessage(token, decision.id, ack), '*')
+          }
+        }
 
         if (decision.kind === 'reject') {
-          ack = decision.ack
+          reply(decision.ack)
+        } else if (navigator.userActivation?.isActive !== true) {
+          // The intent becomes a user turn that shows no bubble, so a person has
+          // to be behind it. A click or key press in the frame makes this window
+          // active for a few seconds; the page's own load, timers and scripted
+          // clicks do not (#168852).
+          reply({ error: 'no_user_activity', ok: false })
         } else {
           lastIntentAt = Date.now()
           // Off-screen: the prompt reaches the agent as a normal user turn
           // through the composer's own send path (steer/queue rules apply),
           // but the row is typed hidden — no bubble, no UI space. The widget
-          // updating IS the visible response. `false` means no visible
-          // composer surface took it; the widget is told instead of assuming.
-          ack = requestComposerSubmit(decision.prompt, { displayKind: 'hidden', target: composerTarget })
-            ? { ok: true }
-            : { error: 'undelivered', ok: false }
-        }
+          // updating IS the visible response. `false` means the chat did not
+          // take it; the widget is told instead of assuming.
+          const { prompt } = decision
+          let sent = sending.get(prompt)
 
-        // Reply only to the sender that proved it holds this mount's token.
-        // The ack carries status, never app data; '*' because the sandboxed
-        // frame's origin is opaque.
-        if (decision.id !== null) {
-          source.postMessage(intentAckMessage(token, decision.id, ack), '*')
+          if (!sent) {
+            const outcome =
+              requestComposerSubmit(prompt, { displayKind: 'hidden', target: composerTarget }) && composerSubmitOutcome()
+
+            const stillSending = new Promise<boolean>(resolve => setTimeout(resolve, INTENT_DELIVERY_WAIT_MS, true))
+            sent = Promise.race([outcome, stillSending]).finally(() => sending.delete(prompt))
+            sending.set(prompt, sent)
+          }
+
+          void sent.then(ok => reply(ok ? { ok: true } : { error: 'undelivered', ok: false }))
         }
 
         return

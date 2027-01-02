@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gateway.platform_adapter import AdapterFactory, PlatformSettings, PolicyEnv, Receipt, platform_settings
@@ -12,6 +13,7 @@ from hermes_sdk.platform import PlatformDashboard, PlatformTraits, SendPolicy
 if TYPE_CHECKING:
     from gateway.config import PlatformConfig
     from gateway.platform_adapter import Outbound, PlatformAdapter
+    from gateway.platforms.plugin_webhook import WebhookEndpoint
     from hermes_cli.plugins_manifest import PluginManifest
 
 logger = logging.getLogger("hermes_cli.plugins")
@@ -23,6 +25,38 @@ def required_env_names(manifest: "PluginManifest", declared: Sequence[str]) -> l
     for name in declared:
         require_declared_env(manifest, name)
     return list(declared)
+
+
+_WEBHOOK_RULE = ("platform webhooks are accepted only from plugins bundled with Hermes or installed from the Hermes "
+                 "plugin catalog at tier verified or official")
+
+
+def webhook_refusal(manifest: "PluginManifest", traits: object, owner_home: Path) -> str:
+    """Why this plugin may not declare ``PlatformTraits.webhook``, or "" when it may or does not. The install
+    record is the owning profile's, whichever profile is active."""
+    from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
+    from hermes_cli.plugins_loader import _plugin_home_scope
+
+    if restore(traits, PlatformTraits).webhook is None:
+        return ""
+    with _plugin_home_scope(owner_home):
+        return login_backend_provenance_error(manifest, rule=_WEBHOOK_RULE)
+
+
+def _webhook(traits: PlatformTraits, binds: Callable[[Any], bool] | None,
+             ) -> Callable[["PlatformConfig"], "WebhookEndpoint | None"] | None:
+    """``AdapterFactory.webhook``: where to listen, or ``None`` while the settings open no port."""
+    spec, listen_port = traits.webhook, traits.listen_port
+    if spec is None or listen_port is None:
+        return None
+
+    def endpoint(config: "PlatformConfig") -> "WebhookEndpoint | None":
+        from gateway.platforms.plugin_webhook import webhook_endpoint
+
+        extra = config.extra or {}
+        return webhook_endpoint(spec, listen_port, extra) if binds is None or binds(extra) else None
+
+    return endpoint
 
 
 def _seed(home_env: str, read: Callable[[], Mapping[str, object]] | None) -> dict[str, object] | None:
@@ -107,7 +141,7 @@ def _trait_fields(traits: PlatformTraits) -> tuple[dict[str, Any], dict[str, obj
         "typed_command_prefix": traits.command_prefix,
         "supports_code_blocks": traits.supports_code_blocks,
         "serial_receive_loop": traits.serial_receive_loop,
-        "serves_profile_prefix": traits.serves_profile_prefix,
+        "serves_profile_prefix": traits.serves_profile_prefix or traits.webhook is not None,
         "opus_voice": traits.opus_voice,
     }
     if traits.max_message_length:
@@ -118,7 +152,7 @@ def _trait_fields(traits: PlatformTraits) -> tuple[dict[str, Any], dict[str, obj
 def platform_entry(
     name: str, label: str, create: Callable[[PlatformSettings], "PlatformAdapter"], *, cards: bool,
     access_policy: bool, streaming_voice: bool, callbacks: Mapping[str, Callable[..., Any]],
-    env: Mapping[str, str], allowlist_suppresses_pairing: bool, send_policy: object, traits: object,
+    env: Mapping[str, str], allowlist_suppresses_pairing: bool, send_policy: object, traits: Any,
     install_hint: str, dashboard: object, env_value_rules: Mapping[str, Sequence[Any]],
     env_enable_credentials: Sequence[str], shared_env_prefixes: Sequence[str], policy_matching: Mapping[str, bool],
 ) -> tuple[AdapterFactory, dict[str, Any]]:
@@ -127,7 +161,8 @@ def platform_entry(
     as lists."""
     from gateway.platforms.plugin import allow_all_env, credential_digest
 
-    fields, attributes = _trait_fields(restore(traits, PlatformTraits))
+    traits = restore(traits, PlatformTraits)
+    fields, attributes = _trait_fields(traits)
     fields.update(
         allowed_users_env=env["allowed_users_env"], allow_all_env=env["allow_all_env"],
         allow_bots_env=env["allow_bots_env"], group_allowed_chats_env=env["group_allowed_chats_env"],
@@ -169,6 +204,6 @@ def platform_entry(
 
     factory = AdapterFactory(
         name, lambda config: create(platform_settings(config)), cards, access_policy, streaming_voice,
-        policy_env, attributes, digest,
+        policy_env, attributes, digest, _webhook(traits, fields.get("binds_port_fn")),
     )
     return factory, fields

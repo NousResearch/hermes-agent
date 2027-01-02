@@ -1,6 +1,6 @@
 import { type BundledLocale, type Locale, type Translations, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BlockedMachine } from '@/store/machine-versions'
+import type { BlockedMachine, MachineVersion } from '@/store/machine-versions'
 
 /** Copy for each machine's Hermes version (Settings ▸ Machines rows, About & Updates, the updates
  *  window and Update all). Redesign-only: "machine" is the redesign's noun for a Hermes backend. */
@@ -15,6 +15,8 @@ export interface MachineVersionCopy {
   cloudManaged: string
   /** The row's hint and its Update all line when Desktop will not update that machine itself. */
   updateOnRemote: string
+  /** The Update all line of a machine that is updated by replacing its container. */
+  updateInContainer: string
   update: string
   updating: string
   confirmTitle: (machine: string) => string
@@ -50,6 +52,7 @@ const en: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `Update available (v${from} → v${to})`,
   cloudManaged: 'Updated by Hermes Cloud',
   updateOnRemote: 'Run `hermes update` on that machine',
+  updateInContainer: 'Runs in a container, such as Docker: pull a newer image and recreate it',
   update: 'Update',
   updating: 'Updating…',
   confirmTitle: machine => `Update ${machine}?`,
@@ -80,6 +83,7 @@ const de: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `Update verfügbar (v${from} → v${to})`,
   cloudManaged: 'Wird von Hermes Cloud aktualisiert',
   updateOnRemote: 'Auf diesem Rechner `hermes update` ausführen',
+  updateInContainer: 'Läuft in einem Container, etwa Docker: neueres Image laden und Container neu erstellen',
   update: 'Aktualisieren',
   updating: 'Wird aktualisiert…',
   confirmTitle: machine => `${machine} aktualisieren?`,
@@ -111,6 +115,7 @@ const es: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `Actualización disponible (v${from} → v${to})`,
   cloudManaged: 'Lo actualiza Hermes Cloud',
   updateOnRemote: 'Ejecuta `hermes update` en esa máquina',
+  updateInContainer: 'Se ejecuta en un contenedor, como Docker: descarga una imagen más reciente y vuelve a crearlo',
   update: 'Actualizar',
   updating: 'Actualizando…',
   confirmTitle: machine => `¿Actualizar ${machine}?`,
@@ -142,6 +147,7 @@ const fr: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `Mise à jour disponible (v${from} → v${to})`,
   cloudManaged: 'Mis à jour par Hermes Cloud',
   updateOnRemote: 'Exécutez `hermes update` sur cette machine',
+  updateInContainer: 'Fonctionne dans un conteneur, par exemple Docker : téléchargez une image plus récente et recréez-le',
   update: 'Mettre à jour',
   updating: 'Mise à jour…',
   confirmTitle: machine => `Mettre à jour ${machine} ?`,
@@ -173,6 +179,7 @@ const ja: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `アップデートあり（v${from} → v${to}）`,
   cloudManaged: 'Hermes Cloud が更新します',
   updateOnRemote: 'そのマシンで `hermes update` を実行',
+  updateInContainer: 'Docker などのコンテナで動作中です。新しいイメージを取得してコンテナを再作成してください',
   update: 'アップデート',
   updating: 'アップデート中…',
   confirmTitle: machine => `${machine} をアップデートしますか？`,
@@ -202,6 +209,7 @@ const zh: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `有可用更新（v${from} → v${to}）`,
   cloudManaged: '由 Hermes Cloud 更新',
   updateOnRemote: '在该机器上运行 `hermes update`',
+  updateInContainer: '在 Docker 等容器中运行：请拉取较新的镜像并重新创建容器',
   update: '更新',
   updating: '正在更新…',
   confirmTitle: machine => `更新 ${machine}？`,
@@ -231,6 +239,7 @@ const zhHant: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `有可用更新（v${from} → v${to}）`,
   cloudManaged: '由 Hermes Cloud 更新',
   updateOnRemote: '在該機器上執行 `hermes update`',
+  updateInContainer: '在 Docker 等容器中執行：請拉取較新的映像並重新建立容器',
   update: '更新',
   updating: '正在更新…',
   confirmTitle: machine => `更新 ${machine}？`,
@@ -260,6 +269,7 @@ const ru: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `Доступно обновление (v${from} → v${to})`,
   cloudManaged: 'Обновляется Hermes Cloud',
   updateOnRemote: 'Запустите `hermes update` на этой машине',
+  updateInContainer: 'Работает в контейнере, например Docker: загрузите более новый образ и пересоздайте контейнер',
   update: 'Обновить',
   updating: 'Обновление…',
   confirmTitle: machine => `Обновить ${machine}?`,
@@ -291,6 +301,7 @@ const ar: MachineVersionCopy = {
   updateAvailableMove: (from, to) => `يتوفر تحديث (v${from} → v${to})`,
   cloudManaged: 'يحدّثه Hermes Cloud',
   updateOnRemote: 'شغّل `hermes update` على ذلك الجهاز',
+  updateInContainer: 'يعمل في حاوية مثل Docker: اسحب صورة أحدث وأعد إنشاء الحاوية',
   update: 'تحديث',
   updating: 'جارٍ التحديث…',
   confirmTitle: machine => `تحديث ${machine}؟`,
@@ -327,6 +338,7 @@ export type MachinePlanCopy = Pick<
   | 'updateAllNothing'
   | 'updateAllUnknown'
   | 'updateAvailable'
+  | 'updateInContainer'
   | 'updateOnRemote'
   | 'upToDate'
   | 'version'
@@ -346,10 +358,16 @@ export function machinePlanCopy(
     updateAllNothing: s.updateAllNothing,
     updateAllUnknown: s.updateAllUnknown,
     updateAvailable: s.updateAvailableShort,
+    updateInContainer: machineVersionCopy(locale).updateInContainer,
     updateOnRemote: machineVersionCopy(locale).updateOnRemote,
     upToDate: s.updateUpToDate,
     version: version => `v${version}`
   }
+}
+
+/** The Update all line of a machine whose update check did not run. */
+export function uncheckedMachineLine(version: MachineVersion | undefined, copy: MachinePlanCopy): string {
+  return version?.state === 'known' && version.unchecked === 'container' ? copy.updateInContainer : copy.updateAllUnknown
 }
 
 /** A bulk update left this machine out although it is behind: say so, what to run there, and why. */

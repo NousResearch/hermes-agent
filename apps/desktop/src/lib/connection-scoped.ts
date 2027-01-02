@@ -128,6 +128,19 @@ export function sshAgentKey(connection: ConnectionScopeDescriptor | null | undef
   return target && pinned ? `${target}|${pinned}` : target
 }
 
+/**
+ * Where an SSH scope was saved while no registry id named the machine: a Settings route gets its id
+ * once the machine is saved, and what was kept until then moves along. Null for any other scope.
+ */
+function unnamedSshSuffix(
+  connection: ConnectionScopeDescriptor | null | undefined,
+  includeProfile: boolean
+): null | string {
+  return connection?.remoteKind === 'ssh' && connection.connectionId?.trim() && sshTargetKey(connection)
+    ? connectionScopeSuffix({ ...connection, connectionId: null }, includeProfile)
+    : null
+}
+
 interface ScopedEntry<T> {
   $value: WritableAtom<T>
   codec: Codec<T>
@@ -177,7 +190,8 @@ export function onConnectionScopeChange(listener: () => void): () => void {
 }
 
 function loadEntry<T>(entry: ScopedEntry<T>): T {
-  const raw = readKey(entry.key + suffixFor(entry))
+  const unnamed = unnamedSshSuffix(activeConnection, entry.includeProfile)
+  const raw = readKey(entry.key + suffixFor(entry)) ?? (unnamed && readKey(entry.key + unnamed))
 
   if (raw === null) {
     return entry.fallback
@@ -232,7 +246,13 @@ export function connectionScopedAtom<T>(
       return
     }
 
-    writeKey(entry.key + suffixFor(entry), entry.codec.encode(value))
+    const encoded = entry.codec.encode(value)
+    // Removing the key would let the next load fall back to the place used before the id, so a list
+    // the user cleared would return. Empty is stored there as a value of its own.
+    const cleared = encoded === null && Array.isArray(value) && value.length === 0
+    const hasEarlierPlace = unnamedSshSuffix(activeConnection, entry.includeProfile) !== null
+
+    writeKey(entry.key + suffixFor(entry), cleared && hasEarlierPlace ? '[]' : encoded)
   })
 
   return entry.$value

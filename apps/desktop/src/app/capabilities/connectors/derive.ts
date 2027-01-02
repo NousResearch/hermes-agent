@@ -318,3 +318,25 @@ export function hostedPhase({ available, errored, pending, reason }: HostedPhase
 
   return available === false ? 'unavailable' : 'ready'
 }
+
+interface CatalogRead {
+  errored: boolean
+  /** The account list brought rows of its own. */
+  listed: boolean
+  pending: boolean
+  reason: null | string
+}
+
+/** The page's phase from both reads. The account list answers a signed-out caller from this machine, with no
+ *  apps and no network, so on its own it cannot say that there are none: the catalog has to answer too. */
+export function catalogPhase(list: HostedPhase, { errored, listed, pending, reason }: CatalogRead): HostedPhase {
+  if (list !== 'ready' || reason === 'CONNECTORS_UNAVAILABLE') {
+    return list
+  }
+
+  if (errored) {
+    return reason === 'NEEDS_NOUS_AUTH' && !listed ? 'signedOut' : 'failed'
+  }
+
+  return pending ? 'loading' : 'ready'
+}

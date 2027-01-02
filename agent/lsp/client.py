@@ -277,7 +277,8 @@ class LSPClient:
         from terminal_backends.local import hermes_subprocess_env
         cmd = self._command
         if sys.platform == "win32" and cmd[0].lower().endswith((".cmd", ".bat")):
-            cmd = ["cmd.exe", "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
+            from hermes_platform.resolver.windows_system import system_tool
+            cmd = [system_tool("cmd"), "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
         try:
             # start_new_session=True gives the server its own process group; otherwise it inherits
             # the gateway's pgid and tools.mcp's orphan sweeper can killpg() the TUI parent with it.

@@ -278,6 +278,21 @@ async def test_connector_decline_after_upload_is_a_failed_send_with_one_notice(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caption, sent", [("Q3", True), (None, False)])
+async def test_dropped_file_with_warnings_off_reports_whether_its_caption_was_sent(tmp_path: Path, monkeypatch, caption, sent):
+    """/bg sends the image's link next and must not repeat the caption."""
+    monkeypatch.setattr("gateway.warning_notifications.warning_notifications_enabled", lambda *_a, **_k: False)
+    adapter, stub, _fake = _adapter()
+    stub.next_media_result = {"success": False, "error": "file too large for the platform"}
+    f = tmp_path / "shot.png"
+    f.write_bytes(b"png")
+    result = await adapter.send_image_file("chat1", str(f), caption=caption)
+    assert result.success is False and result.raw_response["failure_notice_sent"] is False
+    assert result.raw_response["caption_sent"] is sent
+    assert [a["content"] for a in stub.sent if a["op"] == "send"] == ([caption] if sent else [])
+
+
+@pytest.mark.asyncio
 async def test_lost_ack_on_send_media_is_not_reported_as_an_undelivered_attachment(tmp_path: Path):
     """Frame sent, ack lost: the file may be on screen. No "couldn't send" fallback, and no
     failure the send_message tool or cron would read as "not delivered" and re-send."""

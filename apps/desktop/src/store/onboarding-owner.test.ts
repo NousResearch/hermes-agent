@@ -9,7 +9,9 @@ import { makeOAuthProvider } from '@/test/oauth-provider'
 import {
   $desktopOnboarding,
   closeManualOnboarding,
+  completeDesktopOnboarding,
   type OnboardingContext,
+  requestDesktopOnboarding,
   saveOnboardingLocalEndpoint,
   setOnboardingCode,
   setOnboardingModel,
@@ -17,6 +19,7 @@ import {
   startProviderOAuth,
   submitOnboardingCode
 } from './onboarding'
+import { markOnboardingDecided } from './onboarding-presence'
 import { captureOnboardingScope, requestOnboardingGateway } from './onboarding-scope'
 
 const gatewayMocks = vi.hoisted(() => ({ requestGatewayForAgent: vi.fn(async () => ({ ok: true })) }))
@@ -225,4 +228,17 @@ it('keeps readiness on the same profile as REST writes when the owner has none',
   expect(gatewayMocks.requestGatewayForAgent).toHaveBeenLastCalledWith('athena', 'leverage-ai', 'setup.runtime_check', {
     profile: 'leverage-ai'
   })
+})
+
+it('sets up the agent whose chat needs a provider, and forgets it when setup is done', () => {
+  markOnboardingDecided()
+  requestDesktopOnboarding('No provider', { connectionId: 'studio', profile: 'research' })
+  vi.runAllTimers()
+  expect($desktopOnboarding.get()).toMatchObject({
+    requested: true,
+    targetScope: { connectionId: 'studio', profile: 'research' }
+  })
+
+  completeDesktopOnboarding(true)
+  expect($desktopOnboarding.get().targetScope).toBeUndefined()
 })

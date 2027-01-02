@@ -319,6 +319,9 @@ export const ruRedesign: RedesignOverlay = {
       }
     },
     providers: {
+      openDefaultProfile: 'Открыть аккаунты агента по умолчанию',
+      removeInherited: (provider, command) =>
+        `Вход в ${provider} выполнен через агента по умолчанию — отключите его там. \`${command}\` даст этому агенту собственный вход.`,
       localEndpoint: {
         description:
           'Подключите агента к любому OpenAI-совместимому эндпоинту (Zyphra, vLLM, llama.cpp, Ollama и т. д.).'
@@ -422,6 +425,11 @@ export const ruRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Обслуживается общим слушателем Hermes по адресу',
     hintGatewayStopped: 'Запустите Hermes из строки состояния для подключения.',
     gatewayStopped: 'Обмен сообщениями остановлен',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Этому плагину нужен пакет Python ${module}, но он не установлен. Обновите или переустановите плагин, затем перезапустите Hermes.`,
+      pluginNotLoaded: 'Не удалось загрузить этот плагин. Причину смотрите в журналах Hermes.'
+    },
     restartToApply: 'Это изменение вступит в силу после перезапуска Hermes.',
     restartToReconnect: 'Новые учётные данные вступят в силу после перезапуска Hermes.',
     appliedLive: 'Применено к работающему Hermes.',
@@ -576,6 +584,8 @@ export const ruRedesign: RedesignOverlay = {
       showAllCount: count => `Показать все чаты (${count})`
     },
     row: {
+      pinFailed: 'Не удалось закрепить чат',
+      unpinFailed: 'Не удалось открепить чат',
       ownedByProfile: profile => `Агент: ${profile}`,
       copyIdFailed: 'Не удалось скопировать ID чата',
       sessionActions: 'Действия с чатом',
@@ -767,7 +777,10 @@ export const ruRedesign: RedesignOverlay = {
       gatewayDisconnected: 'Hermes не подключён',
       alwaysDescription: pattern =>
         `Это добавит паттерн «${pattern}» в ваш постоянный список разрешений (~/.hermes/config.yaml). Агент больше не будет спрашивать о подобных командах — ни в этом чате, ни в будущих.`,
-      allowSession: 'Разрешить в этом чате'
+      allowSession: 'Разрешить в этом чате',
+      spoken: {
+        allowedSession: target => `Разрешено в этом чате: ${target}`
+      }
     },
     clarify: {
       gatewayDisconnected: 'Hermes не подключён'

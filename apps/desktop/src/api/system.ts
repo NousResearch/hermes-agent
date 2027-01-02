@@ -46,19 +46,25 @@ export function audioSpeakRequestTimeoutMs(text: string): number {
 export const AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS = 180_000
 export const AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS = 600_000
 // The transcribe payload is the base64 audio data URL itself, so its string
-// length tracks clip size. ~0.1ms/char keeps short clips at the floor while
-// letting multi-minute recordings scale toward the cap (a base64 char is
-// ~0.75 bytes, so at 128kbps ≈ 21k chars/s of audio this budgets ~2s of
-// timeout per 1s of audio before the cap clamps it).
-const AUDIO_TRANSCRIBE_TIMEOUT_MS_PER_CHAR = 0.1
+// length tracks clip size: the recorder's 32kbps Opus is ~5.3k chars per second
+// of audio. 0.4ms/char budgets ~2s of timeout per 1s of audio up to the cap.
+// A take long enough to outgrow the cap gets its own length instead (~1s per 1s),
+// so a slow engine is not cut off and the take refused on every retry.
+const AUDIO_TRANSCRIBE_TIMEOUT_MS_PER_CHAR = 0.4
+const AUDIO_TRANSCRIBE_LONG_TAKE_TIMEOUT_MS_PER_CHAR = 0.2
 
 export function audioTranscribeRequestTimeoutMs(dataUrl: string): number {
+  const chars = String(dataUrl || '').length
+
   const estimated = Math.max(
     AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS,
-    Math.ceil(String(dataUrl || '').length * AUDIO_TRANSCRIBE_TIMEOUT_MS_PER_CHAR)
+    Math.ceil(chars * AUDIO_TRANSCRIBE_TIMEOUT_MS_PER_CHAR)
   )
 
-  return Math.min(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS, estimated)
+  return Math.max(
+    Math.min(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS, estimated),
+    Math.ceil(chars * AUDIO_TRANSCRIBE_LONG_TAKE_TIMEOUT_MS_PER_CHAR)
+  )
 }
 
 // surface=declared serves the curated desktop schema; the dashboard consumes the raw plugin schema.
@@ -325,14 +331,16 @@ export function getActionStatus(
 }
 
 /** `owner` = the recording's owner, resolved when the mic opened: the audio is
- *  decoded on the backend its STT warm-up targeted. Omitted → the active scope. */
+ *  decoded on the backend its STT warm-up targeted. Omitted → the active scope.
+ *  `handsFree`: an open-mic take, which comes back empty when nobody spoke in it. */
 export function transcribeAudio(
   dataUrl: string,
   mimeType?: string,
-  owner?: ResolvedOwner
+  owner?: ResolvedOwner,
+  handsFree = false
 ): Promise<AudioTranscriptionResponse> {
   const request = {
-    path: '/api/audio/transcribe',
+    path: handsFree ? '/api/audio/transcribe?purpose=conversation' : '/api/audio/transcribe',
     method: 'POST',
     body: {
       data_url: dataUrl,
@@ -349,6 +357,14 @@ export function transcribeAudio(
     : hermesApi<AudioTranscriptionResponse>({ ...profileScoped(), ...request })
 }
 
+/** Safari on iOS before 18.4 and macOS before 15.4 plays MP3 but not Ogg: the server then converts.
+ *  Asked of the browser itself. Nothing is sent where Ogg plays, as on Desktop and in Chrome. */
+function oggSupport(): { plays_ogg?: false } {
+  const audio = typeof Audio === 'undefined' ? null : new Audio()
+
+  return audio?.canPlayType('audio/mpeg') && !audio.canPlayType('audio/ogg; codecs="opus"') ? { plays_ogg: false } : {}
+}
+
 // `owner` = the speaking session's (connection, profile) — a Bot's own TTS
 // voice on its own gateway; omitted halves → the active scope.
 export function speakText(text: string, owner?: OwnerScope): Promise<AudioSpeakResponse> {
@@ -356,7 +372,7 @@ export function speakText(text: string, owner?: OwnerScope): Promise<AudioSpeakR
     ...ownerScoped(owner),
     path: '/api/audio/speak',
     method: 'POST',
-    body: { text },
+    body: { text, ...oggSupport() },
     // TTS blocks until provider synthesis, file read, and base64 encoding
     // finish. Remote providers and large messages regularly exceed the
     // default 15s Electron backend timeout.

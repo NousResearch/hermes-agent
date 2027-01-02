@@ -20,10 +20,12 @@ import weakref
 from abc import ABC, abstractmethod
 from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
+from gateway.platforms.access_policy_mixin import GroupAccessGrants
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
-from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.platforms.base_media_flags import delete_spans, listed_media_tags, media_link_spans, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.restart_phrases import RESTART_PHRASES
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
@@ -432,15 +434,15 @@ from gateway.platforms.helpers import (
     typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation, send_ledgered_final)
-from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is_schedule_kind / ea_key / ea_t / code_fence: published to adapters
-    approval_expired_text, approval_kind, is_schedule_kind, approval_timeout_seconds, approval_kind_scope, ea_action_labels, ea_default_reason_text, ea_header_text, ea_key, ea_t,
+    finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final)
+from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is_schedule_kind / is_prose_kind / ea_key / ea_t / code_fence: published to adapters
+    approval_expired_text, approval_kind, is_schedule_kind, is_prose_kind, approval_timeout_seconds, approval_kind_scope, ea_action_labels, ea_default_reason_text, ea_header_text, ea_key, ea_t,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
     card_shows_whole_command, code_fence, render_exec_approval, ExecApprovalPrompt)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, TextReply, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, TextReply, abandon_processing, closing_turn, fit_name_component, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
@@ -449,6 +451,7 @@ from terminal_backends.environment import get_sandbox_dir
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
+from gateway.telegram_identity import conversation_key
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_default_hermes_root, get_hermes_dir, get_hermes_home, get_real_home
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 
@@ -612,7 +615,7 @@ def _write_cache_file(cache_dir: Path, prefix: str, ext: str, data: bytes) -> st
     platforms where POSIX mode bits are advisory (Windows): falls back to a
     plain write rather than failing the media write.
     """
-    filepath = cache_dir / f"{prefix}_{uuid.uuid4().hex[:12]}{ext}"
+    filepath = cache_dir / fit_name_component("", f"{prefix}_{uuid.uuid4().hex[:12]}{ext}")
     try:
         fd = os.open(str(filepath), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     except OSError:
@@ -1278,12 +1281,13 @@ def _mask_media_scan_text(text: str) -> str:
 
 
 def remove_media_tags(text: str, spans: list[tuple[int, int]]) -> str:
-    """Delete the tags at ``spans`` (from ``media_tags``) and, with them, a terminal ``<|eos|>``
-    sentinel, which is a control token and never user content."""
+    """Delete the tags at ``spans`` (from ``media_tags``), the Markdown link around one, and a terminal
+    ``<|eos|>`` sentinel, which is a control token and never user content."""
     start = _terminal_sentinel_start(text)
+    spans = [part for span in spans for part in media_link_spans(text, *span)]
     if spans and start >= 0:
         spans = [*spans, (start, len(text.rstrip()))]
-    return _delete_spans(text, spans)
+    return delete_spans(text, spans)
 
 
 _BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.IGNORECASE)
@@ -1321,7 +1325,7 @@ def media_tags(text: str) -> list[tuple[tuple[int, int], str]]:
     tags = [(m.span(), _normalize_media_tag_path(m.group("path"))) for m in _media_tag_matches(masked)]
     # Never expanduser a NUL path: it raises, and the caller must still see it to drop its tag.
     tags = [(span, path if "\x00" in path else os.path.expanduser(path)) for span, path in tags]
-    return tags + [((match.start(), end), path) for match, path, end in _extensionless_media_matches(masked)]
+    return listed_media_tags(text, tags + [((m.start(), end), path) for m, path, end in _extensionless_media_matches(masked)])
 
 
 _FENCED_CODE_RE = re.compile(r'```[^\n]*\n.*?```', re.DOTALL)
@@ -1339,23 +1343,6 @@ def _blank_spans(text: str, spans: list) -> str:
     for start, end in spans:
         chars[start:end] = [c if c == '\n' else ' ' for c in chars[start:end]]
     return ''.join(chars)
-
-
-def _delete_spans(text: str, spans: list) -> str:
-    """Delete ``spans`` from ``text``, merging overlapping/nested ones first so multi-pattern
-    matches over the same tag never double-delete adjacent text."""
-    if not spans:
-        return text
-    merged: list = []
-    for s, e in sorted(spans):
-        if merged and s <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
-        else:
-            merged.append((s, e))
-    chars = list(text)
-    for start, end in reversed(merged):
-        del chars[start:end]
-    return "".join(chars)
 
 
 def _strip_media_tag_directives(text: str) -> str:
@@ -1380,7 +1367,7 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
-    filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
+    filepath = cache_dir / fit_name_component(f"doc_{uuid.uuid4().hex[:12]}_", safe_name)
     # Final safety check: ensure path stays inside cache dir
     if not filepath.resolve().is_relative_to(cache_dir.resolve()):
         raise ValueError(f"Path traversal rejected: {filename!r}")
@@ -1499,10 +1486,8 @@ class _ExtractedResponse:
     staging_failed: bool = False
 
 
-_PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?gateway[.!?\s]*$", re.IGNORECASE),
-    re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?hermes\s+gateway[.!?\s]*$", re.IGNORECASE),
-    re.compile(r"^(?:please\s+)?restart\s+hermes[.!?\s]*$", re.IGNORECASE))
+_PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(phrase, re.IGNORECASE) for phrase in RESTART_PHRASES)
 
 
 def coerce_plaintext_gateway_command(event: MessageEvent) -> None:
@@ -1528,7 +1513,8 @@ class SendResult:
     message_id: Optional[str] = None
     error: Optional[str] = None
     # Adapter-specific metadata. Contracts: raw_response["partial_overflow"] (Telegram edit-overflow partial: the stream
-    # consumer sends the missing tail); raw_response["failure_notice_sent"] (a failed media send already posted a notice).
+    # consumer sends the missing tail); on a failed media send, raw_response["failure_notice_sent"] (the adapter posted a
+    # notice) or ["caption_sent"] (only the caption is in the chat).
     raw_response: Any = None
     retryable: bool = False  # transient connection error — base retries automatically
     retry_after: Optional[float] = None  # server-requested delay (Telegram FloodWait) beats our backoff
@@ -1730,7 +1716,7 @@ _strip_media_directives = _strip_media_tag_directives
 
 
 
-class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
+class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
     # Paths removed after delivery. Deferred transports must retain their own copy.
@@ -1875,10 +1861,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     def enforces_own_access_policy(self) -> bool:
         """Whether this adapter enforces its own config-driven access policy at intake
         (``dm_policy``/``group_policy``/``allow_from``: WeCom, WhatsApp, plugin adapters such as Weixin and QQ Bot…). The
-        gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY when
-        the effective policy is a real ``"allowlist"`` — never ``"open"`` (the default), which would
-        be a network-exposed fail-open (SECURITY.md §2.6). Open access still requires
-        ``{PLATFORM}_ALLOW_ALL_USERS`` / ``GATEWAY_ALLOW_ALL_USERS``."""
+        gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY under a real
+        ``"allowlist"`` policy, never ``"open"`` (the default): a network-exposed fail-open (SECURITY.md
+        §2.6) that still requires ``{PLATFORM}_ALLOW_ALL_USERS`` / ``GATEWAY_ALLOW_ALL_USERS``."""
         return False
 
     @property
@@ -2327,9 +2312,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     def _source_session_key(self, source: SessionSource) -> str:
         self._canonicalize(source)  # identity FIRST; no key derivation before it
         extra, store = self.config.extra, getattr(self, "_session_store", None)
-        return build_session_key(
-            dm_thread_key_source(source, extra, lambda: session_db_for_source(store, source)), group_sessions_per_user=extra.get("group_sessions_per_user", True),
-            thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
+        return conversation_key(dm_thread_key_source(source, extra, lambda: session_db_for_source(store, source)), getattr(store, "_entries", ()), lambda src: build_session_key(
+            src, extra.get("group_sessions_per_user", True), extra.get("thread_sessions_per_user", False), self._session_key_profile(source)))
 
     def _text_batch_key(self, event: MessageEvent) -> str:
         """Session- and sender-scoped key for text batching (an override keeps the sender in it)."""
@@ -2873,9 +2857,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                          reply_to=reply_to, metadata=shown_metadata)
         if result is not None:
             return result
-        if caption:
-            await self.send(chat_id, caption, reply_to=reply_to, metadata=metadata)
-        return SendResult(success=False, error=notice)
+        sent = await self.send(chat_id, caption, reply_to=reply_to, metadata=metadata) if caption else None
+        return SendResult(success=False, error=notice, raw_response={"caption_sent": True} if sent and sent.success else None)
 
     def warning_text(self, visible: str, hidden: Optional[str] = "", *, logical_platform=None, chat_id=None, metadata=None) -> Optional[str]:
         """Project mixed content: the diagnostic variant when visible, else the requested remainder.
@@ -3400,7 +3383,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return await self._resume_partial_send(chat_id, previous, reply_to=reply_to, metadata=metadata)
 
         result = await _send(content)
-        if result.success or self._send_retry_is_final(result):
+        if result.success or self._send_retry_is_final(result) or is_peer_wait(result.error):
             return result
         error_str = result.error or ""
         # A rate-limited / flood-capped send is transient: back off (honoring the server's retry_after) rather
@@ -3449,7 +3432,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     logger.info("[%s] Send succeeded on retry %d", self.name, attempt)
                     return result
                 error_str = result.error or ""
-                if self._send_retry_is_final(result):
+                if self._send_retry_is_final(result) or is_peer_wait(result.error):
                     return result
                 if result.retry_after is not None:
                     server_retry_after = result.retry_after
@@ -3558,8 +3541,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return result
 
     def _can_merge_text_debounce_events(self, existing: MessageEvent, event: MessageEvent) -> bool:
-        """Same sender, and not replies to different messages (a merged event keeps one reply)."""
-        return existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
+        """Same sender, not replies to different messages (a merged event keeps one reply), and no command: that runs alone."""
+        return (existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
+                and not event.get_command())
 
     def _pending_takes_text(self, pending: MessageEvent, event: MessageEvent) -> bool:
         """The slot can absorb debounced text: ``merge_pending_message_event`` joins it into a TEXT
@@ -3898,16 +3882,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             merge_pending_message_event(self._pending_messages, session_key, event)
             event._gateway_accepted = True
             return
-        if self._is_queue_text_debounce_candidate(event):
-            logger.debug("[%s] New text message while session %s is active — "
-                         "debouncing follow-up (busy_text_mode=queue, window=%.2fs)", self.name,
-                         session_key, self._busy_text_debounce_seconds)
+        waiting = self._pending_messages.get(session_key)  # text never joins a wake (a /loop tick): that runs as its own sender
+        if self._is_queue_text_debounce_candidate(event) or (waiting is not None and waiting.internal):
+            logger.debug("[%s] New text message while session %s is active — debouncing follow-up "
+                         "(busy_text_mode=queue, window=%.2fs)", self.name, session_key, self._busy_text_debounce_seconds)
             await self._queue_text_debounce(session_key, event)
         else:
             logger.debug("[%s] New message while session %s is active — queuing follow-up "
                          "(no interrupt, will cascade after current turn)", self.name, session_key)
-            merge_pending_message_event(self._pending_messages, session_key, event,
-                                        merge_text=event.message_type == MessageType.TEXT)
+            merge_pending_message_event(self._pending_messages, session_key, event, merge_text=event.message_type == MessageType.TEXT)
             event._gateway_accepted = True
 
     def _get_human_delay(self) -> float:
@@ -3953,14 +3936,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _record_delivery_obligation(
         self, event: MessageEvent, session_key: str, text_content: str,
         delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool,
-        routing_metadata: Optional[dict[str, Any]] = None,
-    ) -> Optional[str]:
-        return await record_final_obligation(self, event, session_key, text_content, delivery_adapter,
-                                             is_ephemeral_response, routing_metadata)
+        routing_metadata: Optional[dict[str, Any]] = None) -> Optional[str]:
+        return await record_final_obligation(
+            self, event, session_key, text_content, delivery_adapter, is_ephemeral_response, routing_metadata)
+
+    redeliver_after_peer_wrote = redeliver_after_peer_wrote
 
     async def _finalize_delivery_obligation(
-        self, obligation_id: str, result: Any, event: MessageEvent,
-        delivery_adapter: "BasePlatformAdapter") -> None:
+        self, obligation_id: str, result: Any, event: MessageEvent, delivery_adapter: "BasePlatformAdapter") -> None:
         """Settle a ledgered final from its send result (``base_delivery_ledger.finalize_final_obligation``)."""
         await finalize_final_obligation(self, obligation_id, result, event, delivery_adapter)
 

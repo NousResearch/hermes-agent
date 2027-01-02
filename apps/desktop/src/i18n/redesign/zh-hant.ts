@@ -247,6 +247,11 @@ export const zhHantRedesign: RedesignOverlay = {
       plainTextStoredDesc:
         '安全儲存無法使用，因此已儲存的 Token 以未加密方式儲存在此機器上應用程式的連線設定檔中。請安裝或啟用系統鑰匙圈（Linux 上為 GNOME Keyring 或 KWallet）以將其加密。'
     },
+    providers: {
+      openDefaultProfile: '開啟預設智慧體的帳號',
+      removeInherited: (provider, command) =>
+        `${provider} 的登入保存在預設智慧體中，請在那裡中斷連線。執行 \`${command}\` 可為本智慧體單獨登入。`
+    },
     profileScope: {
       editsProfile: profile => `此頁面的變更將套用至智慧體「${profile}」。`
     },
@@ -465,6 +470,11 @@ export const zhHantRedesign: RedesignOverlay = {
     sharedListenerUrl: '透過共享 Hermes 監聽器提供，位址為',
     hintGatewayStopped: '在狀態列啟動 Hermes 以建立連線。',
     gatewayStopped: '訊息服務已停止',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動 Hermes。`,
+      pluginNotLoaded: '無法載入此外掛。原因請查看 Hermes 日誌。'
+    },
     restartToApply: '此變更將在 Hermes 重新啟動後生效。',
     restartToReconnect: '新憑證將在 Hermes 重新啟動後生效。',
     appliedLive: '已套用到執行中的 Hermes。',
@@ -613,6 +623,8 @@ export const zhHantRedesign: RedesignOverlay = {
       showAllCount: count => `顯示全部 ${count} 個對話`
     },
     row: {
+      pinFailed: '無法釘選對話',
+      unpinFailed: '無法取消釘選對話',
       ownedByProfile: profile => `智慧體：${profile}`,
       copyIdFailed: '無法複製對話 ID',
       sessionActions: '對話動作',
@@ -844,6 +856,9 @@ export const zhHantRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: '機器未連線',
       allowSession: '允許本對話',
+      spoken: {
+        allowedSession: target => `本對話已允許：${target}`
+      },
       alwaysDescription: pattern =>
         `這會將「${pattern}」模式加入永久允許清單（~/.hermes/config.yaml）。智慧體對類似指令將不再詢問，包括目前對話和未來對話。`
     },

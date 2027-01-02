@@ -29,6 +29,7 @@ const buildOverlayState = (): OverlayState => ({
   ambient: [],
   widget: null,
   journey: false,
+  mail: false,
   modelPicker: false,
   pager: null,
   petPicker: false,
@@ -56,6 +57,7 @@ const BLOCKING_KEYS = [
   'connection',
   'connectors',
   'journey',
+  'mail',
   'modelPicker',
   'pager',
   'petPicker',
@@ -74,6 +76,9 @@ const BLOCKING_KEYS = [
 
 /** The composer holds unsent text (`useComposerState`). */
 export const $composing = atom(false)
+
+/** Pages of the clarify question on screen; 1 when it fits or none is drawn, so Alt+PgUp/PgDn scroll the transcript. */
+export const $clarifyPages = atom(1)
 
 /** A job suggestion is on screen while the person writes a message: the keys are the composer's, and sending
  *  the message makes the gateway withdraw the card. A required card always keeps the keys. */
@@ -140,6 +145,7 @@ export const $isBlocked = computed([$overlayState, $writingPastCard], (overlay, 
 export const hasFloatingPanel = (overlay: OverlayState): boolean =>
   Boolean(
     overlay.connectors ||
+    overlay.mail ||
     overlay.modelPicker ||
     overlay.pager ||
     overlay.petPicker ||
@@ -194,6 +200,7 @@ export const resetFlowOverlays = () =>
     ambient: $overlayState.get().ambient,
     connection: $overlayState.get().connection,
     connectors: $overlayState.get().connectors,
+    mail: $overlayState.get().mail,
     widget: $overlayState.get().widget,
     journey: $overlayState.get().journey,
     modelPicker: $overlayState.get().modelPicker,

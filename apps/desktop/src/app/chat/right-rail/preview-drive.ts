@@ -186,14 +186,44 @@ export async function clearCharsBack(input: PreviewInputHandle, count: number): 
   }
 }
 
-/** Type `text` a character at a time into whatever currently has focus.
+/** Break the line in a field that has lines, without the key press that sends a
+ *  message in a chat box.
+ *
+ *  A text box takes the character alone, so the page sees a line break go in
+ *  and no Enter key go down. A rich editor builds its own document from key
+ *  presses, so it gets Shift+Enter, the one every chat editor keeps for a new
+ *  line. The character carries Shift either way, for pages that still listen to
+ *  `keypress`. */
+async function breakLine(input: PreviewInputHandle, field: 'rich' | 'text'): Promise<void> {
+  const modifiers = ['shift']
+
+  if (field === 'rich') {
+    input.send({ keyCode: 'Enter', modifiers, type: 'keyDown' })
+  }
+
+  input.send({ keyCode: field === 'rich' ? 'Enter' : '\r', modifiers, type: 'char' })
+
+  if (field === 'rich') {
+    input.send({ keyCode: 'Enter', modifiers, type: 'keyUp' })
+  }
+
+  await wait(KEY_MS)
+}
+
+/** Type `text` a character at a time into whatever currently has focus. `field`
+ *  says what holds the text when it can hold more than one line.
  *
  *  Checks `signal` between characters. A timeout or interrupt aborts the
  *  signal while this loop is still queued; without the check those keystrokes
  *  keep landing after the tool has already given up. The character in flight
  *  has already been sent — the rest are not. Returns how many characters
  *  were actually sent before an abort. */
-export async function typeText(input: PreviewInputHandle, text: string, signal?: AbortSignal): Promise<number> {
+export async function typeText(
+  input: PreviewInputHandle,
+  text: string,
+  signal?: AbortSignal,
+  field?: 'rich' | 'text'
+): Promise<number> {
   let typed = 0
 
   for (const character of text) {
@@ -201,7 +231,7 @@ export async function typeText(input: PreviewInputHandle, text: string, signal?:
       return typed
     }
 
-    await pressKey(input, character)
+    await (field && character === '\n' ? breakLine(input, field) : pressKey(input, character))
     typed += 1
 
     if (signal?.aborted) {

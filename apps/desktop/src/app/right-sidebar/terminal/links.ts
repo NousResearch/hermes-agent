@@ -2,6 +2,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import type { ILinkHandler } from '@xterm/xterm'
 
 import { openLink } from '@/lib/external-link'
+import type { AddressSource } from '@/lib/preview-reach'
 
 import { isMacPlatform } from './selection'
 
@@ -29,12 +30,14 @@ export function isTerminalLinkActivation(
 // a bare click opens in-app and ⌘ escapes to the OS; here it's ⌘ to open and
 // ⇧⌘ to escape, which keeps both gestures reachable without stealing the
 // selection back from a plain click.
-const activate = (event: MouseEvent, uri: string) => {
+//
+// `from`: the gateway the tab's shell runs on, whose localhost its links mean.
+const activateFrom = (from?: AddressSource) => (event: MouseEvent, uri: string) => {
   if (isTerminalLinkActivation(event)) {
-    openLink(uri, { native: event.shiftKey })
+    openLink(uri, { from, native: event.shiftKey })
   }
 }
 
-export const terminalLinkHandler: ILinkHandler = { activate }
+export const terminalLinkHandler = (from?: AddressSource): ILinkHandler => ({ activate: activateFrom(from) })
 
-export const terminalWebLinksAddon = () => new WebLinksAddon(activate)
+export const terminalWebLinksAddon = (from?: AddressSource) => new WebLinksAddon(activateFrom(from))

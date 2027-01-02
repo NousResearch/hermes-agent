@@ -49,6 +49,7 @@ def test_status_policy(result, ordinary, release):
     ("remote_backends", ("remote-backends",)),
     ("catalog", ("catalog-tests",)),
     ("plugin_catalog", ("plugin-catalog-ci",)),
+    ("agent_catalog", ("agent-catalog-ci",)),
 ])
 @pytest.mark.parametrize("result", ["skipped", "absent", "success"])
 def test_selected_update_consumers_must_succeed(lane, jobs, result):
@@ -64,19 +65,20 @@ def test_selected_update_consumers_must_succeed(lane, jobs, result):
     assert evaluate_gate(needs)["ok"]
 
 
+@pytest.mark.parametrize("job,lane", [("plugin-catalog-ci", "plugin_catalog"), ("agent-catalog-ci", "agent_catalog")])
 @pytest.mark.parametrize("selected,result,ok", [
     ("true", "success", True), ("true", "failure", False), ("true", "cancelled", False), ("true", "skipped", False),
     ("false", "skipped", True),
 ])
-def test_catalog_admission_checks_count_in_the_real_gate(selected, result, ok):
+def test_catalog_admission_checks_count_in_the_real_gate(job, lane, selected, result, ok):
     """Built from ci.yaml's own ``needs``: a job missing from that list never reaches the verdict."""
     yaml = pytest.importorskip("hermes_yaml")
     ci = yaml.safe_load((SCRIPT.parents[2] / ".github/workflows/ci.yaml").read_text(encoding="utf-8"))
-    results = {job: "success" for job in ci["jobs"]} | {"plugin-catalog-ci": result}
-    needs = {job: {"result": results[job]} for job in ci["jobs"]["all-checks-pass"]["needs"]}
-    needs["detect"]["outputs"] = {"plugin_catalog": selected}
+    results = {name: "success" for name in ci["jobs"]} | {job: result}
+    needs = {name: {"result": results[name]} for name in ci["jobs"]["all-checks-pass"]["needs"]}
+    needs["detect"]["outputs"] = {lane: selected}
     verdict = evaluate_gate(needs)
-    assert (verdict["ok"], verdict["failed"]) == (ok, [] if ok else ["plugin-catalog-ci"])
+    assert (verdict["ok"], verdict["failed"]) == (ok, [] if ok else [job])
 
 
 def test_release_exclusion_policy():

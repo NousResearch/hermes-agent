@@ -1324,10 +1324,10 @@ def test_write_json_drops_detached_ws_frames(monkeypatch):
 
 @pytest.mark.parametrize("count", [0, 3])
 def test_get_usage_projects_live_compression_count(count):
-    agent = types.SimpleNamespace(
-        context_compressor=types.SimpleNamespace(compression_count=count),
-        model="test-model",
-    )
+    from agent.compaction.context_compressor import ContextCompressor
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+    compressor.compression_count = count
+    agent = types.SimpleNamespace(context_compressor=compressor, model="test-model")
 
     assert server._get_usage(agent)["compressions"] == count
 

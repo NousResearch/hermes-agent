@@ -22,7 +22,13 @@ from persistence_assembly import open_persistence, profile_scope
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
 from tests.fixtures.storage_read import conversation
 
-SKILL_REVIEW = "update the skill library"
+SKILL_REVIEW = "the skill library should change"
+
+
+@pytest.fixture(autouse=True)
+def _due_at_the_interval_alone(monkeypatch):
+    """These tests are about the count itself, so a user's reply does not bring the review forward."""
+    monkeypatch.setattr("agent.review_signals._ANSWERED_SHARE", 1)
 
 
 class _Chat:

@@ -123,7 +123,7 @@ def _patch_assembly_loop(monkeypatch, selector=None):
         loop, "_apply_context_engine_selection",
         selector or (lambda agent, api, history, incoming, logger=None: api),
     )
-    monkeypatch.setattr(loop, "_canonicalize_api_tool_calls", lambda messages: None)
+    monkeypatch.setattr(loop, "_canonicalize_api_tool_calls", lambda messages, **_kw: None)
     monkeypatch.setattr(
         loop, "_midturn_request_pressure_tokens", lambda agent, messages, system, approx: approx
     )

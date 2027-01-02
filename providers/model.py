@@ -311,6 +311,7 @@ class SelectingClient:
 
 def acp_environment(profile: ProviderProfile) -> dict[str, str]:
     """Resolve the serving profile at spawn, not when a cached client was constructed."""
+    from hermes_cli.plugin_sdk.model_host import NETWORK_ENV
     from terminal_backends.local import _scrub_credentials
 
     options = profile.acp_options
@@ -320,6 +321,10 @@ def acp_environment(profile: ProviderProfile) -> dict[str, str]:
     if additions != options.env:
         raise ValueError("Use keep_env instead of embedding credential variables in ACP settings")
     env = (profile._acp_env or _undeclared_env)(tuple(profile.acp_keep_env))
+    # Unless kept by name, an inherited proxy, CA or locale value yields to the provider's, in either spelling.
+    replaceable = set(NETWORK_ENV) - set(profile.acp_keep_env)
+    replaced = {name.upper() for name in additions}
+    env = {name: value for name, value in env.items() if name not in replaceable or name.upper() not in replaced}
     if additions.keys() & env.keys():
         raise ValueError("ACP settings cannot override the profile environment")
     return {**env, **additions}

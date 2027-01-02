@@ -7,23 +7,22 @@
  */
 import { computed } from 'nanostores'
 
-import { $routeOverlayOpen, $workspaceIsPage, routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
+import { $routeOverlayOpen, $workspaceIsPage } from '@/app/routes'
 import { isPaneVisible } from '@/components/pane-shell/tree/store'
 
+import { openedRoute } from './open-tab-chat'
 import { mainChatShowing, visibleChatStores } from './presence-view'
 import {
   $cronSessions,
   $messagingSessions,
   $selectedStoredSessionId,
-  $sessionResumeRequest,
   $sessions,
   sessionMatchesStoredId
 } from './session'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
-import { $resumeVisit } from './session-resume-visit'
 import { $workingSessionIds } from './session-states'
 import { isFocusedChat, isOwnedByOpenedChat } from './session-unread'
-import { $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
+import { $hiddenChatRows, $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
 import { isBrowserWindow, isHudWindow, isSecondaryWindow } from './windows'
 
 /** Chats opened while something covered them or the window was away: read once their transcript shows. */
@@ -42,20 +41,39 @@ function transcriptShowing(id: null | string): boolean {
   )
 }
 
-/** The owner main opened *id* for, as use-route-resume picks it: the request that opened it, else the
- *  address. A request outlives its visit, so after Back it can still name another agent's same-id chat. */
-function openedRoute(id: string) {
-  const request = $sessionResumeRequest.get()
-  const current = request?.sessionId === id && request.sequence > $resumeVisit.get().expiredSequence
-  const routed = routeSessionId(window.location.hash.replace(/^#/, '')) === id
+const windowInFront = () => document.visibilityState === 'visible' && document.hasFocus()
 
-  return (current ? request.ownerRoute : undefined) ?? (routed ? routeSessionOwnerFromHash() : undefined)
+/** Whether the chat *id* is in front of the user: this window is visible and focused, and nothing covers
+ *  its transcript. The one rule for "seen" — the reads below, and a plugin's dot for a chat no list shows. */
+export function chatInView(id: null | string): boolean {
+  return windowInFront() && transcriptShowing(id)
+}
+
+/** The layout changes with every drag; only a transcript coming into or out of view matters. */
+const $transcriptsShowing = computed(
+  [$focusedStoredSessionId, $selectedStoredSessionId, $workspaceIsPage, $routeOverlayOpen, ...visibleChatStores()],
+  (focused, selected) => `${transcriptShowing(focused)}:${transcriptShowing(selected)}`
+)
+
+/** Call *listener* whenever `chatInView` may answer differently. Returns the unsubscribe. */
+export function listenChatInView(listener: () => void): () => void {
+  const stop = $transcriptsShowing.listen(listener)
+  window.addEventListener('focus', listener)
+  window.addEventListener('blur', listener)
+  document.addEventListener('visibilitychange', listener)
+
+  return () => {
+    stop()
+    window.removeEventListener('focus', listener)
+    window.removeEventListener('blur', listener)
+    document.removeEventListener('visibilitychange', listener)
+  }
 }
 
 /** Only a window in front of the user reads for the other devices: a reply that lands while they are
  *  away from this one stays unread on their phone. */
 function readChatsInView(): void {
-  if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+  if (!windowInFront()) {
     return
   }
 
@@ -104,14 +122,9 @@ export function watchOpenChatRead(): void {
   }
 
   $listedRows.listen(readChatsInView)
+  $hiddenChatRows.listen(readChatsInView)
   $workingSessionIds.listen(readChatsInView)
-  window.addEventListener('focus', readChatsInView)
-  document.addEventListener('visibilitychange', readChatsInView)
-  // The layout changes with every drag; only a transcript coming into view matters.
-  computed(
-    [$focusedStoredSessionId, $selectedStoredSessionId, $workspaceIsPage, $routeOverlayOpen, ...visibleChatStores()],
-    (focused, selected) => `${transcriptShowing(focused)}:${transcriptShowing(selected)}`
-  ).listen(readChatsInView)
+  listenChatInView(readChatsInView)
   // Fronting a tab opens its chat as selecting one does.
   $focusedStoredSessionId.listen(openChat)
   holdOpenReads(openChat)

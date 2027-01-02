@@ -1,5 +1,5 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, type NavigateFunction, useNavigate } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
@@ -221,4 +221,28 @@ it('does not run the 1s update timer on remote connections, sleeps across the 60
   })
   expect(vi.getTimerCount()).toBe(0)
   localView.unmount()
+})
+
+it('does not measure the page again when the user switches chats', async () => {
+  let navigate!: NavigateFunction
+
+  function Router() {
+    navigate = useNavigate()
+
+    return <Harness />
+  }
+
+  render(
+    <MemoryRouter>
+      <Router />
+    </MemoryRouter>
+  )
+  const measured = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+  measured.mockClear()
+
+  for (const chat of ['/chat-a', '/chat-b', '/chat-c']) {
+    await act(async () => void navigate(chat))
+  }
+
+  expect(measured).not.toHaveBeenCalled()
 })

@@ -78,6 +78,16 @@ export function isCronRunSession(storedSessionId: null | string | undefined): bo
   return isCronRunRow(cached) || LEGACY_CRON_RUN_SESSION_ID.test(id)
 }
 
+/** Whether this session's cached row is a cron run that has not ended. A run the user has continued is an
+ *  ordinary chat: its row no longer says `cron`. */
+export function isUnfinishedCronRun(storedSessionId: null | string | undefined): boolean {
+  const row = storedSessionId
+    ? ownerLookupSessionRows().find(entry => sessionMatchesStoredId(entry, storedSessionId))
+    : undefined
+
+  return isCronRunRow(row) && row?.ended_at == null
+}
+
 /**
  * Whether a send to this session must re-check the cron write gate: it is a
  * cron run by its cached row or legacy id, or a verdict was recorded when it

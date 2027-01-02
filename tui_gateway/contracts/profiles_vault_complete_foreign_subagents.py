@@ -153,6 +153,9 @@ class ProfileCanonicalSession(Result):
     message_count: int = 0
     live_message_count: int | None = None
     earlier_ids: list[str] = []
+    # The tip's shared read state (absent on older gateways): its watermark and the listing's unread rule.
+    unread: bool = False
+    last_read_at: float | None = None
 
 
 class ProfileRow(Result):
@@ -277,6 +280,8 @@ class ProfilesDescribeResult(Result):
     skills: list[CapabilityEntry] = Field(default_factory=list)
     toolsets: list[ToolsetEntry] = Field(default_factory=list)
     toolsets_pinned: bool = False
+    # Whether profiles.configure takes ``offered_toolsets`` (params forbid unknown keys on older gateways).
+    takes_offered_toolsets: bool = False
     mcp_servers: list[McpServerEntry] = Field(default_factory=list)
 
 
@@ -297,6 +302,8 @@ class ProfilesConfigureParams(ProfileParams):
     confirm_expensive_model: bool | str | None = None
     disabled_skills: list[str] | None = None
     enabled_toolsets: list[str] | None = None
+    # The toolset rows the editor displayed: an unchecked one is an opt-out, an unseen plugin is not.
+    offered_toolsets: list[str] | None = None
     enabled_mcp_servers: list[str] | None = None
 
 

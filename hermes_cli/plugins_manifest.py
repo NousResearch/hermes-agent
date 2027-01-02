@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
 
+from utils.files import read_regular_text
 from pm.plugin_declarations import parsed_manifest
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugin_identity import tree_key
@@ -37,7 +38,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
     "requires_hermes", "python_runtime", "telemetry_namespace", "provides_locales", "requires_auth", "oauth", "config_keys",
-    "provides_model_providers", "legacy_config_key",
+    "provides_model_providers", "legacy_config_key", "owner_secret_opt_out",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -154,6 +155,17 @@ def legacy_config_key(raw: object, plugin_id: str) -> str:
     return raw
 
 
+def owner_secret_opt_out(raw: object, schema: object) -> str:
+    """A manifest's ``owner_secret_opt_out``: the ``config_schema`` bool that stops this package from reading the
+    launch profile's values for another profile (``ModelServices.owner_secret``). Raises ``ValueError``."""
+    if raw is None:
+        return ""
+    spec = schema.get(raw) if isinstance(raw, str) and isinstance(schema, Mapping) else None
+    if not isinstance(spec, Mapping) or str(spec.get("type")).lower() not in ("bool", "boolean"):
+        raise ValueError(f"owner_secret_opt_out must name a bool setting in config_schema, not {raw!r}")
+    return str(raw)
+
+
 def _dependency_entry(item: object) -> Optional[dict[str, Any]]:
     """``{id, version_range}`` from a requires_plugins item (str shorthand ok); None when malformed."""
     if isinstance(item, str):
@@ -223,6 +235,11 @@ def _parse_manifest_v2_fields(data: Mapping, key: str) -> dict[str, Any]:
     schema = _config_schema_entries(key, _manifest_field_of_type(data, key, "config_schema", Mapping, "a mapping"))
     tags = [str(t) for t in (_manifest_field_of_type(data, key, "tags", list, "a list") or [])]
     config_keys = manifest_config_keys(data, key)
+    try:
+        opt_out = owner_secret_opt_out(data.get("owner_secret_opt_out"), schema)
+    except ValueError as exc:  # the package loads; owner_secret then refuses it
+        logger.warning("Plugin %s: %s; ignoring", key, exc)
+        opt_out = ""
     # Forward compat: unknown fields warn (never fail); v1 manifests only at debug.
     unknown = sorted(set(data.keys()) - _KNOWN_MANIFEST_FIELDS)
     if unknown:
@@ -234,6 +251,7 @@ def _parse_manifest_v2_fields(data: Mapping, key: str) -> dict[str, Any]:
         "manifest_version": mv, "api_version": api, "requires_plugins": deps, "python_dependencies": pydeps,
         "config_schema": schema, "license": str(data.get("license") or ""),
         "homepage": str(data.get("homepage") or ""), "tags": tags, "config_keys": config_keys,
+        "owner_secret_opt_out": opt_out,
     }
 
 
@@ -461,10 +479,14 @@ class PluginManifest:
     config_keys: list[str] = field(default_factory=list)
     # Top-level config.yaml section ``get_config`` falls back to, read-only (see :func:`legacy_config_key`).
     legacy_config_key: Optional[str] = None
+    # The bool setting an install owner turns on to keep the launch profile's values from other profiles.
+    owner_secret_opt_out: str = ""
     provides_middleware: list[str] = field(default_factory=list)
     # Directories directly inside the plugin, each a ``kind: model-provider`` package that provider discovery
     # loads from there only while this plugin passes its own load gate.
     provides_model_providers: list[str] = field(default_factory=list)
+    # Settings id of the plugin that lists this model-provider package there; "" for any other plugin.
+    companion_of: str = ""
     telemetry_namespace: str = ""
 
 
@@ -653,7 +675,7 @@ def package_manifest_version(package_dir: Path) -> str:
         return ""
     for name in MANIFEST_FILES:
         try:
-            text = (package_dir / name).read_text(encoding="utf-8-sig")
+            text = read_regular_text(package_dir / name)
         except (OSError, UnicodeError):  # One unreadable manifest must not break a listing that reads every one.
             continue
         try:
@@ -671,7 +693,7 @@ def parse_manifest_file(
         if yaml is None:
             logger.warning("ruamel.yaml not installed – cannot load %s", manifest_file)
             return None
-        text = manifest_file.read_text(encoding="utf-8-sig")
+        text = read_regular_text(manifest_file)
         data = parsed_manifest(text) or {}
         if not isinstance(data, Mapping):
             logger.warning("Failed to parse %s: top level must be a mapping, got %s (#14066)",

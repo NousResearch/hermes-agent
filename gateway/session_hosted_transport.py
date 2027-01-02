@@ -17,8 +17,10 @@ import time
 
 from gateway.session_contract import SessionActor
 from gateway.session_authorities import owner_scope
-from gateway.session_hosted_rpc import HostedRoomAuthorityRPC, RoomWorkspaceBusy, RoomWorkspaceUnavailable
+from gateway.session_hosted_rpc import (
+    HostedRoomAuthorityRPC, RoomWorkspaceBusy, RoomWorkspaceUnavailable, member_session)
 from gateway.owner_identity import same_owner
+from persistence.authority.bindings import hosted_creation_id, hosted_owner_subject
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
@@ -173,9 +175,8 @@ def _attachment_data(binding, attested, params):
 def _principal(authority, binding):
     # Source-profile namespace prevents equal room owner strings on other owners
     # from aliasing a target's principal. Never widen SessionActor.profile_id.
-    identity = json.dumps([binding['source_home'], binding['owner']], separators=(',', ':'))
-    subject = 'hosted-owner:' + hashlib.sha256(identity.encode()).hexdigest()
-    return SessionActor(subject, authority.profile_id, _CAPS, 'hosted-owner-transport')
+    return SessionActor(hosted_owner_subject(binding['source_home'], binding['owner']),
+                        authority.profile_id, _CAPS, 'hosted-owner-transport')
 
 
 def install_hosted_transport(server, authority, loop, *, attest):
@@ -218,7 +219,12 @@ def install_hosted_transport(server, authority, loop, *, attest):
 
     def target(envelope, peer):
         selected, params = select(envelope)
+        service = getattr(selected, 'hosted_room_service', None)
         with owner_scope(selected):
+            # Before what a rename left behind is moved, a new session would replace the one the member has:
+            # the caller's turn waits for the service, or for this retry.
+            if params.get('operation') == 'create' and (service is None or service.settle_seats()):
+                return {'not_admitted': 'runtime_draining'}
             return produce(selected, params)
 
     def produce(authority, envelope):
@@ -287,8 +293,10 @@ def _check_remote_hosted_admission(authority, ref, row):
     try:
         binding = json.loads(stored)
         identity, generation = json.loads(row['request_id'][7:])
+        principal, _session = member_session(
+            authority, _principal(authority, binding), hosted_creation_id(**binding['selector']))
         if (not row['request_id'].startswith('hosted:')
-                or not same_owner(row['principal_id'], _principal(authority, binding).subject)
+                or not same_owner(row['principal_id'], principal.subject)
                 or ref.profile_id != authority.profile_id
                 or binding.get('target_home') != authority.profile_id):
             raise ValueError('binding mismatch')
@@ -350,6 +358,9 @@ class HostedRoomOwnerRPC(HostedRoomAuthorityRPC):
             raise RoomWorkspaceUnavailable()
         if operation == 'submit' and result == {'not_admitted': 'session_busy'}:
             raise RoomWorkspaceBusy()
+        if result == {'not_admitted': 'runtime_draining'}:
+            from tui_gateway.hosted_room_driver import MemberMovingError
+            raise MemberMovingError(self.home.name)
         if operation in {'create', 'resume', 'resolve_exact'} and result is not None:
             from gateway.session_contract import SessionRef
             self._supports_room_workspace = result.pop('supports_room_workspace', False) is True

@@ -81,6 +81,18 @@ def chromium_executable(*, allow_override: bool = True) -> str | None:
     return _system_executable() if _pm_has_no_chromium() else None
 
 
+def resolved_chromium_executable() -> str | None:
+    """The file ``chromium_executable()`` names, or ``None`` when there is none or a pinned
+    ``browser.executable_path`` is neither a file nor a command on PATH."""
+    exe = chromium_executable()
+    if not exe or os.path.isfile(exe):
+        return exe or None
+    from hermes_platform.resolver import locate_command
+
+    found = locate_command(exe).command  # a bare command name pinned in browser.executable_path
+    return found[0] if found else None
+
+
 def chromium_missing_hint() -> str:
     """One actionable line for "no Chromium" on this machine. Never suggests npm."""
     from hermes_platform.host.runtime import is_termux

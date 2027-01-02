@@ -7,11 +7,12 @@ the model.
 
 import difflib
 import os
+import posixpath
 import re
 import stat
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -114,6 +115,26 @@ class SearchMatch:
     mtime: float = 0.0  # Modification time for sorting
 
 
+@dataclass(frozen=True)
+class ZeroMatchHint:
+    """One zero-match probe sentence and the per-file match counts it is formatted from."""
+    template: str
+    hits: tuple[tuple[str, int], ...]
+
+    def text(self) -> str:
+        paths = [path for path, _count in self.hits]
+        extra = len(paths) - 5
+        shown = ", ".join(paths[:5]) + (f" (+{extra} more)" if extra > 0 else "")
+        return self.template.format(total=sum(count for _path, count in self.hits), n=len(paths), paths=shown)
+
+
+def _replace_sentence(text: Optional[str], old: str, new: str) -> Optional[str]:
+    """``text`` with the space-joined sentence ``old`` replaced by ``new`` (removed when empty)."""
+    if text is None or new:
+        return text.replace(old, new) if text else text
+    return " ".join(piece.strip() for piece in text.split(old) if piece.strip()) or None
+
+
 @dataclass
 class SearchResult:
     """Result from searching."""
@@ -130,6 +151,9 @@ class SearchResult:
     # one sentence from this data instead of parsing the text. Never serialized.
     skipped_paths: list[str] = field(default_factory=list)
     skipped_omitted: int = 0
+    # Probe hits behind each zero-match hint sentence in ``warning``, so the read-block
+    # filter can drop a denied path without parsing the text. Never serialized.
+    zero_match_hints: list[ZeroMatchHint] = field(default_factory=list)
 
     # Below this many matches the verbose array is already compact enough that
     # a path-grouping header would cost more tokens than it saves.
@@ -150,6 +174,19 @@ class SearchResult:
             # rstrip only: leading indentation is meaningful code and kept verbatim.
             lines.append(f"  {m.line_number}: {m.content.rstrip()}")
         return "\n".join(lines)
+
+    def drop_hint_paths(self, blocked: Callable[[str], bool]) -> None:
+        """Remove ``blocked`` paths from every zero-match hint and recompose its sentence in
+        ``warning`` from the remaining hits; a hint left with no hit is removed outright."""
+        kept = []
+        for hint in self.zero_match_hints:
+            hits = tuple((path, count) for path, count in hint.hits if not blocked(path))
+            narrowed = ZeroMatchHint(hint.template, hits) if hits else None
+            if len(hits) != len(hint.hits):
+                self.warning = _replace_sentence(self.warning, hint.text(), narrowed.text() if narrowed else "")
+            if narrowed:
+                kept.append(narrowed)
+        self.zero_match_hints = kept
 
     def to_dict(self, densify: bool = False) -> dict:
         result: dict[str, object] = {"total_count": self.total_count}
@@ -489,6 +526,12 @@ def _coerce_int(value: Any, default: int) -> int:
         return default
 
 
+def past_eof_note(offset: int, total_lines: int) -> str:
+    """Recovery hint for an ``offset`` past the last line, shared by every read path."""
+    return (f"Note: offset {offset} is beyond the end of the file "
+            f"({total_lines} lines total). Retry with offset <= {total_lines}.")
+
+
 def normalize_read_pagination(offset: Any = DEFAULT_READ_OFFSET,
                               limit: Any = DEFAULT_READ_LIMIT) -> tuple[int, int]:
     """Clamp read_file pagination so invalid values can never reach a sed range
@@ -683,3 +726,39 @@ def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int,
     if not retry.error and not retry.is_binary and tail_start(retry.total_lines, lines, settled) != settled:
         raise ValueError("File changed during tail read; retry with the same negative offset.")
     return settled, retry
+
+
+def similar_names(names: list, filename: str, dir_path: str) -> list:
+    """Up to 5 entries of ``names`` (one directory's listing) that look like ``filename``, best first."""
+    basename_no_ext = os.path.splitext(filename)[0].lower()
+    ext = os.path.splitext(filename)[1].lower()
+    lower_name = filename.lower()
+    # The listing came from a shell: a POSIX folder (SSH/Docker from a Windows host) keeps its "/".
+    join = posixpath.join if dir_path.startswith("/") else os.path.join
+    scored: list = []  # (score, filepath) — higher is better
+    for f in names:
+        if not f:
+            continue
+        lf = f.lower()
+        score = 0
+        if lf == lower_name:
+            score = 100
+        elif os.path.splitext(f)[0].lower() == basename_no_ext:  # config.yml vs config.yaml
+            score = 90
+        elif lf.startswith(lower_name) or lower_name.startswith(lf):
+            score = 70
+        elif lower_name in lf:
+            score = 60
+        elif lf in lower_name and len(lf) > 2:
+            score = 40
+        elif ext and os.path.splitext(f)[1].lower() == ext:
+            common = set(lower_name) & set(lf)
+            if len(common) >= max(len(lower_name), len(lf)) * 0.4:
+                score = 30
+        # Near-miss spelling (AGENT.md -> AGENTS.md) the substring checks miss.
+        if score == 0 and difflib.SequenceMatcher(None, lower_name, lf).ratio() >= 0.8:
+            score = 50
+        if score > 0:
+            scored.append((score, join(dir_path, f)))
+    scored.sort(key=lambda x: -x[0])
+    return [fp for _, fp in scored[:5]]

@@ -141,19 +141,13 @@ def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[
     from gateway import hosted_rooms as rooms
     from gateway.owner_identity import same_owner
 
-    # Every page: the merge sorts across profiles, so one capped page could hide older rows.
-    rows: list[dict[str, Any]] = []
-    while True:
-        page = rooms.list_rooms(store, placement='profile', include_disbanded=include_disbanded,
-                                limit=rooms.MAX_ROOM_LIST_LIMIT, offset=len(rows))
-        rows.extend(page)
-        if len(page) < rooms.MAX_ROOM_LIST_LIMIT:
-            break
+    # Every room: the merge sorts across profiles, so one capped page could hide older rows.
+    entries = rooms.list_profile_rooms_with_owners(store, include_disbanded=include_disbanded)
     if getattr(sibling, 'hosted_room_service', None) is None:
-        return rows
+        return [room for room, _owner in entries]
     # authorize_room takes an owner claim through a write transaction. Listing must only read.
-    return [room for room in rows if (owner := store.hosted_rooms.owner(room['room_id'])) is not None
-            and same_owner(owner, subject)]
+    mine = {owner for owner in {owner for _room, owner in entries} if owner is not None and same_owner(owner, subject)}
+    return [room for room, owner in entries if owner in mine]
 
 
 def _list_all_groups(authority, actor, params, *, host_scope=False):
@@ -166,6 +160,8 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
     limit = rooms._bounded_limit(params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), rooms.MAX_ROOM_LIST_LIMIT)
     offset = rooms._non_negative(params.get('offset', 0), 'offset')
     include_disbanded = params.get('include_disbanded', False)
+    if not isinstance(include_disbanded, bool):
+        raise AuthorityRefusal('invalid_params')
     runner = getattr(authority, 'runner', None)
     if getattr(runner, 'session_authorities', None) is None:
         profiles = [(served_profile_name(authority.profile_id), authority)]

@@ -1,5 +1,5 @@
 # health: allow FILE_LINES -- platform-tables refactor: core's PLATFORM_HINTS/_PLATFORM_DEFAULTS rows for this platform moved onto its register() call (hint text lives in adapter_hint.py); the growth is only those kwargs
-"""Matrix gateway adapter (any homeserver, via mautrix; optional E2EE with ``mautrix[encryption]``).
+"""Matrix gateway adapter (any homeserver, via mautrix; optional E2EE on vodozemac, see crypto_backend).
 
 Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_HOMESERVER, MATRIX_ACCESS_TOKEN (preferred) | MATRIX_USER_ID + MATRIX_PASSWORD;
@@ -88,6 +88,7 @@ from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redac
 from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
+from plugins.platforms.matrix import crypto_backend as _crypto_backend
 
 logger = logging.getLogger(__name__)
 
@@ -334,29 +335,22 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-_E2EE_UNSUPPORTED = "E2EE needs python-olm, which installs on Linux only"
 _E2EE_OFF = "set MATRIX_E2EE_MODE=off (or platforms.matrix.e2ee_mode: 'off' in config.yaml)"
-# Main's install hint keeps the hand-installed-venv escape hatch next to the pm command: python-olm
-# builds libolm from source, so a venv Hermes does not manage can be fixed without pm at all.
-_E2EE_PIP_FALLBACK = ("python-olm builds libolm: needs cmake + a C++ compiler; a venv Hermes does not "
-                       "manage: pip install 'mautrix[encryption]' asyncpg aiosqlite")
 
 
 def _e2ee_installable() -> bool:
-    """Can pm install python-olm (the ``matrix-e2ee`` part) on this host? The gate alone decides, as in
-    pm's own install policy: an olm hand-installed into this environment is gone after the next sync."""
+    """Can pm install the E2EE extra on this host? The gate alone decides, as in pm's own install
+    policy: a package hand-installed into this environment is gone after the next sync."""
     from pm import extra_supported
 
-    return extra_supported("matrix-e2ee", importable=lambda _anchor: False)
+    return extra_supported(_crypto_backend.e2ee_extra(), importable=lambda _anchor: False)
 
 
 def _e2ee_install_hint(installable: Optional[bool] = None) -> str:
     """How to fix missing E2EE dependencies on this host: install them where pm can, else turn E2EE off."""
     if _e2ee_installable() if installable is None else installable:
-        from pm import install_hint
-
-        return f"Install them with `{install_hint('matrix-e2ee')}` ({_E2EE_PIP_FALLBACK}), or {_E2EE_OFF}"
-    return f"{_E2EE_UNSUPPORTED}; {_E2EE_OFF} to run Matrix unencrypted here, or use Proxy Mode"
+        return f"Install them with {_crypto_backend.install_command()}, or {_E2EE_OFF}"
+    return f"{_crypto_backend.unsupported_reason()}; {_E2EE_OFF} to run Matrix unencrypted here, or use Proxy Mode"
 
 
 _MATRIX_IMAGE_FILENAME_EXTS = frozenset({
@@ -430,9 +424,12 @@ def _create_matrix_session(proxy_url: str | None):
 
 
 def _check_e2ee_deps() -> bool:
-    """True if all four E2EE deps import: olm (via OlmMachine), PgCryptoStore (also drives the sqlite
-    backend in mautrix 0.21), asyncpg (upgrade_table machinery) and aiosqlite (the ``sqlite:///`` URL
-    passed to ``Database.create``). Without all four, encrypted rooms fail at connect (#31116)."""
+    """True if every E2EE dep imports: an Olm backend (vodozemac, or deprecated python-olm; see
+    ``crypto_backend``) under OlmMachine, PgCryptoStore (also drives the sqlite backend in mautrix 0.21),
+    asyncpg (upgrade_table machinery) and aiosqlite (the ``sqlite:///`` URL passed to
+    ``Database.create``). Without all of them, encrypted rooms fail at connect (#31116)."""
+    if _crypto_backend.select_backend() == _crypto_backend.NONE:
+        return False
     try:
         from mautrix.crypto import OlmMachine
         from mautrix.crypto.store.asyncpg import PgCryptoStore
@@ -602,7 +599,7 @@ def check_matrix_requirements() -> bool:
     if not ensure_matrix_deps():
         return False
     # The E2EE mode is judged HERE, not in ensure_matrix_deps(): the registry short-circuits
-    # create_adapter() when the installer returns False, so a required mode with python-olm missing
+    # create_adapter() when the installer returns False, so a required mode with vodozemac missing
     # would stop the adapter from ever connecting — the point where [matrix-e2ee] is installed and,
     # where it can never install, Matrix is parked with the remedy (#139398).
     e2ee_mode = _resolve_e2ee_mode()
@@ -620,7 +617,7 @@ def _extra_names(config: Any) -> list[str]:
     """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398), resolved
     from the platform config the adapter connects with, so install and connect agree on the mode.
     Where pm refuses it, naming it would make every update recommend an install that cannot work."""
-    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" and _e2ee_installable() else ["matrix"]
+    return ["matrix", _crypto_backend.e2ee_extra()] if _resolve_e2ee_mode(config.extra) != "off" and _e2ee_installable() else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
@@ -629,7 +626,7 @@ def ensure_matrix_deps() -> bool:
     left asyncpg/aiosqlite uninstalled forever, #31116). It sees no platform config, so ``[matrix-e2ee]``
     installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode — and it does NOT
     judge that mode: returning False here makes the registry skip adapter creation entirely, which
-    would leave a required mode with python-olm missing with no adapter to install it or to park
+    would leave a required mode with vodozemac missing with no adapter to install it or to park
     with a remedy. ``check_matrix_requirements`` judges the mode for setup/status callers.
     """
     from pm import extras
@@ -1045,10 +1042,10 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _connect_setup_e2ee(self, client: Any, api: Any, state_store: Any) -> bool:
         """Set up the Olm machine + crypto store. Returns False when connect must abort."""
-        # E2EE off never reaches here: python-olm's libolm build needs cmake + a C++ compiler (#139398).
+        # E2EE off never reaches here, so it installs no crypto dependency (#139398).
         if not _check_e2ee_deps():
             from pm import extras
-            await asyncio.to_thread(extras.ensure_and_bind, "matrix-e2ee", dict, {})
+            await asyncio.to_thread(extras.ensure_and_bind, _crypto_backend.e2ee_extra(), dict, {})
         if not _check_e2ee_deps():
             hint = _e2ee_install_hint()
             if self._e2ee_mode == "optional":
@@ -1066,8 +1063,6 @@ class MatrixAdapter(BasePlatformAdapter):
         phase = "import"
         try:
             from mautrix.crypto import OlmMachine
-            from mautrix.crypto.store.asyncpg import PgCryptoStore
-            from mautrix.util.async_db import Database
             if self._store_dir is None:
                 raise RuntimeError("Matrix E2EE store directory is not configured")
             mkdir_under_hermes_home(self._store_dir)
@@ -1075,29 +1070,18 @@ class MatrixAdapter(BasePlatformAdapter):
             if (self._store_dir / "crypto_store.pickle").exists():  # pre-SQLite era
                 logger.info("Matrix: removing legacy crypto_store.pickle (migrated to SQLite)")
                 (self._store_dir / "crypto_store.pickle").unlink()
-            crypto_db = Database.create(
-                f"sqlite:///{self._crypto_db_path}", upgrade_table=PgCryptoStore.upgrade_table)
-            await crypto_db.start()
+            from plugins.platforms.matrix.crypto_store import open_crypto_store
+            crypto_db, crypto_store = await open_crypto_store(
+                self._crypto_db_path, self._user_id or "hermes", client.device_id or "",
+                client.device_id or self._device_id or "default",
+                reset_if_device_changed=self._reset_crypto_store_if_device_changed,
+                repickle_legacy_account=self._migrate_legacy_crypto_pickle)
             self._crypto_db = crypto_db
-            _acct_id = self._user_id or "hermes"
-            # Key on the RESOLVED client.device_id (token's real device), not the configured
-            # one, or the Olm account is stored under a key that can never be looked up.
-            _pickle_key = f"{_acct_id}:{client.device_id or self._device_id or 'default'}"
-            crypto_store = PgCryptoStore(account_id=_acct_id, pickle_key=_pickle_key, db=crypto_db)
-            await crypto_store.open()
-            _store_was_reset = False
-            if client.device_id:
-                _store_was_reset = await self._reset_crypto_store_if_device_changed(crypto_store, client.device_id)
-                await crypto_store.put_device_id(client.device_id)
-            # A just-deleted store has no account to migrate.
-            if not _store_was_reset and not await self._migrate_legacy_crypto_pickle(
-                    crypto_store, crypto_db, _acct_id, _pickle_key):
-                logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
-            from plugins.platforms.matrix.adapter_crypto import _CryptoStateStore
+            from plugins.platforms.matrix.adapter_crypto import MissedKeyShares, _CryptoStateStore
             crypto_state = _CryptoStateStore(state_store, self._joined_rooms, client)
             olm = OlmMachine(client, crypto_store, crypto_state)
-            olm.share_keys_min_trust = TrustState.UNVERIFIED
-            olm.send_keys_min_trust = TrustState.UNVERIFIED
+            MissedKeyShares(olm)
+            olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.UNVERIFIED
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)
@@ -1114,7 +1098,7 @@ class MatrixAdapter(BasePlatformAdapter):
             await self._verify_or_bootstrap_cross_signing(olm, client)
             client.crypto = olm
             logger.info(
-                "Matrix: E2EE enabled (store: %s%s)", str(self._crypto_db_path),
+                "Matrix: E2EE enabled (%s, store: %s%s)", _crypto_backend.selected_backend(), str(self._crypto_db_path),
                 f", device_id={client.device_id}" if client.device_id else "")
         except Exception as exc:
             return await self._e2ee_setup_failed(phase, exc, api)
@@ -1202,7 +1186,7 @@ class MatrixAdapter(BasePlatformAdapter):
             logger.error("Matrix: homeserver URL not configured")
             return False
         if self._e2ee_mode == "required" and not _check_e2ee_deps() and not _e2ee_installable():
-            # Before any request: a failed login is retried forever, and no retry can install python-olm here.
+            # Before any request: a failed login is retried forever, and no retry can install vodozemac here.
             message = f"Matrix E2EE is required. {_e2ee_install_hint(False)}."
             logger.error("Matrix: %s Refusing to connect.", message)
             self._set_fatal_error("matrix_e2ee_unavailable", message, retryable=False)
@@ -1420,7 +1404,8 @@ class MatrixAdapter(BasePlatformAdapter):
         try:
             import aiohttp as _aiohttp
             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(self._proxy_url)
-            async with _aiohttp.ClientSession(**_sess_kw) as http:
+            from utils.url_safety import create_ssrf_safe_aiohttp_session
+            async with create_ssrf_safe_aiohttp_session(**_sess_kw) as http:
                 fetch_url = url
                 for _ in range(20):
                     async with http.get(
@@ -1802,13 +1787,11 @@ class MatrixAdapter(BasePlatformAdapter):
             if any(isinstance(ev, dict) and ev.get("type") == "m.room.encrypted" for ev in events):
                 self._warned_encrypted_drop_rooms.add(room_id)
                 if self._e2ee_mode == "off" and _e2ee_installable():
-                    from pm import install_hint
-
-                    cause = (f"Install the E2EE dependencies with `{install_hint('matrix-e2ee')}` "
-                             f"({_E2EE_PIP_FALLBACK}), then set MATRIX_E2EE_MODE=optional (or required)")
+                    cause = (f"Install the E2EE dependencies with {_crypto_backend.install_command()}, "
+                             "then set MATRIX_E2EE_MODE=optional (or required)")
                 elif self._e2ee_mode == "off":
-                    # Enabling E2EE here would only park Matrix: python-olm can never install.
-                    cause = f"{_E2EE_UNSUPPORTED}; use Proxy Mode for encrypted rooms"
+                    # Enabling E2EE here would only park Matrix: the backend can never install.
+                    cause = f"{_crypto_backend.unsupported_reason()}; use Proxy Mode for encrypted rooms"
                 else:
                     cause = (f"E2EE mode is {self._e2ee_mode} but the decryptor was not set up at connect; "
                              "see the earlier Matrix E2EE warning for the cause")
@@ -2192,6 +2175,7 @@ class MatrixAdapter(BasePlatformAdapter):
         """Download (and decrypt, when *encrypted_file* is given) media into the local cache."""
         file_bytes = await download_mxc_capped(self._client, url, self._max_media_bytes)
         if encrypted_file is not None:
+            _crypto_backend.select_backend()  # E2EE may be off, and mautrix.crypto needs an ``olm``
             from mautrix.crypto.attachments import decrypt_attachment
             hashes_value, key_value = encrypted_file.get("hashes"), encrypted_file.get("key")
             hash_value = hashes_value.get("sha256") if isinstance(hashes_value, dict) else None
@@ -3131,11 +3115,11 @@ def interactive_setup() -> None:
                     save_env_value("MATRIX_E2EE_MODE", "required")
                 print_success("E2EE enabled")
         else:
-            print_info(f"{_E2EE_UNSUPPORTED}. Matrix runs unencrypted here. If E2EE is already set to required, "
+            print_info(f"{_crypto_backend.unsupported_reason()}. Matrix runs unencrypted here. If E2EE is already set to required, "
                        f"Matrix refuses to connect until you {_E2EE_OFF}.")
         # The extras the sync asks for are the ones whose hint matters: a failed [matrix-e2ee]
-        # install (python-olm builds libolm from source) is not fixed by reinstalling [matrix].
-        wanted = ["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"]
+        # install is not fixed by reinstalling [matrix].
+        wanted = ["matrix", _crypto_backend.e2ee_extra()] if want_e2ee else ["matrix"]
         try:
             from pm import sync_venv
 

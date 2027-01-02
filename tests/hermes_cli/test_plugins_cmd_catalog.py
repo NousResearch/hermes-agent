@@ -111,6 +111,32 @@ def test_catalog_platform_mismatch_refuses_before_install(world):
     assert not (world["plugins_dir"] / "cat-plugin").exists()
 
 
+@pytest.mark.parametrize("shipped", [
+    "cron_providers/cat-plugin", "cat-plugin", "image_gen/cat-plugin, video_gen/cat-plugin", None])
+def test_a_catalog_entry_named_like_a_shipped_plugin_says_so_on_every_surface(
+        world, tmp_path, monkeypatch, capsys, shipped):
+    """One name for two plugins: `cron.provider` and `plugins disable` may mean the shipped one, so the user
+    reads about both before and after the install. Providers with their own discovery count too."""
+    bundled = tmp_path / "bundled"
+    for path in (shipped or "other").split(", "):
+        (bundled / path).mkdir(parents=True)
+        (bundled / path / "plugin.yaml").write_text(f"name: {'cat-plugin' if shipped else 'other'}\nversion: 1.0.0\n")
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    from rich.console import Console
+    monkeypatch.setattr(pc, "_console", Console)
+    note = f"ships its own plugin named 'cat-plugin' ({shipped})"
+
+    def told(text):
+        return note in " ".join(text.split()) if shipped else "ships its own plugin" not in " ".join(text.split())
+
+    cat.cmd_info("cat-plugin")
+    assert told(capsys.readouterr().out)
+    pc.cmd_install("cat-plugin", enable=False)
+    assert told(capsys.readouterr().out)
+    result = pc.dashboard_install_plugin("", force=True, enable=False, catalog_name="cat-plugin")
+    assert result["ok"] and told(" ".join(result["warnings"]))
+
+
 def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world, monkeypatch):
     entry = pc_cat.get_live_catalog_entry("cat-plugin")
     assert entry is not None

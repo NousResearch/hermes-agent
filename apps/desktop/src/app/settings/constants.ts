@@ -281,7 +281,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   // installed plugin backend, and a static list here offered `singularity` (a catalog plugin) on
   // machines without it. host-gated-config-field.tsx dims the ones its probes say cannot run.
   'stt.elevenlabs.model_id': ['scribe_v2', 'scribe_v1'],
-  'stt.local.model': ['tiny', 'base', 'small', 'medium', 'large-v3', 'turbo'],
+  'stt.local.model': ['tinyasr', 'tiny', 'base', 'small', 'medium', 'large-v3', 'turbo'],
   // Speech-to-text backends — kept in sync with BUILTIN_STT_PROVIDERS in
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'],
@@ -708,7 +708,9 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   },
   memory: {
     memoryEnabled: 'Save durable memories that can help future sessions.',
-    userProfileEnabled: 'Maintain a compact profile of user preferences.'
+    userProfileEnabled: 'Maintain a compact profile of user preferences.',
+    memoryCharLimit: 'What Hermes notes about its work and your setup. Counted in characters.',
+    userCharLimit: 'What Hermes knows about you. Counted in characters.'
   },
   context: {
     engine: 'Strategy for managing long conversations near the context limit.'

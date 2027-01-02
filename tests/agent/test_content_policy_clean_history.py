@@ -53,7 +53,7 @@ def test_refusal_returns_clean_pre_turn_history_despite_a_poisoned_baseline():
 
     verdict = handle_content_policy_refusal(
         _agent(), _refusal_response(), TurnRetryState(), thinking_spinner=None, messages=messages,
-        api_messages=[], api_kwargs={}, active_system_prompt=None, conversation_history=poisoned_history,
+        api_kwargs={}, conversation_history=poisoned_history,
         api_call_count=1, effective_task_id="t", turn_id="u", api_request_id="r", api_start_time=0.0,
         retry_count=0, max_retries=0, current_turn_user_idx=2)
 
@@ -70,7 +70,7 @@ def test_refusal_without_a_turn_index_falls_back_to_the_conversation_history():
     history = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "ok"}]
     verdict = handle_content_policy_refusal(
         _agent(), _refusal_response(), TurnRetryState(), thinking_spinner=None, messages=[],
-        api_messages=[], api_kwargs={}, active_system_prompt=None, conversation_history=history,
+        api_kwargs={}, conversation_history=history,
         api_call_count=1, effective_task_id="t", turn_id="u", api_request_id="r", api_start_time=0.0,
         retry_count=0, max_retries=0)
     assert verdict.action == "return"

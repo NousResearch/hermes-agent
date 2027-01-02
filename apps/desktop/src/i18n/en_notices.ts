@@ -10,7 +10,7 @@ export const enNotices = {
   },
   previewDraft: {
     discardTitle: 'Discard unsaved changes?',
-    discardBody: label => `${label} has edits you haven't saved. Closing the tab throws them away.`,
+    discardBody: label => `${label} has edits you haven't saved. Discarding them can't be undone.`,
     discardConfirm: 'Discard changes'
   },
   butterbar: {

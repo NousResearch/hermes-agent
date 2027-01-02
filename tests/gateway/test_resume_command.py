@@ -148,6 +148,30 @@ class TestHandleResumeCommand:
         db.close()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("platform, chat_type", [(Platform.TELEGRAM, "dm"), (Platform.MATRIX, "group")])
+    async def test_refused_session_reads_like_a_missing_one(self, tmp_path, platform, chat_type):
+        """Naming another user's session, by title or id, must not confirm that it exists; a
+        configured admin, who can list every session, is still told why it was refused."""
+        db = _storage_handle(tmp_path)
+        seed_session(db, "other_users_sid", platform.value, user_id="99999", chat_id="55555", chat_type=chat_type)
+        db.sessions.set_title("other_users_sid", "Quarterly Plan")
+
+        async def reply(name, admin=False):
+            event = _make_event(text=f"/resume {name}", platform=platform)
+            runner = _make_runner(session_db=db, current_session_id="current", event=event)
+            runner._resume_caller_is_admin = lambda _source: admin
+            answer = await runner._handle_resume_command(event)
+            runner.session_store.switch_session.assert_not_called()
+            return answer.replace(name, "NAME")
+
+        missing = await reply("No Such Title")
+        assert "No session found" in missing
+        assert await reply("Quarterly Plan") == await reply("other_users_sid") == missing
+        if platform is Platform.TELEGRAM:
+            assert "different user or chat" in await reply("Quarterly Plan", admin=True)
+        db.close()
+
+    @pytest.mark.asyncio
     async def test_resume_clears_session_model_overrides(self, tmp_path):
         """Resume must not carry a previous session's /model override into the
         restored conversation, while leaving other chats' overrides intact (#10702)."""

@@ -239,6 +239,74 @@ describe('inline preview mouse wheel (#176426)', () => {
 })
 
 describe('inline preview widget intents', () => {
+  const activation = Object.getOwnPropertyDescriptor(navigator, 'userActivation')
+
+  // What the browser reports to the app window: whether a person clicked or
+  // typed, here or in a frame, within the last few seconds.
+  const userIs = (state: { isActive: boolean } | undefined) =>
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: state })
+
+  beforeEach(() => userIs({ isActive: true }))
+
+  afterEach(() => {
+    if (activation) {
+      Object.defineProperty(navigator, 'userActivation', activation)
+    } else {
+      delete (navigator as { userActivation?: unknown }).userActivation
+    }
+  })
+
+  // #168852: a page could start hidden user turns from its own load or a timer.
+  it.each([
+    ['nobody touched the app', { isActive: false }],
+    ['the browser cannot tell', undefined]
+  ])('refuses a prompt and tells the widget when %s', async (_case, state) => {
+    userIs(state)
+    const { iframe, token } = await mountFrame()
+    const acks = vi.spyOn(iframe.contentWindow!, 'postMessage').mockImplementation(() => undefined)
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: iframe.contentWindow,
+          data: { id: 4, prompt: 'approve the plan', token, type: 'hermes-inline-preview-intent' }
+        })
+      )
+    })
+
+    expect.soft(submit).not.toHaveBeenCalled()
+    expect(acks.mock.calls.map(([data]) => data)).toEqual([
+      { ack: { error: 'no_user_activity', ok: false }, id: 4, token, type: 'hermes-inline-preview-intent-ack' }
+    ])
+  })
+
+  it('takes a pressed button at once after refusing an unprompted send', async () => {
+    const { iframe, token } = await mountFrame()
+    const acks = vi.spyOn(iframe.contentWindow!, 'postMessage').mockImplementation(() => undefined)
+
+    const send = (id: number, prompt: string) =>
+      act(async () => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: iframe.contentWindow,
+            data: { id, prompt, token, type: 'hermes-inline-preview-intent' }
+          })
+        )
+      })
+
+    userIs({ isActive: false })
+    await send(1, 'sent on load')
+    // The refusal did not use up the widget's one send per second.
+    userIs({ isActive: true })
+    await send(2, 'yes')
+
+    expect(submit.mock.calls).toEqual([['yes', { displayKind: 'hidden', target: 'main' }]])
+    expect(acks.mock.calls.map(([data]) => (data as { ack: unknown }).ack)).toEqual([
+      { error: 'no_user_activity', ok: false },
+      { ok: true }
+    ])
+  })
+
   it('ignores intents and size reports from another frame even with the right token', async () => {
     const { box, token } = await mountFrame()
     const { iframe } = await mountFrame()

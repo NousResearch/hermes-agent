@@ -31,6 +31,7 @@ import {
   PET_SCALE_DEFAULT,
   PET_SCALE_MAX,
   PET_SCALE_MIN,
+  petChangeRefusal,
   rankedGalleryPets,
   removePet as removePetAction,
   renamePet as renamePetAction,
@@ -63,6 +64,7 @@ export function PetSettings() {
   const [confirmDelete, setConfirmDelete] = useState<GalleryPet | null>(null)
   const [renameTarget, setRenameTarget] = useState<GalleryPet | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const [renameRefusal, setRenameRefusal] = useState<null | string>(null)
   const scale = petInfo.scale ?? PET_SCALE_DEFAULT
 
   useEffect(() => {
@@ -92,6 +94,14 @@ export function PetSettings() {
 
   const saveRename = () => {
     if (!renameTarget || !renameValue.trim()) {
+      return
+    }
+
+    // Refused: the dialog stays, with the typed name and the reason.
+    const refusal = petChangeRefusal()
+    setRenameRefusal(refusal)
+
+    if (refusal) {
       return
     }
 
@@ -213,6 +223,7 @@ export function PetSettings() {
                                   label={copy.rename(pet.displayName)}
                                   onClick={() => {
                                     setRenameValue(pet.displayName)
+                                    setRenameRefusal(null)
                                     setRenameTarget(pet)
                                   }}
                                 />
@@ -305,7 +316,7 @@ export function PetSettings() {
             )
 
             if (!ok) {
-              throw new Error(copy.uninstallFailed(confirmDelete.slug))
+              throw new Error(petChangeRefusal() ?? copy.uninstallFailed(confirmDelete.slug))
             }
 
             triggerHaptic('crisp')
@@ -332,6 +343,11 @@ export function PetSettings() {
             placeholder={copy.renamePlaceholder}
             value={renameValue}
           />
+          {renameRefusal && (
+            <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-red)" role="alert">
+              {renameRefusal}
+            </p>
+          )}
           <DialogFooter>
             <Button onClick={() => setRenameTarget(null)} type="button" variant="ghost">
               {t.common.cancel}

@@ -83,6 +83,28 @@ describe('ResponseLoadingIndicator timer', () => {
     expect(screen.getByText('⏳ waiting on local-model — 30s with no output yet')).toBeTruthy()
   })
 
+  it.each([
+    ['en', "can't reach localhost:11434", 'Press Stop'],
+    ['de', 'localhost:11434 ist nicht erreichbar', 'Stopp']
+  ] as const)('says in %s that the network is what the turn waits for, and how to stop it', (locale, reason, stop) => {
+    $activeSessionId.set('session-a')
+    $turnStartedAt.set(Date.now())
+    setSessionProviderWait(
+      'session-a',
+      "🌐 Waiting for network — can't reach localhost:11434. The turn continues by itself when it's back (up to 360 min); press Esc to stop"
+    )
+    render(
+      <I18nProvider configClient={null} initialLocale={locale}>
+        <ResponseLoadingIndicator />
+      </I18nProvider>
+    )
+
+    const label = screen.getByRole('status').getAttribute('aria-label')
+    expect(label).toContain(reason)
+    expect(label).toContain(stop)
+    expect(screen.getByText(label!)).toBeTruthy()
+  })
+
   it('keeps the ticking timer out of the live region accessibility tree', () => {
     $activeSessionId.set('session-a')
     $turnStartedAt.set(Date.now())

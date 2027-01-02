@@ -631,9 +631,9 @@ def _check_memory_provider(should_fix: bool, f: Finding) -> None:
         check_ok("Built-in memory active", "(no external provider configured — this is fine)")
         return
     from plugins.memory import parked_provider_notice
-    if parked_provider_notice(name):
+    if notice := parked_provider_notice(name):
         check_warn(f"{name} is turned off", "(plugins.disabled lists it, so built-in memory is used)")
-        f.manual_issues.append(f"Memory provider '{name}' is turned off — run: hermes plugins enable {name}")
+        f.manual_issues.append(notice.removeprefix("⚠ "))
         return
     checker, missing_row, missing_issue, label = _MEMORY_PROVIDER_CHECKS.get(name, (None, None, None, name))
     try:
@@ -713,6 +713,20 @@ def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
     for name, path in dashboards:
         check_ok(f"{name} (dashboard): your copy at {path} overrides the built-in copy",
                  "(its load errors show in the dashboard log)")
+
+
+@doctor_check("")  # best-effort: an unreadable install record is the plugins commands' finding
+def _check_enabled_plugins_missing(should_fix: bool, f: Finding) -> None:
+    """Enabled plugins Hermes installed whose folder was deleted: nothing loads, and nothing else says so."""
+    from hermes_cli.plugins_cmd import _discover_all_plugins, _read_install_metadata
+    from hermes_cli.plugins_cmd_listing import missing_enabled_plugins, reinstall_hint
+    missing = missing_enabled_plugins(_discover_all_plugins(), _read_install_metadata())
+    if not missing:
+        return
+    _section("Enabled Plugins With Missing Files")
+    for name, record in missing.items():
+        check_warn(f"{name} will not load", "(its installed files are gone)")
+        f.manual_issues.append(f"Plugin '{name}' is enabled but its files are gone. {reinstall_hint(name, record)}")
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

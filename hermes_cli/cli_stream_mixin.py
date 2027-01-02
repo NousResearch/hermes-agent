@@ -515,14 +515,18 @@ class CLIStreamMixin:
         from agent.latex_macros import math_row_as_unicode
         from agent.markdown_tables import mark_line_breaks
         from hermes_cli.cli_modern_layout import _next_fence
-        is_code, self._stream_fence = _next_fence(line, getattr(self, "_stream_fence", None))
+        fence = getattr(self, "_stream_fence", None)
+        is_code, self._stream_fence = _next_fence(line, fence)
+        self._stream_row_fenced = fence is not None and self._stream_fence == fence  # not a fence line
         return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(math_row_as_unicode(line))
 
     def _emit_answer_line(self, line: str) -> None:
         """Print one source line of the answer: more than one row when it holds ``<br>`` tags."""
         from agent.markdown_tables import unmark_cell_breaks
-        from cli import _strip_markdown_syntax
-        shown = _strip_markdown_syntax(line) if self.final_response_markdown == "strip" else line
+        from cli import _rich_text_from_ansi, _strip_markdown_syntax
+        shown = line
+        if self.final_response_markdown == "strip":  # code keeps every character but escape codes
+            shown = _rich_text_from_ansi(line).plain if self._stream_row_fenced else _strip_markdown_syntax(line)
         for row in unmark_cell_breaks(shown).split("\n"):
             self._emit_stream_line(row, source_row=line)
 
@@ -601,12 +605,13 @@ class CLIStreamMixin:
             blanked = self._drop_stream_preview()
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
+            # Inside a fenced code block nothing is held: table-shaped code stays byte-exact.
             if self._in_stream_table:
                 if looks_like_table_row(line) or is_table_divider(line):
                     self._stream_table_buf.append(line)
                     continue
                 self._flush_stream_table_buf()
-            elif looks_like_table_row(line):
+            elif not self._stream_row_fenced and looks_like_table_row(line):
                 self._stream_table_buf.append(line)
                 self._in_stream_table = True
                 # Nothing prints while a table buffers: repaint once if a preview was just blanked.

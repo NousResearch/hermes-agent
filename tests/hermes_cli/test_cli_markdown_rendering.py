@@ -1,5 +1,7 @@
+import re
 from io import StringIO
 
+import pytest
 from rich.console import Console
 
 from cli import _render_final_assistant_content
@@ -89,3 +91,37 @@ def test_strip_mode_still_strips_boundary_underscore_emphasis():
 
     output = _render_to_text(renderable)
     assert "say hi and bold now" in output
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_code_blocks_print_as_written_and_the_prose_around_them_is_cleaned(monkeypatch, streaming):
+    """In the default display (markdown stripped, prose wrapped) every row of a fenced block reaches
+    the screen as the model wrote it, finished or streamed: two globs, a comment, a table-shaped row,
+    a shorter fence. The prose, its table and a sentence that starts with a code span are cleaned."""
+    import cli as climod
+    from hermes_cli.cli_chat_turn_mixin import print_reply_box
+
+    code = ["# **build** `date`", "", "", "pip install dist/*.whl", "ls dist/*.whl", "def __init__(self, **kw): a**2 + b**2",
+            "| key | __init__ |", "|---|---|", "| a | b |", "```", "$x \\neq y$<br>"]
+    answer = "\n".join(["```x``` is **bold**", "", "````python", *code, "````", "| **k** | v |", "|---|---|", "| long | x |", "",
+                        "~~~", "_raw_", "~~~", "Then **done**"])
+    printed = StringIO()
+    monkeypatch.setattr(climod, "_cprint", lambda row: print(re.sub(r"\x1b\[[\d;]*m", "", row), file=printed))
+    monkeypatch.setattr(climod, "ChatConsole", lambda: Console(width=80, file=printed))
+    cli = climod.HermesCLI.__new__(climod.HermesCLI)
+    cli._modern_layout = cli._answer_wrap_word = True
+    cli.show_reasoning = cli.show_timestamps = False
+    cli.final_response_markdown = "strip"
+    cli._reset_stream_state()
+    if streaming:
+        for start in range(0, len(answer), 5):
+            cli._stream_delta(answer[start:start + 5])
+        cli._flush_stream()
+    else:
+        print_reply_box(cli, answer)
+    rows = [row.rstrip() for row in printed.getvalue().split("\n")]
+
+    start = rows.index(code[0])
+    assert rows[start:start + len(code)] == code
+    assert "x is bold" in rows and "_raw_" in rows and "Then done" in rows
+    assert "| k    | v   |" in rows

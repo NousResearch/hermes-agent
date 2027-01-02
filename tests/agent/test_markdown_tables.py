@@ -220,3 +220,9 @@ def test_multiple_tables_in_one_text():
         assert all(o == offsets[0] for o in offsets), (
             "block did not align:\n" + "\n".join(block)
         )
+
+
+def test_fenced_table_shaped_code_is_left_byte_exact():
+    code = "```text\n| key | __init__ |\n|---|---|\n| a | b |\n```\n"
+    out = realign_markdown_tables(code + "| a | bb |\n|---|---|\n| ccc | d |\n" + code)
+    assert out == code + "| a   | bb  |\n|-----|-----|\n| ccc | d   |\n" + code

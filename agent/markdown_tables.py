@@ -17,8 +17,38 @@ from typing import List
 
 from wcwidth import wcswidth
 
-__all__ = ["cell_rows", "is_table_divider", "looks_like_table_row", "mark_line_breaks", "realign_markdown_tables",
-           "split_cell_lines", "split_table_row", "unmark_cell_breaks"]
+__all__ = ["cell_rows", "is_table_divider", "looks_like_table_row", "mark_line_breaks", "markdown_fence_step",
+           "realign_markdown_tables", "split_cell_lines", "split_table_row", "unmark_cell_breaks"]
+
+
+# A fence line: quote markers and a list item's own marker ("- ```sh") may precede the run.
+_FENCE_LINE_RE = re.compile(r"((?:\s*>)*)\s*([-*+]\s+|\d{1,3}[.)]\s+)?(`{3,}|~{3,})(.*)")
+
+
+# An open code block: its fence, and whether it was opened inside a "> " quote.
+Fence = tuple[str, bool]
+
+
+def markdown_fence_step(line: str, fence: Fence | None) -> tuple[bool, Fence | None]:
+    """Track fenced code blocks one line at a time.
+
+    Returns whether ``line`` is a fence delimiter and the fence open after it (None outside a
+    block). A block closes on a line holding only the same marker character, at least as long,
+    so a shorter fence or ``~~~literal`` inside it is content; a quoted block also ends with its
+    quote. A backtick fence has no backtick in its label: `` ```x``` `` at the start of a sentence
+    is an inline span.
+    """
+    if fence and fence[1] and not line.lstrip().startswith(">"):
+        fence = None
+    match = _FENCE_LINE_RE.match(line)
+    if not match:
+        return False, fence
+    quote, list_item, marker, label = match.groups()
+    if fence is None:
+        opens = marker[0] == "~" or "`" not in label
+        return opens, (marker, bool(quote)) if opens else None
+    closes = marker.startswith(fence[0]) and not list_item and not label.strip()
+    return closes, None if closes else fence
 
 
 _DIVIDER_CELL_RE = re.compile(r"^\s*:?-{3,}:?\s*$")
@@ -28,7 +58,6 @@ _SPACED_PIPE_RE = re.compile(r"(?<=\s)\|(?=\s)")
 _CODE_OR_BR_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<br\s*/?>", re.IGNORECASE)
 # A code span, or real bold: ``**`` beside a word on its outer side (``2**10``) is not a marker.
 _CODE_OR_BOLD_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|(?<![\w*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w*])")
-_FENCE_RUN_RE = re.compile(r"\s*(`{3,}|~{3,})")
 # Stands in for ``<br>`` inside a table row until the row is laid out (a private-use character: a
 # newline would end the row, and a control character would not survive ANSI parsing).
 _CELL_BREAK = "\ue00b"
@@ -212,14 +241,10 @@ def mark_line_breaks(text: str, newline: str = "\n") -> str:
     if "<" not in text:
         return text
     out: list[str] = []
-    fence = ""
+    fence: Fence | None = None
     for line in text.split("\n"):
-        run = _FENCE_RUN_RE.match(line)
-        if run and not fence:
-            fence = run[1]
-        elif run and run[1].startswith(fence) and not line[run.end():].strip():
-            fence = ""  # only a bare run at least as long closes: a shorter one inside is content
-        elif not fence:
+        is_delimiter, fence = markdown_fence_step(line, fence)
+        if not is_delimiter and fence is None:
             mark = _CELL_BREAK if "|" in line else newline
             line = _CODE_OR_BR_RE.sub(lambda m: m[0] if m[1] else mark, line)
         out.append(line)
@@ -366,6 +391,7 @@ def realign_markdown_tables(text: str, available_width: int | None = None, *, li
     """Rewrite every ``| ... |`` + divider block with wcwidth-aware padding.
 
     Non-table lines are returned verbatim, so this is safe on arbitrary prose.
+    Fenced code blocks are left byte-exact, pipe rows included: table-shaped code is code.
     With ``available_width`` (terminal cells), tables wider than that render as
     vertical key-value pairs instead of soft-wrapping mid-cell. Breaks marked by
     ``mark_line_breaks`` become extra rows under their cell; ``line_breaks`` marks *text* here.
@@ -377,8 +403,14 @@ def realign_markdown_tables(text: str, available_width: int | None = None, *, li
     lines = text.split("\n")
     out: list[str] = []
     i, n = 0, len(lines)
+    fence: Fence | None = None
     while i < n:
         line = lines[i]
+        is_delimiter, fence = markdown_fence_step(line, fence)
+        if is_delimiter or fence:
+            out.append(line)
+            i += 1
+            continue
         # A table starts with a header row whose next line is a divider.
         if "|" in line and i + 1 < n and is_table_divider(lines[i + 1]):
             header = split_table_row(line)

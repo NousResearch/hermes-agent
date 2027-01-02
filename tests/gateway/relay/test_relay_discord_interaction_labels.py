@@ -189,6 +189,31 @@ async def test_slash_between_messages_keeps_one_pinned_prompt(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw", ["{bad", '["only"]', '"ab"', '{"name": "ops", "topic": "alerts"}', '[1, null]', ""])
+async def test_unreadable_chat_labels_are_retried_on_the_next_interaction(tmp_path, raw):
+    store = SessionStore(tmp_path, GatewayConfig())
+    adapter, _stub = _adapter(platform="discord")
+    adapter.set_session_store(store)
+    # Introduce the sender in another chat so ch1 still has to read its stored labels.
+    adapter.handle_message = AsyncMock()
+    await adapter._on_inbound(_message({"chat_id": "ch2", "chat_type": "group"}))
+
+    chat = (Platform.DISCORD, "g1", "ch1")
+    store._routing_persistence.state_meta.set(store._chat_labels_meta_key(*chat), raw)
+    with pytest.raises(LookupError):
+        store.chat_labels(*chat)
+
+    member = {"user": {"id": "u1", "username": "ben"}}
+    first = (await _slash(adapter, member=member)).source
+    assert (first.chat_name, first.chat_topic) == (None, None)
+
+    source = _message({"chat_id": "ch1", "chat_type": "group"}).source
+    assert store.record_chat_labels(source)
+    second = (await _slash(adapter, member=member)).source
+    assert (second.chat_name, second.chat_topic) == (source.chat_name, source.chat_topic)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("member, expected", [
     ({"nick": "Benny", "user": {"id": "u1", "username": "ben", "global_name": "Ben D"}}, "Benny"),
     ({"user": {"id": "u1", "username": "ben", "global_name": "Ben D"}}, "Ben D"),

@@ -1104,6 +1104,7 @@ def test_an_ordinary_distribution_may_use_revision_and_subdir_for_its_own_notes(
 
 
 _REF = "a" * 40
+_BARE_PLUGIN = "plugins: [{name: studio}]"
 
 
 @pytest.mark.parametrize("authored", [
@@ -1115,7 +1116,7 @@ _REF = "a" * 40
     "distribution_owned: [SOUL.md, config.yaml, [skills], {cron: jobs.json}]",
     "mcp_servers: [github]",
     "mcp_servers: [{name: news, url: 'http://example.org', token: x}]",
-    "plugins: [{name: studio}]",
+    _BARE_PLUGIN,
     f"plugins: [{{name: studio, ref: {_REF}}}, export]",
     "plugins: {studio: main}",
     "plugins: studio",
@@ -1169,7 +1170,9 @@ def test_a_distribution_from_outside_the_catalog_installs_and_updates_as_before(
 
     # The same file is refused as a catalog package, whether the caller or the file says it is one.
     staging = profile_env / "stage"
-    with pytest.raises(pd.DistributionManifestError):
+    # A bare plugin name is a valid catalog declaration, so there it needs review instead.
+    refusal = pd.PluginReviewRequired if authored == _BARE_PLUGIN else pd.DistributionManifestError
+    with pytest.raises(refusal):
         pd.stage_distribution(package, target_dir=staging, catalog_id="notes", source="bundled:notes",
                               revision="1.1.0")
     assert not (staging / "SOUL.md").exists()

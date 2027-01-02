@@ -20,9 +20,10 @@ from hermes_cli import agent_catalog, config_backend, profiles
 from hermes_cli import profile_distribution as dist
 from hermes_cli.agent_catalog import AgentCatalogEntry
 from hermes_cli.config_effective import load_user_config_effective
+from hermes_cli.distribution_manifest import reviewed_plugin
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.marketplace import install, lifecycle, ownership
-from hermes_cli.marketplace.dependencies import Dependency, inspect_dependencies
+from hermes_cli.marketplace.dependencies import Dependency, inspect_declared
 from hermes_cli.marketplace.lifecycle import LifecycleError, StalePreview
 from hermes_cli.plugins_cmd import PluginOperationError
 from hermes_cli.profiles_run_elsewhere import profile_exists_here
@@ -70,6 +71,8 @@ def _stage(entry: AgentCatalogEntry, name: str, stage: Path) -> dist.InstallPlan
         load_user_config_effective(allow_backup=False)
     try:
         plan = install.stage_market_entry(entry, name=name, target_dir=stage)
+    except dist.NewerHermesRequired:
+        raise
     except (ValueError, PluginOperationError):
         raise LifecycleError("Cannot stage the reviewed agent release.") from None
     # Check what lifecycle will actually consume, not just the returned plan.
@@ -86,8 +89,8 @@ def _stage(entry: AgentCatalogEntry, name: str, stage: Path) -> dist.InstallPlan
         != (name, entry.name, entry.version)
         or (manifest.source, manifest.revision, manifest.subdir)
         != (source, revision, subdir)
-        or [p.model_dump() for p in manifest.plugins]
-        != [p.model_dump(include={"name", "ref", "required"}) for p in entry.plugins]
+        or [reviewed_plugin(p) for p in manifest.plugins]
+        != [reviewed_plugin(p) for p in entry.plugins]
     ):
         raise StalePreview("The staged agent does not match its catalog review.")
     return plan
@@ -108,6 +111,8 @@ def _profile_scope(key: str, name: str) -> Generator[Path, None, None]:
         raise LifecycleError(
             "Cannot verify the installed or available agent version."
         ) from None
+    except dist.NewerHermesRequired:
+        raise
     except (OSError, dist.DistributionError):
         raise LifecycleError(
             "Could not complete the agent update. Refresh before retrying."
@@ -124,6 +129,7 @@ def _newer_release(key: str, installed: str) -> AgentCatalogEntry | None:
         or Version(entry.version) <= Version(installed)
     ):
         return None
+    entry.require_supported()
     return entry
 
 
@@ -167,16 +173,14 @@ def _candidate(
                 raise LifecycleError(
                     "Cannot verify the installed distribution without its receipt."
                 )
-            plugins = inspect_dependencies(
-                [p.model_dump() for p in plan.manifest.plugins], profile=name
-            )
+            plugins = inspect_declared(plan.manifest.plugins, profile=name)
             needs_env = _new_env(home, plan.manifest)
             yield _Candidate(home, plan, preview, entry.tier, plugins, needs_env)
 
 
 def _new_env(home: Path, manifest: dist.DistributionManifest) -> tuple[str, ...]:
     try:
-        current = dist.read_manifest(home, catalog=True)
+        current = dist.read_manifest(home, catalog=True, installed=True)
     except dist.DistributionError:  # edited locally: every required key is worth naming
         current = None
     known = {var.name for var in current.env_requires if var.required} if current else set()

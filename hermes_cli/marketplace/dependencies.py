@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Collection, Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -114,7 +115,16 @@ class Dependency:
         return {**asdict(self), "ready": self.ready, "action": self.action}
 
 
-def _declarations(plugins: list[dict], profile: str) -> list[Dependency]:
+def is_unsupported(row: dict) -> bool:
+    """Whether a reported row is one :func:`inspect_dependencies` left unresolved on purpose: it has a
+    title but no commit. The catalog gives a row both or neither."""
+    unresolved = bool(row.get("title")) and not row.get("ref")
+    return unresolved and row.get("status") in ("incompatible", "recalled")
+
+
+def _declarations(
+    plugins: list[dict], profile: str, unsupported: Collection[str] = ()
+) -> list[Dependency]:
     if not isinstance(plugins, list):
         raise plugin_packs.PackError("Agent plugins must be a list.")
     rows = []
@@ -123,13 +133,10 @@ def _declarations(plugins: list[dict], profile: str) -> list[Dependency]:
         label = f"agent plugin #{i + 1}"
         if not isinstance(item, dict) or item.keys() - {"name", "ref", "required"}:
             raise plugin_packs.PackError(
-                f"Invalid {label}: expected name, ref and optional required."
+                f"Invalid {label}: expected name and optional required."
             )
-        name, ref, required = (
-            item.get("name"),
-            item.get("ref"),
-            item.get("required", True),
-        )
+        # An older manifest's ``ref`` is read and ignored: the plugin catalog decides the commit.
+        name, required = item.get("name"), item.get("required", True)
         if (
             not isinstance(name, str)
             or not catalog._NAME_RE.fullmatch(name)
@@ -138,20 +145,14 @@ def _declarations(plugins: list[dict], profile: str) -> list[Dependency]:
             raise plugin_packs.PackError(
                 f"Invalid or duplicate catalog name for {label}."
             )
-        if (
-            not isinstance(required, bool)
-            or not isinstance(ref, str)
-            or ref != ref.strip()
-        ):
-            raise plugin_packs.PackError(f"Invalid required flag or ref for {label}.")
-        try:
-            pin = plugin_packs._parse_pack_entry(item, label)
-        except plugin_packs.PackError:
-            # Pack diagnostics include the rejected input; never echo a supplied value.
-            raise plugin_packs.PackError(
-                f"Expected an exact commit SHA for {label}."
-            ) from None
-        rows.append(Dependency(profile, name, pin.ref, required))
+        if not isinstance(required, bool):
+            raise plugin_packs.PackError(f"Invalid required flag for {label}.")
+        if name in unsupported:
+            rows.append(
+                Dependency(profile, name, "", required, "incompatible", title=name)
+            )
+        else:
+            rows.append(Dependency(profile, name, "", required))
         seen.add(name)
     return rows
 
@@ -183,16 +184,13 @@ def _admit(
         row,
         title=entry.title or entry.name,
         tier=entry.tier,
+        ref=entry.sha,
         catalog_ref=entry.sha,
         description=entry.description,
         requires_hermes=entry.requires_hermes,
         platforms=tuple(entry.platforms),
         known_issues=tuple(entry.known_issues),
     )
-    try:
-        plugins_cmd_catalog.refuse_incompatible_catalog_entry(entry)
-    except plugins_cmd.PluginOperationError:
-        return replace(row, status="incompatible")
     url, subdir = plugins_cmd._resolve_git_url(entry.install_identifier)
     if (
         not catalog.is_https_url(url)
@@ -203,6 +201,15 @@ def _admit(
     ):
         return row
     caps = entry.capabilities
+    try:
+        plugins_cmd_catalog.refuse_incompatible_catalog_entry(entry)
+    except plugins_cmd.PluginOperationError:
+        # Only an earlier installed release can still count. It needs the source and the keys.
+        return replace(
+            _with_env(row, caps.requires_env),
+            status="incompatible",
+            identifier=entry.install_identifier,
+        )
     return replace(
         _with_env(row, caps.requires_env),
         status="preview",
@@ -221,6 +228,7 @@ def _catalog_block(record: dict) -> dict:
     return {
         "name": record.get("catalog_name"),
         "sha": record.get("revision"),
+        "pin": record.get("revision"),
         "repo": str(record.get("source") or "").partition("#")[0],
     }
 
@@ -280,13 +288,13 @@ def _installed(row: Dependency, tree: Path, record: dict, cfg: dict) -> Dependen
         or block.get("sha") != row.installed_ref
     ):
         return replace(row, status="conflict")
-    # The agent's own ref, or the release the plugin catalog has reviewed since (the user
-    # updated the plugin). Any other commit was reviewed for neither.
-    if not any(
-        plugins_cmd_catalog.at_catalog_pin(block, pin)
-        for pin in (row.ref, row.catalog_ref)
-    ):
+    # The installer records ``pin`` only for a commit the catalog had reviewed, so an earlier release
+    # still counts. One picked by hand with ``--ref`` does not, unless the catalog is there now.
+    current = plugins_cmd_catalog.at_catalog_pin(block, row.catalog_ref)
+    if not current and not catalog._SHA_RE.fullmatch(str(block.get("pin") or "")):
         return replace(row, status="version_conflict")
+    if current and row.status == "incompatible":
+        return row
     key = tree.name
     actual = plugins_cmd_install._installed_revision_for_consent(tree, key)
     if not catalog._SHA_RE.fullmatch(actual):
@@ -304,6 +312,9 @@ def _installed(row: Dependency, tree: Path, record: dict, cfg: dict) -> Dependen
     env = manifest.get("requires_env") or []
     if not isinstance(env, list):
         return replace(row, status="unverified")
+    if not current and manifest.get("requires_env") is not None:
+        # An earlier release answers for its own keys, even none. Some name them only in the catalog.
+        row = replace(row, requires_env=())
     row = _with_env(row, [v.get("name") if isinstance(v, dict) else v for v in env])
     status: Status = (
         "disabled" if not row.enabled else "needs_consent" if pending else "ready"
@@ -361,9 +372,28 @@ def _resolve(
     for candidate in (key, source, repo):
         if hit := catalog.match_removed(candidate, removed):
             return replace(row, status="recalled", removed_reason=hit.reason or "")
-    if row.status != "missing":
+    if row.status not in ("missing", "incompatible") or not row.ref:
         return row
     return _installed(row, tree, record, cfg)
+
+
+def _unsupported_state(
+    row: Dependency,
+    root: Path,
+    records: dict,
+    trees: dict,
+    cfg: dict,
+    removed: list[catalog.RemovedEntry],
+) -> Dependency:
+    """What a profile has of a plugin whose entry is not fully read. Never looked up in the catalog, so
+    it gets no commit and no action."""
+    if hit := catalog.match_removed(row.name, removed):
+        row = replace(row, status="recalled", removed_reason=hit.reason or "")
+    try:
+        found = _resolve(row, root, records, trees, cfg, removed)
+    except _READ_ERRORS:
+        return row
+    return row if found.status == "conflict" else found
 
 
 _READ_ERRORS = (
@@ -391,12 +421,23 @@ def _inspect_rows(
         trees = installed_trees(root)
     result = []
     for original in rows:
+        if original.status == "incompatible":
+            result.append(
+                original
+                if catalog_only
+                else _unsupported_state(original, root, records, trees, cfg, removed)
+            )
+            continue
         try:
             row = _admit(original, entries, removed)
+            refused = row.status == "incompatible"
             if not catalog_only:
                 if row.status == "preview":
                     row = replace(row, status="missing")
                 row = _resolve(row, root, records, trees, cfg, removed)
+            if refused and row.status not in ("ready", "disabled", "needs_consent"):
+                row = replace(row, requires_env=())
+            if not catalog_only:
                 if row.requires_env:
                     missing = tuple(
                         n for n in row.requires_env if not (get_secret(n) or "").strip()
@@ -415,17 +456,22 @@ def _inspect_rows(
 
 
 def inspect_dependencies(
-    plugins: list[dict], *, profile: str, catalog_only: bool = False
+    plugins: list[dict],
+    *,
+    profile: str,
+    catalog_only: bool = False,
+    unsupported: Collection[str] = (),
 ) -> list[Dependency]:
     """Inspect one live local agent, in declaration order. Call off the event loop.
 
     Before Add, use catalog_only=True with the browsing profile for public catalog
     metadata only. Never present that profile's setup or installs as the new agent's.
     As in Plugins, reads may refresh the public catalog cache. No plugin import,
-    secret-source execution or connection test.
+    secret-source execution or connection test. Names in ``unsupported`` are reported
+    as incompatible or recalled and never looked up in the catalog.
     """
     profile = normalize_profile_name(profile)
-    rows = _declarations(plugins, profile)
+    rows = _declarations(plugins, profile, unsupported)
     if not rows:
         return []
     home = get_profile_dir(profile)
@@ -448,6 +494,16 @@ def inspect_dependencies(
         return rows  # Corrupt or unavailable state is never an invitation to install.
 
 
+def inspect_declared(plugins: Iterable[Any], *, profile: str) -> list[Dependency]:
+    """:func:`inspect_dependencies` for the plugins a parsed manifest declares."""
+    plugins = list(plugins)
+    return inspect_dependencies(
+        [p.model_dump(include={"name", "ref", "required"}) for p in plugins],
+        profile=profile,
+        unsupported={p.name for p in plugins if p.unsupported},
+    )
+
+
 def _reread(reviewed: Dependency, profile: str) -> Dependency:
     if (
         normalize_profile_name(profile) != reviewed.profile
@@ -456,12 +512,9 @@ def _reread(reviewed: Dependency, profile: str) -> Dependency:
         raise ReviewChanged(
             "Inspect the target agent before reviewing its dependencies."
         )
-    declaration = {
-        "name": reviewed.name,
-        "ref": reviewed.ref,
-        "required": reviewed.required,
-    }
-    return inspect_dependencies([declaration], profile=profile)[0]
+    declaration = {"name": reviewed.name, "required": reviewed.required}
+    unsupported = {reviewed.name} if is_unsupported(asdict(reviewed)) else ()
+    return inspect_dependencies([declaration], profile=profile, unsupported=unsupported)[0]
 
 
 def prepare_dependency(reviewed: Dependency, *, profile: str) -> Dependency:

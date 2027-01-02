@@ -56,9 +56,9 @@ Presence in this directory **is** the trust signal. The rules that keep it meani
     keeps it on. Only an `official` agent that ships with Hermes keeps it running by itself. A routine that lists no skills counts as using all of them.
 13. **Approvals are respected.** Instructions, skills and scripts never tell Hermes or the user to skip
     approvals, turn off guards or run unattended with them off.
-14. **Plugins come from the plugin catalog.** An agent names a listed plugin and the exact commit reviewed
-    there. It never ships plugin code, another repository or permission grants. The user still reviews and
-    approves each plugin.
+14. **Plugins come from the plugin catalog.** An agent names a listed plugin and gets the catalog's current
+    version. It never pins a plugin commit or ships plugin code, another repository or permission grants. The
+    user still reviews and approves each plugin.
 15. **Risky behavior is disclosed.** The PR says what data the agent reads, keeps or sends, which outside
     services it contacts, and what its scripts do. Usage reporting is opt-in.
 16. **Only files a person can read.** UTF-8 text, and whole images, fonts, audio and PDF that match their
@@ -134,13 +134,16 @@ instructions: How to start.
 starters: [{label: "...", prompt: "..."}]
 playbooks: [{name: "...", title: "...", description: "..."}]
 routines: [{id: "...", name: "...", description: "...", schedule: "0 9 * * 1", deliver: inbox}]
-plugins: [{name: accent-picker, ref: "<sha in plugin-catalog/accent-picker.yaml>", required: false}]
+plugins: [{name: accent-picker, required: false}]   # required is true when left out
 connectors: [{slug: "...", name: "...", description: "...", required: false}]
 mcp_servers: [{name: "...", description: "...", url: "https://...", required: false}]
 env_requires: [{name: SOME_KEY, description: "...", required: true}]
 ```
 
 `playbooks` is the list of the agent's skills. The agent's page shows it as **Skills**.
+
+`plugins` names entries in `plugin-catalog/`. An agent gets the catalog's current version of each, so a `ref` on
+a plugin fails validation.
 
 `deliver` is `inbox` or `local`, and `local` when it is left out. Use `inbox`, so the user sees the result; `local` keeps
 it only in the run history. A routine that depends on something the user has to choose starts its prompt with a
@@ -179,6 +182,27 @@ An agent built from somebody else's work is theirs, however much was rewritten.
 
 Copy the [listing template](../apps/docs/agent-marketplace-example/palette-notes.yaml.in) to start.
 
+## Format version
+
+`manifest_version` is an optional whole number at the top of `distribution.yaml` and of the listing. Leaving it
+out means `1`, the current format. **Authors: leave it out for now.** The checks fail on a number they do not
+support and on any field they do not know.
+
+**For maintainers.** An older Hermes that meets a higher number keeps the card in the catalog and asks the user
+to update Hermes. It reads only `name`, `title`, `description`, `maintainer`, `tier`, `category`, `version`,
+`repo`, `sha`, `subdir`, `bundled`, `tags` and `image`, so keep those fields as they are. An agent that is
+already installed keeps working there, with its plugins shown as unavailable. For that, also keep `source`,
+`distribution_owned`, `catalog_id`, `revision` and `installed_at` in `distribution.yaml` as they are.
+
+- Raise `manifest_version` for any change that affects what is installed, run, sent or permitted. Raise
+  `SUPPORTED_MANIFEST_VERSION` in `hermes_cli/distribution_manifest.py`, `scripts/agent_catalog_manifest.py`
+  and Desktop's `gateway-support.ts` with it.
+- A field directly under `marketplace`, or at the top of the listing, may be added without raising it only when
+  it affects display. An older Hermes ignores that field and keeps it on disk.
+- A new field in a plugin entry makes an older Hermes skip that plugin when the entry says `required: false`.
+  Otherwise it asks for an update. A new field in `mcp_servers`, `connectors`, `env_requires` or a routine, and
+  a new toolset, also make it ask for an update. The listing then stays in the catalog with the same basic card.
+
 ## Check it
 
 ```sh
@@ -205,9 +229,8 @@ commits. Keep skill names and routine IDs, so people keep their edits and choice
 People see the old and new text of each routine you change, and which files it uses changed. If the agent moves to another repository or folder,
 they are shown both and asked to accept the new one, and its routines are paused.
 
-An agent keeps the plugin `ref` it was reviewed with. When a plugin gets a new pin in `plugin-catalog/`, the
-agents that use it keep working and need no PR. When you do update your agent, move each `ref` to the plugin's
-current `sha`; CI asks for it.
+When a plugin gets a new pin in `plugin-catalog/`, the agents that use it need no PR. New installs get the
+catalog's current version, and a plugin someone already installed from the catalog keeps counting as set up.
 
 ## removed.yaml: the blocklist
 

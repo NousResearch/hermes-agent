@@ -1,5 +1,5 @@
 # Copy outside the package to agent-catalog/palette-notes.yaml.
-# Replace the three bracketed fields. The agent commit is NOT the plugin ref.
+# Replace the three bracketed fields.
 name: palette-notes
 version: "1.0.0"
 description: "Turn color choices into a design note and flag decisions still open this week."
@@ -10,7 +10,6 @@ subdir: agents/palette-notes
 sha: "<reviewed-agent-commit>"
 plugins:
   - name: accent-picker
-    ref: "1b6b4148f3c6d11617caa9bca7b5ad634cba7df6"
     required: false
 title: Palette Notes
 category: design

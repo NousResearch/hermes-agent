@@ -101,8 +101,8 @@ export async function inspectAppPackPlugin(
   }
   const { repo, subdir, tier, summary } = lookup.entry
   const pinned = ref.toLowerCase()
-  // Like a plugin pack, the agent installs its own ref. Off the current pin the backend reads and
-  // scans that exact commit as it does any `--ref` install.
+  // Only an older backend reports a ref off the current pin. It reads and scans that exact
+  // commit as it does any `--ref` install.
   const current = catalogRef.toLowerCase() === pinned
   const identifier = subdir ? `${repo}#${subdir}` : repo
   if (identifier !== expectedIdentifier) {

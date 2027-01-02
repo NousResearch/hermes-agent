@@ -436,3 +436,21 @@ it('does not synthesize foreign-connection agents from sessions in a pinned rela
     window.history.replaceState(null, '', '/')
   }
 })
+
+it.each([
+  ['hides cached chats of a local agent removed from Light', { localAgent: {} }, false],
+  ['keeps chats of the local machine elsewhere', {}, true]
+])('%s', (_name, bridge, shown) => {
+  vi.stubGlobal('hermesDesktop', bridge)
+  $apiRequestScope.set({ connectionId: 'office', profile: 'default' })
+  $connectionsRegistry.set({
+    connections: [{ id: 'office', kind: 'remote', label: 'Office' }],
+    primary: 'office'
+  } as unknown as typeof $connectionsRegistry.value)
+  const rows = [makeSessionInfo({ connection_id: 'local', id: 'cached', profile: 'default' })]
+
+  const { result } = renderHook(() => useSimplifiedAgents(rows))
+
+  expect(result.current.agents.some(agent => agent.connectionId === 'local')).toBe(shown)
+  vi.unstubAllGlobals()
+})

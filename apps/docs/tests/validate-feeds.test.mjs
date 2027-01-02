@@ -17,7 +17,7 @@ const plugins = [
 const desk = () => ({
   name: 'desk', bundled: true, category: 'work', tier: 'official',
   title: 'Desk', description: 'Prepare digests', maintainer: 'Acme', toolsets: ['web'],
-  plugins: plugins.map(({ name, sha }, i) => ({ name, ref: sha, required: i === 0 })),
+  plugins: plugins.map(({ name }, i) => ({ name, required: i === 0 })),
   routines: [{ id: 'digest', name: 'Digest', schedule: 'every 1d', deliver: 'inbox' }],
   starters: [{ label: 'Read', prompt: 'Show my latest digest.' }],
 });
@@ -109,14 +109,14 @@ const validFeeds = () => ({
   'plugin-catalog.json': { source_commit: 'c'.repeat(40), entries: plugins.map(({ name, repo, sha }) => ({ name, repo, sha })), removed: [{ name: 'gone' }] },
   'plugin-stars.json': { fetched_at: fetchedAt, stars: { 'acme/alpha': 3 } },
   'agents.json': [
-    { ...desk(), requiresHermes: '', avatarPath: '/docs/api/agent-art/desk.webp' },
+    { ...desk(), manifestVersion: 2, requiresHermes: '', avatarPath: '/docs/api/agent-art/desk.webp' },
     { ...remote, bundled: false, avatarPath: '', plugins: [] },
   ],
   'agents-meta.json': {
     generatedAt: fetchedAt, total: 2, byTier: { official: 1, verified: 0, community: 1 },
     byCategory: { work: 1, research: 1 }, removedCount: 0,
   },
-  'agent-catalog.json': { generated_at: fetchedAt, entries: [{ ...desk(), requires_hermes: '' }, { ...remote }], removed: [] },
+  'agent-catalog.json': { generated_at: fetchedAt, entries: [{ ...desk(), manifest_version: 2, requires_hermes: '' }, { ...remote }], removed: [] },
   'automation-blueprints-index.json': [{ key: 'digest', title: 'Digest', command: '/jobs add digest', appUrl: 'hermes://x' }],
   'model-catalog.json': { version: 1, providers: { openrouter: { models: [{ id: 'org/model' }] } } },
   'revoked-skills.json': JSON.parse(readFileSync(shippedRevocations, 'utf8')),
@@ -174,6 +174,7 @@ const corruptions = {
   'mismatched agent counts': (f) => { f['agents-meta.json'].byCategory.work = 0; },
   'an agent without its matching pin': (f) => { f['agent-catalog.json'].entries[1].sha = 'e'.repeat(40); },
   'missing preview text': (f) => { delete f['agent-catalog.json'].entries[0].title; },
+  'a different format version': (f) => { f['agents.json'][0].manifestVersion = 3; },
   'a different version requirement': (f) => { f['agents.json'][0].requiresHermes = '>=2'; },
   'an inline credential instead of a reference': (f) => {
     f['agents.json'][0].mcpServers = [{ name: 'chat', headers: { Authorization: 'not a reference' } }];
@@ -182,7 +183,10 @@ const corruptions = {
     f['agent-catalog.json'].removed.push({ name: 'desk' });
     f['agents-meta.json'].removedCount = 1;
   },
-  'a gallery-only pin': (f) => { delete f['agent-catalog.json'].entries[0].plugins; },
+  'a gallery-only dependency': (f) => { f['agents.json'][1].plugins = [{ name: 'alpha', required: true }]; },
+  'a plugin ref on an agent': (f) => {
+    for (const entry of [f['agents.json'][0], f['agent-catalog.json'].entries[0]]) entry.plugins[2].ref = plugins[2].sha;
+  },
   'a plugin omitted from the published gallery': (f) => {
     f['plugins.json'] = plugins.slice(0, 2);
     const meta = f['plugins-meta.json'];
@@ -240,7 +244,7 @@ test('validateFeeds accepts a consistent feed set and rejects each inconsistency
   }));
   // The plugin catalog may have reviewed a newer commit since the agent was listed.
   validateFeeds(writeFeeds(t, f => {
-    for (const entry of [f['agents.json'][0], f['agent-catalog.json'].entries[0]]) entry.plugins[2].ref = 'a'.repeat(40);
+    for (const entry of [f['plugins.json'][2], f['plugin-catalog.json'].entries[2]]) entry.sha = 'a'.repeat(40);
   }));
   await t.test('a listing skipped from both feeds', () => {
     assert.throws(() => validateFeeds(dir, ['desk', 'beta', 'skipped']), /agent-catalog/);

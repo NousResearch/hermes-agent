@@ -452,7 +452,7 @@ separate skill with a different name stays separate. Check any customized
 routine prompt and schedule again before resuming it.
 
 Don’t use a forced install to replace a Market agent. For a Market update,
-compare the new agent and plugin pins, access requests
+compare the new agent pin and plugins, access requests
 and costs against the version you reviewed. A conflict marked as preserved
 means your local edit remains in use, not that the new version of that file
 was applied. If a plugin was removed from the plugin catalog,
@@ -547,9 +547,9 @@ steps. For a reviewed listing:
 2. In `distribution.yaml`, put starter instructions, prompts, skill
    summaries (the `playbooks` field) and routine summaries under
    `marketplace`. Keep setup declarations at the top
-   level. A plugin entry names a reviewed catalog plugin, pins its exact
-   `sha` as `ref` and says whether it’s `required`. Use `false` for an optional
-   enhancement like Accent Picker. Never bundle plugin code, account data or
+   level. A plugin entry names a reviewed catalog plugin and says whether
+   it’s `required`. The agent gets the catalog’s current version of it. Use
+   `false` for an optional enhancement like Accent Picker. Never bundle plugin code, account data or
    grant settings. Put the routine prompt and schedule in `cron/jobs.json`;
    use only its stable `id` and a `description` in `marketplace.routines`.
 3. Test the package from its local directory. Publish your reviewed package

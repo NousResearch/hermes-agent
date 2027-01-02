@@ -61,6 +61,30 @@ def complete(plan, movement_baseline, monkeypatch):
     return request
 
 
+@pytest.mark.parametrize("no_move", [True, False])
+@pytest.mark.parametrize("unreadable", [True, False])
+def test_release_completion_requires_fresh_exact_head(checkout, monkeypatch, no_move, unreadable):
+    root, selected, descendant = checkout
+    plan = prepare(root)
+    assert git(root, "rev-parse", "HEAD") == descendant
+    stops = []
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    monkeypatch.setattr(update_cmd, "_complete_source_update", lambda *_: pytest.fail("completed off target"))
+    monkeypatch.setattr(update_cmd, "_verify_head_after_pull", lambda *a, **kw: selected)
+    if unreadable:
+        monkeypatch.setattr(update_cmd, "_capture_head_sha", lambda *_: None)
+    request = {"expected_sha": selected}
+    with pytest.raises(SystemExit):
+        if no_move:
+            update_cmd._finish_already_up_to_date(
+                ["git"], "main", "main", plan, gw_input_fn=None, completion_request=request)
+        else:
+            update_cmd._apply_pulled_update(
+                ["git"], "main", selected, plan, _windows_gateway_resume=None, completion_request=request)
+    assert stops == ["head_moved"]
+    assert request["expected_sha"] == selected
+
+
 def test_existing_main_counts_from_running_detached_code(checkout):
     root, old, tip = checkout
     plan = prepare(root)

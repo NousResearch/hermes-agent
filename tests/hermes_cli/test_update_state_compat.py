@@ -939,22 +939,26 @@ def test_local_landing_refusal_fails_closed_on_ancestry_and_subprocess_errors(tm
     assert "cannot verify" in capsys.readouterr().out
 
 
-def test_in_place_merge_verifies_prospective_merge_tree_before_arming(profile_env, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("local_branch", ["custom", "main"])
+def test_in_place_merge_verifies_prospective_merge_tree_before_arming(
+        profile_env, tmp_path, monkeypatch, capsys, local_branch):
     repo = _init_repo(tmp_path / "repo")
     _write_compat_tree(repo)
     (repo / "note.txt").write_text("base\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "custom")
+    _git(repo, "branch", "upstream")
+    if local_branch != "main":
+        _git(repo, "checkout", "-q", "-b", local_branch)
     _write_compat_tree(repo, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
-    _git(repo, "commit", "-am", "custom drops viewer_close")
-    custom_sha = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-q", "main")
+    _git(repo, "commit", "-am", "local drops viewer_close")
+    local_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "upstream")
     (repo / "note.txt").write_text("origin change\n", encoding="utf-8")
     _git(repo, "commit", "-am", "origin compatible")
     origin_sha = _git(repo, "rev-parse", "HEAD")
     _git(repo, "update-ref", "refs/remotes/origin/main", origin_sha)
-    _git(repo, "checkout", "-q", "custom")
+    _git(repo, "checkout", "-q", local_branch)
 
     _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
@@ -968,32 +972,32 @@ def test_in_place_merge_verifies_prospective_merge_tree_before_arming(profile_en
         update_cmd._pull_updates(
             ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
             discard_local_changes=False, keep_stash=False, target_ref="origin/main",
-            in_place_update=True, expected_sha=origin_sha,
+            in_place_update=local_branch != "main", expected_sha=origin_sha,
         )
     assert stopped.value.code == 1
     assert stops == ["incompatible_saved_state"]
     assert armed == []
-    assert _git(repo, "rev-parse", "HEAD") == custom_sha
+    assert _git(repo, "rev-parse", "HEAD") == local_sha
     assert "viewer_close" in capsys.readouterr().out
 
     # Conflict touching session_rules/state_compat.py fails closed as state_compat_unverified before arming.
-    _git(repo, "checkout", "-q", "main")
+    _git(repo, "checkout", "-q", "upstream")
     _write_compat_tree(repo, schema_version=35, features=STATE_FEATURES | {"extra_feat"})
     _git(repo, "commit", "-am", "origin edits state_compat")
     origin_conflict = _git(repo, "rev-parse", "HEAD")
     _git(repo, "update-ref", "refs/remotes/origin/main", origin_conflict)
-    _git(repo, "checkout", "-q", "custom")
+    _git(repo, "checkout", "-q", local_branch)
     stops.clear()
     with pytest.raises(SystemExit) as conflict_exit:
         update_cmd._pull_updates(
             ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
             discard_local_changes=False, keep_stash=False, target_ref="origin/main",
-            in_place_update=True, expected_sha=origin_conflict,
+            in_place_update=local_branch != "main", expected_sha=origin_conflict,
         )
     assert conflict_exit.value.code == 1
     assert stops == ["state_compat_unverified"]
     assert armed == []
-    assert _git(repo, "rev-parse", "HEAD") == custom_sha
+    assert _git(repo, "rev-parse", "HEAD") == local_sha
 
     # merge-tree error (e.g. rc=128 / unsupported git or corrupt object) also fails closed before arming.
     from hermes_cli import update_cmd_git
@@ -1011,7 +1015,7 @@ def test_in_place_merge_verifies_prospective_merge_tree_before_arming(profile_en
             update_cmd._pull_updates(
                 ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
                 discard_local_changes=False, keep_stash=False, target_ref="origin/main",
-                in_place_update=True, expected_sha=origin_conflict,
+                in_place_update=local_branch != "main", expected_sha=origin_conflict,
             )
     assert err_exit.value.code == 1
     assert stops == ["state_compat_unverified"]

@@ -68,8 +68,28 @@ def _git_stdout(git_cmd, args, cwd, **kw) -> Optional[str]:
     return None
 
 
+def _merge_in_progress(git_cmd) -> bool:
+    """Only a missing worktree marker and Git's negative probe establish absence."""
+    from hermes_cli.update_cmd import _git_run, _m
+
+    root = _m().PROJECT_ROOT
+    path = _git_run(git_cmd, ["rev-parse", "--git-path", "MERGE_HEAD"], cwd=root)
+    name = (path.stdout or "").rstrip("\r\n")
+    if path.returncode or not name:
+        raise OSError(path.stderr or "cannot locate MERGE_HEAD")
+    try:
+        (root / name).lstat()
+    except FileNotFoundError:
+        probe = _git_run(git_cmd, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+        if probe.returncode == 1:
+            return False
+        raise OSError(probe.stderr or "cannot verify absence of MERGE_HEAD")
+    return True  # Even a malformed file or a dangling symlink is a live marker.
+
+
 def _prune_orphan_rescue_refs(
-    git_cmd, cwd, branch, keep=_ORPHAN_RESCUE_REFS_TO_KEEP, max_age_days=_ORPHAN_RESCUE_REF_MAX_AGE_DAYS
+    git_cmd, cwd, branch, keep=_ORPHAN_RESCUE_REFS_TO_KEEP, max_age_days=_ORPHAN_RESCUE_REF_MAX_AGE_DAYS,
+    *, protect_ref: str | None = None,
 ) -> None:
     """Expire old rescue refs (``refs/hermes-update-backups/<kind>-<branch>-<ts>-<sha>``).
 
@@ -105,6 +125,8 @@ def _prune_orphan_rescue_refs(
                         stamp = datetime.strptime(ref[len(prefix):][:15], "%Y%m%d-%H%M%S")
                         if stamp.replace(tzinfo=UTC) < cutoff:
                             stale.add(ref)
+        if protect_ref:
+            stale.discard(protect_ref)  # Same-second names sort by SHA, not creation order.
         for ref in sorted(stale):
             _git_run(git_cmd, ["update-ref", "-d", ref], cwd)
 
@@ -590,9 +612,9 @@ def _unverifiable_merge_config(git_cmd, root, cur_branch: str | None) -> str | N
 
 
 def _refuse_incompatible_in_place_merge(
-    git_cmd, root, pre_pull_sha: str | None, target_sha: str, branch: str,
+    git_cmd, root, pre_pull_sha: str | None, target_sha: str,
 ) -> None:
-    """Before arming CP1, check merge config for any branch merge and the prospective merge tree on custom branches."""
+    """Before arming CP1, check merge config and the prospective tree for every branch merge."""
     from hermes_cli._early_recovery import is_object_id
     from hermes_cli.update_cmd import _record_stop as _cmd_record_stop
     from hermes_cli.update_state_compat import (
@@ -618,8 +640,6 @@ def _refuse_incompatible_in_place_merge(
     # A strategy override can retain the old tree even on a same-branch or detached fast-forward.
     if config_err := _unverifiable_merge_config(git_cmd, root, cur_branch):
         _fail(STATE_COMPAT_UNVERIFIED_STOP, config_err)
-    if not cur_branch or cur_branch == branch:
-        return
     if not pre_pull_sha or not is_object_id(pre_pull_sha):
         _fail(STATE_COMPAT_UNVERIFIED_STOP, "✗ Refusing in-place merge: could not resolve current HEAD commit.")
     tree, err = _prospective_merge_tree(

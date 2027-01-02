@@ -551,7 +551,8 @@ UPDATE_STOP_CLASSES = frozenset({
     "incompatible_saved_state",  # a profile's state.db declares features the target cannot read
     "local_changes_blocked",  # local changes git could not stash, or a dirty tree the ZIP will not overwrite
     "lock_held", "managed_install",  # (see above): HERMES_MANAGED installs refuse before any receipt
-    "merge_conflict",         # local commits on a custom branch conflict with upstream
+    "merge_abort_failed",     # merge state or rollback could not be verified
+    "merge_conflict",         # local commits conflict with upstream and the merge was aborted
     "not_git_checkout",       # the install is not a git checkout (non-Windows)
     "old_version_handoff",    # an older updater's hand-off to this version could not finish
     "parked_branch_blocked",  # the checkout is parked on another branch that is unsafe to switch

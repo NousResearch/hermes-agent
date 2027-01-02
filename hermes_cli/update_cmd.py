@@ -102,8 +102,9 @@ from hermes_cli.update_cmd_git import (
     _branch_head_label, _branch_head_suffix, _classify_fetch_failure, _count_commits_between,
     _damaged_checkout_message, _discard_lockfile_churn, _enclosing_repo_of_checkout, _ensure_non_trampoline_git,
     _exit_compat_branch_switch, _get_origin_url, _git_is_trampoline, _has_upstream_remote, _is_fork,
-    _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt, _normalize_managed_eol, _park_detached_head,
-    _portable_git_candidates, _print_fetch_failure, _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
+    _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt, _merge_in_progress, _normalize_managed_eol,
+    _park_detached_head, _portable_git_candidates, _print_fetch_failure, _print_parked_branch_kept_notice,
+    _print_parked_branch_skip_warning,
     _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _refuse_incompatible_no_move_head,
     _run_branch_switch_attempts, _should_skip_upstream_prompt, _sync_fork_with_upstream, _sync_with_upstream_if_needed,
     UpstreamTargetBroken)
@@ -844,73 +845,62 @@ def _complete_source_update(request: dict | None) -> None:
                      retry="the next `hermes update` adopts it again")
 
 
-def _reconcile_diverged_checkout(git_cmd, branch: str, pre_pull_sha, *, target_ref=None) -> None:
-    """Reconcile a proven non-fast-forwardable checkout.
+def _stop_failed_merge(git_cmd, result, rescue_ref) -> NoReturn:
+    """A refusal before Git started a merge has nothing to abort."""
+    from hermes_cli.update_receipt import git_output_stop_class
 
-    The caller must first establish that HEAD is not an ancestor of the update target; ordinary
-    fast-forward failures (locks, object transport errors) must never reach this destructive path.
-    Merge on a custom branch (local commits survive) or reset --hard on the same branch after
-    parking the old HEAD behind a rescue ref. ``sys.exit(1)`` on failure."""
-    # A custom branch (local commits atop origin/<branch>) also can't ff, and reset --hard
-    # would discard that work: merge instead, stop on conflict.
-    merge_ref = target_ref if target_ref is not None else f"origin/{branch}"
-    _cur_branch = (_git_run(git_cmd, ["branch", "--show-current"]).stdout or "").strip()
-    if _cur_branch and _cur_branch != branch:
-        print(
-            f"  ⚠ Checkout is on custom branch '{_cur_branch}' — "
-            f"merging origin/{branch} instead of resetting so local commits survive...")
-        # Keep the recovery tag lightweight so tag.gpgSign can't stall the update waiting for an editor.
-        _git_run(git_cmd, ["-c", "tag.gpgSign=false", "tag", f"pre-update-{_time.strftime('%Y%m%d-%H%M%S')}"])
-        if _git_run(git_cmd, ["merge", "--no-edit", merge_ref]).returncode != 0:
-            _git_run(git_cmd, ["merge", "--abort"])
-            print("✗ Merge conflict between local commits and upstream — update stopped, nothing was changed.")
-            print(f"  Resolve manually: cd {_m().PROJECT_ROOT} && git merge origin/{branch}")
-            print("  Then re-run the update. Local work is untouched.")
-            _record_stop("merge_conflict")
+    detail = (result.stderr or result.stdout or "").strip()
+    print(f"✗ Git merge failed (exit {result.returncode}). {detail}")
+    print(f"  Recovery ref retained: {rescue_ref}")
+    try:
+        if not _merge_in_progress(git_cmd):
+            _record_stop(git_output_stop_class(detail, ["merge"], result.returncode) or "checkout_move_failed")
             sys.exit(1)
-        return
-    # Same branch and proven non-ancestor: an upstream force-push/rebase may lose nothing,
-    # while local commits on this branch lose everything. The reflog is only an expiring
-    # recovery path, so park pre_pull_sha behind a rescue ref for BOTH, orphan divergence
-    # (no common ancestor: corrupted HEAD, re-init) included.
-    merge_base_result = _git_run(git_cmd, ["merge-base", "HEAD", merge_ref])
-    has_common_ancestor = bool(
-        merge_base_result.returncode == 0 and merge_base_result.stdout.strip())
-    if pre_pull_sha:
-        from datetime import datetime as _dt, timezone
-        # SHA suffix so two updates in the same second get distinct refs.
-        kind = "diverged" if has_common_ancestor else "orphan"
-        rescue_ref = (
-            f"refs/hermes-update-backups/{kind}-{branch}-"
-            f"{_dt.now(UTC).strftime('%Y%m%d-%H%M%S')}-{pre_pull_sha[:12]}")
-        head = (
-            f"  ⚠ Local history has diverged from origin/{branch} — "
-            if has_common_ancestor else
-            f"  ⚠ Local history shares no common ancestor with origin/{branch} (orphan divergence) — ")
-        if _git_run(git_cmd, ["update-ref", rescue_ref, pre_pull_sha]).returncode == 0:
-            print(
-                f"{head}backed up current HEAD to {rescue_ref} before resetting. "
-                f"This backup expires after {_ORPHAN_RESCUE_REF_MAX_AGE_DAYS} days.")
-            if has_common_ancestor:
-                dropped = (_git_run(
-                    git_cmd, ["rev-list", "--count", f"origin/{branch}..{pre_pull_sha}"]).stdout or "").strip()
-                print(f"    {dropped or 'Some'} commit(s) not on origin/{branch} leave the branch; "
-                      f"list them with: git log origin/{branch}..{rescue_ref}")
-        else:
-            # update-ref failure is intentionally non-fatal, but never claim a backup exists.
-            print(
-                f"{head}attempted to back up current HEAD to {rescue_ref} before resetting, "
-                f"but the backup write failed (pre-reset SHA was {pre_pull_sha}).")
-        _prune_orphan_rescue_refs(git_cmd, _m().PROJECT_ROOT, branch)
-    print("  ⚠ Fast-forward not possible (history diverged), resetting to match remote...")
-    reset_result = _git_run(git_cmd, ["reset", "--hard", merge_ref])
-    if reset_result.returncode != 0:
-        print(f"✗ Failed to reset to origin/{branch}.")
-        if reset_result.stderr.strip():
-            print(f"  {reset_result.stderr.strip()}")
-        print(f"  Try manually: git fetch origin && git reset --hard origin/{branch}")
+        abort = _git_run(git_cmd, ["merge", "--abort"])
+        if abort.returncode:
+            raise OSError(abort.stderr or "git merge --abort failed")
+        if _merge_in_progress(git_cmd):
+            raise OSError("MERGE_HEAD remains after abort")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"  Hermes could not verify merge rollback: {exc}")
+        print(f"  Inspect git status in {_m().PROJECT_ROOT} before retrying.")
+        _record_stop("merge_abort_failed")
+        sys.exit(1)
+    print("  Merge conflict. Git aborted the merge. Resolve the conflict manually before retrying.")
+    _record_stop("merge_conflict")
+    sys.exit(1)
+
+
+def _reconcile_diverged_checkout(git_cmd, branch: str, pre_pull_sha, *, target_ref=None) -> None:
+    """Pin the local tip before merging a proven non-fast-forward on the selected branch."""
+    from datetime import datetime
+
+    merge_ref = target_ref if target_ref is not None else f"origin/{branch}"
+    if not is_object_id(pre_pull_sha):
+        print("✗ Cannot verify the pre-update HEAD. Refusing to merge without a recovery ref.")
         _record_stop("checkout_move_failed")
         sys.exit(1)
+    base = _git_run(git_cmd, ["merge-base", "HEAD", merge_ref])
+    kind = "diverged" if base.returncode == 0 and base.stdout.strip() else "orphan"
+    rescue_ref = (
+        f"refs/hermes-update-backups/{kind}-{branch}-"
+        f"{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{pre_pull_sha[:12]}")
+    saved = _git_run(git_cmd, ["update-ref", rescue_ref, pre_pull_sha])
+    if saved.returncode:
+        print(f"✗ Recovery ref write failed for {rescue_ref}. Update stopped. {saved.stderr.strip()}")
+        _record_stop("checkout_move_failed")
+        sys.exit(1)
+    print(f"  Local history has diverged. Backed up current HEAD to {rescue_ref} before merging. "
+          f"This backup expires after {_ORPHAN_RESCUE_REF_MAX_AGE_DAYS} days.")
+    _prune_orphan_rescue_refs(git_cmd, _m().PROJECT_ROOT, branch, protect_ref=rescue_ref)
+
+    current = (_git_run(git_cmd, ["branch", "--show-current"]).stdout or "").strip()
+    if current and current != branch:
+        # Keep the custom branch's lightweight tag even when tag.gpgSign is enabled.
+        _git_run(git_cmd, ["-c", "tag.gpgSign=false", "tag", f"pre-update-{_time.strftime('%Y%m%d-%H%M%S')}"])
+    result = _git_run(git_cmd, ["merge", "--no-edit", merge_ref])
+    if result.returncode:
+        _stop_failed_merge(git_cmd, result, rescue_ref)
 
 
 def _rollback_if_pulled_syntax_error(git_cmd, pre_pull_sha, *, rollback_branch=None, _windows_gateway_resume=None) -> None:
@@ -1000,8 +990,8 @@ def _roll_back_broken_update(git_cmd, pre_pull_sha, failing_path, syntax_error, 
 
 
 def _landed_off_target(git_cmd, target_sha: str, *, merged: bool = True) -> str | None:
-    """The HEAD a git move landed on when it is neither ``target_sha`` nor (``merged``: a custom
-    branch's merge) a commit containing it, else None: the identity the marker and debt were armed for."""
+    """The HEAD a git move landed on when it is neither ``target_sha`` nor (for branch merges)
+    a commit containing it, else None: the identity the marker and debt were armed for."""
     landed = (_git_run(git_cmd, ["rev-parse", "-q", "--verify", "HEAD"]).stdout or "").strip()
     if landed == target_sha or (merged and landed and _git_run(
             git_cmd, ["merge-base", "--is-ancestor", target_sha, landed]).returncode == 0):
@@ -1009,11 +999,11 @@ def _landed_off_target(git_cmd, target_sha: str, *, merged: bool = True) -> str 
     return landed or "an unreadable HEAD"
 
 
-def _refuse_unselected_head(git_cmd, target_sha: str, unmoved: str | None) -> None:
+def _refuse_unselected_head(git_cmd, target_sha: str, unmoved: str | None, *, merged: bool) -> None:
     """``sys.exit(1)`` (the caller settles it as a failed move, its marker still on disk) when git
     landed on a commit other than the armed one (review O2/O3). A HEAD still on ``unmoved`` is
     ``_verify_head_after_pull``'s "code did not move" refusal."""
-    if (landed := _landed_off_target(git_cmd, target_sha)) not in (None, unmoved):
+    if (landed := _landed_off_target(git_cmd, target_sha, merged=merged)) not in (None, unmoved):
         print(f"✗ The checkout landed on {landed[:10]}, not the selected commit {target_sha[:10]} "
               "(a ref moved during the update).")
         _record_stop("head_moved")
@@ -1102,8 +1092,7 @@ def _pull_updates(
     git_cmd, branch, auto_stash_ref, *, prompt_for_restore, gw_input_fn, discard_local_changes,
     keep_stash, target_ref=None, pre_sync_sha=None, rollback_branch=None, sync_upstream=False, assume_yes=False,
     in_place_update=False, _windows_gateway_resume=None, expected_sha=None):
-    """Fast-forward onto ``origin/<branch>`` and settle the autostash. Divergence by shape:
-    custom branch -> merge, same branch -> rescue ref then reset; a
+    """Fast-forward or merge behind a recovery ref, then settle the autostash. A
     post-pull syntax error in a critical file rolls back. Exits on failure; returns the SHA HEAD had to move off."""
     update_succeeded = False
     # Rescue refs must retain the immediate pre-pull tip, even when syntax
@@ -1133,7 +1122,7 @@ def _pull_updates(
             _record_stop("head_moved")
             sys.exit(1)
         if merge_ref == f"origin/{branch}":
-            _refuse_incompatible_in_place_merge(git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha, branch)
+            _refuse_incompatible_in_place_merge(git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha)
         # The commit point: the tail, the fleet restart and the marker are durable BEFORE git writes.
         if _is_listener_only_pull(
             git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha,
@@ -1153,7 +1142,7 @@ def _pull_updates(
             # The paused gateways' tree gate must know this move's target before git writes a file.
             with _checkout_move(_windows_gateway_resume, target_sha):
                 _move_checkout_to(git_cmd, branch, merge_ref, target_sha, pre_pull_sha)
-            _refuse_unselected_head(git_cmd, target_sha, pre_pull_sha)  # before the marker goes
+            _refuse_unselected_head(git_cmd, target_sha, pre_pull_sha, merged=merge_ref == f"origin/{branch}")
         except KeyboardInterrupt:
             raise  # Ctrl-C reached git too (same process group): the tree may be torn, keep the marker
         except BaseException:
@@ -1726,6 +1715,18 @@ def _finalize_receipt(status: str, debug_message: str) -> None:
         finalize_update_receipt(status)
 
 
+def _completion_sha(git_cmd, request, resume, fallback=None) -> str:
+    """Release moves, including a held release, require a fresh match to the selected SHA."""
+    observed = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
+    pinned = request.get("expected_sha")
+    if pinned is not None and (not is_object_id(pinned) or observed != pinned):
+        print("✗ Checkout no longer matches the selected channel commit. No completion was applied.")
+        _record_stop("head_moved")
+        _resume_paused_gateways_at_exit(resume, request)
+        sys.exit(1)
+    return observed or fallback or ""
+
+
 def _finish_already_up_to_date(
     git_cmd, branch: str, current_branch: str, _plan, *, gw_input_fn, completion_request: dict,
     _windows_gateway_resume=None, held_message: str | None = None) -> None:
@@ -1751,7 +1752,7 @@ def _finish_already_up_to_date(
     if completion_request is not None:
         # Same code, same host obligation: an SHA-less arm would REPLACE the standing record
         # (and its restarted proof), so a sibling profile's no-op update re-kills the multiplexer.
-        completion_request["expected_sha"] = _capture_head_sha(git_cmd, _m().PROJECT_ROOT) or ""
+        completion_request["expected_sha"] = _completion_sha(git_cmd, completion_request, _windows_gateway_resume)
         completion_request["completion_message"] = held_message or (
             "✓ Already up to date!" if _plan.upstream_checked
             else "✓ Up to date with your fork (official repo not checked).")
@@ -1777,14 +1778,8 @@ def _apply_pulled_update(
         _windows_gateway_resume=_windows_gateway_resume)
 
     if completion_request is not None:
-        observed = _capture_head_sha(git_cmd, _m().PROJECT_ROOT) or post_pull_sha
-        pinned = completion_request.get("expected_sha")
-        if pinned is not None and observed != pinned:
-            print("✗ Checkout no longer matches the selected channel commit. No completion was applied.")
-            _record_stop("head_moved")
-            _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
-            sys.exit(1)
-        completion_request["expected_sha"] = pinned or observed
+        completion_request["expected_sha"] = _completion_sha(
+            git_cmd, completion_request, _windows_gateway_resume, post_pull_sha)
     _mark_posix_swap_committed(_windows_gateway_resume, _m().PROJECT_ROOT)
     if completion_request is not None:
         _mark_posix_swap_committed(completion_request.get("windows_resume"), _m().PROJECT_ROOT)
@@ -1956,6 +1951,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
             held = _check.hold_channel_release_behind_runtime(git_cmd, target_ref, channel)
             if held:
                 target_ref = held
+                completion_request["expected_sha"] = held
                 held_message = f"✓ Holding at this build until a newer {channel} release ships."
         checked_sha = _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume)
         _plan = _prepare_checkout_for_update(

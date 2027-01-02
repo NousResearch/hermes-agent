@@ -1,13 +1,4 @@
-"""`hermes update` must not drop local commits without leaving a named way back.
-
-When the checkout sits on the update's target branch and its history has
-diverged, the update resets hard to ``origin/<branch>``. Divergence there has
-two indistinguishable causes: an upstream force-push (nothing local is lost)
-and local commits on that branch (everything is). The update must park the old
-HEAD under ``refs/hermes-update-backups/`` first and tell the user the ref name.
-The installer update paths are covered in
-``tests/scripts/install/test_install_diverged_rescue_ref.py``.
-"""
+"""Divergent updates must retain local commits and a named recovery point."""
 
 from __future__ import annotations
 
@@ -46,6 +37,8 @@ def diverged_checkout(tmp_path):
     checkout = tmp_path / "checkout"
     _git(tmp_path, "clone", "-q", str(upstream), str(checkout))
     _git(checkout, "reset", "-q", "--hard", "HEAD~1")          # back to the shared commit
+    _git(checkout, "config", "user.name", "Fixture")
+    _git(checkout, "config", "user.email", "fixture@example.invalid")
     local_sha = _commit(checkout, "local-fix.txt", "local\n")  # diverges from origin/main
     return checkout, local_sha
 
@@ -56,31 +49,115 @@ def _rescue_refs(checkout):
     return dict(line.split() for line in out.splitlines() if line.strip())
 
 
-def _assert_reset_kept_local_commit(checkout, local_sha, output):
-    head = _git(checkout, "rev-parse", "HEAD").stdout.strip()
-    origin = _git(checkout, "rev-parse", "origin/main").stdout.strip()
-    assert head == origin, "the reset itself must still happen"
-    refs = [ref for ref, sha in _rescue_refs(checkout).items() if sha == local_sha]
-    assert len(refs) == 1, f"the dropped commit needs exactly one rescue ref: {_rescue_refs(checkout)}"
-    assert refs[0].startswith("refs/hermes-update-backups/diverged-main-")
-    assert refs[0] in output, "the user must be told where the commits went"
-    dropped = _git(checkout, "log", "--format=%H", f"origin/main..{refs[0]}").stdout.split()
-    assert dropped == [local_sha]
-
-
 def test_hermes_update_keeps_local_commit_behind_a_rescue_ref(
         diverged_checkout, monkeypatch, capsys):
-    """The real apply path: ff-only fails, the reconcile resets, the local commit stays reachable."""
     checkout, local_sha = diverged_checkout
     monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", checkout)
+    origin = _git(checkout, "rev-parse", "origin/main").stdout.strip()
 
     update_cmd._pull_updates(
         GIT, "main", None, prompt_for_restore=False, gw_input_fn=None,
         discard_local_changes=False, keep_stash=False)
 
-    out = capsys.readouterr().out
-    _assert_reset_kept_local_commit(checkout, local_sha, out)
-    assert "1 commit(s) not on origin/main" in out
+    assert _git(checkout, "show", "-s", "--format=%P").stdout.split() == [local_sha, origin]
+    assert (checkout / "local-fix.txt").read_text() == "local\n"
+    assert (checkout / "upstream-only.txt").read_text() == "upstream\n"
+    refs = _rescue_refs(checkout)
+    assert list(refs.values()) == [local_sha]
+    ref = next(iter(refs))
+    assert ref.startswith("refs/hermes-update-backups/diverged-main-")
+    assert ref in capsys.readouterr().out
+
+
+def test_unrelated_histories_report_git_refusal_without_abort(diverged_checkout, monkeypatch, capsys):
+    checkout, _ = diverged_checkout
+    _git(checkout, "checkout", "-q", "--orphan", "unrelated")
+    local_sha = _commit(checkout, "other.txt", "other\n")
+    monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", checkout)
+    stops = []
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    real_run = update_cmd._git_run
+
+    def guard(git_cmd, args, *rest, **kwargs):
+        assert args != ["merge", "--abort"]
+        return real_run(git_cmd, args, *rest, **kwargs)
+
+    monkeypatch.setattr(update_cmd, "_git_run", guard)
+    with pytest.raises(SystemExit):
+        update_cmd._reconcile_diverged_checkout(GIT, "main", local_sha)
+    assert stops == ["checkout_move_failed"]
+    assert "unrelated histories" in capsys.readouterr().out
+    assert _git(checkout, "rev-parse", "HEAD").stdout.strip() == local_sha
+    assert local_sha in _rescue_refs(checkout).values()
+
+
+@pytest.mark.parametrize("failure", [
+    None, "abort_error", "abort_exception", "marker_left", "malformed_marker",
+    "stat_error", "path_error", "probe_error", "probe_exception",
+])
+def test_merge_conflict_requires_verified_abort(diverged_checkout, monkeypatch, capsys, failure):
+    checkout, _ = diverged_checkout
+    local_sha = _commit(checkout, "shared.txt", "local change\n")
+    _commit(checkout.parent / "upstream", "shared.txt", "remote change\n")
+    _git(checkout, "fetch", "-q", "origin")
+    monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", checkout)
+    stops = []
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    marker = checkout / ".git" / "MERGE_HEAD"
+    real_run = update_cmd._git_run
+    aborted = False
+
+    def run(git_cmd, args, *rest, **kwargs):
+        nonlocal aborted
+        if args == ["merge", "--abort"]:
+            aborted = True
+            if failure == "abort_exception":
+                raise OSError("abort failed")
+            if failure == "abort_error":
+                return subprocess.CompletedProcess(args, 1, "", "abort failed")
+            if failure == "malformed_marker":
+                marker.write_text("not-a-valid-commit\n", encoding="utf-8")
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if failure == "marker_left":
+                return subprocess.CompletedProcess(args, 0, "", "")
+        if aborted and args == ["rev-parse", "--git-path", "MERGE_HEAD"] and failure == "path_error":
+            raise OSError("path unavailable")
+        if aborted and args == ["rev-parse", "-q", "--verify", "MERGE_HEAD"]:
+            if failure == "probe_error":
+                return subprocess.CompletedProcess(args, 128, "", "probe failed")
+            if failure == "probe_exception":
+                raise OSError("probe failed")
+        return real_run(git_cmd, args, *rest, **kwargs)
+
+    if failure == "stat_error":
+        real_lstat = type(marker).lstat
+
+        def lstat(path):
+            if aborted and path == marker:
+                raise PermissionError("cannot inspect marker")
+            return real_lstat(path)
+
+        monkeypatch.setattr(type(marker), "lstat", lstat)
+    monkeypatch.setattr(update_cmd, "_git_run", run)
+    with pytest.raises(SystemExit):
+        update_cmd._pull_updates(
+            GIT, "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False)
+
+    assert aborted
+    assert _git(checkout, "rev-parse", "HEAD").stdout.strip() == local_sha
+    assert local_sha in _rescue_refs(checkout).values()
+    output = capsys.readouterr().out
+    if failure:
+        assert stops == ["merge_abort_failed"]
+        assert "could not verify" in output
+        if failure == "malformed_marker":
+            assert marker.read_text() == "not-a-valid-commit\n"
+    else:
+        assert stops == ["merge_conflict"]
+        assert not marker.exists()
+        assert (checkout / "shared.txt").read_text() == "local change\n"
+        assert not _git(checkout, "status", "--porcelain").stdout
 
 
 @pytest.fixture()

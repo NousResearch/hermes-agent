@@ -7,17 +7,20 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli import main as hermes_main, update_cmd
-from tests.hermes_cli.test_update_target_identity import git, update_tree
+from tests.hermes_cli import test_update_target_identity
 from datetime import UTC
+
+git = test_update_target_identity.git
+update_tree = test_update_target_identity.update_tree
 
 
 @pytest.mark.parametrize('history,failure,keep', [
     ('ordinary', None, False), ('ordinary', None, True),
-    ('ordinary', 'reset', False), ('ordinary', 'reset', True),
-    ('orphan', None, False), ('orphan', 'reset', False),
-    ('orphan', 'ref', False), ('orphan', 'head', False),
+    ('ordinary', 'merge', False), ('ordinary', 'merge', True),
+    ('ordinary', 'ref', False), ('ordinary', 'head', False),
+    ('orphan', None, False),
 ])
-def test_update_preserves_local_work_and_rescues_orphan_before_reset(
+def test_update_preserves_local_work_and_rescues_before_merge(
     update_tree, monkeypatch, capsys, history, failure, keep,
 ):
     t = update_tree
@@ -34,25 +37,29 @@ def test_update_preserves_local_work_and_rescues_orphan_before_reset(
     t.args.channel, t.args.keep_stash = 'main', keep
     monkeypatch.setattr(hermes_main, '_sync_with_upstream_if_needed', update_cmd._sync_with_upstream_if_needed)
     monkeypatch.setattr(update_cmd, '_UPDATE_CRITICAL_MODULES', ())
-    original = subprocess.run
-    resets = []
+    # macOS supervises Git via Popen while the update lock is held. Inject faults
+    # at the shared Git boundary so every platform exercises the same failures.
+    from hermes_cli import update_custody
+    original = update_custody.run_git
+    merges = []
 
-    def fault(command, *args, **kwargs):
-        if 'reset' in command and '--hard' in command:
-            refs = original(['git', 'for-each-ref', '--format=%(objectname)',
-                             'refs/hermes-update-backups/'], cwd=t.clone,
-                            check=True, capture_output=True, text=True).stdout.split()
-            assert refs == ([before] if failure not in {'ref', 'head'} else [])
-            resets.append(command)
-        if ((failure == 'ref' and 'update-ref' in command and '-d' not in command)
-                or (failure == 'reset' and 'reset' in command and '--hard' in command)):
-            return subprocess.CompletedProcess(command, 128, stdout='', stderr='fixture I/O refusal')
-        return original(command, *args, **kwargs)
+    def fault(git_cmd, args, **kwargs):
+        if args[:2] == ['reset', '--hard']:
+            pytest.fail('divergence must never reset the checkout')
+        if args[:2] == ['merge', '--no-edit']:
+            assert git(t.clone, 'for-each-ref', '--format=%(objectname)', 'refs/hermes-update-backups/') == before
+            merges.append(args)
+            if failure == 'merge':
+                return subprocess.CompletedProcess(args, 128, stdout='', stderr='fixture I/O refusal')
+        if failure == 'ref' and args[:1] == ['update-ref'] and args[1].startswith('refs/hermes-update-backups/'):
+            return subprocess.CompletedProcess(args, 128, stdout='', stderr='fixture I/O refusal')
+        return original(git_cmd, args, **kwargs)
 
-    monkeypatch.setattr(subprocess, 'run', fault)
+    monkeypatch.setattr(update_custody, 'run_git', fault)
     if failure == 'head':
         monkeypatch.setattr(update_cmd, '_capture_head_sha', lambda *_: None)
-    if failure == 'reset':
+    refused = failure is not None or history == 'orphan'
+    if refused:
         with pytest.raises(SystemExit) as error:
             hermes_main.cmd_update(t.args)
         assert error.value.code == 1
@@ -62,27 +69,30 @@ def test_update_preserves_local_work_and_rescues_orphan_before_reset(
     else:
         hermes_main.cmd_update(t.args)
         assert len(t.requests) == 1
-        assert git(t.clone, 'rev-parse', 'HEAD') == t.newer
+        assert git(t.clone, 'show', '-s', '--format=%P').split() == [before, t.newer]
+        assert t.requests[0]['expected_sha'] == git(t.clone, 'rev-parse', 'HEAD')
         assert (t.clone / 'untracked.txt').exists() is (not keep)
-    assert len(resets) == 1
+    assert (t.clone / 'local.txt').read_text() == 'committed\n'
+    assert len(merges) == int(history == 'ordinary' and failure in (None, 'merge'))
     stashes = git(t.clone, 'stash', 'list')
-    assert bool(stashes) is (keep or failure == 'reset')
+    assert bool(stashes) is (keep or refused)
     if stashes:
         assert git(t.clone, 'show', 'stash@{0}^3:untracked.txt') == 'local edit'
     output = capsys.readouterr().out
     if failure == 'ref':
-        assert 'backup write failed' in output and 'backed up current HEAD' not in output
-    if failure == 'reset':
+        assert 'Recovery ref write failed' in output
+    if refused:
         assert 'preserved in stash' in output
-    if failure not in {'ref', 'head'}:
+    if merges:
         assert f'expires after {update_cmd._ORPHAN_RESCUE_REF_MAX_AGE_DAYS} days' in output
-        kind = 'orphan' if history == 'orphan' else 'diverged'
-        assert f'refs/hermes-update-backups/{kind}-main-' in output
-        if kind == 'diverged':
-            assert 'commit(s) not on origin/main leave the branch' in output
+        assert 'refs/hermes-update-backups/diverged-main-' in output
+    if failure == 'merge':
+        assert 'fixture I/O refusal' in output
+    if history == 'orphan':
+        assert 'unrelated histories' in output
 
 
-@pytest.mark.parametrize('mode', ['count', 'age', 'unparseable'])
+@pytest.mark.parametrize('mode', ['count', 'age', 'unparseable', 'protected'])
 def test_rescue_retention_uses_real_refs(tmp_path, monkeypatch, mode):
     from datetime import datetime, timedelta, timezone
 
@@ -91,7 +101,13 @@ def test_rescue_retention_uses_real_refs(tmp_path, monkeypatch, mode):
         '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'base')
     now = datetime.now(UTC)
     prefix = 'refs/hermes-update-backups/orphan-main-'
-    if mode == 'count':
+    protected = None
+    if mode == 'protected':
+        stamp = now.strftime('%Y%m%d-%H%M%S')
+        refs = [f'{prefix}{stamp}-{i:012x}' for i in range(update_cmd._ORPHAN_RESCUE_REFS_TO_KEEP + 2)]
+        protected = refs[0]
+        removed = {refs[1]}
+    elif mode == 'count':
         refs = [prefix + (now - timedelta(hours=20-i)).strftime('%Y%m%d-%H%M%S') + '-abc'
                 for i in range(update_cmd._ORPHAN_RESCUE_REFS_TO_KEEP + 2)]
         removed = set(refs[:2])
@@ -102,7 +118,7 @@ def test_rescue_retention_uses_real_refs(tmp_path, monkeypatch, mode):
         refs, removed = [prefix + 'not-a-timestamp-abc'], set()
     for ref in refs:
         git(tmp_path, 'update-ref', ref, 'HEAD')
-    update_cmd._prune_orphan_rescue_refs(['git'], tmp_path, 'main')
+    update_cmd._prune_orphan_rescue_refs(['git'], tmp_path, 'main', protect_ref=protected)
     assert set(git(tmp_path, 'for-each-ref', '--format=%(refname)', 'refs/hermes-update-backups/').splitlines()) == set(refs) - removed
 
 

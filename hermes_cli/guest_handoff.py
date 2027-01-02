@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import threading
 import time
 from contextlib import contextmanager
@@ -80,16 +81,46 @@ def _records_path() -> Path:
     return _nous_shared_store_path().with_name(HANDOFF_FILENAME)
 
 
-def _load(path: Path) -> dict[str, Any]:
+def _string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _valid_record(record: Any) -> bool:
+    if not isinstance(record, dict) or not _string_list(record.get("profiles")):
+        return False
+    if record.get("state") not in (PENDING, RETRYING, CLAIMED, GONE, FAILED):
+        return False
+    token = record.get("anon_token")
+    if record["state"] in _ACTIVE and (not isinstance(token, str) or not token):
+        return False
+    next_at = record.get("next_attempt_at")
+    if next_at is not None and (not isinstance(next_at, (int, float)) or not math.isfinite(next_at)):
+        return False
+    result = record.get("result", {})
+    return (isinstance(record.get("attempts", 0), int) and isinstance(result, dict)
+            and _string_list(result.get("moved_toolkits", []))
+            and _string_list(result.get("dropped_toolkits", [])))
+
+
+def _load(path: Path) -> Optional[dict[str, Any]]:
+    """Only a missing file may be initialized. None blocks writes until the file is repaired."""
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        records = data.get("records") if isinstance(data, dict) else None
+        if isinstance(records, dict) and all(_valid_record(r) for r in records.values()):
+            return data
     except FileNotFoundError:
         return {"_schema": 1, "records": {}}
+    except (ValueError, RecursionError, OverflowError):
+        pass  # Report both decode and structure failures below, without including file contents.
+    logger.warning("Free-tier handoff incomplete: %s is corrupt; file left unchanged", HANDOFF_FILENAME)
+    return None
 
 
-def _records() -> dict[str, Any]:
+def _records() -> Optional[dict[str, Any]]:
     try:
-        return _load(_records_path())["records"]
+        data = _load(_records_path())
+        return data["records"] if data is not None else None
     except RuntimeError:
         return {}  # the test seat belt on the shared store path
 
@@ -101,6 +132,8 @@ def _update(path: Path, key: str, change) -> Optional[dict[str, Any]]:
     from hermes_cli.auth import _file_lock, _save_private_json
     with _file_lock(path.with_suffix(".lock"), _records_lock_holder, 15.0, f"Timed out waiting for {path.name}"):
         data = _load(path)
+        if data is None:
+            return None
         record = change(data["records"].get(key))
         if record is not None:
             record["updated_at"] = _iso(_now())
@@ -155,10 +188,13 @@ def _due(record: dict[str, Any], now: float) -> bool:
 
 
 def drain() -> list[dict[str, Any]]:
-    """One attempt for each of this profile's due records; returns their public views. Call it only
+    """Return public views of due attempts or a failure view for an unreadable store. Call it only
     outside the auth-store locks: it sends a request."""
     home, now = _home_key(), _now()
-    due = [key for key, record in _records().items() if home in record.get("profiles", ()) and _due(record, now)]
+    records = _records()
+    if records is None:
+        return [public_view({"state": FAILED, "error": "corrupt_records"})]
+    due = [key for key, record in records.items() if home in record.get("profiles", ()) and _due(record, now)]
     return [view for key in due if (view := _run_one(_records_path(), key)) is not None]
 
 
@@ -334,7 +370,10 @@ def public_view(record: dict[str, Any]) -> dict[str, Any]:
 def handoff_status() -> dict[str, Any]:
     """This profile's latest handoff, or ``{"state": "idle"}``. A pure read (no lock, no network)."""
     home = _home_key()
-    mine = [r for r in _records().values() if home in r.get("profiles", ())]
+    records = _records()
+    if records is None:
+        return {"state": FAILED, "error": "corrupt_records"}
+    mine = [r for r in records.values() if home in r.get("profiles", ())]
     if not mine:
         return {"state": IDLE}
     return public_view(max(mine, key=lambda r: str(r.get("updated_at") or "")))
@@ -343,7 +382,10 @@ def handoff_status() -> dict[str, Any]:
 def record_status(anon_token: str) -> Optional[dict[str, Any]]:
     """The handoff of one free-tier credential, or None when no record exists. A pure read: what a
     sign-in reports when its own run attempted nothing (another process held the record)."""
-    record = _records().get(_token_key(anon_token))
+    records = _records()
+    if records is None:
+        return {"state": FAILED, "error": "corrupt_records"}
+    record = records.get(_token_key(anon_token))
     return public_view(record) if record else None
 
 
@@ -373,6 +415,9 @@ def result_lines(status: dict[str, Any]) -> list[str]:
     if state in _ACTIVE:
         return ["Moving your free-tier apps to this account; Hermes keeps trying in the background."]
     if state == FAILED:
+        if status.get("error") == "corrupt_records":
+            return ["Free-tier apps could not be moved because the shared handoff file is corrupt. "
+                    "The file was left unchanged."]
         reason = _FAILURE_COPY.get(str(status.get("error") or ""))
         return ["Your free-tier apps could not be moved." + (f" {reason}" if reason else "")]
     if state == GONE:

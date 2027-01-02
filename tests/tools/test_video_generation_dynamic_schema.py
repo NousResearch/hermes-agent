@@ -83,6 +83,37 @@ class _ImageOnlyProvider(VideoGenProvider):
         return {"success": True}
 
 
+@pytest.mark.parametrize("configured", [None, "both"])
+def test_listing_video_tool_never_forces_discovery(cfg_home, monkeypatch, configured):
+    import json
+    from hermes_cli import plugins
+    from tools import video_generation_tool as tool
+    from tools.registry import registry
+
+    _write_cfg(cfg_home, {"video_gen": {"provider": configured}})
+    video_gen_registry.register_provider(_ImageOnlyProvider())
+    if not configured:
+        video_gen_registry.register_provider(_BothModalitiesProvider())
+
+    refreshes = []
+
+    def discover(force=False):
+        if force:
+            refreshes.append(force)
+            if configured:
+                video_gen_registry.register_provider(_BothModalitiesProvider())
+
+    monkeypatch.setattr(plugins, "_ensure_plugins_discovered", discover)
+    for _ in range(2):
+        assert registry.get_definitions({"video_generate"}, quiet=True)
+    assert not refreshes
+
+    if configured:
+        # The configured plugin was installed after initial discovery.
+        assert json.loads(tool._handle_video_generate({"prompt": "a sunrise"}))["success"]
+        assert refreshes == [True]
+
+
 class TestDynamicSchemaBuilder:
 
 

@@ -171,6 +171,9 @@ describe('a running tool call survives a transcript rebuilt from stored rows', (
     // Cold reload / second window: no local turn, trailing empty assistant-stream shell.
     const cold = resumedViewMessages(reconcileAuthoritativeMessages(midTurnRows as never, [], liveProjection), true, [])
     expect(runningCalls(cold)).toContain('call-2')
+    // The durable row regained liveness, so the empty projection shell must not
+    // survive beside it as a second pending bubble.
+    expect(cold.filter(message => message.role === 'assistant' && message.pending)).toHaveLength(1)
 
     // Commentary-bearing tool call row with matching inflight text.
     const commentaryRows = [
@@ -188,6 +191,7 @@ describe('a running tool call survives a transcript rebuilt from stored rows', (
     )
 
     expect(runningCalls(coldCommentary)).toContain('call-2')
+    expect(coldCommentary.filter(message => message.role === 'assistant' && message.pending)).toHaveLength(1)
 
     // Negative control: earlier crashed call followed by a new user turn + empty streaming shell stays history.
     const nextTurnWithShell: ChatMessage[] = [

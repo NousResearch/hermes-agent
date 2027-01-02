@@ -52,6 +52,7 @@ export {
   settlePendingClarifyToolCall,
   stripPendingClarifyProjectionForCache,
   toolCallOwnerMessageId,
+  unresolvedToolCallIds,
   toolEventOwnerMessageId,
   upsertToolPart,
   withUniqueToolCallIdsWithinMessage

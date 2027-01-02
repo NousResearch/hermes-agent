@@ -804,6 +804,7 @@ def _bland_call(
     voice: str | None = None,
     first_sentence: str | None = None,
     max_duration: int = 3,
+    extra_body: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     api_key = _bland_api_key()
     if not api_key:
@@ -831,6 +832,7 @@ def _bland_call(
             "record": True,
             "wait_for_greeting": True,
             **({"first_sentence": first_sentence} if first_sentence else {}),
+            **(extra_body or {}),
         },
     )
     call_id = str(payload.get("call_id") or "")
@@ -882,6 +884,7 @@ def _vapi_call(
     voice_id: str | None = None,
     first_sentence: str | None = None,
     max_duration: int = 3,
+    assistant_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     api_key = _vapi_api_key()
     if not api_key:
@@ -925,6 +928,7 @@ def _vapi_call(
     }
     if first_sentence:
         assistant["firstMessage"] = first_sentence
+    assistant.update(assistant_extra or {})
     payload = _json_request(
         "POST",
         f"{VAPI_API_BASE}/call",
@@ -966,6 +970,10 @@ def _vapi_status(call_id: str) -> dict[str, Any]:
         "status": payload.get("status"),
         "duration_seconds": payload.get("duration"),
         "ended_reason": payload.get("endedReason"),
+        "callee_spoke": any(
+            message.get("role") == "user"
+            for message in (payload.get("artifact") or {}).get("messages") or payload.get("messages") or []
+        ),
         "transcript": payload.get("transcript", ""),
         "recording_url": payload.get("recordingUrl"),
         "summary": payload.get("summary"),

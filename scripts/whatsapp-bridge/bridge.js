@@ -12,6 +12,7 @@
  *   POST /send-media     - Send media natively { chatId, filePath, mediaType?, caption?, fileName?, mentions? }
  *   POST /send-location  - Send location pin { chatId, latitude, longitude, name?, address? }
  *   POST /typing         - Send typing indicator { chatId }
+ *   POST /react          - React to a message { chatId, messageId, emoji, senderId?, fromMe? }
  *   GET  /chat/:id       - Get chat info
  *   GET  /health         - Health check
  *
@@ -19,7 +20,7 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser, generateMessageIDV2 } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -33,8 +34,10 @@ import qrcode from 'qrcode-terminal';
 import { createInterface } from 'node:readline/promises';
 import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
 import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
-import { createOutboundIdTracker } from './outbound_ids.js';
+import { createOutboundIdTracker, isOwnSendEcho } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
+import { registerReactionRoute } from './reaction.js';
+import { callerGone, createSendQueue } from './send_queue.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
 import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
@@ -179,35 +182,18 @@ const CHUNK_DELAY_MS = parseInt(process.env.WHATSAPP_CHUNK_DELAY_MS || '300', 10
 // fires. Fail fast instead so the gateway can surface a real error and retry.
 const SEND_TIMEOUT_MS = parseInt(process.env.WHATSAPP_SEND_TIMEOUT_MS || '60000', 10);
 
-// --- Send queue: serialise all sock.sendMessage() calls across concurrent
-//     HTTP handlers so a single Baileys socket never has overlapping sends.
-//     Overlapping sends are the root cause of cross-chat contamination
-//     (#33360) — the WhatsApp protocol-level routing can misdeliver when
-//     two sendMessage() Promises race on the same socket. ---
-let _sendQueue = Promise.resolve();
-
-function enqueueSend(fn) {
-  const task = _sendQueue.then(() => fn(), () => fn());
-  _sendQueue = task.catch(() => {});
-  return task;
-}
+// Every sock.sendMessage() goes through one serialized, timeout-bounded queue
+// (see send_queue.js for why sends must never overlap on the socket).
+const { sendWithTimeout, socketOpened } = createSendQueue({
+  getSocket: () => sock,
+  isConnected: () => connectionState === 'connected',
+  // A plain connection loss to the close handler below, so the usual reconnect replaces the socket.
+  resetSocket: (stalled) => stalled.end(new Boom('A status reaction stalled', { statusCode: DisconnectReason.connectionClosed })),
+  defaultTimeoutMs: SEND_TIMEOUT_MS,
+});
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function sendWithTimeout(chatId, payload, options = {}, timeoutMs = SEND_TIMEOUT_MS) {
-  let timer;
-  const timeoutPromise = new Promise((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`sendMessage timed out after ${timeoutMs / 1000}s`)),
-      timeoutMs,
-    );
-  });
-  return enqueueSend(() =>
-    Promise.race([sock.sendMessage(chatId, payload, options), timeoutPromise])
-      .finally(() => clearTimeout(timer))
-  );
 }
 
 function formatOutgoingMessage(message) {
@@ -306,6 +292,10 @@ const MAX_QUEUE_SIZE = 100;
 // Capacity bounded (see outbound_ids.js) to keep memory flat under
 // sustained sending.
 const recentlySentIds = createOutboundIdTracker(512);
+// Our own status reactions, kept apart: each turn sends two, and in the tracker above they
+// would push out the polls whose votes we still accept and the sends whose receipts we log.
+const recentReactionIds = createOutboundIdTracker(512);
+const ownSends = { has: (id) => recentlySentIds.has(id) || recentReactionIds.has(id) };
 const recentlyProcessedPollUpdates = createOutboundIdTracker(512);
 const messageStore = createBoundedMessageStore(512);
 // Bounded cache of already-downloaded inbound media, so a later reply to an
@@ -589,6 +579,7 @@ async function startSocket() {
       }
     } else if (connection === 'open') {
       connectionState = 'connected';
+      socketOpened();
       closeBackoff.onOpen();
       versionRefusals = 0;
       const connectedUser = sock?.user
@@ -714,7 +705,7 @@ async function startSocket() {
 
         if (WHATSAPP_MODE === 'bot') {
           // Bot mode: separate bot number. fromMe inbound is either
-          //   (a) an echo of our own /send (recentlySentIds will catch it), or
+          //   (a) an echo of our own send (ownSends will catch it), or
           //   (b) a message the owner typed from their own phone using the
           //       linked-device session.
           //
@@ -727,7 +718,7 @@ async function startSocket() {
           const decision = classifyOwnerMessageGate({
             fromMe: true,
             fromOwnerEnabled: FORWARD_OWNER_MESSAGES,
-            recentlySent: recentlySentIds,
+            recentlySent: ownSends,
             allowlistMatches: (id) => matchesAllowedUser(id, ALLOWED_USERS, SESSION_DIR),
             messageId: msg.key.id,
             chatId,
@@ -903,8 +894,15 @@ async function startSocket() {
       const event = await extraction;
       event.fromOwner = fromOwner;
 
-      // Ignore Hermes' own reply messages in self-chat mode to avoid loops.
-      if (msg.key.fromMe && ((REPLY_PREFIX && event.body.startsWith(REPLY_PREFIX)) || recentlySentIds.has(msg.key.id))) {
+      // Ignore Hermes' own sends (replies, reactions) echoed back as fromMe, to avoid loops.
+      const ownEcho = isOwnSendEcho({
+        fromMe: msg.key.fromMe,
+        messageId: msg.key.id,
+        body: event.body,
+        replyPrefix: REPLY_PREFIX,
+        recentlySent: ownSends,
+      });
+      if (ownEcho) {
         if (WHATSAPP_DEBUG) {
           emitDebugEvent({
             stage: 'ignored',
@@ -1027,6 +1025,7 @@ app.post('/send', async (req, res) => {
     return res.status(400).json({ error: 'chatId and message are required' });
   }
 
+  const signal = callerGone(res);
   try {
     const chunks = splitLongMessage(formatOutgoingMessage(message));
     const messageIds = [];
@@ -1037,7 +1036,8 @@ app.post('/send', async (req, res) => {
         mentions: i === 0 ? mentions : undefined,
         messageStore,
       });
-      const sent = await sendWithTimeout(chatId, payload, options);
+      // Once the first part is out the rest follows, so a caller that leaves never cuts a reply short.
+      const sent = await sendWithTimeout(chatId, payload, options, i === 0 ? { signal } : {});
       trackSentMessageId(sent);
       messageStore.remember(sent);
       if (sent?.key?.id) messageIds.push(sent.key.id);
@@ -1067,12 +1067,13 @@ app.post('/edit', async (req, res) => {
     return res.status(400).json({ error: 'chatId, messageId, and message are required' });
   }
 
+  const signal = callerGone(res);
   try {
     const key = { id: messageId, fromMe: true, remoteJid: chatId };
     const chunks = splitLongMessage(formatOutgoingMessage(message));
     const messageIds = [];
 
-    await sendWithTimeout(chatId, { text: chunks[0], edit: key });
+    await sendWithTimeout(chatId, { text: chunks[0], edit: key }, {}, { signal });
     if (chunks.length > 1) {
       for (let i = 1; i < chunks.length; i += 1) {
         const sent = await sendWithTimeout(chatId, { text: chunks[i] });
@@ -1101,6 +1102,7 @@ app.post('/send-media', async (req, res) => {
     return res.status(400).json({ error: 'chatId and filePath are required' });
   }
 
+  const signal = callerGone(res);
   try {
     if (!existsSync(filePath)) {
       return res.status(404).json({ error: `File not found: ${filePath}` });
@@ -1184,7 +1186,7 @@ app.post('/send-media', async (req, res) => {
 
     msgPayload = addMentions(msgPayload, mentions);
 
-    const sent = await sendWithTimeout(chatId, msgPayload);
+    const sent = await sendWithTimeout(chatId, msgPayload, {}, { signal });
     trackSentMessageId(sent);
     messageStore.remember(sent);
     res.json({ success: true, messageId: sent?.key?.id });
@@ -1208,7 +1210,7 @@ app.post('/send-poll', async (req, res) => {
 
   try {
     const payload = buildPollPayload({ question, options, selectableCount });
-    const sent = await sendWithTimeout(chatId, payload);
+    const sent = await sendWithTimeout(chatId, payload, {}, { signal: callerGone(res) });
     trackSentMessageId(sent);
     rememberSentMessage(sent, payload);
     res.json({ success: true, messageId: sent?.key?.id });
@@ -1230,13 +1232,23 @@ app.post('/send-location', async (req, res) => {
 
   try {
     const payload = buildLocationPayload({ latitude, longitude, name, address });
-    const sent = await sendWithTimeout(chatId, payload);
+    const sent = await sendWithTimeout(chatId, payload, {}, { signal: callerGone(res) });
     trackSentMessageId(sent);
     messageStore.remember(sent);
     res.json({ success: true, messageId: sent?.key?.id });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+// React to an existing message. The injected send function is the same
+// serialized, timeout-bounded path used by every other outbound send.
+registerReactionRoute(app, {
+  getSocket: () => sock,
+  getConnectionState: () => connectionState,
+  sendWithTimeout,
+  trackReactionId: (id) => recentReactionIds.remember(id),
+  newMessageId: () => generateMessageIDV2(sock?.user?.id),
 });
 
 // Typing indicator

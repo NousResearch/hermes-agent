@@ -386,9 +386,12 @@ whatsapp:
   reply_prefix: ""                          # Empty string disables the header
   # reply_prefix: "🤖 *My Bot*\n──────\n"  # Custom prefix (supports \n for newlines)
   send_read_receipts: false                 # Mark accepted inbound messages as read (blue ticks)
+  reactions: false                          # React to each message: 👀 while working, then ✅ or ❌
 ```
 
 When `send_read_receipts` is `true`, the adapter marks policy-accepted inbound messages as read after DM/group/mention filtering passes. Rejected messages (e.g., from non-allowlisted senders) are not marked read. Disabled by default for privacy. Changing this setting, like any other bridge setting (DM and group policy, allowlists, mention settings, mode, `reply_prefix`, `web_version`, debug, owner-message forwarding, message length, chunk delay, send timeout, the media cache directories) or the bridge's `package.json`, restarts the bridge subprocess on the next connection, without re-pairing.
+
+When `reactions` is `true`, Hermes reacts to the message it is working on with 👀 and replaces that with ✅ when the turn succeeds or ❌ when it fails. Stopping the turn removes the reaction. Reactions follow the same authorization check as the typing indicator: a sender it rejects gets none. They are best effort, so while WhatsApp is slow one can be missing or stay behind. Disabled by default, because the other person sees every reaction. Restart the gateway after changing it.
 
 Delivery and read status of the messages Hermes sends is logged to `gateway.log`, one line per status change (`server_ack`, `delivered`, `read`, `played`, or `error` with WhatsApp's error code). In groups, each recipient's receipt is its own line with `recipient=`. Messages typed by a person on the linked phone are not logged.
 

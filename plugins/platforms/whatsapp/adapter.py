@@ -374,9 +374,9 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
 from gateway.platforms.helpers import bypasses_chat_order
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import caption_is_command
-from utils import env_int
+from utils import env_int, is_truthy_value
 
 
 def _cache_dirs() -> tuple:
@@ -631,6 +631,8 @@ _BRIDGE_FINGERPRINT_FILE = "bridge.env-fingerprint"
 _TEXT_INJECT_EXTS = {".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".log", ".py", ".js", ".ts", ".html", ".css"}
 # Bridge bodies rendered from a shared contact's name/vCard or a place's name: not the sender's words, so
 # their ``@`` references stay literal.
+# Events with no message of their own to react to: an inbound reaction, and a poll vote, whose id the bridge makes up.
+_NO_REACTION_TARGET = frozenset({"reactionMessage", "pollUpdateMessage"})
 _THIRD_PARTY_TEXT_TYPES = frozenset({"contact", "contacts", "location", "live_location"})
 _MAX_TEXT_INJECT_BYTES = 100 * 1024  # matches Telegram/Discord/Slack
 _NATIVE_MEDIA_TYPES = {"location": MessageType.LOCATION, "live_location": MessageType.LOCATION, "sticker": MessageType.STICKER}
@@ -701,6 +703,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._group_allow_from = self._coerce_allow_list(raw_groups)
         rr = extra.get("send_read_receipts", False)
         self._send_read_receipts = rr if isinstance(rr, bool) else str(rr or "").strip().lower() in {"1", "true", "yes", "on"}
+        # Status reactions (👀 → ✅/❌) are opt-in: the contact sees each one.
+        self._status_reactions = is_truthy_value(extra.get("reactions"))
         self._mention_patterns = self._compile_mention_patterns()
         self._message_queue: asyncio.Queue = asyncio.Queue()
         self._bridge_log_fh = self._bridge_log = self._poll_task = self._http_session = None
@@ -710,6 +714,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Text debounce batching: rapid bursts (forwards, paste-splits) would otherwise each trigger a separate agent turn.
         # Telegram cadence and ceilings (#44883); ``0`` dispatches each message immediately.
         self._configure_text_batch_delays()
+        self._reaction_tail: Optional[asyncio.Task] = None  # last queued status reaction (see _queue_reaction)
 
     def _bridge_url(self, path: str) -> str:
         return f"http://127.0.0.1:{self._bridge_port}/{path}"
@@ -1360,6 +1365,78 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # ``async with`` — a bare ``await session.post(...)`` leaves the response (and its CLOSE_WAIT socket) alive until GC.
             async with self._http_session.post(self._bridge_url("typing"), json={"chatId": to_whatsapp_jid(chat_id)}, timeout=aiohttp.ClientTimeout(total=5)):
                 pass
+
+    async def _send_reaction_to_bridge(
+        self,
+        chat_id: str,
+        message_id: str,
+        emoji: str,
+        *,
+        sender_id: Optional[str] = None,
+        from_me: bool = False,
+    ) -> None:
+        """Send a native WhatsApp reaction via the Node bridge."""
+        try:
+            if await self._bridge_unavailable():
+                return
+            payload: dict[str, Any] = {
+                "chatId": to_whatsapp_jid(chat_id),
+                "messageId": str(message_id),
+                "emoji": emoji,
+                "fromMe": bool(from_me),
+            }
+            if sender_id:
+                payload["senderId"] = to_whatsapp_jid(str(sender_id))
+            async with self._bridge_req("post", "react", 5, json=payload) as resp:
+                if getattr(resp, "status", 200) >= 400:
+                    logger.debug("[%s] WhatsApp reaction bridge returned HTTP %s", self.name, getattr(resp, "status", "unknown"))
+        except Exception as exc:
+            # Best-effort status reaction: a failure must never disturb message flow.
+            logger.debug("[%s] WhatsApp reaction failed: %s", self.name, exc, exc_info=True)
+
+    def _queue_reaction(self, chat_id: str, message_id: str, emoji: str, *, sender_id: Optional[str], from_me: bool) -> None:
+        """Send a reaction in the background, so the turn never waits for the bridge (send_queue.js bounds how long
+        a reply can wait behind one). Each send waits for the previous one, so 👀 reaches it before ✅/❌."""
+        previous = self._reaction_tail
+
+        async def _send() -> None:
+            if previous is not None:
+                await asyncio.wait({previous})  # done either way; its own failure was already logged
+            await self._send_reaction_to_bridge(chat_id, message_id, emoji, sender_id=sender_id, from_me=from_me)
+
+        task = asyncio.get_running_loop().create_task(_send())
+        self._reaction_tail = task
+        self._background_tasks.add(task)  # cancelled with the adapter's other work on shutdown
+        task.add_done_callback(self._background_tasks.discard)
+
+    @staticmethod
+    def _reaction_participant(raw: dict) -> Optional[str]:
+        """The group participant exactly as the message key has it. ``senderId`` may be the
+        phone twin of a LID sender, which is not the key WhatsApp stored the message under."""
+        key = raw.get("readReceiptKey")
+        participant = key.get("participant") if isinstance(key, dict) else None
+        return participant or raw.get("senderId")
+
+    def _queue_status_reaction(self, event: MessageEvent, emoji: str) -> None:
+        """Queue ``emoji`` on the message that started ``event``. ``_run_processing_hook`` has already asked whether
+        the sender may see activity, with one verdict for both hooks."""
+        raw = event.raw_message  # None on events Hermes starts itself: they answer no message of the contact
+        chat_id = getattr(event.source, "chat_id", None)
+        if (not self._status_reactions or not isinstance(raw, dict) or raw.get("nativeType") in _NO_REACTION_TARGET
+                or not chat_id or not event.message_id):
+            return
+        self._queue_reaction(chat_id, event.message_id, emoji,
+                             sender_id=self._reaction_participant(raw), from_me=bool(raw.get("fromMe", False)))
+
+    async def on_processing_start(self, event: MessageEvent) -> None:
+        """React with 👀 while the message is being processed."""
+        self._queue_status_reaction(event, "👀")
+
+    async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
+        """Swap the 👀 for the outcome; a cancelled run clears it."""
+        emoji = {ProcessingOutcome.SUCCESS: "✅", ProcessingOutcome.FAILURE: "❌", ProcessingOutcome.CANCELLED: ""}.get(outcome)
+        if emoji is not None:
+            self._queue_status_reaction(event, emoji)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         if not self._running or not self._http_session:

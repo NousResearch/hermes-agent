@@ -28,6 +28,7 @@ const ROUTES = [
   ['POST', '/send-media', { chatId: CHAT, filePath: '/nonexistent' }],
   ['POST', '/send-poll', { chatId: CHAT, question: 'q', options: ['a', 'b'] }],
   ['POST', '/send-location', { chatId: CHAT, latitude: 1, longitude: 2 }],
+  ['POST', '/react', { chatId: CHAT, messageId: 'M1', emoji: 'x' }],
   ['POST', '/typing', { chatId: CHAT }],
   ['POST', '/read', { chatId: CHAT, messageId: 'M1' }],
 ];

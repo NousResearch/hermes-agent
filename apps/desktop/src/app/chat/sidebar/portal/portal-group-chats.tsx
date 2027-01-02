@@ -1,6 +1,6 @@
 import { host, useValue } from '@hermes/plugin-sdk'
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -42,13 +42,14 @@ import { disbandGroupChat, openGroupChat } from '@/plugins/hermes-bots/group-cha
 import { groupChatMemberBots, groupChatNames } from '@/plugins/hermes-bots/group-membership'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
-import { $portalGroupChatsSectionOpen } from '@/store/agent-sidebar-preferences'
+import { $portalGroupChatsSectionHeight, $portalGroupChatsSectionOpen } from '@/store/agent-sidebar-preferences'
 import { confirm } from '@/store/confirm'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { PortalSectionHeader } from './portal-section-header'
+import { SectionResizeHandle } from './section-resize'
 
 /** The group chats a search answers with: every one while nothing is typed. */
 export interface GroupChatMatches {
@@ -258,6 +259,10 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
   const meta = useStore($botMeta)
   const active = useStore($groupChatWorkspace)
   const open = useStore($portalGroupChatsSectionOpen)
+  const height = useStore($portalGroupChatsSectionHeight)
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const sectionId = useId()
+  const resized = open && height !== null
   const { names, rooms: visibleGatewayRooms } = matches
 
   if (visibleGatewayRooms.length + names.length === 0) {
@@ -296,7 +301,18 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
   }
 
   return (
-    <section aria-label={b.roster.groupChats} className="portal-section" data-open={open} data-slot="group-chats-section">
+    <section
+      aria-label={b.roster.groupChats}
+      className="portal-section"
+      data-open={open}
+      data-resized={resized ? '' : undefined}
+      data-slot="group-chats-section"
+      id={sectionId}
+      ref={sectionRef}
+      // A dragged height replaces the stock split; the column's flexbox still shrinks it when the
+      // window gets shorter than what was dragged.
+      style={resized ? { maxHeight: height } : undefined}
+    >
       <PortalSectionHeader
         action={<PortalNewGroupChatAction />}
         label={b.roster.groupChats}
@@ -304,7 +320,7 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
         open={open}
       />
       {open && (
-        <FadeScroll className="portal-section-scroll" maxHeight="12rem">
+        <FadeScroll className="portal-section-scroll" maxHeight="none">
           {visibleGatewayRooms.map(room => (
             <div className="portal-session-item" data-actions="" key={room.key}>
               <CanonicalGroupRow
@@ -344,6 +360,17 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
             )
           })}
         </FadeScroll>
+      )}
+      {open && (
+        <SectionResizeHandle
+          atom={$portalGroupChatsSectionHeight}
+          className="portal-group-chats-resize"
+          heldSelector="pinned-section"
+          label={t.sidebar.resizeGroupChats}
+          sectionId={sectionId}
+          sectionRef={sectionRef}
+          testId="portal-group-chats-resize"
+        />
       )}
     </section>
   )

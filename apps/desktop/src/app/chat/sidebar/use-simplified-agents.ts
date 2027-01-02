@@ -51,7 +51,7 @@ interface AgentNameSource {
  *  on the next roster read, which is why its title and the roster's
  *  `profileMetadata.title` come next. Then the core display name, then the
  *  canonical name. Ignore only the specific name that was cleared. */
-function agentLabel(
+export function agentLabel(
   meta: BotMetaSnapshot,
   connectionId: null | string,
   profile: string,
@@ -169,7 +169,9 @@ export function useMachineLabel(owner: string | null) {
 export function savedConnectionFilter(registry: DesktopConnectionsRegistry | null) {
   const saved = registry && new Set(registry.connections.map(connection => connection.id))
 
-  return (id: null | string | undefined) => !saved || !id || id === 'local' || saved.has(id)
+  const localRemovable = Boolean(globalThis.window?.hermesDesktop?.localAgent)
+
+  return (id: null | string | undefined) => !saved || !id || (id === 'local' && !localRemovable) || saved.has(id)
 }
 
 /** The machines the sidebar gives a section: the saved ones, or in a second window its own machine

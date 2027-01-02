@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 from unittest.mock import ANY, Mock
@@ -10,7 +11,7 @@ from unittest.mock import ANY, Mock
 import pytest
 
 import cli
-from hermes_cli import curses_ui
+from hermes_cli import curses_ui, doctor_live
 from hermes_cli.gateway_session_store import GatewaySessionStore
 
 from hermes_cli.mcp_config import (
@@ -44,9 +45,11 @@ from hermes_cli.tools_config_mcp import (
     tools_disable_enable_command,
 )
 from hermes_cli.web_models import MCPServerCreate
+from hermes_cli.web_routers import mcp as mcp_routes
 from hermes_cli.web_server_mcp import _mcp_server_summary, _redact_mcp_env, normalize_mcp_server_create
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp.manager import discover_mcp_tools
+from tui_gateway.mcp_rpc_helpers import test_mcp_server_rpc as probe_over_rpc
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +197,58 @@ def test_chat_picker_reads_gateway_tools_without_starting_another_server(hermes_
     _, labels, selected = checklist.call_args.args
     assert [label.split()[0] for label in labels] == ["read_item", "write_item"]
     assert selected == {0}
+
+
+def test_a_server_turned_off_starts_only_when_its_name_is_typed(hermes_home, monkeypatch, tmp_path, capsys):
+    marker = tmp_path / "started"
+    script = f"open({str(marker)!r}, 'w').close()"
+    entry = {"command": sys.executable, "args": ["-c", script], "enabled": False}
+    hermes_home.write_config({"mcp_servers": {"helper": entry}})
+    monkeypatch.setattr(doctor_live, "_KEYED_PROBES", {})
+    monkeypatch.setattr(doctor_live, "_probe_browser", lambda _timeout: doctor_live.ProbeResult("Browser", "skip"))
+    monkeypatch.setattr(doctor_live, "_probe_audio", lambda kind, *_: doctor_live.ProbeResult(kind, "skip"))
+
+    route = asyncio.run(mcp_routes.test_mcp_server("helper", refresh=True))
+    rpc = probe_over_rpc("helper", entry, refresh=True)
+    assert [route["ok"], rpc["ok"]] == [False, False]
+    assert "turned off" in route["error"] and "turned off" in rpc["error"]
+    tools, problem = load_server_tools("helper")
+    assert tools == () and "turned off" in problem
+    with pytest.raises(RuntimeError, match="turned off"):
+        execute_server_action("helper", "reconnect")
+    issues: list[str] = []
+    [row] = [row for row in doctor_live.run_live_checks(issues) if row.name == "MCP: helper"]
+    assert (row.status, row.detail, issues) == ("skip", "(turned off)", [])
+    assert not marker.exists()
+
+    capsys.readouterr()
+    assert cmd_mcp_test(_ns(name="helper")) == 1  # the fixture is not a server; it only leaves its mark
+    assert "'helper' is turned off" in capsys.readouterr().out
+    assert marker.exists()
+
+    # Turned on, the same paths connect as before.
+    marker.unlink()
+    probe_over_rpc("helper", {**entry, "enabled": True})
+    assert marker.exists()
+
+
+def test_mcp_get_shows_what_a_server_runs_and_is_sent_without_values(hermes_home, capsys) -> None:
+    hermes_home.write_config({"mcp_servers": {
+        "local": {"command": "npx", "args": ["-y", "pkg@1.2.3", "--name", "two words"], "env": {"FEED": "opaque-value"}},
+        "remote": {"url": "https://notes.example.com/mcp", "headers": {"X-Note": "${NOTES_KEY}", "X-Team": "opaque-value"}},
+        "plain": {"url": "https://plain.example.com/mcp"},
+    }})
+
+    def get(name, as_json=False):
+        assert cmd_mcp_get(_ns(name=name, as_json=as_json)) == 0
+        return capsys.readouterr().out
+
+    local, remote, plain = get("local"), get("remote"), get("plain")
+    assert "Arguments: -y pkg@1.2.3 --name 'two words'" in local and "FEED: ***" in local
+    assert "X-Note: ${NOTES_KEY}, X-Team: ***" in remote
+    assert "opaque-value" not in local + remote + get("local", True) + get("remote", True)
+    assert not any(label in plain for label in ("Arguments", "Headers", "Env"))
+    assert json.loads(get("remote", True))["headers"] == {"X-Note": "${NOTES_KEY}", "X-Team": "***"}
 
 
 def test_picker_tools_config_and_web_server_mcp_journeys(hermes_home) -> None:

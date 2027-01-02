@@ -222,8 +222,12 @@ def refusal_from(data: dict) -> Optional[Exception]:
         return None
     return kind(message_from(data) or "the gateway refused the create; nothing was created")
 
-def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
+def provision_profile(request: ProfileCreateRequest, *,
+                      prepare: Optional[Callable[[Path], None]] = None) -> ProvisionResult:
     """Create the profile, then apply every requested step in order.
+
+    A packaged profile's ``prepare`` replaces automatic skill/plugin seeding. It runs on the
+    hidden tree under the create lock; failure aborts creation before publication or notification.
 
     Raises what ``create_profile`` raises (``ValueError`` / ``FileExistsError`` /
     ``FileNotFoundError`` for a bad request); nothing after the core create raises.
@@ -236,6 +240,7 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             clone_config=request.clone_config, no_skills=request.no_skills,
             description=request.description, clone_channels=request.clone_channels,
             sync_imports=request.sync_imports, soul=request.soul, seed_model=request.mirror_credentials,
+            prepare=prepare,
         )
     result = ProvisionResult(path=path)
 
@@ -247,7 +252,7 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             result.warnings.append(f"{label}: {exc}")
             return default
 
-    if request.fresh:
+    if request.fresh and prepare is None:
         problems: list[str] = []
         result.skills_seeded = step("bundled skills", lambda: profiles.seed_profile_skills(
             path, quiet=request.quiet, problems=problems))

@@ -17,6 +17,23 @@ export const jaPluginSettings = {
   plugins: {
     openFolder: 'デスクトッププラグインフォルダーを開く',
     installModal: {
+      sourceHeading: 'ソースコード',
+      viewRepository: 'リポジトリを表示',
+      viewPluginFiles: 'プラグインのファイルを表示',
+      includesHeading: 'このパッケージの内容',
+      agentLabel: 'エージェントプラグイン',
+      desktopLabel: 'デスクトップ UI',
+      profileLabel: 'インストール先のプロファイル',
+      agentTargetLocal: (profile, dir) => `${profile} バックエンドにインストールします（${dir}）`,
+      agentTargetRemote: profile => `接続中の ${profile} バックエンドにインストールします`,
+      desktopTarget: 'このアプリのローカル desktop-plugins フォルダーにインストールします',
+      desktopTargetFromPackage: '上のパッケージからこのアプリに読み込みます。すべてのプロファイルで共通です',
+      desktopOnlyNote: 'デスクトップ専用のパッケージは、バックエンドのエージェントプラグインをインストールしません。',
+      desktopUnavailable: 'この環境ではデスクトッププラグインをインストールできません。',
+      insecureWarning: 'この URL は安全でないスキームまたはローカルのスキームを使っています。本番環境では https:// または git@ を使ってください。',
+      install: 'インストール',
+      installing: 'インストール中…',
+      probing: 'リポジトリを確認中…',
       runInBackground: 'バックグラウンドで実行',
       installUncertain:
         'Hermes はインストール結果の待機を終了しましたが、プラグインのインストールはまだ進行中の可能性があります。この画面を閉じ、再インストールする前にプラグイン一覧を再スキャンしてください。',

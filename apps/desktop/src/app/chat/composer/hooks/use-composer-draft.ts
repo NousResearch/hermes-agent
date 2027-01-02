@@ -60,6 +60,7 @@ import {
   onComposerFocusRequest,
   onComposerInsertRefsRequest,
   onComposerInsertRequest,
+  onComposerReplaceDraftRequest,
   releaseActiveComposer,
   takeUnclaimedTypedChars
 } from '../focus'
@@ -123,6 +124,57 @@ function noteAttachmentsNotRestored(retry: ComposerDraftRetry | undefined) {
       persistent: true
     })
   }
+}
+
+interface ComposerReplaceDraftArgs {
+  draftScopeRef: RefObject<string | null>
+  editorRef: RefObject<HTMLDivElement | null>
+  inputDisabled: boolean
+  paintDraft: (next: string) => void
+  syncDraftFromEditor: (typing?: boolean, editor?: HTMLDivElement | null) => string
+  target: ComposerTarget
+}
+
+/** Guarded starter-draft replacement: fills this composer only while its live text allows it. */
+function useComposerReplaceDraft({
+  draftScopeRef,
+  editorRef,
+  inputDisabled,
+  paintDraft,
+  syncDraftFromEditor,
+  target
+}: ComposerReplaceDraftArgs) {
+  useEffect(() => {
+    if (inputDisabled) {
+      return undefined
+    }
+
+    return onComposerReplaceDraftRequest(detail => {
+      if (detail.claimed || detail.target !== target) {
+        return
+      }
+
+      const editor = editorRef.current
+
+      if (!editor || !editor.isConnected || isElementInHiddenPane(editor)) {
+        return
+      }
+
+      detail.claimed = true
+      const current = sanitizeComposerInput(composerPlainText(editor)).trim()
+
+      if (detail.allowedCurrent && current && !detail.allowedCurrent.has(current)) {
+        detail.ok = false
+        syncDraftFromEditor(false, editor)
+
+        return
+      }
+
+      noteInsertedWords(draftScopeRef.current, detail.text)
+      paintDraft(detail.text)
+      detail.ok = true
+    })
+  }, [draftScopeRef, editorRef, inputDisabled, paintDraft, syncDraftFromEditor, target])
 }
 
 /**
@@ -716,6 +768,8 @@ export function useComposerDraft({
     },
     [storeWriter]
   )
+
+  useComposerReplaceDraft({ draftScopeRef, editorRef, inputDisabled, paintDraft, syncDraftFromEditor, target })
 
   // Imperative draft sync — the spine of the "work only when work is to be
   // performed" model. Subscribing to the composer runtime directly (not

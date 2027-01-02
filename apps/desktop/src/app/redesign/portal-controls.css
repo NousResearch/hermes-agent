@@ -874,7 +874,7 @@
   html[data-hermes-desktop-host='browser'][data-shell='portal']
     #root
     :is([data-page-surface], [data-zone-page], [data-slot='portal-conversation-header'])
-    button:not([data-slot='switch'], [data-slot='checkbox'], .catalog-featured-dot) {
+    button:not([data-slot='switch'], [data-slot='checkbox'], .catalog-featured-dot, .market-tier) {
     min-height: var(--portal-touch-target);
   }
 
@@ -883,7 +883,7 @@
   }
 
   /* Controls whose visual is smaller than the target on either axis: a tool run's summary row, the
-     sidebar's agent rows and machine status chip, the catalog carousel's dots. */
+     sidebar's agent rows and machine status chip, the catalog carousel's dots, an agent card's tier badge. */
   html[data-hermes-desktop-host='browser'][data-shell='portal']
     :is(
       [data-slot='switch'],
@@ -891,7 +891,8 @@
       [data-slot='disclosure-row-toggle'],
       .portal-agent-chat,
       .portal-machine-status,
-      .catalog-featured-dot
+      .catalog-featured-dot,
+      .market-tier
     ) {
     position: relative;
   }
@@ -903,7 +904,8 @@
       [data-slot='disclosure-row-toggle'],
       .portal-agent-chat,
       .portal-machine-status,
-      .catalog-featured-dot
+      .catalog-featured-dot,
+      .market-tier
     )::after {
     content: '';
     position: absolute;

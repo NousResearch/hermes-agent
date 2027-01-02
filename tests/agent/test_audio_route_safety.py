@@ -192,3 +192,26 @@ def test_compaction_dropping_older_copies_keeps_the_surviving_clip():
     compacted = [history[-1]]  # compaction summarised the two older turns away
     out, count = retire_outbound_audio(compacted, retired, budget_seconds=one * 1.5)
     assert count == 0 and out[0]["content"][1]["type"] == "input_audio"
+
+
+def test_ogg_history_stays_on_gemini_and_omits_cleanly_when_switching_to_non_gemini_route():
+    ogg_turn = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "listen\n\n[Audio attached at: /clips/voice.ogg | 3.0s]"},
+            {"type": "input_audio", "input_audio": {"data": base64.b64encode(b"OggS" + b"\1" * 128).decode("ascii"), "format": "ogg"}},
+        ],
+    }
+    mp3_turn = _turn("/clips/clip.mp3", b"\2" * 8_000, label="1.0s")
+    history = [ogg_turn, {"role": "assistant", "content": "heard"}, mp3_turn]
+
+    gemini_agent = _Agent("google-ai-ultra", "gpt-6.3-astra", "chat_completions")
+    gemini_sent = gemini_agent._prepare_messages_for_non_vision_model(history)
+    assert _audio_and_text(gemini_sent)[0] == 2
+
+    openrouter_agent = _Agent("openrouter", "gpt-6.3-astra", "chat_completions")
+    openrouter_sent = openrouter_agent._prepare_messages_for_non_vision_model(history)
+    count, text = _audio_and_text(openrouter_sent)
+    assert count == 1
+    assert "[audio omitted: this provider does not accept ogg audio input; file at /clips/voice.ogg]" in text
+    assert openrouter_sent[2]["content"][1]["input_audio"]["format"] == "mp3"

@@ -92,6 +92,43 @@ def test_turn_content_carries_audio_and_notes_skipped_clip(tmp_path):
     assert len(sent) == 1 and "gone.mp4" in sent[0]
 
 
+def _ogg_opus_clip(path, seconds: float) -> str:
+    import struct
+
+    def _page(payload: bytes, *, header_type: int, granule: int, seq: int) -> bytes:
+        segs = [255] * (len(payload) // 255) + ([len(payload) % 255] if len(payload) % 255 or not payload else [])
+        return b"OggS" + struct.pack("<BBqIIIB", 0, header_type, granule, 42, seq, 0, len(segs)) + bytes(segs) + payload
+
+    head = b"OpusHead" + struct.pack("<BBHIhB", 1, 1, 312, 48_000, 0, 0)
+    tags = b"OpusTags" + struct.pack("<I", 4) + b"test" + struct.pack("<I", 0)
+    path.write_bytes(
+        _page(head, header_type=0x02, granule=0, seq=0)
+        + _page(tags, header_type=0x00, granule=0, seq=1)
+        + _page(b"\xf8\xff\xfe" * 16, header_type=0x04, granule=312 + round(seconds * 48_000), seq=2)
+    )
+    return str(path)
+
+
+def test_turn_content_passes_ogg_through_for_google_ai_ultra_without_ffmpeg(tmp_path, monkeypatch):
+    from agent import media_input
+    from gateway.run_inbound_native_media import native_media_run_content
+
+    monkeypatch.setattr(media_input, "_resolve_ffmpeg_tool", lambda _name: None)
+    clip = _ogg_opus_clip(tmp_path / "voice.ogg", 2.5)
+    turn = SimpleNamespace(
+        _ctx=SimpleNamespace(source=_source("chat-a"), _status_thread_metadata=None),
+        _runner=SimpleNamespace(_delivery_adapter_for=lambda _s: None,
+                                _prepend_inbound_media_file_notes=GatewayRunner._prepend_inbound_media_file_notes),
+        _schedule=lambda coro, _msg: None,
+    )
+    parts = native_media_run_content(
+        turn, "listen", [], {"audio": [clip], "video": [], "video_audio": True},
+        provider="google-ai-ultra",
+    )
+    assert isinstance(parts, list) and parts[0]["type"] == "text"
+    assert [p["input_audio"]["format"] for p in parts if p["type"] == "input_audio"] == ["ogg"]
+
+
 def test_skipped_clip_paths_stay_out_of_warning_logs(tmp_path, caplog):
     """Gateway logs at INFO+ are shared in debug uploads: a skipped clip is counted there, its path only at DEBUG."""
     import logging

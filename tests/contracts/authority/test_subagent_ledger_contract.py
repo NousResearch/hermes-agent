@@ -98,6 +98,16 @@ def test_inflight_and_continuable_reads(coord):
     assert coord.list_continuable_subagents(unit_id="u-1") == ("r1", "r2")
 
 
+def test_owned_read_is_by_conversation_in_any_state(coord):
+    seed(coord, "late", S.COMPLETED, now=T0 + 2, owners=["chat"])
+    seed(coord, "early", S.STOPPED, now=T0 + 1, owners=["root", "chat"])
+    seed(coord, "other", S.COMPLETED, now=T0, owners=["elsewhere"])
+    seed(coord, "unowned", S.COMPLETED, now=T0)
+    # CONTRACT: any state, any of the ids, oldest created first; a row without owners belongs to nobody.
+    assert [r.subagent_id for r in coord.list_owned_subagents(session_ids=(SessionId("chat"),))] == ["early", "late"]
+    assert coord.list_owned_subagents(session_ids=()) == ()
+
+
 def test_pinned_read_filters_orders_and_caps(coord):
     seed(coord, "a", S.RESUMABLE, now=T0 + 1)
     seed(coord, "b", S.RUNNING, now=T0 + 3)

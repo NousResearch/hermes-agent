@@ -279,6 +279,7 @@ hermes worktree restore lane-x --path ../lane-x-review
 |---------|---------|
 | `hermes worktree list` (aliases `ls`, `audit`; also the default when you run `hermes worktree` alone) | `--repo <path>` audits another repository instead of the current one. `--json` prints machine-readable output (trees, external trees, branches). `--older-than DAYS` reports trees younger than DAYS as keep. |
 | `hermes worktree prune` | `--repo <path>` and `--json` as above. `--dry-run` shows the plan without changing anything. `--older-than DAYS` only reaps trees idle for at least DAYS days (the safety gates still apply). `--trees-only` removes worktrees and leaves local branches alone; `--branches-only` deletes merged local branches and leaves worktrees alone. `--emergency` is described [below](#emergency-reclaim-on-a-full-disk). |
+| `hermes worktree land [BRANCH ...] --check CMD` | `--subagents`, `--base <ref>`, `--check-timeout <seconds>`, `--json` and `--repo <path>`: see [Landing finished branches](#landing-finished-branches). |
 | `hermes worktree restore <name>` | `--path <dir>` restores somewhere other than the original path. `--repo <path>` picks the repository. |
 
 Restore puts the branch back when it is missing or still points at the
@@ -308,7 +309,61 @@ evicts idle trees past their tier.
 
 Subagent worktrees (`delegation.worktree_isolation: true`) follow the same
 rule when the child finishes: a clean tree is removed, and a tree with commits
-or edits is archived and removed with its branch kept for the parent to merge.
+or edits is archived and removed with its branch kept for the parent to merge or
+[land](#landing-finished-branches).
+
+### Landing finished branches
+
+Each branch can pass its tests alone and still break the others: two branches
+add migration `0002`, or one renames a function the other calls.
+`hermes worktree land` merges finished branches one at a time on a new branch
+and runs your check after each one:
+
+```bash
+hermes worktree land docs-fix users-table orders-table --check "make test"
+hermes worktree land --subagents --check "make test"   # in a chat: its subagents' finished worktrees
+```
+
+```text
+On hermes-land/45dc6a510271: 2 of 4 branches. `make test` passed after each one:
+  ✓ docs-fix
+  ✓ users-table
+  ✗ orders-table: passes alone, but not together with users-table (exit 2)
+      FAILED: migration number used twice: 0002
+  ✗ timeout-10: conflicts with docs-fix in app/config.py
+Nothing else was changed. Look: git log --oneline 6c83351fd0c2..hermes-land/45dc6a510271 · Take it: git merge hermes-land/45dc6a510271
+```
+
+A branch that conflicts or turns the check red is taken back out, and the rest
+go on. `kind` is the value in `--json`:
+
+| `kind` | Meaning |
+|--------|---------|
+| `conflict` | Git cannot merge it after the branches that already landed. `files` and `clashes_with` say where and with which. |
+| `together` | The check passes on this branch alone and fails on the combination. `clashes_with` is the landed branch that flips it. |
+| `red` | The check fails on this branch alone. |
+| `stale_base` | It started from an older base: it conflicts with the current one, or passes only on the old one. |
+| `unfinished`, `uncommitted`, `gone` | Only with `--subagents`: the subagent did not complete, left edits but no commit, or its branch was deleted. |
+
+`output` is the end of the failing check's output, and `subagent_id` the child
+to send a branch back to (`delegate_task` with `action="continue"`).
+
+- The base is the `HEAD` of the checkout you are in; `--base REF` picks another.
+  If the check already fails there, that is the whole report, and no branch is
+  blamed.
+- Your checkout, your branch and every remote are never changed, conflicts are
+  never resolved for you, and no branch is deleted. The result is one
+  `hermes-land/<commit>` branch to look at and merge.
+- The check runs in a temporary worktree, `.worktrees/hermes-land`, as a clean
+  checkout every time. Files a test needs that git ignores (`.env`,
+  `node_modules`) come from `.worktreeinclude`, as for any Hermes worktree;
+  otherwise let the check install them.
+- Interrupted, even by a crash? Run the same command again. No branch was made,
+  and checks that passed in the last 24 hours are not repeated. A check that
+  failed always runs again.
+- A check over `--check-timeout` (default 1800 seconds) counts as failed. From a
+  chat, run slow checks as a background command.
+- The exit code is 0 only when every branch is in. Git 2.38 or newer is required.
 
 ### Emergency reclaim on a full disk
 

@@ -92,7 +92,7 @@ def _tail(text: str, limit: int = _TAIL_CHARS) -> str:
     return text[-limit:] if len(text) > limit else text
 
 
-def _phase_env() -> dict[str, str]:
+def project_command_env() -> dict[str, str]:
     """The environment for the project's commands: the standard child env, and on a sealed Windows
     package the terminal's PATH on top. There Hermes's PATH puts the packaged npm/node/Git first,
     and a cmd.exe child may not start anything inside the package (#161495), so the commands get
@@ -114,7 +114,7 @@ def _run_phase_command(
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            command, cwd=str(root), timeout=timeout, env=_phase_env(),
+            command, cwd=str(root), timeout=timeout, env=project_command_env(),
             **_SUBPROCESS_KW, check=False,
         )
         output, exit_code, timed_out = proc.stdout or "", proc.returncode, False
@@ -195,7 +195,7 @@ def _run_start_phase(
     # Owned: the app leads its own group (clean group teardown below) and that group dies with this
     # process if it is killed mid-poll, instead of leaving the dev server running on the port.
     proc = spawn_owned(
-        recipe.start, purpose="verify-app", cwd=str(root), env=_phase_env(), **_SUBPROCESS_KW,
+        recipe.start, purpose="verify-app", cwd=str(root), env=project_command_env(), **_SUBPROCESS_KW,
     )
     output = ""
     try:

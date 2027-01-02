@@ -814,7 +814,10 @@ With isolation on:
   edits.
 - When a child finishes, its result entry gains a `worktree` field reporting
   `path`, `branch`, `commits` (ahead of the base), and `dirty`. The parent
-  reviews or merges each branch (`git log <branch>`, `git merge <branch>`).
+  reviews or merges each branch (`git log <branch>`, `git merge <branch>`), or
+  lands them all, tested together, with
+  [`hermes worktree land`](../git-worktrees.md#landing-finished-branches).
+  The batch's result ends with one line naming the branches and that command.
 - A worktree left with **no commits and a clean tree is pruned automatically**
   (`pruned: true`). A worktree holding commits or uncommitted edits is
   archived to a `refs/hermes/archive/…` ref and removed, with its branch kept;

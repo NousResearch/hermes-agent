@@ -1,7 +1,7 @@
 """``hermes worktree`` — audit (``list [--json] [--older-than DAYS]``), reclaim
 (``prune [--dry-run] [--json] [--older-than DAYS] [--trees-only | --branches-only | --emergency]``)
-and ``restore <name> [--path DIR]`` accumulated git worktrees/branches. ``--json`` output is the
-only thing written to stdout in that mode so scripts can consume it."""
+and ``restore <name> [--path DIR]`` accumulated git worktrees/branches; ``land`` merges and tests finished
+ones. ``--json`` output is the only thing written to stdout in that mode so scripts can consume it."""
 
 from __future__ import annotations
 
@@ -204,7 +204,12 @@ def _emergency(worktree_gc, repo_root: Optional[str], args) -> int:
     return 0
 
 
-_ACTIONS = {"list": _list, "prune": _prune, "restore": _restore}
+def _land(_worktree_gc, _repo_root: str, args) -> int:
+    from hermes_cli.worktree_land_cmd import cmd_land
+    return cmd_land(args)
+
+
+_ACTIONS = {"list": _list, "prune": _prune, "restore": _restore, "land": _land}
 
 
 def cmd_worktree(args) -> int:

@@ -349,6 +349,17 @@ def _archive_finished_worktree(info: dict[str, str], payload: dict[str, Any]) ->
     return payload
 
 
+def landing_hint(results: Any) -> Optional[str]:
+    """One line for the parent of a finished batch: the branches its children committed to, and the command that
+    merges and tests them together. None when no child left commits in a worktree of its own."""
+    branches = [str(tree.get("branch")) for entry in results if isinstance(entry, dict)
+                and isinstance(tree := entry.get("worktree"), dict) and tree.get("commits")]
+    if not branches:
+        return None
+    return (f"Worktree branches with commits: {', '.join(branches)}. To merge them one by one on a new branch, testing "
+            "each combined result: `hermes worktree land --subagents --check '<test command>'`.")
+
+
 def build_worktree_context_note(info: dict[str, str]) -> str:
     """Context block telling the child to work inside its isolated worktree."""
     return (

@@ -411,6 +411,9 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
         if r.get("live_transcript"):
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
         lines += receipt_lines(r) + _process_accounting_lines(r)
+    from agent.subagents.worktree import landing_hint
+    if hint := landing_hint(results):
+        lines += ["", hint]
     return "\n".join(lines)
 
 

@@ -1792,10 +1792,8 @@ export function useVoiceConversation({
   }, [ackGate, consumePendingResponse, releaseCapture, timing])
 
   const stopTurn = useCallback(() => {
-    if (statusRef.current === 'listening') {
-      void handleTurn(true)
-    }
-  }, [handleTurn])
+    void end()
+  }, [end])
 
   /** Only the microphone goes off: what was said before is still sent, the answer still read aloud. */
   const muteMicrophone = useCallback(() => {

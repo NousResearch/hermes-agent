@@ -561,6 +561,69 @@ describe('storedRowForTurn (#177124)', () => {
   const withFile = (text: string) =>
     `@file:notes.txt\n\n${text}\n\n--- Attached Context ---\n\n📄 @file:notes.txt (2 tokens)\n\`\`\`\nbody\n\`\`\``
 
+  it('cannot rewind a display-only row, even by submission id', () => {
+    const archived = stored(11, 'same', { ...sentAs('first'), archived: true })
+    const turn = [bubble('u1', 'same', { submissionId: 'first' })]
+
+    expect(storedRowForTurn([archived], turn, 0)).toBeUndefined()
+    expect(storedRowForTurn([archived, stored(13, 'same')], turn, 0)).toBeUndefined()
+  })
+
+  it('does not mistake an older live row for a pending repeat after compaction', () => {
+    const history = [stored(11, 'same', { archived: true }), stored(13, 'same')]
+    const chat = [bubble('live', 'same'), bubble('pending', 'same', { submissionId: 'new' })]
+
+    expect(storedRowForTurn(history, chat, 1)).toBeUndefined()
+  })
+
+  it('can still bind a unique live submission with its own archived copy', () => {
+    const chat = [bubble('live', 'same', { submissionId: 's' })]
+    const history = [stored(11, 'same', { ...sentAs('s'), archived: true }), stored(13, 'same', sentAs('s'))]
+
+    expect(storedRowForTurn(history, chat, 0)).toBe(13)
+    expect(storedRowForTurn([...history, stored(15, 'same', sentAs('s'))], chat, 0)).toBeUndefined()
+  })
+
+  it('does not use an archived anchor to bind a pending repeat by text', () => {
+    const turns = [bubble('u1', 'same'), bubble('u2', 'same')]
+    const history = [stored(11, 'same', { archived: true }), stored(13, 'same')]
+
+    expect(storedRowForTurn(history, turns, 0)).toBeUndefined()
+    expect(storedRowForTurn(history, turns, 1)).toBeUndefined()
+    expect(storedRowForTurn(history, turns.slice(0, 1), 0)).toBeUndefined()
+    expect(storedRowForTurn([...history].reverse(), turns, 0)).toBeUndefined()
+    expect(storedRowForTurn([...history].reverse(), turns, 1)).toBeUndefined()
+
+    const pending = bubble('u2', 'same', { submissionId: 'new' })
+    const first = bubble('u1', 'same', { rowId: 11 })
+    // Row 13 might be a retained copy of row 11, not the pending send.
+    expect(storedRowForTurn(history, [first, pending], 1)).toBeUndefined()
+  })
+
+  it('checks for an archived copy even outside the nearest anchors', () => {
+    const chat = [
+      bubble('u1', 'same', { rowId: 11 }),
+      bubble('u2', 'middle', { rowId: 12 }),
+      bubble('u3', 'same', { submissionId: 'new' })
+    ]
+    const earlier = [stored(11, 'same', { archived: true }), stored(12, 'middle', { archived: true })]
+
+    expect(storedRowForTurn([...earlier, stored(13, 'same')], chat, 2)).toBeUndefined()
+    expect(storedRowForTurn([...earlier, stored(13, 'same', sentAs('new'))], chat, 2)).toBe(13)
+  })
+
+  it('does not let a different archived anchor hide a repeat when the first row has fallen out', () => {
+    const chat = [
+      bubble('u1', 'same', { rowId: 11 }),
+      bubble('u2', 'middle', { rowId: 12 }),
+      bubble('u3', 'same', { submissionId: 'new' })
+    ]
+    const history = [stored(12, 'middle', { archived: true }), stored(13, 'same')]
+
+    expect(storedRowForTurn(history, chat, 2)).toBeUndefined()
+    expect(storedRowForTurn(history, chat.slice(1), 1)).toBe(13)
+  })
+
   // "same", "middle", then "same" with a file, whose bubble has not learned its row yet.
   const chat = [
     bubble('u1', 'same', { rowId: 11 }),

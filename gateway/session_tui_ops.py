@@ -126,7 +126,15 @@ async def export_session(connection, ref, params):
 
 
 async def session_history(connection, ref, params):
-    """Main's ``session.history``: the display transcript of the conversation's current physical row (compression tip or local receipt entry), ancestors included, each row with its durable ``row_id``; Desktop's edit resolves its turn by it."""
+    """Return the display transcript for the current tip or local receipt entry.
+
+    Within the resume cap, stores supporting display history mark non-live rows
+    (including those archived in place) with ``archived: true``. Keep the live
+    rows and budget extra archive rows newest first. ``archived_truncated`` on
+    the first message signals a cut by bytes, not the over-cap fallback. That
+    fallback retains the old lineage read without archive markers. Desktop uses
+    the durable ``row_id`` to address edits.
+    """
     _, ref = _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
     authority = connection.authority
     from gateway.session_local_recovery import transcript_target
@@ -135,11 +143,13 @@ async def session_history(connection, ref, params):
 
     def read():
         from gateway.session_controls import display_projection
+        from gateway.session_local_recovery import history_rows
         from gateway.session_persistence import authority_persistence
-        from persistence.conversation.messages import ConversationRequest
-        rows = [row.as_openai_message() for row in authority_persistence(authority).messages.read_conversation(
-            target, ConversationRequest(include_lineage=True, include_row_ids=True))]
-        return {'count': len(rows), 'messages': display_projection(rows, authority.profile_id)}
+        rows, truncated = history_rows(authority_persistence(authority), target)
+        messages = display_projection(rows, authority.profile_id)
+        if truncated and messages:
+            messages[0]['archived_truncated'] = True  # older archived rows were left out (the byte budget)
+        return {'count': len(messages), 'messages': messages}
     return await asyncio.to_thread(read)
 
 

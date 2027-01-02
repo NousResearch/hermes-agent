@@ -252,12 +252,20 @@ export function storedRowForTurn(
   )
 
   if (own.length) {
-    const shared = storedSubmissionIds(own[0].display_metadata).some(id => !sends.includes(id))
+    const live = own.filter(row => !row.archived)
+    const shared = live.some(row => storedSubmissionIds(row.display_metadata).some(id => !sends.includes(id)))
 
-    return own.length === 1 && !shared ? own[0].row_id : undefined
+    return live.length === 1 && !shared ? live[0].row_id : undefined
   }
 
-  const position = new Map(history.map((row, at) => [row.row_id, at]))
+  // Compaction can retain a live copy with the same words as a pending send.
+  // Even an archived row outside the nearest anchors can be the original.
+  const words = promptWords(source)
+
+  if (history.some(row => row.archived && row.role === 'user' && storedPromptWords(row) === words)) return undefined
+
+  // An archived anchor could hide a repeat whose original has fallen out of history.
+  const position = new Map(history.map((row, at) => [row.row_id, row.archived ? undefined : at]))
   const known = (message: ChatMessage) => (message.rowId === undefined ? undefined : position.get(message.rowId))
   let from = index - 1
   let to = index + 1
@@ -270,7 +278,6 @@ export function storedRowForTurn(
     to += 1
   }
 
-  const words = promptWords(source)
   const start = from < 0 ? 0 : known(messages[from])! + 1
   const end = to < messages.length ? known(messages[to]) : undefined
 

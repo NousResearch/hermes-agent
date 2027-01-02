@@ -11,6 +11,7 @@ from .methods_profiles import _session_row_summary
 from .resume import child_history as _resume_child_history
 from .resume import read_with_retry as _resume_read_with_retry
 from .resume import read_history as _resume_read_history
+from .session_history import _session_history_payload
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -1868,18 +1869,17 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @_session_method("session.history")
 def _(rid, params: dict, session: dict) -> dict:
-    history, row_session, fork_after_row_id = list(session.get("history", [])), _submit_row_target_key(session), None
+    history, truncated = list(session.get("history", [])), False
+    row_session, fork_id = _submit_row_target_key(session), None
     if row_session:
-        from persistence.conversation.messages import ConversationRequest
+        from gateway.session_local_recovery import history_rows
         with _session_db(session) as db, _persistence_for(db) as persistence:
             if persistence is not None:
                 with contextlib.suppress(Exception):
-                    history = [m.as_openai_message() for m in persistence.messages.read_conversation(
-                        row_session, ConversationRequest(include_lineage=True, include_row_ids=True))]
+                    history, truncated = history_rows(persistence, row_session)
                 with contextlib.suppress(Exception):
-                    fork_after_row_id = (rec := persistence.sessions.get(row_session)) and rec.fork_after_row_id
-    payload = {"count": len(history), "messages": _history_to_messages(history, profile_home=session.get("profile_home"))}
-    return _ok(rid, {**payload, **({"fork_after_row_id": fork_after_row_id} if fork_after_row_id is not None else {})})
+                    fork_id = (rec := persistence.sessions.get(row_session)) and rec.fork_after_row_id
+    return _ok(rid, _session_history_payload(history, session.get("profile_home"), fork_id, truncated=truncated))
 
 @_session_method("session.undo", live=True)
 def _(rid, params: dict, session: dict) -> dict:

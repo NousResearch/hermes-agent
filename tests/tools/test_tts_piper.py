@@ -165,6 +165,73 @@ class TestGeneratePiperTts:
         # Only one PiperVoice.load() call across four calls with different speakers.
         assert _StubPiperVoice.loaded == [str(model)]
 
+    def test_sentence_silence_alone_triggers_synconfig(self, tmp_path, monkeypatch):
+        """Setting ONLY sentence_silence still constructs SynthesisConfig.
+
+        Regression guard: _PIPER_ADVANCED_KNOBS must include sentence_silence,
+        otherwise this knob gets silently dropped on the simplest configuration.
+        """
+        model = self._prepare_voice_files(tmp_path)
+        monkeypatch.setattr(tts_tool, "_import_piper", lambda: _StubPiperVoice)
+
+        fake_syn_cls = MagicMock()
+        monkeypatch.setitem(sys.modules, "piper", types.SimpleNamespace(SynthesisConfig=fake_syn_cls))
+
+        config = {"piper": {"voice": str(model), "sentence_silence": 0.5}}
+        tts_tool._generate_piper_tts("hi", str(tmp_path / "out.wav"), config)
+
+        fake_syn_cls.assert_called_once()
+
+    def test_sentence_silence_forwarded_to_synconfig(self, tmp_path, monkeypatch):
+        """The configured value must reach SynthesisConfig as a float."""
+        model = self._prepare_voice_files(tmp_path)
+        monkeypatch.setattr(tts_tool, "_import_piper", lambda: _StubPiperVoice)
+
+        fake_syn_cls = MagicMock()
+        monkeypatch.setitem(sys.modules, "piper", types.SimpleNamespace(SynthesisConfig=fake_syn_cls))
+
+        config = {"piper": {"voice": str(model), "sentence_silence": "0.75"}}
+        tts_tool._generate_piper_tts("hi", str(tmp_path / "out.wav"), config)
+
+        assert fake_syn_cls.call_args.kwargs["sentence_silence"] == 0.75
+
+    def test_sentence_silence_omitted_when_unset(self, tmp_path, monkeypatch):
+        """When the knob is not configured, SynthesisConfig must not see it.
+
+        Keeps piper-tts < 1.9 working for users who never set the knob.
+        """
+        model = self._prepare_voice_files(tmp_path)
+        monkeypatch.setattr(tts_tool, "_import_piper", lambda: _StubPiperVoice)
+
+        fake_syn_cls = MagicMock()
+        monkeypatch.setitem(sys.modules, "piper", types.SimpleNamespace(SynthesisConfig=fake_syn_cls))
+
+        config = {"piper": {"voice": str(model), "length_scale": 1.2}}
+        tts_tool._generate_piper_tts("hi", str(tmp_path / "out.wav"), config)
+
+        assert "sentence_silence" not in fake_syn_cls.call_args.kwargs
+
+    def test_old_piper_tts_drops_sentence_silence_gracefully(self, tmp_path, monkeypatch):
+        """piper-tts < 1.9 raises TypeError on the unknown kwarg; synthesis must continue.
+
+        The fallback rebuilds SynthesisConfig without sentence_silence instead of
+        failing the whole read-aloud.
+        """
+        model = self._prepare_voice_files(tmp_path)
+        monkeypatch.setattr(tts_tool, "_import_piper", lambda: _StubPiperVoice)
+
+        def fake_syn_cls(**kwargs):
+            if "sentence_silence" in kwargs:
+                raise TypeError("__init__() got an unexpected keyword argument 'sentence_silence'")
+            return MagicMock()
+
+        monkeypatch.setitem(sys.modules, "piper", types.SimpleNamespace(SynthesisConfig=fake_syn_cls))
+
+        config = {"piper": {"voice": str(model), "sentence_silence": 0.5}}
+        result = tts_tool._generate_piper_tts("hi", str(tmp_path / "out.wav"), config)
+
+        assert Path(result).exists()
+
 
 # ---------------------------------------------------------------------------
 # text_to_speech_tool end-to-end (provider == "piper")

@@ -16,17 +16,18 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from ruamel.yaml.error import YAMLError
 
 from agent.interrupt_compat import _accepts_keyword
-from agent.native_compaction import apply_live_compaction_settings
-from agent.replay_cleanup import strip_stale_dangerous_confirmations
+from agent.compaction.modes.native import apply_live_compaction_settings
+from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.session_api_turn import api_runtime_locked
+from gateway.session_api_turn import api_execution, api_runtime_locked, observed_status_callback
 from gateway.session_policy import active_policy
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
 from hermes_cli.config_effective import load_user_config_effective
+from hermes_cli.mcp_startup import wait_for_boot_mcp_discovery
 from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
 
@@ -35,6 +36,48 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+def _stopped_before_build(turn: Any) -> bool:
+    ctx, owner = turn._ctx, turn._approval_owner
+    return (turn_abandoned(ctx) or not ctx._run_still_current()
+            or (owner is not None and owner[0].pending_stops.get(owner[1]) == owner[2]))
+
+
+def ready_to_build_agent(turn: Any) -> bool:
+    """Ahead of the build: the boot warm-up, then the profile's MCP servers. False when the turn was stopped."""
+    return turn._runner.wait_for_startup_warmup(lambda: _stopped_before_build(turn)) and wait_for_mcp_servers(turn)
+
+
+def wait_for_mcp_servers(turn: Any) -> bool:
+    """The agent's own wait for its profile's MCP servers, ahead of its build: only the turn can show a
+    status, or be stopped, while no agent exists. False when it was stopped."""
+    ctx, owner = turn._ctx, turn._approval_owner
+
+    def show(text: str) -> None:
+        status = ctx._status_callback_sync
+        if owner is not None and api_execution.get() is not None:
+            status = observed_status_callback(owner, status)
+        if status is not None:
+            try:
+                status("lifecycle", text)
+            except Exception:  # health: allow BLE001 -- a status that cannot be shown never costs the turn
+                logger.debug("build status not shown", exc_info=True)
+
+    return wait_for_boot_mcp_discovery(show, lambda: _stopped_before_build(turn))
+
+
+def coding_score_floor(agent: Any, turn_config: dict, policy: Any) -> Any:
+    """``openrouter.min_coding_score`` for a request made now. A local session's *turn_config* is the one it was
+    created with, so its profile's current file answers. An unreadable file keeps the value *agent* has (None: a
+    fresh agent, which takes *turn_config*'s)."""
+    set_at_start = cfg_get(turn_config, "openrouter", "min_coding_score")
+    if policy is None or policy.ignore_user_config:
+        return set_at_start
+    try:
+        return cfg_get(load_user_config_effective(fail_closed=True), "openrouter", "min_coding_score")
+    except (OSError, ValueError, TypeError, YAMLError):
+        return getattr(agent, "openrouter_min_coding_score", set_at_start)
 
 
 def _refresh_local_compaction(agent: Any) -> None:
@@ -216,6 +259,7 @@ class GatewaySessionAgentMixin:
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
             skip_memory=bool(policy and policy.ignore_rules),
+            skip_memory_prompt=bool(policy and policy.ignore_rules),
             pass_session_id=bool(policy and policy.pass_session_id),
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
@@ -295,6 +339,9 @@ class GatewaySessionAgentMixin:
                 self._release_evicted_agent(agent)
                 raise TurnAbandoned(ctx.session_key)
             logger.debug("Created new agent for session %s (sig=%s)", ctx.session_key, sig)
+        # Read every turn, onto the reused agent too: it is a request option, so an edit must not rebuild the
+        # agent (that would drop the cached prompt).
+        agent.openrouter_min_coding_score = coding_score_floor(agent, ctx.user_config, active_policy())
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.
         agent.compression_idle_compact_after_seconds = runner._idle_compact_after_for_source(ctx.source, ctx.user_config)

@@ -140,14 +140,15 @@ const ANTI_THROTTLE_FLAGS = [
 function selectLaunchArgs(args, env) {
   if (process.platform !== 'linux') return args
 
-  let electronFlags = []
+  let config
   try {
-    electronFlags = readDesktopLaunchConfig(readFileSync(join(env.HERMES_HOME, 'config.yaml'), 'utf8')).electronFlags
+    config = readDesktopLaunchConfig(readFileSync(join(env.HERMES_HOME, 'config.yaml'), 'utf8'))
   } catch {
     // An unseeded home may not yet have a config.
   }
 
-  return wslgLaunchArgs(args, env, process.platform, electronFlags, hasNvidiaProprietaryDriver()) ?? args
+  const { electronFlags, ozonePlatformHint } = config ?? {}
+  return wslgLaunchArgs(args, env, process.platform, electronFlags, hasNvidiaProprietaryDriver(), ozonePlatformHint) ?? args
 }
 
 // Retries EBUSY/EPERM while a just-killed process still holds the home's files.

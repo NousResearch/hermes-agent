@@ -24,6 +24,10 @@ const running = (tools: ToolCallLike[]) => summarizeToolRun(tools, true)
 // edits and other cards are split out before a run is summarized, so there is
 // no "Edited …" clause to test here — that work shows as its own diff card.
 describe('summarizeToolRun', () => {
+  it('counts a past-chat search as a search', () => {
+    expect(settled([tool('session_search', { query: 'tea' }, {})])).toBe('Searched “tea”')
+  })
+
   it('names a lone target and counts the rest', () => {
     expect(settled([searched('toolRuns'), read('a.ts'), read('b.ts'), read('c.ts')])).toBe('Explored 4 files')
   })

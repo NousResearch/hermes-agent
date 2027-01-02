@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -172,10 +173,9 @@ def _fetch_hermes_index(url: str, etag: str = "") -> _Changed | _Unchanged | Non
     return None
 
 
-# Registries Hermes never searches, because neither vets what it lists: id -> (label, identifier
-# form). The one place this policy lives: ``parallel_search_sources`` drops them before either pass,
-# and every other surface asks the helpers below. Their adapters stay
-# in the router so an explicit identifier, and an update of an installed skill, still resolve.
+# Registries Hermes never sources skills from: id -> (label, display form). The one place this
+# policy lives: discovery drops them, cached index rows are filtered, and explicit requests are
+# refused through the helpers below. Installed copies stay local and are no longer updated.
 _UNSEARCHED_REGISTRIES = {
     SkillsShSource.SOURCE_ID: ("skills.sh", "skills-sh/<owner>/<repo>/<skill>"),
     ClawHubSource.SOURCE_ID: ("ClawHub", "clawhub/<slug>"),
@@ -210,22 +210,47 @@ def unsearched_registry(source: str) -> str:
 
 
 def unsearched_source_notice(source: str) -> str:
-    """What to tell a user who asked to search ``source``; ``""`` when Hermes does search it."""
+    """What to tell a user who asked to use an excluded registry; ``""`` otherwise."""
     entry = _unsearched_entry(source)
     if entry is None:
         return ""
-    label, identifier = entry
-    return (f"Hermes no longer searches {label}. You can still install a skill from it by its full "
-            f"identifier: hermes skills install {identifier}")
+    return f"Hermes no longer sources skills from {entry[0]}. Existing installed copies are left unchanged."
+
+
+def source_refusal_notice(identifier: str, source_id: str = "") -> str:
+    """Why Hermes will not source ``identifier`` at all; ``""`` when it may."""
+    label = unsearched_registry(source_id)
+    text = _trimmed(identifier or "")
+    if not label:
+        if text.startswith("@"):
+            label = "ClawHub"
+        elif text.lower().startswith(("http://", "https://")):
+            host = (urlsplit(text).hostname or "").removeprefix("www.")
+            if host in {"skills.sh", "clawhub.ai"}:
+                label = _UNSEARCHED_REGISTRIES[SkillsShSource.SOURCE_ID if host == "skills.sh" else ClawHubSource.SOURCE_ID][0]
+        else:
+            label = unsearched_registry(registry_from_identifier(text))
+    return f"Hermes no longer sources skills from {label}. Existing installed copies are left unchanged." if label else ""
 
 
 def short_name_refusal(meta: SkillMeta) -> str:
-    """Why a short name may not stand for ``meta``, and the identifier that may; ``""`` when it may.
-    An index can still list skills of an unsearched registry. Ask before ``meta.identifier`` replaces
-    what the user typed: from then on it reads as an explicit choice of that registry."""
-    registry = unsearched_registry(meta.source or "")
-    return (f"Hermes does not use a short name for a skill on {registry}. "
-            f"Use its full identifier instead: {meta.identifier}") if registry else ""
+    """Why a short name may not resolve to ``meta``; ``""`` when it may."""
+    return unsearched_source_notice(meta.source or "")
+
+
+def unsearched_short_name_refusal(query: str, sources: list[SkillSource]) -> str:
+    """Notice when a short name exactly matches only a cached excluded-registry row."""
+    needle = query.strip().strip("/").lower()
+    if not needle:
+        return ""
+    for source in sources:
+        if source.source_id() != "hermes-index":
+            continue
+        for row in source.search(query, limit=20):
+            names = {str(row.name).strip().lower(), str(row.identifier).rstrip("/").rsplit("/", 1)[-1].lower()}
+            if needle in names and (notice := short_name_refusal(row)):
+                return notice
+    return ""
 
 
 def searched_sources(sources: list[SkillSource]) -> list[SkillSource]:
@@ -268,11 +293,12 @@ def lookup_sources(sources: list[SkillSource], identifier: str) -> list[SkillSou
     that names its source reaches no unsearched registry but that one."""
     if is_short_name(identifier):
         return searched_sources(sources)
+    if source_refusal_notice(identifier):
+        return []
     named = registry_from_identifier(_trimmed(identifier))
-    # LobeHub serves lobehub/<agent>; lobehub/<repo>/<skill> is its GitHub account, which skills.sh resolves.
     if named == "unresolved" or (named == LobeHubSource.SOURCE_ID and _trimmed(identifier).count("/") > 1):
-        return sources
-    return [src for src in sources if src.source_id() == named or not unsearched_registry(src.source_id())]
+        return searched_sources(sources)
+    return [src for src in sources if src.source_id() == named and not unsearched_registry(src.source_id())]
 
 
 def create_source_router(auth: Optional[GitHubAuth] = None) -> list[SkillSource]:
@@ -390,6 +416,8 @@ def _fan_out(
                     # filter per-tap (official, url, ...) are narrowed here, so
                     # every caller (CLI, TUI gateway, dashboard) sees one rule.
                     results = _filter_results_by_provider(results, provider_filter)
+                # Cached indexes can predate registry removal: never surface those rows.
+                results = [r for r in results if not unsearched_registry(r.source or "")]
                 source_counts[sid] = len(results)
                 finished[fut] = results
                 if on_source_done:

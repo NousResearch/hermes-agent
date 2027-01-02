@@ -144,13 +144,17 @@ def _full_duplex_listener(gen: int, owner: dict) -> None:
         from speech.voice.mode import (full_duplex_listen, is_audio_output_active,
                                       transcribe_recording)
         session = owner["session"]
+        off_gen = _voice_mode_off_gen  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+        def _voice_went_off() -> bool:
+            return off_gen != _voice_mode_off_gen  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
         def _superseded() -> bool:
             with _fd_listener_lock:
                 return _fd_gen != gen or _fd_closed
 
         def _should_stop() -> bool:
-            if _superseded():
+            if _superseded() or _voice_went_off():
                 return True
             owner_running = bool(session is not None and session.get("running"))
             return not _voice_mode_enabled() or not (  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
@@ -166,13 +170,15 @@ def _full_duplex_listener(gen: int, owner: dict) -> None:
         mult, grace_ms = _fd_barge_params(_voice_cfg_dict())  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         wav_path = full_duplex_listen(_should_stop, is_playing=is_audio_output_active,
                                       on_trigger=_on_trigger, multiplier=mult or None,
-                                      grace_ms=grace_ms)
+                                      grace_ms=grace_ms, cancelled=_voice_went_off)
         if not wav_path:
             return
         try:
             if not tripped.is_set():  # the trip was dropped after the mic moved; the take still captured
                 return
-            result = transcribe_recording(wav_path)
+            result = transcribe_recording(wav_path, hands_free=True)
+            if _voice_went_off():
+                return
             if result.get("success") and (result.get("transcript") or "").strip():
                 _deliver_fd_transcript(result["transcript"].strip(), owner)
         finally:

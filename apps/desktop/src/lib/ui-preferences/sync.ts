@@ -2,7 +2,7 @@ import { isMergeableJson, rebaseWrite } from '../../../../shared/src/ui-preferen
 import type { UiPreferencesSnapshot, UiPreferencesWrite } from '../../../electron/ui-preferences'
 import { markProvisionalPreference, onPersistenceEvent, previousValueOf, provisionalPreferenceKeys } from '../storage'
 
-import { isSharedPreferenceKey } from './keys'
+import { isSharedPreferenceKey, LATE_SHARED_KEYS } from './keys'
 import { adoptOrphanedOutboxes, outboxTakenOver, readOutbox, saveOutbox, siblingPendingKeys, watchOutbox } from './outbox'
 
 export type { UiPreferencesSnapshot, UiPreferencesWrite }
@@ -83,6 +83,11 @@ function hasJoined(snapshot: UiPreferencesSnapshot): boolean {
   return snapshot.exists && readRaw(JOINED_KEY) === generationOf(snapshot)
 }
 
+/** A late shared key the store never received: its value here is still to be imported, not pruned. */
+function awaitsLateImport(key: string, snapshot: UiPreferencesSnapshot): boolean {
+  return LATE_SHARED_KEYS.includes(key) && !Object.hasOwn(snapshot.values, key)
+}
+
 function localSharedKeys(): string[] {
   const keys: string[] = []
 
@@ -149,7 +154,7 @@ export function hydrateFromSnapshot(snapshot: null | undefined | UiPreferencesSn
 
   for (const key of new Set([...localSharedKeys(), ...Object.keys(snapshot.values)])) {
     if (isSharedPreferenceKey(key) && !outbox.has(key)) {
-      adopt(key, snapshot.values[key] ?? null, prune, true)
+      adopt(key, snapshot.values[key] ?? null, prune && !awaitsLateImport(key, snapshot), true)
     }
   }
 }
@@ -257,7 +262,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
       if (rebasePending(key, value)) {
         save()
       } else if (!pending.has(key) && !siblings.has(key) && !(refused.has(key) && refused.get(key) === readRaw(key))) {
-        adopt(key, value, prune, live)
+        adopt(key, value, prune && !awaitsLateImport(key, snapshot), live)
       }
     }
 
@@ -516,16 +521,15 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
   outbox.touch()
 
   // First contact with a generation: add this origin's values the store lacks.
+  // An origin that already joined offers only late shared keys the store never received.
   const join = async (snapshot: UiPreferencesSnapshot) => {
-    if (hasJoined(snapshot)) {
-      return snapshot
-    }
-
+    const joined = hasJoined(snapshot)
     const provisional = provisionalPreferenceKeys()
 
     const values = Object.fromEntries(
       localSharedKeys()
         .filter(key => (!ownKeys || ownKeys.has(key)) && !provisional.has(key))
+        .filter(key => !joined || awaitsLateImport(key, snapshot))
         .map(key => [key, readRaw(key)])
     )
 

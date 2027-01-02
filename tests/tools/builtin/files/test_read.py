@@ -24,6 +24,18 @@ def _j(raw: str) -> dict:
     return json.loads(raw)
 
 
+def test_missing_folder_note_is_not_repeated_after_the_folder_appears(tmp_path, monkeypatch):
+    """The short-lived miss cache rechecks only the file, so it must not replay a claim about its folder."""
+    _bind_local(monkeypatch, tmp_path)
+    wanted = tmp_path / "gone" / "a.py"
+    assert "does not exist" in _j(read_file_tool(str(wanted), task_id="folder-note"))["error"]
+    wanted.parent.mkdir()
+    (wanted.parent / "ab.py").write_text("x = 1\n", encoding="utf-8")
+    again = _j(read_file_tool(str(wanted), task_id="folder-note"))
+    assert "does not exist" not in again["error"], again
+    assert again["similar_files"] == [str(wanted.parent / "ab.py")]
+
+
 @pytest.mark.parametrize("search", [False, True])
 def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkeypatch, search):
     _bind_local(monkeypatch, tmp_path)
@@ -302,6 +314,22 @@ def test_native_tail_matches_counted_read(tmp_path, monkeypatch):
             assert (offset, page.to_dict(), page._snapshot) == (start, counted.to_dict(), counted._snapshot), (n, lines)
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "shell"])
+def test_mostly_ascii_columnar_data_is_refused_and_text_with_that_suffix_still_reads(tmp_path, monkeypatch, native):
+    """A plain-encoded string column has no NUL in its first KB, so only the format's magic keeps read_file from
+    paging raw column bytes as text. A text file with the same suffix (a git-lfs pointer) must keep reading."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
+    rows = b"".join(f"user_{i:05d},a@example.com;".encode() for i in range(200))
+    for name, magic in (("u.parquet", b"PAR1"), ("nul.parquet", b"PAR1\x15\0\x15\0"), ("u.parq", b"PAR1"), ("u.orc", b"ORC"), ("u.feather", b"FEA1")):
+        (tmp_path / name).write_bytes(magic + rows + magic)
+        refused = _j(read_file_tool(str(tmp_path / name), task_id=f"bin-{name}"))
+        assert not refused["content"] and "Binary file" in refused["error"], refused
+    for name in ("lfs.parquet", "lfs.avif", "lfs.whl", "synth.orc"):
+        (tmp_path / name).write_text("version https://git-lfs.github.com/spec/v1\nsize 12\n", encoding="utf-8")
+        assert _j(read_file_tool(str(tmp_path / name), task_id=f"text-{name}"))["content"].startswith("1|version")
+
+
 @settings(max_examples=20)
 @given(
     prefix_len=st.integers(min_value=995, max_value=1002),
@@ -379,6 +407,24 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     assert r_ok.error is None and r_ok.content == "ok\n"
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "shell"])
+def test_utf16_empty_and_past_eof_read_like_utf8(tmp_path, monkeypatch, native):
+    """A BOM-only UTF-16 file reads as empty (no U+FFFD line), and a past-EOF offset
+    names the recovery offset, like the UTF-8 path."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
+    for name, data in (("le.txt", b"\xff\xfe"), ("be.txt", b"\xfe\xff")):
+        (tmp_path / name).write_bytes(data)
+        r = _j(read_file_tool(str(tmp_path / name), task_id=f"empty-{name}"))
+        assert (r["content"], r["total_lines"], r.get("error")) == ("", 0, None), r
+        assert "empty" in r["hint"]
+    two = tmp_path / "two.txt"
+    two.write_bytes("a\nb\n".encode("utf-16"))
+    r = _j(read_file_tool(str(two), offset=9, task_id="eof"))
+    assert (r["content"], r["total_lines"]) == ("", 2)
+    assert "Retry with offset <= 2" in r["hint"] and "Transcoded from" in r["hint"]
+
+
 def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
@@ -409,6 +455,31 @@ def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypa
     assert normalize_read_pagination(0, -5) == (1, 1)
     assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n3|=======\n4|b\n5|>>>>>>> main\n") == 1
     assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n") == 0
+
+
+def test_a_change_within_one_step_of_the_file_clock_is_served(tmp_path, monkeypatch):
+    """Two writes of the same size can leave every timestamp as it was."""
+    live = tmp_path / "colors.txt"
+    live.write_text("cyan\n", encoding="utf-8")
+    frozen = file_tools_read_tracking._file_metadata(str(live))
+    real_read = ShellFileOperations.read_file
+
+    def read(self, *args, **kwargs):
+        result = real_read(self, *args, **kwargs)
+        result._snapshot = (*frozen, result._snapshot[-1])
+        return result
+
+    # However slow the machine is, the file counts as just written.
+    monkeypatch.setattr(file_tools_read_tracking, "_FILE_CLOCK_STEP_NS", 10**18)
+    monkeypatch.setattr(ShellFileOperations, "read_file", read)
+    monkeypatch.setattr(file_tools_read_tracking.os, "stat", lambda path, _stat=os.stat, _first=os.stat(live), **kw:
+                        _first if str(path) == str(live) else _stat(path, **kw))
+    monkeypatch.setattr(file_tools_read_tracking.os, "fstat", lambda fd, _fstat=os.fstat, _first=os.stat(live):
+                        _first if _fstat(fd).st_ino == _first.st_ino else _fstat(fd))
+    for color in ("cyan", "gold", "pink"):
+        live.write_text(f"{color}\n", encoding="utf-8")
+        assert f"1|{color}" in _j(read_file_tool(str(live), task_id="tick")).get("content", "")
+    assert _j(read_file_tool(str(live), task_id="tick"))["status"] == "unchanged"
 
 
 def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkeypatch):
@@ -596,3 +667,33 @@ def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
     os.mkfifo(fifo)
     res = _j(read_file_tool(str(fifo), task_id="tfifo"))
     assert res.get("success") is False and "block" in res.get("note", "").lower()
+
+
+@pytest.mark.platforms("posix")
+def test_a_remote_folder_reads_exactly_like_a_local_one(tmp_path, monkeypatch):
+    """Docker, SSH and device backends answer read_file on a folder with the host's own listing, through
+    the real shell and this OS's own ``stat``. What is neither file nor folder is still refused unopened."""
+    _bind_local(monkeypatch, tmp_path)
+    folder = tmp_path / "work dir"
+    (folder / "zeta sub").mkdir(parents=True)
+    for name in ("alpha.txt", "-rf", ".hidden", "sp ace", "new\nline", "it's", "*", "$HOME"):
+        (folder / name).write_text("hello\n", encoding="utf-8")
+    (folder / "link").symlink_to("zeta sub")
+    (folder / "dangling").symlink_to("../no/such")
+    os.mkfifo(folder / "pipe")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "bundle.docx").mkdir()
+    (tmp_path / "Tool.app").mkdir()
+    denied = tmp_path / ".hermes" / "mcp-tokens"
+    denied.mkdir(parents=True)
+    folders = [folder, tmp_path / "empty", tmp_path / "bundle.docx", tmp_path / "Tool.app", denied]
+
+    local = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+    monkeypatch.setattr("tools.builtin.files.tool._file_ops_uses_host_paths", lambda _ops: False)
+    monkeypatch.setattr(ShellFileOperations, "_native_read_enabled", lambda _self: False)
+    remote = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+
+    assert remote == local
+    assert local[0]["total_entries"] == 12 and "Access denied" in local[-1]["error"]
+    for special in ("pipe", "dangling"):
+        assert "not a regular file" in _j(read_file_tool(str(folder / special), task_id="tremotedir"))["error"]

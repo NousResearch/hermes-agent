@@ -1,9 +1,7 @@
 """The agent conversation loop — extracted from ``run_agent.AIAgent``.
 
 ``run_conversation(agent, ...)`` drives one user turn (model call, tool dispatch,
-retries, fallbacks, compression, post-turn hooks). Symbols that callers patch on
-``run_agent`` (``handle_function_call``, ``_set_interrupt``, ``OpenAI``) resolve via
-``_ra`` so those patches keep working."""
+retries, fallbacks, compression, post-turn hooks)."""
 
 from __future__ import annotations
 
@@ -17,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
+from agent.error_surface import auth_kind
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
@@ -31,6 +30,7 @@ from agent.prompt_caching import (
     strip_anthropic_cache_control,
     strip_anthropic_tool_cache_control,
 )
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
@@ -47,20 +47,27 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
-from agent.turn_failure_copy import failed_turn_notice, site_copy
+from agent.compaction.turn.deferral import resume_after_compaction, resume_deferred_preflight
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
+from agent.turn_trace_fact import begin_turn_trace, end_turn_trace
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
-from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
+from agent.turn_iteration_prep import (
+    _sync_active_system_prompt_for_route, announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration,
+)
 from agent.turn_loop_errors import handle_outer_loop_error
-from agent.turn_preflight_gate import run_preflight_gate
+from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
-from agent.turn_proactive_prune import route_change_offload
+from agent.compaction.stubs import route_change_offload
+from agent.context_engine.host import engine_overrides_hook
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
+from agent.turn_surface_tools import request_tools
 from utils import base_url_host_matches
 from session_rules.turns import (
     FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES,
@@ -109,7 +116,7 @@ def _midturn_request_pressure_tokens(
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
         native = estimate_native_responses_preflight_tokens(
             agent, api_messages, system_prompt=effective_system or "",
-            tools=getattr(agent, "tools", None) or None,
+            tools=request_tools(agent, getattr(agent, "tools", None)) or None,
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
@@ -118,7 +125,7 @@ def _midturn_request_pressure_tokens(
             "native Responses mid-turn estimate unavailable; using generic transcript estimate",
             exc_info=True,
         )
-    return approx_tokens + (_estimate_tools_tokens_rough(agent.tools) if agent.tools else 0)
+    return approx_tokens + (_estimate_tools_tokens_rough(tools) if (tools := request_tools(agent, agent.tools)) else 0)
 
 
 def _review_input_budget_exhausted(agent: Any) -> bool:
@@ -144,7 +151,7 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
         (time.time() - started) < 0.8 * float(budget)
     ):
         return False
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             # Only the current tool-result tail is mutable; an older turn may already be
@@ -190,7 +197,7 @@ def _should_skip_model_call_for_reference_handoff(
     messages: list[dict[str, Any]], user_message: Any
 ) -> bool:
     """Guard post-compaction continues against sole-handoff active turns (#80622)."""
-    from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
+    from agent.compaction.assembly import reference_handoff_would_drive_next_model_call
     # A restored ask is an actionable non-synthetic user row appended after the
     # handoff — by construction the handoff no longer drives.
     return reference_handoff_would_drive_next_model_call(messages) and not (
@@ -231,22 +238,6 @@ def _should_rearm_compression_budget(
     return bool(
         compression_attempts and completed_compaction_pending and 0 < prompt_tokens < threshold_tokens
     )
-
-
-# Modules whose presence in a traceback (without any API-call module) marks a
-# deterministic local bug not worth retrying. NEVER add "conversation_loop" or
-# "run_agent": every exception passes through them; _hit_local would be True (#66267)
-_LOCAL_PROCESSING_MODULES = frozenset({
-    "agent_runtime_helpers",
-    "message_content",
-    "message_sanitization",
-    "chat_completion_helpers",  # only local when NOT also an API-call module
-})
-_API_CALL_MODULES = frozenset({"chat_completion_helpers"})
-
-# Max outer-loop exceptions per user turn before giving up; only exceptions that
-# ESCAPE the inner retry/fallback machinery count, so this can be small (#92450).
-_MAX_OUTER_LOOP_ERRORS = 8
 
 
 def _is_interpreter_shutdown_error(exc: Exception) -> bool:
@@ -304,17 +295,19 @@ def _continuation_overlap_length(previous: str, continuation: str) -> int:
 
 
 def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
-    """Join continuation fragments, deduping only interrupted-stream seams."""
-    joined = ""
-    previous_was_partial_stub = False
-    for part, is_partial_stub in parts:
+    """Join fragments: verbatim after a real output-limit cut (flag False, #169181); a loose seam (True:
+    stream interrupt, or a stop misread as length) drops repeated overlap and unglues words (#78577)."""
+    joined, previous_seam_loose = "", False
+    for part, seam_loose in parts:
         # Overlap can't exceed len(part): scan only that tail of ``joined``.
-        overlap = _continuation_overlap_length(joined[-len(part):], part) if previous_was_partial_stub else 0
-        # Resent text already shows what follows the cut; a newline there would split a word or code.
-        if not overlap and joined and not joined[-1].isspace() and part and not part[0].isspace():
+        overlap = _continuation_overlap_length(joined[-len(part):], part)
+        # Loose seam: resent text already shows what follows the cut; a newline there would split a word or
+        # code. Real cut: resent text did not resume at the cut and may be deliberate, so both copies stay.
+        if previous_seam_loose != bool(overlap) and (
+                joined and not joined[-1].isspace() and part and not part[0].isspace()):
             joined += "\n"
-        joined += part[overlap:]
-        previous_was_partial_stub = is_partial_stub
+        joined += part[overlap:] if previous_seam_loose else part
+        previous_seam_loose = seam_loose
     return joined
 
 
@@ -350,7 +343,7 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
     elif visible:
         checkpoint_parts += ["Visible response before the interruption:", visible]
     checkpoint = "\n\n".join(checkpoint_parts)
-    correction = f"[Context from the interrupted assistant response]\n{checkpoint}\n\n{text}"
+    correction = f"[Context from the interrupted assistant response]\n{checkpoint}\n\n{relabel_imitated_memory_block(text)}"
 
     # The live tail is normally user or tool, so an assistant placeholder + correction
     # keeps strict alternation; if the tail is already assistant, the checkpoint is folded
@@ -474,12 +467,6 @@ def _maybe_grow_local_window(agent: Any, compressor: Any,
         return None
 
 
-def _ra():
-    """Lazy ``run_agent`` reference so patches on ``run_agent.*`` reach this code path."""
-    import run_agent
-    return run_agent
-
-
 def _nous_entitlement_message(capability: str, *, billing: bool = False) -> str:
     """``billing``: the request hit a billing wall. A usage-window account then gets its own next
     step (top-up link); its plan is still live, so the entitlement copy alone would say nothing."""
@@ -534,7 +521,7 @@ def _is_nous_inference_route(provider: str, base_url: str) -> bool:
 
 
 def _billing_or_entitlement_message(
-    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False
+    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False, oauth: bool = True
 ) -> str:
     if _is_nous_inference_route(provider, base_url):
         return _nous_entitlement_message(capability, billing=True)
@@ -544,8 +531,8 @@ def _billing_or_entitlement_message(
 
     # Anthropic Pro/Max OAuth surfaces "extra usage" exhaustion as a hard 400 — "add credits"
     # does not apply. ``unverified`` (#82154): the same 400 is returned for a server-side
-    # content-filter rejection, so hedge and name the other cause.
-    if (provider or "").strip().lower() == "anthropic":
+    # content-filter rejection, so hedge and name the other cause. An API key (not ``oauth``) has no subscription.
+    if oauth and (provider or "").strip().lower() == "anthropic":
         switch = (
             "You can also switch to an Anthropic API key or another provider with "
             "/model <model> --provider <provider>."
@@ -655,7 +642,7 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
 def _billing_failure_result(
     *, classified, summary: str, messages, api_call_count: int, provider: str, base_url, model: str,
     guidance: Optional[str] = None,
-    usage_window: tuple[str, Optional[float], Optional[dict]] = ("", None, None),
+    usage_window: tuple[str, Optional[float], Optional[dict]] = ("", None, None), oauth: bool = True,
 ) -> dict:
     """Structured terminal result for a billing-classified failure — the single construction
     point for the non-retryable abort and max-retries paths (#82154). A usage-window refusal
@@ -664,8 +651,7 @@ def _billing_failure_result(
     if guidance is None and not (tuple(usage_window) + ("",))[0]:  # a window refusal is its own message: no portal fetch
         guidance = _billing_or_entitlement_message(
             capability="model access", provider=provider, base_url=str(base_url), model=model,
-            unverified=unverified,
-        )
+            unverified=unverified, oauth=oauth)
     usage_window_message, usage_window_resets_at, usage_limit = (tuple(usage_window) + (None, None, None))[:3]
     final = usage_window_message or (
         _billing_terminal_label(summary, unverified) + (f"\n\n{guidance}" if guidance else ""))
@@ -695,7 +681,7 @@ def _print_billing_or_entitlement_guidance(
 ) -> bool:
     return _print_guidance(agent, _billing_or_entitlement_message(
         capability=capability, provider=provider, base_url=base_url, model=model,
-        unverified=unverified,
+        unverified=unverified, oauth=auth_kind(provider, agent) == "oauth",
     ))
 
 
@@ -768,7 +754,8 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names
+    from gateway.session_surface import restore_tools_and_note
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -777,7 +764,7 @@ def _restore_pinned_tools(agent, session_row) -> list:
         pin = None  # a pin hash whose row an older build's cleanup swept resolves to itself
     try:
         if pin:
-            restore_agent_tool_prefix(agent, pin)
+            restore_tools_and_note(agent, pin)
         elif session_row is not None and not getattr(agent, "_persist_disabled", False):
             # No usable pin (swept row, a session from before pins): pin what this turn sends,
             # or every later hop re-derives tools[] until the next compaction.
@@ -895,20 +882,19 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # Continuing session — reuse the exact system prompt from the
         # previous turn so the Anthropic cache prefix matches.
         agent._cached_system_prompt = stored_prompt
-        # The reused bytes may describe the surface this conversation STARTED on; correct that
-        # at the tail of the request instead of rebuilding the prompt in front of it (#104414).
-        announced_switch = stage_surface_switch_note(agent, stored_prompt, conversation_history)
         # Same contract for tools[]: pin the array to the order this session already
         # sent (tools freeze) instead of re-probing every check_fn on a fresh AIAgent.
         # The pin holds ON the announcing turn too.  tools[] is serialized AHEAD of the system
         # prompt this branch just preserved, so dropping the previous surface's toolset would
         # change the request at token 0 and re-prefill everything behind it — the exact cost
-        # #104414 is about, paid on the exact turn we are here to make cheap.  The merge still
-        # ADDS what the new surface brought (a tui -> desktop switch pays a break no freeze can
-        # avoid), and what it carries FORWARD is named in the note instead, so a tool that can
-        # only answer ``tool_error("desktop only")`` here does not read as a live capability.
+        # #104414 is about, paid on the exact turn we are here to make cheap.  Nor does the merge
+        # add what the Desktop brings to a terminal chat: its deferred tools answer through
+        # ``tool_call`` at once, the others wait for compaction (``joined_surface_names``).  What the
+        # pin carries FORWARD is named in the note, so a tool that can only answer
+        # ``tool_error("desktop only")`` here does not read as a live capability.
         built_for_this_surface = _restore_pinned_tools(agent, session_row)
-        if announced_switch:
+        # Correct the surface the reused prompt names at the request's tail (#104414), from the restored tools.
+        if stage_surface_switch_note(agent, stored_prompt, conversation_history):
             note_inert_pinned_tools(agent, built_for_this_surface)
         # Prompt-section callbacks are new-session-only; recover their frozen bytes
         # from the persisted prompt so a compression rebuild keeps them. The static
@@ -1042,12 +1028,13 @@ _canon_args_cache_bytes = 0
 
 def _canonicalize_tool_call_arguments(arg_str: str) -> str:
     """Canonical wire form of a tool-call arguments JSON string; raises on malformed input
-    (the caller falls back to ``_repair_tool_call_arguments``)."""
+    (the caller falls back to ``_repair_tool_call_arguments``). Non-ASCII stays literal, as the
+    model wrote it: ``\\uXXXX`` escapes cost several times the tokens."""
     global _canon_args_cache_bytes
     cached = _CANON_ARGS_CACHE.get(arg_str)
     if cached is not None:
         return cached
-    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True)
+    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True, ensure_ascii=False)
     _CANON_ARGS_CACHE[arg_str] = canonical
     _canon_args_cache_bytes += len(arg_str) + len(canonical)
     while len(_CANON_ARGS_CACHE) > _CANON_ARGS_CACHE_MAX or (
@@ -1072,9 +1059,9 @@ def _clone_message_for_send(msg):
     return msg
 
 
-def _canonicalize_api_tool_calls(api_messages) -> None:
+def _canonicalize_api_tool_calls(api_messages, *, as_written: bool = False) -> None:
     """Canonicalize tool-call argument JSON on the send-path copy (copy-on-write for the
-    dicts it touches; persisted history untouched)."""
+    dicts it touches; persisted history untouched). ``as_written``: valid JSON stays as the model wrote it."""
     for am in api_messages:
         tcs = am.get("tool_calls")
         if not tcs:
@@ -1084,12 +1071,13 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
             if isinstance(tc, dict) and "function" in tc:
                 fn = tc["function"]
                 try:
-                    args = _canonicalize_tool_call_arguments(fn["arguments"])
+                    raw, args = fn["arguments"], _canonicalize_tool_call_arguments(fn["arguments"])
+                    args = raw if as_written and "\\ud" not in raw.lower() else args  # \\ud: maybe a lone surrogate
                 except Exception:
-                    args = _repair_tool_call_arguments(fn["arguments"], fn.get("name", "?"))
-                # Copy-on-write as defense in depth: callers may pass shallow copies, and
-                # writing into a shared tc["function"] rewrote the stored turn with "{}"
-                # on the unrepairable path (#80498).
+                    # Canonicalized too, so the surrogate pass after this sees a lone ``\\udXXX`` half.
+                    args = _canonicalize_tool_call_arguments(_repair_tool_call_arguments(fn["arguments"], fn.get("name", "?")))
+                # Copy-on-write: callers may pass shallow copies, and writing into a shared tc["function"]
+                # rewrote the stored turn with "{}" on the unrepairable path (#80498).
                 tc = {**tc, "function": {**fn, "arguments": args}}
             new_tcs.append(tc)
         am["tool_calls"] = new_tcs
@@ -1206,8 +1194,8 @@ def _compression_deferred_result(agent, messages: list[dict], api_call_count: in
     except Exception:
         pass
     return _partial_turn_result(
-        _final, messages, api_call_count,
-        failed=False, compression_deferred=True, session_id=agent.session_id,
+        _final, messages, api_call_count, failed=False, compression_deferred=True, session_id=agent.session_id,
+        compression_deferred_reason=reason,
     )
 
 
@@ -1239,50 +1227,6 @@ def _provider_overflow_exhausted_result(
     )
 
 
-def _rewrite_system_content_blocks(system_message: dict, effective: str) -> bool:
-    """Rewrite a cache-decorated system message in place, keeping its blocks (a bare string
-    over the ``[static prefix, volatile tail]`` list would drop both cache_control
-    breakpoints). Returns False when the shape cannot be safely patched."""
-    content = system_message.get("content")
-    if not isinstance(content, list) or not content or not all(
-        isinstance(part, dict) and part.get("type") == "text" for part in content
-    ):
-        return False
-    if len(content) == 1:
-        content[0]["text"] = effective
-        return True
-    if len(content) in (2, 3):  # [static, volatile] or [static, session rest, ephemeral tail]
-        head = "".join(part.get("text") or "" for part in content[:-1])
-        if all(part.get("text") for part in content[:-1]) and effective.startswith(head) and effective[len(head):]:
-            content[-1]["text"] = effective[len(head):]
-            return True
-    return False
-
-
-def _sync_failover_system_message(agent, api_messages, active_system_prompt):
-    """Refresh the in-flight system message after a provider failover: ``api_messages`` were
-    built pre-failover and are reused each retry. Returns the new ``active_system_prompt``."""
-    sp = getattr(agent, "_cached_system_prompt", None)
-    if not isinstance(sp, str) or not sp:
-        return active_system_prompt
-    if api_messages and api_messages[0].get("role") == "system":
-        effective = (sp + "\n\n" + agent.ephemeral_system_prompt).strip() if agent.ephemeral_system_prompt else sp
-        if not _rewrite_system_content_blocks(api_messages[0], effective):
-            api_messages[0]["content"] = effective
-    return sp
-
-
-def _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry):
-    """After a successful fallback activation: sync the system message and arm
-    ``restart_with_rebuilt_messages``. Callers also zero ``retry_count`` /
-    ``compression_attempts`` and ``break`` the retry loop."""
-    active_system_prompt = _sync_failover_system_message(
-        agent, api_messages, active_system_prompt)
-    _retry.primary_recovery_attempted = False
-    _retry.restart_with_rebuilt_messages = True
-    return active_system_prompt
-
-
 def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
     """Rebuild ``_cached_system_prompt_static`` when caching becomes active (#72626): sessions
     restored under a cache-off primary would otherwise fall back to the legacy layout after
@@ -1310,9 +1254,7 @@ def _redecorate_prompt_cache_for_provider(
         messages = _peel_moa_guidance(messages, guidance)
 
     strip_anthropic_cache_control(messages)
-    planned_tools = strip_anthropic_tool_cache_control(
-        tools_for_api if tools_for_api is not None else getattr(agent, "tools", [])
-    )
+    tools = tools_for_api if tools_for_api is not None else request_tools(agent, getattr(agent, "tools", []))
     if prepared is not None and getattr(agent, "provider", None) == "moa":
         # Prepared MoA state is canonical: the synchronous acting-aggregator
         # sender owns its destination-local cache plan after it resolves the slot.
@@ -1321,15 +1263,16 @@ def _redecorate_prompt_cache_for_provider(
         if callable(rebase):
             prepared = rebase(prepared, messages)
             messages = prepared["messages"]
+        planned_tools = strip_anthropic_tool_cache_control(tools)
     # Direct attribute access, not getattr: the flags are always initialized on
     # AIAgent, and a default would mask a real init bug as silent cache-off.
     elif agent._use_prompt_caching:
         _ensure_cached_system_prompt_static(agent, system_message=system_message)
         static = getattr(agent, "_cached_system_prompt_static", None)
         from agent.prompt_caching import envelope_tool_part_cache_markers_supported
-        plan = build_prompt_cache_plan(
+        plan = build_prompt_cache_plan(  # strips its own copy of the tools
             messages,
-            planned_tools,
+            tools,
             # Clamp per-destination: a configured 1h regresses to 5m on
             # Qwen/Alibaba routes, whose context cache is 5m-only (#84733).
             cache_ttl=effective_cache_ttl(agent._cache_ttl, provider=agent.provider, model=agent.model,
@@ -1348,23 +1291,10 @@ def _redecorate_prompt_cache_for_provider(
             ),
         )
         messages, planned_tools = plan.messages, plan.tools
+    else:
+        planned_tools = strip_anthropic_tool_cache_control(tools)
 
     return messages, prepared, planned_tools
-
-
-def _engine_overrides_hook(engine: Any, name: str) -> bool:
-    """True when ``engine`` implements ContextEngine hook ``name`` itself.
-
-    Non-implementing engines must pay nothing per turn; ``hasattr`` is not enough because
-    the ABC defines a no-op default. Lazy import avoids a cycle with agent.context_engine."""
-    hook = getattr(engine, name, None)
-    if engine is None or not callable(hook):
-        return False
-    try:
-        from agent.context_engine import ContextEngine as _CE
-        return getattr(hook, "__func__", None) is not getattr(_CE, name)
-    except Exception:
-        return True
 
 
 def _apply_context_engine_selection(
@@ -1374,7 +1304,7 @@ def _apply_context_engine_selection(
     """Run the optional per-turn ``ContextEngine.select_context()`` hook, fail-open: any
     exception or invalid return yields ``api_messages`` unchanged; history is never mutated."""
     engine = getattr(agent, "context_compressor", None)
-    if not _engine_overrides_hook(engine, "select_context"):
+    if not engine_overrides_hook(engine, "select_context"):
         return api_messages
 
     session_label = getattr(agent, "session_id", None) or "-"
@@ -1427,7 +1357,7 @@ def _notify_context_engine_turn_complete(
     observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
                  api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
                  failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"))
-    if not _engine_overrides_hook(engine, "on_turn_complete"):
+    if not engine_overrides_hook(engine, "on_turn_complete"):
         return
     try:
         # Structural clones: dict(m) would let a hook write into nested containers of the
@@ -1521,6 +1451,8 @@ class _LoopState:
     pending_moa_prepared_request: Any = None
     # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
     route_attempts: RouteAttemptTally = field(default_factory=RouteAttemptTally)
+    # Pauses elective in-turn compaction after repeated summaries that bought only re-reads (#163542).
+    turn_compaction_guard: TurnCompactionGuard = field(default_factory=TurnCompactionGuard)
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None
@@ -1543,12 +1475,16 @@ class _LoopState:
     api_duration: Any = None
     assistant_message: Any = None
     _iteration_budget_charged: bool = False
+    _iteration_start: tuple[int, bool] = (0, False)  # call count and grace flag before it (``turn.deferral``)
+    # The turn's recall-visibility state: the live builder always seeds TurnContext.turn_recall (_CTX_FIELDS).
+    # Last and optional so a keyword builder that predates it keeps working: None judges each request afresh.
+    _turn_recall: Any = None
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).
 _CTX_FIELDS = frozenset({
     "user_message", "original_user_message", "conversation_history", "effective_task_id", "turn_id",
-    "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "messages",
+    "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "_turn_recall", "messages",
     "active_system_prompt", "current_turn_user_idx", "_preflight_compression_blocked", "_spoken_reply_note",
 })
 # Keyword names each phase helper takes (minus ``agent``), cached per function object.
@@ -1570,6 +1506,7 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     verdict = fn(agent, **{n: extra[n] if n in extra else getattr(state, n) for n in params})
     if fn is begin_iteration:
         state._iteration_budget_charged = verdict.action != "break" and not was_grace
+        state._iteration_start = (state.api_call_count, was_grace)
     latched = _LATCHED_VERDICT_FIELDS.get(getattr(fn, "__name__", ""), ())
     for f in fields(verdict):
         if f.name in ("action", "result"):
@@ -1656,7 +1593,6 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     # Fallback activation rewrote provider/model/api_mode: retry this same user turn on the generic
     # loop below, keeping codex's projected rows and its failed API call in the turn's accounting.
     s.api_call_count = int(codex_result.get("api_calls") or 0)
-    s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
     return None
 
 
@@ -1672,6 +1608,7 @@ def _run_conversation_turn(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1713,6 +1650,7 @@ def _run_conversation_turn(
             persist_user_display_kind=persist_user_display_kind,
             persist_user_display_metadata=persist_user_display_metadata,
             persist_user_platform_id=persist_user_platform_id,
+            persist_user_message_uid=persist_user_message_uid,
             turn_author=turn_author,
             restore_or_build_system_prompt=_restore_or_build_system_prompt,
             install_safe_stdio=_install_safe_stdio,
@@ -1720,7 +1658,6 @@ def _run_conversation_turn(
             summarize_user_message_for_log=_summarize_user_message_for_log,
             set_session_context=set_session_context,
             set_current_write_origin=set_current_write_origin,
-            ra=_ra,
             title_user_message=title_user_message,
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
@@ -1750,6 +1687,9 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
+    # Bind the turn's starting route before anything can move it (the codex app-server falls back
+    # ahead of the first iteration), so prepare_iteration adopts the moved route's prompt.
+    s.active_system_prompt = _sync_active_system_prompt_for_route(agent, s.active_system_prompt, s.turn_id)
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 
@@ -1762,7 +1702,7 @@ def _run_conversation_turn(
         _run_phase(prepare_iteration, agent, s)
         _run_phase(route_change_offload, agent, s)
         _run_phase(assemble_api_request, agent, s)
-        _pg = _run_phase(run_preflight_gate, agent, s)
+        _pg = resume_deferred_preflight(agent, s, _run_phase(run_preflight_gate, agent, s))
         if _pg.action == "return":
             return _pg.result
         if _pg.action == "break":
@@ -1772,12 +1712,15 @@ def _run_conversation_turn(
         _run_phase(announce_api_call, agent, s)
 
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
-        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+        # A call restarted on a backup has no response yet: its network wait keeps the time already spent.
+        waited_s = s._retry.offline_waited_s if s._retry is not None and s.response is None else 0.0
+        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(offline_waited_s=waited_s), "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
-        early_result = _run_api_retry_loop(agent, s)
-        if early_result is not None:
-            return early_result
+        if (early_result := _run_api_retry_loop(agent, s)) is not None:
+            if not resume_after_compaction(agent, s, early_result):
+                return early_result
+            continue
 
         _rs = _run_phase(apply_retry_restarts, agent, s)
         if _rs.action == "break":
@@ -1798,8 +1741,6 @@ def _run_conversation_turn(
                 return _v.result
             if _v.action == "break":
                 break
-            if _v.action == "continue":
-                continue
         except Exception as e:
             if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
                 break
@@ -1825,6 +1766,7 @@ def run_conversation(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1832,14 +1774,15 @@ def run_conversation(
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
-    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
-    tool-limit, preflight timeout, codex runtime — passes through here, so the
-    ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite including post-turn micro-compaction.
-    """
+    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted, tool-limit,
+    preflight timeout, codex runtime — passes through here, so the ``{turn_id, current_turn_user_idx}``
+    pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
+    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``, and the optional
+    ``turn_trace_callback`` gets its one ``TurnTraceFact``."""
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
+    from agent.review_signals import save_skill_review_count
     from agent import turn_tool_tally
     from agent.interrupt_control import begin_turn_steering
     from agent.voice_turn_route import end_voice_turn_route
@@ -1852,6 +1795,7 @@ def run_conversation(
     agent._hold_silence_reply = hold_silence_reply is True
     begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
+    trace_baseline = begin_turn_trace(agent)  # None (no allocation) without a turn_trace_callback
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
@@ -1868,6 +1812,7 @@ def run_conversation(
                 persist_user_display_kind=persist_user_display_kind,
                 persist_user_display_metadata=persist_user_display_metadata,
                 persist_user_platform_id=persist_user_platform_id,
+                persist_user_message_uid=persist_user_message_uid,
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,
@@ -1879,6 +1824,8 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+            save_skill_review_count(agent)
+            agent._image_replay_files = None
         observation.result = result
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.
@@ -1888,11 +1835,14 @@ def run_conversation(
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+    stamp_turn_outcome(result)
     turn_tool_tally.export(agent, result)
     turn_retry_receipt.export(agent, result)
     _close_durable_failed_turn(agent, result)
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)
+    # After every export, so the fact sees the final result of every returned turn (early ones included).
+    end_turn_trace(agent, trace_baseline, result)
     return result
 
 

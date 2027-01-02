@@ -16,9 +16,11 @@ import textwrap
 import threading
 import time
 from contextlib import contextmanager, suppress
+from agent.dsml_markup import strip_dsml_markup
 from agent.i18n import t
 from agent.think_scrubber import THINK_TAG_NAMES
 from hermes_cli.banner import format_banner_version_label
+from hermes_cli.cli_stream_output import defer_paint
 from rich.console import Console
 from rich.text import Text as _RichText
 from typing import Any
@@ -65,7 +67,7 @@ def _strip_reasoning_tags(text: str) -> str:
     from agent.agent_runtime_helpers import _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN
     cleaned = _STRAY_TOOL_CALL_CLOSER_PATTERN.sub('', cleaned)
     cleaned = _UNTERMINATED_TOOL_CALL_PATTERN.sub('', cleaned)
-    return cleaned.strip()
+    return strip_dsml_markup(cleaned).strip()
 
 
 def _assistant_content_as_text(content: Any) -> str:
@@ -436,23 +438,38 @@ def _terminal_width_for_streaming() -> int:
 def _render_final_assistant_content(text: str, mode: str = "render"):
     """Render final assistant content as markdown, stripped text, or raw text."""
     from cli import _preserve_windows_dot_segments_for_markdown, _rich_text_from_ansi, _strip_markdown_syntax, _terminal_columns, realign_markdown_tables
+    from agent.markdown_tables import mark_line_breaks
     from rich.markdown import Markdown
 
     # 1 border cell each side + margin so resize races don't push a borderline table into soft-wrap.
     panel_width = max(20, _terminal_columns() - 4)
 
     normalized_mode = str(mode or "render").strip().lower()
+    if normalized_mode != "raw":
+        text = math_as_unicode(text or "")
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
-        return _RichText(realign_markdown_tables(_strip_markdown_syntax(text), panel_width))
+        return _RichText(realign_markdown_tables(_strip_markdown_syntax(mark_line_breaks(text or "")), panel_width))
     if normalized_mode == "raw":
         return _rich_text_from_ansi(text or "")
 
     # Normalising under-padded tables up front gives narrow-panel fallbacks consistent input.
     plain = _rich_text_from_ansi(text or "").plain
     plain = _preserve_windows_dot_segments_for_markdown(plain)
-    plain = realign_markdown_tables(plain, panel_width)
+    # Rich drops <br> and glues the words around it; two trailing spaces are a Markdown line break.
+    plain = realign_markdown_tables(mark_line_breaks(plain, "  \n"), panel_width)
     return Markdown(plain)
+
+
+def math_as_unicode(text: str) -> str:
+    """A whole answer with its ``$...$`` math as symbols; code rows stay as written."""
+    from agent.latex_macros import math_row_as_unicode
+    from hermes_cli.cli_modern_layout import _next_fence
+    rows, fence = [], None
+    for row in text.split("\n"):
+        is_code, fence = _next_fence(row, fence)
+        rows.append(row if is_code else math_row_as_unicode(row))
+    return "\n".join(rows)
 
 
 def _post_stream_transform_output(response: str, result: dict | None) -> str:
@@ -746,7 +763,7 @@ def _paint_held(seq: int, paint, app=None) -> bool:
         return True
 
 
-def _cprint(text: str, *, raw: str = ""):
+def _cprint(text: str, *, raw: str = "", _recording: bool | None = None):
     """Print ANSI text through prompt_toolkit's renderer (patch_stdout swallows raw ANSI).
 
     From a background thread while an Application runs, a direct print races the input
@@ -755,9 +772,19 @@ def _cprint(text: str, *, raw: str = ""):
     *raw* is an escape sequence written verbatim right after *text* (an inline image's
     transmit): never parsed as ANSI, counted as zero cells, and kept out of the output
     history, so a resize replay repaints *text* alone and never crops or re-sends it.
+
+    While the worker of an interrupted turn still owes its reply box's footer, a line from
+    any other thread prints right after that footer, in order (``defer_paint``). Whether it
+    is recorded is decided at the request: *_recording* is that decision, passed back when
+    the deferred line paints (``_suspend_output_history`` may have ended by then).
     """
     from cli import _output_history_recording, _pt_print, _pt_print_ansi, _record_output_history
-    recording = _output_history_recording()
+    if _recording is None:
+        recording = _output_history_recording()
+        if defer_paint(lambda: _cprint(text, raw=raw, _recording=recording)):
+            return
+    else:
+        recording = _recording
     seq = next(_PAINT_SEQ)
 
     def _painted(paint):
@@ -904,12 +931,15 @@ class ChatConsole:
         self._inner = Console(file=self._buffer, force_terminal=True, color_system="truecolor", highlight=False)
 
     def print(self, *args, **kwargs):
-        from cli import _OSC_ESCAPE_RE, _cprint
+        from cli import _cprint
+        # pt's ANSI parser drops an OSC's ESC (e.g. an OSC-8 link) and shows the payload as text.
+        from utils.text import CONTROL_STRING_RE
+
         self._buffer.seek(0)
         self._buffer.truncate()
         self._inner.width = shutil.get_terminal_size((80, 24)).columns
         self._inner.print(*args, **kwargs)
-        for line in _OSC_ESCAPE_RE.sub("", self._buffer.getvalue()).rstrip("\n").split("\n"):
+        for line in CONTROL_STRING_RE.sub("", self._buffer.getvalue()).rstrip("\n").split("\n"):
             _cprint(line)
 
     @contextmanager
@@ -940,10 +970,9 @@ def _build_compact_banner() -> str:
     line1 = t("cli.render.banner_tagline", name=tiny_line)
 
     if os.environ.get("HERMES_FAST_STARTUP_BANNER") == "1":
-        from hermes_cli import __release_date__ as _release_date
-        from hermes_cli.version_info import get_version_info
+        from hermes_cli.version_info import get_version_info, release_date_text
 
-        version_line = t("cli.render.banner_version", version=get_version_info().derived_version, date=_release_date)
+        version_line = t("cli.render.banner_version", version=get_version_info().derived_version, date=release_date_text())
     else:
         version_line = format_banner_version_label()
 

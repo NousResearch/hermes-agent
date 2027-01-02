@@ -158,9 +158,8 @@ def test_check_for_skill_updates_does_not_fall_back_across_registries(tmp_path, 
 
     assert len(results) == 1
     assert results[0]["source"] == "clawhub", "provenance must be preserved"
-    assert results[0]["status"] == "unavailable", (
-        "a clawhub-locked skill must not be matched against a skills-sh bundle; "
-        "reporting update_available here is the cross-registry hijack"
+    assert results[0]["status"] == "source_unsearched", (
+        "a clawhub-locked skill must not be matched against a skills-sh bundle"
     )
     assert "bundle" not in results[0], "must not carry a foreign registry's bundle"
 
@@ -827,13 +826,13 @@ def test_update_install_fetches_the_lock_identifier_without_a_hub_search(monkeyp
     import tools.skills_hub as hub
     import tools.skills_hub_search as search
 
-    class ClawHubSource:
+    class LobeHubSource:
         def source_id(self):
-            return "clawhub"
+            return "lobehub"
 
     fetched = []
     monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
-    monkeypatch.setattr(cli_hub, "_sources", lambda: [ClawHubSource()])
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [LobeHubSource()])
     monkeypatch.setattr(search, "unified_search", lambda *_a, **_k: pytest.fail("update searched the hub"))
     monkeypatch.setattr(
         cli_hub, "_resolve_source_meta_and_bundle",
@@ -841,7 +840,7 @@ def test_update_install_fetches_the_lock_identifier_without_a_hub_search(monkeyp
     console, sink = _sink_console()
 
     do_install("skillopt", console=console, skip_confirm=True, reinstall_existing=True,
-               name_override="skillopt", source_id="clawhub")
+               name_override="skillopt", source_id="lobehub")
 
     assert fetched == ["skillopt"]
     assert "No skill named" not in sink.getvalue()
@@ -859,9 +858,9 @@ def _stale_env(monkeypatch):
 
     class StaleSource:
         def source_id(self):
-            return "skills-sh"
+            return "lobehub"
 
-    meta = type("Meta", (), {"identifier": "skills-sh/org/gone-skill"})()
+    meta = type("Meta", (), {"identifier": "lobehub/org/gone-skill"})()
     monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
     monkeypatch.setattr(cli_hub, "_sources", lambda: [StaleSource()])
     monkeypatch.setattr(
@@ -886,16 +885,76 @@ def test_fetch_failure_keeps_the_resolved_identifier(failure, name, shown):
         assert f"hermes skills search {shown} and check" in sink.getvalue()
 
 
+@pytest.mark.parametrize("value", ["demo[extra]", "demo[/x]"])
+def test_install_messages_show_names_and_paths_literally(monkeypatch, value):
+    """Only the installer's own tags are markup: ``[extra]`` vanished from these lines and ``[/x]`` raised."""
+    from types import SimpleNamespace
+    from cron import skill_blueprints
+    from hermes_cli import skills_hub as hub
+    from tools import skillevaluator_scan as tier1, skills_hub_install
+
+    monkeypatch.setattr(hub, "display_hermes_home", lambda: f"/home/{value}")
+    monkeypatch.setattr("tools.skills_hub.append_audit_log", lambda *a: None)
+    monkeypatch.setattr(skill_blueprints, "blueprint_spec_for_installed", lambda _n: SimpleNamespace(schedule=value))
+    monkeypatch.setattr(skill_blueprints, "register_blueprint_suggestion", lambda _s: object())
+    monkeypatch.setattr("tools.skills_sync_bundled_ops.ensure_bundled_skill",
+                        lambda _n: {"ok": False, "message": f"Could not copy to /home/{value}"})
+    bundle = SimpleNamespace(name="demo", source="url", trust_level="community", metadata={"awaiting_name": True})
+    rejected = SimpleNamespace(auth=SimpleNamespace(rejected=["GITHUB_TOKEN"]))
+    sink = StringIO()
+    console = Console(file=sink, width=400, color_system=None)
+
+    def shown(call, *args):
+        sink.truncate(sink.seek(0))
+        call(console, *args)
+        return sink.getvalue()
+
+    assert f"Refusing '/skills/{value}'" in shown(hub._invalid_path, bundle, ValueError(f"Refusing '/skills/{value}'"))
+    assert f"Invalid --name: '{value}'." in shown(hub._resolve_url_bundle_name, bundle, None, "u", value, True)
+    assert f"(schedule {value})" in shown(hub._announce_blueprint, "demo")
+
+    def invalid(_name):
+        raise skill_blueprints.BlueprintError(f"bad schedule {value}")
+
+    monkeypatch.setattr(skill_blueprints, "blueprint_spec_for_installed", invalid)
+    assert f"invalid: bad schedule {value}" in shown(hub._announce_blueprint, "demo")
+    monkeypatch.setattr(tier1, "run_tier1_scan",
+                        lambda _d: tier1.Tier1Report(available=True, passed=True, findings=[], incomplete_checks=[value]))
+    assert f"(not run: {value} — " in shown(lambda c: hub._print_tier1_advisory(".", c))
+    assert f"Could not copy to /home/{value}\n" in shown(hub._install_bundled, "demo", False)
+    assert f"token in /home/{value}/.env" in shown(hub._print_fetch_failure, [rejected], "o/r/s")
+    assert f"no source adapter for '{value}'" in shown(hub._pinned_sources, [], value, "o/r/s")
+    monkeypatch.setattr(hub, "_line_input", lambda _p: "")
+    assert f"flat at /home/{value}/skills/" in shown(hub._prompt_for_category, [])
+    monkeypatch.setattr(hub, "_line_input", lambda _p: value)
+    out = shown(hub._prompt_for_category, [value])
+    assert f"Existing: {value}\n" in out and f"Invalid category '{value}' — " in out
+    assert f"Invalid name: '{value}'." in shown(hub._prompt_for_skill_name, "https://example.com/SKILL.md")
+    monkeypatch.setattr(hub, "_confirm", lambda: False)
+    assert f"Files will be at: /home/{value}/skills/demo/" in shown(hub._confirm_install, bundle, "", False)
+    for matches, line in (([], "No skill named"), ([_meta("other", "o/r/other")], "No exact match for"),
+                          ([_meta(value, "a/b/c"), _meta(value, "d/e/f")], "Multiple skills named")):
+        _stub_search(monkeypatch, matches)
+        out = shown(lambda c: hub._resolve_short_name(value, [], c))
+        assert f"Resolving '{value}'..." in out and f"{line} '{value}'" in out
+
+    def busy():
+        raise TimeoutError(f"/home/{value}/lock is held")
+
+    monkeypatch.setattr(skills_hub_install, "hub_install_lock", busy)
+    assert f"Not installed: /home/{value}/lock is held" in shown(lambda c: do_install("o/r/s", console=c))
+
+
 def test_do_install_stale_index_names_the_problem(monkeypatch):
     """Index hit + missing files reads as a stale entry, not a typo (#3259)."""
     from hermes_cli.skills_hub import do_install
 
     console, sink = _stale_env(monkeypatch)
-    do_install("skills-sh/org/gone-skill", console=console, skip_confirm=True)
+    do_install("lobehub/org/gone-skill", console=console, skip_confirm=True)
 
     out = sink.getvalue()
     assert "Stale index entry" in out
-    assert "skills-sh" in out
+    assert "lobehub" in out
     assert "Could not fetch" not in out
 
 
@@ -927,9 +986,9 @@ def test_do_install_generic_when_no_index_hit_or_rate_limited(monkeypatch, meta_
         is_rate_limited = meta_hit
 
         def source_id(self):
-            return "skills-sh"
+            return "lobehub"
 
-    meta = type("Meta", (), {"identifier": "skills-sh/org/gone-skill"})() if meta_hit else None
+    meta = type("Meta", (), {"identifier": "lobehub/org/gone-skill"})() if meta_hit else None
     src = ThrottledSource()
     monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
     monkeypatch.setattr(cli_hub, "_sources", lambda: [src])
@@ -938,7 +997,7 @@ def test_do_install_generic_when_no_index_hit_or_rate_limited(monkeypatch, meta_
         lambda identifier, sources: (meta, None, src if meta_hit else None))
     sink = StringIO()
     console = Console(file=sink, force_terminal=False, color_system=None)
-    do_install("skills-sh/org/gone-skill", console=console, skip_confirm=True)
+    do_install("lobehub/org/gone-skill", console=console, skip_confirm=True)
 
     out = sink.getvalue()
     assert "Could not download" in out
@@ -972,7 +1031,7 @@ def _stub_search(monkeypatch, results):
 
 @pytest.mark.parametrize("identifier", [
     "computer-use", "NousResearch/hermes-agent/skills/productivity/pdf",
-    "skills-sh/nousresearch/hermes-agent/himalaya", "blender-bpy-enhanced"])
+    "blender-bpy-enhanced"])
 def test_install_by_name_resolves_to_the_skill_it_names(monkeypatch, tmp_path, identifier):
     """`hermes skills install <bundled skill>` failed every time: the name resolved to a stranger's
     same-named hub skill or an ambiguity table, and this repo's own copy was rescanned as community

@@ -94,3 +94,47 @@ def test_a_fire_without_a_run_session_reaches_its_creating_chat(monkeypatch):
 
     monkeypatch.setattr(inbox, "_run_session", lambda store, job: "local-run-1")
     assert [t["platform"] for t in _resolve_delivery_targets(job, for_failure=True)] == ["inbox"]
+
+
+def test_a_filed_preview_is_plain_text_cut_after_cleaning(monkeypatch):
+    """Marks are removed before the 280-character cut, so they never use up the preview."""
+    from cron import inbox
+    from cron.scheduler_failure_copy import generic_failure_notice
+    import persistence_assembly
+    filed = []
+    sessions = SimpleNamespace(patch_model_config_at_tip=lambda sid, patch: filed.append(patch[inbox.INBOX_MARKER]) or sid,
+                               set_read=lambda sid, read: None)
+    monkeypatch.setattr(persistence_assembly, "open_persistence", lambda scope: SimpleNamespace(sessions=sessions))
+    monkeypatch.setattr(persistence_assembly, "profile_scope", lambda: None)
+    monkeypatch.setattr(inbox, "_run_session", lambda store, job: "run-1")
+    job = {"id": "j1", "name": "Brief"}
+
+    assert inbox.file_run(job, "## Brief\n\n" + "- [**item**](https://example.com/a/long/address)\n" * 80) is None
+    assert filed[-1]["preview"].startswith("Brief. item. item. ")
+    assert len(filed[-1]["preview"]) > inbox.PREVIEW_CHARS - 6 and not set("*[]#") & set(filed[-1]["preview"])
+
+    notice = generic_failure_notice("Brief", "j1", "Operation interrupted")
+    inbox.file_run(job, notice)
+    assert filed[-1]["preview"] == " ".join(notice.split())[:inbox.PREVIEW_CHARS].rstrip()
+
+
+@pytest.mark.parametrize("for_failure,notice,marked", [(True, False, True), (False, False, None), (True, True, None)])
+def test_a_queued_result_is_filed_with_its_runs_outcome(monkeypatch, for_failure, notice, marked):
+    """Every agent run is delivered from the queue, also after a restart: the row's outcome reaches the filed
+    item whatever its text says. A refused send elsewhere is not a failed run."""
+    from cron import inbox, scheduler
+    from cron.delivery_queue import enqueue, get_status
+    import persistence_assembly
+    filed = []
+    sessions = SimpleNamespace(set_read=lambda sid, read: None, patch_model_config_at_tip=lambda sid, patch: (
+        filed.append(patch[inbox.INBOX_MARKER]) or sid))
+    monkeypatch.setattr(persistence_assembly, "open_persistence", lambda scope: SimpleNamespace(sessions=sessions))
+    monkeypatch.setattr(persistence_assembly, "profile_scope", lambda: None)
+    monkeypatch.setattr(inbox, "_run_session", lambda store, job: "run-1")
+    job = {"id": "j1", "name": "Audit", "deliver": "inbox", "execution_id": "fire-1",
+           **({"_delivery_failure_notice": True} if notice else {})}
+
+    enqueue("fire-1", job, "⚠️ Cron audit completed", for_failure=for_failure)
+    assert scheduler.drain_delivery_queue({}, None) == 1
+    assert get_status("fire-1")["status"] == "delivered"
+    assert [item.get("failed") for item in filed] == [marked]

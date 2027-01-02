@@ -127,3 +127,171 @@ def test_cross_account_swap_refusal_codex_nous_and_xai():
         with pytest.raises(AuthError) as exc_info:
             resolve_xai_oauth_runtime_credentials(force_refresh=True, expected_access_token="opaque-a")
     assert exc_info.value.code == "account_changed"
+
+
+def test_root_events_and_hot_swap_reach_borrowing_named_profiles(tmp_path: Path, monkeypatch):
+    """Root's login change reaches peers and residents of named profiles that borrow it."""
+    import weakref
+
+    from gateway.session_authority import SessionAuthority
+    from tui_gateway.methods_provider_auth import register_session_authority
+
+    root = tmp_path / "root"
+    borrowed = root / "profiles" / "coder"
+    own = root / "profiles" / "own"
+    borrowed.mkdir(parents=True)
+    own.mkdir(parents=True)
+    store = {"providers": {"openai-codex": {"tokens": {"access_token": "root", "refresh_token": "r"}}}}
+    (root / "auth.json").write_text(json.dumps(store), encoding="utf-8")
+    (own / "auth.json").write_text(json.dumps(store), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    health = make_health("openai-codex", AuthHealthStatus.STALE, detail="expired")
+    p_borrowed = SimpleNamespace(host_scoped=False, skin_home=str(borrowed), write=MagicMock())
+    p_own = SimpleNamespace(host_scoped=False, skin_home=str(own), write=MagicMock())
+    deliver = gw_server.__dict__["_deliver_provider_auth_event"]
+    with patch("hermes_constants.get_process_hermes_home", return_value=root), \
+         patch.dict(gw_server.__dict__, {"_live_transports": [p_borrowed, p_own]}):
+        deliver(health, root)
+    assert p_borrowed.write.call_count == 1
+    assert p_own.write.call_count == 0
+
+    p_unbound = SimpleNamespace(host_scoped=False, skin_home=None, write=MagicMock())
+    with patch("hermes_constants.get_process_hermes_home", return_value=borrowed), \
+         patch.dict(gw_server.__dict__, {"_live_transports": [p_unbound]}):
+        deliver(health, root)
+    assert p_unbound.write.call_count == 1
+    with patch("hermes_constants.get_process_hermes_home", return_value=own), \
+         patch.dict(gw_server.__dict__, {"_live_transports": [p_unbound]}):
+        deliver(health, root)
+    assert p_unbound.write.call_count == 1
+
+    emit = MagicMock()
+    stdio = {
+        "_live_transports": [],
+        "_live_transports_lock": threading.Lock(),
+        "_event_frame": lambda *_args: None,
+        "_stdio_is_rpc_channel": True,
+        "_emit": emit,
+    }
+    with patch("hermes_constants.get_process_hermes_home", return_value=borrowed), patch.dict(gw_server.__dict__, stdio):
+        deliver(health, root)
+    assert emit.call_count == 1
+    emit.reset_mock()
+    with patch("hermes_constants.get_process_hermes_home", return_value=own), patch.dict(gw_server.__dict__, stdio):
+        deliver(health, root)
+    emit.assert_not_called()
+
+    borrowed_session = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
+    own_session = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
+    borrowed_cached = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
+    own_cached = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
+    runner = SimpleNamespace(
+        _agent_cache_lock=threading.Lock(),
+        _agent_cache={"a": (borrowed_cached, ("s",), 1, "a"), "b": (own_cached, ("s",), 1, "b")},
+    )
+    auth_borrowed, auth_own = object.__new__(SessionAuthority), object.__new__(SessionAuthority)
+    auth_borrowed.profile_id, auth_borrowed.runner, auth_borrowed.sessions = str(borrowed), runner, {"a": SimpleNamespace(route=None)}
+    auth_own.profile_id, auth_own.runner, auth_own.sessions = str(own), runner, {"b": SimpleNamespace(route=None)}
+    register_session_authority(auth_borrowed)
+    register_session_authority(auth_own)
+
+    hot_swap = gw_server.__dict__["_hot_swap_live_sessions"]
+    with patch("hermes_constants.get_process_hermes_home", return_value=root), \
+         patch.dict(gw_server.__dict__, {
+             "_registered_authorities": weakref.WeakSet([auth_borrowed, auth_own]),
+             "_sessions": {
+                 "s": {"profile_home": str(borrowed), "agent": borrowed_session},
+                 "o": {"profile_home": str(own), "agent": own_session},
+             },
+         }):
+        assert hot_swap("openai-codex", owner_home=root) == 2
+    borrowed_cached._try_refresh_codex_client_credentials.assert_called_once_with(force=False)
+    borrowed_session._try_refresh_codex_client_credentials.assert_called_once_with(force=False)
+    own_cached._try_refresh_codex_client_credentials.assert_not_called()
+    own_session._try_refresh_codex_client_credentials.assert_not_called()
+
+
+def test_root_absent_withdrawal_reaches_only_borrowing_profiles(tmp_path: Path, monkeypatch):
+    """Root's ABSENT event and stdio delivery reach borrowing profiles, not own or opted-out ones."""
+    root = tmp_path / "root"
+    borrowed = root / "profiles" / "coder"
+    own = root / "profiles" / "own"
+    optout = root / "profiles" / "isolated"
+    for home in (borrowed, own, optout):
+        home.mkdir(parents=True)
+    (root / "auth.json").write_text('{"providers": {}}', encoding="utf-8")
+    (own / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "own", "refresh_token": "r"}}}}),
+        encoding="utf-8",
+    )
+    (optout / "config.yaml").write_text("auth:\n  inherit_default_logins: false\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    health = make_health("nous", AuthHealthStatus.ABSENT)
+    writes = {name: MagicMock() for name in ("borrowed", "own", "optout")}
+    p_borrowed = SimpleNamespace(host_scoped=False, skin_home=str(borrowed), write=writes["borrowed"])
+    p_own = SimpleNamespace(host_scoped=False, skin_home=str(own), write=writes["own"])
+    p_optout = SimpleNamespace(host_scoped=False, skin_home=str(optout), write=writes["optout"])
+    deliver = gw_server.__dict__["_deliver_provider_auth_event"]
+    with patch("hermes_constants.get_process_hermes_home", return_value=root), \
+         patch.dict(gw_server.__dict__, {"_live_transports": [p_borrowed, p_own, p_optout]}):
+        deliver(health, root)
+    assert writes["borrowed"].call_count == 1
+    assert writes["own"].call_count == 0
+    assert writes["optout"].call_count == 0
+
+    emit = MagicMock()
+    stdio = {
+        "_live_transports": [],
+        "_live_transports_lock": threading.Lock(),
+        "_event_frame": lambda *_args: None,
+        "_stdio_is_rpc_channel": True,
+        "_emit": emit,
+    }
+    with patch("hermes_constants.get_process_hermes_home", return_value=borrowed), patch.dict(gw_server.__dict__, stdio):
+        deliver(health, root)
+    emit.assert_called_once()
+    emit.reset_mock()
+    with patch("hermes_constants.get_process_hermes_home", return_value=own), patch.dict(gw_server.__dict__, stdio):
+        deliver(health, root)
+    emit.assert_not_called()
+
+
+def test_hot_swap_binds_each_borrowing_owner_own_profile(tmp_path: Path, monkeypatch):
+    """Borrowing authorities and sessions refresh under their own profile, not root's scope."""
+    import weakref
+
+    from gateway.session_authority import SessionAuthority
+    from hermes_constants import get_hermes_home
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"openai-codex": {"tokens": {"access_token": "root", "refresh_token": "r"}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    scopes = []
+
+    def _refresh(_agent, _provider, _method, _kwargs):
+        scopes.append(get_hermes_home().resolve())
+        return True
+
+    session_agent = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
+    cached_agent = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
+    runner = SimpleNamespace(_agent_cache_lock=threading.Lock(), _agent_cache={"a": (cached_agent, ("s",), 1, "a")})
+    authority = object.__new__(SessionAuthority)
+    authority.profile_id, authority.runner, authority.sessions = str(profile), runner, {"a": SimpleNamespace(route=None)}
+
+    hot_swap = gw_server.__dict__["_hot_swap_live_sessions"]
+    with patch("hermes_constants.get_process_hermes_home", return_value=root), \
+         patch("gateway.session_provider_auth.refresh_single_agent_credentials", side_effect=_refresh), \
+         patch.dict(gw_server.__dict__, {
+             "_registered_authorities": weakref.WeakSet([authority]),
+             "_sessions": {"s": {"profile_home": str(profile), "agent": session_agent}},
+         }):
+        assert hot_swap("openai-codex", owner_home=root) == 2
+    assert scopes == [profile.resolve(), profile.resolve()]

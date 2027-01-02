@@ -150,7 +150,7 @@ export function ReportExportMenu({ filePath, sessionId, text }: { filePath: stri
 
       announce(copy, formats, await exportReport(approved.path, approved.text, formats, owner.scope), owner, offered)
     } catch (error) {
-      notifyError(error, copy.failedTitle)
+      notifyError(error, copy.failedTitle, { durationMs: 0 })
     } finally {
       setBusy(false)
     }

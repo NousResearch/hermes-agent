@@ -5,6 +5,7 @@ turn, and the worker ends the loop itself through kanban_complete / kanban_block
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 from hermes_cli.goals.manager import BLOCKED_VERDICTS, DEFAULT_MAX_TURNS, _truncate, judge_goal
@@ -55,6 +56,7 @@ def run_kanban_goal_loop(
     max_turns: int = DEFAULT_MAX_TURNS,
     first_response: str = "",
     log=None,
+    judge_scope=nullcontext,
 ) -> dict[str, Any]:
     """Drive a kanban worker through a Ralph-style goal loop.
 
@@ -62,6 +64,9 @@ def run_kanban_goal_loop(
     ``kanban_block`` / review hand-off); otherwise judge the latest response against ``goal_text``
     (the card's title + body) and feed a continuation or finalize nudge. A WAIT verdict is treated
     as CONTINUE (workers finish via kanban tools, not by parking).
+
+    ``judge_scope()`` is entered around each judgment: callers pass ``judge_on_agent_route`` over the
+    worker agent, so every verdict uses the route as of the latest turn (#170166).
     """
 
     def _log(msg: str) -> None:
@@ -108,7 +113,8 @@ def run_kanban_goal_loop(
         from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
         affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{task_id}")
         try:
-            verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
+            with judge_scope():
+                verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
         finally:
             if affinity_token is not None:
                 reset_affinity_scope(affinity_token)

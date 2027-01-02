@@ -3,11 +3,14 @@ import * as path from 'node:path'
 import type { App } from 'electron'
 
 import { stageAppInstallerFile } from '../app-installer-file'
+import { checkAppInstallerUpdate } from '../app-updater'
 import { runAppInstallerChecker } from '../appinstaller-checker'
 
 import { AppInstallerStrategy, type AppInstallerStrategyDeps, createChannelAppInstallerStrategy } from './app-installer'
 import type { ChannelTarget } from './channel'
+import { resolveChannelReleaseTag } from './channel-release-tag'
 import { verifyPreparedChannelInstaller } from './channel-windows-host'
+import { checkLightPackage } from './light-app-installer'
 import { readAppInstallerMainEntry, stageMsixPackage, stageMsixScript } from './msix-stage'
 import { registerUpdateRelaunch, type RelaunchRegistration } from './relaunch'
 import { startUpdateRelaunchWaiter } from './relaunch-waiter'
@@ -15,10 +18,7 @@ import { startUpdateRelaunchWaiter } from './relaunch-waiter'
 export interface AppInstallerClientDeps {
   app: Pick<App, 'getPath' | 'quit'>
   openPath: (file: string) => Promise<string>
-  python: string
-  module: string
-  pythonPath: string
-  env: NodeJS.ProcessEnv
+  checkPackage: AppInstallerStrategyDeps['checkPackage']
   channel: string
   light: boolean
   feedBaseUrl: string
@@ -26,20 +26,43 @@ export interface AppInstallerClientDeps {
   resourcesPath: string
   appVersion: string
   log: (message: string) => void
+  activeWork?: AppInstallerStrategyDeps['activeWork']
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
   emitUpdateProgress: AppInstallerStrategyDeps['emitUpdateProgress']
+  resolveReleaseTag?: AppInstallerStrategyDeps['resolveReleaseTag']
+}
+
+/** Full Desktop asks winrt through its bundled Python. */
+export function payloadPackageCheck(
+  python: string,
+  pythonPath: string,
+  env: NodeJS.ProcessEnv
+): AppInstallerStrategyDeps['checkPackage'] {
+  return () =>
+    checkAppInstallerUpdate({
+      python,
+      module: 'hermes_cli.windows_appinstaller_update',
+      run: (executable, module) =>
+        runAppInstallerChecker(executable, module, {
+          env: { ...env, PYTHONPATH: pythonPath },
+          onStderr: stderr => console.error(`[app-installer] checker stderr: ${stderr.slice(0, 400)}`)
+        })
+    })
+}
+
+/** Light ships no Python: it reads the feed Windows registered for the package. */
+export function lightPackageCheck(app: Pick<App, 'getPath'>, identityName: string): AppInstallerStrategyDeps['checkPackage'] {
+  return () =>
+    checkLightPackage({
+      identityName,
+      prepare: url => stageAppInstallerFile(url, path.join(app.getPath('userData'), 'updates', 'check'))
+    })
 }
 
 export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?: ChannelTarget): AppInstallerStrategy {
   const strategyDeps: AppInstallerStrategyDeps = {
-    python: deps.python,
-    module: deps.module,
-    run: (python, module) =>
-      runAppInstallerChecker(python, module, {
-        env: { ...deps.env, PYTHONPATH: deps.pythonPath },
-        onStderr: stderr => console.error(`[app-installer] checker stderr: ${stderr.slice(0, 400)}`)
-      }),
+    checkPackage: deps.checkPackage,
     channel: deps.channel,
     light: deps.light,
     feedBaseUrl: deps.feedBaseUrl,
@@ -54,6 +77,15 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
 
           return entry.version || null
         },
+    resolveReleaseTag: target
+      ? undefined
+      : (deps.resolveReleaseTag ??
+        (windowsVersion =>
+          resolveChannelReleaseTag({
+            channel: deps.channel,
+            windowsVersion,
+            publicBase: deps.feedBaseUrl || undefined
+          }))),
     stagePackage: target
       ? undefined
       : (descriptorFile, descriptorUrl, onProgress) =>
@@ -65,6 +97,7 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
             onProgress,
             log: deps.log
           }),
+    activeWork: deps.activeWork,
     teardownBundledBackend: deps.teardownBundledBackend,
     restoreBundledBackend: deps.restoreBundledBackend,
     emitUpdateProgress: deps.emitUpdateProgress,

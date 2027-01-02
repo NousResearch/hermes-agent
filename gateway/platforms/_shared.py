@@ -24,6 +24,7 @@ from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
+from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +253,20 @@ def bridges_env(name: str) -> bool:
     """Whether this load may write or retract *name* (see :func:`bridge_env_only`)."""
     owns = _BRIDGE_ONLY.get()
     return owns is None or owns(name)
+
+
+@contextlib.contextmanager
+def launch_env_refresh(name: str):
+    """Re-read exactly *name*'s ``config.yaml`` bridge from the LAUNCH profile's own config, under its
+    bound scope: the launch profile dropped *name* from its ``.env`` and what YAML supplies has to land
+    in the process env again (#181656). Every other bridged name is left untouched — this is not a
+    reload, and another setting's live value may not be replaced or dropped by it."""
+    token = _LAUNCH_GATE_RELOAD.set(True)
+    try:
+        with bridge_env_only(lambda key: key == name), _YAML_ENV_LOCK:
+            yield
+    finally:
+        _LAUNCH_GATE_RELOAD.reset(token)
 
 
 def _supplied_by_operator(name: str) -> bool:
@@ -661,12 +676,14 @@ class DeliveryOutcome:
 def delivery_state(result: Any) -> str:
     """DELIVERED / PARTIAL / UNCERTAIN / NONE for a standalone sender's result dict. Senders that
     predate ``DeliveryOutcome`` are read by their envelope: success, an explicit ``retryable``
-    (``send_error(nothing_sent=True)``: nothing sent), else a failure that may have landed."""
+    (``send_error(nothing_sent=True)``: nothing sent) or a refusal until the peer writes
+    (``is_peer_wait``, no landed ids), else a failure that may have landed."""
     if not isinstance(result, dict) or not result.get("error"):
         return DELIVERED
     if result.get("delivery") in (PARTIAL, UNCERTAIN, NONE):
         return result["delivery"]
-    return NONE if result.get("retryable") is True else UNCERTAIN
+    held = is_peer_wait(result["error"]) and not delivered_message_ids(result)
+    return NONE if held or result.get("retryable") is True else UNCERTAIN
 
 
 def delivered_message_ids(result: Any) -> list[str]:

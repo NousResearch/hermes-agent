@@ -26,7 +26,7 @@
     "fumadocs-ui": "16.18.4",
     "mermaid": "11.17.2",
     "next": "16.5.0",
-    "parse5": "7.3.0",
+    "parse5": "8.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "rehype-raw": "7.0.0",

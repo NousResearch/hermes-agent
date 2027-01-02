@@ -41,7 +41,7 @@ const owner = { connectionId: 'box', profile: 'mara' }
 
 describe('Remote execution for an SSH alias', () => {
   const setMode = vi.fn(async (agent: unknown, mode: string) => ({
-    defaultMode: $userDevice.get()!.defaultMode,
+    ...($userDevice.get()!.boundToGateway ? { boundToGateway: true } : {}),
     agents: { [userDeviceAgentKey(agent as typeof owner)]: mode },
     descriptor
   }))
@@ -49,7 +49,7 @@ describe('Remote execution for an SSH alias', () => {
   beforeEach(() => {
     setMode.mockReset()
     $fleetRoster.set({ agents: [], sources: [] } as never)
-    $userDevice.set({ agents: {}, defaultMode: 'unset', descriptor })
+    $userDevice.set({ agents: {}, descriptor })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
       userDevice: { onChanged: () => () => undefined, setMode, state: async () => $userDevice.get() }
     }
@@ -86,9 +86,9 @@ describe('Remote execution for an SSH alias', () => {
     expect(await deviceDeclaration('box')).toMatchObject({ off_profiles: ['default'] })
   })
 
-  it('starts Off in Lite and opts in only the SSH backend profile', async () => {
+  it('in Light saves On for the gateway shown, under the SSH backend profile', async () => {
     $connectionsRegistry.set(registry)
-    $userDevice.set({ agents: {}, defaultMode: 'off', descriptor })
+    $userDevice.set({ agents: {}, boundToGateway: true, descriptor })
 
     await act(async () => {
       render(<AgentUserDeviceSetting owner={owner} />)
@@ -96,7 +96,7 @@ describe('Remote execution for an SSH alias', () => {
     const toggle = screen.getByRole('switch', { name: 'Remote execution' })
 
     expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(screen.queryByText(/Not asked yet/)).toBeNull()
+    expect(screen.getByText(/Not asked yet/)).toBeTruthy()
     await act(async () => {
       fireEvent.click(toggle)
     })
@@ -106,12 +106,12 @@ describe('Remote execution for an SSH alias', () => {
       'on',
       createHash('sha256').update(userDeviceTargetKey(registry.connections[0])).digest('hex')
     )
-    expect(await deviceDeclaration('box')).toMatchObject({ on_profiles: ['default'] })
+    expect(await deviceDeclaration('box')).toMatchObject({ off_profiles: [] })
     await act(async () => {
       fireEvent.click(toggle)
     })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(await deviceDeclaration('box')).toMatchObject({ mode: 'off' })
+    expect(await deviceDeclaration('box')).toMatchObject({ off_profiles: ['default'] })
   })
 
   it('shows the Light gateway and keeps execution off when main asks for a refresh', async () => {
@@ -128,7 +128,7 @@ describe('Remote execution for an SSH alias', () => {
     const list = vi.fn(async () => ({ ...registry, connections: [replacement] }))
     Object.assign(window.hermesDesktop!, { connections: { list } })
     $connectionsRegistry.set({ ...registry, connections: [row] })
-    $userDevice.set({ agents: {}, defaultMode: 'off', descriptor })
+    $userDevice.set({ agents: {}, boundToGateway: true, descriptor })
     setMode.mockRejectedValueOnce(new Error('The gateway connection changed. Refresh settings and try again.'))
 
     await act(async () => {
@@ -147,12 +147,12 @@ describe('Remote execution for an SSH alias', () => {
     expect(screen.getByText(/new\.test\/gateway/)).toBeTruthy()
     expect(setMode).toHaveBeenCalledTimes(1)
     expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(await deviceDeclaration('box')).toMatchObject({ mode: 'off' })
+    expect(await deviceDeclaration('box')).toMatchObject({ off_profiles: [] })
   })
 
-  it('offers an independent tool install before granting Lite execution', async () => {
+  it('offers an independent tool install before Light is allowed to run anything', async () => {
     $connectionsRegistry.set(registry)
-    $userDevice.set({ agents: {}, defaultMode: 'off', descriptor })
+    $userDevice.set({ agents: {}, boundToGateway: true, descriptor })
     const ripgrep = vi.fn(async (action: string) => ({
       status: action === 'install' ? 'installed' : 'missing', version: '15.2.0'
     }))
@@ -171,7 +171,7 @@ describe('Remote execution for an SSH alias', () => {
 
   it('cannot opt in from a stale settings page after a Lite connection was removed', async () => {
     $connectionsRegistry.set({ ...registry, connections: [] })
-    $userDevice.set({ agents: {}, defaultMode: 'off', descriptor })
+    $userDevice.set({ agents: {}, boundToGateway: true, descriptor })
 
     await act(async () => {
       render(<AgentUserDeviceSetting owner={owner} />)

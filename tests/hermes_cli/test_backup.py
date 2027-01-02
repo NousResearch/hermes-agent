@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import pytest
 import hermes_cli.gateway_setup_service as service_setup
+from hermes_cli import backup_sqlite
+from tests.module_clock import install_tick_clock
 
 
 # ---------------------------------------------------------------------------
@@ -762,7 +764,7 @@ class TestImport:
             "config.yaml": "model: openrouter\n",
             ".env": "OPENROUTER_API_KEY=sk-secret\n",
             "auth.json": '{"providers": {"nous": "token"}}',
-            "state.db": b"SQLite format 3\x00",
+            "state.db": b"SQLite format 3\x00", "event_inbox.db": b"SQLite format 3\x00",
             "profiles/coder/.env": "ANTHROPIC_API_KEY=sk-ant-secret\n",
         })
 
@@ -771,7 +773,7 @@ class TestImport:
         from hermes_cli.backup import run_import
         run_import(args)
 
-        for rel in (".env", "auth.json", "state.db", "profiles/coder/.env"):
+        for rel in (".env", "auth.json", "state.db", "event_inbox.db", "profiles/coder/.env"):
             mode = (hermes_home / rel).stat().st_mode & 0o777
             assert mode == 0o600, f"{rel} restored with mode {oct(mode)}, expected 0o600"
 
@@ -1346,8 +1348,6 @@ class TestSafeCopyDb:
         src.touch()
         dst.write_bytes(b"partial")
 
-        clock = iter((100.0, 100.5, 101.1))
-
         class FakeSourceConnection:
             def backup(self, _destination, *, pages, progress, sleep):
                 assert pages > 0
@@ -1378,7 +1378,7 @@ class TestSafeCopyDb:
             return next(connections)
 
         monkeypatch.setattr(sqlite3, "connect", fake_connect)
-        monkeypatch.setattr(backup_mod.time, "monotonic", lambda: next(clock))
+        install_tick_clock(monkeypatch, backup_sqlite, (100.0, 100.5, 101.1))
         monkeypatch.setattr(Path, "unlink", assert_closed_before_unlink)
 
         assert backup_mod._safe_copy_db(src, dst, timeout_seconds=1.0) is False

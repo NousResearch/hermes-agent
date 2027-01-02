@@ -41,7 +41,7 @@ description: "54 个真实设计系统（Stripe、Linear、Vercel）的 HTML/CSS
 1. 从下方目录中选择一个设计
 2. 加载它：`skill_view(name="popular-web-designs", file_path="templates/<site>.md")`
 3. 生成 HTML 时使用设计 token 和组件规范
-4. 配合 `generative-widgets` skill，通过 cloudflared tunnel 提供服务
+4. 在本地提供服务，或通过 `cloudflared tunnel --url` 快速隧道分享结果
 
 每个模板顶部都包含一个 **Hermes 实现说明** 块，内容包括：
 - CDN 字体替代方案及 Google Fonts `<link>` 标签（可直接粘贴）
@@ -84,7 +84,7 @@ description: "54 个真实设计系统（Stripe、Linear、Vercel）的 HTML/CSS
 </html>
 ```
 
-使用 `write_file` 写入文件，通过 `generative-widgets` 工作流（cloudflared tunnel）提供服务，并使用 `browser_exec` 验证结果：打开页面，执行 `capture_screenshot()`，查看截图以确认视觉准确性。
+使用 `write_file` 写入文件，在本地或通过 `cloudflared tunnel --url` 快速隧道提供服务，并使用 `browser_exec` 验证结果：打开页面，执行 `capture_screenshot()`，查看截图以确认视觉准确性。
 
 ## 字体替代参考
 

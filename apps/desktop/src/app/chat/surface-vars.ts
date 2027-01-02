@@ -59,3 +59,10 @@ export function setSurfaceVar(el: Element | null, name: string, value: string): 
 export function clearSurfaceVar(root: HTMLElement | null, name: string): void {
   root?.style.removeProperty(name)
 }
+
+/** Marks the surface owning `el` while a composer is docked over the end of its transcript, the only
+ *  time the transcript has to fade out behind one (stage.css). A watch window, a floating composer
+ *  and the trial-ended bar leave it off. */
+export function markComposerDocked(root: HTMLElement | null, docked: boolean): void {
+  root?.toggleAttribute('data-composer-docked', docked)
+}

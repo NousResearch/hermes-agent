@@ -91,16 +91,17 @@ _LEGACY_IMAGE = "nikolaik/python-nodejs:python3.11-nodejs20"
 #: One config that triggers every registered step but :data:`_NOT_TRIGGERED_HERE`, each run alone at ``version - 1``.
 _TRIGGER_EVERYTHING = {
     "custom_providers": [{"name": "a", "base_url": "http://h/v1"}, {"name": "b", "base_url": "http://i/v1"}],
-    "stt": {"model": "base"},
+    "stt": {"model": "base", "local": {"model": "base"}},
     "display": {"tool_progress_overrides": {"telegram": "off"}, "personality": "pirate",
                 "background_process_notifications": "all"},
-    "compression": {"summary_model": "m", "threshold_tokens": 256000},
+    "compression": {"summary_model": "m", "threshold_tokens": 256000, "hygiene_hard_message_limit": 400},
     "plugins": {"enabled": ["observability/nemo_relay"]},
     "memory": {"write_mode": "approve"}, "skills": {"write_mode": "off"}, "model_catalog": {"ttl_hours": 24},
     "agent": {"verify_on_stop": True, "clarify_timeout": 3600},
     "delegation": {"max_async_children": 7, "max_iterations": 50, "max_concurrent_children": 3},
     "platform_toolsets": {"cli": ["terminal", "bfl", "web"]}, "known_builtin_toolsets": {"cli": ["bfl"]},
     "cron": {"model_drift_guard": True, "bot_chat_delivery_timeout_seconds": 30},
+    "paste_collapse_threshold": 5,
     "gateway": {"multiplex_profile_allowlist": ["a"]},
     "curator": {"stale_after_days": 30, "archive_after_days": 90},
     "mcp_servers": {"s": {"command": "x", "disabled": True}, "t": {"command": "y", "disabled": True}},
@@ -113,6 +114,7 @@ _TRIGGER_EVERYTHING = {
                               "aggregator": {"provider": "openrouter", "model": "m"}}}},
     "voice": {"gpt_live": {"model": "gpt-live-1"}},
     "lsp": {"enabled": True, "install_strategy": "auto"},
+    "tts": {"gemini": {"model": "gemini-2.5-flash-preview-tts"}},
 }
 
 
@@ -148,12 +150,16 @@ def test_every_step_transforms_without_writing_config_yaml(tmp_path, monkeypatch
 _NOT_TRIGGERED_HERE = {
     13: "writes .env only",
     41: "writes SOUL.md files only",
+    65: "writes SOUL.md only",
     21: "skips when plugins.enabled exists, which v38's trigger needs",
     31: "matches verify_on_stop None/auto; v32's trigger is the literal true",
     40: "matches ttl_hours 1; v25's trigger is 24",
     54: "drops only the template's commented cache_ttl line; a dumped bare 5m is a user pin",
     57: "matches delegation.max_iterations 250; v36's trigger is 50",
     61: "matches voice.gpt_live.model gpt-live-1.1; v59's trigger is gpt-live-1",
+    66: "records homes that ran a Labs platform leaving core",
+    68: "as 66, for IRC",
+    69: "needs stt on Nous and a machine that can run TinyASR (test_config_migration_69_nous_stt.py)",
 }
 
 

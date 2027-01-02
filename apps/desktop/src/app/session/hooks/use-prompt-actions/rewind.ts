@@ -15,6 +15,7 @@ import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { turnWorkFold, turnWorkRow } from '@/components/assistant-ui/thread/turn-work-fold'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import {
   branchGroupForUser,
@@ -23,15 +24,20 @@ import {
   chatMessageText,
   finalizeInterruptedMessages,
   hasUnresolvedToolCall,
-  textPart
+  heldSubmissionIds,
+  storedSubmissionIds,
+  textPart,
+  toChatMessages
 } from '@/lib/chat-messages'
 import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
+import type { SessionMessage } from '@/types/hermes'
 
 import { localResendPaths, resendableRefs } from './resend-refs'
+import { registerRecoveredRuntime } from './single-flight-resume'
 import { captureSubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
@@ -209,69 +215,135 @@ export function truncateSubmitParams(
   }
 }
 
-interface DurableHistoryMessage {
-  display_kind?: string
-  role?: string
-  row_id?: unknown
-  text?: string
-}
+/** A `session.history` row: the REST message shape, with the stored text under `text`. */
+type DurableHistoryMessage = Omit<SessionMessage, 'content'>
+
+const isStoredRowId = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+const promptWords = (message: ChatMessage | undefined) => (message ? chatMessageText(message).trim() : '')
+
+/** The prompt a stored user row paints, so an expanded attachment block never counts as its words. */
+const storedPromptWords = (row: DurableHistoryMessage) =>
+  promptWords(toChatMessages([{ ...row, content: row.text ?? '' }]).find(message => message.role === 'user'))
 
 /**
- * Resolve the durable row id of a user turn by CONTENT against the gateway's
- * stamped transcript (`session.history` ships `row_id` per persisted row).
+ * The stored row of the user turn at *index*, which this window has not learned yet, or undefined
+ * when that cannot be proven. Never a guess: a wrong row archives somebody else's turns (#87059,
+ * #177124).
  *
- * The edit-after-interrupt bubble has no bound rowId (the durable row exists —
- * the client just never learned its id), and renderer/gateway ordinal spaces
- * diverge, so ordinal math cannot substitute (#87059: a 12-turn divergence cut
- * 78 messages). Content matching is exact-or-nothing: a unique text match wins;
- * ambiguity prefers the LAST match only when `expectedOrdinal` says the target
- * is the latest persisted turn (the edit-after-interrupt shape — the just-sent
- * message is by definition the newest). Anything else returns undefined and the
- * caller degrades to a plain resubmit, never a guessed cut.
+ * The send's own submission id decides when the row carries it. A row that also answers for other
+ * sends (a batch run as one turn) is refused: cutting it would drop those too. Rows without ids
+ * (older gateways) are matched by the words on screen, but only between the turn's nearest neighbours
+ * whose rows are known, and only when that stretch stores as many copies as it shows. So an earlier
+ * message with the same words is out of reach, also while the target itself is not stored yet.
  */
-export async function resolveDurableRowId(
-  requestGateway: RequestGateway,
-  sessionId: string,
-  sourceText: string,
-  expectedOrdinal: number | undefined
-): Promise<number | undefined> {
-  const wanted = sourceText.trim()
+export function storedRowForTurn(
+  history: readonly DurableHistoryMessage[],
+  messages: readonly ChatMessage[],
+  index: number
+): number | undefined {
+  const source = messages[index]
+  const sends = heldSubmissionIds(source)
+  const isUserRow = (row: DurableHistoryMessage) => row.role === 'user' && isStoredRowId(row.row_id)
 
-  if (!wanted) {
-    return undefined
-  }
-
-  let messages: DurableHistoryMessage[]
-
-  try {
-    const result = await requestGateway<{ messages?: unknown }>('session.history', { session_id: sessionId })
-
-    messages = Array.isArray(result?.messages) ? (result.messages as DurableHistoryMessage[]) : []
-  } catch {
-    return undefined
-  }
-
-  const durableUsers = messages.filter(
-    message =>
-      message.role === 'user' &&
-      !message.display_kind &&
-      typeof message.row_id === 'number' &&
-      Number.isInteger(message.row_id)
+  const own = history.filter(
+    row => isUserRow(row) && storedSubmissionIds(row.display_metadata).some(id => sends.includes(id))
   )
 
-  const matches = durableUsers.filter(message => (message.text ?? '').trim() === wanted)
+  if (own.length) {
+    const shared = storedSubmissionIds(own[0].display_metadata).some(id => !sends.includes(id))
 
-  if (matches.length === 1) {
-    return matches[0].row_id as number
+    return own.length === 1 && !shared ? own[0].row_id : undefined
   }
 
-  if (matches.length > 1 && typeof expectedOrdinal === 'number' && expectedOrdinal >= durableUsers.length - 1) {
-    const last = matches[matches.length - 1]
+  const position = new Map(history.map((row, at) => [row.row_id, at]))
+  const known = (message: ChatMessage) => (message.rowId === undefined ? undefined : position.get(message.rowId))
+  let from = index - 1
+  let to = index + 1
 
-    return durableUsers[durableUsers.length - 1] === last ? (last.row_id as number) : undefined
+  while (from >= 0 && known(messages[from]) === undefined) {
+    from -= 1
   }
 
-  return undefined
+  while (to < messages.length && known(messages[to]) === undefined) {
+    to += 1
+  }
+
+  const words = promptWords(source)
+  const start = from < 0 ? 0 : known(messages[from])! + 1
+  const end = to < messages.length ? known(messages[to]) : undefined
+
+  const stored = history
+    .slice(start, end)
+    .filter(
+      row =>
+        isUserRow(row) &&
+        (!row.display_kind || row.display_kind === 'skill_invocation') &&
+        !storedSubmissionIds(row.display_metadata).length &&
+        storedPromptWords(row) === words
+    )
+
+  const shown = visibleUserMessageIndices(messages).filter(
+    at => at > from && at < to && promptWords(messages[at]) === words
+  )
+
+  return stored.length === shown.length ? stored[shown.indexOf(index)]?.row_id : undefined
+}
+
+interface RewindAddress {
+  truncateMessageId?: string
+  truncateOrdinal: number | undefined
+  truncateRowId?: number
+}
+
+/** A cut with no durable address: the bubble never learned its row (its turn is still running, or the
+ *  gateway sends no receipt). A failed turn asks for no cut at all. */
+const isUnboundCut = (plan: RewindAddress) =>
+  plan.truncateOrdinal !== undefined &&
+  plan.truncateRowId === undefined &&
+  (!plan.truncateMessageId || isSyntheticRendererId(plan.truncateMessageId))
+
+/**
+ * Give a rewind plan (edit, restore, regenerate) the stored row of the turn at *index*. Runs before
+ * anything is interrupted, cleared or hidden: null means the turn could not be identified, so the
+ * caller changes nothing and says so.
+ */
+export async function bindRewindTarget<P extends RewindAddress>(
+  gateway: RewindGateway,
+  messages: readonly ChatMessage[],
+  index: number,
+  plan: P
+): Promise<null | P> {
+  if (!isUnboundCut(plan)) {
+    return plan
+  }
+
+  try {
+    const { result } = await withSessionNotFoundResume(
+      gateway.sessionId,
+      gateway.storedSessionId,
+      id => gateway.requestGateway<{ messages?: DurableHistoryMessage[] }>('session.history', { session_id: id }),
+      {
+        requestGateway: gateway.requestGateway,
+        // The submit that follows reuses this runtime instead of resuming a second one.
+        onRecovered: id => gateway.storedSessionId && registerRecoveredRuntime(gateway.storedSessionId, id)
+      }
+    )
+
+    const row = storedRowForTurn(result?.messages ?? [], messages, index)
+
+    return row === undefined ? null : { ...plan, truncateRowId: row }
+  } catch {
+    return null
+  }
+}
+
+/** The runtime a rewind is about to change. */
+export interface RewindGateway {
+  requestGateway: RequestGateway
+  sessionId: string
+  storedSessionId?: null | string
 }
 
 /**
@@ -318,15 +390,21 @@ async function uploadRetryImages(
     return []
   }
 
-  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway)
+  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway, undefined, {
+    ambient: true
+  })
+  // This path reads the image from its owner's filesystem before POSTing its
+  // bytes. An unresolved SSH owner must fail here, not read this machine's
+  // copy and upload it to the ambient local backend (HADESK-1362).
+  const resolvedOwner = await destination.assertResolved('image.attach', sessionId)
   const owner =
-    typeof destination.owner === 'object' && destination.owner
+    typeof resolvedOwner === 'object' && resolvedOwner
       ? {
-          connectionId: destination.owner.connectionId || undefined,
-          profile: destination.owner.targetProfile || destination.owner.profile || undefined
+          connectionId: resolvedOwner.connectionId || undefined,
+          profile: resolvedOwner.targetProfile || resolvedOwner.profile || undefined
         }
-      : typeof destination.owner === 'string'
-        ? { profile: destination.owner }
+      : typeof resolvedOwner === 'string'
+        ? { profile: resolvedOwner }
         : undefined
   const attachments: { mime: string; path: string }[] = []
 
@@ -340,7 +418,7 @@ async function uploadRetryImages(
       ? await readDesktopFileDataUrlLocalFirst(path)
       : await readDesktopFileDataUrl(path, { owner, sessionId })
     const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
-    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
+    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId, false, sessionId)
 
     if (!staged.path || !staged.mime) {
       throw new Error(`Could not attach ${label}`)
@@ -418,11 +496,17 @@ function rejectedPreAdmissionField(
   return null
 }
 
+/** `true`: stop the live turn first. `false`: only once the gateway answers "session busy". `never`: a
+ *  regenerate, which is offered on an idle chat only. A busy answer then means this window missed a
+ *  turn that is running, and nobody asked to stop that one (#176205). */
+export type RewindInterrupt = 'never' | boolean
+
 /**
  * Rewind a turn: `prompt.submit` with an optional `truncate_before_user_ordinal`
  * / `truncate_before_message_id` / `truncate_before_row_id` (drops that user turn + everything after).
  * Idle rewinds submit directly; live/stuck turns interrupt first, and a raced
- * "session busy" response interrupts + retries through the shared busy gate.
+ * "session busy" response interrupts + retries through the shared busy gate
+ * (`never`: it only retries, see `RewindInterrupt`).
  *
  * Resolves with the gateway's post-rewrite survivor row ids (see
  * `SurvivorUserRowIds`) so the caller can rebind surviving bubbles, or
@@ -434,10 +518,9 @@ export async function runRewindSubmit(
   text: string,
   truncateOrdinal: number | undefined,
   truncateMessageId: string | undefined,
-  interruptFirst: boolean,
+  interruptFirst: RewindInterrupt,
   recovery?: { storedSessionId?: null | string; onSessionRecovered?: (sessionId: string) => void },
   truncateRowId?: number,
-  sourceText?: string,
   rebindRowIds?: readonly number[],
   // Omitted never means confirmed: restore/edit (explicit target) and a
   // confirmed deep regenerate pass true; tail regenerate passes false (#133716).
@@ -493,12 +576,6 @@ export async function runRewindSubmit(
     canonicalImagesStaged = true
   }
 
-  // A truncation without a durable address is the #87059 shape: the gateway
-  // fails it closed (4004) for any persisted session, so sending it can only
-  // produce an error. Resolve the row id by content first (the durable row
-  // usually exists — the bubble just never learned its id, e.g. edit after an
-  // interrupted turn). When resolution fails too, degrade to a PLAIN resubmit:
-  // append the corrected text without dropping anything, never guess a cut.
   let resolvedRowId = truncateRowId
   let resolvedOrdinal = truncateOrdinal
   let resolvedMessageId = truncateMessageId
@@ -524,18 +601,10 @@ export async function runRewindSubmit(
     }
   }
 
+  // A cut without a durable address is the #87059 shape: callers bind one first (bindRewindTarget).
+  // Neither guess from the client's ordinal nor append the text as a new turn.
   if (wantsTruncation && !hasDurableAddress) {
-    resolvedRowId =
-      sourceText === undefined
-        ? undefined
-        : await resolveDurableRowId(requestGateway, liveSessionId, sourceText, truncateOrdinal)
-
-    // Either way the client-side ordinal is untrustworthy here (its space can
-    // diverge from the gateway's — the #87059 root). Resolved: the row id alone
-    // is the address; sending the divergent ordinal too would trip the
-    // gateway's 4030 cross-check. Unresolved: plain resubmit, no truncation.
-    resolvedOrdinal = undefined
-    resolvedMessageId = undefined
+    throw new Error('rewind target has no stored row')
   }
 
   const interrupt = async () => {
@@ -638,7 +707,7 @@ export async function runRewindSubmit(
     return survivorRowIdsFrom(result)
   }
 
-  if (interruptFirst) {
+  if (interruptFirst === true) {
     await interrupt()
   }
 
@@ -649,7 +718,9 @@ export async function runRewindSubmit(
       throw err
     }
 
-    await interrupt()
+    if (interruptFirst !== 'never') {
+      await interrupt()
+    }
 
     return await withSessionBusyRetry(submit)
   }
@@ -793,9 +864,8 @@ export interface ReloadPlan {
   branchGroupId: string
   /** True only after the user confirmed a reload that archives later user turns. */
   confirmDeepTruncate: boolean
-  /** Original persisted text of the turn — the durable-row-id content key. */
-  sourceText: string
   /** New admission replacing a free-limit refusal, not another candidate answer. */
+  replacesFailure: boolean
   submissionId?: string
   text: string
   /** The source user turn's `@file:` / `@image:` refs, resent with the prompt. */
@@ -822,7 +892,42 @@ function userPromptAt(messages: ChatMessage[], index: number): ChatMessage | und
   return message?.role === 'user' ? message : undefined
 }
 
-/** The user turn to re-run for a reload from `parentId` (or the last turn). */
+function reloadReplacesFailure(
+  targetAssistant: ChatMessage | undefined,
+  messages: ChatMessage[],
+  userIndex: number,
+  isFailedTurn: boolean
+): boolean {
+  return (
+    (isFailedTurn && Boolean(messages[userIndex]?.submissionId)) ||
+    targetAssistant?.errorSurface?.code === 'free_plan_limit' ||
+    isAdmittedFailedTurn(messages, userIndex)
+  )
+}
+
+function replacementSubmissionId(source: ChatMessage, replacesFailure = false): string | undefined {
+  return replacesFailure || source.rowId !== undefined || source.submissionId ? randomUuid() : undefined
+}
+
+/** Keep the cut address on the plan. The replacement is a new send, even
+ * when it has exactly the same text and attachments as the archived row. */
+function replacementPrompt(source: ChatMessage, submissionId: string): ChatMessage {
+  return {
+    ...source,
+    id: `user-${submissionId}`,
+    messageUid: undefined,
+    parts: source.parts.map(part => ({
+      ...part,
+      sourceRowArchived: undefined,
+      sourceRowId: undefined,
+      sourceSessionId: undefined
+    })),
+    rowId: undefined,
+    submissionId,
+    submissionIds: undefined
+  }
+}
+
 export function planReload(messages: ChatMessage[], parentId: null | string): null | ReloadPlan {
   const parentIndex = parentId ? messages.findIndex(m => m.id === parentId) : messages.length - 1
 
@@ -856,19 +961,14 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   // Failed turn: the user msg never reached the gateway, so any truncation
   // address would mis-aim (#86573/#86623) — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, userIndex)
-  // A stored prompt whose turn failed (free-plan refusal, rejected key, ...): the
-  // retry is a new admission that replaces it, not another candidate answer.
-  const replacesFailure =
-    targetAssistant?.errorSurface?.code === 'free_plan_limit' || isAdmittedFailedTurn(messages, userIndex)
+  const replacesFailure = reloadReplacesFailure(targetAssistant, messages, userIndex, isFailedTurn)
+  const submissionId = replacementSubmissionId(userMessage, replacesFailure)
 
   return {
     branchGroupId: targetAssistant?.branchGroupId ?? branchGroupForUser(userMessage),
+    replacesFailure,
     confirmDeepTruncate: false,
-    // Gateway history persists attachment refs inline before the prompt, while
-    // the hydrated bubble carries them in `attachmentRefs`. Rebuild that wire
-    // text so an attachment-only turn still has a durable content key.
-    sourceText: retryWireText(text, attachmentRefs, false),
-    ...(replacesFailure ? { submissionId: randomUuid() } : {}),
+    ...(submissionId ? { submissionId } : {}),
     text,
     ...(attachmentRefs.length ? { attachmentRefs } : {}),
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
@@ -895,14 +995,20 @@ export const deepCutConfirmRequest = (copy: {
  * and name a turn hours back — the planner trusted it and the submit silently
  * archived every later turn (#133716). A reload that would drop later user
  * turns goes through the same confirm restore uses; null when declined. The
- * tail regenerate (nothing after the target) is returned unchanged.
+ * tail regenerate (nothing after the target) is returned unchanged. *answered*: the user already
+ * confirmed this cut, on the gateway's own refusal.
  */
 export async function planConfirmedReload(
   messages: ChatMessage[],
   parentId: null | string,
-  confirmDeep: () => Promise<boolean>
+  confirmDeep: () => Promise<boolean>,
+  answered = false
 ): Promise<null | ReloadPlan> {
   const plan = planReload(messages, parentId)
+
+  if (plan && answered) {
+    return { ...plan, confirmDeepTruncate: true }
+  }
 
   return plan && confirmIfDeepCut(messages, plan, plan.userIndex, confirmDeep)
 }
@@ -924,28 +1030,54 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
   return (await confirmDeep()) ? { ...plan, confirmDeepTruncate: true } : null
 }
 
+/** A prompt sent again, dated from the resend: without a measured length, "Worked for" counts from its timestamp. */
+const resentAt = (prompt: ChatMessage, startedAtMs: number): ChatMessage => ({
+  ...prompt,
+  timestamp: startedAtMs / 1000
+})
+
+/** The replaced replies of `prompt`, the last one keeping the length its row shows: without a measured one, the row
+ *  counts from the prompt, which the rerun is about to date anew. */
+function withShownLength(replies: ChatMessage[], prompt: ChatMessage): ChatMessage[] {
+  const hiddenTurn = replies.findIndex(reply => reply.afterHiddenPrompt)
+  const own = replies.slice(0, hiddenTurn < 0 ? undefined : hiddenTurn)
+  const at = own.findLastIndex(reply => reply.role === 'assistant' && !reply.hidden)
+
+  const rows = own
+    .filter(reply => reply.role === 'assistant' && !reply.hidden)
+    .map(({ completedAt, durationS, id, parts, timestamp }) =>
+      turnWorkRow(id, parts, { durationS, timelineCompletedAt: completedAt, timelineTimestamp: timestamp })
+    )
+
+  const durationS = turnWorkFold(rows, prompt.timestamp)?.durationS
+
+  return at < 0 || durationS === undefined ? replies : replies.with(at, { ...replies[at], durationS })
+}
+
 /** Optimistic reload state: keep the user turn, hide the branch's assistants. Later turns, a delivered
  *  result's included, leave with the backend cut. */
 export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPlan): ClientSessionState {
   const nextTurnIndex = state.messages.findIndex((m, i) => i > plan.userIndex && startsTurn(m))
   const end = nextTurnIndex < 0 ? state.messages.length : nextTurnIndex
-  // The rewind archives the refused user row and its error. The new prompt
-  // needs the SAME optimistic identity as the new wire submission; keeping
-  // the old rowId makes a refresh correctly see *two different* prompts.
   const messages = state.messages.slice(0, plan.userIndex + 1)
 
   if (plan.submissionId) {
-    messages[plan.userIndex] = {
-      ...messages[plan.userIndex],
-      id: `user-${plan.submissionId}`,
-      rowId: undefined,
-      submissionId: plan.submissionId
-    }
-  } else {
-    for (let i = plan.userIndex + 1; i < end; i++) {
-      const m = state.messages[i]
+    messages[plan.userIndex] = replacementPrompt(messages[plan.userIndex], plan.submissionId)
+  }
+
+  if (!plan.replacesFailure) {
+    const target = state.messages[plan.userIndex]
+    const replies = state.messages.slice(plan.userIndex + 1, end)
+
+    for (const m of target ? withShownLength(replies, target) : replies) {
       messages.push(m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m)
     }
+  }
+
+  const turnStartedAt = Date.now()
+
+  if (messages[plan.userIndex]) {
+    messages[plan.userIndex] = resentAt(messages[plan.userIndex], turnStartedAt)
   }
 
   return {
@@ -954,14 +1086,14 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
     busy: true,
     interrupted: false,
     messages,
-    pendingBranchGroup: plan.submissionId ? null : plan.branchGroupId,
+    pendingBranchGroup: plan.replacesFailure ? null : plan.branchGroupId,
     sawAssistantPayload: false,
     // Arm the turn clock with the optimistic busy. The clock is what bounds
     // the no-payload settle gate's pre-start hold (#86795): an armed turn
     // with no clock is settled by the first running=false heartbeat, so a
     // regenerate racing a heartbeat would lose its spinner mid-flight.
     turnLive: false,
-    turnStartedAt: Date.now()
+    turnStartedAt
   }
 }
 
@@ -977,9 +1109,10 @@ export interface RestoreTarget {
 export interface RestorePlan {
   /** The turn's `@file:` / `@image:` refs, resent with its text (an image is staged again). */
   attachmentRefs?: string[]
+  restoredMessage?: ChatMessage
   sourceIndex: number
-  /** Original persisted text of the turn — the durable-row-id content key. */
   sourceText: string
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -1023,8 +1156,11 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
       ? visibleUserOrdinal(messages, sourceIndex)
       : target.userOrdinal
 
+  const submissionId = replacementSubmissionId(source)
+
   return {
     ...sourceAttachmentRefs(source),
+    ...(submissionId ? { restoredMessage: replacementPrompt(source, submissionId), submissionId } : {}),
     sourceIndex,
     sourceText: sourceText || text,
     text,
@@ -1034,9 +1170,43 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
   }
 }
 
+/**
+ * `planRestore` with its turn's stored row bound, and the transcript the plan is aimed at (a stream may
+ * grow it during the lookup). Null when the turn cannot be identified, or a turn the user never agreed to
+ * drop arrived behind it during the lookup: nothing may change then.
+ */
+export async function planBoundRestore(
+  gateway: RewindGateway,
+  current: () => ChatMessage[],
+  messageId: string,
+  target?: RestoreTarget
+): Promise<null | { messages: ChatMessage[]; plan: RestorePlan }> {
+  const planned = current()
+  const plan = planRestore(planned, messageId, target)
+  const bound = await bindRewindTarget(gateway, planned, plan.sourceIndex, plan)
+  const messages = bound === plan ? planned : current()
+
+  if (!bound || messages === planned) {
+    return bound && { messages, plan: bound }
+  }
+
+  const at = turnAfterWait(planned, plan.sourceIndex, messages, bound.truncateRowId)
+
+  return at < 0
+    ? null
+    : {
+        messages,
+        plan: { ...planRestore(messages, messages[at].id, { text: target?.text }), truncateRowId: bound.truncateRowId }
+      }
+}
+
 // ---------------------------------------------------------------------------
 // Edit (revert + resubmit with new text)
 // ---------------------------------------------------------------------------
+
+/** What an edit handler reports back: `false` when it was refused before anything was sent or changed,
+ *  so the editor reopens with the typed text. */
+export type EditOutcome = false | void
 
 export interface EditPlan {
   /** The edited turn's `@file:` / `@image:` refs: an edit changes the text, not the attachments. */
@@ -1044,8 +1214,7 @@ export interface EditPlan {
   editedMessage: ChatMessage
   isFailedTurn: boolean
   sourceIndex: number
-  /** Original persisted text of the edited turn — the durable-row-id content key. */
-  sourceText: string
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -1076,13 +1245,17 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   // Failed turn: the optimistic user msg never reached the gateway, so a
   // truncate-by-ordinal would 422 — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, sourceIndex)
+  const submissionId = replacementSubmissionId(source)
 
   return {
     ...sourceAttachmentRefs(source),
-    editedMessage: { ...source, parts: [textPart(text)] },
+    editedMessage: {
+      ...(submissionId ? replacementPrompt(source, submissionId) : source),
+      parts: [textPart(text)]
+    },
     isFailedTurn,
     sourceIndex,
-    sourceText: chatMessageText(source).trim(),
+    ...(submissionId ? { submissionId } : {}),
     text,
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, sourceIndex),
     truncateMessageId: isFailedTurn ? undefined : source.id,
@@ -1109,6 +1282,31 @@ export async function planConfirmedEdit(
 export const laterVisibleTurns = (messages: ChatMessage[], index: number) =>
   messages.filter((m, i) => i > index && startsVisibleTurn(m)).length
 
+/** One turn seen twice: a stored copy that replaced the live bubble keeps its row or its send, not its id. */
+const isSameTurn = (a: ChatMessage, b: ChatMessage | undefined) =>
+  a.id === b?.id ||
+  (a.rowId !== undefined && a.rowId === b?.rowId) ||
+  (a.submissionId !== undefined && a.submissionId === b?.submissionId)
+
+/**
+ * Where the turn planned at *index* is in the transcript read after a wait, or -1 when it is gone, names
+ * another row, or the turns behind it are no longer the ones a cut was planned to drop.
+ */
+function turnAfterWait(planned: ChatMessage[], index: number, current: ChatMessage[], rowId?: number): number {
+  const source = { ...planned[index], rowId: rowId ?? planned[index].rowId }
+  const at = current.findIndex(message => message.role === 'user' && isSameTurn(source, message))
+  const later = (messages: ChatMessage[], from: number) => messages.slice(from + 1).filter(startsVisibleTurn)
+  const now = later(current, at)
+  const then = later(planned, index)
+
+  return at >= 0 &&
+    (current[at].rowId ?? source.rowId) === (source.rowId ?? current[at].rowId) &&
+    now.length === then.length &&
+    then.every((turn, i) => isSameTurn(turn, now[i]))
+    ? at
+    : -1
+}
+
 /**
  * After an awaited confirm, an edit plan still holds when the same turn is the target in the
  * current transcript. Streaming replaces the array on every delta, so identity is not the test:
@@ -1120,26 +1318,26 @@ export function revalidateEditPlan<P extends EditPlan>(
   current: ChatMessage[],
   edited: AppendMessage
 ): P | null {
-  const fresh = planEdit(current, edited)
+  const at = turnAfterWait(planned, plan.sourceIndex, current, plan.truncateRowId)
+  const fresh = at < 0 ? null : planEdit(current, { ...edited, sourceId: current[at].id })
 
-  // A new later turn landed during the confirm: the user never answered for archiving it.
-  if (
-    !fresh ||
-    fresh.truncateMessageId !== plan.truncateMessageId ||
-    fresh.truncateRowId !== plan.truncateRowId ||
-    fresh.truncateOrdinal !== plan.truncateOrdinal ||
-    laterVisibleTurns(current, fresh.sourceIndex) !== laterVisibleTurns(planned, plan.sourceIndex)
-  ) {
+  if (!fresh || fresh.truncateOrdinal !== plan.truncateOrdinal) {
     return null
   }
 
-  return { ...plan, ...fresh, confirmDeepTruncate: (plan as P & { confirmDeepTruncate?: boolean }).confirmDeepTruncate }
+  return {
+    ...plan,
+    ...fresh,
+    truncateRowId: plan.truncateRowId,
+    confirmDeepTruncate: (plan as P & { confirmDeepTruncate?: boolean }).confirmDeepTruncate
+  }
 }
 
 /**
  * Edit's plan step around the deep-cut confirm. Returns the plan and the transcript it is aimed at,
  * null when there is nothing to send (declined, nothing changed, or the confirm was answered after
- * the session switched away), or 'moved' when the edited turn moved during the confirm.
+ * the session switched away), or the copy key of the notice to show: the edited turn moved during a wait,
+ * or its stored row could not be identified (`bindRewindTarget`). Only a returned plan may change anything.
  * *answeredFor* is the transcript an earlier answer already covers (a 4033 re-run, or a stale-target
  * retry whose refresh kept the same later turns): the deep cut is forced only while *planning* is
  * still exactly that transcript.
@@ -1149,10 +1347,13 @@ export async function planEditAfterConfirm(opts: {
   confirmDeep: () => Promise<boolean>
   current: () => ChatMessage[]
   edited: AppendMessage
+  gateway: RewindGateway
   planning: ChatMessage[]
   stillOwned: () => boolean
-}): Promise<'moved' | null | { messages: ChatMessage[]; plan: EditPlan & { confirmDeepTruncate: boolean } }> {
-  const { answeredFor, confirmDeep, current, edited, planning, stillOwned } = opts
+}): Promise<
+  'editFailed' | 'rewindTargetUnknown' | null | { messages: ChatMessage[]; plan: EditPlan & { confirmDeepTruncate: boolean } }
+> {
+  const { answeredFor, confirmDeep, current, edited, gateway, planning, stillOwned } = opts
   const forceDeep = answeredFor !== undefined && answeredFor === planning
   const planned = await planConfirmedEdit(planning, edited, forceDeep ? async () => true : confirmDeep)
   const forced = planned && forceDeep ? { ...planned, confirmDeepTruncate: true } : planned
@@ -1161,12 +1362,22 @@ export async function planEditAfterConfirm(opts: {
     return null
   }
 
-  // Edit interrupts a live turn on purpose, so busy is fine; after a confirm wait the plan is
-  // re-aimed at the current transcript (a stream may have grown it).
-  const messages = forced.confirmDeepTruncate ? current() : planning
-  const plan = messages === planning ? forced : revalidateEditPlan(forced, planning, messages, edited)
+  const bound = await bindRewindTarget(gateway, planning, forced.sourceIndex, forced)
 
-  return plan ? { messages, plan } : 'moved'
+  if (!stillOwned()) {
+    return null
+  }
+
+  if (!bound) {
+    return 'rewindTargetUnknown'
+  }
+
+  // Edit interrupts a live turn on purpose, so busy is fine; after a confirm or lookup wait the plan
+  // is re-aimed at the current transcript (a stream may have grown it).
+  const messages = forced.confirmDeepTruncate || bound !== forced ? current() : planning
+  const plan = messages === planning ? bound : revalidateEditPlan(bound, planning, messages, edited)
+
+  return plan ? { messages, plan } : 'editFailed'
 }
 
 /**
@@ -1187,26 +1398,32 @@ export function retryKeepsDeepConfirm(
 }
 
 /** Optimistic rewind-to state for restore/edit: drop everything after the
- *  source turn (edit swaps in the edited message; restore keeps the original). */
+ *  source turn and resend the edited or restored prompt. */
 export function applyRewindOptimistic(
   state: ClientSessionState,
   sourceIndex: number,
   editedMessage?: ChatMessage
 ): ClientSessionState {
+  const turnStartedAt = Date.now()
+  const messages = state.messages.slice(0, sourceIndex)
+  const prompt = editedMessage ?? state.messages[sourceIndex]
+
+  if (prompt) {
+    messages.push(resentAt(prompt, turnStartedAt))
+  }
+
   return {
     ...state,
     awaitingResponse: true,
     busy: true,
     interrupted: false,
-    messages: editedMessage
-      ? [...state.messages.slice(0, sourceIndex), editedMessage]
-      : state.messages.slice(0, sourceIndex + 1),
+    messages,
     pendingBranchGroup: null,
     sawAssistantPayload: false,
     // Same as applyReloadOptimistic: seed the clock so the no-payload settle
     // gate holds through the submit round trip but never latches (#86795).
     turnLive: false,
-    turnStartedAt: Date.now()
+    turnStartedAt
   }
 }
 
@@ -1214,13 +1431,20 @@ export function applyRewindOptimistic(
 // Branch visibility (assistant-ui hides non-active branches)
 // ---------------------------------------------------------------------------
 
-/** Sync each assistant branch message's `hidden` to what the thread renders. */
+/**
+ * Sync each assistant branch message's `hidden` to what the thread renders.
+ *
+ * Switching an earlier turn's answer hands back a path that ends at that turn,
+ * so a later turn's answers are absent from it. That says nothing about the
+ * later turn: only a group the path shows a member of changes its selection.
+ */
 export function applyBranchVisibility(state: ClientSessionState, next: readonly ThreadMessage[]): ClientSessionState {
   const visibleIds = new Set(next.map(m => m.id))
+  const shownGroups = new Set(state.messages.flatMap(m => (visibleIds.has(m.id) ? (m.branchGroupId ?? []) : [])))
   let changed = false
 
   const messages = state.messages.map(message => {
-    if (message.role !== 'assistant' || !message.branchGroupId) {
+    if (message.role !== 'assistant' || !message.branchGroupId || !shownGroups.has(message.branchGroupId)) {
       return message
     }
 

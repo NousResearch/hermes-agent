@@ -32,9 +32,9 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# Message body cap — generous for real work, small enough that a runaway paste can't
-# turn one DM into a context bomb on the recipient.
-MESSAGE_MAX_CHARS = 16000
+# Message body cap: what one tool result may put into a context (tools.results.DEFAULT_RESULT_SIZE_CHARS,
+# spelled out because this module is stdlib-only at import). A longer message is refused, never cut.
+MESSAGE_MAX_CHARS = 100_000
 # The delivery process's completion notification IS the reply: size it like a message, plus the
 # runner's header and failure prose, instead of the 2000-char tail a build log gets.
 REPLY_COMPLETION_CHARS = MESSAGE_MAX_CHARS + 2000
@@ -402,9 +402,35 @@ class LiveTargetRegistryUnprovableError(LiveTargetHeldError):
         return COORDINATION_UNAVAILABLE
 
 
+class LiveTargetIntentInvalidError(RuntimeError):
+    """The pinned intent beside a DM cannot be read as a delivery pin: a truncated write, a
+    corrupt or hand-edited file, or a shape this module never pinned.
+
+    That is the ambiguous outcome, never a no-send: the attempt that pinned the intent may have
+    admitted before the file was damaged, so the sender must not resend and the evidence file
+    stays for inspection."""
+
+
 def _held_error(refusal: dict | None) -> LiveTargetHeldError:
     unprovable = (refusal or {}).get("field") == "session_registry"
     return (LiveTargetRegistryUnprovableError if unprovable else LiveTargetHeldError)(refusal)
+
+
+def _read_pinned_intent(intent_path: Path) -> dict[str, Any]:
+    """The intent an earlier attempt pinned, as ``_admit_live_dm`` and the owner door read it back."""
+    try:
+        intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LiveTargetIntentInvalidError(f"pinned live DM intent {intent_path.name} is unreadable ({exc})") from exc
+    owner = intent.get("owner") if isinstance(intent, dict) else None
+    if not (isinstance(owner, dict)
+            and all(isinstance(owner.get(key), str) for key in
+                    ("profile_home", "session_id", "lease_id", "live_session_id"))
+            and owner["profile_home"]  # the pinned profile home is the one the receipt is read from
+            and isinstance(intent.get("message"), str)
+            and isinstance(intent.get("delivery_id"), str)):
+        raise LiveTargetIntentInvalidError(f"pinned live DM intent {intent_path.name} is not a usable delivery pin")
+    return intent
 
 
 def _unavailable_payload(dm_file: str, exc: LiveTargetUnavailableError) -> str:
@@ -443,7 +469,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
     intent_path = Path(_live_intent_file(dm_file))
     pinned_now = False
     if intent_path.exists():
-        intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
+        intent = _read_pinned_intent(intent_path)
     else:
         assert profile_home is not None
         try:
@@ -459,7 +485,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
         try:
             fd = os.open(intent_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
-            intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
+            intent = _read_pinned_intent(intent_path)
         else:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(intent, stream)

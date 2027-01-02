@@ -2,6 +2,7 @@
 import json
 from collections import Counter
 
+from session_rules.plain_batches import plain_run_end
 from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES, TOOL_CALL_NAME, normalize_tool_call_entries
 
 
@@ -501,6 +502,9 @@ def project_partial_batches(messages: list[dict], *, include_empty: bool = False
                 and (include_empty or msg.get("tool_calls"))):
             i += 1
             continue
+        if msg.get("tool_calls") and (plain_end := plain_run_end(messages, i)):
+            i = plain_end
+            continue
         run_end, calls, call_uids = _batch_span(
             messages, i, merge_run=True, marker=_DB_PERSISTED_MARKER, is_codex_interim=_is_codex_interim,
         )
@@ -675,6 +679,10 @@ def alias_duplicate_occurrence_wire_ids(messages: list[dict]) -> list[dict]:
     for msg_idx, msg in enumerate(messages):
         role = msg.get("role") if isinstance(msg, dict) else None
         if role == "assistant" and msg.get("tool_calls"):
+            if plain_run_end(messages, msg_idx):
+                active_calls = None  # ids already distinct: nothing to rename here or on its results
+                out.append(msg)
+                continue
             # Scope collision tracking to each assistant turn so cross-turn constant IDs
             # (already handled by _dedupe_tool_call_ids once a turn closes) are never renamed.
             raw_tcs = msg.get("tool_calls") or []

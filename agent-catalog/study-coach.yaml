@@ -1,0 +1,8 @@
+name: study-coach
+title: Study Coach
+description: "Learn one idea at a time, with practice that fits your pace. Adapted by Nous Research."
+maintainer: Dgardenhire
+tier: community
+category: learning
+bundled: true
+version: "1.0.1"

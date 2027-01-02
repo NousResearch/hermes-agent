@@ -24,7 +24,7 @@ def _fork():
     )
 
 
-def _drive(hook_results, *, review_memory, explicit=False, task_cfg=None):
+def _drive(hook_results, *, review_memory, explicit=False, task_cfg=None, prompt="SKILL OR COMBINED PROMPT"):
     fork = _fork()
     parent = SimpleNamespace(model="big-model", provider="anthropic", session_id="s1", platform="cli")
     hook_calls, admitted = [], []
@@ -45,7 +45,7 @@ def _drive(hook_results, *, review_memory, explicit=False, task_cfg=None):
          patch("hermes_cli.plugins.invoke_hook", fake_invoke), \
          patch.object(bg, "_track_review_fork", lambda *a, **k: None), \
          patch.object(bg, "_record_review_usage_to_parent", lambda *a, **k: None):
-        bg._run_review_fork(parent, [], "SKILL OR COMBINED PROMPT", task_cfg, None,
+        bg._run_review_fork(parent, [], prompt, task_cfg, None,
                             bg._ReviewForkState(), review_memory=review_memory, explicit=explicit)
     return fork, hook_calls, admitted
 
@@ -60,6 +60,10 @@ def test_skill_only_automatic_review_is_skipped_before_inference_and_refine_is_n
 
     fork, calls, _ = _drive([{"action": "skip_skills"}], review_memory=False, explicit=True)
     assert calls == [] and fork.run_conversation.call_count == 1
+
+    # Memory that only joined a short chat's skill review goes with it.
+    fork, _calls, _ = _drive([{"action": "skip_skills"}], review_memory=True, prompt=bg._SHORT_CHAT_REVIEW_PROMPT)
+    assert fork.run_conversation.call_count == 0
 
 
 @pytest.mark.parametrize("hook_results, skipped", [([{"action": "skip_skills"}], True), ([], False)])

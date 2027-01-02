@@ -1,7 +1,7 @@
 """Targeted tests for ``utils.base_url_hostname`` and ``base_url_host_matches``.
 
 These helpers are used across provider routing, auxiliary client, setup
-wizards, billing routes, and the trajectory compressor to avoid the
+wizards, and billing routes to avoid the
 substring-match false-positive class documented in
 tests/agent/test_direct_provider_url_detection.py.
 """

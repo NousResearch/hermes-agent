@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 from tools.connectors import live
 from tools.connectors.contract import SettleReason
-from tools.connectors.operation import ConnectionOperation, Target
+from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
 
 UNKNOWN_TARGET = "unknown_target"
 MIXED_KINDS = "mixed_kinds"
@@ -87,8 +87,18 @@ def apply_answer(operation: ConnectionOperation, raw: str) -> None:
 
 
 def respond(operation: ConnectionOperation, raw: str) -> bool:
-    """The card's answer: apply it, settle once every target is resolved, close a settled operation. Returns whether it settled; raises ``IllegalTransition`` for an answer the operation refuses."""
-    apply_answer(operation, raw)
+    """The card's answer: apply it, settle once every target is resolved, close a settled operation. Returns whether it settled; raises ``IllegalTransition`` for an answer the operation refuses.
+
+    An answer that crashes ends the operation with the error: the agent's call waits on it, and would
+    otherwise sit out the whole deadline and then report only that nothing connected (#171355)."""
+    try:
+        apply_answer(operation, raw)
+    except IllegalTransition:
+        raise
+    except Exception as exc:
+        operation.fail(f"Hermes could not process the answer ({type(exc).__name__}: {exc}). Restart Hermes, then try again.")
+        live.close(operation)
+        raise
     if not operation.settled and operation.all_resolved:
         operation.settle(SettleReason.all_resolved)
     if operation.settled:

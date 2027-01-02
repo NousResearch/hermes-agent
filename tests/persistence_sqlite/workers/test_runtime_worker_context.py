@@ -51,7 +51,7 @@ def test_worker_context_preserves_authority_identity_and_prompt_receipts(backend
 
 def test_worker_constructor_restores_persisted_compressor_guards(backend, scope_a, tmp_path):
     import time
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     holder = backend.open(scope_a).holder()
     create_session(holder, 'owned', 'cli', model_config={'_proactive_prune_rearm_tokens': 1234,
                                                          '_proactive_prune_cold_credit': 567})

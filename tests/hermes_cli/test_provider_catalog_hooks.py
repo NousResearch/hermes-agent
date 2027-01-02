@@ -101,3 +101,19 @@ def test_catalog_credential_files_rekey_cached_catalogs(only_acme, tmp_path):
     cred.write_text("{}", encoding="utf-8")
 
     assert models._credential_fingerprint("openrouter") != before
+
+
+@pytest.mark.parametrize("adopt", [True, False])
+def test_catalog_credential_files_rekey_whatever_the_external_login_setting(only_acme, tmp_path, monkeypatch, adopt):
+    """The files a provider plugin declares are its own: opting out of borrowed CLI logins keeps them."""
+    home = tmp_path / "profile"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(f"auth:\n  adopt_external_logins: {str(adopt).lower()}\n", encoding="utf-8")
+    cred = tmp_path / "acme-credentials.json"
+    only_acme(_acme(catalog_credential_files=(str(cred),)))
+    before = models._credential_fingerprint("openrouter")
+
+    cred.write_text("{}", encoding="utf-8")
+
+    assert models._credential_fingerprint("openrouter") != before

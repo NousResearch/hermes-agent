@@ -109,6 +109,27 @@ def test_the_journal_names_old_rows_since_a_revision_when_kept(backend, scope_a)
     assert _window(store, max_rows=1, since_revision=after.revision + 5).touched is None
 
 
+@pytest.mark.parametrize("max_rows", [3, 2])  # exactly at the window size, and over it
+def test_touched_only_reads_the_journaled_rows_alone(backend, scope_a, max_rows):
+    store = backend.open(scope_a)
+    _seed(store, ["a", "b", "c"])
+    before = _window(store, max_rows=max_rows, touched_only=True)
+    if before.revision is None:  # a store that keeps no change journal cannot answer with its rows alone
+        assert before.partial is False
+        return
+    store.sessions.set_title(SessionId("b"), "renamed")
+    window = _window(store, max_rows=max_rows, since_revision=before.revision, touched_only=True)
+    # CONTRACT: the journal names the only row that moved, and that is all that is read.
+    assert window.partial is True and window.touched == frozenset({"b"})
+    assert sorted(window.rows) == ["b"] and window.outside == {} and window.overflow is (max_rows < 3)
+    # CONTRACT: unasked, the same span still fingerprints the whole window.
+    full = _window(store, max_rows=max_rows, since_revision=before.revision)
+    assert full.partial is False and len(full.rows) == max_rows
+    # CONTRACT: a span the journal cannot prove, or one naming more than max_outside rows, is not a partial answer.
+    assert _window(store, max_rows=max_rows, since_revision=window.revision + 5, touched_only=True).partial is False
+    assert _window(store, max_rows=max_rows, since_revision=before.revision, touched_only=True, max_outside=0).partial is False
+
+
 def test_negative_bounds_are_refused(backend, scope_a):
     store = backend.open(scope_a)
     _seed(store, ["a", "b"])

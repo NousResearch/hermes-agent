@@ -1,7 +1,7 @@
 # macOS bundle updates
 
-Tagged macOS bundles use `electron-updater`. The bundled and Light stamps
-name that owner. Stable and canary are separate application identities; each
+Tagged macOS bundles use `electron-updater`. The bundled stamp and a Light
+canary's name that owner; any other Light build has no feed and names `external`. Stable and canary are separate application identities; each
 updates within its baked channel. Development and bootstrap installs keep
 checkout updates.
 
@@ -38,8 +38,8 @@ the qualified receiver manifest immutable lets an offline preview migrate after
 the destination channel has advanced; the destination subsequently owns updates.
 
 The current workflow builds the bundled variant on ARM64 runners only; there is
-no Intel (x64) leg. Light has separate client/feed routing but no release matrix
-leg in this change.
+no Intel (x64) leg. Light is built for canaries only, by `desktop-release-light.yml`;
+its stable feed path is reserved but nothing publishes it yet.
 
 `python -m scripts.releases.r2 finalize` requires exactly one metadata file,
 named `arm64-CHANNEL-mac.yml`. It rejects wrong

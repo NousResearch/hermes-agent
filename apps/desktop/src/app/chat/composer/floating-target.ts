@@ -1,28 +1,34 @@
 import { flushSync } from 'react-dom'
 
-import { $activeTreeGroup, $hoveredTreeGroup, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { $activeTreeGroup, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { isEditableTarget, OVERLAY_SURFACE } from '@/lib/keybinds/combo'
+import { isActivateOnEnterTarget } from '@/lib/keybinds/composer-focus-keys'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { $composerPopout } from '@/store/composer-popout'
+import { $frontedChat, type OpenWatch, watchOpen } from '@/store/fronted-chat'
 
 import { $floatingComposerOwner, type FloatingComposerOwner } from './floating-state'
-import { EDIT_COMPOSER_ROOT, focusComposerInput, markActiveComposer } from './focus'
-import { placeCaretEnd } from './rich-editor'
+import {
+  type ComposerTarget,
+  EDIT_COMPOSER_ROOT,
+  focusComposerInput,
+  markActiveComposer,
+  yieldComposerFocus
+} from './focus'
+import { placeCaretEnd, rememberedCarets } from './rich-editor'
 
 const surfaces = new Map<string, Omit<FloatingComposerOwner, 'id'>>()
 const captureOwners = new Set<string>()
-const carets = new WeakMap<HTMLElement, Range>()
 let pointer: { x: number; y: number } | null = null
 let pointerDownTarget: Element | null = null
 let keyboardNavigation = false
 let floatingLayerFocused = false
 let reconcileQueued = false
-// Guard against layout-shift ping-pong: if a hover focus switch causes a side panel to shift a
-// split divider back under a near-stationary pointer, ignore immediate bounce-back pointermoves
-// until the user either clicks or moves deliberately (>= 24px) into the other pane.
-const HOVER_BOUNCE_WINDOW_MS = 350
-const HOVER_BOUNCE_DISTANCE_PX = 24
-let lastHoverSwitch: { at: number; from: string; to: string; x: number; y: number } | null = null
+/** A chat the user opened whose composer is not on screen yet, until their next move. */
+let awaited: { target: ComposerTarget; watch: OpenWatch } | null = null
+/** A key is held down: its auto-repeats go to whatever holds the focus. Any keyup ends it, because macOS sends
+ * none for a letter released under Cmd; a key still held says so again with its next repeat. */
+let keyHeld = false
 /** The inline message edit lives in the transcript, outside every composer
  * host, and takes focus programmatically when a bubble is clicked. That focus
  * is the user's choice, not a delayed callback to redirect: stealing it hands
@@ -41,8 +47,7 @@ const inNativeMediaControls = (el: Element | null) => Boolean(el?.closest('audio
  * — the clarify answer box, the transcript find bar, a dialog field — is their
  * own focus, exactly like the inline edit: moving the pointer must not hand the
  * caret back to the pane composer, and a refused redirect must leave that
- * element's focusin visible to React. Composer editors are excluded, so
- * hover-switching between panes keeps behaving as before (#114245). */
+ * element's focusin visible to React (#114245). */
 const keepsOwnFocus = (el: Element | null) =>
   inNativeMediaControls(el) ||
   inInlineEdit(el) ||
@@ -62,23 +67,27 @@ function rememberCaret(editor: EventTarget | null) {
     const range = selection.getRangeAt(0)
 
     if (editor.contains(range.commonAncestorContainer)) {
-      carets.set(editor, range.cloneRange())
+      rememberedCarets.set(editor, range.cloneRange())
     }
   }
 }
 
 const trackBlur = (event: FocusEvent) => rememberCaret(event.target)
 
-const releasePointer = () => {
-  pointerDownTarget = null
-}
-
 /** A non-collapsed selection anchored outside the composer editor is the user
  * selecting transcript text: focusing the composer must not clear it. */
 function selectionOutsideComposer(): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
+    return false
+  }
+
+  if (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) {
+    return false
+  }
+
+  if (selection.isCollapsed) {
     return false
   }
 
@@ -88,7 +97,7 @@ function selectionOutsideComposer(): boolean {
   return !anchorEl?.closest('[data-slot="composer-rich-input"]')
 }
 
-/** Every focus-follow branch (pointermove and focusin) funnels here, so the
+/** Every branch that hands the keyboard back (pointermove and focusin) funnels here, so the
  * selection and floating-layer guards live at this chokepoint rather than at
  * one call site. */
 function focusSelectedComposer() {
@@ -106,7 +115,7 @@ function focusSelectedComposer() {
 
   if (editor && document.activeElement !== editor) {
     focusComposerInput(editor)
-    const caret = carets.get(editor)
+    const caret = rememberedCarets.get(editor)
     const selection = window.getSelection()
 
     if (caret && editor.contains(caret.startContainer) && editor.contains(caret.endContainer) && selection) {
@@ -152,51 +161,12 @@ function surfaceAt(target: Element): string | undefined {
   return [...surfaces].find(([, surface]) => surface.groupId === groupId)?.[0]
 }
 
-function isLayoutShiftHoverBounce(targetId: string, event: PointerEvent): boolean {
-  if (!lastHoverSwitch || targetId !== lastHoverSwitch.from) {
-    return false
-  }
-
-  const elapsed = Date.now() - lastHoverSwitch.at
-
-  if (elapsed >= HOVER_BOUNCE_WINDOW_MS) {
-    lastHoverSwitch = null
-
-    return false
-  }
-
-  const moved = Math.hypot(event.clientX - lastHoverSwitch.x, event.clientY - lastHoverSwitch.y)
-
-  return moved < HOVER_BOUNCE_DISTANCE_PX
-}
-
-function commitPointerSurface(id: string, event: PointerEvent): boolean {
-  const prevId = $floatingComposerOwner.get()?.id
-
-  if (prevId === id) {
-    return true
-  }
-
-  if (event.type === 'pointermove' && isLayoutShiftHoverBounce(id, event)) {
-    return false
-  }
-
-  if (event.type === 'pointermove' && prevId) {
-    lastHoverSwitch = { at: Date.now(), from: prevId, to: id, x: event.clientX, y: event.clientY }
-  }
-
-  flushSync(() => selectSurface(id))
-
-  return true
-}
-
 function trackPointer(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null
 
   if (event.type === 'pointerdown') {
     pointerDownTarget = target
     keyboardNavigation = false
-    lastHoverSwitch = null
   } else {
     if (pointer?.x === event.clientX && pointer.y === event.clientY) {
       return
@@ -213,7 +183,19 @@ function trackPointer(event: PointerEvent) {
 
   const id = surfaceAt(target)
 
-  if (!id || !commitPointerSurface(id, event)) {
+  if (!id) {
+    return
+  }
+
+  if (event.type === 'pointerdown') {
+    flushSync(() => selectSurface(id))
+
+    return
+  }
+
+  // Moving the mouse never picks another chat: the keys being typed (a held Enter above all) would follow
+  // it there. It only hands the keyboard back to the chat the user is already in, and never under a held key.
+  if ($floatingComposerOwner.get()?.id !== id || keyHeld) {
     return
   }
 
@@ -224,10 +206,29 @@ function trackPointer(event: PointerEvent) {
     active.dataset.slot === 'composer-rich-input' &&
     active.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner === id
 
-  if (event.type === 'pointermove' && !isTouchInteraction(event) && !alreadyTyping && !keepsOwnFocus(active)) {
+  if (!isTouchInteraction(event) && !alreadyTyping && !keepsOwnFocus(active)) {
     focusSelectedComposer()
   }
 }
+
+/** Clicking another chat gives it the keyboard. The press itself only takes the keyboard from the chat left behind;
+ * a pressed control (the bubble that opens its edit, a button, a field) keeps it, and so does text the press selected. */
+function releasePointer(event: PointerEvent) {
+  const pressed = pointerDownTarget
+  const active = document.activeElement
+  pointerDownTarget = null
+
+  if (
+    event.button === 0 &&
+    pressed &&
+    !isActivateOnEnterTarget(pressed) &&
+    surfaceAt(pressed) === $floatingComposerOwner.get()?.id &&
+    (!active || active === document.body || active.matches('[data-slot="composer-rich-input"]'))
+  ) {
+    focusSelectedComposer()
+  }
+}
+
 /** Keys the timeline rail moves its roving focus with (timeline-rail.tsx): focus they land on a tick is
  * the user's keyboard navigation, kept on the tick, never handed to the composer. */
 const TIMELINE_NAVIGATION_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
@@ -238,6 +239,8 @@ const isTimelineNavigation = (event: KeyboardEvent) =>
   Boolean(event.target.closest('[data-timeline-index]'))
 
 function trackKey(event: KeyboardEvent) {
+  keyHeld = event.type === 'keydown'
+
   if (isTimelineNavigation(event)) {
     // The rail may focus the destination tick after a re-render (virtualized rows), past the keyup.
     keyboardNavigation = true
@@ -282,6 +285,9 @@ function trackFocus(event: FocusEvent) {
     keyboardNavigation ||
     fromFloatingLayer ||
     keepsOwnFocus(target) ||
+    // Only a keyboard answer to the approval before it focuses a card itself; one replaced under the
+    // keyboard leaves it on the waiting stack.
+    target.matches('[data-slot="tool-approval-card"], [data-stack-waiting]') ||
     (pointerDownTarget && target.contains(pointerDownTarget))
   ) {
     flushSync(() => selectSurface(id))
@@ -305,7 +311,7 @@ function trackFocus(event: FocusEvent) {
 
 function reconcile() {
   const owner = $floatingComposerOwner.get()
-  const groupId = owner?.groupId ?? $hoveredTreeGroup.get() ?? $activeTreeGroup.get()
+  const groupId = owner?.groupId ?? $activeTreeGroup.get()
   const replacement = [...surfaces].find(([, surface]) => surface.groupId === groupId)?.[0]
   const next = replacement ?? (owner && surfaces.has(owner.id) ? owner.id : surfaces.keys().next().value)
 
@@ -314,6 +320,10 @@ function reconcile() {
   } else {
     selectSurface(next)
   }
+}
+
+const releaseKeys = () => {
+  keyHeld = false
 }
 
 /** Registration can span an old tab's cleanup and its replacement's mount.
@@ -330,10 +340,20 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
     window.addEventListener('pointerup', releasePointer, true)
     window.addEventListener('keydown', trackKey, true)
     window.addEventListener('keyup', trackKey, true)
+    window.addEventListener('blur', releaseKeys)
   }
 
   if (!$floatingComposerOwner.get() || $floatingComposerOwner.get()?.groupId === surface.groupId) {
     selectSurface(id)
+  }
+
+  if (awaited?.target === surface.target) {
+    const { movedOn } = awaited.watch
+    awaited = null
+
+    if (!movedOn) {
+      handKeyboardTo(id)
+    }
   }
 
   return () => {
@@ -355,11 +375,12 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
       window.removeEventListener('pointerup', releasePointer, true)
       window.removeEventListener('keydown', trackKey, true)
       window.removeEventListener('keyup', trackKey, true)
+      window.removeEventListener('blur', releaseKeys)
+      releaseKeys()
       pointer = null
       pointerDownTarget = null
       keyboardNavigation = false
       floatingLayerFocused = false
-      lastHoverSwitch = null
     }
   }
 }
@@ -372,6 +393,38 @@ export function claimFloatingComposer(id: string) {
     markActiveComposer(owner.target)
   }
 }
+
+function handKeyboardTo(id: string) {
+  claimFloatingComposer(id)
+  const active = document.activeElement
+
+  // A running recording keeps its own chat; a tab reached with the keyboard keeps its roving focus; a
+  // terminal or any other field that is not a chat keeps its caret.
+  if ($floatingComposerOwner.get()?.id !== id || active?.closest('[role="tab"]') || keepsOwnFocus(active)) {
+    return
+  }
+
+  // The chat the user left lets go first, also where no caret can land yet (touch, a page still
+  // covering the chats). Letting go after would call off the retries that wait for the new one.
+  const editor = active?.closest<HTMLElement>('[data-slot="composer-rich-input"]')
+
+  if (editor && editor.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner !== id) {
+    yieldComposerFocus(editor)
+  }
+
+  focusSelectedComposer()
+}
+
+/** The user brought an open chat to the front. Beside another split nothing mounts, so without this
+ *  the pane lit up while what was typed next still went to the chat they had just left. */
+$frontedChat.listen(chat => {
+  const id = [...surfaces].find(([, surface]) => surface.target === chat?.target)?.[0]
+  awaited = chat && !id ? { target: chat.target, watch: watchOpen() } : null
+
+  if (id) {
+    handKeyboardTo(id)
+  }
+})
 
 /** Keep the microphone's stop controls and hotkey on its real owner. */
 export function pinFloatingComposerCapture(id: string): () => void {

@@ -2,6 +2,7 @@ from persistence_assembly import open_persistence, profile_scope
 """Tests for gateway /status behavior and token persistence."""
 
 from datetime import datetime
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from gateway.session import (
     build_session_key,
 )
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
+from terminal_backends.process_registry import ProcessSession, process_registry
 from tests.fixtures.storage_seed import seed_session
 
 
@@ -151,10 +153,7 @@ async def test_status_command_includes_live_agent_model_and_context():
     running_agent = SimpleNamespace(
         model="openai/gpt-test",
         provider="openai",
-        context_compressor=SimpleNamespace(
-            last_prompt_tokens=12_345,
-            context_length=100_000,
-        ),
+        context_compressor=_engine(12_345, 100_000),
         interrupt=MagicMock(),
     )
     runner._running_agents[build_session_key(_make_source())] = running_agent
@@ -433,18 +432,10 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     runner._session_state(session_key).turn.started_ts = time.time() - 8
     runner._background_tasks = set()
 
-    class _FakeRegistry:
-        def list_sessions(self):
-            return [
-                {
-                    "session_id": "proc-1",
-                    "status": "running",
-                    "uptime_seconds": 17,
-                    "command": "sleep 30",
-                }
-            ]
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
+    process = ProcessSession(id="proc-1", command="sleep 30", session_key=session_key, started_at=time.time() - 17)
+    monkeypatch.setattr(process_registry, "_running", {"proc-1": process})
+    monkeypatch.setattr(process_registry, "_refresh_detached_session", lambda session: session)
+    monkeypatch.setattr(process_registry, "_reconcile_local_exit", lambda session: None)
 
     result = await runner._handle_message(_make_event("/agents"))
 
@@ -606,6 +597,188 @@ async def test_profile_command_reports_source_stamped_profile(monkeypatch, tmp_p
     assert f"**Home:** `{expected_home}`" in result
 
 
+_CUSTOM_RELAY = "http://127.0.0.1:9/v1"
+_CUSTOM_CONFIG = {"providers": {"wolverine": {"api": _CUSTOM_RELAY, "key_env": "WOLVERINE_KEY"}}}
+
+
+def _custom_session_entry() -> SessionEntry:
+    return SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-custom",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_provider_a_live_agent_runs():
+    """#179686: ``custom`` is the billing class every named entry reports; /status names the
+    ``custom:<name>`` entry the live agent actually runs on, as /model does."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="wolverine-30b", provider="custom", requested_provider="custom:wolverine",
+        base_url=_CUSTOM_RELAY, context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config",
+        return_value={"model": {"default": "wolverine-30b", "provider": "custom:wolverine"}},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_entry_a_cold_row_records():
+    """No resident agent and no resolvable next turn: the SessionDB row's billing endpoint names
+    the entry its bare ``custom`` billing provider came from."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="wolverine-30b", billing_provider="custom", billing_base_url=_CUSTOM_RELAY,
+    )
+    runner._status_next_turn_route = MagicMock(return_value=("", "", ""))
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_entry_beyond_the_recorded_route():
+    """A recorded route from an older default is replaced by the route the next turn resolves — and
+    that route names its own entry, not the shared ``custom`` class."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="old-model", billing_provider="openrouter", billing_base_url="https://old.example/v1",
+    )
+    runner._session_model_override = MagicMock(return_value=None)
+    runtime = {"provider": "custom", "requested_provider": "custom:wolverine", "base_url": _CUSTOM_RELAY}
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config",
+        return_value={"model": {"default": "wolverine-30b", "provider": "custom", "base_url": _CUSTOM_RELAY}},
+    ), patch("gateway.run._resolve_runtime_agent_kwargs", return_value=runtime):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_inherit_the_endpoint_of_an_entry_the_next_turn_left():
+    """Two unnamed custom endpoints share the bare provider string: switching from the named entry to
+    another bare ``custom`` endpoint must drop the recorded route, not relabel the old endpoint."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="wolverine-30b", billing_provider="custom", billing_base_url=_CUSTOM_RELAY,
+    )
+    other_relay = "http://127.0.0.1:9/other/v1"
+    runner._session_model_override = MagicMock(return_value=None)
+    runner._status_next_turn_route = MagicMock(return_value=("wolverine-30b", "custom", other_relay))
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_falls_back_to_the_bare_provider_when_config_is_unavailable():
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: it must not abort /status."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="wolverine-30b", provider="custom", base_url=_CUSTOM_RELAY,
+        context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider_custom.session_provider_identity",
+               side_effect=ConfigBackendUnavailable("config backend down")), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_a_secondary_profiles_own_custom_entry(tmp_path, monkeypatch):
+    """A multiplexed secondary profile's ``custom:<name>`` comes from ITS config, not the default
+    profile's entry on the same relay URL."""
+    from gateway import run
+    home = tmp_path / ".hermes"
+    secondary = home / "profiles" / "secondary"
+    secondary.mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"providers": {"other": {"api": _CUSTOM_RELAY}}}))
+    (secondary / "config.yaml").write_text(json.dumps({
+        "model": {"default": "wolverine-30b", "provider": "custom", "base_url": _CUSTOM_RELAY},
+        **_CUSTOM_CONFIG,
+    }))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(run, "_hermes_home", home)
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.config.multiplex_profiles = True
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    runner._session_model_override = MagicMock(return_value=None)
+    runner._profile_scope_for_source = lambda _source: run._profile_runtime_scope(secondary)
+    runner._status_session_db_facts = AsyncMock(return_value=(None, {}, 0, {}))
+    runtime = {"provider": "custom", "requested_provider": "custom:wolverine", "base_url": _CUSTOM_RELAY}
+    event = _make_event("/status")
+    event.source.profile = "secondary"
+    with patch("gateway.run._resolve_runtime_agent_kwargs", return_value=runtime):
+        result = await runner._handle_status_command(event)
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_route_lookup_uses_the_source_profiles_custom_entries(tmp_path, monkeypatch):
+    """``_status_model_route_scoped`` names the entry from the SOURCE profile's config, while the
+    route it returns keeps the raw ``custom`` the context-window lookup compares against config."""
+    from gateway import run
+    home = tmp_path / ".hermes"
+    secondary = home / "profiles" / "secondary"
+    secondary.mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"providers": {"other": {"api": _CUSTOM_RELAY}}}))
+    (secondary / "config.yaml").write_text(json.dumps(_CUSTOM_CONFIG))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(run, "_hermes_home", home)
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.config.multiplex_profiles = True
+    runner._profile_scope_for_source = lambda _source: run._profile_runtime_scope(secondary)
+    agent = SimpleNamespace(model="wolverine-30b", provider="custom", base_url=_CUSTOM_RELAY)
+    model, provider, _used, _total, route = runner._status_model_route_scoped(
+        _make_source(), agent, {}, {}, {}, session_entry, None)
+    assert (model, provider) == ("wolverine-30b", "custom:wolverine")
+    assert route["provider"] == "custom"
+
+
+_SHARED_RELAY = "http://127.0.0.1:9/shared/v1"
+_SHARED_CONFIG = {"providers": {
+    "glm": {"api": _SHARED_RELAY, "default_model": "glm-5.3"},
+    "deepseek": {"api": _SHARED_RELAY, "default_model": "deepseek-v4.1-flash"},
+}}
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_entry_serving_the_model_on_a_shared_relay_url():
+    """Two named entries can share one relay URL: the model names the one that serves it."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="deepseek-v4.1-flash", provider="custom", base_url=_SHARED_RELAY,
+        context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_SHARED_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `deepseek-v4.1-flash` (custom:deepseek)" in result
+
+
 # ── /context command tests ────────────────────────────────────────────────
 
 
@@ -663,18 +836,23 @@ async def test_context_command_keeps_configured_window_without_resident_agent():
     assert context_lookup.call_args.kwargs["config_context_length"] == 262_144
 
 
+def _engine(prompt_tokens: int, window: int, *, compressions: int = 0, savings: float = 0.0):
+    """A real built-in engine with one provider reading: what /status, /usage and /context read through
+    the typed ``ContextSnapshot``."""
+    from agent.compaction.context_compressor import ContextCompressor
+    engine = ContextCompressor(model="openai/gpt-test", config_context_length=window, quiet_mode=True)
+    engine.update_from_response({"prompt_tokens": prompt_tokens, "completion_tokens": 0})
+    engine.compression_count = compressions
+    if savings:
+        engine._last_compression_savings_pct = savings
+    return engine
+
+
 def _stub_agent(**overrides) -> SimpleNamespace:
     """Build a stub agent with the attributes _handle_context_command reads."""
     props = dict(
         model="openai/gpt-test",
-        context_compressor=SimpleNamespace(
-            last_prompt_tokens=47_231,
-            context_length=200_000,
-            threshold_tokens=100_000,
-            threshold_percent=0.5,
-            compression_count=2,
-            _last_compression_savings_pct=63.0,
-        ),
+        context_compressor=_engine(47_231, 200_000, compressions=2, savings=63.0),
         session_api_calls=47,
         session_input_tokens=410_000,
         session_output_tokens=38_000,
@@ -722,10 +900,10 @@ async def test_context_all_appends_expanded_listings():
     }
     from unittest.mock import patch as _patch
     with _patch(
-        "agent.context_breakdown.compute_session_context_breakdown",
+        "agent.compaction.ui.display.compute_session_context_breakdown",
         return_value=fake_payload,
     ), _patch(
-        "agent.context_breakdown.compute_context_details",
+        "agent.compaction.ui.display.compute_context_details",
         return_value=fake_details,
     ):
         result = await runner._handle_context_command(_make_event("/context all"))
@@ -736,3 +914,65 @@ async def test_context_all_appends_expanded_listings():
     assert "hermes-agent" in result
     # Expanded view drops the hint
     assert "Use /context all" not in result
+
+
+def _context_entry(session_id: str, *, stored_prompt_tokens: int = 0) -> SessionEntry:
+    entry = SessionEntry(session_key=build_session_key(_make_source()), session_id=session_id,
+                         created_at=datetime.now(), updated_at=datetime.now(), platform=Platform.TELEGRAM,
+                         chat_type="dm")
+    entry.last_prompt_tokens = stored_prompt_tokens
+    return entry
+
+
+@pytest.mark.asyncio
+async def test_context_full_view_reads_every_compaction_figure_off_the_snapshot():
+    """The full view's trigger, its percent, the headroom to it, the count and the last savings are the
+    engine's ``ContextSnapshot`` (the route plan the runtime compacts by), not raw ledger fields."""
+    from agent.compaction.ui.display import context_snapshot
+    runner = _make_runner(_context_entry("sess-snap"))
+    agent = _stub_agent()
+    snapshot = context_snapshot(agent)
+    assert snapshot is not None and snapshot.threshold_tokens > snapshot.used_tokens == 47_231
+    with patch.object(type(runner), "_resident_agent_for", lambda self, key: agent, create=True), \
+            patch.object(type(runner), "_context_breakdown_block", lambda self, *a: [], create=True):
+        result = await runner._handle_context_command(_make_event("/context"))
+
+    assert f"In use: 47,231 / 200,000 ({snapshot.percent}%)" in result
+    assert (f"Auto-compresses at: {snapshot.threshold_tokens:,} ({snapshot.threshold_percent * 100:.0f}%) "
+            f"— {snapshot.headroom_tokens:,} to go") in result
+    assert "Compressions this session: 2" in result
+    assert "Last compression freed: 63% of context" in result
+
+
+@pytest.mark.asyncio
+async def test_surfaces_show_no_pre_compaction_figure_while_awaiting_the_first_reading():
+    """Right after a compaction the engine's last reading priced the old prompt, and so did the figure the
+    SessionStore kept. /status, /usage and /context must not show either as the current occupancy."""
+    from gateway.slash_commands_status import _usage_agent_stats_lines
+    stale = 181_234
+    agent = _stub_agent(provider="openai", interrupt=MagicMock(), get_rate_limit_state=lambda: None)
+    agent.context_compressor.update_from_response({"prompt_tokens": stale, "completion_tokens": 0})
+    agent.context_compressor.awaiting_real_usage_after_compression = True  # what a committed compaction leaves
+    runner = _make_runner(_context_entry("sess-await", stored_prompt_tokens=stale))
+    runner._running_agents[build_session_key(_make_source())] = agent
+
+    status = await runner._handle_message(_make_event("/status"))
+    usage = "\n".join(_usage_agent_stats_lines(agent, include_rate_limits=False))
+    with patch.object(type(runner), "_resident_agent_for", lambda self, key: agent, create=True), \
+            patch.object(type(runner), "_context_breakdown_block", lambda self, *a: [], create=True):
+        context = await runner._handle_context_command(_make_event("/context"))
+
+    for text in (status, usage, context):
+        assert f"{stale:,}" not in text
+    assert "**Context:** 0 / 200,000 (0%)" in status
+    assert "Context:" not in usage and "Compressions: 2" in usage
+    assert "In use:" not in context
+    # The live agent's details survive the compaction; only the gauge and the trigger headroom wait.
+    assert "Compressions this session: 2" in context and "200,000" in context
+    assert "Auto-compresses at" not in context and "Estimated context" not in context
+
+    # The first real reading after the compaction is shown again everywhere.
+    agent.context_compressor.update_from_response({"prompt_tokens": 61_000, "completion_tokens": 0})
+    status = await runner._handle_message(_make_event("/status"))
+    assert "**Context:** 61,000 / 200,000 (30%)" in status
+    assert any("61,000 / 200,000 (30%)" in line for line in _usage_agent_stats_lines(agent, include_rate_limits=False))

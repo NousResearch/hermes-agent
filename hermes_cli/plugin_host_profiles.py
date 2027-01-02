@@ -18,6 +18,7 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List
@@ -167,6 +168,12 @@ def wire_result(attr: str, value: Any) -> Any:
     rebuilds: a price's Decimal amount and a usage snapshot's datetimes do not cross the wire."""
     from agent.account_usage import AccountUsageSnapshot
     from agent.usage_pricing import CostResult
+    from hermes_sdk.models import AccountUsage
+    from providers.model import cost_result, usage_snapshot
+    if attr == "get_usage_cost" and isinstance(value, Mapping):
+        value = cost_result(value)
+    elif attr == "fetch_account_usage" and isinstance(value, AccountUsage):
+        value = usage_snapshot("", value)  # native_result names the profile that was asked
     if attr == "get_usage_cost" and isinstance(value, CostResult):
         return {"amount_usd": None if value.amount_usd is None else str(value.amount_usd), "status": value.status,
                 "source": value.source, "label": value.label, "fetched_at": _stamp(value.fetched_at),
@@ -182,9 +189,9 @@ def wire_result(attr: str, value: Any) -> Any:
     return value
 
 
-def native_result(attr: str, value: Any) -> Any:
-    """The price, usage snapshot or request-field pair *attr* returned in the host, as the type Hermes'
-    callers read."""
+def native_result(attr: str, value: Any, profile: str = "") -> Any:
+    """The price, usage snapshot or request-field pair *attr* of *profile* returned in the host, as the type
+    Hermes' callers read."""
     from decimal import Decimal
     from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
     from agent.usage_pricing import CostResult
@@ -202,8 +209,9 @@ def native_result(attr: str, value: Any) -> Any:
         windows = tuple(AccountUsageWindow(label=w["label"], used_percent=w["used_percent"],
                                            reset_at=_moment(w["reset_at"]), detail=w["detail"], scope=w["scope"])
                         for w in value["windows"])
+        named = value["provider"]
         return AccountUsageSnapshot(
-            provider=value["provider"], source=value["source"], fetched_at=_moment(value["fetched_at"]),
+            provider=named or profile, source=value["source"] if named else f"plugin:{profile}", fetched_at=_moment(value["fetched_at"]),
             title=value["title"], plan=value["plan"], windows=windows, details=tuple(value["details"]),
             unavailable_reason=value["unavailable_reason"], identity=value["identity"], raw=value["raw"],
             usage_window=value["usage_window"], model_shares=tuple(tuple(share) for share in value["model_shares"]))
@@ -225,7 +233,8 @@ def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str,
         host = user_plugin_host()
         if host is None:
             raise PluginHostUnavailable("plugins.isolation is no longer 'host'; restart Hermes")
-        return native_result(attr, host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs, manifest))
+        value = host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs, manifest)
+        return native_result(attr, value, profile)
     return call
 
 

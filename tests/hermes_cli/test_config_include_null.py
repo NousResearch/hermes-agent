@@ -27,13 +27,15 @@ def test_include_save_reload_and_dependency_cache(tmp_path, monkeypatch):
     assert "approvals" not in saved
     assert config.load_config()["model"]["default"] == "example/first"
 
-    # Cache hits stat include dependencies, but do not parse the YAML again.
-    original_loader = config.fast_safe_load
+    # Cache hits stat include dependencies, but do not parse the child again.
+    original_loader = config_includes.read_config_yaml
     calls = []
-    def counted(*args, **kwargs):
-        calls.append(True)
-        return original_loader(*args, **kwargs)
-    monkeypatch.setattr(config, "fast_safe_load", counted)
+
+    def counted(path):
+        calls.append(path)
+        return original_loader(path)
+
+    monkeypatch.setattr(config_includes, "read_config_yaml", counted)
     readonly = config.load_config_readonly()
     assert config.load_config_readonly() is readonly
     assert not calls
@@ -42,3 +44,4 @@ def test_include_save_reload_and_dependency_cache(tmp_path, monkeypatch):
     assert config.load_config()["approvals"]["deny"] == ["protected-command"]
     included.write_text("model:\n  default: example/repaired\n")
     assert config.load_config()["model"]["default"] == "example/repaired"
+    assert included in calls

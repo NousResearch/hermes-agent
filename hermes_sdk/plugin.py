@@ -527,9 +527,13 @@ class Plugin:
         self._surfaces.append(surface.ApprovalTransport(name, present))
 
     def system_prompt_section(
-        self, id: str, content: surface.PromptContent, *, max_chars: int = 4_000
+        self, id: str, content: surface.PromptContent, *, max_chars: int | None = None
     ) -> None:
-        """Add text or a renderer receiving a PromptSession. Oversize sections are skipped.
+        """Add text or a renderer receiving a PromptSession.
+
+        All sections share one limit, sized to the session's context window. `max_chars` is a lower limit
+        of this section's own. A section over either is replaced by a short stub naming the file with its
+        full text.
 
         A renderer that declares a `services` parameter also receives this activation's Services.
         """

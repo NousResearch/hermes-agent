@@ -318,3 +318,16 @@ class TestMSGraphUnboundMeetingPipeline:
         finally:
             await adapter.disconnect()
         assert len(turns) == 1
+
+
+@pytest.mark.parametrize("prompt", ["", "New: {notification.resourceData}"])
+def test_notification_text_is_whole_or_marked_as_cut(prompt):
+    adapter = _make_adapter(prompt=prompt)
+
+    def text(size):
+        notification = {"subscriptionId": "s", "resourceData": {"body": "b" * size, "z": "LAST_FIELD"}}
+        return adapter._build_message_event(notification, "receipt").text
+
+    assert "LAST_FIELD" in text(6000)
+    huge = text(300_000)
+    assert "LAST_FIELD" not in huge and "chars omitted" in huge

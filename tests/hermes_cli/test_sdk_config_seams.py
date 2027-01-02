@@ -379,7 +379,7 @@ def test_the_plugins_section_outranks_the_legacy_one(tmp_path: Path, monkeypatch
     ("model", "model", False), ("mcp_servers", "mcp_servers", False), ("telegram", "telegram", False),
     *((name, name, False) for name in (
         "a2a", "a2a_agents", "a2a_served_agents", "bot_peers", "provider_routing", "file_tools", "worktree_sync",
-        "buzz", "google_chat", "irc", "line", "ntfy", "photon", "raft", "simplex", "teams", "whatsapp_cloud",
+        "buzz", "google_chat", "line", "ntfy", "photon", "teams", "whatsapp_cloud",
         "disk-cleanup", "dashboard_auth")),
 ])
 def test_the_manifest_may_name_only_the_plugins_own_unreserved_section(
@@ -405,7 +405,7 @@ def test_every_bundled_platform_section_is_reserved_without_hiding_typos(
     for name in [*platforms, "a2a_agents"]:
         assert _context(tmp_path, name, legacy_config_key=name).get_config("token") is None, name
     # `hermes config set` still warns about unknown keys below these.
-    assert not {"a2a_agents", "file_tools", "irc"} & _known_top_level_keys()
+    assert not {"a2a_agents", "file_tools", "line"} & _known_top_level_keys()
 
 
 def test_a_category_plugin_cannot_take_a_section_by_its_manifest_name(tmp_path: Path) -> None:
@@ -511,7 +511,8 @@ def test_a_required_schema_secret_is_claimed_like_requires_env(tmp_path: Path, m
 def test_core_reads_leave_catalog_plugins_their_own_names() -> None:
     left_core = {name for feature in LEFT_CORE for name in (*feature.secret_env, *feature.private_env)}
     assert not UNDECLARED_ENV_NAMES & left_core
-    assert all(is_env_owned_elsewhere(name, None) for name in ("GH_TOKEN", "SLACK_REACTIONS", "gh_token"))
+    assert all(is_env_owned_elsewhere(name, None) for name in (
+        "GH_TOKEN", "SLACK_REACTIONS", "gh_token", "HERMES_BUNDLED_AGENT_CATALOG", "HERMES_BUNDLED_PLUGIN_CATALOG"))
     assert not any(is_env_owned_elsewhere(name, None) for name in ("HERMES_ACME_PLUGIN_KEY", "ACME_TOKEN", "ACME_TOKEN_2"))
 
 
@@ -893,5 +894,5 @@ def test_a_custom_providers_address_is_listed_without_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: object, listed: str,
 ) -> None:
     models = HostModels(lambda: tmp_path)
-    monkeypatch.setattr(models, "_rows", lambda: [{"slug": "mine", "is_user_defined": True, "api_url": url}])
+    monkeypatch.setattr(models, "_rows", lambda *route: [{"slug": "mine", "is_user_defined": True, "api_url": url}])
     assert [row.base_url for row in models.providers()] == [listed]

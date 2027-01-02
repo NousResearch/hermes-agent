@@ -54,6 +54,17 @@ export function isUnroutedRestPath(error: unknown): boolean {
   )
 }
 
+/** isUnroutedRestPath for a POST: a backend that serves its web UI for every unmatched GET answers an
+ *  unknown POST with 405, and a bare app with `{"detail":"Not Found"}`. A handler's own 404 (an unknown
+ *  profile) names what is missing and never matches. */
+export function isMissingPostRoute(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+
+  return (
+    isUnroutedRestPath(error) || /(?:^\s*|error:\s*)(?:405\b|404:\s*\{"detail":\s*"Not Found"\})/i.test(message)
+  )
+}
+
 /** True when the backend refused a request because it owns the profile and the
  *  call is offline-only maintenance (`web_server_sessions.py::_with_session_maintenance`
  *  → HTTP 409 "Exclusive maintenance refused"). The refusal is the steady state
@@ -85,6 +96,39 @@ export function isBusySessionModelSwitch(error: unknown): boolean {
 
 interface GatewayRefusalData {
   detail?: unknown
+  field?: unknown
+  platform?: unknown
+  reason?: unknown
+}
+
+const REFUSED_CONTROL_CODES = new Set(['permission_denied', 'unsupported_command'])
+
+/** Why the gateway refused to control a chat. `platform`: the messaging app the chat belongs to, or null when
+ *  the gateway named none (this connection may not control the chat, or the gateway is too old to say). */
+export interface ChatControlRefusal {
+  platform: null | string
+}
+
+/** The refusal behind `error` (or behind the `cause` of a rethrown one). Null for any other failure, and for a
+ *  refusal that carries its own sentence, which is better than a general one. */
+export function chatControlRefusal(error: unknown): ChatControlRefusal | null {
+  const cause = error instanceof Error ? error.cause : undefined
+  const refusal = cause instanceof JsonRpcGatewayError ? cause : error
+
+  if (!(refusal instanceof JsonRpcGatewayError)) {
+    return null
+  }
+
+  // SAFETY: `refusal.data` is the gateway's own refusal data; every field is checked before use.
+  const { detail, field, platform, reason } = (refusal.data ?? {}) as GatewayRefusalData
+
+  if (field === 'session_source' && typeof platform === 'string' && platform) {
+    return { platform }
+  }
+
+  const code = typeof reason === 'string' ? reason : refusal.message
+
+  return !detail && REFUSED_CONTROL_CODES.has(code) ? { platform: null } : null
 }
 
 /** The human reason of a gateway refusal (`gateway/session_controls.py::_refusal_data`), or ''.

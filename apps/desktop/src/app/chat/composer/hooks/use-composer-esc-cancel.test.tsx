@@ -10,14 +10,12 @@ import { useComposerEscCancel } from './use-composer-esc-cancel'
 
 function Harness({
   busy,
-  dictating = false,
   onCancel,
   onCancelReply,
   pendingReply = false,
   target = 'main'
 }: {
   busy: boolean
-  dictating?: boolean
   onCancel: () => void
   onCancelReply?: () => void
   pendingReply?: boolean
@@ -26,7 +24,6 @@ function Harness({
   useComposerEscCancel({
     awaitingInput: false,
     busy,
-    dictating,
     onCancel,
     onCancelReply,
     pendingReply,
@@ -54,15 +51,6 @@ describe('useComposerEscCancel', () => {
   it('does not cancel on Esc when the turn is not busy', () => {
     const onCancel = vi.fn()
     render(<Harness busy={false} onCancel={onCancel} />)
-
-    fireEvent.keyDown(window, { key: 'Escape' })
-
-    expect(onCancel).not.toHaveBeenCalled()
-  })
-
-  it('does not cancel the turn while a dictation owns Escape', () => {
-    const onCancel = vi.fn()
-    render(<Harness busy dictating onCancel={onCancel} />)
 
     fireEvent.keyDown(window, { key: 'Escape' })
 
@@ -138,11 +126,9 @@ describe('useComposerEscCancel', () => {
 })
 
 describe('escapeHaltsTurn', () => {
-  it('halts only a busy, unparked turn with no dictation owning Escape', () => {
-    expect(escapeHaltsTurn(false, true, 'idle')).toBe(true)
-    expect(escapeHaltsTurn(false, true, 'recording')).toBe(false)
-    expect(escapeHaltsTurn(false, true, 'transcribing')).toBe(false)
-    expect(escapeHaltsTurn(true, true, 'idle')).toBe(false)
-    expect(escapeHaltsTurn(false, false, 'idle')).toBe(false)
+  it('halts only a busy, unparked turn', () => {
+    expect(escapeHaltsTurn(false, true)).toBe(true)
+    expect(escapeHaltsTurn(true, true)).toBe(false)
+    expect(escapeHaltsTurn(false, false)).toBe(false)
   })
 })

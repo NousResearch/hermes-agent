@@ -157,8 +157,7 @@ def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):
     assert effect_fence._readback("write_file", args) == effect_fence.UNRESOLVED
     assert effect_fence.refusal(SESSION, "write_file", args)
     assert target.read_text(encoding="utf-8") == "newer edit"
-    from agent.conversation_compression import _hand_off_session_segment
-    _hand_off_session_segment(SESSION, "rotated-child")
+    effect_fence.carry_fence(SESSION, "rotated-child")
     try:
         assert effect_fence.refusal("rotated-child", "write_file", args)
         assert not effect_fence.refusal("different-child", "write_file", args)
@@ -321,7 +320,9 @@ def test_continuation_transient_lineage_failure_does_not_strand_child(remote, tm
 
     from contextlib import nullcontext
     monkeypatch.setattr(owner_identity, "durable_owner_id", _flaky_owner)
-    monkeypatch.setattr(cont_mod, "_transcript_store", lambda p: nullcontext(object()))
+    row = SimpleNamespace(model_config={})  # read up front for the rebuild's ``delegated_from``
+    store = SimpleNamespace(sessions=SimpleNamespace(get=lambda s: row))
+    monkeypatch.setattr(cont_mod, "_transcript_store", lambda p: nullcontext(store))
     monkeypatch.setattr(cont_mod, "_segment_tip", lambda db, s, orig: orig)
     monkeypatch.setattr(cont_mod, "_conversation", lambda db, s: history)
     monkeypatch.setattr("agent.subagents.spawn._oneshot_spawn_budget", lambda p, n: None)

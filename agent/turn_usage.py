@@ -15,10 +15,11 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from agent.image_token_cost import calibrate_from_usage
+from agent.context_engine.contract import ContextEngine
+from agent.codex_persistent_turn import reading_recorded
+from agent.compaction.context_accounting import calibrate_from_usage, capture_usage_anchor, set_usage_anchor
 from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
 from agent.stream_diag import api_timing_field
-from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
     CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
 )
@@ -346,6 +347,21 @@ def flush_pending_moa_usage(
     return book_moa_advisor_usage(agent, ref_usage, ref_cost, model=model, session_id=session_id)
 
 
+def feed_compressor_usage(compressor: Any, usage: dict[str, Any]) -> None:
+    """Hand an accepted response's usage to the context engine and consume the pending compaction verdict.
+    The host arms ``awaiting_real_usage_after_compression`` on any engine, so the host consumes it: a plugin
+    engine only tracks tokens (``ContextEngine`` contract) and never clears it itself."""
+    compressor.update_from_response(usage)
+    compressor.awaiting_real_usage_after_compression = False
+
+
+def discard_pending_compaction_verdict(compressor: Any) -> None:
+    """The compacted thread or session was replaced (retired Codex thread, prompt/provider change, session
+    reset): drop the pending compaction verdict with it, on every ``ContextEngine``."""
+    if isinstance(compressor, ContextEngine):
+        compressor.discard_pending_compaction_verdict()
+
+
 def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool = True) -> None:
     """A response without ``usage`` cannot adjudicate a pending compaction verdict; unlatch
     preflight deferral and notify the compressor (accepted output only)."""
@@ -354,17 +370,37 @@ def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool
     if getattr(compressor, "awaiting_real_usage_after_compression", False):
         # No usage -> cannot adjudicate the prior compaction; consume the
         # pending verdict so later readings aren't charged to it and
-        # preflight deferral isn't latched indefinitely.
-        compressor.update_from_response({})
+        # preflight deferral isn't latched indefinitely. Zeros, not {}: the
+        # contract promises engines prompt/completion/total_tokens.
+        feed_compressor_usage(compressor, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
     _note_usage_less = getattr(compressor, "note_usage_less_response", None)
     if callable(_note_usage_less):
         _note_usage_less()
+
+
+def _observe_usage_less_cache_miss(agent: Any, response: Any, receipt_route: tuple[str, str, str, str] | None) -> None:
+    """A live reply without usage still answered its request: its cache reading is "unreported", never the
+    previous reply's verdict. Held/discarded receipts leave the miss ledger alone, as they do the cache clock."""
+    if receipt_route is not None:
+        return
+    from agent.prompt_cache_clock import response_upstream
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+    observe_cache_miss_response(agent, None, upstream=response_upstream(response))
+
+
+def _note_answered_request(agent: Any) -> None:
+    """An accepted reply, with usage or without: ends any run of overflow deferrals."""
+    from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+    note_overflow_progress(agent)
 
 
 def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
     """A response without ``usage``: consume a pending compaction verdict (accepted output only), log
     the call and count it in state.db like the in-memory counter."""
     unlatch_compressor_on_usage_less_response(compressor, accepted=accepted)
+    if accepted:
+        _note_answered_request(agent)
     logger.info(
         "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
         agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
@@ -411,15 +447,18 @@ def _record_cache_event_for_response(
     receipt_route: tuple[str, str, str, str] | None,
     model: str, provider: str, base_url: str, api_mode: str,
 ) -> Any:
-    """Fold live responses into the agent's prompt-cache clock; held/discarded receipts never
-    mutate live cache-clock state (which may belong to a newly switched route or MoA client)."""
+    """Fold live responses into the agent's prompt-cache clock and miss ledger; held/discarded receipts
+    never mutate live cache-clock or miss state (which may belong to a newly switched route or MoA client)."""
     if receipt_route is not None:
         return None
     from agent.prompt_cache_clock import record_cache_response, response_upstream
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
     from agent.prompt_cache_lifecycle.warmer import fold_reply
-    return fold_reply(agent, lambda: record_cache_response(
+    event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
         api_mode=api_mode, upstream=response_upstream(response)))
+    observe_cache_miss_response(agent, aggregator_usage, upstream=response_upstream(response))
+    return event
 
 
 def _pricing_api_key(agent: Any, receipt_route: tuple[str, str, str, str] | None) -> str:
@@ -465,6 +504,7 @@ def record_response_usage(
     agent.session_api_calls += 1
     agent._current_response_anchor = None
     if not (hasattr(response, 'usage') and response.usage):
+        _observe_usage_less_cache_miss(agent, response, receipt_route)
         _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
@@ -506,7 +546,7 @@ def record_response_usage(
         _completed_compaction_pending = bool(
             getattr(compressor, "_verify_compaction_cleared_threshold", False)
         )
-        compressor.update_from_response(usage_dict)
+        feed_compressor_usage(compressor, usage_dict)
         # Usage-anchored accounting: snapshot exact provider usage against the durable
         # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
         # anchors on the turn's FIRST response: later same-turn responses inflate
@@ -515,11 +555,13 @@ def record_response_usage(
         # introduced images, the residual is their real per-image cost (learned before re-anchoring).
         calibrate_from_usage(agent, messages, context_prompt_tokens or aggregator_usage.prompt_tokens)
         _new_anchor = capture_usage_anchor(
-            context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages
+            context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages,
+            previous=agent._usage_anchor,
         )
         if _new_anchor is not None:
             set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)
             agent._current_response_anchor = _new_anchor
+            reading_recorded(agent)  # this reading includes the Codex Persistent updates its request carried
         _compression_threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
         if _loop_mod()._should_rearm_compression_budget(
             compression_attempts, completed_compaction_pending=_completed_compaction_pending,
@@ -540,6 +582,7 @@ def record_response_usage(
 
         # Stash canonical usage for on_turn_complete(); keep the latest call's.
         agent._last_turn_usage = dict(usage_dict)
+        _note_answered_request(agent)
         # The parent's CURRENT prompt size for headroom math (delegate summary budgets): the
         # aggregator's own prompt, never the MoA-folded total (advisor prompts are not in this context).
         agent._last_prompt_size_tokens = int(context_prompt_tokens or aggregator_usage.prompt_tokens or 0)
@@ -548,9 +591,12 @@ def record_response_usage(
         if getattr(compressor, "_context_probed", False):
             ctx = compressor.context_length
             if getattr(compressor, "_context_probe_persistable", False):
+                from agent.compaction.host_views import agent_api_mode
+                from agent.compaction.protocols import live_main_credential
                 from agent.model_metadata import save_provider_context_length
 
-                save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider)
+                save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider,
+                                             api_key=live_main_credential(agent, agent_api_mode(agent)))
                 agent._safe_print(f"{agent.log_prefix}💾 Cached context length: {ctx:,} tokens for {agent.model}")
             compressor._context_probed = False
             compressor._context_probe_persistable = False
@@ -610,6 +656,10 @@ def record_response_usage(
         with suppress(Exception):
             from agent.nous_wire import maybe_switch_wire_after_first_response
             maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
+    # Local Ollama: the model is loaded now, so /api/ps can say whether /v1 honoured the num_ctx we sent.
+    with suppress(Exception):
+        from agent.ollama_served_context import check_served_context
+        check_served_context(agent, replied=True)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite

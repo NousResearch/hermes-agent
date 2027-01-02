@@ -21,6 +21,8 @@ from unittest.mock import patch
 import pytest
 
 from agent.acp_client import _ACP_PROBE_CACHE, ACPClient, _acp_supported, _model_selection_request
+from agent.api_error_summary import ApiErrorSummaryMixin
+from agent.error_classifier import classify_api_error
 from tests.waiting import wait_until
 
 
@@ -304,6 +306,65 @@ def test_cli_death_is_reported_as_a_crash_not_a_timeout(tmp_path):
     with pytest.raises(RuntimeError, match="exited early: fatal: agent segfaulted"):
         with client._session(30):
             pass
+
+
+_ERROR_DATA_ACP_CLI = """import json, sys
+msg = json.loads(sys.stdin.readline())
+err = {"code": -32603, "message": "Internal error", "data": json.loads(sys.argv[1])}
+print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": err}), flush=True)
+sys.stdin.readline()
+"""
+
+
+def _agent_error(tmp_path, data):
+    server = tmp_path / "error_data_acp.py"
+    server.write_text(_ERROR_DATA_ACP_CLI, encoding="utf-8")
+    client = _AcmeClient(command=sys.executable, args=[str(server), json.dumps(data)], acp_cwd=str(tmp_path))
+    with pytest.raises(RuntimeError) as excinfo:
+        with client._session(30):
+            pass
+    return excinfo.value
+
+
+_LEAKED_KEY = "sk-proj-" + "A1b2C3d4" * 6
+
+
+@pytest.mark.parametrize("data, expected", [
+    ({"errorInfo": "usageLimitExceeded"}, 'Internal error: {"errorInfo": "usageLimitExceeded"}'),
+    ("Internal error", "Internal error"),  # data repeating the message adds nothing
+    ("x" * 5000, "Internal error: " + "x" * 1000 + "…"),  # bounded
+], ids=["object-data", "data-repeats-message", "oversized-data"])
+def test_agent_error_data_reaches_the_shown_error(tmp_path, data, expected):
+    """Agents answer a generic ``Internal error`` and carry the real cause in ``error.data``; the
+    client dropped it, so a usage limit read exactly like a crash."""
+    error = _agent_error(tmp_path, data)
+    assert ApiErrorSummaryMixin._summarize_api_error(error) == f"Acme ACP initialize failed: {expected}"
+
+
+@pytest.mark.parametrize("data", [
+    {"details": "You've hit your usage limit", "resetsAt": "soon"},
+    "Traceback: request had max_tokens=8192, context window 200000",
+    {"finish": "content_filter"},
+], ids=["billing-words", "overflow-words", "policy-words"])
+def test_agent_error_data_does_not_steer_recovery(tmp_path, data):
+    """``data`` is free text: words in it must not turn a retryable failure into billing, compression or refusal."""
+    plain, detailed = _agent_error(tmp_path, None), _agent_error(tmp_path, data)
+    want, got = (classify_api_error(e, provider="acme-acp", model="acp") for e in (plain, detailed))
+    assert (got.reason, got.retryable, got.should_compress) == (want.reason, want.retryable, want.should_compress)
+
+
+@pytest.mark.parametrize("pad", [0, 970], ids=["whole", "across-the-cut"])
+def test_agent_error_data_is_masked_before_it_is_cut(tmp_path, pad):
+    shown = ApiErrorSummaryMixin._summarize_api_error(_agent_error(tmp_path, "x" * pad + f" OPENAI_API_KEY={_LEAKED_KEY}"))
+    assert "OPENAI_API_KEY=" in shown
+    assert _LEAKED_KEY[:14] not in shown
+
+
+def test_agent_error_data_masks_a_token_with_no_known_shape(tmp_path):
+    """An echoed request header carries an opaque token; only the outbound scrub knows ``Bearer`` by name."""
+    data = {"headers": {"Authorization": "Bearer Zq7xW2pLk9TtVb3Nc8Rd5Fy1Hj6Gm4Sa"}}
+    shown = ApiErrorSummaryMixin._summarize_api_error(_agent_error(tmp_path, data))
+    assert "Authorization" in shown and "Zq7xW2pLk9" not in shown
 
 
 _STDIN_CLOSING_ACP_CLI = """import os, sys, time

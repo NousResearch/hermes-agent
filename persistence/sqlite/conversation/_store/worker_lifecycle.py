@@ -3,8 +3,9 @@
 
 import json
 import time
+from persistence.conversation.sessions import path_text
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite.conversation._store.core import _delete_unreferenced_system_prompts
+from persistence.sqlite.conversation._store.prompt_refs import drop_prompts_if_unreferenced
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
 
 
@@ -35,6 +36,11 @@ def insert_session_row_in_transaction(
             and model_config.get("_reset_from") is not None
             and model_config.get("_delegate_from") is not None):
         model_config = {key: value for key, value in model_config.items() if key != "_delegate_from"}
+    if prior is None and parent_session_id and isinstance(model_config, dict) \
+            and model_config.get("_branched_from") == parent_session_id:
+        from persistence.sqlite.conversation._store.compression import branch_model_config
+        parent = conn.execute('SELECT model_config FROM sessions WHERE id=?', (parent_session_id,)).fetchone()
+        model_config = branch_model_config(parent[0] if parent else None, model_config)
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)
     conn.execute(
         """INSERT INTO sessions (
@@ -86,12 +92,12 @@ def insert_session_row_in_transaction(
         (
             session_id, source, source, user_id, session_key, chat_id, chat_type, thread_id, model,
             json.dumps(model_config) if model_config else None, system_prompt_hash,
-            parent_session_id, cwd, profile_name, transport_profile, git_repo_root, origin_json,
+            parent_session_id, path_text(cwd), profile_name, transport_profile, git_repo_root, origin_json,
             display_name, time.time(),
         ),
     )
-    if system_prompt_hash is not None:
-        _delete_unreferenced_system_prompts(conn)
+    # An existing row keeps the prompt it had: the text stored above then belongs to nobody.
+    drop_prompts_if_unreferenced(conn, system_prompt_hash)
     if parent_session_id:
         # The upsert keeps an existing parent edge, so a row that already had one is a re-upsert
         # (the legacy server repeats it on every submit): its NULL membership is then the user's auto.

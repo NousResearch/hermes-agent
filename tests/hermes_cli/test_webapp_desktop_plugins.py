@@ -70,6 +70,26 @@ def test_webapp_loads_the_app_level_plugins_folder_whole(webapp, hermes_root):
     assert json.loads(marker.json()["text"]) == {"package": "big-pkg"}
 
 
+def test_an_unchanged_plugin_is_not_downloaded_again_and_an_edit_always_is(webapp, hermes_root):
+    folder = _install(hermes_root, "accent", "export default { id: 'one' }")
+    entry = folder / "plugin.js"
+    params = {"path": str(folder.resolve() / "plugin.js")}
+    first = webapp.get("/api/desktop-plugins/read", params=params)
+    # Stored but asked about on every load, never trusted by age.
+    assert first.headers["cache-control"] == "no-cache"
+
+    held = {"If-None-Match": first.headers["etag"]}
+    again = webapp.get("/api/desktop-plugins/read", params=params, headers=held)
+    assert (again.status_code, again.content) == (304, b"")
+
+    # Same size and same mtime, as an editor or a restored backup can leave it.
+    before = entry.stat()
+    entry.write_text("export default { id: 'two' }", encoding="utf-8")
+    os.utime(entry, ns=(before.st_atime_ns, before.st_mtime_ns))
+    edited = webapp.get("/api/desktop-plugins/read", params=params, headers=held)
+    assert (edited.status_code, edited.json()["text"]) == (200, "export default { id: 'two' }")
+
+
 def test_webapp_serves_a_standalone_plugins_install_origin(webapp, hermes_root):
     # The loader reads it to match the catalog card; without the route the Webapp's card keeps "Install".
     folder = _install(hermes_root, "accent-picker", "export default { id: 'accent' }")

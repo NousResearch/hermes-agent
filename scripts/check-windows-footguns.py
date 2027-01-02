@@ -34,6 +34,7 @@ Suppress an intentional use (e.g. tests or platform-gated code) with:
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import subprocess
@@ -143,6 +144,67 @@ class Footgun:
     # Literal substrings of which at least one must appear for `pattern` to match.
     needles: tuple[str, ...] = ()
     needles_lower: bool = False
+    # Optional whole-file predicate: the lines the syntax tree shows to be harmless. It runs once per
+    # file, after `pattern` first matched.
+    harmless_lines: Callable[[str], set[int]] | None = None
+
+
+_SYSTEM_TOOL = re.compile(
+    r"(?:powershell|taskkill|tasklist|schtasks|whoami|icacls|wmic|cmd|sc|where)(?:\.exe)?", re.IGNORECASE)
+_DATA_CALLS = {"len", "print"}  # they never start the list they are given
+
+
+def _harmless_system_tool_lines(text: str) -> set[int]:
+    """Lines whose lists led by a system tool's bare name never start it: the call they go to passes
+    ``executable=``, or they are plain data. Anything this short walk cannot settle stays flagged."""
+    try:
+        tree = ast.parse("\n".join(text.splitlines()))  # numbers lines the way scan_file does
+    except (SyntaxError, ValueError):
+        return set()
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def name(node: ast.AST) -> str | None:
+        return getattr(node, "id", None) or getattr(node, "attr", None)
+
+    def function(node: ast.AST) -> ast.AST:
+        while node is not tree and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            node = parents[node]
+        return node
+
+    def harmless(node: ast.AST, seen: set[ast.AST]) -> bool:
+        if node in seen:
+            return True
+        seen.add(node)
+
+        def uses(wanted: str, scope: ast.AST) -> bool:
+            if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(scope)):
+                scope = tree
+            return all(harmless(n, seen) for n in ast.walk(scope)
+                       if name(n) == wanted and isinstance(getattr(n, "ctx", None), ast.Load))
+
+        parent = parents[node]
+        if isinstance(parent, ast.keyword):
+            if parent.arg == "env":
+                return True
+            parent = parents[parent]
+        if isinstance(parent, ast.Call) and node is not parent.func:
+            return any(k.arg == "executable" for k in parent.keywords) or (
+                name(parent.func) in _DATA_CALLS and harmless(parent, seen))
+        if isinstance(parent, (ast.Call, ast.IfExp, ast.BoolOp, ast.BinOp)):
+            return harmless(parent, seen)
+        if isinstance(parent, ast.Return):
+            return uses(getattr(function(node), "name", ""), tree)
+        if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.For, ast.comprehension)):
+            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            return all(isinstance(t, ast.Name) and uses(t.id, function(node)) for t in targets)
+        return isinstance(parent, (ast.Compare, ast.Expr))
+
+    verdicts: dict[int, bool] = {}
+    for node in parents:
+        head = node.elts[0] if isinstance(node, ast.List) and node.elts else None
+        if isinstance(head, ast.Constant) and _SYSTEM_TOOL.fullmatch(str(head.value)):
+            verdicts[head.lineno] = verdicts.get(head.lineno, True) and harmless(node, set())
+    return {line for line, verdict in verdicts.items() if verdict}
 
 
 FOOTGUNS: list[Footgun] = [
@@ -327,8 +389,25 @@ FOOTGUNS: list[Footgun] = [
             "if shutil.which('wmic'):\n"
             "    ... wmic path ...\n"
             "else:\n"
-            "    subprocess.run(['powershell', '-NoProfile', '-Command',\n"
+            "    subprocess.run([system_tool('powershell'), '-NoProfile', '-Command',\n"
             "                    'Get-CimInstance Win32_Process | ...'])"
+        ),
+    ),
+    Footgun(
+        name="bare Windows system tool as argv[0]",
+        # A list literal led by a system tool's bare name, without executable= on the same line.
+        pattern=re.compile(
+            r"""(?<![\w\])])\[\s*['"](?:powershell|taskkill|tasklist|schtasks|whoami|icacls|wmic|cmd|sc|where)(?:\.exe)?['"]\s*[,\]](?!.*\bexecutable=)""",
+            re.IGNORECASE,
+        ),
+        harmless_lines=_harmless_system_tool_lines,
+        message=(
+            "Windows searches several folders, PATH included, for a bare program name, so a "
+            "same-named program found first runs instead of the Windows one."
+        ),
+        fix=(
+            "from hermes_platform.resolver.windows_system import system_tool\n"
+            "subprocess.run([system_tool('taskkill'), '/PID', str(pid), '/T', '/F'])"
         ),
     ),
     Footgun(
@@ -794,6 +873,7 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
         return []
     need_line_lower = any(fg.needles_lower for fg in active_footguns)
     matches: list[tuple[int, str, Footgun]] = []
+    harmless: dict[str, set[int]] = {}
     for i, line, code in code_lines:
         code_is_ascii = file_is_ascii or code.isascii()
         code_lower = _lower_for_re_ignorecase(code, is_ascii=code_is_ascii) if need_line_lower else ""
@@ -809,6 +889,11 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
                         continue
                 except (IndexError, AttributeError):
                     # Post-filter assumed a named group that isn't there — skip.
+                    continue
+            if fg.harmless_lines is not None:
+                if fg.name not in harmless:
+                    harmless[fg.name] = fg.harmless_lines(text)
+                if i in harmless[fg.name]:
                     continue
             matches.append((i, line.rstrip(), fg))
     return matches
@@ -885,6 +970,8 @@ _DEFAULT_NEEDLES: dict[str, tuple[tuple[str, ...], bool]] = {
     ),
     "subprocess shebang script invocation": (("subprocess.",), False),
     "wmic invocation without shutil.which guard": (("wmic",), False),
+    "bare Windows system tool as argv[0]": (
+        ("powershell", "taskkill", "tasklist", "schtasks", "whoami", "icacls", "wmic", "cmd", "sc", "where"), True),
     "hardcoded ~/Desktop (OneDrive trap)": (("Desktop",), False),
     "asyncio add_signal_handler without try/except": ((".add_signal_handler",), False),
     "subprocess text=True without explicit encoding=": (("text",), False),

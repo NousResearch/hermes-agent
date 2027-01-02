@@ -129,7 +129,7 @@ def test_roster_includes_live_top_level_child_tasks_in_start_order(roster):
     assert entry["subagents"] == 2
     assert entry.get("tasks") == [
         {"subagent_id": "c-early", "goal": "Audit 14 screens", "status": "running", "started_at": 100.0},
-        {"subagent_id": "c-late", "goal": "Verify dark contrast", "status": "queued", "started_at": 200.0},
+        {"subagent_id": "c-late", "goal": "Verify dark contrast", "status": "queued", "started_at": None},
     ]
     assert "Grandchild internal step" not in json.dumps(entry)
 

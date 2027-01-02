@@ -1,4 +1,4 @@
-import { forgetSessionOwnerHintsForSession, getSessionOwnerHint } from '@/store/session'
+import { forgetSessionOwnerHintsForSession, getSessionOwnerHint, rememberOpenedCopy } from '@/store/session'
 import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
 
 import { cachedSessionRow } from './utils'
@@ -15,8 +15,19 @@ import { cachedSessionRow } from './utils'
  * (#97809). No row at all keeps it: hidden sessions (Bot Chat, plugin opens) never get a sidebar
  * row, and for them the hint is the only owner record (sdk openSession). Dropping it sent a remote
  * bot's resume to the local primary.
+ *
+ * An explicitly captured owner needs no hint: it becomes the only one remembered.
  */
-export function rememberedOwnerForResume(storedSessionId: string): SessionOwnerRoute | undefined {
+export function rememberedOwnerForResume(
+  storedSessionId: string,
+  capturedOwner?: SessionOwnerRoute
+): SessionOwnerRoute | undefined {
+  if (capturedOwner) {
+    rememberOpenedCopy(storedSessionId, capturedOwner)
+
+    return undefined
+  }
+
   const hint = getSessionOwnerHint(storedSessionId)
 
   if (!hint) {

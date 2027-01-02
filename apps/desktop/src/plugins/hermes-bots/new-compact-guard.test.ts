@@ -44,11 +44,20 @@ vi.mock('./shared', () => ({ getPluginCtx: () => null }))
 
 const { isCanonicalChatOnScreen } = await import('./canonical-chat')
 
-function bot(canonical: null | { id?: string; resolved_id?: string }): RosterRow {
+function bot(canonical: RosterRow['canonical_session']): RosterRow {
   return { canonical_session: canonical, name: 'ops' } as RosterRow
 }
 
 describe('isCanonicalChatOnScreen', () => {
+  it('knows the forever-chat by an id it had before an older version split it (#172337)', () => {
+    const split = bot({ earlier_ids: ['root-1', 'middle-2'], id: 'tip-9', resolved_id: 'tip-9' })
+
+    expect(['root-1', 'middle-2', 'tip-9'].map(id => isCanonicalChatOnScreen(split, id))).toEqual([true, true, true])
+    expect(isCanonicalChatOnScreen(split, 'scratch')).toBe(false)
+    // An older gateway names no earlier ids.
+    expect(isCanonicalChatOnScreen(bot({ id: 'root-1', resolved_id: 'tip-9' }), 'root-1')).toBe(true)
+  })
+
   it('declines when the bot has no registry row yet', () => {
     expect(isCanonicalChatOnScreen(bot(null), 'anything')).toBe(false)
   })

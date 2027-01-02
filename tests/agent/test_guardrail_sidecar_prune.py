@@ -4,6 +4,7 @@ sidecars too: Converse replays ``bedrock_content_blocks`` / ``anthropic_content_
 
 from __future__ import annotations
 
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import copy
 import json
 import sys
@@ -24,7 +25,6 @@ class _HistoryAgent:
     _strip_think_blocks = staticmethod(lambda text: text)
     _needs_thinking_reasoning_pad = staticmethod(lambda: False)
     _split_responses_tool_id = staticmethod(lambda value: (value, None))
-    _deterministic_call_id = staticmethod(lambda name, args, index: f"call-{index}")
     _derive_responses_function_call_id = staticmethod(lambda value, response_item_id=None: value)
 
 
@@ -79,7 +79,7 @@ def _run_round(monkeypatch, message):
             messages=[], conversation_history=[], api_call_count=1, effective_task_id="t", user_message="go",
             system_message="", active_system_prompt="", compression_attempts=0, max_compression_attempts=1,
             final_response=None, failed=False, _turn_exit_reason=None, truncated_tool_call_retries=0,
-            current_turn_user_idx=0,
+            current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
         )
     return staged["row"]
 

@@ -106,6 +106,8 @@ export interface StatusbarItem {
   label?: ReactNode
   detail?: ReactNode
   icon?: ReactNode
+  /** The icon of the labelled row, for a readout that has none on the bar. */
+  rowIcon?: ReactNode
   className?: string
   disabled?: boolean
   hidden?: boolean
@@ -156,7 +158,7 @@ export function StatusbarControls({ className, leftItems = [], items = [], sideb
     return (
       <div className="flex max-h-[min(32rem,60dvh)] flex-col gap-1 overflow-y-auto" data-slot="sidebar-status">
         {[...leftItems, ...items].filter(item => !item.hidden).map((item, index) => (
-          <div className="flex min-h-8 shrink-0 [&>button]:min-h-8 [&>button]:w-full [&>button]:rounded-md [&>button]:text-xs [&>button>span.truncate]:flex-1 [&>div>span.truncate]:flex-1 [&>a]:min-h-8 [&>a]:w-full" key={`${item.id}:${index}`}>
+          <div className="flex min-h-8 shrink-0 empty:hidden [&>button]:min-h-8 [&>button]:w-full [&>button]:rounded-md [&>button]:text-xs [&>button>span.truncate]:flex-1 [&>div>span.truncate]:flex-1 [&>div]:min-h-8 [&>div]:w-full [&>a]:min-h-8 [&>a]:w-full" key={`${item.id}:${index}`}>
             <StatusbarItemView item={sidebarStatusItem(item)} navigate={navigate} />
           </div>
         ))}
@@ -203,6 +205,7 @@ function sidebarStatusItem(item: StatusbarItem): StatusbarItem {
   return {
     ...item,
     className: cn(item.className, '!w-full !justify-start !px-2'),
+    icon: item.icon ?? item.rowIcon,
     label: name ? (
       <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
         <span className="truncate">{name}</span>

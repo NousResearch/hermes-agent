@@ -123,6 +123,7 @@ function Harness({
       if (storedSessionId && runtimeSessionId) {
         await hydrateStoredSessionTranscript({
           attempts,
+          cachedMessages: () => cache.sessionStateByRuntimeIdRef.current.get(runtimeSessionId)?.messages,
           storedSessionId,
           runtimeSessionId,
           storedProfile: 'default',
@@ -668,4 +669,36 @@ it('does not let an older finalizer retire the newest refresh observation', asyn
   })
   expect(getLatestSessionMessages).toHaveBeenCalledTimes(3)
   expect(screen.getByTestId('runtime').textContent).toContain(FINAL)
+})
+
+it('adds the prompt another agent sent to a chat that is off screen when its reply finishes', async () => {
+  setActiveSessionId('other-runtime')
+  setSelectedStoredSessionId('other-stored')
+  render(<Harness fallback tile />)
+  // Opened before, then left: no tab holds it, so the published state keeps no rows.
+  void act(() => cache.updateSessionState(RUNTIME, state => ({ ...state, messages: toChatMessages(history.slice(0, 2)) }), STORED))
+  const stored = deferredHistory()
+  vi.mocked(getLatestSessionMessages).mockReturnValueOnce(stored.promise)
+
+  send('message.start', { turn_id: 'dm-turn' })
+  send('message.delta', { text: 'PONG' })
+  send('message.complete', {
+    text: 'PONG',
+    usage: { calls: 1, input: 1, output: 1, total: 2 },
+    persisted_turn: { row_ids: [3, 4], user_row_id: 3, user_row_ids: [3], final_assistant_row_id: 4, complete: true }
+  })
+  expect($sessionStates.get()[RUNTIME].messages).toEqual([])
+  await act(async () => {
+    stored.resolve({
+      session_id: STORED,
+      messages: [
+        ...history.slice(0, 2),
+        { id: 3, role: 'user', content: 'Message from 🤖 asker (@asker): ping', display_kind: 'internal_notification', timestamp: 3 },
+        { id: 4, role: 'assistant', content: 'PONG', timestamp: 4 }
+      ]
+    })
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  expect(cache.sessionStateByRuntimeIdRef.current.get(RUNTIME)?.messages.map(message => message.rowId)).toEqual([1, 2, 3, 4])
 })

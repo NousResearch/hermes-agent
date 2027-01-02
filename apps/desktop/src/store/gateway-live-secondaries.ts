@@ -17,3 +17,15 @@ export function liveSecondaryConnectionIds(): Set<string> {
 export function liveSecondaryGatewayScopes(): Set<string> {
   return new Set([...gatewayState().secondaries.values()].filter(e => isOpen(e.gateway)).map(e => e.scope))
 }
+
+/** How this window's agents on a saved machine stand with its login. */
+export function machineLoginUse(connectionId: string): 'idle' | 'refused' | 'working' {
+  const { reauthFailures, secondaries } = gatewayState()
+  const entries = [...secondaries.values()].filter(entry => entry.connectionId === connectionId)
+
+  if (entries.some(entry => reauthFailures.has(entry.scope))) {
+    return 'refused'
+  }
+
+  return entries.some(entry => isOpen(entry.gateway)) ? 'working' : 'idle'
+}

@@ -39,7 +39,7 @@ import {
   goalIsDismissable
 } from './goal-display-state'
 import { GoalDetailsDialog } from './session-control-goal-details'
-import type { ConfirmState } from './session-control-utils'
+import { type ConfirmState, controlFailureMessage } from './session-control-utils'
 
 interface GoalSectionProps {
   /** The chat's owner key: Edit goal / Add criterion open under it, in a host above this card. */
@@ -201,9 +201,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
 
         return true
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        const failure = ctrl.actionFailed(msg)
-        onFeedback(failure, null)
+        onFeedback(controlFailureMessage(ctrl, err), null)
 
         return false
       }

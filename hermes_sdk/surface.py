@@ -95,7 +95,7 @@ class SystemPromptSection:
 
     id: str
     content: PromptContent
-    max_chars: int
+    max_chars: int | None
 
 
 @dataclass(frozen=True, slots=True)

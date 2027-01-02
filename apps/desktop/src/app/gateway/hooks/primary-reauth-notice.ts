@@ -1,11 +1,13 @@
-import { isGatewayReauthRequired } from '@hermes/shared'
+import { errorMessageOf, isGatewayReauthRequired } from '@hermes/shared'
 
 import { translateNow } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { type CloudSignInRequiredError, offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { $desktopBoot, completeDesktopBoot, failDesktopBoot } from '@/store/boot'
+import { signedOutTitle } from '@/store/connection-names'
 import { activeGateway, isActivePrimary } from '@/store/gateway'
 import { notify, RECOVERY_ACTIONS } from '@/store/notifications'
+import { $connection } from '@/store/session'
 
 export interface PrimaryReauthState {
   clear: () => void
@@ -87,7 +89,7 @@ export function createPrimaryReauthState(options: {
       cause = err
 
       if (!notified) {
-        error = err instanceof Error ? err.message : String(err)
+        error = errorMessageOf(err)
         sync()
         notified = true
         notifyPrimaryReauth(error, () => error ?? '')
@@ -118,7 +120,7 @@ export function notifyPrimaryReauth(detail: string, currentError: () => string):
 
   notify({
     kind: 'error',
-    title: translateNow('boot.errors.gatewaySignInRequired'),
+    title: signedOutTitle(foreground ? $connection.get()?.connectionId : null),
     message: translateNow('boot.errors.gatewaySignInRequiredDetail'),
     detail,
     action: foreground

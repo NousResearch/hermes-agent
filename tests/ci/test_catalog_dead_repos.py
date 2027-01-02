@@ -68,3 +68,22 @@ def test_anonymous_remote_failures(monkeypatch, tmp_path, host, error, gone):
     else:
         with pytest.raises(dead_repos.LookupFailed):
             dead_repos.check_other_host(entry)
+
+
+def test_agents_are_delisted_and_bundled_ones_are_never_looked_up(tmp_path, monkeypatch, capsys):
+    plugins, agents = tmp_path / "plugin-catalog", tmp_path / "agent-catalog"
+    for folder in (plugins, agents):
+        folder.mkdir()
+        _catalog(folder)
+    for name, tier in (("desk", "official"), ("paper", "community")):
+        (agents / f"{name}.yaml").write_text(f"name: {name}\ntier: {tier}\nbundled: true\n", encoding="utf-8")
+    monkeypatch.setenv("GH_TOKEN", "x")
+    monkeypatch.setattr(dead_repos, "github_fetch", lambda token: _fetch())
+    report = tmp_path / "body.md"
+    argv = ["--catalog", str(plugins), "--catalog", str(agents), "--delete", "--report", str(report)]
+    assert dead_repos.main(argv) == 0
+    for folder in (plugins, agents):
+        left = {path.stem for path in folder.glob("*.yaml")}
+        assert left == {"live", "old-name", "removed"} | ({"desk", "paper"} if folder == agents else set())
+    text = report.read_text(encoding="utf-8")
+    assert "`agent-catalog/gone`" in text and "`plugin-catalog/gone`" in text

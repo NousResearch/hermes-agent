@@ -20,7 +20,7 @@ function GroupChats() {
 }
 
 // What the room read could not reach: null for a one-profile read, else the unread profiles.
-const coverage = vi.hoisted(() => ({ unread: null as null | string[] }))
+const coverage = vi.hoisted(() => ({ unread: null as null | string[], elsewhere: [] as GroupRegistry.GatewayGroupRoom[] }))
 
 vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => {
   const rooms = vi.fn((): GroupRegistry.GatewayGroupRoom[] => [])
@@ -28,7 +28,8 @@ vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => {
   return {
     ...await original<typeof GroupRegistry>(),
     useGatewayGroupRoomRead: () => ({ rooms: rooms(), unreadProfiles: coverage.unread }),
-    useGatewayGroupRooms: rooms
+    useGatewayGroupRooms: rooms,
+    useOtherMachineRooms: () => coverage.elsewhere
   }
 })
 vi.mock('@/plugins/hermes-bots/group-chat-view', () => ({ openGroupChat: vi.fn() }))
@@ -258,6 +259,24 @@ describe('rooms seen under an agent that was active earlier', () => {
     show('ops', [], view)
     expect(listed()).toBe('none')
   })
+})
+
+it('lists another machine’s chats with its name, offline ones too, and opens each on its own machine (#156639)', () => {
+  const studio = (roomId: string, name: string, offline: boolean) => ({
+    binding: { connectionId: 'studio', profile: 'default', roomId, roomName: name }, key: `canonical:studio:default:${roomId}`,
+    name, members: [], updatedAt: 0, room: { room_id: roomId, name, members: [] }, sourceLabel: 'Studio PC', offline
+  })
+  vi.mocked(useGatewayGroupRooms).mockReturnValue([])
+  coverage.elsewhere = [studio('r1', 'Six agents', false), studio('r2', 'Night shift', true)]
+  render(<RootTooltipProvider><GroupChats /></RootTooltipProvider>)
+  coverage.elsewhere = []
+
+  const row = screen.getByRole('button', { name: 'Six agents' })
+  expect(row.textContent).toContain('Studio PC')
+  expect(row.textContent).not.toContain('offline')
+  expect(screen.getByRole('button', { name: 'Night shift' }).textContent).toContain('Studio PC · offline')
+  fireEvent.click(row)
+  expect(openGroupChat).toHaveBeenLastCalledWith('canonical:studio:default:r1', 'key')
 })
 
 it('marks canonical group timestamps in the hover-swapped meta slot beside the action button', () => {

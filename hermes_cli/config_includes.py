@@ -11,6 +11,7 @@ partial policy is not a safe fallback.
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ from typing import Any, Optional
 
 from hermes_cli.config_env_refs import _env_ref_lookup
 from hermes_cli.config_model_section import _normalize_root_model_keys
+from hermes_cli.config_read_errors import EmptyConfigRead
 from hermes_constants import get_hermes_home
 from utils import fast_safe_load, file_signature
 
@@ -33,15 +35,37 @@ class ConfigIncludeError(ValueError):
     """An include could not be read; a partial policy is not a safe fallback."""
 
 
+class RootDocument(dict):
+    """A replacement from the raw YAML editor, never a merged settings snapshot."""
+
+
 class IncludedConfig(dict):
     """Keep the dependencies of this particular read, not the latest read of the same path."""
 
     def __init__(self, data: dict[str, Any], signatures: IncludeSignatures):
         super().__init__(data)
         self.signatures = signatures
+        # An older reader can save after a rotation. Keep fingerprints from its
+        # own read, even if .copy() is called after editing a shared list.
+        self.credential_marks = data.credential_marks if isinstance(data, IncludedConfig) else _credential_marks(data)
 
     def copy(self) -> IncludedConfig:
         return IncludedConfig(self, self.signatures)
+
+
+class _EmptyIncludedConfig(IncludedConfig, EmptyConfigRead):
+    """An include-only first run must guard both new root settings and dependency changes."""
+
+    def copy(self) -> _EmptyIncludedConfig:
+        result = _EmptyIncludedConfig(self, self.signatures)
+        result._empty = self._empty
+        return result
+
+
+def mark_loaded(data: dict[str, Any], signatures: IncludeSignatures, *, empty: bool) -> dict[str, Any]:
+    if not signatures:
+        return EmptyConfigRead(data) if empty else data
+    return _EmptyIncludedConfig(data, signatures) if empty else IncludedConfig(data, signatures)
 
 
 def _expand_path_ref(match: re.Match) -> str:
@@ -128,11 +152,18 @@ def merge_config_includes(
             include_config = read_config_yaml(include_path)
         except Exception as e:
             raise ConfigIncludeError(f"Invalid config include {include_path}") from e
-        include_merged, include_sig = merge_config_includes(include_path, include_config, seen=seen)
+        try:
+            include_merged, include_sig = merge_config_includes(include_path, include_config, seen=seen)
+        except RecursionError as exc:
+            raise ConfigIncludeError("Config include nesting is too deep") from exc
         signatures.extend(include_sig)
         # Resolve aliases within a layer: a lower layer's model.default must
         # not win over the declaring file's model.name.
         merged = _deep_merge(merged, _normalize_root_model_keys(include_merged))
+        # An inherited shorthand must survive a context-only override. A string
+        # in the declaring file still replaces the whole block, including provider.
+        if isinstance(merged.get("model"), str) and merged["model"]:
+            merged["model"] = {"default": merged["model"]}
     own = _normalize_root_model_keys(without_include_keys(config))
     return _deep_merge(merged, own), tuple(signatures)
 
@@ -182,14 +213,22 @@ def check_include_snapshot(source: dict[str, Any], current: Optional[IncludeSign
 
 
 def includes_for_save(
-    config_path: Path, raw: dict[str, Any], source: dict[str, Any],
+    config_path: Path, raw: dict[str, Any], source: dict[str, Any], *, merge_existing: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Recover the raw directives and the canonical, unexpanded values they contribute."""
     from hermes_cli.config import _canonicalize_config
 
+    if isinstance(source, RootDocument):
+        raw = source  # The editor owns the directives, including their removal.
     declarations = {key: raw[key] for key in CONFIG_INCLUDE_KEYS if key in raw}
     included, signatures = merge_config_includes(config_path, declarations)
     check_include_snapshot(source, signatures)
+    # Full reads without includes must remain ordinary dicts. A new dependency
+    # must not turn their old defaults into overrides. Raw editors carry the
+    # declarations; a partial merge doesn't write a full defaulted snapshot.
+    if (signatures and not merge_existing and not isinstance(source, IncludedConfig)
+            and not all(source.get(key) == value for key, value in declarations.items())):
+        raise ConfigIncludeError("Config include changed since load; reload before saving")
     return declarations, _canonicalize_config(included) if included else included
 
 
@@ -264,16 +303,16 @@ def strip_included_config_values(
     omitted = object()
 
     def strip(value: Any, baseline: Any, path: tuple[str, ...]) -> Any:
-        if path in preserve_keys:
-            return copy.deepcopy(value)
-        if isinstance(value, dict):
+        if isinstance(value, dict) and value:
             baseline_dict = baseline if isinstance(baseline, dict) else {}
             out = {}
             for key, child in value.items():
                 stripped = strip(child, baseline_dict.get(key, omitted), path + (key,))
                 if stripped is not omitted:
                     out[key] = stripped
-            return out if out else omitted
+            return out if out or path in preserve_keys else omitted
+        if path in preserve_keys:
+            return copy.deepcopy(value)
         return omitted if baseline is not omitted and value == baseline else copy.deepcopy(value)
 
     result = {}
@@ -282,6 +321,99 @@ def strip_included_config_values(
         if stripped is not omitted:
             result[key] = stripped
     return result
+
+
+def _credential_marks(data: dict) -> frozenset[bytes]:
+    """Compare credential values across list edits without retaining another plaintext copy."""
+    from hermes_cli.config import _is_secret_config_key
+    from hermes_cli.config_env_refs import _ENV_REF_RE
+
+    def marks(value, key=""):
+        if isinstance(value, dict):
+            for field, child in value.items():
+                yield from marks(child, str(field))
+        elif isinstance(value, list):
+            for child in value:
+                yield from marks(child, key)
+        elif isinstance(value, str) and value.strip() and _is_secret_config_key(key):
+            if not _ENV_REF_RE.fullmatch(value.strip()):
+                yield hashlib.blake2b(value.strip().encode("utf-8"), digest_size=16).digest()
+
+    return frozenset(marks(data))
+
+
+def check_cli_routes(path: Path, saved: dict) -> None:
+    """CLI edits write raw keys, bypassing save_config and its route check."""
+    if not any(key in saved for key in CONFIG_INCLUDE_KEYS):
+        return
+    from hermes_cli.config import _canonicalize_config, require_readable_config_before_write
+
+    raw = require_readable_config_before_write(path)
+    _, included = includes_for_save(path, saved, saved, merge_existing=True)
+    if included:
+        if iter_include_values(saved) != iter_include_values(raw):
+            raw = {}  # A new include layer, as in a full document replacement.
+        _check_inherited_routes(_canonicalize_config(saved), _canonicalize_config(raw), included)
+
+
+def _check_inherited_routes(saved: dict, raw: dict, included: dict) -> None:
+    """A field the form dropped can return from a lower layer on reload."""
+    from hermes_cli.config import _deep_merge
+    from hermes_cli.config_route_guard import drop_carried_route_state
+
+    before = _deep_merge(included, raw)
+    after = _deep_merge(included, saved)
+    # Replacing shorthand with a mapping (e.g. a context-only form edit)
+    # must not activate a different route hidden by the scalar override.
+    if isinstance(before.get("model"), str) and isinstance(saved.get("model"), dict):
+        if set(after["model"]) - set(saved["model"]) - {"default"}:
+            raise ConfigIncludeError("Expanding model would restore hidden settings. Edit the source file.")
+
+    def check(old, new, authored):
+        if not isinstance(new, dict):
+            return
+        guarded = new.copy()
+        drop_carried_route_state(old, guarded, after)
+        # Guard the *inherited* part only. A raw edit can pin a proxy and
+        # its key reference even when they equal the child file's values.
+        own = authored if isinstance(authored, dict) else {}
+        missing = object()
+        for field, value in new.items():
+            if guarded.get(field, missing) != value and own.get(field, missing) != value:
+                raise ConfigIncludeError("Route change would carry inherited settings. Edit the source file.")
+
+    for key in ("model", "delegation"):
+        if isinstance(included.get(key), dict):
+            check(before.get(key), after.get(key), saved.get(key))
+    tasks = included.get("auxiliary")
+    old, new = before.get("auxiliary"), after.get("auxiliary")
+    authored = saved.get("auxiliary")
+    if isinstance(tasks, dict) and isinstance(old, dict) and isinstance(new, dict):
+        for task in tasks:
+            check(old.get(task), new.get(task), authored.get(task) if isinstance(authored, dict) else None)
+
+
+def refuse_inherited_credentials(saved: dict, raw: dict, included: dict, source: dict) -> None:
+    """A changed list can lose a template when a route is both moved and renamed.
+
+    Inspect what would actually be serialized, after template restoration and stripping.
+    Check literal keys, current expansions and the values seen by this reader.
+    """
+    from hermes_cli.config_env_refs import _expand_env_vars
+
+    # A raw edit replaces the document. Check its overrides against the new
+    # include layer, never a combination of the previous root and new files.
+    _check_inherited_routes(saved, {} if isinstance(source, RootDocument) else raw, included)
+    pending = _credential_marks(saved) - _credential_marks(raw)
+    if not pending:
+        return
+    inherited = _credential_marks(included) | _credential_marks(_expand_env_vars(included))
+    if isinstance(source, IncludedConfig):
+        inherited |= source.credential_marks
+    if pending & inherited:
+        raise ConfigIncludeError(
+            "Cannot copy a loaded credential into config.yaml with includes. Use the source or an environment reference."
+        )
 
 
 def strip_for_save(

@@ -637,17 +637,18 @@ export async function repoProgramEnv(
 
     const [filters, disabled] = planned
 
+    // An automatic read never writes the index. The rail polls while the agent may be running
+    // `git add` or `git commit` in the same repository, and a refresh holds index.lock, so that
+    // command fails with "Unable to create '.git/index.lock': File exists". `status` honours
+    // GIT_OPTIONAL_LOCKS; `diff` ignores it and needs diff.autoRefreshIndex. With filters emptied a
+    // refresh would also hash raw bytes, and a file only the clean filter changes would read clean.
+    base.GIT_OPTIONAL_LOCKS = '0'
+
     const pins: Array<[string, string]> = [
       ...filters.map((key): [string, string] => [key, '']),
-      ...disabled.map((key): [string, string] => [key, 'false'])
+      ...disabled.map((key): [string, string] => [key, 'false']),
+      ['diff.autoRefreshIndex', 'false']
     ]
-
-    if (filters.length > 0) {
-      // With the filters emptied a stat refresh hashes raw bytes: the read must not write that back
-      // to the index, or a file only the clean filter changes would read clean to the user.
-      base.GIT_OPTIONAL_LOCKS = '0'
-      pins.push(['diff.autoRefreshIndex', 'false'])
-    }
 
     pins.forEach(([key, value], index) => {
       base[`GIT_CONFIG_KEY_${index}`] = key

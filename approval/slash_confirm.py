@@ -21,6 +21,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Literal, Optional, Sequence
 
 from agent.i18n import DEFAULT_LANGUAGE, t
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,9 @@ async def resolve(session_key: str, confirm_id: str, choice: str,
         return None
     try:
         result = await handler(choice)
+    except ConfigBackendUnavailable:  # a SystemExit: from a button press it would end the adapter's reader and the loop
+        logger.exception("Slash-confirm handler for /%s: config backend unavailable", command)
+        return "❌ Error handling confirmation: the configuration could not be loaded. Please try again later."
     except Exception as exc:
         logger.error("Slash-confirm handler for /%s raised: %s", command, exc, exc_info=True)
         return f"❌ Error handling confirmation: {exc}"

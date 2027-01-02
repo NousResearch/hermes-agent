@@ -3445,7 +3445,7 @@ Domain rules support:
 
 Shared files contain one domain rule per line (blank lines and `#` comments are ignored). Missing or unreadable files log a warning but don't disable other web tools.
 
-The policy is cached for 30 seconds, so config changes take effect quickly without restart.
+The policy is cached for 30 seconds, so config changes take effect quickly without restart. If an edit leaves `config.yaml` or this section unreadable (broken YAML, or text where a list belongs), a running Hermes process logs a warning and keeps the rules it read last until the file is fixed. A process that has not read a valid policy for the profile yet, for example one started with the broken file, logs the warning and blocks nothing. When a managed `config.yaml` cannot be read, its rules read last are kept the same way, or none if there are none, and your own rules still apply.
 
 ## Smart Approvals
 

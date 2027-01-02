@@ -169,7 +169,9 @@ sudo chmod 0644 /etc/hermes/config.yaml /etc/hermes/.env
 
 Changes take effect on the next Hermes start (a malformed managed file is logged
 loudly and ignored — it never blocks startup, but the admin should check
-`hermes doctor` to confirm the policy is being applied).
+`hermes doctor` to confirm the policy is being applied). One exception: a running
+process keeps the `security.website_blocklist` rules it read last from that file
+until it can be read again.
 
 ## Security model and limitations (v1)
 

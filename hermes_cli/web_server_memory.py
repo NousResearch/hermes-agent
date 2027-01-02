@@ -165,16 +165,21 @@ def _schema_field_kind(raw: dict[str, Any], choices: list) -> str:
     return "text"
 
 
-def _normalize_memory_provider_schema(name: str, provider: Any) -> list[dict[str, Any]]:
-    raw_schema: list[dict[str, Any]] = []
-    if provider is not None and hasattr(provider, "get_config_schema"):
-        try:
-            raw = provider.get_config_schema()
-            if isinstance(raw, list):
-                raw_schema = [field for field in raw if isinstance(field, dict)]
-        except Exception:
-            _log.warning("Failed to read memory provider schema for %s", name, exc_info=True)
+def _raw_memory_provider_schema(name: str, provider: Any) -> Optional[list[dict[str, Any]]]:
+    """The provider's raw schema list, or None when reading it raised."""
+    if provider is None or not hasattr(provider, "get_config_schema"):
+        return []
+    try:
+        raw = provider.get_config_schema()
+    except Exception:  # health: allow BLE001 -- a provider's get_config_schema() is arbitrary plugin code; its failure must not 500 the listing
+        _log.exception("Failed to read memory provider schema for %s", name)
+        return None
+    if not isinstance(raw, list):
+        return []
+    return [field for field in raw if isinstance(field, dict)]
 
+
+def _normalize_provider_schema_fields(raw_schema: list[dict[str, Any]]) -> list[dict[str, Any]]:
     fields: list[dict[str, Any]] = []
     for raw in raw_schema:
         key = str(raw.get("key") or "").strip()
@@ -200,6 +205,10 @@ def _normalize_memory_provider_schema(name: str, provider: Any) -> list[dict[str
             "_env_key": str(raw.get("env_var") or "") or None,
         })
     return fields
+
+
+def _normalize_memory_provider_schema(name: str, provider: Any) -> list[dict[str, Any]]:
+    return _normalize_provider_schema_fields(_raw_memory_provider_schema(name, provider) or [])
 
 
 def _read_json_file(path: Path) -> dict[str, Any]:
@@ -272,28 +281,55 @@ def _field_default(field: dict[str, Any]) -> Any:
     return default
 
 
-def _field_value(field: dict[str, Any], data: dict[str, Any]) -> Any:
-    if field["kind"] == "secret":
-        return ""
+def _field_raw_value(field: dict[str, Any], data: dict[str, Any]) -> Any:
+    """The stored value, else the environment value; empty when neither is set."""
     value = data.get(field["key"])
     if value in (None, ""):
         value = _env_lookup(field.get("_env_key"))
-    if value in (None, ""):
-        value = _field_default(field)
+    return value
 
+
+def _field_state(field: dict[str, Any], data: dict[str, Any], *, warn: bool = False) -> tuple[Any, bool]:
+    """The display value and validity of one field.
+
+    A boolean whose stored or environment value is not a recognized token displays as the
+    field default but is not valid, so readiness checks treat it as missing rather than as
+    configured input.
+    """
+    if field["kind"] == "secret":
+        return "", bool(_env_lookup(field.get("_env_key")) or data.get(field["key"]))
+    raw = _field_raw_value(field, data)
+    if field["kind"] == "boolean":
+        default = _field_default(field)
+        if raw in (None, ""):
+            return default, True
+        try:
+            return _coerce_bool(raw, default=default), True
+        except ValueError:
+            # A hand-edited or migrated value that is not a recognized boolean reads as the
+            # field default, the same degrade the select branch applies to unknown options.
+            if warn:
+                _log.warning(
+                    "memory provider field %s has an unrecognized boolean value; using default %r",
+                    field.get("key"), default,
+                )
+            return default, False
+    value = _field_default(field) if raw in (None, "") else raw
     if field["kind"] == "select":
         allowed = {opt["value"] for opt in field.get("options", [])}
         value = str(value)
-        return value if value in allowed else str(_field_default(field))
-    if field["kind"] == "boolean":
-        return _coerce_bool(value, default=_coerce_bool(_field_default(field), default=False))
-    return str(value)
+        value = value if value in allowed else str(_field_default(field))
+    else:
+        value = str(value)
+    return value, value not in (None, "")
+
+
+def _field_value(field: dict[str, Any], data: dict[str, Any]) -> Any:
+    return _field_state(field, data)[0]
 
 
 def _field_is_set(field: dict[str, Any], data: dict[str, Any]) -> bool:
-    if field["kind"] == "secret":
-        return bool(_env_lookup(field.get("_env_key")) or data.get(field["key"]))
-    return _field_value(field, data) not in (None, "")
+    return _field_state(field, data, warn=True)[1]
 
 
 def _field_visible(
@@ -311,9 +347,12 @@ def _field_visible(
     return True
 
 
-def _memory_provider_is_configured(name: str, provider: Any) -> bool:
+def _memory_provider_is_configured(
+    name: str, provider: Any, fields: Optional[list[dict[str, Any]]] = None
+) -> bool:
     data = _read_memory_provider_existing_values(name)
-    fields = _normalize_memory_provider_schema(name, provider)
+    if fields is None:
+        fields = _normalize_memory_provider_schema(name, provider)
     fields_by_key = {field["key"]: field for field in fields}
     return all(
         _field_is_set(field, data)
@@ -351,8 +390,18 @@ def _evaluated_status_row(row: dict[str, Any]) -> dict[str, Any]:
     name, missing = row["name"], row["missing"]
     provider = None if missing else _load_memory_provider(name)
     setup = _memory_provider_setup_info(name)
-    configured = False if missing else _memory_provider_is_configured(name, provider)
-    schema_fields = [] if missing else _normalize_memory_provider_schema(name, provider)
+    try:
+        raw_schema = [] if missing else _raw_memory_provider_schema(name, provider)
+        schema_fields = _normalize_provider_schema_fields(raw_schema or [])
+        # A schema that failed to load is not an empty schema: readiness is unknown, not ready.
+        configured = (
+            False if missing or raw_schema is None
+            else _memory_provider_is_configured(name, provider, schema_fields)
+        )
+    except Exception:  # health: allow BLE001 -- one provider's bad stored value or provider code must not 500 the whole listing; the traceback is logged
+        # One provider's bad stored value or broken schema must not 500 the whole listing.
+        _log.exception("memory provider %s readiness evaluation failed", name)
+        configured, schema_fields = False, []
     return {
         "name": name,
         "description": row["description"],

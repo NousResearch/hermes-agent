@@ -109,14 +109,14 @@ const validFeeds = () => ({
   'plugin-catalog.json': { source_commit: 'c'.repeat(40), entries: plugins.map(({ name, repo, sha }) => ({ name, repo, sha })), removed: [{ name: 'gone' }] },
   'plugin-stars.json': { fetched_at: fetchedAt, stars: { 'acme/alpha': 3 } },
   'agents.json': [
-    { ...desk(), requiresHermes: '', avatarPath: '/docs/api/agent-art/desk.webp' },
+    { ...desk(), manifestVersion: 2, requiresHermes: '', avatarPath: '/docs/api/agent-art/desk.webp' },
     { ...remote, bundled: false, avatarPath: '', plugins: [] },
   ],
   'agents-meta.json': {
     generatedAt: fetchedAt, total: 2, byTier: { official: 1, verified: 0, community: 1 },
     byCategory: { work: 1, research: 1 }, removedCount: 0,
   },
-  'agent-catalog.json': { generated_at: fetchedAt, entries: [{ ...desk(), requires_hermes: '' }, { ...remote }], removed: [] },
+  'agent-catalog.json': { generated_at: fetchedAt, entries: [{ ...desk(), manifest_version: 2, requires_hermes: '' }, { ...remote }], removed: [] },
   'automation-blueprints-index.json': [{ key: 'digest', title: 'Digest', command: '/jobs add digest', appUrl: 'hermes://x' }],
   'model-catalog.json': { version: 1, providers: { openrouter: { models: [{ id: 'org/model' }] } } },
   'revoked-skills.json': JSON.parse(readFileSync(shippedRevocations, 'utf8')),
@@ -174,6 +174,7 @@ const corruptions = {
   'mismatched agent counts': (f) => { f['agents-meta.json'].byCategory.work = 0; },
   'an agent without its matching pin': (f) => { f['agent-catalog.json'].entries[1].sha = 'e'.repeat(40); },
   'missing preview text': (f) => { delete f['agent-catalog.json'].entries[0].title; },
+  'a different format version': (f) => { f['agents.json'][0].manifestVersion = 3; },
   'a different version requirement': (f) => { f['agents.json'][0].requiresHermes = '>=2'; },
   'an inline credential instead of a reference': (f) => {
     f['agents.json'][0].mcpServers = [{ name: 'chat', headers: { Authorization: 'not a reference' } }];

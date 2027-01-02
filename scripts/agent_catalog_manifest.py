@@ -14,6 +14,8 @@ from ruamel.yaml import YAML, YAMLError
 
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+# Twin of hermes_cli/distribution_manifest.py. Absent means 1.
+SUPPORTED_MANIFEST_VERSION = 1
 BUNDLED_KEYS = {
     "name",
     "title",
@@ -27,6 +29,7 @@ BUNDLED_KEYS = {
 }
 _SETUP = ("connectors", "plugins", "env_requires", "mcp_servers")
 _DISTRIBUTION = {
+    "manifest_version",
     "name",
     "version",
     "description",
@@ -95,6 +98,19 @@ def _only(row: dict, allowed: set[str], label: str) -> None:
         raise ValueError(
             f"{label}: unexpected field(s): {', '.join(sorted(map(str, unexpected)))}"
         )
+
+
+def check_manifest_version(data: dict, label: str) -> int:
+    """Admission takes only a format this checkout reads."""
+    version = data.get("manifest_version", 1)
+    if type(version) is not int or version < 1:
+        raise ValueError(f"{label}manifest_version must be a positive integer")
+    if version > SUPPORTED_MANIFEST_VERSION:
+        raise ValueError(
+            f"{label}manifest_version {version} is not supported "
+            f"(this checkout reads up to {SUPPORTED_MANIFEST_VERSION})"
+        )
+    return version
 
 
 def _text(row: dict, field: str, label: str) -> str:
@@ -269,12 +285,19 @@ def _routines(bundle: Path, market: dict, playbooks: list[dict]) -> list[dict]:
 
 def distribution_preview(bundle: Path, listing: dict) -> dict:
     """Expand a thin, official listing, after the caller checks the tree for links."""
-    _only(listing, BUNDLED_KEYS, "bundled listing (move behavior to distribution.yaml)")
+    _only(
+        listing,
+        BUNDLED_KEYS | {"manifest_version"},
+        "bundled listing (move behavior to distribution.yaml)",
+    )
     if (bundle / "agent.yaml").exists():
         raise ValueError("remove agent.yaml when using distribution.yaml")
     if (bundle / "plugins").exists():
         raise ValueError("declare plugins in distribution.yaml, do not vendor plugins/")
     manifest = load_yaml(bundle / "distribution.yaml")
+    version = 1
+    if isinstance(manifest, dict):
+        version = check_manifest_version(manifest, "distribution.yaml ")
     if not isinstance(manifest, dict) or not isinstance(
         manifest.get("marketplace"), dict
     ):
@@ -294,6 +317,7 @@ def distribution_preview(bundle: Path, listing: dict) -> dict:
     playbooks = _playbooks(bundle, market)
     return {
         **listing,
+        **({"manifest_version": version} if version != 1 else {}),
         **market,
         **{key: manifest.get(key, []) for key in _SETUP},
         "requires_hermes": manifest.get("hermes_requires", ""),

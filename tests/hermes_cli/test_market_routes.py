@@ -166,7 +166,7 @@ def test_a_preview_says_whether_a_new_copys_server_starts_on(
         "envRequires": [],
         "mcpServers": [server],
     }
-    monkeypatch.setattr(agent_catalog, "catalog_entries_payload", lambda: [row])
+    monkeypatch.setattr(agent_catalog, "catalog_entries_payload", lambda **_: [row])
     (daemon.beta / "SOUL.md").touch()
     response = daemon.client.get(
         SETUP, params={"id": "desk"}, headers=daemon.beta_ticket()

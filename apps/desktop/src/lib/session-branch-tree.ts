@@ -119,11 +119,13 @@ export function touchBranchSessionPreview(
   }
 }
 
-// Profile-qualified compression lineage, same key as mergeSessionPage (store/session.ts). The
+// Scope lineage and parent lookups to the connection and profile, as in mergeSessionPage. The
 // backend's `_lineage_root_id` follows compression edges only; /branch and /new children get
 // their own root, so rows sharing a key are one conversation, never a fork.
-const lineageKey = (session: SessionInfo): string =>
-  `${(session.profile ?? '').trim() || 'default'}::${session._lineage_root_id?.trim() || session.id}`
+const sessionKey = (session: SessionInfo, id: string): string =>
+  JSON.stringify([session.connection_id?.trim() || 'local', session.profile?.trim() || 'default', id])
+
+const lineageKey = (session: SessionInfo): string => sessionKey(session, session._lineage_root_id?.trim() || session.id)
 
 /**
  * One row per compression lineage. A stale tip can outlive its rotation in the store (#82290);
@@ -173,30 +175,32 @@ export function flattenSessionsWithBranches(
     return sessions.map(session => ({ session }))
   }
 
-  const byVisibleId = new Map<string, SessionInfo>()
-
-  for (const session of sessions) {
-    byVisibleId.set(session.id, session)
-    const rootId = session._lineage_root_id?.trim()
-
-    if (rootId) {
-      byVisibleId.set(rootId, session)
-    }
-  }
+  const survivorByLineage = new Map(sessions.map(session => [lineageKey(session), session]))
+  const byVisibleId = new Map(survivorByLineage)
 
   // A collapsed stale tip still names its conversation: its /branch children nest under the survivor.
-  const survivorByLineage = new Map(sessions.map(session => [lineageKey(session), session]))
-
   for (const session of input) {
     const survivor = survivorByLineage.get(lineageKey(session))
 
-    if (survivor && !byVisibleId.has(session.id)) {
-      byVisibleId.set(session.id, survivor)
+    if (survivor) {
+      byVisibleId.set(sessionKey(session, session.id), survivor)
     }
   }
 
-  const childrenByParent = new Map<string, SessionInfo[]>()
-  const nestedIds = new Set<string>()
+  // A fork can name a segment no longer listed as a row. Prefer explicit rows and roots over aliases.
+  for (const session of sessions) {
+    for (const id of session._lineage_ids ?? []) {
+      const key = sessionKey(session, id)
+
+      if (!byVisibleId.has(key)) {
+        byVisibleId.set(key, session)
+      }
+    }
+  }
+
+  // After collapse each conversation has one row. Raw session IDs can repeat across profiles.
+  const childrenByParent = new Map<SessionInfo, SessionInfo[]>()
+  const nested = new Set<SessionInfo>()
 
   for (const session of sessions) {
     const parentId = forkParentId(session)
@@ -205,17 +209,17 @@ export function flattenSessionsWithBranches(
       continue
     }
 
-    const parent = byVisibleId.get(parentId)
+    const parent = byVisibleId.get(sessionKey(session, parentId))
 
     // Compression ancestry is not a branch: never nest a row under its own lineage.
-    if (!parent || lineageKey(parent) === lineageKey(session)) {
+    if (!parent || parent === session) {
       continue
     }
 
-    nestedIds.add(session.id)
-    const siblings = childrenByParent.get(parent.id) ?? []
+    nested.add(session)
+    const siblings = childrenByParent.get(parent) ?? []
     siblings.push(session)
-    childrenByParent.set(parent.id, siblings)
+    childrenByParent.set(parent, siblings)
   }
 
   for (const siblings of childrenByParent.values()) {
@@ -226,23 +230,23 @@ export function flattenSessionsWithBranches(
   // whole parent→branches cluster together instead of stranding the parent at
   // its own stale timestamp. Memoized — each subtree is folded at most once.
   // Skipped when preserveOrder is set: the caller already chose positions.
-  const groupRecencyMemo = new Map<string, number>()
+  const groupRecencyMemo = new Map<SessionInfo, number>()
 
   const groupRecency = (session: SessionInfo): number => {
-    const cached = groupRecencyMemo.get(session.id)
+    const cached = groupRecencyMemo.get(session)
 
     if (cached !== undefined) {
       return cached
     }
 
-    groupRecencyMemo.set(session.id, recency(session)) // cycle guard
+    groupRecencyMemo.set(session, recency(session)) // cycle guard
 
-    const max = (childrenByParent.get(session.id) ?? []).reduce(
+    const max = (childrenByParent.get(session) ?? []).reduce(
       (acc, child) => Math.max(acc, groupRecency(child)),
       recency(session)
     )
 
-    groupRecencyMemo.set(session.id, max)
+    groupRecencyMemo.set(session, max)
 
     return max
   }
@@ -251,21 +255,21 @@ export function flattenSessionsWithBranches(
   // `seen` set guards against pathological parent cycles, and the trailing sweep
   // emits anything the walk somehow missed — nothing past the lineage collapse is dropped.
   const out: SidebarSessionEntry[] = []
-  const seen = new Set<string>()
+  const seen = new Set<SessionInfo>()
 
   const emit = (session: SessionInfo, branchStem?: string) => {
-    if (seen.has(session.id)) {
+    if (seen.has(session)) {
       return
     }
 
-    seen.add(session.id)
+    seen.add(session)
     out.push(branchStem ? { branchStem, session } : { session })
 
-    const children = childrenByParent.get(session.id)
+    const children = childrenByParent.get(session)
     children?.forEach((child, index) => emit(child, index === children.length - 1 ? '└─ ' : '├─ '))
   }
 
-  const roots = sessions.filter(session => !nestedIds.has(session.id)).map((session, index) => ({ index, session }))
+  const roots = sessions.filter(session => !nested.has(session)).map((session, index) => ({ index, session }))
 
   if (!options.preserveOrder) {
     roots.sort((a, b) => groupRecency(b.session) - groupRecency(a.session) || a.index - b.index)
@@ -274,7 +278,7 @@ export function flattenSessionsWithBranches(
   roots.forEach(({ session }) => emit(session))
 
   for (const session of sessions) {
-    if (!seen.has(session.id)) {
+    if (!seen.has(session)) {
       out.push({ session })
     }
   }

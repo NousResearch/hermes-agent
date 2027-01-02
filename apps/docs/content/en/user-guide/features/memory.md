@@ -277,6 +277,12 @@ The memory system automatically rejects exact duplicate entries. If you try to a
 
 Memory entries are scanned for injection and exfiltration patterns before being accepted, since they're injected into the system prompt. Content matching threat patterns (prompt injection, credential exfiltration, SSH backdoors) or containing invisible Unicode characters is blocked.
 
+Hermes also scans entries when loading memory at session start and after context compression.
+If the scan excludes an entry from the prompt, Hermes reports the file name, excluded-entry count,
+and matched patterns through its warning notifications. The original file stays unchanged.
+Review flagged entries before editing them: entries use `§` delimiters, so a hand-written file
+without delimiters is one entry, and a match can exclude the entire file from the prompt.
+
 Credentials are not refused, but the agent never reads them back: API keys, tokens, private keys, passwords and keys in URLs, and `NAME=value` secrets are masked in the system prompt and in memory tool replies. The file on disk keeps what was saved. The agent can still edit such an entry by the text it sees, but text that contains a mask is refused, so a mask never replaces the saved value. An agent told to use a key saved in memory cannot see it. Host names, SSH user names, emails and phone numbers stay readable. `security.redact_secrets: false` turns the masking off.
 
 ## Session Search

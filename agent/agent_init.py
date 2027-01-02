@@ -1140,7 +1140,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
                     memory_enabled=agent._memory_enabled,
                     user_profile_enabled=agent._user_profile_enabled,
                 )
-                agent._memory_store.load_from_disk()
+                agent._memory_store.load_from_disk(say=None if getattr(agent, "skip_memory_prompt", False) else agent._emit_startup_warning)
 
     agent._memory_manager = None  # external memory provider plugin (one at a time, alongside built-in)
     if memory_manager is not None and not skip_memory:

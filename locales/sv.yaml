@@ -392,11 +392,11 @@
     "choice_reset": "reset — rensa sessionsåsidosättningen"
     "choice_show": "visa resonemang i svar"
     "choice_hide": "dölj resonemang i svar"
-    "set_global": "\U0001F9E0 ✓ Resonemangsnivåen sattes till `{effort}` (sparad i konfigurationen)\n_(gäller från\
+    "set_global": "\U0001F9E0 ✓ Resonemangsnivån sattes till `{effort}` (sparad i konfigurationen)\n_(gäller från\
       \ nästa meddelande)_"
-    "set_global_save_failed": "\U0001F9E0 ✓ Resonemangsnivåen sattes till `{effort}` (bara för sessionen, det gick\
+    "set_global_save_failed": "\U0001F9E0 ✓ Resonemangsnivån sattes till `{effort}` (bara för sessionen, det gick\
       \ inte att spara konfigurationen)\n_(gäller från nästa meddelande)_"
-    "set_session": "\U0001F9E0 ✓ Resonemangsnivåen sattes till `{effort}` (bara för sessionen — lägg till `--global`\
+    "set_session": "\U0001F9E0 ✓ Resonemangsnivån sattes till `{effort}` (bara för sessionen — lägg till `--global`\
       \ för att spara)\n_(gäller från nästa meddelande)_"
     "quote_label_discord": "-# \U0001F4AD Resonemang"
     "quote_label_md": "> \U0001F4AD **Resonemang:**"
@@ -588,8 +588,8 @@
       \ rapporterades inte, uppskattningsvis ~{recached} cachades på nytt)."
     "cache_miss_children": "Underagenternas cachemissar: {expected} väntade, {surprises} oväntade."
     "cache_miss_none": "Inga cachemissar ännu."
-    "cache_miss_unreported": "Cachemissar: okänt (leverantören rapporterar inte cachäläsningar)."
-    "cache_miss_reply_unreported": "Det senaste svaret rapporterade inga cachäläsningar."
+    "cache_miss_unreported": "Cachemissar: okänt (leverantören rapporterar inte cacheläsningar)."
+    "cache_miss_reply_unreported": "Det senaste svaret rapporterade inga cacheläsningar."
     "cache_miss_cause":
       "compaction": "kontextkomprimering"
       "route_change": "byte av modell eller rutt"
@@ -4611,7 +4611,7 @@
     \ inte mättar dina nycklar."
   "t300": "Gatewaykrokar finns under ~/.hermes/hooks/<name>/ med HOOK.yaml + handler.py — hanteraren måste heta\
     \ `handle`."
-  "t301": "Krokhändelser omfattar gateway:startup, session:start, agent:step och jokerteckenprenumerationer på command:*."
+  "t301": "Händelser för krokar omfattar gateway:startup, session:start, agent:step och jokerteckenprenumerationer på command:*."
   "t302": "Lägg en checklista i ~/.hermes/BOOT.md så kör en gateway:startup-krok den som en engångsagent vid varje\
     \ uppstart."
   "t303": "hermes curator run --dry-run förhandsvisar vad kuratorn skulle arkivera eller konsolidera utan att ändra\

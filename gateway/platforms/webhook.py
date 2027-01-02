@@ -63,6 +63,23 @@ logger = logging.getLogger(__name__)
 # _resolve_request_profile sentinel: /p/<profile>/ names a profile this gateway does not serve (→ 404);
 # distinct from None (no prefix / default).
 _PROFILE_REJECTED = object()
+
+
+def own_profile_name() -> str:
+    """The profile this gateway serves: the identity a delivery carries when the request names no
+    ``/p/<profile>/`` prefix, and the profile a route without ``profile`` is bound to.
+
+    A bare route belongs to the gateway's own profile. Labelling it the literal ``"default"`` meant a
+    gateway serving jsbc-ai created its webhook sessions under the default home while their memory
+    provider stayed bound to jsbc-ai, so every memory hook on those sessions was refused as a
+    profile mismatch and the reply saw the wrong profile's config.
+    """
+    try:
+        from hermes_constants import get_hermes_home, profile_name_for_home
+
+        return profile_name_for_home(get_hermes_home()) or "default"
+    except Exception:  # unresolvable home: keep the historical label rather than fail a delivery
+        return "default"
 _UNPARSEABLE = object()
 
 # ``None`` → aiohttp binds BOTH address families. "0.0.0.0" is IPv4-only (unreachable on IPv6-only
@@ -148,7 +165,7 @@ class _WebhookDeliveryIdentity:
 
     @classmethod
     def from_parts(cls, profile: Optional[str], route: str, delivery_id: str) -> _WebhookDeliveryIdentity:
-        return cls(profile=profile or "default", route=route, delivery_id=delivery_id)
+        return cls(profile=profile or own_profile_name(), route=route, delivery_id=delivery_id)
 
     @property
     def session_chat_id(self) -> str:
@@ -643,11 +660,13 @@ class WebhookAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _route_allows_profile(route_config: dict, request_profile: Optional[str]) -> bool:
-        """Omitting ``profile`` binds a route to default; an explicit null/blank/non-string fails closed."""
-        configured = route_config.get("profile") if "profile" in route_config else "default"
+        """Omitting ``profile`` binds a route to the gateway's own profile; an explicit
+        null/blank/non-string fails closed."""
+        default_profile = own_profile_name()
+        configured = route_config.get("profile") if "profile" in route_config else default_profile
         if not isinstance(configured, str) or not configured.strip():
             return False
-        return configured.strip() == (request_profile or "default")
+        return configured.strip() == (request_profile or default_profile)
 
     @staticmethod
     def _profile_scope(profile: Optional[str]):
@@ -781,7 +800,8 @@ class WebhookAdapter(BasePlatformAdapter):
         if not route_config:
             return route_name, None, profile, _json_error(f"Unknown route: {route_name}", 404)
         if not self._route_allows_profile(route_config, profile):
-            logger.warning("[webhook] Route %s is not authorized for profile %r", route_name, profile or "default")
+            logger.warning("[webhook] Route %s is not authorized for profile %r", route_name,
+                           profile or own_profile_name())
             # Same as unknown-route so profile mismatches can't enumerate route bindings.
             return route_name, None, profile, _json_error(f"Unknown route: {route_name}", 404)
         # Disabled routes stay in the subscriptions file (dashboard can re-enable) but reject events.

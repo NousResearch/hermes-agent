@@ -1,0 +1,18 @@
+name: greenpt
+title: GreenPT
+repo: https://github.com/Green-PT/hermes-greenpt
+sha: d4618775e4b78b66d87da2b7b3a134b4f904d4c9
+description: "GreenPT as a Hermes model provider (`--provider greenpt`): open-weight models through an OpenAI-compatible API, hosted in the EU on renewable energy. Sends each model a thinking level it accepts, lists chat models only, and reads context windows and prices from models.dev. Disclosure — prompts, tool schemas, tool results and GREENPT_API_KEY go to api.greenpt.ai (or GREENPT_BASE_URL), plus a GET /v1/models catalog request with the same key."
+maintainer: Green-PT
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/Green-PT/hermes-greenpt#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - GREENPT_API_KEY

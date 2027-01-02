@@ -13,11 +13,12 @@ import os
 import shlex
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import zipfile
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -375,20 +376,59 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                     logger.error("Refusing unlink+move restore of %s: no verified copy of %s", dst, src)
                     return False
                 tmp.chmod(src.stat().st_mode & widest_mode)
-                dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``
                 # image (see ``_safe_copy_db``) that owns no WAL, so any
                 # ``-wal``/``-shm`` still sitting here describes the database we
-                # just unlinked — an ungracefully killed gateway leaves them
+                # are replacing — an ungracefully killed gateway leaves them
                 # behind, which is exactly when a restore gets run. SQLite
                 # replays that foreign WAL over the restored file on the next
                 # open and the database comes up "malformed" (or silently
                 # resurrects post-snapshot rows). Same reasoning as
                 # ``_EXCLUDED_SUFFIXES``, applied to the restore destination.
-                for _sidecar_suffix in ("-wal", "-shm", "-journal"):
-                    dst.with_name(dst.name + _sidecar_suffix).unlink(missing_ok=True)
-                shutil.move(str(tmp), str(dst))
+                #
+                # Preflight them while the destination is still intact: a
+                # sidecar that is not a regular file (a directory squatting
+                # on the journal path, say) cannot be unlinked, and finding
+                # that out after removing the destination would report a
+                # refused restore with the live file already gone. Regular
+                # stale sidecars are moved aside, not deleted, until the
+                # snapshot is installed, and move back if installing it
+                # fails, so a refused restore keeps the destination and the
+                # WAL rows that exist only in its sidecars.
+                sidecars = [dst.with_name(dst.name + suffix)
+                            for suffix in ("-wal", "-shm", "-journal")]
+                for sidecar in sidecars:
+                    try:
+                        sidecar_mode = sidecar.lstat().st_mode
+                    except FileNotFoundError:
+                        continue
+                    if not (stat.S_ISREG(sidecar_mode) or stat.S_ISLNK(sidecar_mode)):
+                        logger.error(
+                            "Refusing unlink+move restore of %s: %s is not a regular file, "
+                            "so its sidecars cannot be cleared safely. Move it aside and retry.",
+                            dst, sidecar,
+                        )
+                        tmp.unlink(missing_ok=True)
+                        return False
+                moved = []
+                try:
+                    for sidecar in sidecars:
+                        aside = sidecar.with_name(sidecar.name + ".restore-stale")
+                        with suppress(FileNotFoundError):
+                            os.replace(sidecar, aside)
+                            moved.append((aside, sidecar))
+                    os.replace(tmp, dst)
+                except OSError:
+                    for aside, sidecar in moved:
+                        try:
+                            os.replace(aside, sidecar)
+                        except OSError as exc:
+                            logger.error("Could not move %s back to %s: %s", aside, sidecar, exc)
+                    raise
+                for aside, _ in moved:
+                    with suppress(OSError):
+                        aside.unlink()
             return True
         except LiveConnectionError as exc2:
             logger.error(

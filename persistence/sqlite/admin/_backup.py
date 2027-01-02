@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -617,20 +617,60 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
                 except Exception as exc:  # health: allow BLE001 -- any failure stops the publication
                     logger.error("Restore of %s stopped before publication: %s", dst, exc)
                     return False
-            target.unlink(missing_ok=True)
             # Drop the destination's sidecars before installing the
             # snapshot. The staged copy is a checkpointed ``sqlite3.backup()``
             # image that owns no WAL, so any
             # ``-wal``/``-shm`` still sitting here describes the database we
-            # just unlinked: an ungracefully killed gateway leaves them
+            # are replacing: an ungracefully killed gateway leaves them
             # behind, which is exactly when a restore gets run. SQLite
             # replays that foreign WAL over the restored file on the next
             # open and the database comes up "malformed" (or silently
             # resurrects post-snapshot rows). The backup excludes the same
             # sidecars for the same reason.
-            for _sidecar_suffix in ("-wal", "-shm", "-journal"):
-                target.with_name(target.name + _sidecar_suffix).unlink(missing_ok=True)
-            shutil.move(str(tmp), str(target))
+            #
+            # Preflight them first, while the destination is still intact:
+            # a sidecar that is not a regular file (a directory squatting
+            # on the journal path, say) cannot be unlinked, and finding
+            # that out after removing the destination would report a
+            # refused restore with the live file already gone. Regular
+            # stale sidecars are moved aside, not deleted, until the
+            # snapshot is installed: if installing it fails, they move
+            # back, so a refused restore keeps the destination and the
+            # WAL rows that exist only in its sidecars. The destination
+            # itself is only ever replaced atomically, never unlinked
+            # first.
+            sidecars = [target.with_name(target.name + suffix)
+                        for suffix in ("-wal", "-shm", "-journal")]
+            for sidecar in sidecars:
+                try:
+                    sidecar_mode = sidecar.lstat().st_mode
+                except FileNotFoundError:
+                    continue
+                if not (stat.S_ISREG(sidecar_mode) or stat.S_ISLNK(sidecar_mode)):
+                    logger.error(
+                        "Refusing unlink+move restore of %s: %s is not a regular file, "
+                        "so its sidecars cannot be cleared safely. Move it aside and retry.",
+                        dst, sidecar,
+                    )
+                    return False
+            moved = []
+            try:
+                for sidecar in sidecars:
+                    aside = sidecar.with_name(sidecar.name + ".restore-stale")
+                    with suppress(FileNotFoundError):
+                        os.replace(sidecar, aside)
+                        moved.append((aside, sidecar))
+                os.replace(tmp, target)
+            except OSError:
+                for aside, sidecar in moved:
+                    try:
+                        os.replace(aside, sidecar)
+                    except OSError as exc:
+                        logger.error("Could not move %s back to %s: %s", aside, sidecar, exc)
+                raise
+            for aside, _ in moved:
+                with suppress(OSError):
+                    aside.unlink()
         return True
     except LiveConnectionError as exc2:
         logger.error(

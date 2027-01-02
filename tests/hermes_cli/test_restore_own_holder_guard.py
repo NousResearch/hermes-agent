@@ -176,3 +176,20 @@ def test_update_autorestore_still_works_without_holder(tmp_path):
     assert update_cmd._restore_state_db_from_snapshot(dst, src) is True
     assert _read_marker(dst) == "snapshot-good"
     assert not dst.with_name(dst.name + "-wal").exists()
+
+
+def test_safe_restore_fallback_preserves_destination_when_sidecar_is_not_a_file(tmp_path):
+    """A directory on the journal path must refuse the fallback restore of a
+    non-store database before the live file is touched (#181298's second copy)."""
+    dst = tmp_path / "projects.db"
+    src = tmp_path / "snap.db"
+    _make_db(src, "snapshot-good")
+    _make_db(dst, "live-old")
+    with open(dst, "r+b") as fh:
+        fh.write(b"\x00" * 100)
+    before = dst.read_bytes()
+    (tmp_path / "projects.db-journal").mkdir()
+
+    assert backup_restore_mod._safe_restore_db(src, dst) is False
+    assert dst.read_bytes() == before
+    assert (tmp_path / "projects.db-journal").is_dir()

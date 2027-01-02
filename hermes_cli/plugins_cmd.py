@@ -541,16 +541,23 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
     return target
 
 
+def _ambiguous_plugin_rows(entries, name: str, *, for_maintenance: bool = False) -> list:
+    """Every row *name* matches when it names more than one plugin (a shared manifest name, else a
+    shared bare leaf), else ``[]``: the cases :func:`_find_plugin_entry` refuses to guess between."""
+    from hermes_cli.left_core_migration import legacy_plugin_alias
+    target = legacy_plugin_alias(name) or name
+    rows = [entry for entry in entries if target == entry[0]]
+    if len(rows) <= 1:
+        rows = _leaf_matches(entries, name, for_maintenance=for_maintenance)
+    return rows if len(rows) > 1 else []
+
+
 def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries=None) -> Text:
     """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
     if entries is None:
         entries = _discover_all_plugins(for_maintenance=True) if downloaded_only else _discover_all_plugins()
-    from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
-    target = legacy_plugin_alias(name) or name
-    ambiguous = [entry for entry in entries if target == entry[0]]
-    if len(ambiguous) <= 1:
-        ambiguous = _leaf_matches(entries, name, for_maintenance=downloaded_only)
-    if len(ambiguous) > 1:
+    from hermes_cli.left_core_migration import moved_plugin_hint
+    if ambiguous := _ambiguous_plugin_rows(entries, name, for_maintenance=downloaded_only):
         listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
         message = _literal(f"Ambiguous plugin name '{name}'.", "red")
         return message.append(f" Matches multiple plugins: {listing}. Use the full key (e.g. `{ambiguous[0][5]}`).")
@@ -1427,6 +1434,9 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool 
     *force* disables it even while it runs a profile elsewhere."""
     key = _resolve_plugin_key(name)
     if key is None:
+        if matches := sorted(row[5] for row in _ambiguous_plugin_rows(_discover_all_plugins(), name)):
+            return {"ok": False, "matches": matches, "error": f"Ambiguous plugin name '{name}': it names "
+                    f"{', '.join(matches)}. Use the full key."}
         return {"ok": False, "error": f"Plugin '{name}' is not installed or bundled."}
     from hermes_cli.plugins_admission import AdmissionRefused
 

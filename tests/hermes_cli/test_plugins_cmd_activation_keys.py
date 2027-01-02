@@ -100,6 +100,26 @@ def test_dashboard_toggle_writes_canonical_key_and_clears_stale_aliases(home):
     assert again["unchanged"] is True and again["restart_required"] is False
 
 
+def test_dashboard_toggle_by_a_name_two_plugins_share_lists_their_keys(home):
+    """#178794: ``image_gen/openrouter`` and ``video_gen/openrouter`` both declare ``openrouter``. A
+    toggle by that name must say it is ambiguous and name both keys, as the CLI does, not report a
+    bundled plugin as "not installed or bundled"; nothing is written."""
+    _write_plugin(home / "plugins", "image_gen/zzdup", "zzdup")
+    _write_plugin(home / "plugins", "video_gen/zzdup", "zzdup")
+
+    result = plugins_cmd.dashboard_set_agent_plugin_enabled("zzdup", enabled=False)
+
+    assert result["ok"] is False
+    assert result["matches"] == ["image_gen/zzdup", "video_gen/zzdup"]
+    assert "ambiguous" in result["error"].lower()
+    assert "image_gen/zzdup" in result["error"] and "video_gen/zzdup" in result["error"]
+    assert _lists() == (set(), set())
+    # The full key still resolves, and a name no plugin has keeps its plain refusal.
+    assert plugins_cmd.dashboard_set_agent_plugin_enabled("video_gen/zzdup", enabled=False)["ok"] is True
+    unknown = plugins_cmd.dashboard_set_agent_plugin_enabled("zznone", enabled=False)
+    assert unknown == {"ok": False, "error": "Plugin 'zznone' is not installed or bundled."}
+
+
 def test_dashboard_enable_on_a_fresh_config_keeps_the_core_tools(home):
     """Desktop/TUI/dashboard enable with no saved ``platform_toolsets`` must not write one: the old
     seed ``platform_toolsets.cli: [<plugin_ts>]`` replaced the ``hermes-cli`` composite, so the model

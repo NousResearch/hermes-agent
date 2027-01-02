@@ -71,6 +71,7 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
     from gateway.run import _async_profile_runtime_scope
     from gateway.session_mutation_compress import compress_preview_fields, compress_request
     from gateway.session_persistence import authority_persistence
+    from gateway.slash_commands_session import _masked_reply
     from persistence.authority.runtime import (
         ChatPickParams, SessionRuntimeState, chat_pick_key, parse_mutation)
 
@@ -111,11 +112,9 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
                 return row  # exact retry's stored receipt
             session_entry = await _lookup_session_entry(authority, owner, live)
             history = await _load_history(runner, session_entry.session_id)
-            return {
-                'session_id': ref.session_id,
-                'operation': operation,
-                **compress_preview_fields(_countable_messages(history), request),
-            }
+            fields = compress_preview_fields(_countable_messages(history), request)
+            fields['lines'] = [_masked_reply(live.source, line) for line in fields['lines']]
+            return {'session_id': ref.session_id, 'operation': operation, **fields}
 
         # Deliberately differs from LOCAL compress: messaging /compress rewrites/rotates the
         # transcript inside _run_manual_compression_outcome and cannot roll back on a post-hoc
@@ -146,10 +145,11 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
                 raise
             except Exception as exc:
                 logger.warning('Viewer /compress on messaging chat %s failed: %s', before_id, exc, exc_info=True)
-                raise AuthorityRefusal('compression_failed', detail=str(exc)) from exc
+                raise AuthorityRefusal('compression_failed', detail=_masked_reply(live.source, str(exc))) from exc
 
             after_id = session_entry.session_id
-            lines = [line for line in outcome.text.splitlines() if line] or [outcome.text]
+            text = _masked_reply(live.source, outcome.text)
+            lines = [line for line in text.splitlines() if line] or [text]
             if outcome.status in {'no_provider', 'failed'}:
                 raise AuthorityRefusal('compression_failed', detail=lines[0])
             if outcome.status != 'compressed':

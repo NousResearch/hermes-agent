@@ -517,6 +517,45 @@ def test_messaging_compress_failure_is_compression_failed_and_writes_nothing(llm
         asyncio.run(run(home))
 
 
+_KEY = "sk-" + "proj-" + "Ab3dE6fG9h" * 4
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["commits", "fails"])
+def test_messaging_compress_masks_a_key_in_what_a_viewer_reads(llm, homes, fails):
+    """The focus line repeats what the user typed: a key in it is masked in the preview, the receipt, its
+    replay and the event other viewers get, and so is a key in a failure's detail."""
+    llm.reset(aux=lambda _r: Text(_SUMMARY))
+    focus = f"deploy with {_KEY}"
+
+    async def run(home):
+        gw = await _Gateway().open(home)
+        try:
+            _source, _route, root, _ = await _chat(gw, 8)
+            viewer = gw.connect()
+            fences = (await viewer.dispatch({"id": 1, "method": "session.resume", "params": {"session_id": root}}))["result"]
+            live = gw.authority.sessions[root]
+            mark = live.event_stream.watermark()
+            if fails:
+                reply = await viewer.dispatch(_compress(root, fences, "cmp-fail"))
+                assert _reason(reply) == "compression_failed" and "Unknown provider" in json.dumps(reply), reply
+                assert _KEY.lower() not in json.dumps(reply).lower(), reply  # the provider name is lowercased
+                return
+            preview = await viewer.dispatch(_compress(root, fences, "cmp-p", {"focus": f"--preview {focus}"}))
+            done = await viewer.dispatch(_compress(root, fences, "cmp-r", {"focus": focus}))
+            replay = await viewer.dispatch(_compress(root, fences, "cmp-r", {"focus": focus}))
+            events = [e["payload"] for e in live.event_stream.since(*mark)["events"] if e["type"] == "session.updated"]
+            assert (preview["result"]["status"], done["result"]["status"], len(events)) == ("preview", "compressed", 1)
+            for shown in (preview, done, replay, *events):
+                assert "deploy with" in json.dumps(shown) and _KEY not in json.dumps(shown), shown
+            [request] = llm.aux_requests()
+            assert "deploy with" in json.dumps(request["messages"])
+        finally:
+            await gw.close()
+
+    with _profile(homes, llm, provider=_KEY if fails else "custom") as home:
+        asyncio.run(run(home))
+
+
 # --- LOCAL /compress -------------------------------------------------------------------------------
 
 async def _local(gw: _Gateway, messages=()):

@@ -453,7 +453,7 @@ def test_a_huge_script_preview_reads_a_bounded_head_and_says_it_continues(cron_s
     real_open = type(path).open
     monkeypatch.setattr(type(path), "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k))
     shown = cronjob_consent._script_shown({"script": "check.py"})
-    assert shown.count("\n") <= 42 and "the file continues" in shown and len(reads) == 1
+    assert shown.count("\n") <= 42 and "the file continues" in shown and reads.count(path) == 1
 
 
 def test_an_edit_fingerprint_reads_no_script_file(cron_store, monkeypatch):

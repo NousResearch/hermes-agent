@@ -188,9 +188,9 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
         job[SCRIPTS_SEEN] = consent.scripts_seen(job)
     if len(jobs) == 1:
         why = consent.why_offered(jobs[0][REACH]) if jobs[0].get(OFFER) else consent._why(request)
-        description = f"Schedule {consent._summary(jobs[0])}\n{why}"
+        description = f"{consent._say('schedule', job=consent._summary(jobs[0]))}\n{why}"
     else:
-        description = "\n".join([f"Schedule these {len(jobs)} jobs:",
+        description = "\n".join([consent._say("schedule_batch", count=len(jobs)),
                                  *(f"{i}. {consent._summary(j)}" for i, j in enumerate(jobs, 1)),
                                  consent._why(request)])
     description += consent._answer_by(*(j.get("next_run_at") for j in jobs),

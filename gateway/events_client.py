@@ -192,6 +192,14 @@ async def app_events_watcher(runner: GatewayRunner, *, take: TakeAppItems | None
 _Login = tuple[Path | None, str]  # a profile's home and the token on its disk
 
 
+def _by_agent(logins: dict[str, _Login]) -> dict[str, dict[str, _Login]]:
+    agents: dict[str, dict[str, _Login]] = {}
+    for name, login in logins.items():
+        if (agent_id := agent_id_of(login[1])) is not None:
+            agents.setdefault(agent_id, {})[name] = login
+    return agents
+
+
 @dataclass
 class _Agent:
     """One agent that a served profile is signed in as, and what the service last said about it."""
@@ -253,8 +261,8 @@ class _Links:
                 await self._close(agent_id)
         self._runner._app_triggers_wanted = any(agent.has_triggers is not False for agent in self._agents.values())
 
-    async def _read_logins(self) -> None:
-        """What is on disk, without network. A login that cannot be read now counts as unchanged."""
+    async def _logins_on_disk(self) -> dict[str, _Login]:
+        """By profile, without network. A login that cannot be read now counts as unchanged."""
         logins: dict[str, _Login] = {}
         for name, home in (await _served_homes(self._runner)).items():
             try:
@@ -265,11 +273,15 @@ class _Links:
                 token = self._logins[name][1] if name in self._logins else None
             if token is not None:
                 logins[name] = home, token
+        return logins
+
+    async def _read_logins(self) -> None:
+        agents = _by_agent(logins := await self._logins_on_disk())
+        if self._agents.keys() - agents.keys():
+            # The profiles are read one after another, so a login that moves meanwhile can be in none of them.
+            # Whoever signed in before the other profile signed out is there by now.
+            agents = _by_agent(logins := await self._logins_on_disk())
         self._logins = logins
-        agents: dict[str, dict[str, _Login]] = {}
-        for name, login in logins.items():
-            if (agent_id := agent_id_of(login[1])) is not None:
-                agents.setdefault(agent_id, {})[name] = login
         for agent_id in self._agents.keys() - agents.keys():
             await self._close(agent_id)
             del self._agents[agent_id]

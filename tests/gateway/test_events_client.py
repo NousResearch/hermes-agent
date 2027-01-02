@@ -484,6 +484,29 @@ async def test_what_names_no_profile_goes_to_one_that_is_signed_in_as_the_agent(
     assert {type(item) for item in machine.taken("other")} == {AppNotice, AppMissed} and not machine.taken("default")
 
 
+@pytest.mark.asyncio
+async def test_a_login_that_moves_while_the_logins_are_read_keeps_the_connection(machine, monkeypatch):
+    machine.sign_in(flags=[])
+    work, read, moved = machine.profile("work"), events_client._saved_token, []
+    machine.sign_in(work)
+    service = Service()
+
+    def saved_token():
+        if service.open and not moved:  # the profiles are listed, and "other" is not among them
+            moved.append(True)
+            machine.sign_in(machine.profile("other"))
+            machine.sign_in(work, flags=[])
+        return read()
+
+    monkeypatch.setattr(events_client, "_saved_token", saved_token)
+    async with machine.receiving(service, monkeypatch):
+        await async_wait_until(lambda: moved, what="the move")
+        await machine.logins_read()
+        await service.add(event(1, profile="other"))
+        await async_wait_until(lambda: machine.taken("other"), what="the event")
+        assert len(service.hellos) == 1, "the agent was signed in all the time"
+
+
 def test_waiting_events_and_chats_go_along_when_a_profile_is_renamed_and_go_when_it_is_deleted(machine, monkeypatch):
     monkeypatch.setattr("hermes_cli.profiles._live_default_multiplexer", lambda: False)
     chat = machine.inbox.chat_id_for("work", "agent:work:telegram:dm:42")

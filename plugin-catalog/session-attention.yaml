@@ -1,28 +1,37 @@
 name: session-attention
 repo: https://github.com/rafalborecki/hermes-session-attention
-sha: 89f9bd992fdc57799e0547b6f62b0fd741899815
-subdir: ""
-description: "Native attention views with concise AI summaries, bilingual controls and view-scoped agent filters."
+sha: 149a3affe445679d153924ea4ccd795bed848d00
+subdir: ''
+description: Native attention views, concise summaries and compact controls by itDesk
+  - AI dla biznesu (wdrazamyai.com).
 maintainer: rafalborecki
 tier: community
 category: desktop
 title: Session Attention
-version: "0.3.0"
-requires_hermes: ">=1.1.3"
+version: 0.3.1
+requires_hermes: '>=1.1.3'
 readme: true
-platforms: [linux]
+platforms:
+- linux
 onboarding: false
 default: false
 screenshots:
-  - https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/89f9bd992fdc57799e0547b6f62b0fd741899815/docs/preview.png
+- https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/149a3affe445679d153924ea4ccd795bed848d00/docs/preview.png
 known_issues:
-  - "Linux/WSL backend and Windows Desktop UI tested; native Windows Python backend and macOS not claimed."
-  - "Windows Desktop and WSL/remote backend are separate deployment targets with independent enablement."
-  - "English/Polish UI; other interface languages fall back to English."
-  - "On-demand summaries use the owning profile's configured model; normal model usage charges may apply."
-  - "Generic releases contain no write enrollment; explicitly approve full owner routes locally."
+- Linux/WSL backend and Windows Desktop UI tested; native Windows Python backend and
+  macOS not claimed.
+- Windows Desktop and WSL/remote backend are separate deployment targets with independent
+  enablement.
+- English/Polish UI; other interface languages fall back to English.
+- On-demand summaries use the owning profile's configured model; normal model usage
+  charges may apply.
+- Generic releases contain no write enrollment; explicitly approve full owner routes
+  locally.
+- '0.3.1 native-click recheck stopped before interaction: existing Desktop window
+  unavailable; icon controls covered by React/browser tests.'
 capabilities:
   provides_tools: []
-  provides_hooks: [on_session_end]
+  provides_hooks:
+  - on_session_end
   provides_middleware: []
   requires_env: []

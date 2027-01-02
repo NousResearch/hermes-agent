@@ -127,6 +127,10 @@ def test_cmd_gc_prints_leased_generation_skips(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("pm.paths.repo_root", lambda: tmp_path)
     monkeypatch.setattr("pm.environments.install_state_dir", lambda project: tmp_path / "state")
     monkeypatch.setattr("pm.environments.installs_root", lambda: tmp_path / "installs")
+    # The collectors are faked above, but cmd_gc still refuses to run against a
+    # state dir that does not exist (#125537): seed the layout it checks.
+    for name in ("environments", "pm-runtime"):
+        (tmp_path / "state" / name).mkdir(parents=True)
 
     assert pm_cli.cmd_gc(None) == 0
 

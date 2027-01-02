@@ -8,6 +8,8 @@ only exists on the Hermes host.
 from __future__ import annotations
 
 import contextlib
+import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,14 +17,6 @@ from tui_gateway import server
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
-
-
-class _ImmediateThread:
-    def __init__(self, *, target, **_kwargs):
-        self._target = target
-
-    def start(self):
-        self._target()
 
 
 @pytest.fixture
@@ -38,7 +32,7 @@ def backend(monkeypatch):
 def db(tmp_path, monkeypatch):
     db = open_persistence(profile_scope(home=tmp_path))
     monkeypatch.setattr(server, "_get_db", lambda: db)
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(server, "_persist_session_git_meta", lambda *_args: None)
     monkeypatch.setattr(server.git_probe, "branch", lambda _cwd: None)
     monkeypatch.setattr(server.git_probe, "common_repo_root", lambda _cwd: None)
     yield db
@@ -216,6 +210,57 @@ def test_ssh_branch_seed_skips_the_launch_dir(backend, monkeypatch, explicit, ex
     server._seed_branch_row(record, "child", "parent", [], "desktop", None)
 
     assert seen["cwd"] == expected
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_ssh_branch_keeps_parent_cwd_at_the_time_of_branching(resume_db, monkeypatch, tmp_path, explicit):
+    from tools import terminal_tool
+
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_CWD", "~")
+    monkeypatch.setattr(server, "_start_session_services", lambda *_args: None)
+    monkeypatch.setattr(server, "_make_agent", lambda *_args, **kw: SimpleNamespace(
+        model="test-model", session_id=kw["session_id"], build_cwd=kw["cwd_override"],
+    ))
+
+    cwd = "/remote/project" if explicit else str(tmp_path)
+    stored_cwd = cwd if explicit else None
+    parent = {
+        "session_key": "parent-branch", "source": "tui", "cwd": cwd, "explicit_cwd": explicit,
+        "agent": SimpleNamespace(model="test-model"), "running": False,
+        "history": [{"role": "user", "content": "branch this"}], "history_lock": threading.Lock(),
+    }
+    seed_session(resume_db, parent["session_key"], "tui", model="test-model", cwd=stored_cwd)
+    monkeypatch.setitem(server._sessions, "parent-live", parent)
+
+    persist = server._persist_branch
+    child_key = None
+
+    def persist_then_move(db, key, *args, **kwargs):
+        nonlocal child_key
+        child_key = key
+        persist(db, key, *args, **kwargs)
+        server._set_session_cwd(parent, "/remote/other-project")
+
+    monkeypatch.setattr(server, "_persist_branch", persist_then_move)
+    try:
+        reply = server.handle_request({
+            "id": "branch", "method": "session.branch",
+            "params": {"session_id": "parent-live", "name": "child"},
+        })
+        assert "error" not in reply, reply
+        result = reply["result"]
+        child = server._sessions[result["session_id"]]
+        assert parent["cwd"] == "/remote/other-project"
+        assert child["agent"].build_cwd == cwd
+        assert child["cwd"] == cwd
+        assert child["explicit_cwd"] is explicit
+        assert session_row(resume_db, result["stored_session_id"])["cwd"] == stored_cwd
+        assert terminal_tool.resolve_task_overrides(result["stored_session_id"])["cwd"] == (cwd if explicit else "~")
+    finally:
+        terminal_tool.clear_task_env_overrides(parent["session_key"])
+        if child_key is not None:
+            terminal_tool.clear_task_env_overrides(child_key)
 
 
 KEY = "20261003_120000_c0ffee"

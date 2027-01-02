@@ -81,6 +81,25 @@ def _catalog_route(api_key: str, base_url: str) -> str:
     return f"{url}#{_custom_endpoint_fingerprint(api_key, None, None)}" if api_key and url else ""
 
 
+def update_custom_endpoint_cache_entry(
+    api_url: str, models: list[str], *, api_key: Any = None, api_mode: Optional[str] = None,
+    headers: Optional[dict[str, str]] = None, native_catalog: bool = False) -> None:
+    """Race-safe single-row write for parallel custom-endpoint prefetch workers: the
+    ``custom:<url>#<fp>`` row ``cached_fetch_api_models`` reads, stored through the models module's
+    locked row writer so concurrent fetches (or a provider row written at the same moment) cannot
+    clobber each other. Best-effort: a failure is logged, never raised."""
+    from hermes_cli import models as _m
+    try:
+        normalized_url = str(api_url or "").strip().rstrip("/").lower()
+        if not normalized_url or not models:
+            return
+        fp = _m._custom_endpoint_fingerprint(api_key, api_mode, headers)
+        _m._store_cache_entry(f"custom:{normalized_url}#{fp}",
+                              {**_cache_entry(fp, models), "native_catalog": native_catalog})
+    except Exception:
+        logger.debug("custom endpoint cache write failed for %s", api_url, exc_info=True)
+
+
 def discovery_route(provider: str) -> str:
     """The route ``provider_model_ids`` lists *provider* with; "" for a login or a configured relay, and
     for a provider with a fetcher of its own, which may pick another key (Anthropic's reads ``model.api_key``)."""

@@ -1,20 +1,21 @@
 name: hermes-context-engine
 title: Hermes Context Engine
 repo: https://github.com/GASJW/hermes-context-engine
-sha: af530a6358c2188e86aaaaba4b5710ce07ca2a83
-description: "Deterministic, zero-LLM-cost project-scoped working continuity for Hermes Agent: versioned CAS semantic checkpoints, turn-atomic staging, compaction survival, strict cross-project isolation, local BM25 Markdown context packs, pruned-archive metadata lookup, and Context Studio UI. Disclosure — 100% local-only with zero network calls, zero extra LLM calls, and zero credentials; opens the active profile's projects.db and state.db strictly read-only (PRAGMA query_only=ON) to resolve project folders, session lineage, and archive pointers; writes only to <HERMES_HOME>/context-engine/context.sqlite3 (0600) and operator-approved project packs; local token/budget counters never leave your machine."
+sha: 5c83eeceb63be47b4f426bd23ee1ec174c71b956
+description: "Deterministic, zero-LLM-cost project-scoped working continuity for Hermes Agent: versioned CAS semantic checkpoints, turn-atomic staging, compaction survival, strict cross-project isolation, local BM25 Markdown context packs, /checkpoint & CLI inspection, optional opt-in LLM Context Curator (off by default), and multi-agent Context Studio UI. Disclosure — 100% local-only with zero network calls, zero extra LLM calls by default, and zero credentials; when the user explicitly opts in (curator_enabled=true), bounded curator reviews route exclusively through Hermes' native auxiliary model configuration (auxiliary.context_curator); opens the active profile's projects.db and state.db strictly read-only (PRAGMA query_only=ON) to resolve project folders, session lineage, and archive pointers; writes only to <HERMES_HOME>/context-engine/context.sqlite3 (0600), operator-approved project packs, and plugins.entries.hermes-context-engine.settings in validated profile config.yaml; local token/budget counters never leave your machine."
 maintainer: GASJW
 tier: community
 category: memory
 requires_hermes: ">=1.1.0"
-version: "1.0.0"
+version: "1.2.0"
 docs_url: https://github.com/GASJW/hermes-context-engine#readme
-image: https://raw.githubusercontent.com/GASJW/hermes-context-engine/af530a6358c2188e86aaaaba4b5710ce07ca2a83/assets/banner.png
+image: https://raw.githubusercontent.com/GASJW/hermes-context-engine/5c83eeceb63be47b4f426bd23ee1ec174c71b956/assets/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/GASJW/hermes-context-engine/af530a6358c2188e86aaaaba4b5710ce07ca2a83/assets/studio-overview.png
-  - https://raw.githubusercontent.com/GASJW/hermes-context-engine/af530a6358c2188e86aaaaba4b5710ce07ca2a83/assets/studio-checkpoints.png
-  - https://raw.githubusercontent.com/GASJW/hermes-context-engine/af530a6358c2188e86aaaaba4b5710ce07ca2a83/assets/studio-analytics.png
-platforms: [linux, macos]
+  - https://raw.githubusercontent.com/GASJW/hermes-context-engine/5c83eeceb63be47b4f426bd23ee1ec174c71b956/assets/studio-overview.png
+  - https://raw.githubusercontent.com/GASJW/hermes-context-engine/5c83eeceb63be47b4f426bd23ee1ec174c71b956/assets/studio-checkpoints.png
+  - https://raw.githubusercontent.com/GASJW/hermes-context-engine/5c83eeceb63be47b4f426bd23ee1ec174c71b956/assets/studio-curator.png
+  - https://raw.githubusercontent.com/GASJW/hermes-context-engine/5c83eeceb63be47b4f426bd23ee1ec174c71b956/assets/studio-analytics.png
+platforms: [linux, macos, windows]
 capabilities:
   provides_tools:
     - context_checkpoint

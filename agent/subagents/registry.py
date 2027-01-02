@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
+from agent.subagents.after import pending_of
 from agent.interrupt_compat import request_hard_interrupt
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.owner_identity import profile_home
@@ -374,12 +375,14 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
         if not _owns_subagent_record(r, parent_agent):
             continue
         started = snapshot_started_at(r)
+        waiting_for = pending_of(r.get("agent"))
         entries.append({
             "subagent_id": r.get("subagent_id"),
             "parent_id": r.get("parent_id"),
             "goal": r.get("goal"),
             "model": r.get("model"),
-            "status": r.get("status"),
+            "status": "waiting" if waiting_for else r.get("status"),
+            **({"waiting_for": waiting_for} if waiting_for else {}),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
             "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None) if show_paths else None,

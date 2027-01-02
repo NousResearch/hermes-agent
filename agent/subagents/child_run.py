@@ -10,6 +10,7 @@ import json
 import os
 import threading
 import time
+from agent.subagents import after
 from agent.subagents.redaction import redact_child_result, redact_child_text
 from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -30,6 +31,7 @@ from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
     settle_child_cost,
 )
+from session_rules.typed_ask import JOB_PROMPT
 from tools.terminal_tool import set_approval_callback
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -509,6 +511,7 @@ def _register_child(
     _subagent_id = getattr(child, "_subagent_id", None)
     if not isinstance(_subagent_id, str) or not _subagent_id:
         return None
+    after.track(child)
     if owner_session_id is None:
         with _quiet(None):
             from gateway.session_context import get_session_env
@@ -546,24 +549,29 @@ def _register_child(
     })
     return _subagent_id
 
+def isolation_dir(parent_agent: Any, parent_task_id: Any) -> Optional[str]:
+    """The folder whose repository a child's own worktree is cut from; None when children get none."""
+    if not _get_worktree_isolation():
+        return None
+    from agent.subagents import worktree as subagent_worktree
+    if not subagent_worktree.local_backend_active():
+        logger.debug("worktree isolation skipped: non-local terminal backend")
+        return None
+    with _quiet(None):
+        from tools.terminal_tool import tool_session_cwd
+        if parent_cwd := tool_session_cwd(parent_task_id):
+            return parent_cwd
+    return _resolve_workspace_hint(parent_agent)
+
+
 def _create_isolated_worktree(parent_agent: Any, parent_task_id: Any, subagent_id: Optional[str]):
     """Opt-in worktree isolation: own git worktree off the parent's HEAD (the
     child's terminal starts there). Git-only, local-backend-only; failures
     degrade silently to the shared workspace. Returns the worktree info or None."""
-    if not _get_worktree_isolation():
-        return None
     with _quiet("worktree isolation setup failed: %s"):
-        from agent.subagents import worktree as subagent_worktree
-        if not subagent_worktree.local_backend_active():
-            logger.debug("worktree isolation skipped: non-local terminal backend")
-            return None
-        _parent_cwd = None
-        with _quiet(None):
-            from tools.terminal_tool import tool_session_cwd
-            _parent_cwd = tool_session_cwd(parent_task_id)
-        return subagent_worktree.create_subagent_worktree(
-            _parent_cwd or _resolve_workspace_hint(parent_agent), subagent_id=subagent_id,
-        )
+        if (start := isolation_dir(parent_agent, parent_task_id)) is not None:
+            from agent.subagents import worktree as subagent_worktree
+            return subagent_worktree.create_subagent_worktree(start, subagent_id=subagent_id)
     return None
 
 def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = None) -> None:
@@ -1030,6 +1038,19 @@ def _checkpointing(inner: Any, checkpoint: Any) -> Any:
     return _cb
 
 
+def seed_child_cwd(child: Any, child_task_id: str, parent_task_id: Optional[str],
+                   resumed: Optional[dict[str, Any]] = None) -> None:
+    """Start the child's terminal and file tools where the parent's own terminal is (a *resumed* child: where it
+    stopped), in the parent's container."""
+    from agent.subagents.routes import child_profile_scope
+    with _quiet("Child cwd seed failed: %s"):
+        from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
+        start = resumed["cwd"] if resumed else tool_session_cwd(parent_task_id)
+        with child_profile_scope(child):
+            record_session_cwd(child_task_id, start)
+        register_container_alias(child_task_id, parent_task_id)
+
+
 @dataclass
 class _ChildRun:
     """State of one child run, shared by every phase of ``_run_single_child``.
@@ -1075,17 +1096,24 @@ class _ChildRun:
         info = self.worktree_info
         if info is None:
             return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
+        from agent.subagents import shared_start
         from agent.subagents import worktree as subagent_worktree
         from agent.subagents.resumable import keeps_worktree
-        try:
-            # A child that may be continued keeps its tree (pinned until its record expires; the sweep then archives).
-            entry_dict["worktree"] = subagent_worktree.finalize_subagent_worktree(
-                info, prune=not keeps_worktree(self, entry_dict))
-        except Exception as e:
-            # State is unknown: emit the SAME flagged schema the parent expects,
-            # via the shared factory so the two producers never drift.
-            logger.warning("worktree finalize failed: %s", e)
-            entry_dict["worktree"] = subagent_worktree.unproven_worktree_payload(info, f"finalize raised: {e}")
+        after.track(self.child)
+        outcome = self.child._delegate_outcome
+        with outcome.tree_lock:
+            with _quiet("Could not read a finished worktree for a waiting task: %s"):
+                shared_start.hand_over(outcome, info["path"])
+            try:
+                # A child that may be continued keeps its tree (pinned until its record expires; the sweep then archives).
+                entry_dict["worktree"] = subagent_worktree.finalize_subagent_worktree(
+                    info, prune=not keeps_worktree(self, entry_dict))
+            except Exception as e:
+                # State is unknown: emit the SAME flagged schema the parent expects,
+                # via the shared factory so the two producers never drift.
+                logger.warning("worktree finalize failed: %s", e)
+                entry_dict["worktree"] = subagent_worktree.unproven_worktree_payload(info, f"finalize raised: {e}")
+            outcome.tree = {**entry_dict["worktree"], "path": info["path"], "repo_root": info.get("repo_root") or info["path"]}
         return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
 
     def seed_workspace(self) -> None:
@@ -1103,12 +1131,7 @@ class _ChildRun:
         # action='continue': the child picks up where it stopped (its last cwd, its own worktree), not the parent's.
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
         resumed = resumed if isinstance(resumed, dict) else None
-        with _quiet("Child cwd seed failed: %s"):
-            from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
-            parent_cwd = tool_session_cwd(self.parent_task_id)  # where the parent's own terminal is
-            with child_profile_scope(self.child):
-                record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent_cwd)
-            register_container_alias(self.child_task_id, self.parent_task_id)
+        seed_child_cwd(self.child, self.child_task_id, self.parent_task_id, resumed)
 
         if resumed is not None:
             self.worktree_info = resumed.get("worktree")
@@ -1217,9 +1240,14 @@ class _ChildRun:
         # it, so the rebuilt child keeps the cache breakpoint its first run wrote.
         _history = getattr(child, "_delegate_continue_history", None)
         resume = {"conversation_history": _history} if isinstance(_history, list) else {}
+        from agent.subagents import shared_start
         from agent.subagents.progress import child_task_message
-        _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))
+        shared = shared_start.of(child)
+        _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None), shared.block if shared else "")
         task_text = self.goal if resume else _brief
+        # A first turn that opens with what Hermes put there is titled, previewed and shown by the task itself.
+        shown = ({"title_user_message": self.goal, "persist_user_display_metadata": {JOB_PROMPT: self.goal}}
+                 if not resume and (shared or after.of(child)) else {})
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
         def _run_with_thread_capture():
@@ -1232,6 +1260,7 @@ class _ChildRun:
             ):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
+                    **shown,
                 )
 
         future = executor.submit(contextvars.copy_context().run, _run_with_thread_capture)

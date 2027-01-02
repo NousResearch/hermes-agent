@@ -30,10 +30,14 @@ from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
+from agent.subagents import after, shared_start
+from agent.subagents.resumable import release_unstarted
+from agent.subagents.worktree import resolve_repo_root
+from terminal_backends.workspace_paths import _resolve_base_dir
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
-    _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
+    _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, isolation_dir, seed_child_cwd, _validate_child_output_schema,
 )
 from agent.subagents.config import (
     _get_max_concurrent_children,
@@ -437,6 +441,7 @@ def _build_child_agent(
     # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
     if not leaves_profile(profile_home):
         share_preview_bridge(parent_agent, child)
+    child._delegate_credential_files = {} if leaves_profile(profile_home) else None  # ty: ignore[missing-attribute]
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,
@@ -486,7 +491,22 @@ def _run_single_child(
       truncated   == (exit_reason == "max_iterations").
 
     * ``"completed"``       — normal finish. See #97655.
+
+    However it ends, the tasks that wait for this child (``after``) are told: plugins call this outside a batch.
     """
+    try:
+        entry = _run_child(task_index, goal, child, parent_agent, owner_session_id=owner_session_id,
+                           owner_transport=owner_transport, owner_session_record=owner_session_record)
+    except BaseException as exc:
+        after.publish(child, {"status": "error", "error": str(exc)})
+        raise
+    after.publish(child, entry)
+    return entry
+
+
+def _run_child(task_index: int, goal: str, child: Any, parent_agent: Any, *, owner_session_id: Optional[str],
+               owner_transport: Any, owner_session_record: Any) -> dict[str, Any]:
+    """The run itself, from the queued start to the child's teardown."""
     child_progress_cb = getattr(child, "tool_progress_callback", None)
     # Queued -> starting is linearized against stop by id BEFORE any acquisition: a stop that already landed keeps
     # this run from starting; one landing after this claim is no longer promised "never starts".
@@ -507,7 +527,6 @@ def _run_single_child(
         )
     except BaseException as exc:
         # Nothing below runs, so a continued child's durable claim is handed back here.
-        from agent.subagents.resumable import release_unstarted
         if child_pool is not None and leased_cred_id is not None:
             with _quiet("Failed to release credential lease: %s"):
                 child_pool.release_lease(leased_cred_id)
@@ -537,6 +556,7 @@ def _run_single_child(
             if getattr(child, "_delegate_run_origin", None) == "auto":
                 entry["unstarted_auto"] = True
             return run.settle(run.finish_failed(entry, run.close_steering(), preview=cancelled, summary=cancelled))
+        shared_start.load(child)
         result, failure_entry, _child_close_deferred = run.await_child()
         if failure_entry is not None:
             return run.settle(failure_entry)
@@ -668,6 +688,18 @@ def _build_children(
     return children, None
 
 
+def _prepare_shared_start(shared: list[Any], children: list[tuple], parent_agent: Any) -> Optional[str]:
+    """Load what the tasks asked to start with; the error that refuses the call, or None."""
+    if not any(shared):
+        return None
+    for i, _, child in children:
+        child._delegate_shared = shared[i]
+    parent_task_id = getattr(parent_agent, "_current_task_id", None)
+    isolated = bool(resolve_repo_root(isolation_dir(parent_agent, parent_task_id)))
+    return shared_start.prepare(children, lambda child: seed_child_cwd(child, child._subagent_id, parent_task_id),
+                                lambda: str(_resolve_base_dir(parent_task_id or "default")), isolated)
+
+
 def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credentials_cfg: Optional[dict[str, Any]],
                 parent_agent: Any, requested: dict[str, Any]) -> tuple[list[Any], Optional[str]]:
     """Per-task routes: an internal caller's explicit ``credentials_cfg`` (e.g. /review → auxiliary.review) owns
@@ -795,6 +827,10 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
     if not err:
+        shared, err = shared_start.coerce(task_list)
+    if not err:
+        waits, err = after.resolve(task_list, parent_agent)
+    if not err:
         # One route per task from the active delegation provider (delegation.backend), or from credentials_cfg
         # (internal callers only, e.g. /review → auxiliary.review: a per-call routing owner shaped like the
         # delegation section, kept together with its fallback policy through child construction). Explicit-pin
@@ -845,6 +881,15 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images, sender_id=sender_id,
     )
     if err:
+        return tool_error(err)
+    after.attach(waits, task_list, children, refused)
+    if err := _prepare_shared_start(shared, children, parent_agent):
+        if (charged := getattr(parent_agent, "_oneshot_children_spawned", None)) is not None:
+            parent_agent._oneshot_children_spawned = charged - len(runnable)  # nothing ran: the corrected call may
+        entries = [{**_fabricated_entry(i, "error", err, None), "not_started": True} for i, _, _ in children]
+        for _, _, child in children:
+            _release_unstarted_child(parent_agent, child, err)
+        _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
         return tool_error(err)
     if admission is not None:  # from here on children may start: a lost reply must not respawn them
         try:

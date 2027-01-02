@@ -15,6 +15,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
+from agent.subagents import after, shared_start
 from agent.subagents.background import (
     ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child,
 )
@@ -65,6 +66,8 @@ class _Batch:
     # The delegation.auto_resume scheduler's continue: refused instead of run inline when it cannot detach (its
     # caller is not a turn, so a joined result would never reach the parent).
     detached_only: bool = False
+    # Holds children that start with the same shared material until the first of them warmed the provider's cache.
+    shared_gate: Any = None
     # Optional dispatch-receipt admission handle; notified once a unit is positively submitted.
     admission: Any = None
 
@@ -151,6 +154,7 @@ def _release_unstarted_child(parent_agent: Any, child: Any, why: str, *, admissi
                    status="interrupted", summary=why, duration_seconds=0)
     release_unstarted(child, admission_failed=admission_failed)
     _forget_queued_subagent(getattr(child, "_subagent_id", None), child)
+    after.publish(child, {"status": "cancelled", "error": why, "not_started": True})
     _detach_child(parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
 
@@ -173,6 +177,27 @@ def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, t
     why = "Stopped while waiting for the batch's shared prompt cache"
     _release_unstarted_child(batch.parent_agent, child, why)
     return _fabricated_entry(i, "interrupted", why, child)
+
+def _start_child(batch: _Batch, unit_gate: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
+                 child: Any) -> dict[str, Any]:
+    """Run one child once the tasks it waits for completed and its cache group's first child is under way, and tell
+    the tasks waiting for it how it ended."""
+    gate = batch.shared_gate if shared_start.of(child) else None if after.of(child) else unit_gate
+    entry: dict[str, Any] = {"status": "error", "error": "it crashed"}
+    try:
+        if why := after.wait(child):
+            if gate is not None:
+                gate.release(child)
+            from agent.subagents.spawn import _stopped_before_start
+            entry = _stopped_before_start(i, child, batch.parent_agent, why)
+        elif gate is None:
+            entry = batch.run_child(i, task, child)
+        else:
+            entry = _run_gated(batch, gate, honor_parent_interrupt, i, task, child)
+        return entry
+    finally:
+        after.publish(child, entry)
+
 
 def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool) -> None:
     """Run the batch's children in parallel, appending entries to ``results`` (sorted by task_index on return, one
@@ -227,8 +252,10 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
     try:
         from agent.subagents.config import _get_prefix_stagger_seconds
         from agent.subagents.prefix_gate import PrefixCacheGate
-        gate = PrefixCacheGate.for_children(batch.children, _get_prefix_stagger_seconds())
-        run = batch.run_child if gate is None else partial(_run_gated, batch, gate, honor_parent_interrupt)
+        # A child that waits for another (``after``) leads and follows nobody here: its source may be in this group.
+        gate = PrefixCacheGate.for_children(
+            [c for c in batch.children if not (shared_start.of(c[2]) or after.of(c[2]))], _get_prefix_stagger_seconds())
+        run = partial(_start_child, batch, gate, honor_parent_interrupt)
         futures = {executor.submit(contextvars.copy_context().run, run, i, t, child): i for i, t, child in batch.children}
         pending = set(futures)
         while pending:
@@ -260,7 +287,7 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         batch = replace(batch, live_paths=[])
     results: list = []
     if len(batch.children) == 1:
-        results.append(batch.run_child(*batch.children[0]))
+        results.append(_start_child(batch, None, honor_parent_interrupt, *batch.children[0]))
         # A one-child unit has no join to wait on, but everything after the child returns — host-owned finalize,
         # transcript, manifest, then the durable write — is still owner-lifetime: record before any of it (#116000).
         _record_finished_child(batch, results[-1], honor_parent_interrupt)
@@ -430,6 +457,9 @@ def _batch_progress_token(children: list[tuple[int, Any]]) -> tuple:
     parts = []
     in_tool = False
     for i, c in children:
+        if after.pending_of(c):  # waiting is not being stuck: what it waits for has its own monitor
+            parts.append((0, None, time.time(), i))
+            continue
         try:
             summary = c.get_activity_summary()
             tool = summary.get("current_tool")
@@ -481,6 +511,8 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     if any(isinstance(s, str) and s for s in sids):
         payload["subagent_ids"] = sids
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
+    if waiting := {str(i): labels for i, _, c in running if (labels := after.pending_of(c))}:
+        payload["waiting"] = waiting
     if batch.refused:
         payload["refused"] = batch.refused
     if batch.live_paths and show_transcript_paths():
@@ -581,6 +613,7 @@ def _dispatch_background(batch: _Batch) -> str:
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []
     unwithdrawn: list[str] = []
+    deferred: list[_Batch] = []
     start = 0
     while start < len(units):
         # Registration publishes the whole round as running, so a turn stop from then on must miss its children;
@@ -598,21 +631,46 @@ def _dispatch_background(batch: _Batch) -> str:
         if fallback is None:
             break
         # Later units are still attached to the parent, so a stop during this inline run reaches them as well;
-        # they register again only once it ends.
-        inline_results.extend(_run_inline_unit(batch, units[fallback], call_task_indexes, routing))
+        # they register again only once it ends. A unit that waits for a task would hold this thread before that task
+        # was offered, so it runs after the others.
+        if _waits(units[fallback]):
+            deferred.append(units[fallback])
+        else:
+            inline_results.extend(_run_inline_unit(batch, units[fallback], call_task_indexes, routing))
         start = fallback + 1
         if unwithdrawn:
             # A later unit may still hold its row, so a new registration round would refuse it: run the rest inline.
             logger.warning("delegate_task: could not withdraw unit(s) %s; running the remaining %d unit(s) inline.",
                            ", ".join(unwithdrawn), len(units) - start)
+            ready: list[_Batch] = []
             for unit in units[start:]:
+                (deferred if _waits(unit) else ready).append(unit)
+            for unit in ready:
                 inline_results.extend(_run_inline_unit(batch, unit, call_task_indexes, routing,
                                                        record=unit.unit_id not in unwithdrawn))
             break
+    inline_results.extend(_run_deferred_units(batch, deferred, call_task_indexes, routing, unwithdrawn))
     payload = _dispatched_payload(batch, dispatched)
     if inline_results:
         payload["inline_results"] = inline_results
     return json.dumps(payload, ensure_ascii=False)
+
+def _waits(unit: _Batch) -> bool:
+    return any(after.pending_of(child) for _, _, child in unit.children)
+
+
+def _run_deferred_units(batch: _Batch, units: list[_Batch], call_task_indexes: Optional[list[int]], routing: dict,
+                        unwithdrawn: list[str]) -> list:
+    """Run the inline units that wait for other tasks, side by side: they may wait for each other."""
+    if not units:
+        return []
+    from agent.daemon_pool import DaemonThreadPoolExecutor
+    with DaemonThreadPoolExecutor(max_workers=len(units)) as pool:
+        runs = [pool.submit(contextvars.copy_context().run, partial(
+            _run_inline_unit, batch, unit, call_task_indexes, routing, record=unit.unit_id not in unwithdrawn))
+            for unit in units]
+        return [entry for run in runs for entry in run.result()]
+
 
 def _run_inline_unit(batch: _Batch, unit: _Batch, call_task_indexes: Optional[list[int]], routing: dict, *,
                      record: bool = True) -> list:
@@ -759,6 +817,9 @@ def _run_batch(batch: _Batch, background: bool) -> str:
         batch.task_list, subagents=len(batch.children), depth=getattr(batch.parent_agent, "_delegate_depth", 0) + 1,
     )
     _register_queued(batch)
+    from agent.subagents.config import _get_prefix_stagger_seconds
+    from agent.subagents.prefix_gate import PrefixCacheGate
+    batch.shared_gate = PrefixCacheGate.for_shared_start(batch.children, _get_prefix_stagger_seconds())
     try:
         if batch.detached_only or (background and not session_joins_delegation(batch.parent_agent)):
             return _dispatch_background(batch)

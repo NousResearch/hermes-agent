@@ -659,6 +659,7 @@ import { answerUpdateStatus, assertMachineNotUpdating, sshBootstrapFailure, star
 import { createSshProfileInventory, profileNamesFromApi } from './ssh-profile-inventory'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
+import { registerStorageFlush } from './storage-flush-ipc'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { createSyncReceiptReader } from './sync-receipt'
@@ -12840,14 +12841,13 @@ ipcMain.handle('hermes:window:openInTerminal', async (_event, sessionId, opts) =
   }
 })
 ipcMain.handle('hermes:wake-indicator:get', () => wakeIndicatorController.getState())
-ipcMain.on('hermes:wake-indicator:set', (_event, state) => {
-  wakeIndicatorController.setState(state)
-})
+ipcMain.on('hermes:wake-indicator:set', (_event, state) => wakeIndicatorController.setState(state))
 
 // --- Text size (zoom) -------------------------------------------------------
 // The settings UI drives the same clamped zoom scale as the Ctrl/Cmd
 // shortcuts and the View menu. Reads and writes target the asking window.
 registerPreparedSubmissions()
+registerStorageFlush()
 
 ipcMain.handle('hermes:zoom:get', event => {
   const window = BrowserWindow.fromWebContents(event.sender)

@@ -311,8 +311,9 @@ function writeLegacyList(entries: StashEntries, legacyKey: string): boolean {
 export function writeDraftStash(entries: StashEntries, legacyKey: string): boolean {
   const drafts: NonNullable<StoredStash['drafts']> = {}
   const cleared: Record<string, number> = {}
+  const oldestFirst = [...entries].sort(([, a], [, b]) => a.at - b.at)
 
-  for (const [key, entry] of [...entries].sort(([, a], [, b]) => a.at - b.at)) {
+  for (const [key, entry] of oldestFirst) {
     if (entry.text === null) {
       cleared[key] = entry.at
     } else {
@@ -327,6 +328,12 @@ export function writeDraftStash(entries: StashEntries, legacyKey: string): boole
 
     if (window.localStorage.getItem(DRAFT_STASH_STORAGE_KEY) !== raw) {
       window.localStorage.setItem(DRAFT_STASH_STORAGE_KEY, raw)
+
+      // Only text is hurried to disk. A cleared draft may still be on its way to the agent, so a crash must be
+      // able to bring it back.
+      if (oldestFirst.at(-1)?.[1].text) {
+        window.hermesDesktop?.flushStorage?.()
+      }
     }
 
     return true

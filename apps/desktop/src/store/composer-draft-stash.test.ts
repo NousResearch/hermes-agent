@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type * as ComposerStore from './composer'
 import { clearSessionDraft, SESSION_DRAFTS_STORAGE_KEY, stashSessionDraft, takeSessionDraft } from './composer'
 import { DRAFT_STASH_STORAGE_KEY } from './composer-draft-stash'
+import { clearQueuedPrompts, enqueueQueuedPrompt } from './composer-queue'
 
 // Two windows share localStorage, but each reads its own copy and gets the
 // other's writes milliseconds later. A second module instance is the other
@@ -152,5 +153,25 @@ it("the unsent new chat of a second app window outlives that window", async () =
     expect((await reopen()).takeSessionDraft(null).text).toBe('typed in the second window')
   } finally {
     window.history.replaceState(null, '', '/')
+  }
+})
+
+it('asks for a flush once storage holds a draft or queued message, and never to hurry a cleared draft', () => {
+  const stored: string[] = []
+  const flushStorage = () => void stored.push(JSON.stringify(snapshotStorage()))
+  vi.stubGlobal('hermesDesktop', { flushStorage })
+
+  try {
+    stashSessionDraft(ALPHA, 'unsent words', [])
+    expect(stored.at(-1)).toContain('unsent words')
+    const saves = stored.length
+    clearSessionDraft(ALPHA)
+    expect(stored).toHaveLength(saves)
+    enqueueQueuedPrompt(GAMMA, { attachments: [], text: 'waiting words' })
+    expect(stored.at(-1)).toContain('waiting words')
+    clearQueuedPrompts(GAMMA)
+    expect(stored.at(-1)).not.toContain('waiting words')
+  } finally {
+    vi.unstubAllGlobals()
   }
 })

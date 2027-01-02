@@ -676,6 +676,8 @@ declare global {
         pickDefaultProjectDir: () => Promise<{ canceled: boolean; dir: null | string }>
         setDefaultProjectDir: (dir: null | string) => Promise<{ dir: null | string }>
       }
+      /** Commit localStorage to disk within about a second, so a crash cannot lose it. Absent in the Webapp. */
+      flushStorage?: () => void
       preparedSubmissions?: {
         read: () => Promise<string>
         update: (key: string, entry: string | null) => Promise<void>

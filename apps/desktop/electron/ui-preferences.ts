@@ -10,8 +10,8 @@
 // A write merges per key under the `<store>.lock` directory lock (mkdir is
 // atomic on every OS and in Python), bumps `revision`, and lands by temp file +
 // rename. A null value deletes. A `seed` write (a client's first contact with a
-// generation) only adds the keys the store lacks, as does a record key a write
-// names in `fillKeys` (a migration filling only entries still missing). A write that finds no
+// generation) only adds the keys the store lacks, as does a record entry a write
+// names in `fillFields` (a migration filling only entries still missing). A write that finds no
 // readable store (missing, or corrupt and kept aside as `<store>.corrupt-<ms>`)
 // starts a new generation, which every window rejoins. Only a missing file
 // reads as no store: any other read failure refuses the write.
@@ -47,10 +47,9 @@ export interface UiPreferencesWrite {
   /** Last store values the caller knew before editing JSON list/record keys, so
    *  the lock holder can 3-way rebase against any peer write that landed meanwhile. */
   bases?: Record<string, null | string>
-  /** Keys whose JSON record values are a migration, not an edit: each entry is filled only where
-   *  the store has none, so an entry another window wrote between our read and this write
-   *  survives. */
-  fillKeys?: string[]
+  /** Record entries that are a migration, not an edit: each one fills only where the store has
+   *  none, so an entry another window wrote between our read and this write survives. */
+  fillFields?: Record<string, string[]>
   seed?: boolean
   values: Record<string, null | string>
 }
@@ -175,12 +174,14 @@ function mergeValues(current: Record<string, string>, write: UiPreferencesWrite)
       continue
     }
 
-    const fill = write.fillKeys?.includes(key) === true
+    const fill = write.fillFields?.[key]
     const known = bases !== undefined && Object.hasOwn(bases, key)
     const base = known ? (bases?.[key] ?? null) : null
 
     const next =
-      known || fill ? rebaseWrite(base, Object.hasOwn(values, key) ? values[key] : null, value, fill) : value
+      known || fill
+        ? rebaseWrite(base, Object.hasOwn(values, key) ? values[key] : null, value, fill && new Set(fill))
+        : value
 
     if (next === null) {
       delete values[key]
@@ -198,20 +199,26 @@ function mergeValues(current: Record<string, string>, write: UiPreferencesWrite)
 
 /** The IPC payload, validated: anything else from a renderer is refused whole. */
 export function parseUiPreferencesWrite(payload: unknown): UiPreferencesWrite {
-  const { bases, fillKeys, seed, values } = (payload && typeof payload === 'object' ? payload : {}) as {
+  const { bases, fillFields, seed, values } = (payload && typeof payload === 'object' ? payload : {}) as {
     bases?: unknown
-    fillKeys?: unknown
+    fillFields?: unknown
     seed?: unknown
     values?: unknown
   }
 
   const parsedValues = validateKeyValueMap(values, 'values')
   const parsedBases = bases === undefined ? undefined : validateKeyValueMap(bases, 'bases')
-  const parsedFill = Array.isArray(fillKeys) ? fillKeys.filter((key): key is string => typeof key === 'string') : []
+  const parsedFill = Object.fromEntries(
+    Object.entries(fillFields && typeof fillFields === 'object' ? fillFields : {}).flatMap(([key, fields]) =>
+      Array.isArray(fields)
+        ? [[key, fields.filter((field): field is string => typeof field === 'string')] as const]
+        : []
+    )
+  )
 
   return {
     ...(parsedBases ? { bases: parsedBases } : {}),
-    ...(parsedFill.length > 0 ? { fillKeys: parsedFill } : {}),
+    ...(Object.keys(parsedFill).length > 0 ? { fillFields: parsedFill } : {}),
     seed: seed === true,
     values: parsedValues
   }

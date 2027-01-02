@@ -249,10 +249,13 @@ export function recordBundledDecisions(): void {
     }
   }
 
-  // With nothing but the migration in this write, the fill keys keep only the ids the store still
-  // lacks: an answer a peer saved between our read and this write then stands (#167887 review).
-  if (Object.keys(switched).length === 0) {
-    writeKey(BUNDLED_DECISIONS_KEY, JSON.stringify(next), { fillIfAbsent: true })
+  // Only the ids migrated from this origin's pre-shared choices are fill-only: each fills where the
+  // store has none, so an answer a peer saved between our read and this write stands. A switch the
+  // user flipped here (`switched`) is a choice and keeps ordinary last-write-wins semantics.
+  const migrated = Object.keys(adopted)
+
+  if (migrated.length > 0) {
+    writeKey(BUNDLED_DECISIONS_KEY, JSON.stringify(next), { fillFields: migrated })
   }
 }
 

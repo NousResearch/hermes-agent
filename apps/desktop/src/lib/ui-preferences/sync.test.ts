@@ -18,7 +18,7 @@ function memoryStore(initial: null | Record<string, string>) {
     ? { exists: true, generation: 'g1', revision: 1, values: { ...initial } }
     : null
 
-  const writes: { fillKeys?: string[]; seed?: boolean; values: Record<string, null | string> }[] = []
+  const writes: { fillFields?: Record<string, string[]>; seed?: boolean; values: Record<string, null | string> }[] = []
   const listeners = new Set<(snapshot: UiPreferencesSnapshot) => void>()
   const snapshot = (): UiPreferencesSnapshot => doc ?? { exists: false, revision: 0, values: {} }
 
@@ -210,11 +210,11 @@ describe('machine UI preferences sync', () => {
     stop = startUiPreferencesSync(store.bridge)
     await vi.runAllTimersAsync()
 
-    writeKey(BUNDLED_DECISIONS, JSON.stringify({ kanban: true }), { fillIfAbsent: true })
+    writeKey(BUNDLED_DECISIONS, JSON.stringify({ kanban: true }), { fillFields: ['kanban'] })
     await vi.runAllTimersAsync()
 
     // The store fills only the entries it still lacks, so a peer's answer in the gap survives.
-    expect(store.writes.at(-1)?.fillKeys).toEqual([BUNDLED_DECISIONS])
+    expect(store.writes.at(-1)?.fillFields).toEqual({ [BUNDLED_DECISIONS]: ['kanban'] })
   })
 
   it('keeps a change made right before a reload and writes it on the next load', async () => {

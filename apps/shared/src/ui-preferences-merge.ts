@@ -27,6 +27,13 @@ export function isMergeableJson(raw: null | string): boolean {
   return parse(raw) != null
 }
 
+/** A serialized record's properties, or null when the value is absent or not a record. */
+export function parseRecord(raw: null | string): null | Record<string, unknown> {
+  const value = parse(raw)
+
+  return value && !Array.isArray(value) ? value : null
+}
+
 const keyOf = (value: unknown) => JSON.stringify(value)
 
 const same = (left: unknown, right: unknown) => keyOf(left) === keyOf(right)
@@ -84,7 +91,7 @@ function rebaseRecord(
   base: Record<string, unknown>,
   theirs: Record<string, unknown>,
   mine: Record<string, unknown>,
-  fillOnly: boolean
+  fillFields?: ReadonlySet<string>
 ): Record<string, unknown> {
   const result = { ...theirs }
 
@@ -99,9 +106,9 @@ function rebaseRecord(
       continue
     }
 
-    // Fill-only: a property the store already answers at commit time keeps that answer, so a
-    // migration fills only the entries still missing (#167887 review).
-    if (fillOnly && !Object.hasOwn(base, name) && Object.hasOwn(theirs, name)) {
+    // Fill-only: this property is a migration, so an answer the store already holds keeps it and
+    // the entry fills only where the store has none (#167887 review).
+    if (fillFields?.has(name) && Object.hasOwn(theirs, name)) {
       continue
     }
 
@@ -115,15 +122,15 @@ function rebaseRecord(
  * `mine` (this window's write) rebased from `base` (the value this window's
  * store last saw) onto `theirs` (the store's current value). A scalar, or any
  * value that is not a list or record on all sides, is the user's choice: mine
- * wins. An absent key reads as an empty list or record. *fillOnly* makes a
- * record's entries fill what `theirs` still lacks instead of overwriting an
- * entry it added meanwhile (a migration, not a choice).
+ * wins. An absent key reads as an empty list or record. *fillFields* names
+ * record entries that are a migration, not an edit: each fills only where
+ * `theirs` has none, so an answer saved meanwhile keeps it.
  */
 export function rebaseWrite(
   base: null | string,
   theirs: null | string,
   mine: null | string,
-  fillOnly = false
+  fillFields?: ReadonlySet<string>
 ): null | string {
   if (theirs === base) {
     return mine
@@ -147,7 +154,7 @@ export function rebaseWrite(
         b as Record<string, unknown>,
         t as Record<string, unknown>,
         m as Record<string, unknown>,
-        fillOnly
+        fillFields
       )
 
   const empty = Array.isArray(rebased) ? rebased.length === 0 : Object.keys(rebased).length === 0

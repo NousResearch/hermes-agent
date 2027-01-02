@@ -1,4 +1,4 @@
-import { isMergeableJson, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
+import { isMergeableJson, parseRecord, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
 import type { UiPreferencesSnapshot, UiPreferencesWrite } from '../../../electron/ui-preferences'
 import { markProvisionalPreference, onPersistenceEvent, previousValueOf, provisionalPreferenceKeys } from '../storage'
 
@@ -62,12 +62,18 @@ function adopt(key: string, value: null | string, prune: boolean, live: boolean)
 /** `mine`, a change made from `base`, rebased onto `current` (see ui-preferences-merge.ts);
  *  the cache takes the result, announced, when it differs from `mine`. An explicit `null`
  *  delete (e.g. Edit Models reset) is never merged back into a non-empty container. */
-function rebaseLocal(key: string, base: null | string, current: null | string, mine: null | string): null | string {
+function rebaseLocal(
+  key: string,
+  base: null | string,
+  current: null | string,
+  mine: null | string,
+  fill?: ReadonlySet<string>
+): null | string {
   if (mine === null) {
     return null
   }
 
-  const rebased = rebaseWrite(base, current, mine)
+  const rebased = rebaseWrite(base, current, mine, fill)
 
   if (rebased !== mine && writeRaw(key, rebased)) {
     announce(key, mine, rebased)
@@ -221,15 +227,16 @@ export function startUiPreferencesSync(
   // rebased too), and what this window's stores last saw per key (read at
   // load, read again, or written): a store that never re-reads must not undo
   // the entries a newer value brought.
-  const { bases: pendingBase, values: pending } = readOutbox()
+  const restored = readOutbox()
+  const { bases: pendingBase, values: pending } = restored
+  // Entries a pending write only fills where the store has none (a migration): a commit must not
+  // overwrite an answer a peer saved meanwhile (#167887 review).
+  const fillFields = new Map([...restored.fillFields].map(([key, fields]) => [key, new Set(fields)]))
   const loaded = new Map(localSharedKeys().map(key => [key, readRaw(key)]))
   const seen = new Map<string, null | string>()
   const seenOf = (key: string) => (seen.has(key) ? (seen.get(key) ?? null) : (loaded.get(key) ?? null))
   // Values the store refused, kept in this window until changed again.
   const refused = new Map<string, null | string>()
-  // Keys whose pending write is a migration: the store fills only the entries it still lacks, so a
-  // peer's answer that landed between our read and this commit survives (#167887 review).
-  const fillKeys = new Set<string>()
   let revision = -1
   let generation: null | string = null
   let flushTimer: ReturnType<typeof setTimeout> | null = null
@@ -291,8 +298,25 @@ export function startUiPreferencesSync(
       return false
     }
 
-    pending.set(key, rebaseLocal(key, pendingBase.get(key) ?? null, current, pending.get(key) ?? null))
+    const fill = fillFields.get(key)
+
+    pending.set(key, rebaseLocal(key, pendingBase.get(key) ?? null, current, pending.get(key) ?? null, fill))
     pendingBase.set(key, current)
+
+    // The store answered these migrated entries, so they are no longer fill-only.
+    if (fill) {
+      const answered = parseRecord(current)
+
+      for (const field of [...fill]) {
+        if (answered && Object.hasOwn(answered, field)) {
+          fill.delete(field)
+        }
+      }
+
+      if (fill.size === 0) {
+        fillFields.delete(key)
+      }
+    }
 
     return true
   }
@@ -307,7 +331,7 @@ export function startUiPreferencesSync(
 
     pending.clear()
     pendingBase.clear()
-    fillKeys.clear()
+    fillFields.clear()
 
     if (ready && !stopped) {
       void bridge.read().then(
@@ -321,7 +345,11 @@ export function startUiPreferencesSync(
 
   const save = (options: { closed?: boolean } = {}) => {
     if (!takenOver()) {
-      saveOutbox(pending, { bases: pendingBase, ...options })
+      saveOutbox(pending, {
+        bases: pendingBase,
+        fillFields: new Map([...fillFields].map(([key, fields]) => [key, [...fields]])),
+        ...options
+      })
     }
   }
 
@@ -398,11 +426,11 @@ export function startUiPreferencesSync(
       }
     }
 
-    const fill = [...batch.keys()].filter(key => fillKeys.has(key))
+    const fill = fillFieldsFor(batch)
 
     const payload: UiPreferencesWrite = {
       ...(Object.keys(bases).length > 0 ? { bases } : {}),
-      ...(fill.length > 0 ? { fillKeys: fill } : {}),
+      ...(Object.keys(fill).length > 0 ? { fillFields: fill } : {}),
       values: Object.fromEntries(batch)
     }
 
@@ -449,9 +477,24 @@ export function startUiPreferencesSync(
     }
   }
 
+  /** The fill-only record entries this batch carries, per key. */
+  const fillFieldsFor = (batch: Map<string, null | string>): Record<string, string[]> => {
+    const fill: Record<string, string[]> = {}
+
+    for (const key of batch.keys()) {
+      const fields = fillFields.get(key)
+
+      if (fields && fields.size > 0) {
+        fill[key] = [...fields]
+      }
+    }
+
+    return fill
+  }
+
   const settle = (batch: Map<string, null | string>) => {
     for (const [key, value] of batch) {
-      fillKeys.delete(key)
+      fillFields.delete(key)
 
       if (pending.get(key) === value) {
         pending.delete(key)
@@ -494,11 +537,28 @@ export function startUiPreferencesSync(
     }
 
     refused.delete(event.key)
-    // A migration's write fills only what the store lacks; any later edit of the key is a choice.
-    if (event.fillIfAbsent) {
-      fillKeys.add(event.key)
+
+    // A migration's write names the entries it only fills; an ordinary edit retires exactly the
+    // entries it changed, leaving migrated ones fill-only.
+    if (event.fillFields) {
+      fillFields.set(event.key, new Set(event.fillFields))
     } else {
-      fillKeys.delete(event.key)
+      const fill = fillFields.get(event.key)
+
+      if (fill) {
+        const before = parseRecord(pending.get(event.key) ?? null)
+        const after = parseRecord(value)
+
+        for (const field of [...fill]) {
+          if (before?.[field] !== after?.[field]) {
+            fill.delete(field)
+          }
+        }
+
+        if (fill.size === 0) {
+          fillFields.delete(event.key)
+        }
+      }
     }
 
     // A user edit is the retry trigger after the disk filled up.
@@ -538,7 +598,23 @@ export function startUiPreferencesSync(
             ? value
             : rebaseWrite(adopted.bases.get(key) ?? null, held, value)
 
-        fillKeys.delete(key)
+        // The orphan's own edits are choices: they stop being fill-only here.
+        const fill = fillFields.get(key)
+
+        if (fill) {
+          const before = parseRecord(held)
+          const after = parseRecord(merged)
+
+          for (const field of [...fill]) {
+            if (before?.[field] !== after?.[field]) {
+              fill.delete(field)
+            }
+          }
+
+          if (fill.size === 0) {
+            fillFields.delete(key)
+          }
+        }
 
         pending.set(key, merged)
 

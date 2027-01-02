@@ -22,8 +22,8 @@ router = APIRouter()
 class PreferencesPatch(BaseModel):
     #: Per-key changes; ``null`` deletes the key (the renderer's "back to default").
     values: dict[str, Optional[str]] = Field(default_factory=dict)
-    #: Keys whose JSON record values are a migration filling only entries the store still lacks.
-    fillKeys: list[str] = Field(default_factory=list)
+    #: Record entries that are a migration, filling only entries the store still lacks.
+    fillFields: dict[str, list[str]] = Field(default_factory=dict)
     #: Last store values the caller knew before editing JSON list/record keys, for lock-atomic rebase.
     bases: dict[str, Optional[str]] = Field(default_factory=dict)
     #: This browser's first contact with the store generation: adds only the keys the store
@@ -43,7 +43,7 @@ def get_ui_preferences() -> dict:
 def patch_ui_preferences(body: PreferencesPatch) -> dict:
     try:
         return ui_preferences.write_preferences(
-            body.values, seed=body.seed, bases=body.bases or None, fill_keys=body.fillKeys
+            body.values, seed=body.seed, bases=body.bases or None, fill_fields=body.fillFields or None
         )
     except ui_preferences.PreferencesError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -277,7 +277,7 @@ test('a fill-only write keeps an entry another window saved between the read and
     file,
     parseUiPreferencesWrite({
       bases: { [bundled]: JSON.stringify({}) },
-      fillKeys: [bundled],
+      fillFields: { [bundled]: ['kanban'] },
       values: { [bundled]: JSON.stringify({ kanban: true, radio: true }) }
     })
   )

@@ -16,8 +16,8 @@ Both writers share the on-disk contract, so keep the two in lockstep:
   (re-imports its own values, then follows it) whatever its revision high-water mark was;
 * a ``seed`` write (a client's first contact with a generation) only ADDS the keys the store lacks,
   so the client that has data fills a store an empty client created, and nothing is overwritten;
-* ``fill_keys`` names record keys whose entries are a migration: each entry fills only where the
-  store has none, so one another window saved meanwhile survives;
+* ``fill_fields`` names record entries that are a migration: each one fills only where the store
+  has none, so an entry another window saved meanwhile survives;
 * only a missing file reads as "no store": any other read failure refuses the write
   (:class:`PreferencesBusy`) instead of merging over nothing.
 
@@ -237,7 +237,8 @@ def _rebase_list(base: list, theirs: list, mine: list) -> list:
     return [*merged, *(item for item, k in zip(second, second_keys) if k not in merged_set and k not in base_set)]
 
 
-def _rebase_record(base: dict, theirs: dict, mine: dict, fill_only: bool = False) -> dict:
+def _rebase_record(base: dict, theirs: dict, mine: dict,
+                   fill_fields: Optional[Collection[str]] = None) -> dict:
     result = dict(theirs)
     for name in dict.fromkeys((*base.keys(), *mine.keys())):
         in_base = name in base
@@ -247,20 +248,20 @@ def _rebase_record(base: dict, theirs: dict, mine: dict, fill_only: bool = False
         if not in_mine:
             result.pop(name, None)
             continue
-        # Fill-only: an entry the store already answers at commit time keeps that answer, so a
-        # migration fills only the entries still missing (#167887 review).
-        if fill_only and not in_base and name in theirs:
+        # Fill-only: a migrated entry keeps whatever the store already answers, so it fills only
+        # where the store has none (#167887 review).
+        if fill_fields and name in fill_fields and name in theirs:
             continue
         result[name] = mine[name]
     return result
 
 
 def _rebase_write(base: Optional[str], theirs: Optional[str], mine: Optional[str],
-                  fill_only: bool = False) -> Optional[str]:
+                  fill_fields: Optional[Collection[str]] = None) -> Optional[str]:
     """Mirror ``apps/shared/src/ui-preferences-merge.ts::rebaseWrite`` under the store lock.
 
-    ``fill_only`` makes a record's entries fill what the store still lacks instead of overwriting
-    an entry it added meanwhile (a migration, not a choice).
+    ``fill_fields`` names record entries that fill only what the store still lacks instead of
+    overwriting one it added meanwhile (a migration, not a choice).
     """
     if theirs == base:
         return mine
@@ -282,7 +283,7 @@ def _rebase_write(base: Optional[str], theirs: Optional[str], mine: Optional[str
             sides[0] if isinstance(sides[0], dict) else {},
             sides[1] if isinstance(sides[1], dict) else {},
             sides[2] if isinstance(sides[2], dict) else {},
-            fill_only,
+            fill_fields,
         )
     if mine is None and len(rebased) == 0:
         return None
@@ -294,7 +295,7 @@ def _merge(
     changes: Mapping[str, Optional[str]],
     seed: bool,
     bases: Optional[Mapping[str, Optional[str]]] = None,
-    fill_keys: Collection[str] = (),
+    fill_fields: Optional[Mapping[str, Collection[str]]] = None,
 ) -> dict[str, str]:
     values = dict(current)
     for key, value in changes.items():
@@ -306,7 +307,7 @@ def _merge(
         if value is None:
             values.pop(key, None)
             continue
-        fill = key in fill_keys
+        fill = (fill_fields or {}).get(key)
         known = bool(bases) and key in bases
         if known or fill:
             next_value = _rebase_write(bases[key] if known and bases else None, values.get(key), value, fill)
@@ -323,7 +324,7 @@ def _merge(
 
 def write_preferences(changes: Mapping[str, Optional[str]], *, seed: bool = False,
                       bases: Optional[Mapping[str, Optional[str]]] = None,
-                      fill_keys: Collection[str] = (),
+                      fill_fields: Optional[Mapping[str, Collection[str]]] = None,
                       path: Optional[Path] = None) -> dict:
     """Merge *changes* per key (``None`` deletes) and return the resulting snapshot.
 
@@ -332,19 +333,20 @@ def write_preferences(changes: Mapping[str, Optional[str]], *, seed: bool = Fals
     an empty client created and no client's values are overwritten or deleted.
     ``bases`` carries the last value the caller knew for JSON list/record keys so concurrent
     writes inside the poll/watcher interval 3-way rebase atomically under ``_store_lock``.
-    ``fill_keys`` names record keys whose entries are a migration: each one fills only where the
+    ``fill_fields`` names record entries that are a migration: each one fills only where the
     store still has none, so an entry another window wrote meanwhile survives.
     """
     _validate(changes)
     if bases:
         _validate(bases)
-    if any(not isinstance(key, str) for key in fill_keys):
-        raise PreferencesError("fill_keys must be strings")
+    for key, fields in (fill_fields or {}).items():
+        if not isinstance(key, str) or any(not isinstance(field, str) for field in fields):
+            raise PreferencesError("fill_fields must name record entries")
     path = path or store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _store_lock(path) as still_ours:
         current, corrupt = _read(path)
-        values = _merge(current["values"], changes, seed, bases=bases, fill_keys=fill_keys)
+        values = _merge(current["values"], changes, seed, bases=bases, fill_fields=fill_fields)
         if len(values) > MAX_KEYS or sum(len(k) + len(v) for k, v in values.items()) > MAX_TOTAL_CHARS:
             raise PreferencesError("preferences store is full")
         if values == current["values"] and (current["exists"] or not values):

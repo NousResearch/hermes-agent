@@ -244,7 +244,7 @@ def test_a_fill_only_write_keeps_an_entry_a_peer_saved_meanwhile(tmp_path):
     snapshot = ui_preferences.write_preferences(
         {key: json.dumps({"kanban": True, "radio": True})},
         bases={key: json.dumps({})},
-        fill_keys=[key],
+        fill_fields={key: ["kanban"]},
         path=store,
     )
 

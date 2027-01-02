@@ -107,13 +107,20 @@ const JOINED = 'hermes:ui-preferences:generation'
  *  the app's modules register plugins, and `main.tsx` starts the sync, publishing the migration
  *  through `onSynced` once the store was read and its snapshot applied. */
 interface BootOptions {
+  /** Runs after the store read the app uses and before its first write: a peer saving meanwhile. */
+  afterRead?: () => Promise<void> | void
   /** A switch the user flips between discovery and the store's first answer. */
   beforeSync?: (plugins: typeof PluginsStore) => Promise<void> | void
   failedReads?: number
+  /** The gateway is unreachable: reads answer, writes fail like an offline window's. */
+  offlineWrites?: boolean
   snapshot?: UiPreferencesSnapshot
 }
 
-async function bootJoinedStore(file: string, { beforeSync, failedReads = 0, snapshot }: BootOptions = {}) {
+async function bootJoinedStore(
+  file: string,
+  { afterRead, beforeSync, failedReads = 0, offlineWrites = false, snapshot }: BootOptions = {}
+) {
   const electron = await import('../../electron/ui-preferences')
   const sync = await import('../lib/ui-preferences/sync')
   const { discoverBundledPlugins } = await import('./plugins')
@@ -135,19 +142,35 @@ async function bootJoinedStore(file: string, { beforeSync, failedReads = 0, snap
       throw new Error('store unreachable')
     }
 
-    return electron.readUiPreferences(file)
+    const state = electron.readUiPreferences(file)
+
+    await afterRead?.()
+
+    return state
   }
+
+  // Another writer's push, as the native watcher and the Webapp's poll deliver it.
+  const pushes: ((state: UiPreferencesSnapshot) => void)[] = []
 
   const bridge: UiPreferencesBridge = {
     // The host's read of the store, taken before this window's app code loaded.
     ...(snapshot ? { snapshot } : {}),
     read,
-    write: payload => electron.writeUiPreferences(file, electron.parseUiPreferencesWrite(payload))
+    write: offlineWrites
+      ? async () => {
+          throw new Error('fetch failed')
+        }
+      : payload => electron.writeUiPreferences(file, electron.parseUiPreferencesWrite(payload)),
+    onChanged: callback => {
+      pushes.push(callback)
+
+      return () => void pushes.splice(pushes.indexOf(callback), 1)
+    }
   }
 
   const stop = sync.startUiPreferencesSync(bridge, { onSynced: () => plugins.recordBundledDecisions() })
 
-  return { stop, store: plugins }
+  return { push: () => pushes.forEach(callback => callback(electron.readUiPreferences(file))), stop, store: plugins }
 }
 
 it('migrates a pre-existing switch onto an already-joined machine with a theme-only file', async () => {
@@ -367,5 +390,123 @@ it('republishes a switch flipped before the store answered, over a failed first 
     expect(store.bundledPluginActive('radio', true)).toBe(false)
   } finally {
     stop()
+  }
+})
+
+/** Another window turns Kanban off in the machine's store. */
+const peerTurnsKanbanOff = (file: string) => async () => {
+  const electron = await import('../../electron/ui-preferences')
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [BUNDLED]: JSON.stringify({ kanban: false }) } })
+  )
+}
+
+it('lets a peer’s answer pushed before the flush win over a migrated switch', async () => {
+  // This origin chose Kanban and Radio on before the machine-wide map existed.
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ kanban: true, radio: true }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('dark') } })
+  )
+
+  const preload = electron.readUiPreferences(file)
+  const { push, stop, store } = await bootJoinedStore(file, { afterRead: peerTurnsKanbanOff(file), snapshot: preload })
+
+  try {
+    // The migration is pending and the flush has not run when the other window's answer is pushed.
+    await tick(30)
+    push()
+    await tick()
+
+    expect(JSON.parse(electron.readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({
+      kanban: false,
+      radio: true
+    })
+    expect(store.$bundledPluginDecisions.get()).toEqual({ kanban: false, radio: true })
+  } finally {
+    stop()
+  }
+})
+
+it('keeps a migrated switch fill-only when a user toggle joins the same batch', async () => {
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ kanban: true, radio: true }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('dark') } })
+  )
+
+  const preload = electron.readUiPreferences(file)
+  const { stop, store } = await bootJoinedStore(file, { afterRead: peerTurnsKanbanOff(file), snapshot: preload })
+
+  try {
+    // The migration is pending; the user turns Radio off before the flush goes out.
+    await tick(30)
+    await store.setPluginEnabled('radio', false)
+    await tick()
+
+    // Kanban stays fill-only (the peer's off wins), and Radio carries this window's choice.
+    expect(JSON.parse(electron.readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({
+      kanban: false,
+      radio: false
+    })
+  } finally {
+    stop()
+  }
+})
+
+it('keeps a queued migration fill-only across a reload', async () => {
+  window.localStorage.setItem(LOCAL_CHOICES, JSON.stringify({ kanban: true, radio: true }))
+
+  vi.resetModules()
+
+  const electron = await import('../../electron/ui-preferences')
+  const file = storeFile()
+
+  await electron.writeUiPreferences(
+    file,
+    electron.parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('dark') } })
+  )
+
+  const preload = electron.readUiPreferences(file)
+  const first = await bootJoinedStore(file, { offlineWrites: true, snapshot: preload })
+  await tick()
+
+  // The window closes with the migration still unsent; the next load must still fill only.
+  window.dispatchEvent(new PageTransitionEvent('pagehide'))
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  document.dispatchEvent(new Event('visibilitychange'))
+  Reflect.deleteProperty(document, 'visibilityState')
+  first.stop()
+  window.sessionStorage.clear()
+
+  // Another window turns Kanban off meanwhile.
+  await peerTurnsKanbanOff(file)()
+
+  vi.resetModules()
+  const second = await bootJoinedStore(file, { snapshot: electron.readUiPreferences(file) })
+
+  try {
+    await tick()
+
+    expect(JSON.parse(electron.readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({
+      kanban: false,
+      radio: true
+    })
+  } finally {
+    second.stop()
   }
 })

@@ -9,7 +9,7 @@
 // the key is removed (#145536 re-review). Each change keeps the value it was
 // made on (`bases`), so whoever sends it rebases it onto the store's current
 // value instead of writing it whole. Not shared keys themselves.
-import { rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
+import { parseRecord, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
 
 import { isSharedPreferenceKey } from './keys'
 
@@ -28,12 +28,16 @@ interface OutboxDoc {
   bases: Record<string, null | string>
   beat: number
   closed?: boolean
+  /** Record entries each change fills only where the store has none (a
+   *  migration), kept so a reload still cannot overwrite a newer answer. */
+  fillFields?: Record<string, string[]>
   values: Record<string, null | string>
 }
 
-/** Unsent changes and, per change, the value it was made on. */
+/** Unsent changes, the value each was made on, and their fill-only entries. */
 export interface Outbox {
   bases: Map<string, null | string>
+  fillFields: Map<string, string[]>
   values: Map<string, null | string>
 }
 
@@ -84,11 +88,23 @@ function parseOutbox(raw: null | string): null | OutboxDoc {
         )
       )
 
+    const fillFields =
+      doc.fillFields && typeof doc.fillFields === 'object' && !Array.isArray(doc.fillFields)
+        ? Object.fromEntries(
+            Object.entries(doc.fillFields).flatMap(([name, fields]) =>
+              isSharedPreferenceKey(name) && Array.isArray(fields)
+                ? [[name, fields.filter((field): field is string => typeof field === 'string')] as const]
+                : []
+            )
+          )
+        : {}
+
     return {
       ...(typeof doc.adopter === 'string' && { adopter: doc.adopter }),
       bases: entries(doc.bases),
       beat: typeof doc.beat === 'number' ? doc.beat : 0,
       closed: doc.closed === true,
+      ...(Object.keys(fillFields).length > 0 && { fillFields }),
       values: entries(values)
     }
   } catch {
@@ -154,7 +170,7 @@ export function adoptOrphanedOutboxes(): Outbox {
     .filter(({ doc }) => !doc || doc.closed || now - doc.beat > OUTBOX_DEAD_MS)
     .sort((left, right) => (left.doc?.beat ?? 0) - (right.doc?.beat ?? 0))
 
-  const adopted: Outbox = { bases: new Map(), values: new Map() }
+  const adopted: Outbox = { bases: new Map(), fillFields: new Map(), values: new Map() }
 
   for (const { key } of orphans) {
     const doc = takeOutbox(key)
@@ -183,6 +199,25 @@ function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
       : rebaseWrite(doc.bases[name] ?? null, held, incoming)
 
   into.values.set(name, merged)
+
+  // An entry neither side edited stays fill-only across the hand-off.
+  const fills = new Set([...(into.fillFields.get(name) ?? []), ...(doc.fillFields?.[name] ?? [])])
+  const before = parseRecord(held)
+  const after = parseRecord(incoming)
+
+  // Only an entry whose value one side actually changed is an edit; with a single side there is
+  // nothing to compare, so the fills stay.
+  for (const field of fills) {
+    if (before && after && before[field] !== after[field]) {
+      fills.delete(field)
+    }
+  }
+
+  if (fills.size > 0) {
+    into.fillFields.set(name, [...fills])
+  } else {
+    into.fillFields.delete(name)
+  }
 
   if (Object.hasOwn(doc.bases, name)) {
     into.bases.set(name, doc.bases[name] ?? null)
@@ -243,7 +278,7 @@ export function claimOutboxKey(): string {
     mergeEntry(outbox, carried as OutboxDoc, name)
   }
 
-  saveOutbox(outbox.values, { bases: outbox.bases })
+  saveOutbox(outbox.values, { bases: outbox.bases, fillFields: outbox.fillFields })
 
   return outboxKey
 }
@@ -251,7 +286,11 @@ export function claimOutboxKey(): string {
 export function readOutbox(): Outbox {
   const doc = parseOutbox(readRaw(claimOutboxKey()))
 
-  return { bases: new Map(Object.entries(doc?.bases ?? {})), values: new Map(Object.entries(doc?.values ?? {})) }
+  return {
+    bases: new Map(Object.entries(doc?.bases ?? {})),
+    fillFields: new Map(Object.entries(doc?.fillFields ?? {})),
+    values: new Map(Object.entries(doc?.values ?? {}))
+  }
 }
 
 /** Store this tab's unsent changes (and the value each was made on) with a
@@ -259,14 +298,27 @@ export function readOutbox(): Outbox {
  *  tab need not wait for the stamp to age. */
 export function saveOutbox(
   pending: ReadonlyMap<string, null | string>,
-  { bases = new Map(), closed = pageClosing }: { bases?: ReadonlyMap<string, null | string>; closed?: boolean } = {}
+  {
+    bases = new Map(),
+    closed = pageClosing,
+    fillFields = new Map()
+  }: {
+    bases?: ReadonlyMap<string, null | string>
+    closed?: boolean
+    fillFields?: ReadonlyMap<string, string[]>
+  } = {}
 ) {
   const key = claimOutboxKey()
+
+  const filled = Object.fromEntries(
+    [...fillFields].filter(([name, fields]) => pending.has(name) && fields.length > 0)
+  )
 
   const doc: OutboxDoc = {
     bases: Object.fromEntries([...bases].filter(([name]) => pending.has(name))),
     beat: Date.now(),
     ...(closed && { closed }),
+    ...(Object.keys(filled).length > 0 && { fillFields: filled }),
     values: Object.fromEntries(pending)
   }
 

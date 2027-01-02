@@ -146,6 +146,71 @@ def test_generic_mcp_stub_keeps_issue_number():
     assert _is_summary_stub(stub)
 
 
+def test_session_search_stub_names_each_shape():
+    """The stub follows ``_dispatch``: browse, discover, read, scroll, and in-session search (#88042)."""
+    browse = _summary("session_search", {}, "done")
+    assert browse == "[session_search] mode=browse query='?' limit=10 (4 chars result)"
+    discover = _summary("session_search", {"query": "retry semantics", "limit": 3}, "ok")
+    assert discover == "[session_search] mode=discover query='retry semantics' limit=3 (2 chars result)"
+    read = _summary("session_search", {"session_id": "sess-1", "limit": 4}, "body")
+    assert read == "[session_search] mode=read query='?' session_id=sess-1 (4 chars result)"
+    assert "limit=" not in read
+    scroll = _summary(
+        "session_search",
+        {"query": "retry", "limit": 5, "session_id": "sess-1", "around_message_id": 42},
+        "x" * 10,
+    )
+    assert scroll == (
+        "[session_search] mode=scroll query='retry' session_id=sess-1 around_message_id=42 (10 chars result)"
+    )
+    assert "limit=" not in scroll
+    search = _summary("session_search", {"query": "retry", "session_id": "sess-1"}, "ok")
+    assert search == "[session_search] mode=search query='retry' limit=3 session_id=sess-1 (2 chars result)"
+    assert _is_summary_stub(browse) and _is_summary_stub(search)
+
+
+def test_session_search_stub_reports_the_clamped_limit():
+    """Browse, discover, and search clamp limit to 1–10; a missing limit uses the tool default."""
+    assert "limit=10" in _summary("session_search", {"query": "retry", "limit": 99}, "ok")
+    assert "limit=1" in _summary("session_search", {"limit": 0}, "ok")
+    assert "limit=10" in _summary("session_search", {"limit": "nope"}, "ok")
+    assert "limit=3" in _summary("session_search", {"query": "retry"}, "ok")
+
+
+def test_session_search_stub_keeps_the_failure_suffix():
+    body = json.dumps({"error": "index unavailable"})
+    stub = _summary("session_search", {"query": "voice"}, body)
+    assert "mode=discover" in stub
+    assert "query='voice'" in stub
+    assert "FAILED: index unavailable" in stub
+    assert _is_summary_stub(stub)
+
+
+def test_session_search_stub_stays_under_the_summary_ceiling():
+    """A pasted transcript in ``query`` must not push the stub past the 400-character recogniser."""
+    from agent.compaction.context_compressor import ContextCompressor
+
+    query = "HEAD\n" + ("q" * 2_000) + "\nTAIL"
+    body = "y" * 5_000
+    stub = _summary(
+        "session_search",
+        {"query": query, "session_id": "s" * 500, "around_message_id": 10**30},
+        body,
+    )
+    assert len(stub) < 400
+    assert "\n" not in stub
+    assert "TAIL" not in stub and "y" * 100 not in stub
+    assert "limit=" not in stub
+    assert f"({len(body):,} chars result)" in stub
+    assert _is_summary_stub(stub)
+
+    messages = [{"role": "tool", "tool_call_id": "c1", "content": body}]
+    calls = {0: ("session_search", json.dumps({"query": query}))}
+    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is True
+    assert messages[0]["content"] == _summary("session_search", {"query": query}, body)
+    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is False
+
+
 def test_generic_argument_preview_has_a_total_budget():
     args = {f"arg{i}": "v" * 80 for i in range(10)}
     stub = _summary("custom", args, "done")

@@ -29,6 +29,7 @@ from agent.compaction.host_views import prompt_cache_event
 from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
 from agent.compaction.turn_state_access import turn_state_of
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
+from agent.compaction.session_search_stub import _clipped, sum_session_search
 from session_rules.recovery import tool_may_have_side_effect
 from session_rules.tool_outcomes import is_unfinished_tool_result
 
@@ -263,10 +264,6 @@ def _cc():
 
 def _rows_tokens(rows: Iterable[Message]) -> int:
     return sum(map(_cc()._estimate_msg_budget_tokens, rows))
-
-
-def _clipped(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
 def shortened_result(row: Message, content: str, tool_name: str = "") -> Message:
@@ -1339,6 +1336,7 @@ _TOOL_RESULT_SUMMARIZERS = {
     "text_to_speech": _sum_template("[text_to_speech] generated audio ({content_len:,} chars)"),
     "cronjob_manage": _sum_cronjob_manage,
     "process_manage": _sum_process_manage,
+    "session_search": sum_session_search,
 }
 
 

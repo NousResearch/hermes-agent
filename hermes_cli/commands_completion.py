@@ -54,9 +54,12 @@ def _file_size_label(path: str) -> str:
         return ""
     if size < 1024:
         return f"{size}B"
-    if size < 1024 ** 2:
+    # Compare the rounded value, so a size just under the next unit doesn't read 1024K or 1024.0M.
+    if round(size / 1024) < 1024:
         return f"{size / 1024:.0f}K"
-    return f"{size / 1024 ** 2:.1f}M" if size < 1024 ** 3 else f"{size / 1024 ** 3:.1f}G"
+    if round(size / 1024 ** 2, 1) < 1024:
+        return f"{size / 1024 ** 2:.1f}M"
+    return f"{size / 1024 ** 3:.1f}G"
 
 
 def _completion(text: str, word: str, display: str, meta) -> Completion:

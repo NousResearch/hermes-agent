@@ -10,6 +10,7 @@ from hermes_cli.logs import (
     _parse_since,
     _read_last_n_lines,
     _read_tail,
+    _size_label,
 )
 
 # ---------------------------------------------------------------------------
@@ -292,3 +293,15 @@ def _swallow_kbi(fn, *args):
         fn(*args)
     except KeyboardInterrupt:
         pass
+
+
+class TestSizeLabel:
+    def test_units(self):
+        assert _size_label(512) == "512B"
+        assert _size_label(1536) == "1.5KB"
+        assert _size_label(5 * 1024 * 1024) == "5.0MB"
+
+    def test_rounds_into_the_next_unit(self):
+        # 1048575 / 1024 = 1023.999, which would print as 1024.0KB.
+        assert _size_label(1024 * 1024 - 1) == "1.0MB"
+        assert _size_label(1024 * 1024 - 52) == "1023.9KB"

@@ -171,6 +171,20 @@ class TestIsSafePath:
         assert dg.track(str(first), "temp", silent=True) is False
 
 
+class TestFmtSize:
+    def test_units(self, _isolate_env):
+        dg = _load_lib()
+        assert dg.fmt_size(512) == "512.0 B"
+        assert dg.fmt_size(1536) == "1.5 KB"
+
+    def test_rounds_into_the_next_unit(self, _isolate_env):
+        dg = _load_lib()
+        # 1048575 / 1024 = 1023.999, which would print as 1024.0 KB.
+        assert dg.fmt_size(1024 * 1024 - 1) == "1.0 MB"
+        assert dg.fmt_size(1024 ** 3 - 1) == "1.0 GB"
+        assert dg.fmt_size(1023.96) == "1.0 KB"
+
+
 class TestGuessCategory:
     def test_dot_test_suffix(self, _isolate_env):
         dg = _load_lib()

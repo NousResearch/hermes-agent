@@ -85,3 +85,20 @@ class TestFileSizeLabel:
 
     def test_nonexistent(self):
         assert _file_size_label("/nonexistent_xyz") == ""
+
+    @pytest.mark.parametrize(
+        ("size", "label"),
+        [
+            (100, "100B"),
+            (1024 * 1024 - 513, "1023K"),
+            # 1048064 / 1024 = 1023.5 rounds to 1024, so it is shown in M
+            (1024 * 1024 - 512, "1.0M"),
+            (1024 * 1024 - 1, "1.0M"),
+            (1024 ** 3 - 1, "1.0G"),
+        ],
+    )
+    def test_rounds_into_the_next_unit(self, tmp_path, size, label):
+        f = tmp_path / "f.bin"
+        with open(f, "wb") as fh:
+            fh.truncate(size)
+        assert _file_size_label(str(f)) == label

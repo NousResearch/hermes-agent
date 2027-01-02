@@ -36,7 +36,7 @@ import {
   useValue,
   writeClipboardText
 } from '@hermes/plugin-sdk'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 
 import { activityEvents, ActivityFeed } from './activity'
 import {
@@ -71,6 +71,7 @@ import {
 import {
   ago,
   Avatar,
+  BoardPool,
   Callout,
   duration,
   errText,
@@ -81,8 +82,8 @@ import {
   Section,
   shortId,
   StatusMenu,
-  useDefaultAssignee,
-  useKanban
+  useKanban,
+  useOpenCard
 } from './ui'
 
 // Task bodies, results, summaries and comments are agent-written markdown;
@@ -210,7 +211,6 @@ function AssigneeMenu({
   const k = useKanban()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
-
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -740,7 +740,8 @@ export function TaskDrawer({
 
   const task = detail?.task
   const running = task?.status === 'running'
-  const defaultAssignee = useDefaultAssignee()
+  const open = useOpenCard(task)
+  const pool = useContext(BoardPool)
 
   const { data: log } = useQuery({
     enabled: query => !!id && routedToScope(query),
@@ -933,10 +934,14 @@ export function TaskDrawer({
             <div className="flex min-h-0 flex-1">
               <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5">
                 <div className="flex flex-col gap-5">
-                  {task.status === 'ready' && !task.assignee && !defaultAssignee && (
-                    <Callout title={k.readyUnassignedTitle} tone={SEVERITY_TONE.warning}>
+                  {open && (
+                    <Callout
+                      icon={open === 'pool' ? 'organization' : 'warning'}
+                      title={k.openCard[open].title}
+                      tone={open === 'pool' ? 'var(--ui-text-secondary)' : SEVERITY_TONE.warning}
+                    >
                       <p className="text-[0.6875rem] leading-relaxed text-(--ui-text-secondary)">
-                        {k.readyUnassignedBody}
+                        {k.openCard[open].body(pool?.members.join(', ') ?? '')}
                       </p>
                     </Callout>
                   )}

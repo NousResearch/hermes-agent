@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db_dispatch import DispatchResult
@@ -59,15 +59,12 @@ def open_tick(
     per_profile_cap: Optional[int], dry_run: bool,
 ) -> Optional[PoolTick]:
     """This board's pool for one tick, after settling the cards whose runs ended; None without a pool."""
-    members = _kbsc.read_pool(board)
-    if not members:
+    if not _kbsc.read_pool(board):
         return None
     if not dry_run:
         _kbps.settle(conn, result.auto_blocked)
-    exists: Optional[Callable[[str], bool]] = _kbd._profile_exists_fn()
-    usable = {name: caps for name, caps in members.items() if exists is None or exists(name)}
     cap = per_profile_cap if isinstance(per_profile_cap, int) and per_profile_cap > 0 else None
-    return PoolTick(conn, usable, cap, dry_run)
+    return PoolTick(conn, _kbsc.usable_pool(board), cap, dry_run)
 
 
 def route_ready(
@@ -113,7 +110,6 @@ def _out_of_service(conn: sqlite3.Connection, name: str) -> bool:
 # Late-bound origin namespace (import-cycle breaking, as the sibling kanban_db_* modules).
 from hermes_cli import kanban_db as _kb
 from hermes_cli import kanban_db_default_assignee as _kbda
-from hermes_cli import kanban_db_dispatch as _kbd
 from hermes_cli import kanban_db_pool_settle as _kbps
 from hermes_cli import kanban_db_respawn_guard as _kbrg
 from hermes_cli import kanban_db_self_claim as _kbsc

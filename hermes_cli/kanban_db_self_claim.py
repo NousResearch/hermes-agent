@@ -70,15 +70,33 @@ def remove_pool_member(board: Optional[str], profile: str) -> dict:
     return _kbb.write_board_metadata(board, self_claim_pool=pool)
 
 
-def card_fits(row: sqlite3.Row, caps: dict[str, Any]) -> bool:
+def usable_pool(board: Optional[str] = None) -> dict[str, dict[str, Any]]:
+    """The members this Hermes can run. Empty although ``read_pool`` is not: the pool takes no card here."""
+    exists = _kbd._profile_exists_fn()
+    return {name: caps for name, caps in read_pool(board).items() if exists is None or exists(name)}
+
+
+def _fits(model: Optional[str], skills: Any, caps: dict[str, Any]) -> bool:
     """A pinned model must be one the member declares; every pinned skill too."""
-    pinned_model = (row["model_override"] or "").strip()
+    pinned_model = (model or "").strip()
     if pinned_model and pinned_model not in caps["models"]:
         return False
-    skills = _kb._json_or(row["skills"])
-    if isinstance(skills, list) and not set(map(str, skills)) <= set(caps["skills"]):
-        return False
-    return True
+    return not isinstance(skills, list) or set(map(str, skills)) <= set(caps["skills"])
+
+
+def card_fits(row: sqlite3.Row, caps: dict[str, Any]) -> bool:
+    return _fits(row["model_override"], _kb._json_or(row["skills"]), caps)
+
+
+def pool_view(board: Optional[str], tasks: Iterable[_kb.Task]) -> Optional[dict[str, list[str]]]:
+    """What a board view says about its open cards: who may take them, and which fit nobody. None: no pool."""
+    if not read_pool(board):
+        return None
+    members = usable_pool(board)
+    return {"members": sorted(members), "no_fit": [
+        task.id for task in tasks
+        if not task.assignee and task.status not in ("done", "archived")
+        and not any(_fits(task.model_override, task.skills, caps) for caps in members.values())]}
 
 
 def running_count(conn: sqlite3.Connection, profile: str) -> int:

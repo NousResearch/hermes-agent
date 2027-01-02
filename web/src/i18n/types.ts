@@ -812,6 +812,11 @@ export interface Translations {
     unassigned: string;
     needsAssignee?: string;
     needsAssigneeHint?: string;
+    poolTakes?: string;
+    poolTakesHint?: string;
+    poolNoFit?: string;
+    poolNoFitHint?: string;
+    poolReadyHelp?: string;
     untitled: string;
     loadingDetail: string;
     addComment: string;

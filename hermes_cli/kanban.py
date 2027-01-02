@@ -424,9 +424,12 @@ def _cmd_create(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         _print_json(_task_to_dict(task))
     else:
-        open_to = ", ".join(sorted(kbsc.read_pool())) if task is not None and not task.assignee else ""
+        pool = kbsc.pool_view(None, [task]) if task is not None and not task.assignee else None
+        open_to = ", ".join(pool["members"]) if pool and not pool["no_fit"] else ""
         print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})"
-              + (f"\nOpen to the first free agent of this board's pool: {open_to}" if open_to else ""))
+              + (f"\nOpen to the first free agent of this board's pool: {open_to}" if open_to else "")
+              + ("\nNo agent in this board's pool fits this card; `hermes kanban pool` shows who is in it."
+                 if pool and pool["no_fit"] else ""))
         # Warn only for ready+assigned tasks that would sit without a dispatcher (triage/todo idle
         # by design, unassigned can't dispatch); skipped under --json so stdout stays parseable.
         if task.status == "ready" and (task.assignee or open_to):
@@ -833,9 +836,10 @@ def _cmd_pool(args: argparse.Namespace) -> int:
             print(f"  {name}  working on {kbsc.running_count(conn, name)} of {caps['slots']}"
                   f"  models={','.join(caps['models']) or '-'}  skills={','.join(caps['skills']) or '-'}")
         cards = kbsc.open_cards(conn)
+    usable = kbsc.usable_pool(board)
     print(f"Waiting: {len(cards)}")
     for card in cards:
-        if not any(kbsc.card_fits(card, caps) for caps in pool.values()):
+        if not any(kbsc.card_fits(card, caps) for caps in usable.values()):
             print(f"  {card['id']} ({card['title']}) fits nobody: no member has its pinned model and skills")
     return 0
 

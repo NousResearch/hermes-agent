@@ -8,6 +8,13 @@
 import { type PluginLocaleBundles, type PluginTranslate, usePluginI18n } from '@hermes/plugin-sdk'
 import { useMemo } from 'react'
 
+type OpenCardText = {
+  chip: string
+  tip: (agents: string) => string
+  title: string
+  body: (agents: string) => string
+}
+
 type KanbanMessages = {
   nav: string
   openBoard: string
@@ -37,8 +44,9 @@ type KanbanMessages = {
   attachedTip: (name: string) => string
   orchestratorTip: (name: string) => string
   autoAssignTip: (name: string) => string
-  wontRun: string
-  wontRunTip: string
+  /** A ready card without an assignee, by what happens to it. `agents` = the pool's members. */
+  openCard: Record<'never' | 'noFit' | 'pool' | 'unknown', OpenCardText>
+  readyHelpPool: string
   noHeartbeat: string
   expand: (label: string) => string
   collapse: (label: string) => string
@@ -75,6 +83,7 @@ type KanbanMessages = {
   assignee: string
   defaultOption: (name: string) => string
   parkedOption: string
+  poolOption: string
   skills: string
   skillsPlaceholder: string
   parent: string
@@ -96,6 +105,8 @@ type KanbanMessages = {
   couldNotEstimate: string
   complexity: Record<'L' | 'M' | 'S', string>
   introBody: string
+  /** True with and without an agent pool, so an older gateway's board shows it too. */
+  introBodyPool: string
   introGotIt: string
   // drawer — activity prose
   evtCreated: (where: string, assignee: string) => string
@@ -164,8 +175,6 @@ type KanbanMessages = {
   consecutiveFailures: string
   lastFailureError: string
   unblockedMessage: (id: string) => string
-  readyUnassignedTitle: string
-  readyUnassignedBody: string
   diagnosticsN: (n: number) => string
   commandCopied: string
   description: string
@@ -301,9 +310,39 @@ export const en: KanbanMessages = {
   attachedTip: name => `${name} is attached — the dispatcher hands this over on its next tick (≤1m).`,
   orchestratorTip: name => `${name} (the orchestrator) picks this up on the next tick and writes the spec.`,
   autoAssignTip: name => `Auto-assigns to “${name}” (kanban.default_assignee) on the next dispatch tick.`,
-  wontRun: "won't run",
-  wontRunTip:
-    'Ready cards only run once a profile is assigned. Open the card and set an assignee, or configure a default assignee in orchestration settings.',
+  openCard: {
+    never: {
+      chip: "won't run",
+      tip: () =>
+        'Ready cards only run once a profile is assigned. Open the card and set an assignee, or configure a default assignee in orchestration settings.',
+      title: 'Ready, but unassigned — this card will never run.',
+      body: () =>
+        'The dispatcher only claims Ready cards that have an assignee. Pick a profile in the Assignee field above (or set a default assignee in the orchestration settings) and it runs within a minute.'
+    },
+    noFit: {
+      chip: 'no agent fits',
+      tip: () => "No agent in this board's pool can take this card. Open it to see why.",
+      title: "Ready, but no agent in this board's pool fits this card.",
+      body: () =>
+        'A pool agent has to exist on this machine and declare every model and skill this card is pinned to. None does. Pick a profile in the Assignee field above, remove the pin, or run `hermes kanban pool` to see who is in the pool.'
+    },
+    pool: {
+      chip: 'next free agent',
+      tip: agents => `The next free agent of this board's pool takes this card: ${agents}.`,
+      title: 'Ready: the next free agent takes this card.',
+      body: agents =>
+        `This board has a pool of agents: ${agents}. Whoever is free first takes the card. To choose one yourself, pick a profile in the Assignee field above.`
+    },
+    unknown: {
+      chip: 'unassigned',
+      tip: () =>
+        'Nobody is assigned. If this board has an agent pool, its next free agent takes the card; otherwise it waits for an assignee.',
+      title: 'Ready, but unassigned.',
+      body: () =>
+        'If this board has an agent pool, its next free agent takes the card. Otherwise it waits until you pick a profile in the Assignee field above (or set a default assignee in the orchestration settings).'
+    }
+  },
+  readyHelpPool: "Dependencies satisfied — the next free agent of this board's pool takes unassigned cards.",
   noHeartbeat: 'no heartbeat',
   expand: label => `Expand ${label}`,
   collapse: label => `Collapse ${label}`,
@@ -340,6 +379,7 @@ export const en: KanbanMessages = {
   assignee: 'Assignee',
   defaultOption: name => `${name} (default)`,
   parkedOption: "unassigned (parked — won't run)",
+  poolOption: "unassigned (left to this board's agent pool)",
   skills: 'Skills (comma-separated)',
   skillsPlaceholder: 'translation, github',
   parent: "Parent (blocks until it's done)",
@@ -362,6 +402,8 @@ export const en: KanbanMessages = {
   complexity: { S: 'Small', M: 'Medium', L: 'Large' },
   introBody:
     'You don’t run the cards — agents do. Put a card in Ready with an assignee and an agent picks it up within a minute. No assignee, no run. Triage: an agent rewrites the idea into a proper task first. Todo: waiting on other cards. Scheduled: waiting on a timer. Running and Review: the agents’ lanes, hands off. Blocked: it’s waiting on you. Results come back on the card.',
+  introBodyPool:
+    'You don’t run the cards — agents do. Put a card in Ready and the agent you assign picks it up within a minute. On a board with an agent pool you can leave the assignee out: the next free agent takes it. Triage: an agent rewrites the idea into a proper task first. Todo: waiting on other cards. Scheduled: waiting on a timer. Running and Review: the agents’ lanes, hands off. Blocked: it’s waiting on you. Results come back on the card.',
   introGotIt: 'Got it',
   evtCreated: (where, assignee) =>
     `created${where ? ` in ${where}` : ''}${assignee ? ` · assigned to ${assignee}` : ''}`,
@@ -435,9 +477,6 @@ export const en: KanbanMessages = {
   consecutiveFailures: 'Consecutive failures',
   lastFailureError: 'Last failure',
   unblockedMessage: id => `Unblocked ${id}. Task is ready for the next tick.`,
-  readyUnassignedTitle: 'Ready, but unassigned — this card will never run.',
-  readyUnassignedBody:
-    'The dispatcher only claims Ready cards that have an assignee. Pick a profile in the Assignee field above (or set a default assignee in the orchestration settings) and it runs within a minute.',
   diagnosticsN: n => `Diagnostics · ${n}`,
   commandCopied: 'Command copied',
   description: 'Description',
@@ -497,7 +536,8 @@ export const en: KanbanMessages = {
   deleteBoardConfirm: 'The board is archived, not erased — its tasks and attachments stay on disk and can be restored.',
   boardArchived: path => `Board archived to ${path}`,
   boardSettingsFor: name => `Board settings — ${name}`,
-  projectOwnerMissing: agent => `This board's project belonged to agent “${agent}”, which no longer has it. New tasks are refused until you pick a project here.`,
+  projectOwnerMissing: agent =>
+    `This board's project belonged to agent “${agent}”, which no longer has it. New tasks are refused until you pick a project here.`,
   name: 'Name',
   boardNamePlaceholder: 'Board name',
   slug: slug => `slug: ${slug}`,
@@ -567,9 +607,39 @@ const ja: KanbanMessages = {
   attachedTip: name => `${name} が担当 — ディスパッチャが次のティック（≤1分）で引き渡します。`,
   orchestratorTip: name => `${name}（オーケストレーター）が次のティックでこれを取得し、仕様を書きます。`,
   autoAssignTip: name => `次のディスパッチティックで「${name}」（kanban.default_assignee）に自動割り当てされます。`,
-  wontRun: '実行されません',
-  wontRunTip:
-    'Ready のカードはプロフィールが割り当てられて初めて実行されます。カードを開いて担当を設定するか、オーケストレーション設定でデフォルトの担当を設定してください。',
+  openCard: {
+    never: {
+      chip: '実行されません',
+      tip: () =>
+        'Ready のカードはプロフィールが割り当てられて初めて実行されます。カードを開いて担当を設定するか、オーケストレーション設定でデフォルトの担当を設定してください。',
+      title: 'Ready ですが未割り当て — このカードは実行されません。',
+      body: () =>
+        'ディスパッチャは担当のある Ready カードのみ取得します。上の担当フィールドでプロフィールを選ぶ（またはオーケストレーション設定でデフォルトの担当を設定する）と、1分以内に実行されます。'
+    },
+    noFit: {
+      chip: '合うエージェントなし',
+      tip: () => 'このボードのプールには、このカードを担当できるエージェントがいません。開くと理由を確認できます。',
+      title: 'Ready ですが、このボードのプールに合うエージェントがいません。',
+      body: () =>
+        'プールのエージェントは、ここに存在し、カードに固定されたモデルとスキルをすべて宣言している必要がありますが、該当者がいません。上の担当フィールドでプロフィールを選ぶか、固定を外すか、`hermes kanban pool` でプールのメンバーを確認してください。'
+    },
+    pool: {
+      chip: '次に空いたエージェント',
+      tip: agents => `このボードのプールで次に空いたエージェントがこのカードを取得します: ${agents}`,
+      title: 'Ready: 次に空いたエージェントがこのカードを取得します。',
+      body: agents =>
+        `このボードにはエージェントのプールがあります: ${agents}。最初に空いたエージェントがカードを取得します。自分で選ぶ場合は、上の担当フィールドでプロフィールを選んでください。`
+    },
+    unknown: {
+      chip: '未割り当て',
+      tip: () =>
+        '担当が設定されていません。ボードにエージェントのプールがあれば次に空いたエージェントが取得し、なければ担当が決まるまで待機します。',
+      title: 'Ready ですが未割り当てです。',
+      body: () =>
+        'ボードにエージェントのプールがあれば、次に空いたエージェントがカードを取得します。なければ、上の担当フィールドでプロフィールを選ぶ（またはオーケストレーション設定でデフォルトの担当を設定する）まで待機します。'
+    }
+  },
+  readyHelpPool: '依存関係が解決済み — 未割り当てのカードは、このボードのプールで次に空いたエージェントが取得します。',
   noHeartbeat: 'ハートビートなし',
   expand: label => `${label} を展開`,
   collapse: label => `${label} を折りたたむ`,
@@ -606,6 +676,7 @@ const ja: KanbanMessages = {
   assignee: '担当',
   defaultOption: name => `${name}（既定）`,
   parkedOption: '未割り当て（保留 — 実行されません）',
+  poolOption: '未割り当て（このボードのエージェントプールに任せる）',
   skills: 'スキル（カンマ区切り）',
   skillsPlaceholder: 'translation, github',
   parent: '親（完了するまでブロック）',
@@ -628,6 +699,8 @@ const ja: KanbanMessages = {
   complexity: { S: '小', M: '中', L: '大' },
   introBody:
     'カードはあなたではなくエージェントが実行します。担当を設定したカードを Ready に置くと、1分以内にエージェントが取得します。担当がなければ実行されません。トリアージ: エージェントがまずアイデアを適切なタスクに書き直します。Todo: 他のカード待ち。スケジュール: タイマー待ち。実行中とレビュー: エージェントのレーンなので手を出さないでください。ブロック: あなたの対応待ちです。結果はカードに戻ってきます。',
+  introBodyPool:
+    'カードはあなたではなくエージェントが実行します。カードを Ready に置くと、割り当てたエージェントが1分以内に取得します。エージェントのプールがあるボードでは担当を省略でき、次に空いたエージェントが取得します。トリアージ: エージェントがまずアイデアを適切なタスクに書き直します。Todo: 他のカード待ち。スケジュール: タイマー待ち。実行中とレビュー: エージェントのレーンなので手を出さないでください。ブロック: あなたの対応待ちです。結果はカードに戻ってきます。',
   introGotIt: '了解',
   evtCreated: (where, assignee) => `作成${where ? `（${where}）` : ''}${assignee ? `・${assignee} に割り当て` : ''}`,
   evtMovedTo: col => `${col} へ移動`,
@@ -700,9 +773,6 @@ const ja: KanbanMessages = {
   consecutiveFailures: '連続失敗',
   lastFailureError: '直近の失敗',
   unblockedMessage: id => `${id} をブロック解除しました。次のティックで実行できます。`,
-  readyUnassignedTitle: 'Ready ですが未割り当て — このカードは実行されません。',
-  readyUnassignedBody:
-    'ディスパッチャは担当のある Ready カードのみ取得します。上の担当フィールドでプロフィールを選ぶ（またはオーケストレーション設定でデフォルトの担当を設定する）と、1分以内に実行されます。',
   diagnosticsN: n => `診断・${n}`,
   commandCopied: 'コマンドをコピーしました',
   description: '説明',
@@ -762,7 +832,8 @@ const ja: KanbanMessages = {
   deleteBoardConfirm: 'ボードは消去されずアーカイブされます。タスクと添付ファイルはディスクに残り、復元できます。',
   boardArchived: path => `ボードを ${path} にアーカイブしました`,
   boardSettingsFor: name => `ボード設定 — ${name}`,
-  projectOwnerMissing: agent => `このボードのプロジェクトはエージェント「${agent}」のものでしたが、そのエージェントにはもうありません。ここでプロジェクトを選び直すまで新しいタスクは作成できません。`,
+  projectOwnerMissing: agent =>
+    `このボードのプロジェクトはエージェント「${agent}」のものでしたが、そのエージェントにはもうありません。ここでプロジェクトを選び直すまで新しいタスクは作成できません。`,
   name: '名前',
   boardNamePlaceholder: 'ボード名',
   slug: slug => `slug: ${slug}`,
@@ -832,8 +903,37 @@ const zh: KanbanMessages = {
   attachedTip: name => `${name} 已接手 — 调度器将在下一个周期（≤1 分钟）移交。`,
   orchestratorTip: name => `${name}（编排者）将在下一个周期领取并撰写规格。`,
   autoAssignTip: name => `将在下一个调度周期自动分配给“${name}”（kanban.default_assignee）。`,
-  wontRun: '不会运行',
-  wontRunTip: '就绪卡片只有在分配了配置档后才会运行。打开卡片设置负责人，或在编排设置中配置默认负责人。',
+  openCard: {
+    never: {
+      chip: '不会运行',
+      tip: () => '就绪卡片只有在分配了配置档后才会运行。打开卡片设置负责人，或在编排设置中配置默认负责人。',
+      title: '就绪但未分配 — 这张卡片永远不会运行。',
+      body: () =>
+        '调度器只领取有负责人的就绪卡片。在上面的负责人字段选择一个配置档（或在编排设置中设置默认负责人），它会在一分钟内运行。'
+    },
+    noFit: {
+      chip: '没有合适的代理',
+      tip: () => '此看板的代理池中没有代理能领取这张卡片。打开卡片查看原因。',
+      title: '就绪，但此看板的代理池中没有适合这张卡片的代理。',
+      body: () =>
+        '代理池中的代理必须存在于此处，并声明卡片固定的所有模型和技能，目前没有符合的代理。请在上面的负责人字段选择一个配置档、取消固定，或运行 `hermes kanban pool` 查看代理池成员。'
+    },
+    pool: {
+      chip: '下一个空闲代理',
+      tip: agents => `此看板代理池中下一个空闲的代理会领取这张卡片：${agents}。`,
+      title: '就绪：下一个空闲的代理会领取这张卡片。',
+      body: agents =>
+        `此看板有一个代理池：${agents}。谁先空闲，谁就领取这张卡片。若要自行指定，请在上面的负责人字段选择一个配置档。`
+    },
+    unknown: {
+      chip: '未分配',
+      tip: () => '尚未分配负责人。如果此看板有代理池，下一个空闲的代理会领取；否则卡片会等待分配。',
+      title: '就绪但未分配。',
+      body: () =>
+        '如果此看板有代理池，下一个空闲的代理会领取这张卡片。否则，它会一直等到你在上面的负责人字段选择一个配置档（或在编排设置中设置默认负责人）。'
+    }
+  },
+  readyHelpPool: '依赖已满足 — 未分配的卡片由此看板代理池中下一个空闲的代理领取。',
   noHeartbeat: '无心跳',
   expand: label => `展开 ${label}`,
   collapse: label => `折叠 ${label}`,
@@ -870,6 +970,7 @@ const zh: KanbanMessages = {
   assignee: '负责人',
   defaultOption: name => `${name}（默认）`,
   parkedOption: '未分配（搁置 — 不会运行）',
+  poolOption: '未分配（交给此看板的代理池）',
   skills: '技能（逗号分隔）',
   skillsPlaceholder: 'translation, github',
   parent: '父任务（完成前会阻塞）',
@@ -892,6 +993,8 @@ const zh: KanbanMessages = {
   complexity: { S: '小', M: '中', L: '大' },
   introBody:
     '卡片不由你运行，而是由代理运行。把带有负责人的卡片放入“就绪”，代理会在一分钟内领取。没有负责人就不会运行。分诊：代理先把想法改写成合适的任务。待办：等待其他卡片。已排期：等待计时器。运行中与审查：这是代理的通道，请勿插手。受阻：正在等你。结果会回到卡片上。',
+  introBodyPool:
+    '卡片不由你运行，而是由代理运行。把卡片放入“就绪”，你分配的代理会在一分钟内领取。在有代理池的看板上可以不指定负责人：下一个空闲的代理会领取。分诊：代理先把想法改写成合适的任务。待办：等待其他卡片。已排期：等待计时器。运行中与审查：这是代理的通道，请勿插手。受阻：正在等你。结果会回到卡片上。',
   introGotIt: '知道了',
   evtCreated: (where, assignee) => `已创建${where ? `（${where}）` : ''}${assignee ? `・分配给 ${assignee}` : ''}`,
   evtMovedTo: col => `移动到 ${col}`,
@@ -964,9 +1067,6 @@ const zh: KanbanMessages = {
   consecutiveFailures: '连续失败',
   lastFailureError: '最近失败',
   unblockedMessage: id => `已解除 ${id} 的阻塞。任务将在下一轮调度中就绪。`,
-  readyUnassignedTitle: '就绪但未分配 — 这张卡片永远不会运行。',
-  readyUnassignedBody:
-    '调度器只领取有负责人的就绪卡片。在上面的负责人字段选择一个配置档（或在编排设置中设置默认负责人），它会在一分钟内运行。',
   diagnosticsN: n => `诊断・${n}`,
   commandCopied: '命令已复制',
   description: '描述',
@@ -1025,7 +1125,8 @@ const zh: KanbanMessages = {
   deleteBoardConfirm: '面板会被归档而非清除，其任务和附件仍保留在磁盘上，可以恢复。',
   boardArchived: path => `面板已归档至 ${path}`,
   boardSettingsFor: name => `面板设置 — ${name}`,
-  projectOwnerMissing: agent => `此面板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
+  projectOwnerMissing: agent =>
+    `此面板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
   name: '名称',
   boardNamePlaceholder: '面板名称',
   slug: slug => `slug: ${slug}`,
@@ -1094,8 +1195,37 @@ const zhHant: KanbanMessages = {
   attachedTip: name => `${name} 已接手 — 排程器將在下一個週期（≤1 分鐘）移交。`,
   orchestratorTip: name => `${name}（編排者）將在下一個週期領取並撰寫規格。`,
   autoAssignTip: name => `將在下一個排程週期自動指派給「${name}」（kanban.default_assignee）。`,
-  wontRun: '不會執行',
-  wontRunTip: '就緒卡片只有在指派了設定檔後才會執行。開啟卡片設定負責人，或在編排設定中設定預設負責人。',
+  openCard: {
+    never: {
+      chip: '不會執行',
+      tip: () => '就緒卡片只有在指派了設定檔後才會執行。開啟卡片設定負責人，或在編排設定中設定預設負責人。',
+      title: '就緒但未指派 — 這張卡片永遠不會執行。',
+      body: () =>
+        '排程器只領取有負責人的就緒卡片。在上方的負責人欄位選擇一個設定檔（或在編排設定中設定預設負責人），它會在一分鐘內執行。'
+    },
+    noFit: {
+      chip: '沒有合適的代理',
+      tip: () => '此看板的代理池中沒有代理能領取這張卡片。開啟卡片查看原因。',
+      title: '就緒，但此看板的代理池中沒有適合這張卡片的代理。',
+      body: () =>
+        '代理池中的代理必須存在於此處，並宣告卡片固定的所有模型和技能，目前沒有符合的代理。請在上方的負責人欄位選擇一個設定檔、取消固定，或執行 `hermes kanban pool` 查看代理池成員。'
+    },
+    pool: {
+      chip: '下一個空閒代理',
+      tip: agents => `此看板代理池中下一個空閒的代理會領取這張卡片：${agents}。`,
+      title: '就緒：下一個空閒的代理會領取這張卡片。',
+      body: agents =>
+        `此看板有一個代理池：${agents}。誰先空閒，誰就領取這張卡片。若要自行指定，請在上方的負責人欄位選擇一個設定檔。`
+    },
+    unknown: {
+      chip: '未指派',
+      tip: () => '尚未指派負責人。如果此看板有代理池，下一個空閒的代理會領取；否則卡片會等待指派。',
+      title: '就緒但未指派。',
+      body: () =>
+        '如果此看板有代理池，下一個空閒的代理會領取這張卡片。否則，它會一直等到你在上方的負責人欄位選擇一個設定檔（或在編排設定中設定預設負責人）。'
+    }
+  },
+  readyHelpPool: '相依項目已滿足 — 未指派的卡片由此看板代理池中下一個空閒的代理領取。',
   noHeartbeat: '無心跳',
   expand: label => `展開 ${label}`,
   collapse: label => `摺疊 ${label}`,
@@ -1132,6 +1262,7 @@ const zhHant: KanbanMessages = {
   assignee: '負責人',
   defaultOption: name => `${name}（預設）`,
   parkedOption: '未指派（擱置 — 不會執行）',
+  poolOption: '未指派（交給此看板的代理池）',
   skills: '技能（以逗號分隔）',
   skillsPlaceholder: 'translation, github',
   parent: '父任務（完成前會阻擋）',
@@ -1154,6 +1285,8 @@ const zhHant: KanbanMessages = {
   complexity: { S: '小', M: '中', L: '大' },
   introBody:
     '卡片不由你執行，而是由代理執行。把有負責人的卡片放入「就緒」，代理會在一分鐘內領取。沒有負責人就不會執行。分類：代理先把想法改寫成合適的任務。待辦：等待其他卡片。已排程：等待計時器。執行中與審查：這是代理的通道，請勿插手。受阻：正在等你。結果會回到卡片上。',
+  introBodyPool:
+    '卡片不由你執行，而是由代理執行。把卡片放入「就緒」，你指派的代理會在一分鐘內領取。在有代理池的看板上可以不指定負責人：下一個空閒的代理會領取。分類：代理先把想法改寫成合適的任務。待辦：等待其他卡片。已排程：等待計時器。執行中與審查：這是代理的通道，請勿插手。受阻：正在等你。結果會回到卡片上。',
   introGotIt: '知道了',
   evtCreated: (where, assignee) => `已建立${where ? `（${where}）` : ''}${assignee ? `・指派給 ${assignee}` : ''}`,
   evtMovedTo: col => `移至 ${col}`,
@@ -1226,9 +1359,6 @@ const zhHant: KanbanMessages = {
   consecutiveFailures: '連續失敗',
   lastFailureError: '最近失敗',
   unblockedMessage: id => `已解除 ${id} 的封鎖。任務將在下一輪排程中就緒。`,
-  readyUnassignedTitle: '就緒但未指派 — 這張卡片永遠不會執行。',
-  readyUnassignedBody:
-    '排程器只領取有負責人的就緒卡片。在上方的負責人欄位選擇一個設定檔（或在編排設定中設定預設負責人），它會在一分鐘內執行。',
   diagnosticsN: n => `診斷・${n}`,
   commandCopied: '指令已複製',
   description: '描述',
@@ -1287,7 +1417,8 @@ const zhHant: KanbanMessages = {
   deleteBoardConfirm: '面板會被封存而非清除，其任務和附件仍保留在磁碟上，可以還原。',
   boardArchived: path => `面板已封存至 ${path}`,
   boardSettingsFor: name => `面板設定 — ${name}`,
-  projectOwnerMissing: agent => `此面板的專案屬於代理「${agent}」，但該代理已不再擁有它。在此重新選擇專案之前，無法新增任務。`,
+  projectOwnerMissing: agent =>
+    `此面板的專案屬於代理「${agent}」，但該代理已不再擁有它。在此重新選擇專案之前，無法新增任務。`,
   name: '名稱',
   boardNamePlaceholder: '面板名稱',
   slug: slug => `slug: ${slug}`,
@@ -1320,7 +1451,6 @@ const zhHant: KanbanMessages = {
 
 /** Registered via `ctx.i18n.register` at plugin load (disposer tracked). */
 export const KANBAN_LOCALES: PluginLocaleBundles = { en, ja, zh, 'zh-hant': zhHant }
-
 // Bind the message SHAPE to a plugin translator: string leaves resolve now,
 // function leaves forward their args through t(path, …). One tiny generic
 // instead of a hand-written accessor per key.

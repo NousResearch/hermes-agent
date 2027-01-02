@@ -191,3 +191,21 @@ def test_agent_can_leave_a_card_open_only_where_a_pool_takes_it(board, monkeypat
     assert kb.get_task(board, made["task_id"]).assignee is None
     kbb.create_board("plain")
     assert "assignee is required" in kanban_tools._handle_create({"title": "open", "board": "plain"})
+
+
+def test_board_view_and_create_say_who_takes_an_open_card(board, monkeypatch):
+    """What Desktop, the dashboard and the CLI tell the user has to match what the dispatcher does."""
+    sc.set_pool_member(BOARD, "ghost", models=["m-rare"])  # not an agent of this Hermes: it takes nothing
+    fits = kb.create_task(board, title="anyone", board=BOARD)
+    pinned = kb.create_task(board, title="pinned", model_override="m-rare", board=BOARD)
+    named = kb.create_task(board, title="named", model_override="m-rare", assignee="alice", board=BOARD)
+    view = sc.pool_view(BOARD, kb.list_tasks(board))
+    assert view == {"members": ["alice", "bob"], "no_fit": [pinned]}
+    assert {fits, pinned, named} == {t.id for t in kb.list_tasks(board)}
+    kbb.create_board("plain")
+    assert sc.pool_view("plain", []) is None
+
+    from hermes_cli.kanban import run_slash
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", BOARD)
+    assert "first free agent of this board's pool: alice, bob" in run_slash("create open")
+    assert "No agent in this board's pool fits this card" in run_slash("create odd --model m-rare")

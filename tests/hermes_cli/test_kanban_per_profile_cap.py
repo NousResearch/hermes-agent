@@ -265,4 +265,38 @@ def test_capped_event_written_for_review_lane_when_host_budget_is_spent(
     assert payload["cap"] == 1
 
 
-probe
+def test_capped_event_written_when_budget_runs_out_mid_tick(isolated_kanban_home_with_profiles):
+    """The tick's budget can run out partway through the lane loops: the first
+    spawn consumes it, and every later row is skipped by the ``spawned >=
+    spawn_budget`` break instead of ``_dispatch_lane_task``. Those rows must
+    still get the per-profile verdict — the same silence the ``may_spawn``
+    gate had before #172347 (reviewer: "cover cap evidence when the budget
+    runs out partway through a tick")."""
+    kb = isolated_kanban_home_with_profiles
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+    import json
+
+    with kbc.connect_closing() as conn:
+        kb.create_board(slug="default", name="Test")
+        for i in range(2):
+            kb.create_task(conn, title=f"a{i}", assignee="alpha")
+        kb.create_task(conn, title="b0", assignee="beta")
+
+    # Budget 1: one alpha starts and exhausts the tick; the other alpha is at
+    # the per-profile cap and must leave its verdict behind.
+    with kbc.connect_closing() as conn:
+        res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False,
+                                max_in_progress=1, max_in_progress_per_profile=1)
+    assert len(res.spawned) == 1
+
+    with kbc.connect_closing() as conn:
+        rows = list(conn.execute(
+            "SELECT task_id, payload FROM task_events "
+            "WHERE kind = 'skipped_per_profile_capped' ORDER BY id DESC"
+        ))
+    assert rows, "budget-exhausted tick must still record the per-profile verdict"
+    payload = json.loads(rows[0]["payload"])
+    assert payload["assignee"] == "alpha"
+    assert payload["running"] == 1
+    assert payload["cap"] == 1

@@ -118,8 +118,14 @@ def test_parent_running_no_children_fires():
     assert d.severity == "warning"
     assert d.data["children_unlinked"] == ["t_child01", "t_child02"]
     assert d.data["children_open"] == ["t_child02"]
-    assert any("hermes kanban complete t_parent01" in (a.payload.get("command") or "")
-               for a in d.actions)
+    # Inspection first: a bare ``complete`` on a live claim is refused, so the
+    # rule must not recommend it (nor the link that demotes a ready child).
+    commands = [a.payload.get("command") or "" for a in d.actions]
+    assert commands[0] == "hermes kanban show t_parent01"
+    assert "hermes kanban tail t_parent01" in commands
+    assert not any(c.startswith("hermes kanban complete") for c in commands)
+    assert not any(c.startswith("hermes kanban link") for c in commands)
+    assert "may hold" in d.detail and "unlimited by default" in d.detail
 
 
 def test_parent_running_no_children_silent_when_children_still_linked():
@@ -169,8 +175,9 @@ def test_parent_running_no_children_silent_without_graph():
     assert kd.compute_task_diagnostics(task, [], [], now=now) == []
 
 
-def test_parent_running_no_children_link_hint_targets_an_idle_child():
-    """``link_tasks`` rejects a running child, so the hint must not name one."""
+def test_parent_running_no_children_does_not_hint_link_or_complete():
+    """Re-linking demotes a ready child to todo (link_tasks) and a bare
+    ``complete`` on a live claim is refused — neither is a recovery action."""
     from hermes_cli import kanban_diagnostics as kd
 
     now = int(time.time())
@@ -178,15 +185,17 @@ def test_parent_running_no_children_link_hint_targets_an_idle_child():
     graph = _graph(unlinked=[
         {"id": "t_child_busy", "title": "busy", "status": "running"},
         {"id": "t_child_idle", "title": "idle", "status": "ready"},
+        {"id": "t_child_done", "title": "done", "status": "done"},
     ])
     diags = kd.compute_task_diagnostics(task, [], [], now=now, graph=graph)
     assert [d.kind for d in diags] == ["parent_running_no_children"]
-    links = [a.payload.get("command") for d in diags for a in d.actions
-             if (a.payload.get("command") or "").startswith("hermes kanban link ")]
-    assert links == ["hermes kanban link t_parent01 t_child_idle"]
+    commands = [a.payload.get("command") or "" for d in diags for a in d.actions]
+    assert not [c for c in commands if c.startswith("hermes kanban link ")]
+    assert not [c for c in commands if c.startswith("hermes kanban complete ")]
+    assert commands[0] == "hermes kanban show t_parent01"
 
 
-def test_parent_running_no_children_link_hint_omitted_when_all_children_running():
+def test_parent_running_no_children_all_unlinked_children_running():
     from hermes_cli import kanban_diagnostics as kd
 
     now = int(time.time())
@@ -198,7 +207,7 @@ def test_parent_running_no_children_link_hint_omitted_when_all_children_running(
     assert [d.kind for d in diags] == ["parent_running_no_children"]
     assert not [a for d in diags for a in d.actions
                 if (a.payload.get("command") or "").startswith("hermes kanban link ")]
-    assert any(a.payload.get("command") == "hermes kanban complete t_parent01"
+    assert any(a.payload.get("command") == "hermes kanban show t_parent01"
                for d in diags for a in d.actions)
 
 
@@ -240,5 +249,28 @@ def test_graph_contexts_scans_unlinked_events_in_pages(kb, monkeypatch):
 
         ctx = kb.task_graph_context(conn, parent)
         assert sorted(c["id"] for c in ctx["children_unlinked"]) == sorted(children)
+    finally:
+        conn.close()
+
+
+def test_link_child_back_while_parent_running_demotes_the_child(kb):
+    """``link_tasks`` demotes a ready child to todo while the parent runs.
+
+    Reviewer point: restoring the edge is the wrong general recovery action —
+    this test pins the child state the hint would leave behind.
+    """
+    conn = _connect()
+    try:
+        parent = kb.create_task(conn, title="parent", assignee="default")
+        # Parent is not done, so the child starts in todo; unlinking releases
+        # it (recompute_ready) into ready — the state the old link hint named.
+        child = kb.create_task(conn, title="child", parents=[parent], assignee="atlas")
+        assert kb.get_task(conn, child).status == "todo"
+        kb.unlink_tasks(conn, parent, child)
+        assert kb.get_task(conn, child).status == "ready"
+
+        kb.link_tasks(conn, parent, child)
+
+        assert kb.get_task(conn, child).status == "todo"
     finally:
         conn.close()

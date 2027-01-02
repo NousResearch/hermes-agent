@@ -314,7 +314,18 @@ class GatewayTurnProgressMixin:
         ctx.last_tool[0] = tool_name
         msg = self._progress_build_message(tool_name, preview, args)
         if msg is not None:
-            self._progress_emit(msg)
+            # Dedup on RAW tool identity, never the (diff-aware) rendered msg (PR #24304). Derive
+            # the identity from the canonical FULL args when present (terminal command + options,
+            # web_search query, ...), so distinct arguments never collapse to a (×N) repeat even
+            # when a supplied preview string is identical. Preview is a fallback only when no args
+            # are present; truncate_middle stays presentation-only (see _progress_build_message).
+            if isinstance(args, dict) and args:
+                raw_body = json.dumps(args, sort_keys=True, default=str)
+            elif preview:
+                raw_body = preview
+            else:
+                raw_body = ""
+            self._progress_emit(msg, f"{tool_name}\x00{raw_body}")
 
     def _progress_subagent_notice(self, preview, kwargs: dict) -> None:
         """Only terminal failure statuses render (same notice rail as credit warnings)."""
@@ -384,13 +395,19 @@ class GatewayTurnProgressMixin:
             and isinstance(args.get("command"), str) and args["command"].strip()
         ):
             return None, None
+        from agent.display import truncate_middle
         cmd_full = args["command"].rstrip()
         header = "" if self._ctx.last_was_terminal_block[0] else t("gateway.progress.tool_head", emoji=emoji, tool=tool_name) + "\n"
         cap = self._preview_cap()
         lines = cmd_full.splitlines()
         cmd_short = lines[0] if lines else cmd_full
+        # Diff-aware truncation (PR #24304): reveal the differing tail of consecutive
+        # `cd /same/path && cmdA` vs `… && cmdB` instead of head-cutting both identically.
+        # Thread the previous (untruncated) first line as prev, then record this one.
+        prev_cmd = self._ctx.last_terminal_cmd[0]
+        self._ctx.last_terminal_cmd[0] = cmd_short
         if len(cmd_short) > cap:
-            cmd_short = cmd_short[:cap - 3] + "..."
+            cmd_short = truncate_middle(cmd_short, cap, prev=prev_cmd)
         elif len(lines) > 1:
             cmd_short += " ..."
         return f"{header}```\n{cmd_full}\n```", f"{header}```\n{cmd_short}\n```"
@@ -430,7 +447,15 @@ class GatewayTurnProgressMixin:
         if not preview:
             return t("gateway.progress.tool_pending", emoji=emoji, tool=tool_name)
         from agent.display import get_tool_verb, prepare_tool_preview, tool_verb_connector, verb_drops_preview
-        prepared = prepare_tool_preview(tool_name, args, fallback=preview, max_len=self._preview_cap())
+        # Diff-aware (PR #24304): thread the previous raw preview so a shared-prefix follow-up
+        # reveals its differing tail; then record this call's raw (pre-truncation) preview.
+        prepared = prepare_tool_preview(
+            tool_name, args, fallback=preview, max_len=self._preview_cap(), prev=ctx.last_preview_raw[0],
+        )
+        # Record the UNCAPPED display-safe preview (not the already-capped incoming `preview`):
+        # the next call threads this as `prev`, and comparing against a capped string would move
+        # the apparent divergence to the old truncation point (hermes-sweeper review).
+        ctx.last_preview_raw[0] = prepared.full_text
         preview = adapter.format_tool_preview(prepared) if adapter is not None else prepared.text
         # Friendly labels: human-phrased line for built-in tools ("🔍 Searching the web for ...")
         # by prefixing the verb onto the computed preview, so the command/url/query is kept.
@@ -439,9 +464,14 @@ class GatewayTurnProgressMixin:
             return t("gateway.progress.tool_preview", emoji=emoji, tool=tool_name, preview=preview)
         return f"{emoji} {verb}" if verb_drops_preview(tool_name) else f"{emoji} {verb}{tool_verb_connector(tool_name)}{preview}"
 
-    def _progress_emit(self, msg: str) -> None:
+    def _progress_emit(self, msg: str, raw_key: Optional[str] = None) -> None:
         """Dedup consecutive identical lines (execute_code boilerplate), then route to the native
-        stream bubble when the consumer accepts tool progress, else the progress queue."""
+        stream bubble when the consumer accepts tool progress, else the progress queue.
+
+        Dedup keys on ``raw_key`` (raw tool identity) when supplied, NOT the rendered ``msg``
+        (PR #24304): diff-aware truncation can render two DISTINCT commands identically, and keying
+        on the rendered string would wrongly collapse them to ``(×N)``. Falls back to the legacy
+        rendered-string comparison when no raw key is given."""
         ctx = self._ctx
         sc = self._stream_consumer()
         native = sc is not None and getattr(sc, "accepts_tool_progress", False)
@@ -452,14 +482,21 @@ class GatewayTurnProgressMixin:
             else:
                 ctx.progress_queue.put(_ToolAction(msg))
             return
-        if msg == ctx.last_progress_msg[0]:
+        is_repeat = raw_key == ctx.last_raw_key[0] if raw_key is not None else msg == ctx.last_progress_msg[0]
+        if is_repeat:
             ctx.repeat_count[0] += 1
+            # Count onto the ORIGINAL rendering (last_progress_msg), never the freshly rendered
+            # `msg`: consecutive-terminal header suppression and the last-line-replace path can make
+            # a re-render drop the header or change the preview, so a genuine repeat would otherwise
+            # erase the original line it is counting (hermes-sweeper review).
+            original = ctx.last_progress_msg[0] if ctx.last_progress_msg[0] is not None else msg
             if native:
-                sc.on_tool_progress(_append_progress_repeat_count(msg, ctx.repeat_count[0] + 1))
+                sc.on_tool_progress(_append_progress_repeat_count(original, ctx.repeat_count[0] + 1))
             else:
-                ctx.progress_queue.put(("__dedup__", msg, ctx.repeat_count[0]))
+                ctx.progress_queue.put(("__dedup__", original, ctx.repeat_count[0]))
             return
         ctx.last_progress_msg[0], ctx.repeat_count[0] = msg, 0
+        ctx.last_raw_key[0] = raw_key
         if native:
             sc.on_tool_progress(msg)
         else:
@@ -910,6 +947,11 @@ class GatewayTurnProgressMixin:
         st.owed_fresh = bool(carried)
         st.progress_msg_id, st.progress_lines = None, carried
         self._ctx.last_progress_msg[0], self._ctx.repeat_count[0] = None, 0
+        # Reset the diff-aware progress state (PR #24304) alongside the dedup state so a new
+        # bubble starts fresh (no stale prev threaded across a content-bubble boundary).
+        self._ctx.last_terminal_cmd[0] = None
+        self._ctx.last_preview_raw[0] = None
+        self._ctx.last_raw_key[0] = None
 
     def _progress_absorb(self, st, raw) -> Any:
         """Fold a queue item into the bubble buffer; returns the line to render this tick."""

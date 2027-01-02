@@ -24,9 +24,11 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional
 from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
+from agent.delegation_context import is_delegated_child_process_context
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
+from approval.gate import _ACTION_GATE, _DESKTOP_GATE, _run_approval_gate
 from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
@@ -655,12 +657,13 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
     """
-    from approval.gate import _run_approval_gate
-
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     description = f"Allow computer_use to perform `{action}`?"
     result = _run_approval_gate(
         pattern_key=f"cua:{action}:{mode}", description=description,
+        gate=_ACTION_GATE if is_delegated_child_process_context() else _DESKTOP_GATE,
+        # Only fixed action and mode labels belong on an external approval surface.
+        transport_target=f"computer_use: {action} ({mode})",
         display_target=f"computer_use: {_summarize_action(action, args)}", approval_callback=_approval_callback,
         subject=f"computer_use `{action}` requires approval", noun="desktop actions",
         advice="Find an alternative approach that avoids driving the desktop.",
@@ -1383,9 +1386,9 @@ _ACTIONS: dict[str, _ActionSpec] = {
         else (args.get("from_coordinate"), args.get("to_coordinate"))), _summarize_gesture(a, args) + fg)),
     "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
     "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
-                   summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),
+                   summarize=lambda a, args, fg: f"type [text hidden]{fg}"),
     "key": _input(lambda backend, action, args, **delivery: backend.key(args.get("keys", ""), **delivery),
-                  summarize=lambda a, args, fg: f"key {args.get('keys', '')!r}{fg}"),
+                  summarize=lambda a, args, fg: f"key [keys hidden]{fg}"),
     "set_value": _input(lambda backend, action, args, **_: (
         json.dumps({"error": "set_value requires `value`"}) if args.get("value") is None
         else backend.set_value(value=str(args["value"]), element=args.get("element")))),

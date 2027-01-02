@@ -11,7 +11,7 @@ Leaves read facade-owned state (``_lock``, queues, denial breaker) back through 
 call time; sibling-defined names are imported from their defining module.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import importlib
 import logging
@@ -1268,8 +1268,7 @@ _BROWSER_EXEC_GATE = _code_gate("browser_exec")
 _ACTION_GATE = _GateSpec(
     noun="action", transport=False, user_approved=False, redact_cli=False, pending_keys=False,
     notify_failed="BLOCKED: Failed to send approval request to user. Do NOT retry.",
-    gateway_refused="BLOCKED: Action {reason}.{reason_addendum}" + _STOP_ACTION
-                    + "{timeout_addendum}",
+    gateway_refused="BLOCKED: Action {reason}.{reason_addendum}" + _STOP_ACTION + "{timeout_addendum}",
     transport_denied="",
     cli_timeout="BLOCKED: Action timed out without user response." + _STOP_ACTION
                 + " Silence is not consent.",
@@ -1279,6 +1278,7 @@ _ACTION_GATE = _GateSpec(
     ),
     smart_log="",
 )
+_DESKTOP_GATE = replace(_ACTION_GATE, transport=True, transport_denied="BLOCKED: User denied the desktop action." + _STOP_ACTION)
 
 
 def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: str,
@@ -1341,7 +1341,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
-               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None) -> dict:
+               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None, transport_target: str | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
@@ -1353,9 +1353,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     on that backend (tool host vs user device, availability, mounts, network, each labelled by source), built
     only when a gateway card is drawn, so an auto-approved or CLI command never reads the terminal config.
 
-    ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
-    owner override reduces every surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is
-    actually asked, so a smart APPROVE never pays for redacting a large script.
+    ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY owner override reduces every
+    surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is actually asked, so a
+    smart APPROVE never pays for redacting a large script. ``transport_target`` is what a selected transport sees as the command.
 
     A key in ``SMART_MANUAL_ONLY_DESCRIPTIONS`` (osascript that can discard the operator's unsaved
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
@@ -1426,7 +1426,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
 
     if spec.transport:
         attempt = _present_with_selected_transport(
-            command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
+            command=transport_target or command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
             is_command=spec.noun == "command",
@@ -1569,7 +1569,7 @@ def _presence(approval_callback=None) -> tuple:
 
 def _run_approval_gate(
     *, pattern_key: str, description: str, display_target: str, approval_callback=None,
-    subject: str = "", noun: str = "flagged actions",
+    subject: str = "", noun: str = "flagged actions", gate: _GateSpec = _ACTION_GATE, transport_target: str | None = None,
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
@@ -1646,8 +1646,8 @@ def _run_approval_gate(
         return _approved()
 
     return _human_decision(
-        _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key, preview=preview,
-        pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
+        gate, command=display_target, description=description, pattern_key=pattern_key, preview=preview,
+        transport_target=transport_target, pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         effect=effect, once_only=once_only,
     )

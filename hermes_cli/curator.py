@@ -415,6 +415,8 @@ def _cmd_backup(args) -> int:
         print("curator: snapshot failed — check logs (backup disabled or IO error)")
         return 1
     print(f"curator: snapshot created at ~/.hermes/skills/.curator_backups/{snap.name}")
+    if warning := curator_backup.format_skipped_junctions_warning(snap):
+        print(f"curator: warning — {warning}")
     return 0
 
 

@@ -49,6 +49,11 @@ def abort_turn_on_interrupt(
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
         "completed": False, "interrupted": True,
     }
+    # This early return bypasses ``finalize_turn``, so it must carry the interrupting message
+    # itself: the gateway re-queues it as the user's next turn and reads restart/shutdown
+    # reasons from it. Read it before ``settle_turn_end`` wipes it.
+    if interrupt_message := getattr(agent, "_interrupt_message", None):
+        result["interrupt_message"] = interrupt_message
     # A system producer's stop is attributed to it; settle_turn_end below clears the issuer.
     from agent.interrupt_control import interrupted_by_system_reason
     if system_reason := interrupted_by_system_reason(agent):

@@ -70,3 +70,14 @@ def test_llamacpp_backends_have_pins_for_their_supported_targets():
             # Upstream's Linux builds link the system OpenMP runtime, which minimal hosts lack.
             if target in ("linux-x64", "linux-arm64"):
                 assert any("/libgomp1_" in a["url"] and a["url"].endswith(".deb") for a in artifacts)
+
+
+def test_intel_macos_gets_no_engine_after_upstream_retired_its_archive():
+    """llama.cpp stopped publishing the Intel macOS archive at b13465; a fresh install on an Intel
+    Mac reports no build rather than pinning a target upstream never builds again."""
+    lock = Lockfile(paths.lockfile_path())
+    for name in ("llamacpp-cpu", "llamacpp-metal"):
+        package = pm.get_package(name)
+        assert package.missing_reason("darwin-x64")
+        assert not lock.artifacts(name, "darwin-x64")
+        assert lock.artifacts(name, "darwin-arm64")

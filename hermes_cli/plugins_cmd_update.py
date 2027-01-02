@@ -15,6 +15,7 @@ from typing import Any
 
 from agent.redaction.url_display import mask_url_credentials, reusable_source
 from hermes_cli.plugin_catalog import refresh_catalog_once
+from hermes_cli.plugin_identity import one_bundled_walk
 
 
 def _pc():
@@ -71,6 +72,7 @@ def _disclosing_gate(target: Path, added: list[str]):
     return gate
 
 
+@one_bundled_walk()
 def _reclone_plugin_update(target: Path, source: str, previous_revision: object, *, interactive: bool = False,
                            force: bool = False, scan_decision_cb=None, surface_gate=None,
                            allow_removed: bool = False) -> str:

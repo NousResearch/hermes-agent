@@ -27,6 +27,7 @@ from hermes_cli.plugin_catalog import (
     resolved_removed_entries, shipped_name_note,
     _NAME_RE, _normalize_repo,
 )
+from hermes_cli.plugin_identity import one_bundled_walk
 from pm.filesystem import is_junction
 
 logger = logging.getLogger(__name__)
@@ -778,6 +779,7 @@ class RepinConsentRequired(Exception):
             f"Updating '{name}'{f' to {sha[:8]}' if sha else ''} adds {'; '.join(surface_delta_lines(delta))}. Confirm to continue.")
 
 
+@one_bundled_walk()
 def repin_catalog_plugin(
     target: Path,
     sidecar: dict,

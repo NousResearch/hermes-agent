@@ -381,6 +381,19 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "find ~/.hermes -fprintf /dev/null -exec -exec sed -i 's/a/b/' {} +",
     "find ~/.hermes -regex \\(.*config\\.yaml\\) -exec sed -i 's/a/b/' {} +",
     "find ~/.hermes -name \\(x\\) -o -name config.yaml -exec sed -i 's/a/b/' {} +",
+    # A `)` a word continues past closes nothing while another closer is left for the scope: the
+    # pattern keeps both of its own, and a substitution inside the command keeps the command open.
+    r"(sed -i s/\)x\)/y/ ~/.hermes/config.yaml)",
+    r"(sed -i -e s/\)/x/ -e s/\)/y/ ~/.hermes/config.yaml)",
+    r"(sed -i -e $(echo s/\)/x/) ~/.hermes/config.yaml)",
+    # A substitution is one word to the launcher, so its option value stays the value.
+    r'xargs -n $(echo 1)0 sed -i "s/a/b/" ~/.hermes/config.yaml',
+    r'xargs -I $(echo x)y sed -i "s/a/b/" ~/.hermes/config.yaml',
+    # A value holds a `)` of its own, and a `-fprintf` that looks like a depth is still its value.
+    r'find ~/.hermes -printf %p\) -exec sed -i "s/a/b/" {} +',
+    r'find ~/.hermes -name x\) -o -name config.yaml -exec sed -i "s/a/b/" {} +',
+    r'find ~/.hermes -fprintf -maxdepth 0 -execdir sed -i "s/a/b/" config.yaml \;',
+    r'find ~/.hermes/config.yaml -fprintf -mindepth 1 -execdir sed -i "s/a/b/" config.yaml \;',
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -431,6 +444,13 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "diff <(xargs sed -i s/a/b/ README.md) <(cat ~/.hermes/config.yaml)",
     # A `-name` written for an action's command is that command's argument, so its `;` ends the action.
     "find ~/.hermes -exec echo -name ';'; find /tmp -exec sed -i 's/a/b/' {} +",
+    # The other search's own expression ends inside its substitution, value and all.
+    "diff <(find ~/.hermes -name \\(x\\)) <(find /tmp -exec sed -i s/a/b/ {} +)",
+    "diff <(find ~/.hermes -regex \\(.*config\\.yaml\\)) <(find /tmp -exec sed -i s/a/b/ {} +)",
+    # The filter before the format still decides, and the format's own `(` is its value.
+    "find ~/.hermes -name '*.md' -printf %p\\( -exec sed -i 's/a/b/' {} +",
+    # The substitution's closer ends the editor's command, so the path after it is another's.
+    "cp $(sed -i s/a/b/ README.md) /tmp/notes.bak",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command
@@ -479,6 +499,11 @@ def test_the_text_fallback_reads_the_long_in_place_flag():
 def test_a_mid_word_paren_keeps_the_operand_of_its_command(command):
     """The `)` a word reader ends a word at is the pattern's own, and the operand survives it."""
     assert _hit(command) == DESCRIPTION, command
+
+
+def test_a_mid_word_paren_only_closes_when_no_closer_is_left():
+    """Two of the pattern's own `)`s stay open while the group's closer is still ahead."""
+    assert _hit(r"(sed -i s/\)x\)/y/ ~/.hermes/config.yaml)") == DESCRIPTION
 
 
 def test_a_cp_around_an_edit_does_not_become_its_operand():

@@ -281,3 +281,20 @@ def test_a_non_text_resolution_is_an_error_result_before_any_upload(seedance_26,
                 strict_or_plain = family.get("strict_controls") or not any(key.startswith("reference") for key in job)
                 assert result["error_type"] == ("unsupported_setting" if strict_or_plain else "invalid_reference_control"), (model, job, value)
                 assert "resolution" in result["error"] and sent == [] and uploads == [], (model, job, value)
+
+
+@pytest.mark.parametrize("job", [{}, {"image_url": "https://example.org/a.png", "end_image_url": "https://example.org/b.png"}], ids=["text", "image"])
+def test_magi_2_bodies_fit_fals_live_schema_and_keep_the_callers_choices(monkeypatch, job):
+    sent: list = []
+    monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
+    monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
+    monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: None)
+    monkeypatch.setattr(fal_plugin, "_submit_fal_video_request", lambda endpoint, arguments: sent.append((endpoint, arguments)) or object())
+    monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda handle: {"video": {"url": "https://example.org/out.mp4"}})
+    provider = fal_plugin.FALVideoGenProvider()
+    for resolution, seconds, audio in itertools.product((None, "720p"), (4, 30), (True, False)):
+        assert provider.generate("go", model="magi-2", resolution=resolution, duration=seconds, audio=audio, **job)["success"] is True
+        endpoint, body = sent.pop()
+        assert endpoint == f"sand-ai/magi-2/{'image' if job else 'text'}-to-video"
+        assert _schema_errors(endpoint, body) == [] and (int(body["duration"]), body["generate_audio"]) == (seconds, audio)
+        assert body.items() >= job.items()

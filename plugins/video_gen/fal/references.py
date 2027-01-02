@@ -114,6 +114,7 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
     # Muse Video 2: any kind works alone. Clips have their own endpoint, whose @Video1 is the clip to edit.
     "muse-video-2": RefSpec("meta/muse-video-2/reference-to-video", {**TOOL_KEYS, "video": "video_urls"}, {"image": 20, "video": 5, "audio": 5},
                             video_endpoint="meta/muse-video-2/video-to-video"),
+    "magi-2": RefSpec("sand-ai/magi-2/reference-to-video", TOOL_KEYS, {"image": 10, "video": 5, "audio": 5}),
     "seedance-2.0": _seedance_20("bytedance/seedance-2.0/reference-to-video", managed_unavailable=_UNPRICED),
     "seedance-2.0-mini": _seedance_20("bytedance/seedance-2.0/mini/reference-to-video"),
     "seedance-2.0-fast": _seedance_20("bytedance/seedance-2.0/fast/reference-to-video"),

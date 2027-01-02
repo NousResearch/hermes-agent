@@ -273,6 +273,11 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                             "meta/muse-video-2/text-to-video", "meta/muse-video-2/image-to-video", duration_int=True, aspect_ratios=_SIX_ASPECTS,
                             resolutions=("720p",), durations=(4, 30), audio_native=True, aspect_follows_input=True, strict_duration=True,
                             strict_controls=True, prompt_limits={"image": 31964, "text": 32000, "reference": 32000}),
+    # MAGI-2 (Sand AI, Nov 2026): always 1080p (no resolution key), integer duration 4-30 (endpoint default 5), `seed` and a real
+    # `generate_audio` toggle on every endpoint; no negative_prompt.
+    "magi-2": _family("MAGI-2 (Sand AI)", "~60-240s", "premium", "Sand AI open-weights model. Always 1080p, 4-30s, native audio, mixed references, $0.10/s.",
+                      "sand-ai/magi-2/text-to-video", "sand-ai/magi-2/image-to-video", duration_int=True, aspect_ratios=_SIX_ASPECTS,
+                      durations=(4, 30), audio=True, seed=True, end_image=True),
     # Talking avatar only: image + speech in, no text/image-to-video endpoint. Length follows `duration` (num_frames), not the audio.
     "infinitalk": _family("Infinitalk (talking avatar)", "~60-180s", "cheap", "Lip-synced talking avatar from a face image and a speech clip, 2-28s.",
                           None, None, resolutions=("480p", "720p"), durations=(2, 28), seed=True, upscale=False, audio_input=media_ops.INFINITALK),

@@ -218,6 +218,7 @@ Both direct FAL and Nous pass native reference fields to the selected endpoint. 
 | `minimax-h3`, `minimax-h3-max`, `minimax-h3-max-turbo` | 9 / 3 / 3 | 12 total |
 | `gemini-omni-flash` | 10 / 3 / 0 | |
 | `muse-video-2` | 20 / 5 / 5 | Any kind works alone, including audio; clips at least 4 s each, 30 s combined |
+| `magi-2` | 10 / 5 / 5 | Any kind works alone; clips 2–30 s each, 30 s combined per kind |
 | `kling-o3` | 7 / 0 / 0 | For character elements see below |
 | `grok-imagine`, `grok-imagine-1.5` | 7 / 0 / 0 | At least one image; 480p or 720p |
 | `happy-horse` | 9 / 0 / 0 | At least one image |

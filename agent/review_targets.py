@@ -18,8 +18,11 @@ from hermes_cli._subprocess_compat import FILTER_DISCOVERY_FAILED, harden_git_ar
 from terminal_backends.terminal_scope import terminal_env
 from utils.git import run_git
 
-USAGE = "Usage: /review [uncommitted | base <branch> | commit <sha>] [instructions]"
+USAGE = "Usage: /review [--quick | --deep] [uncommitted | base <branch> | commit <sha>] [instructions]"
 _TARGET = re.compile(r"(?:(uncommitted)|(base|commit)(?:\s+(\S+))?)(?!\S)")
+
+_DEPTH = re.compile(r"--(quick|deep)(?!\S)")
+_DEPTH_EFFORT = {"quick": "low", "deep": "high"}
 
 _PATCH_CHARS = 100_000
 # New files have a budget of their own, so a large tracked diff cannot push them out.
@@ -38,6 +41,16 @@ def parse_target(text: str) -> tuple[tuple[str, str] | None, str]:
     if found[2] and not found[3]:
         raise ValueError(USAGE)
     return (found[1] or found[2], found[3] or ""), text[found.end():].strip()
+
+
+def parse_request(text: str) -> tuple[str | None, tuple[str, str] | None, str]:
+    """``(reasoning effort or None, target or None, instructions)``. ``--quick``/``--deep`` counts in front of the
+    target or right after it; anywhere else it is part of the instructions."""
+    before = _DEPTH.match(text.strip())
+    target, rest = parse_target(text.strip()[before.end():] if before else text)
+    after = _DEPTH.match(rest)
+    depth = after or before
+    return (_DEPTH_EFFORT[depth[1]] if depth else None), target, rest[after.end():].strip() if after else rest
 
 
 def _git_in(cwd: Path) -> Callable[..., str]:

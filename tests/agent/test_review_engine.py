@@ -559,3 +559,11 @@ def _reviewer_reasoning(monkeypatch, config, prompt=""):
 def test_review_effort_beats_the_delegation_effort(monkeypatch, effort, expected):
     config = {"auxiliary": {"review": {"reasoning_effort": effort}}, "delegation": {"reasoning_effort": "max"}}
     assert _reviewer_reasoning(monkeypatch, config) == expected
+
+
+@pytest.mark.parametrize(("prompt", "effort"), [
+    ("--deep focus on errors", "high"), ("--quick", "low"), ("does --deep work?", "medium"),
+])
+def test_depth_flag_beats_the_configured_review_effort(monkeypatch, prompt, effort):
+    config = {"auxiliary": {"review": {"reasoning_effort": "medium"}}}
+    assert _reviewer_reasoning(monkeypatch, config, prompt) == {"enabled": True, "effort": effort}

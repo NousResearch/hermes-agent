@@ -17,7 +17,7 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
-from agent.review_targets import git_changes, parse_target
+from agent.review_targets import git_changes, parse_request
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 
 logger = logging.getLogger(__name__)
@@ -191,7 +191,7 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     snapshot = snapshot_recent_messages(messages)
     if not snapshot:
         raise ValueError("Nothing to review yet — the conversation is empty.")
-    target, instructions = parse_target(user_prompt)
+    effort, target, instructions = parse_request(user_prompt)
     goal, context = build_review_task(snapshot, instructions, collect_parent_loaded_skills(parent_agent, messages),
                                       image_count=len(images or []), git_target=" ".join(target or ()),
                                       git_context=git_changes(target) if target else "")
@@ -200,7 +200,7 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     from agent.subagents.spawn import delegate_task
     raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg,
                         images=list(images) if images else None, sender_id=sender_id,
-                        reasoning_effort=_review_reasoning_effort())
+                        reasoning_effort=effort or _review_reasoning_effort())
     try:
         result = json.loads(raw)
     except Exception:

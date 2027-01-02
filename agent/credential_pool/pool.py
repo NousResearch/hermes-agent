@@ -1634,7 +1634,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def mark_exhausted_and_rotate(self, **failure: Any) -> Optional[PooledCredential]:
         """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one; the replacement's
         token refresh runs outside the pool lock."""
-        with self._lock:
+        # A spent gateway budget never rests the last usable key: two sessions, each failing on its own key, must
+        # decide on the store's current rows, one after the other.
+        budget = (failure.get("error_context") or {}).get("gateway_budget")
+        with self._lock, (self._store_synced() if budget else contextlib.nullcontext()):
             plan = self._mark_failed_entry(**failure)
         return None if plan is None else self._rotate_to(*plan)
 
@@ -1646,9 +1649,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         api_key_hint: Optional[str] = None,
         credential_id: Optional[str] = None,
         failure_reason: Optional[str] = None,
-        model: Optional[str] = None, bench: bool = False,
-    ) -> Optional[tuple[frozenset, Optional[str]]]:
-        """``(entry ids the rotation must skip, model)``, or None when there is nothing to rotate to."""
+        model: Optional[str] = None, bench: bool = False, base_url: Optional[str] = None,
+    ) -> Optional[tuple[frozenset, Optional[str], Optional[str]]]:
+        """``(entry ids the rotation must skip, model, endpoint)``, or None when there is nothing to rotate to.
+        ``base_url``: where the request went, read only for a gateway's own budget (it says nothing about others)."""
         identity_supplied = bool(credential_id or api_key_hint)
         entry = self._identify_failed_entry(credential_id, api_key_hint)
         if entry is None and identity_supplied:
@@ -1661,6 +1665,15 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         if (error_context or {}).get("credit_hold"):
             status_code = 429  # OpenRouter's in-flight 402: a throttle until its Retry-After, not an empty account
+        endpoint = None
+        if budget := (error_context or {}).get("gateway_budget"):
+            # Its admin can raise the budget at any moment: rest the key briefly (``bench_kind``), and only while
+            # another key can serve this model here. With none left the next message would go out without a key (a 401).
+            endpoint = _endpoint_scope(self._usable_rows(), base_url)
+            if all(e.runtime_api_key == entry.runtime_api_key
+                   for e in _serving(eligible_pool_entries(self._usable_rows(), model=model), endpoint)):
+                return None
+            status_code = 429
         _label = entry.label or entry.id[:8]
         if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
             # A generic Anthropic 429 (per-model rate limit) or a Codex account model
@@ -1671,7 +1684,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
             logger.info("credential pool: %s unavailable for model %s; other models stay available", _label, model)
             self._current_id = None
-            return frozenset(), model
+            return frozenset(), model, None
         self._mark_exhausted(entry, status_code, error_context, failure_reason=failure_reason, bench=bench)
         # A 402/429/401 is a key-level failure, and the same key can back
         # several entries (an explicit entry plus a ``model_config`` row
@@ -1683,7 +1696,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         siblings: list[PooledCredential] = []
         if identity_supplied and failed_runtime_key:
             siblings = [
-                s for s in self._entries if s.id != entry.id and s.runtime_api_key == failed_runtime_key
+                s for s in _serving(self._entries, endpoint) if s.id != entry.id and s.runtime_api_key == failed_runtime_key
             ]
             for sibling in siblings:
                 self._mark_exhausted(
@@ -1706,7 +1719,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         self._current_id = None
         # Never re-admit the just-marked entries (#97315): a token sync or a stale quota probe can lift their
         # bench mid-selection; returning one retries the same failure, giving up strands a healthy sibling.
-        return frozenset({entry.id, *(s.id for s in siblings)}), None
+        return frozenset({entry.id, *(s.id for s in siblings)}), model if budget else None, endpoint
 
     # ---- leases ------------------------------------------------------------
 

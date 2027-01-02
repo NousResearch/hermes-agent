@@ -565,9 +565,9 @@ class CredentialPoolSelectionMixin:
         return self._record_pick(self._strategy_pick(available), available, count=count), pending_refresh
 
     def _rotate_to(
-        self, exclude_ids: frozenset = frozenset(), model: Optional[str] = None,
+        self, exclude_ids: frozenset = frozenset(), model: Optional[str] = None, endpoint_url: Optional[str] = None,
     ) -> Optional[PooledCredential]:
-        """The entry a rotation hands out, never one in ``exclude_ids`` (the entries it moves away from).
+        """The entry a rotation hands out (serving ``endpoint_url``), never one in ``exclude_ids`` (those it leaves).
 
         A Codex/xAI entry whose access token is expiring is refreshed before it is returned (#142473), or the caller
         retries an expired bearer and gives up; that POST runs outside the pool lock (``_post_outside_pool_lock``),
@@ -582,7 +582,7 @@ class CredentialPoolSelectionMixin:
             # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
             with self._lock:
                 listed, pending = self._available_entries(clear_expired=True, model=model, new_selection=True)
-                available = [e for e in listed if e.id not in tried]
+                available = [e for e in _serving(listed, endpoint_url) if e.id not in tried]
                 entry = self._strategy_pick(available) if available else None
                 # Nothing usable: a cooling Codex row whose expired token the quota probe needs renewed may have
                 # reopened, so renew it (outside the lock) and look again.
@@ -606,7 +606,7 @@ class CredentialPoolSelectionMixin:
         logger.info("credential pool: rotated to %s", entry.label or entry.id[:8])
         return entry
 
-    def _rotate_unmatched(self) -> Optional[tuple[frozenset, Optional[str]]]:
+    def _rotate_unmatched(self) -> Optional[tuple[frozenset, Optional[str], Optional[str]]]:
         """Plan a rotation that marks nothing when the failed identity matches no entry (None: decline).
 
         Falling through to current()/_select_unlocked() would bench an innocent healthy key for the full TTL. But
@@ -637,7 +637,7 @@ class CredentialPoolSelectionMixin:
             # entry still differs from the unmatched failed identity, and repeats stay bounded by the cap above.
             self._unmatched_rotation_streak = 0
             return None
-        return frozenset(), None
+        return frozenset(), None, None
 
     def _strategy_pick(self, available: list[PooledCredential]) -> PooledCredential:
         return pick_pool_entry(available, self._strategy)

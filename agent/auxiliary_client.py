@@ -3484,7 +3484,7 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
             error_context={  # the whole exception text as message: a wait in ``detail`` still sizes the bench (#131360)
                 **extract_api_error_context(exc), "message": str(exc), "status_code": status_code, **aux_errors.model_refusal(verdict)},
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
-            model=verdict.model or None, **({"credential_id": failed_entry_id} if failed_entry_id else {"api_key_hint": failed_api_key or None}),
+            model=verdict.model or None, base_url=base_url, **({"credential_id": failed_entry_id} if failed_entry_id else {"api_key_hint": failed_api_key or None}),
         )
         if next_entry is None:
             return False
@@ -7559,7 +7559,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     if reason is None or not (is_auto or is_capacity_error or explicit_auth_with_task_chain):
         return None
     failed_credential = client_credential(_failure_sender(route, failure))
-    if reason == "payment error":
+    if reason == "payment error" and not failure.verdict.error_context.get("gateway_budget"):  # raised at any moment: no hold
         # Mark the concrete backend (not the "auto" label) that sent the failed request unhealthy, so later aux
         # calls skip it instead of paying another doomed RTT: a rebuilt retry may have reached another backend.
         sender = _failure_sender(route, failure)

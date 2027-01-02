@@ -63,8 +63,9 @@ def _normalize_error_context(
         value = error_context.get(key)
         if isinstance(value, str) and value.strip():
             normalized[key] = redact_error_text(value.strip(), known_secrets)
-    if error_context.get("account_window_open"):
-        normalized["account_window_open"] = True
+    for marker in ("account_window_open", "gateway_budget"):
+        if error_context.get(marker):
+            normalized[marker] = True
     reset_at = (
         error_context.get("reset_at")
         or error_context.get("resets_at")
@@ -92,6 +93,8 @@ def bench_kind(
         return COOLDOWN_KIND_TRANSIENT
     if normalized_error.get("reset_at") is not None:
         return COOLDOWN_KIND_WINDOW
+    if normalized_error.get("gateway_budget"):
+        return COOLDOWN_KIND_TRANSIENT  # raised at any moment: a short rest, however the gateway words it
     if failure_reason == _FAILURE_REASON_BILLING_UNVERIFIED:
         return None  # an ambiguous body keeps its own short cooldown (#82154)
     if status_code == 402 or failure_reason in (_FAILURE_REASON_BILLING, _FAILURE_REASON_USAGE_WINDOW):

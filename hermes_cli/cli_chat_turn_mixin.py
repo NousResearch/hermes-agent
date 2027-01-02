@@ -1023,10 +1023,10 @@ class CLIChatTurnMixin:
                 except Exception:
                     logging.getLogger(__name__).debug("Usage-limit panel rendering failed", exc_info=True)
             elif (turn.result and turn.result.get("failure_reason") == "billing"
-                  and not turn.result.get("usage_window_message")):
+                  and not turn.result.get("usage_window_message")
+                  and (_bb := turn.result.get("billing_block"))):
                 # (A window plan's refusal already reads as its own sentence with the way on; an
-                # "Out of credits" box under it would contradict it.)
-                _bb = turn.result.get("billing_block") or {}
+                # "Out of credits" box under it would contradict it. A spent gateway budget has no block.)
                 if _bb.get("is_nous"):
                     _cta_lines = [t("cli.chat.billing_cta_nous")]
                 else:

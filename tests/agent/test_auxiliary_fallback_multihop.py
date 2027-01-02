@@ -44,6 +44,13 @@ def _payment_402(lane: str) -> Exception:
     return exc
 
 
+def _spent_budget(lane: str) -> Exception:
+    exc = Exception(f"Error code: 422 - Budget has been exceeded! {lane}")
+    exc.status_code = 422
+    exc.body = {"error": {"message": "Budget has been exceeded!", "type": "budget_exceeded", "code": "422"}}
+    return exc
+
+
 def _quarantine_remaining(base_url: str) -> float:
     key = ac._unhealthy_cache_key("custom", base_url)
     return ac._aux_unhealthy_until[key] - time.time()
@@ -137,3 +144,13 @@ def test_candidate_quarantine_ttl_is_short_for_transient_429_and_long_for_paymen
     assert _quarantine_remaining("http://127.0.0.1:3/v1") > 60
     marks = [r.getMessage() for r in caplog.records if "marking local/custom unhealthy" in r.getMessage()]
     assert marks and "payment" not in marks[0] and "rate limit" in marks[0]
+
+    # A spent gateway budget can be raised at any moment: no hold on the route itself, a short one on a candidate.
+    ac._reset_aux_unhealthy_cache()
+    primary.chat.completions.create.side_effect = _spent_budget("A")
+    lane_b.chat.completions.create.side_effect = _spent_budget("B")
+    patches = _walk_patches(primary, [(lane_b, "modelB", "custom"), (lane_d, "modelD", "custom")])
+    with patches[0], patches[1], patches[2], patches[3], patches[4]:
+        call_llm(task="title_generation", messages=[{"role": "user", "content": "Reply OK"}])
+    assert list(ac._aux_unhealthy_until) == [ac._unhealthy_cache_key("custom", "http://127.0.0.1:2/v1")]
+    assert 0 < _quarantine_remaining("http://127.0.0.1:2/v1") <= 60

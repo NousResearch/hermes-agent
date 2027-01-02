@@ -68,8 +68,10 @@ def auth_refresh(verdict: ClassifiedError) -> bool:
 
 
 def model_refusal(verdict: ClassifiedError) -> dict[str, Any]:
-    """What a verdict that refuses one model, not the key, tells the credential pool (its reset wins over the text's)."""
-    return verdict.error_context if verdict.error_context.get("model_credits") else {}
+    """What a verdict that refuses one model, not the key, tells the credential pool (its reset wins over the text's).
+    A spent gateway budget is told too: the pool rests that key only briefly."""
+    context = verdict.error_context
+    return context if context.get("model_credits") or context.get("gateway_budget") else {}
 
 
 def same_key_retry(verdict: ClassifiedError) -> bool:

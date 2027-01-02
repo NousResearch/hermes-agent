@@ -20,6 +20,7 @@ from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
+from agent.spent_gateway_budget import is_spent_gateway_budget
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
     reset_envelope, unwrap_error_list, zero_model_allowance,
@@ -1056,8 +1057,7 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)
-    welcome = _nous_welcome_tier(c)
-    if welcome is not None:
+    if (welcome := _nous_welcome_tier(c)) is not None:
         return welcome
     # Safety refusal before status classification so a 400 block isn't downgraded
     # to format_error and a status-less block isn't left retryable (#18028).
@@ -1114,7 +1114,7 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # xAI Grok entitlement as a status-less SSE ``type=error`` frame; ``unknown`` would burn max_retries.
     if "do not have an active grok subscription" in msg or ("out of available resources" in msg and "grok" in msg):
         return _V_AUTH_FALLBACK
-    return None
+    return {**_V_BILLING, "error_context": {"gateway_budget": True}} if is_spent_gateway_budget(status, _error_payload(c.body)) else None
 
 
 def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:

@@ -155,13 +155,13 @@ def perform_api_call(
             _model_request_active.set()
     _call_start = time.monotonic()
     try:
-        with request_turn(agent, _retry) as waited_s:
-            api_start_time += waited_s
+        with request_turn(agent, _retry) as turn:
+            api_start_time += turn.waited
             with _bracket:
                 # Past here the request may reach the provider: no steer row it carries can be handed back.
                 note_model_dispatch(agent)
             _call_start = time.monotonic()
-            response = run_llm_execution_middleware(
+            response = turn.reply = run_llm_execution_middleware(
                 api_kwargs, _perform_api_call, original_request=_original_api_kwargs,
                 task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
                 session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,

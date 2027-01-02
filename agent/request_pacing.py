@@ -29,7 +29,7 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -45,10 +45,10 @@ PAUSE_BASE_S, PAUSE_CAP_S = 2.0, 30.0
 #: Share of the observed rate a lane reopens at, and the speed-up per accepted request (fast until refused again).
 REOPEN_SHARE, RAMP_FAST, RAMP_SLOW = 0.9, 1.5, 1.01
 RECENT_S = 5.0
-#: Refused rounds (90 s of pauses) with nothing accepted after which the lane stops holding anyone: more than a full
-#: minute window has passed, so the provider is not merely busy, and each call then gets its own refusals and fails as it would alone.
+#: Refused rounds with nothing accepted after which the lane stops holding anyone, once they span a full minute window:
+#: the provider is not merely busy, and each call then gets its own refusals and fails as it would alone.
 GIVE_UP_ROUNDS = 7
-#: The same verdict once this long has passed since the provider last accepted anything.
+#: The same verdict after three rounds once this long has passed since the first of them.
 GIVE_UP_S = 600.0
 #: While others on the lane are served, refusals cost a call no attempt as long as all its waiting for them stays within
 #: the longest pause the provider itself asked for plus this.
@@ -57,7 +57,10 @@ SPARE_MARGIN_S = 30.0
 AUXILIARY_WAIT_S = 5.0
 
 _POLL_S = 0.2
-_NOTICE_EVERY_S = 30.0
+_NOTICE_EVERY_S = 15.0  # Keep activity ahead of the minimum 30s child inactivity timeout.
+
+#: Where the wires put an answer: Chat Completions and Bedrock, Responses, Anthropic Messages.
+_ANSWER_FIELDS = ("choices", "output", "output_text", "content")
 
 USER, AUXILIARY, BACKGROUND = 0, 1, 2
 
@@ -78,10 +81,14 @@ class Ticket:
     owner: int
     priority: int
     order: int
+    provider: str = ""
+    model: str = ""
     paced: bool = True
     started: float = 0.0
-    refused: bool = False
+    waited: float = 0.0
     open: bool = False
+    reply: Any = None  # what the provider answered, until it is judged
+    wait: Optional[float] = None  # set once refused for the rate: the seconds it asked for, 0 when it named none
     granted: threading.Event = field(default_factory=threading.Event)
 
     @property
@@ -103,7 +110,8 @@ class _Lane:
         self.last_start = self.last_refusal = self.last_wait = 0.0
         self.last_served: Optional[Ticket] = None  # the last agent request the provider accepted
         self.round_started = 0.0  # refusals of requests sent before this belong to a round already counted
-        self.rounds = 0  # refused rounds since the provider last accepted a request
+        self.rounds = 0  # refused rounds of the current burst: how far the guessed pause has grown
+        self.streak = 0  # refused rounds since the provider last accepted anything, however far apart
         self.first_refusal = 0.0  # of that streak
         self.limited_since = 0.0  # when the provider first refused since the lane was last forgotten
         self.settled = False  # refused again since pacing began: the rate is near the limit, ramp slowly
@@ -114,19 +122,19 @@ class _Lane:
         while self.starts and self.starts[0].started < now - WINDOW_S:
             self.starts.popleft()
 
-    def _given_up(self, now: float) -> bool:
-        return self.rounds >= GIVE_UP_ROUNDS or (self.rounds >= 3 and now - self.first_refusal >= GIVE_UP_S)
+    def _give_up_at(self) -> float:
+        """When the queue opens because nothing was accepted for too long; ``inf`` while that is not in sight."""
+        if self.streak >= GIVE_UP_ROUNDS:
+            return self.first_refusal + WINDOW_S
+        return self.first_refusal + GIVE_UP_S if self.streak >= 3 else float("inf")
 
     def holding(self, now: float) -> bool:
         """Whether this lane spaces or pauses requests at all right now."""
-        if not self.last_refusal or self._given_up(now):
-            return False
-        if now - max(self.last_refusal, self.last_wait, self.open_at) > WINDOW_S:
-            self.rate = self.rounds = 0
-            self.last_refusal = self.first_refusal = self.limited_since = self.open_at = self.asked_until = 0.0
+        if now - max(self.last_refusal, self.last_wait, self.open_at) > WINDOW_S:  # first: a given-up lane expires too
+            self.rate = self.rounds = self.streak = 0
+            self.last_refusal = self.limited_since = self.open_at = self.asked_until = 0.0
             self.settled = self.relearn = False
-            return False
-        return True
+        return bool(self.last_refusal) and now < self._give_up_at()
 
     def due(self, now: float, priority: int) -> float:
         """When the next request may start; ``inf`` while the one probe of a silent lane is out. Guessed pauses
@@ -134,18 +142,18 @@ class _Lane:
         if not self.holding(now):
             return now
         if priority != BACKGROUND:
-            return max(now, self.asked_until)
-        if now < self.open_at:
-            return self.open_at
-        if self.relearn:
-            self._learn()
-        if not self.rate:
-            return float("inf") if self.in_flight else now
-        return max(now, self.last_start + 1.0 / self.rate)
+            start = self.asked_until
+        elif now < self.open_at:
+            start = self.open_at
+        else:
+            if self.relearn:
+                self._learn()
+            start = self.last_start + 1.0 / self.rate if self.rate else float("inf") if self.in_flight else now
+        return max(now, min(start, self._give_up_at()))
 
     def _learn(self) -> None:
         self.relearn = False
-        accepted = sum(not sent.refused for sent in self.sample)
+        accepted = sum(sent.wait is None for sent in self.sample)
         if not accepted:
             return  # nothing got through: one probe at a time until something does
         observed = accepted / WINDOW_S * REOPEN_SHARE
@@ -164,7 +172,7 @@ class _Lane:
         self.in_flight.add(ticket)
 
     def accept(self, ticket: Ticket, now: float) -> None:
-        self.rounds = 0
+        self.rounds = self.streak = 0
         if ticket.priority != AUXILIARY:
             self.last_served = ticket
         if self.rate:
@@ -175,20 +183,21 @@ class _Lane:
         elif self.last_refusal and not self.relearn:
             self.sample, self.relearn = tuple(self.starts), True  # the probe of a silent lane got through
 
-    def refuse(self, ticket: Ticket, wait: Optional[float], now: float) -> None:
-        ticket.refused = True
+    def refuse(self, ticket: Ticket, now: float) -> None:
+        wait = ticket.wait
         with contextlib.suppress(ValueError):
             self.starts.remove(ticket)
         if now - max(self.last_refusal, self.open_at) > RECENT_S:
             self.rounds = 0
         if wait:
             self.asked_until = max(self.asked_until, now + wait)
-        if ticket.started > self.round_started:
+        # A chat retrying on its own timing tells a limited lane nothing new: it must not keep the agents waiting.
+        if ticket.started > self.round_started and (wait or ticket.priority == BACKGROUND or not self.last_refusal):
             self.settled = self.settled or self.rate > 0
-            self.first_refusal = now if not self.rounds else self.first_refusal
+            self.first_refusal = self.first_refusal if self.streak else now
             self.limited_since = self.limited_since or now
-            # A chat retrying on its own timing must not stretch the guess for agents started later.
-            self.rounds = self.rounds + 1 if wait or ticket.priority == BACKGROUND else max(self.rounds, 1)
+            self.rounds += 1
+            self.streak += 1
             self._prune(now)
             self.round_started, self.sample, self.relearn = now, tuple(self.starts), True
             self.pause = wait or min(PAUSE_BASE_S * 2 ** (self.rounds - 1), PAUSE_CAP_S)
@@ -243,18 +252,77 @@ def _poll(ticket: Ticket) -> float:
 
 
 def _release(ticket: Ticket, *, accepted: bool = False) -> None:
+    """Free the turn and record its outcome in one step: nobody goes out on a refusal the lane has not heard of."""
     now = time.monotonic()
     with _lock:
         if ticket in _waiting:
             _waiting.remove(ticket)
-        if not ticket.open:
-            return
         ticket.open = False
         ticket.lane.in_flight.discard(ticket)
-        if accepted:
+        if ticket.wait is not None:
+            ticket.lane.refuse(ticket, now)
+        elif accepted:
             ticket.lane.accept(ticket, now)
         if _waiting:
             _pump(now)
+
+
+def _judge(reply: Any) -> tuple[bool, Optional[Exception]]:
+    """Whether ``reply`` is an answer, and the provider error it delivered under HTTP 200 instead."""
+    from agent.auxiliary_call_outcome import _EmbeddedProviderError, embedded_provider_error
+    from agent.turn_recovery_codex import _CodexSoftFailure, _codex_soft_failure_error
+
+    if str(getattr(reply, "status", "") or "").strip().lower() in {"failed", "cancelled"}:
+        return False, _CodexSoftFailure(_codex_soft_failure_error(reply))
+    if any(reply.get(name) if isinstance(reply, dict) else getattr(reply, name, None) for name in _ANSWER_FIELDS):
+        return True, None
+    error = embedded_provider_error(reply)
+    return False, _EmbeddedProviderError(error) if error else None
+
+
+def _refused_wait(failure: Exception, ticket: Ticket) -> Optional[float]:
+    """Seconds a refusal for the rate asked for, 0 when it named none; None for every other failure, a spent plan
+    allowance included."""
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.auxiliary_client import _ClassifiedAttempt
+    from agent.auxiliary_rate_limit_backoff import rate_limit_retry_after
+    from agent.credential_pool_timestamps import _parse_absolute_timestamp
+    from agent.error_classifier import FailoverReason, classify_api_error, names_quota_exhaustion
+    from agent.retry_utils import RETRY_AFTER_CAP_S
+
+    if isinstance(failure, _ClassifiedAttempt):
+        failure = failure.failure.error
+    classified = classify_api_error(failure, provider=ticket.provider, model=ticket.model)
+    if not classified.retryable or classified.reason not in (FailoverReason.rate_limit, FailoverReason.upstream_rate_limit):
+        return None
+    context = extract_api_error_context(failure)
+    wait, reset_at = rate_limit_retry_after(failure), _parse_absolute_timestamp(context.get("reset_at"))
+    if wait is None and reset_at is not None and reset_at > time.time():
+        wait = reset_at - time.time()
+    spent = names_quota_exhaustion(str(context.get("message") or "")) if wait is None else wait > RETRY_AFTER_CAP_S
+    return None if spent else wait or 0.0
+
+
+@contextlib.contextmanager
+def _settled(ticket: Ticket) -> Iterator[Ticket]:
+    """Judge how ``ticket`` ended, the same way for every kind of call. Accepted means the provider answered: not a
+    failure inside an HTTP 200 reply, an empty reply, or a stream that only opened."""
+    from agent.auxiliary_call_outcome import is_cancellation
+
+    failure: Optional[BaseException] = None
+    accepted = False
+    try:
+        yield ticket
+        (accepted, failure), ticket.reply = _judge(ticket.reply), None
+    except BaseException as exc:
+        failure = exc
+        raise
+    finally:
+        try:
+            if isinstance(failure, Exception) and ticket.open and not is_cancellation(failure):
+                ticket.wait = _refused_wait(failure, ticket)
+        finally:
+            _release(ticket, accepted=accepted)
 
 
 def _login(owner: Any) -> str:
@@ -330,7 +398,7 @@ def _stop_if_over(agent: Any) -> None:
         raise InterruptedError("Interrupted while waiting for the provider's rate limit")
 
 
-def _wait_turn(agent: Any, ticket: Ticket) -> float:
+def _wait_turn(agent: Any, ticket: Ticket) -> None:
     began, announced = time.monotonic(), 0.0
     while (pause := _poll(ticket)) > 0:
         _stop_if_over(agent)
@@ -342,163 +410,107 @@ def _wait_turn(agent: Any, ticket: Ticket) -> float:
     _stop_if_over(agent)
     # A long wait can outlive a short-lived key, as in the retry backoff.
     agent._adopt_nous_key_before_expiry()
-    return time.monotonic() - began
+    ticket.waited = time.monotonic() - began
 
 
 @contextlib.contextmanager
-def request_turn(agent: Any, retry: Any) -> Iterator[float]:
-    """Hold one agent request's turn: wait for it when its lane is limited, give it back when the provider answered.
-    Yields the seconds waited; raises ``InterruptedError`` when the turn ends or is redirected while waiting."""
+def request_turn(agent: Any, retry: Any) -> Iterator[Ticket]:
+    """One agent request's turn: wait for it when its lane is limited; the caller leaves the provider's answer in
+    ``reply``. Raises ``InterruptedError`` when the turn ends or is redirected while waiting."""
     order = getattr(retry, "pacing_order", None)
     retry.pacing_order = order = next(_sequence) if order is None else order
     lane = _lane_for(agent, agent.model)
-    ticket = Ticket(lane, id(agent), _priority(agent), retry.pacing_order,
-                    paced=not lane.last_refusal or not _can_move(agent))
-    retry.pacing_ticket = ticket
-    accepted = False
+    ticket = retry.pacing_ticket = Ticket(lane, id(agent), _priority(agent), order, agent.provider, agent.model,
+                                          paced=not lane.last_refusal or not _can_move(agent))
     token = _turn_agent.set(agent)
     try:
-        yield 0.0 if _enqueue(ticket) else _wait_turn(agent, ticket)
-        accepted = True
+        with _settled(ticket):
+            if not _enqueue(ticket):
+                _wait_turn(agent, ticket)
+            yield ticket
     finally:
         _turn_agent.reset(token)
-        _release(ticket, accepted=accepted)
 
 
-def _asked_wait(error: Optional[BaseException], context: Any) -> Optional[float]:
-    """Seconds the refusal asked for: its ``Retry-After``, else the reset time its text or body names."""
-    from agent.credential_pool_timestamps import _parse_absolute_timestamp
-    from agent.retry_utils import provider_retry_after_seconds
-
-    declared = provider_retry_after_seconds(error) if error is not None else None
-    reset_at = _parse_absolute_timestamp(context.get("reset_at")) if isinstance(context, dict) else None
-    if declared is None and reset_at is not None and reset_at > time.time():
-        return reset_at - time.time()
-    return declared
-
-
-def note_refusal(agent: Any, retry: Any, classified: Any, error: Optional[BaseException], context: Any) -> bool:
-    """Tell the lane its request was refused for the rate. True when the call should simply queue again without
-    spending one of its attempts: other agents on the lane are being served or are waiting with it, and the
-    provider has not kept this one waiting longer than it said. The user's chat retries on its own timing when the
-    provider named no pause."""
-    from agent.error_classifier import FailoverReason, names_quota_exhaustion
-    from agent.retry_utils import RETRY_AFTER_CAP_S
-
-    ticket = retry.pacing_ticket
-    if ticket is None or ticket.refused or not classified.retryable or classified.reason not in (
-            FailoverReason.rate_limit, FailoverReason.upstream_rate_limit):
+def may_requeue(agent: Any, retry: Any) -> bool:
+    """Whether the call just refused for the rate should simply queue again without spending one of its attempts:
+    other agents on the lane are being served or are waiting with it, and the provider has not kept this one waiting
+    longer than it said. The user's chat retries on its own timing when the provider named no pause."""
+    ticket, retry.pacing_ticket = retry.pacing_ticket, None
+    if ticket is None or ticket.wait is None or _can_move(agent):
         return False
-    wait = _asked_wait(error, context)
-    spent = names_quota_exhaustion(str((context or {}).get("message") or "")) if wait is None else wait > RETRY_AFTER_CAP_S
-    if spent:
-        return False  # a plan allowance, not a busy minute
-    stays = not _can_move(agent)
     now = time.monotonic()
     with _lock:
         lane = ticket.lane
         served = lane.last_served is not None and lane.last_served.owner != ticket.owner and (
             lane.last_served.started > ticket.started - RECENT_S)
-        lane.refuse(ticket, wait, now)
         peers = any(w.lane is lane and w.owner != ticket.owner and w.priority != AUXILIARY
                     for w in itertools.chain(lane.in_flight, _waiting))
-        retry.pacing_asked_s = max(retry.pacing_asked_s, wait or 0.0)
+        retry.pacing_asked_s = max(retry.pacing_asked_s, ticket.wait)
         since = retry.pacing_spared_since or now
-        spare = (stays and (wait is not None or ticket.priority == BACKGROUND) and (served or peers) and lane.holding(now)
+        spare = ((ticket.wait > 0 or ticket.priority == BACKGROUND) and (served or peers) and lane.holding(now)
                  and max(now, lane.open_at) - since <= retry.pacing_asked_s + SPARE_MARGIN_S)
         if spare:
             retry.pacing_spared_since = since
         return spare
 
 
-def _overdue(ticket: Ticket, began: float) -> bool:
-    """An auxiliary call that waited its share goes out unpaced."""
-    now = time.monotonic()
-    with _lock:
-        if ticket.paced and (now - began >= AUXILIARY_WAIT_S or ticket.lane.asked_until - now > AUXILIARY_WAIT_S):
-            ticket.paced = False
-            _pump(now)
-        return ticket.open
+def _auxiliary_ticket(owner: Any, model: Any, provider: Any) -> Ticket:
+    return Ticket(_lane_for(owner, model), 0, AUXILIARY, next(_sequence), str(provider or ""), str(model or ""))
 
 
-def _settle_auxiliary(ticket: Ticket, error: Optional[BaseException]) -> None:
-    _release(ticket, accepted=error is None)
-    if isinstance(error, Exception):
-        from agent.auxiliary_client import _ClassifiedAttempt
-        from agent.auxiliary_rate_limit_backoff import rate_limit_retry_after
-        from agent.retry_utils import RETRY_AFTER_CAP_S, _status_of, provider_error_source
+def _auxiliary_pauses(ticket: Ticket) -> Iterator[float]:
+    """The sleeps before an auxiliary call may go: a short wait for the lane, then it goes unpaced. Raises when the
+    call is cancelled meanwhile."""
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested, _aux_interrupt_protected
+    from tools.context import is_interrupted
 
-        if isinstance(error, _ClassifiedAttempt):
-            error = error.failure.error
-        wait = rate_limit_retry_after(error)
-        if _status_of(provider_error_source(error)) == 429 and (wait or 0.0) <= RETRY_AFTER_CAP_S:
-            with _lock:
-                ticket.lane.refuse(ticket, wait, time.monotonic())
+    if _enqueue(ticket):
+        return
+    began, agent = time.monotonic(), _turn_agent.get()
+    while True:
+        if _aux_interrupt_cancel_requested():
+            raise AuxiliaryExplicitCancellation()
+        if is_interrupted() and not _aux_interrupt_protected():
+            raise InterruptedError("Interrupted while waiting for the provider's rate limit")
+        _stop_if_over(agent)
+        now = time.monotonic()
+        with _lock:
+            if ticket.paced and (now - began >= AUXILIARY_WAIT_S or ticket.lane.asked_until - now > AUXILIARY_WAIT_S):
+                ticket.paced = False
+                _pump(now)
+        if not (pause := _poll(ticket)):
+            return
+        yield pause
+
+
+@contextlib.contextmanager
+def auxiliary_turn(owner: Any, model: Any, provider: Any) -> Iterator[Ticket]:
+    """:func:`request_turn` for an auxiliary call (title, summary, vision)."""
+    with _settled(_auxiliary_ticket(owner, model, provider)) as ticket:
+        for pause in _auxiliary_pauses(ticket):
+            ticket.granted.wait(pause)
+        yield ticket
 
 
 def auxiliary(call: Any) -> Any:
-    """Decorate ``call(client, kwargs, **options)`` so each auxiliary request takes its turn."""
+    """Decorate ``call(client, kwargs, *, provider=...)`` so each auxiliary request takes its turn."""
     if inspect.iscoroutinefunction(call):
         @functools.wraps(call)
         async def paced_async(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
-            async with auxiliary_turn_async(client, kwargs.get("model")):
-                return await call(client, kwargs, **options)
+            with _settled(_auxiliary_ticket(client, kwargs.get("model"), options.get("provider"))) as ticket:
+                for pause in _auxiliary_pauses(ticket):
+                    await asyncio.sleep(pause)
+                reply = ticket.reply = await call(client, kwargs, **options)
+            return reply
         return paced_async
 
     @functools.wraps(call)
     def paced(client: Any, kwargs: dict[str, Any], **options: Any) -> Any:
-        with auxiliary_turn(client, kwargs.get("model")):
-            return call(client, kwargs, **options)
+        with auxiliary_turn(client, kwargs.get("model"), options.get("provider")) as ticket:
+            reply = ticket.reply = call(client, kwargs, **options)
+        return reply
     return paced
-
-
-def _start_auxiliary(client: Any, model: Any) -> Ticket:
-    """An auxiliary call's turn: a short wait for the lane, then it goes anyway."""
-    from tools.context import is_interrupted
-
-    ticket, agent = Ticket(_lane_for(client, model), 0, AUXILIARY, next(_sequence)), _turn_agent.get()
-    try:
-        if not _enqueue(ticket):
-            began = time.monotonic()
-            while not _overdue(ticket, began) and (pause := _poll(ticket)) > 0:
-                if is_interrupted():
-                    raise InterruptedError("Interrupted while waiting for the provider's rate limit")
-                _stop_if_over(agent)
-                ticket.granted.wait(pause)
-    except BaseException:
-        _release(ticket)
-        raise
-    return ticket
-
-
-@contextlib.contextmanager
-def auxiliary_turn(client: Any, model: Any) -> Iterator[None]:
-    """:func:`request_turn` for an auxiliary call (title, summary, vision) that returns its whole reply."""
-    ticket, error = _start_auxiliary(client, model), None
-    try:
-        yield
-    except BaseException as exc:
-        error = exc
-        raise
-    finally:
-        _settle_auxiliary(ticket, error)
-
-
-@contextlib.asynccontextmanager
-async def auxiliary_turn_async(client: Any, model: Any) -> AsyncIterator[None]:
-    """Async :func:`auxiliary_turn`; cancelling the task ends the wait."""
-    ticket, error = Ticket(_lane_for(client, model), 0, AUXILIARY, next(_sequence)), None
-    try:
-        if not _enqueue(ticket):
-            began = time.monotonic()
-            while not _overdue(ticket, began) and (pause := _poll(ticket)) > 0:
-                await asyncio.sleep(pause)
-        yield
-    except BaseException as exc:
-        error = exc
-        raise
-    finally:
-        _settle_auxiliary(ticket, error)
 
 
 def reset_for_tests() -> None:

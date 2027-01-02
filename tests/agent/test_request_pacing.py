@@ -1,5 +1,6 @@
 """Agents on one login share its rate limit: they queue together, the user's chat first, and nobody else waits."""
 import io
+import itertools
 import json
 import threading
 import time
@@ -110,9 +111,8 @@ def _ticket(lane, owner, priority=pacing.BACKGROUND):
 
 
 def _refuse(ticket, wait=None):
+    ticket.wait = wait or 0.0
     pacing._release(ticket)
-    with pacing._lock:
-        ticket.lane.refuse(ticket, wait, pacing.time.monotonic())
 
 
 def _in_thread(work):
@@ -231,8 +231,8 @@ def test_whatever_ends_the_turn_ends_the_wait_and_nothing_is_sent(waiting_chat, 
 
 def test_an_agent_with_a_fallback_never_waits():
     _limit_for(_agent(), 60)
-    with pacing.request_turn(_agent(_has_pending_fallback=lambda: True), TurnRetryState()) as waited:
-        assert waited == 0.0
+    with pacing.request_turn(_agent(_has_pending_fallback=lambda: True), TurnRetryState()) as turn:
+        assert turn.waited == 0.0
 
 
 def test_a_correction_typed_while_the_request_waits_replaces_it(waiting_chat):
@@ -272,29 +272,18 @@ def test_a_guessed_pause_is_for_background_agents_only_and_ends_with_the_burst(c
     assert lane.pause == pacing.PAUSE_BASE_S
 
 
-def _rate_limited(retry_after=None):
-    from agent.error_classifier import FailoverReason
-
-    headers = {} if retry_after is None else {"retry-after": str(retry_after)}
-    error = RuntimeError("Too many requests")
-    error.status_code, error.response = 429, SimpleNamespace(status_code=429, headers=headers)
-    return SimpleNamespace(retryable=True, reason=FailoverReason.rate_limit), error
-
-
 @pytest.mark.parametrize("asked", [600, None])
 def test_refusals_stop_being_free_once_the_provider_kept_the_call_longer_than_it_said(clock, asked):
     agent, retry = _agent(), TurnRetryState()
-    classified, error = _rate_limited(asked)
     served = _ticket(pacing._lane_for(agent, agent.model), 1)
     pacing._enqueue(served)
     first, free = clock.now, 0
     for _ in range(20):
         ticket = retry.pacing_ticket = _ticket(served.lane, id(agent))
-        ticket.open, ticket.started = True, clock.now
-        served.lane.start(ticket, clock.now)
+        ticket.started = clock.now
         clock.now += 0.1
-        pacing._release(ticket)
-        if not pacing.note_refusal(agent, retry, classified, error, None):
+        _refuse(ticket, asked)
+        if not pacing.may_requeue(agent, retry):
             break
         free += 1
         clock.now = served.lane.open_at + 0.1
@@ -314,3 +303,180 @@ def test_logins_known_only_by_a_token_source_never_share_a_limit():
     assert lane(unnamed) is not lane(unnamed)  # Entra ID, Vertex: nothing says whose token it is
     agent = SimpleNamespace(api_key=unnamed, base_url="http://p/v1")
     assert pacing._lane_for(agent, "m") is pacing._lane_for(agent, "m")
+
+
+def _requests_every(clock, lane, seconds, *, until, answer_s, wait=None, chat=False):
+    """Twenty background agents on a login that accepts nothing; returns when the lane let all of them go."""
+    agents = [_ticket(lane, i) for i in range(20)]
+    for ticket in agents:
+        pacing._enqueue(ticket)
+    began = clock.now
+    while clock.now - began < until:
+        if all(t.open for t in agents):
+            return clock.now - began
+        if chat:
+            asked = _ticket(lane, 99, pacing.USER)
+            pacing._enqueue(asked)
+            _refuse(asked)
+        for i, ticket in enumerate(agents):
+            if ticket.open and clock.now - ticket.started >= answer_s:
+                _refuse(ticket, wait)
+                agents[i] = _ticket(lane, i)
+                pacing._enqueue(agents[i])
+            elif not ticket.open:
+                pacing._poll(ticket)
+        clock.now += seconds
+    return None
+
+
+@pytest.mark.parametrize("refusals", [dict(answer_s=6), dict(answer_s=0, chat=True), dict(answer_s=0, wait=250)],
+                         ids=["slow-refusals", "a-retrying-chat", "long-retry-after"])
+def test_a_used_up_login_is_given_up_however_its_refusals_arrive(clock, refusals):
+    lane = pacing._lane_for(_client("k"), "m")
+    first = _ticket(lane, 0, pacing.USER if refusals.get("chat") else pacing.BACKGROUND)
+    pacing._enqueue(first)
+    _refuse(first, refusals.get("wait"))
+    given_up = _requests_every(clock, lane, 1, until=900, **refusals)
+    assert given_up is not None and given_up <= (610 if refusals.get("wait") else 180)
+
+    clock.now += 2 * 3600  # it expires like any other lane, and the next pause counts again
+    for ticket in list(lane.in_flight):
+        pacing._release(ticket)
+    first = _ticket(lane, 0)
+    pacing._enqueue(first)
+    _refuse(first, 10)
+    assert not pacing._enqueue(_ticket(lane, 1))
+
+
+_LIMIT = {"code": "rate_limit_exceeded", "message": "Rate limit reached for requests"}
+
+
+def _ask(path, reply, *, model="m"):
+    """Send one call of ``path`` that the provider answers with ``reply``; returns its lane."""
+    import asyncio
+
+    from agent import auxiliary_client
+    from agent.iteration_summary import managed_summary_call
+
+    async def answer(**_):
+        return reply
+
+    if path == "agent":
+        owner = _agent()
+        with pacing.request_turn(owner, TurnRetryState()) as turn:
+            turn.reply = reply
+    elif path == "summary":
+        owner = _agent(api_mode="chat_completions", session_id="s")
+        managed_summary_call(owner, "r", {"model": model, "messages": []}, lambda _request: reply, retry_count=0)
+    else:
+        create = answer if path == "async" else lambda **_: reply
+        owner = _client("k")
+        owner.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+        call = getattr(auxiliary_client, {"sync": "_relay_sync_completion", "async": "_relay_async_completion",
+                                          "stream": "_relay_sync_stream"}[path])
+        sent = call(owner, {"model": model, "messages": []}, provider="custom")
+        if path == "async":
+            asyncio.run(sent)
+    return pacing._lane_for(owner, model)
+
+
+@pytest.mark.parametrize("path", ["agent", "summary", "sync", "async", "stream"])
+def test_a_refusal_inside_a_successful_reply_is_a_refusal(path):
+    answer = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="hi", role="assistant", tool_calls=None),
+                                                      finish_reason="stop")], usage=None, model="m", error=None)
+    lane = pacing._lane_for(_client("k"), "m")
+    for _ in range(2):
+        refused = SimpleNamespace(choices=None, usage=None, model="m", error=dict(_LIMIT))
+        assert _ask(path, refused) is lane and lane.last_refusal
+    _ask("stream", iter(["a chunk nobody read yet"]))
+    assert lane.streak
+    _ask(path, answer)
+    assert lane.streak == 0
+
+
+def test_a_failed_responses_reply_is_a_refusal_too():
+    for _ in range(2):
+        lane = _ask("agent", SimpleNamespace(status="failed", output=[], error=dict(_LIMIT)))
+    assert lane.streak == 2
+
+
+def _http_429(retry_after=None):
+    error = RuntimeError("Too many requests")
+    error.status_code = 429
+    error.response = SimpleNamespace(status_code=429, headers={"retry-after": str(retry_after)} if retry_after else {})
+    return error
+
+
+def test_the_next_agent_hears_of_a_refusal_before_it_may_go(clock):
+    agent = _agent()
+    lane = pacing._lane_for(agent, agent.model)
+    first = _ticket(lane, 1)
+    pacing._enqueue(first)
+    _refuse(first)
+    clock.now += pacing.PAUSE_BASE_S + 0.1
+    second = _ticket(lane, 2)
+    with pytest.raises(RuntimeError), pacing.request_turn(agent, TurnRetryState()):  # the one probe of a silent lane
+        assert not pacing._enqueue(second)
+        raise _http_429(30)
+    assert not second.open
+
+
+def test_queueing_again_for_free_leaves_the_only_key_usable(provider, monkeypatch):
+    from run_agent import AIAgent
+
+    monkeypatch.setattr(_Provider, "headers_429", {})
+    monkeypatch.setattr(pacing, "PAUSE_BASE_S", 0.1)
+    answers = iter([429, 429, 200])
+
+    def answer(handler):
+        raw = handler.rfile.read(int(handler.headers["Content-Length"]))
+        if b'"messages"' not in raw or next(answers) == 200:
+            handler._reply(200, {"id": "x", "object": "chat.completion", "created": 1, "model": "m1", "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]})
+        else:
+            handler._reply(429, {"error": dict(_LIMIT)})
+
+    monkeypatch.setattr(_Provider, "do_POST", answer)
+    with patch("tools.schemas.get_tool_definitions", return_value=[]), \
+            patch("tools.schemas.check_toolset_requirements", return_value={}):
+        agent = AIAgent(api_key="sk-only", base_url=f"http://127.0.0.1:{provider.server_port}/v1", model="m1", provider="custom",
+                        platform="subagent", quiet_mode=True, skip_context_files=True, skip_memory=True)
+    agent._disable_streaming = True
+    judged = []
+    agent._recover_with_credential_pool = lambda **kw: judged.append(kw) or (False, True)
+    pacing._enqueue(_ticket(pacing._lane_for(agent, "m1"), 1))  # another agent on the key is being served
+    assert agent.run_conversation("hi")["final_response"] == "done"
+    agent.close()
+    assert judged == []
+
+
+def test_a_waiting_agent_reports_well_inside_the_shortest_child_timeout(clock):
+    reported = []
+    agent = _agent(_emit_diagnostic_wait=lambda _text: reported.append(clock.now))
+    _limit_for(agent, 300)
+    ticket = _ticket(pacing._lane_for(agent, "m"), id(agent))
+    ticket.granted = SimpleNamespace(wait=lambda seconds: setattr(clock, "now", clock.now + seconds), set=lambda: None)
+    pacing._enqueue(ticket)
+    pacing._wait_turn(agent, ticket)
+    assert max(b - a for a, b in itertools.pairwise(reported)) < 20
+
+
+def test_a_cancelled_summary_stops_waiting_at_once():
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
+
+    _limit_for(_agent(), 4)
+    cancelled, outcome = threading.Event(), []
+
+    def summarize():
+        with aux_interrupt_protection(cancel_event=cancelled):
+            try:
+                with pacing.auxiliary_turn(_client("k"), "m", "custom"):
+                    outcome.append("sent")
+            except AuxiliaryExplicitCancellation:
+                outcome.append("cancelled")
+
+    thread = _in_thread(summarize)
+    wait_until(lambda: pacing._waiting, timeout=10)
+    cancelled.set()
+    thread.join(timeout=2)
+    assert outcome == ["cancelled"] and not pacing._waiting

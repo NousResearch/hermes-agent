@@ -900,13 +900,13 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_discovery_timeout` | `1.5` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_discovery_timeout` | `1.5` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## mcp_single_query_discovery_timeout [#mcp_single_query_discovery_timeout]
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## memory [#memory]
 
@@ -1119,11 +1119,11 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `secrets.bitwarden.encrypted_cache.max_stale_seconds` | `0` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.override_existing` | `true` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.project_id` | empty |  |  | [Egress credential-injection proxy (iron-proxy)](../user-guide/egress/iron-proxy.md) |
-| `secrets.bitwarden.server_url` | empty |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
+| `secrets.bitwarden.server_url` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.account` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.binary_path` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.binary_path` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.cache_ttl_seconds` | `300` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.enabled` | `false` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.enabled` | `false` |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.env` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.override_existing` | `true` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.service_account_token_env` | `"OP_SERVICE_ACCOUNT_TOKEN"` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
@@ -1290,10 +1290,27 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `terminal.container_cpu` | `1` | `TERMINAL_CONTAINER_CPU` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.container_disk` | `51200` | `TERMINAL_CONTAINER_DISK` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.container_memory` | `5120` | `TERMINAL_CONTAINER_MEMORY` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `terminal.container_persistent` | `true` | `TERMINAL_CONTAINER_PERSISTENT` |  | [Terminal Environment Provider Plugins](../developer-guide/terminal-environment-plugin.md) |
+| `terminal.container_persistent` | `true` | `TERMINAL_CONTAINER_PERSISTENT` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.cwd` | `"."` | `TERMINAL_CWD` **(used unless `config.yaml` names a real folder)** |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.daemon_term_grace_seconds` | `2.0` |  |  |  |
+| `terminal.daytona_auto_archive_interval` | `0` | `TERMINAL_DAYTONA_AUTO_ARCHIVE_INTERVAL` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_auto_delete_interval` | `0` | `TERMINAL_DAYTONA_AUTO_DELETE_INTERVAL` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_auto_stop_interval` | `0` | `TERMINAL_DAYTONA_AUTO_STOP_INTERVAL` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_create_mode` | `"image"` | `TERMINAL_DAYTONA_CREATE_MODE` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_env_vars` | empty | `TERMINAL_DAYTONA_ENV_VARS` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_ephemeral` | `false` | `TERMINAL_DAYTONA_EPHEMERAL` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_gpu` | `0` | `TERMINAL_DAYTONA_GPU` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.daytona_image` | `"nousresearch/hermes-sandbox:desktop"` | `TERMINAL_DAYTONA_IMAGE` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_labels` | empty | `TERMINAL_DAYTONA_LABELS` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_language` | empty | `TERMINAL_DAYTONA_LANGUAGE` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_name_prefix` | `"hermes"` | `TERMINAL_DAYTONA_NAME_PREFIX` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_name_scope` | `"task"` | `TERMINAL_DAYTONA_NAME_SCOPE` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_network_allow_list` | empty | `TERMINAL_DAYTONA_NETWORK_ALLOW_LIST` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_network_block_all` | `false` | `TERMINAL_DAYTONA_NETWORK_BLOCK_ALL` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_snapshot` | empty | `TERMINAL_DAYTONA_SNAPSHOT` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_sync_cwd` | `false` | `TERMINAL_DAYTONA_SYNC_CWD` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_sync_cwd_source` | empty | `TERMINAL_DAYTONA_SYNC_CWD_SOURCE` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.daytona_volume_mounts` | empty | `TERMINAL_DAYTONA_VOLUME_MOUNTS` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.degraded_mode` | `"warn"` | `TERMINAL_DEGRADED_MODE` |  |  |
 | `terminal.docker_env` | empty | `TERMINAL_DOCKER_ENV` |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `terminal.docker_extra_args` | empty | `TERMINAL_DOCKER_EXTRA_ARGS` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
@@ -1349,7 +1366,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `tool_output.max_bytes` | `50000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `tool_output.max_bytes` | `50000` |  |  | [Code Execution](../user-guide/features/code-execution.md) |
 | `tool_output.max_line_length` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `tool_output.max_lines` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 
@@ -1403,7 +1420,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `tts.openai.pcm_sample_rate` | `24000` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.openai.voice` | empty |  |  | [Migrate from OpenClaw](../guides/migrate-from-openclaw.md) |
 | `tts.piper.voice` | `"en_US-lessac-medium"` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
-| `tts.provider` | `"edge"` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.provider` | `"edge"` |  |  | [Nous Tool Gateway](../user-guide/features/tool-gateway.mdx) |
 | `tts.streaming.min_len` | `20` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.xai.auto_speech_tags` | `false` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.xai.bit_rate` | `128000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

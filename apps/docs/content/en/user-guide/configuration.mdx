@@ -769,20 +769,23 @@ terminal:
   container_persistent: true
 ```
 
-`daytona_create_mode` controls how Hermes creates a **new** sandbox.
+`terminal.daytona_create_mode` controls how Hermes creates a **new** sandbox.
 
-- **`image`** (default) uses `daytona_image` as a Docker image. Set `container_cpu` in cores,
-  `container_memory` and `container_disk` in MiB, and `daytona_gpu` to the GPU count (default `0`).
+- **`image`** (default) uses `terminal.daytona_image` as a Docker image. Set `terminal.container_cpu`
+  in cores, `terminal.container_memory` and `terminal.container_disk` in MiB, and
+  `terminal.daytona_gpu` to the GPU count (default `0`).
   Hermes rounds memory and disk up to GiB and caps disk at 10 GiB.
-- **`snapshot`** requires `daytona_snapshot`. Daytona supplies the snapshot's resources.
+- **`snapshot`** requires `terminal.daytona_snapshot`. Daytona supplies the snapshot's resources.
   If the snapshot is missing, creation fails. Hermes never retries its name as a Docker image.
 
-Each `daytona_volume_mounts` entry needs a `volume_id` and an absolute POSIX `mount_path`.
-Use `daytona_language` to choose `python`, `typescript` or `javascript`, or leave it empty for
-the SDK default. `daytona_env_vars` and `daytona_labels` accept mappings of names to strings.
-Keep secrets out of both. Hermes reserves labels starting with `hermes_`. Use
-`daytona_network_block_all` and `daytona_network_allow_list` (comma-separated CIDR ranges) to
-request network restrictions from Daytona.
+Each `terminal.daytona_volume_mounts` entry needs a `volume_id` and an absolute POSIX `mount_path`.
+Set `terminal.daytona_language` to `python`, `typescript` or `javascript`, or leave it empty
+for the SDK default.
+
+`terminal.daytona_env_vars` and `terminal.daytona_labels` accept mappings of names to strings.
+Keep secrets out of both. Hermes reserves labels starting with `hermes_`.
+Use `terminal.daytona_network_block_all` and `terminal.daytona_network_allow_list`
+(comma-separated CIDR ranges) to request network restrictions from Daytona.
 
 #### Persistence and naming
 
@@ -790,7 +793,7 @@ With `container_persistent: true`, Hermes looks for a matching sandbox before cr
 and stops it on cleanup. A resumed sandbox keeps its existing image, resources and mounts.
 With `false`, Hermes skips lookup and deletes the sandbox on cleanup.
 
-`daytona_name_prefix` defaults to `hermes`. The `daytona_name_scope` options are `task`
+`terminal.daytona_name_prefix` defaults to `hermes`. The `terminal.daytona_name_scope` options are `task`
 (prefix and task ID, the default), `profile` (also includes a profile identifier), `global`
 (one shared name across tasks) and `legacy` (`hermes-<task>` regardless of prefix). Choose
 `profile` when multiple profiles use the same account. Changing the prefix, scope or labels
@@ -798,12 +801,13 @@ can leave older sandboxes behind. Check the Daytona dashboard before removing th
 
 | Setting | Effect in minutes |
 | --- | --- |
-| `daytona_auto_stop_interval` | Stop after inactivity. The default `0` disables auto-stop. |
-| `daytona_auto_archive_interval` | Archive after this long stopped. The default `0` leaves Daytona's archive policy in place. |
-| `daytona_auto_delete_interval` | Delete after this long stopped. The default `0` leaves Daytona's default policy in place. A negative value disables auto-delete. |
+| `terminal.daytona_auto_stop_interval` | Stop after inactivity. The default `0` disables auto-stop. |
+| `terminal.daytona_auto_archive_interval` | Archive after this long stopped. The default `0` leaves Daytona's archive policy in place. |
+| `terminal.daytona_auto_delete_interval` | Delete after this long stopped. The default `0` leaves Daytona's default policy in place. A negative value disables auto-delete. |
 
-**`daytona_ephemeral: true` and GPU image requests cause immediate deletion on stop**, even
-when `container_persistent` is enabled. Keep work you need on an external volume.
+**Daytona deletes the sandbox as soon as it stops** if you set `terminal.daytona_ephemeral`
+to `true` or request a GPU with an image. This also applies when `terminal.container_persistent`
+is enabled. Keep work you need on an external volume.
 
 #### Optional project upload
 

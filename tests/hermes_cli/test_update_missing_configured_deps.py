@@ -7,6 +7,7 @@ frontend compilation is replaced. SDK anchors exist only in the target tree.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 import sysconfig
@@ -125,6 +126,29 @@ def test_unconfigured_or_disabled_features_are_quiet(configured_update, capfd):
         assert "MCP servers" not in out
         assert "Microsoft Teams:" not in out
         assert not (root / ".update-incomplete").exists()
+
+
+def test_dotenv_only_configured_email_is_not_reported_missing(monkeypatch, tmp_path):
+    """#126337: the update child has no profile .env; the probe must still see it."""
+    from hermes_cli import main_install_repair as repair
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text(
+        "EMAIL_ADDRESS=bot@example.com\nEMAIL_PASSWORD=secret\n"
+        "EMAIL_IMAP_HOST=imap.example.com\nEMAIL_SMTP_HOST=smtp.example.com\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "config.yaml").write_text("platforms:\n  email:\n    enabled: true\n", encoding="utf-8")
+
+    from hermes_cli.plugins import discover_plugins
+    discover_plugins()
+
+    rows = repair._configured_features_missing_deps()
+    assert not [row for row in rows if row[0] == "Email"]
+    for name in ("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"):
+        assert name not in os.environ
 
 
 def test_update_installs_the_extras_configured_features_need(monkeypatch, tmp_path, capsys):

@@ -264,6 +264,38 @@ class TestForegroundElementMovedSinceCapture:
             assert backend._active_window_id is None  # disarmed until a fresh capture
         assert self._inputs(backend) == []
 
+    @pytest.mark.parametrize("reread", [[("Button", "Save", RIGHT)], RuntimeError("read failed")])
+    def test_interrupted_foreground_reread_disarms_index_and_point(self, reread):
+        import json
+        from tools import context
+        from tools.computer_use.tool import _dispatch
+
+        row = ("Button", "Save", self.LEFT)
+        backend = self._backend([row], reread, [row], [row])
+        backend.capture(mode="ax")
+        driver = backend._session.call_tool.side_effect
+
+        def interrupt_during_read(name, args):
+            if name == "get_window_state":
+                context.set_interrupt(True)
+            return driver(name, args)
+
+        backend._session.call_tool.side_effect = interrupt_during_read
+        try:
+            out = json.loads(_dispatch(backend, "run_steps", {
+                "delivery_mode": "foreground", "steps": [{"action": "click", "element": 0}]}))
+            assert out["completed"] == 0 and "interrupt" in out["error"].lower()
+        finally:
+            context.set_interrupt(False)
+            backend._session.call_tool.side_effect = driver
+
+        point = backend.click(x=398, y=551)
+        index = backend.click(element=0)
+        assert self._inputs(backend) == []
+        assert not point.ok and not index.ok
+        backend.capture(mode="ax")
+        assert backend.click(element=0, delivery_mode="foreground").ok
+
     def test_filtered_press_capture_is_reread_with_the_same_request(self):
         row = ("Button", "Save", self.LEFT)
         backend = self._backend([row], [row])

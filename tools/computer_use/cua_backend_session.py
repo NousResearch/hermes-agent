@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 from hermes_cli._subprocess_compat import windows_hide_flags
 from tools.computer_use import cua_backend_daemon as _daemon
 from tools.computer_use import cua_backend_driver as _driver
+from tools.computer_use import sequence
 from tools.computer_use.cua_backend_parse import _extract_tool_result, _mcp_field, _tool_envelope
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -565,6 +566,8 @@ class _CuaDriverSession:
                     name, timeout, "cua-driver session not active on %s; (re)starting before call", restart=False)
         if not self._started:
             raise RuntimeError("cua-driver session not started")
+        if name not in self._TRANSPORT_REPLAY_SAFE_TOOLS and name not in self._LIFECYCLE_CALLS:
+            sequence.before_send(name)
         try:
             result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)
         except concurrent.futures.TimeoutError as e:
@@ -608,6 +611,8 @@ class _CuaDriverSession:
             if session_id and name not in self._LIFECYCLE_CALLS:
                 logger.warning("cua-driver session %s ended during %s; reviving and retrying once", session_id, name)
                 if self._redeclare_session(timeout, "cua-driver session %s could not be revived: %s"):
+                    if name not in self._TRANSPORT_REPLAY_SAFE_TOOLS:
+                        sequence.before_send(name)
                     result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)
         elif name == "end_session" and ok and declared_id == self._declared_session_id:
             self._declared_session_id = None

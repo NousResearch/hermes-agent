@@ -33,6 +33,7 @@ from tools.computer_use.cua_backend_parse import _action_result_from, _target_re
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
 
 from tools.computer_use.notebook import Notebook
+from tools.computer_use.sequence import InputInterrupted
 
 if sys.platform == "win32":
     import ctypes
@@ -686,8 +687,13 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                                 message=f"element {idx} has no token from the latest capture — call capture first")
         if inject_session:  # setdefault preserves any explicit session a caller already supplied
             args.setdefault("session", self._session_id)
+        from bots.desktop.lease import HumanHasControl  # health: allow PLC0415 -- load lease only during delivery
         try:
             out = self._session.call_tool(name, args)
+        except (InputInterrupted, HumanHasControl):
+            if name in {"move_cursor", "mouse_button_down"}:
+                self._clear_active_target()
+            raise
         except Exception as e:
             logger.exception("cua-driver %s call failed", name)
             return ActionResult(ok=False, action=name, message=f"cua-driver error: {e}")

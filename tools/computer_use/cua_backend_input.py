@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence,
 from tools.computer_use.backend import ActionResult, UIElement
 from tools.computer_use.cua_backend_capture import _BTF_UNSUPPORTED_MSG, _window_elements
 from tools.computer_use.cua_backend_parse import _KEY_ALIASES, _parse_key_combo
+from tools.computer_use.sequence import InputInterrupted
 
 _NO_TARGET_MSG = "No active window — call capture() first."
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
@@ -286,7 +287,12 @@ class _InputMixin:
         except Exception as e:  # health: allow BLE001 -- no input was sent; refuse with the cause class only
             fence()
             return stale(f"Could not re-read the window before {action} ({type(e).__name__}).")
-        fence()  # the read can outlast the lease
+        try:
+            fence()  # the read can outlast the lease
+        except InputInterrupted:
+            # The read superseded the capture, but its rows haven't been verified.
+            self._clear_active_target()
+            raise
         sc = out.get("structuredContent") or {}
         legacy = not sc.get("elements") and not any(e.element_token for e in captured.values())
         if any(sc.get(k, read[k] if legacy else None) != read[k] for k in ("pid", "window_id")):
@@ -333,7 +339,7 @@ class _InputMixin:
         return self._session._has_tool(name) and all(
             self._session.supports_input_property(name, field) for field in (*fields, "session"))
 
-    def move_cursor(self, x: int, y: int) -> ActionResult:
+    def move_cursor(self, x: int, y: int, *, fence: Callable[[], None] = lambda: None) -> ActionResult:
         """Hover through the driver's synthetic window pointer, never its desktop pointer."""
         refusal, target = self._target_args("move_cursor", need_window=True)
         if refusal is not None:
@@ -342,6 +348,7 @@ class _InputMixin:
         if not (self._gesture_supported("move_cursor", "target", "x", "y")
                 and self._session.supports_input_value("move_cursor", "target", window)):
             return _refuse("move_cursor", "Window hover unavailable.", code="hover_unavailable")
+        fence()
         result = self._action("move_cursor", {"target": window, "x": x, "y": y})
         if result.meta.get("hover_delivered") is False:
             result.ok = False
@@ -360,17 +367,33 @@ class _InputMixin:
                 and self._gesture_supported("mouse_button_up", *target)):
             return _refuse("drag_path", "Window-scoped held drag unavailable.", code="drag_path_unsupported")
         x, y = path[0]
+        from bots.desktop.lease import HumanHasControl  # health: allow PLC0415 -- only needed for held input
+        interrupted = None
         fence()
         try:
             result = self._action("mouse_button_down", dict(target, x=x, y=y))
+        except (InputInterrupted, HumanHasControl):
+            raise  # Recovery stopped a definitively unsent down, not a lost reply.
+        except BaseException:
+            self._action("mouse_button_up", target)
+            raise
+        try:
             for x, y in path[1:]:
                 if not result.ok or result.effect == "suspected_noop":
                     break
-                fence()
-                result = self._action("mouse_drag", dict(target, x=x, y=y, steps=1, duration_ms=6))
+                try:
+                    fence()
+                    result = self._action("mouse_drag", dict(target, x=x, y=y, steps=1, duration_ms=6))
+                except InputInterrupted as exc:
+                    interrupted = exc
+                    break
         finally:
             # Never consult the current target or require a passing fence to release the original hold.
             released = self._action("mouse_button_up", target)
+        if interrupted is not None:
+            if not released.ok or released.effect == "suspected_noop":
+                raise InputInterrupted(f"{interrupted} The mouse button may still be held.") from interrupted
+            raise interrupted
         if not result.ok or result.effect == "suspected_noop":
             # A refused down often means up reports "nothing held". Preserve the actionable cause.
             if not released.ok or released.effect == "suspected_noop":

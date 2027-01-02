@@ -19,6 +19,9 @@ class ProcessOwnershipMixin:
     # Set by recover_from_checkpoint: this host re-adopts the jobs a crashed predecessor left
     # running, so its own jobs must outlive its crash the same way (see _owns_job).
     _jobs_outlive_host = False
+    # Set as a requested, unforced gateway restart begins its stop (gateway/restart_when_idle.py): the
+    # next gateway adopts the scoped jobs, so the shutdown sweeps leave them running (#178927).
+    successor_adopts_scopes = False
     _owned_pgid_lock = threading.Lock()
 
     def _owns_job(self, persist_on_release: bool) -> bool:
@@ -36,6 +39,14 @@ class ProcessOwnershipMixin:
 
         return not (_IS_WINDOWS or persist_on_release or self._jobs_outlive_host
                     or is_worker_process() or _is_supervised_gateway_process())
+
+    def _left_for_successor(self, session: Any, source: str) -> bool:
+        """A shutdown sweep skips a live job that can finish without us: its own worker scope is outside
+        our cgroup and it writes to a log. A PTY or pipe job dies with our end of it, and a
+        ``hermes-fg-*`` scope is stopped with its terminal environment."""
+        return (self.successor_adopts_scopes and source in ("gateway_shutdown", "agent_close")
+                and not session.exited and bool(session.output_log)
+                and session.systemd_unit.startswith("hermes-worker-"))
 
     def _spawn_job(self, session: Any, argv: list[str], persist_on_release: bool, **popen_kwargs) -> subprocess.Popen:
         """Start a pipe job in its own session, owned unless ``_owns_job`` says it must outlive us."""

@@ -152,3 +152,119 @@ def test_checkpoint_carries_persist_on_release():
     """A crash-recovery checkpoint must carry the flag, or a persisted job
     resurrects as killable by the next session's release sweep (#41225)."""
     assert "persist_on_release" in _CHECKPOINT_FIELDS
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("forced", [False, True])
+def test_a_scoped_job_outlives_a_requested_restart_but_not_a_forced_one(tmp_path, monkeypatch, forced):
+    """#178927: both shutdown sweeps leave a job in its own systemd scope running when the restart was
+    requested, and the next gateway reads its output and exit code. A forced restart stops it."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from gateway import restart_when_idle
+    from terminal_backends import process_registry as pr
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(pr, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(pr, "_systemd_run_user_scope_available", lambda: True)
+    monkeypatch.setattr(pr, "_build_systemd_scope_argv", lambda argv, unit_suffix, **kw: list(argv))
+    monkeypatch.setattr(pr, "_stop_systemd_unit", lambda unit: True)
+    monkeypatch.setattr(pr, "_checkpoint_path", lambda: tmp_path / "processes.json")
+    old = pr.ProcessRegistry()
+    monkeypatch.setattr(pr, "process_registry", old)
+    go = tmp_path / "go"
+    job = old.spawn_local(f"while [ ! -e {go} ]; do sleep 0.05; done; echo DONE", cwd=str(tmp_path), task_id="t")
+    checkpoint = (tmp_path / "processes.json").read_text()
+
+    async def stop(**_kw):
+        old.kill_all(source="gateway_shutdown")
+        old.kill_process(job.id, source="agent_close")
+
+    async def cutover(_runner):
+        return []
+
+    monkeypatch.setattr(restart_when_idle, "_idle", lambda _runner: not forced)
+    monkeypatch.setattr(restart_when_idle, "_try_idle_cutover", cutover)
+    runner = SimpleNamespace(_restart_task_started=False, stop=stop, _restart_drain_timeout=0, _cron_drain_timeout=0,
+                             _restart_after_turn_timeout=60, _describe_active_work=list,
+                             _scale_to_zero_status=lambda *_a: None)
+
+    async def restart():
+        (restart_when_idle.force_restart(runner) if forced else
+         restart_when_idle.request_restart(runner, detached=False, via_service=True))
+        await runner._restart_task
+
+    asyncio.run(restart())
+    assert job.exited is forced
+    if forced:
+        return
+    (tmp_path / "processes.json").write_text(checkpoint)
+    new = pr.ProcessRegistry()
+    assert new.recover_from_checkpoint() == 1
+    go.touch()
+    deadline = time.monotonic() + 20
+    while new.poll(job.id)["status"] != "exited" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    result = new.poll(job.id)
+    assert (result["status"], result["exit_code"]) == ("exited", 0) and "DONE" in result["output_preview"], result
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("command, code, output", [
+    ("echo first; echo err >/dev/stderr; echo last; exit 3", 3, "first\nerr\nlast"),  # reopens its own stdout
+    ("sleep 30 & echo DONE", 0, "DONE"),  # a child that keeps the output open does not hold the job
+])
+def test_a_scoped_job_keeps_all_its_output_and_ends_with_its_command(tmp_path, monkeypatch, command, code, output):
+    from terminal_backends import process_registry as pr
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(pr, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(pr, "_systemd_run_user_scope_available", lambda: True)
+    monkeypatch.setattr(pr, "_build_systemd_scope_argv", lambda argv, unit_suffix, **kw: list(argv))
+    monkeypatch.setattr(pr, "_stop_systemd_unit", lambda unit: True)
+    registry = pr.ProcessRegistry()
+    job = registry.spawn_local(command, cwd=str(tmp_path), task_id="t")
+    result = registry.wait(job.id, timeout=20)
+    assert (result["status"], result["exit_code"]) == ("exited", code), result
+    assert output in result["output"], result
+
+
+@pytest.mark.platforms("linux")
+def test_after_a_restart_each_profile_finds_its_own_job(tmp_path, monkeypatch):
+    """The registry is shared, so the launch profile's checkpoint also lists beta's job. Only beta's own
+    pass can read that job's log; adopting it from the launch profile lost its output and exit code."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from terminal_backends import process_registry as pr
+
+    root, beta = tmp_path, tmp_path / "profiles" / "beta"
+    beta.mkdir(parents=True)
+    (beta / "config.yaml").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr(pr, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(pr, "_systemd_run_user_scope_available", lambda: True)
+    monkeypatch.setattr(pr, "_build_systemd_scope_argv", lambda argv, unit_suffix, **kw: list(argv))
+    monkeypatch.setattr(pr, "_stop_systemd_unit", lambda unit: True)
+    old, go, jobs = pr.ProcessRegistry(), tmp_path / "go", {}
+    for home in (beta, root):
+        with _profile_runtime_scope(home):
+            jobs[home] = old.spawn_local(f"while [ ! -e {go} ]; do sleep 0.05; done; echo DONE {home.name}; exit 7",
+                                         cwd=str(home), task_id=home.name)
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig()
+    runner.config.multiplex_profiles = True
+    runner.config._runtime_profile_homes = [("default", root), ("beta", beta)]
+    new = pr.ProcessRegistry()
+    try:
+        assert runner._recover_process_checkpoints(new) == 2
+    finally:
+        go.touch()
+    for home, job in jobs.items():
+        with _profile_runtime_scope(home):
+            new.wait(job.id, timeout=20)
+            result = new.poll(job.id)
+        assert (result["status"], result.get("exit_code")) == ("exited", 7), result
+        assert f"DONE {home.name}" in result["output_preview"]

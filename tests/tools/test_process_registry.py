@@ -2072,7 +2072,7 @@ class TestSystemdCgroupIsolation:
         assert "--" in argv, "systemd-run argv must use -- to separate command"
         sep_idx = argv.index("--")
         assert "/bin/bash" in argv[sep_idx:]
-        assert PIPE_HELLO in argv[sep_idx:]
+        assert argv[-1].startswith("set +m; ") and f"\n{refuse_git_prompts('echo hello')}\n" in argv[-1], argv
         # systemd-run --scope gives the worker a new cgroup but NOT a new
         # session (#70716 regression: start_new_session was False, so the
         # worker kept the parent's session + controlling terminal → SIGTTIN/

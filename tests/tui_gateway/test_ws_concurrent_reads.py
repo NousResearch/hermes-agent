@@ -506,6 +506,49 @@ async def test_new_chats_and_turns_wait_for_a_queued_change_but_not_for_a_harmle
 
 
 @pytest.mark.asyncio
+async def test_cold_resume_and_followup_pass_a_slow_stored_listing(rig, held):
+    """Opening a saved chat must not wait for the picker, but Send still follows its resume."""
+    sock, _, log = rig
+    listing, resume = held("picker"), held("open")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("picker", "session.list", scope="stored", picker=True))
+        assert await settle(lambda: "start:picker" in log)
+        sock.inbound.put_nowait(rpc("open", "session.resume", session_id="cold"))
+        sock.inbound.put_nowait(rpc("send", "prompt.submit", session_id="cold"))
+        assert await settle(lambda: sock.received == 3 and "start:open" in log), log
+        resume.set()
+        assert await settle(lambda: "done:send" in log), log
+        assert log.index("done:open") < log.index("start:send")
+        assert "done:picker" not in log
+    finally:
+        listing.set()
+        resume.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", ["legacy", "live", "title"])
+async def test_other_listings_keep_their_place_before_a_cold_resume(rig, lanes, request, bound):
+    if bound != "legacy":
+        request.getfixturevalue("owner")
+    params = {"legacy": {"scope": "stored"}, "live": {}, "title": {"title": "Example"}}
+    sock, gates, log = rig
+    gates["session.list"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("list", "session.list", **params[bound]))
+        sock.inbound.put_nowait(rpc("open", "session.resume", session_id="cold"))
+        assert await serial_lane_holds(lanes, "list", queued=1), log
+    finally:
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:list") < log.index("start:open")
+
+
+@pytest.mark.asyncio
 async def test_a_turn_waits_for_a_setting_queued_behind_a_slow_list_but_not_for_the_list(rig, held):
     """The approval menu names no chat: approvals turned on there hold a Send made right after it."""
     sock, _gates, log = rig

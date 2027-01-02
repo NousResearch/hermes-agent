@@ -983,7 +983,11 @@ class _WSDispatchLanes:
         params = self._params(req)
         if self._any_socket_read(method, params):
             return True
-        return (self.authority_connection is not None and method in _WS_OWNER_READ_METHODS
+        # On the authority a stored listing only projects rows. It can take
+        # longer than the client's timeout, blocking even a cold resume behind
+        # it. A title lookup can adopt a chat and must still run in order.
+        stored_list = method == "session.list" and params.get("scope") == "stored" and "title" not in params
+        return (self.authority_connection is not None and (stored_list or method in _WS_OWNER_READ_METHODS)
                 and params.get("refresh") is not True)
 
     def _runs_beside(self, req: Any, method: Any) -> bool:

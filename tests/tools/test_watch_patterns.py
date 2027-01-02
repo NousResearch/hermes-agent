@@ -246,6 +246,36 @@ class TestTerminalToolSchema:
         assert array_alts and array_alts[0]["items"] == {"type": "string"}
 
 
+    def test_notify_without_background_starts_background_process(self, monkeypatch):
+        """notify=true with `background` omitted infers a tracked background
+        process instead of refusing the call."""
+        import tools.terminal_tool as tt
+
+        captured = {}
+
+        def fake_terminal_tool(**kwargs):
+            captured.update(kwargs)
+            return json.dumps({"output": "Background process started", "session_id": "proc_x"})
+
+        monkeypatch.setattr(tt, "terminal_tool", fake_terminal_tool)
+        result = json.loads(
+            tt._handle_terminal({"command": "sleep 1", "notify": True, "timeout": 60}, task_id="t1")
+        )
+        assert "error" not in result
+        assert captured["background"] is True
+        assert captured["notify_on_complete"] is True
+
+    def test_notify_with_explicit_foreground_still_rejected(self):
+        """An explicit background=false plus notify is a real conflict."""
+        from tools.terminal_tool import _handle_terminal
+        result = json.loads(
+            _handle_terminal(
+                {"command": "echo hi", "background": False, "notify": True}, task_id="t1"
+            )
+        )
+        assert "error" in result
+        assert "background=true" in result["error"]
+
     def test_foreground_watch_patterns_rejected_with_teaching_error(self):
         """Background-only modifiers on a foreground call fail loud with the
         corrected call shape instead of being silently ignored."""

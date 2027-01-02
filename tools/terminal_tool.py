@@ -1903,13 +1903,20 @@ def _handle_terminal(args, **kw):
     # identical-call retry loops (46 subagent sessions, 4 refusals each, 38 of
     # which never ran a single command), so it is normalized away instead.
     notify = args.get("notify")
+    # `notify` only has meaning for a tracked background process, so a call
+    # that sets it without naming `background` is asking for one: infer
+    # background instead of refusing a call shape models emit repeatedly in
+    # long sessions. An explicit background=false stays a conflict below.
+    background = args.get("background", False)
+    if "background" not in args and notify:
+        background = True
     notify_on_complete = args.get("notify_on_complete", False)
     watch_patterns = args.get("watch_patterns")
     heartbeat = args.get("heartbeat") or 0
     persist_on_release = bool(args.get("persist_on_release", False))
     if not isinstance(heartbeat, int) or isinstance(heartbeat, bool) or heartbeat < 0:
         return tool_error("heartbeat must be a whole number of seconds (0 disables; positive values are clamped to min 60).")
-    if not args.get("background", False):
+    if not background:
         if notify or watch_patterns or notify_on_complete:
             return tool_error(
                 "notify only applies to background commands (foreground "
@@ -1946,7 +1953,7 @@ def _handle_terminal(args, **kw):
         notify_on_complete = True  # the heartbeat rides the completion delivery path
     return terminal_tool(
         command=args.get("command"),
-        background=args.get("background", False),
+        background=background,
         timeout=args.get("timeout"),
         task_id=kw.get("task_id"),
         session_id=kw.get("session_id"),
@@ -1968,7 +1975,7 @@ def _terminal_deadline_floor(args: dict) -> float | None:
     call blocks for ``timeout or TERMINAL_TIMEOUT`` — which the schema tells the model to
     set high, promising "Returns INSTANTLY when command finishes".
     """
-    if args.get("background"):
+    if args.get("background") or ("background" not in args and args.get("notify")):
         return None
     requested = args.get("timeout")
     try:

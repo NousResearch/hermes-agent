@@ -433,7 +433,9 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
 
     Deliberately NOT routed through ``_run_approval_gate`` (honors --yolo and
     allowlists): this gate is one-operation approval EVERY time, no persisted
-    scope, fail-closed without a human channel.
+    scope, fail-closed without a human channel. A transport the operator
+    explicitly selected (``security.approval.transport``) is asked first, as in
+    the dangerous-command and execute_code gates; it is the human channel then.
 
     ``preview`` is a zero-argument callable built by the write tool; it runs only once a protected
     target is found. A failing preview falls back to the target label: the prompt is never skipped.
@@ -454,19 +456,47 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
 
     try:
         import approval.gate as _approval
-        from approval.context import _fire_approval_hook, get_current_session_key
+        from approval.context import (
+            _fire_approval_hook,
+            _is_gateway_approval_context,
+            gateway_approval_surface,
+            get_current_session_key,
+        )
         from approval.gateway_wait import _await_gateway_decision
-        from approval.prompt import prompt_dangerous_approval
+        from approval.prompt import (
+            _present_with_selected_transport,
+            _transport_choice,
+            prompt_dangerous_approval,
+        )
     except Exception:
         return blocked.format(why=_APPROVAL_UNAVAILABLE)
 
-    # Gateway surface: block on the button round-trip when a notify callback
-    # is registered for this session, or a background child's lease carries one
-    # past its parent turn (#133514). One-operation only — no scope buttons.
     session_key = get_current_session_key()
     if refusal := preapproved.refuse(session_key, kind="write", target=label):
         return refusal
     display, file_diff = _write_approval_display(preview, label)
+
+    # Selected plugin transport first, as in the dangerous-command and
+    # execute_code gates: the operator's chosen transport replaces the built-in
+    # prompt surfaces. One-operation only — no session/permanent scope offered.
+    attempt = _present_with_selected_transport(
+        command=display, description=description, pattern_key="protected_instruction_file",
+        pattern_keys=["protected_instruction_file"], session_key=session_key,
+        surface=gateway_approval_surface() if _is_gateway_approval_context() else "cli",
+        allow_session=False, allow_permanent=False,
+    )
+    transport_choice, transport_denied = _transport_choice(
+        attempt, pattern_key="protected_instruction_file", description=description)
+    if transport_denied is not None:
+        return blocked.format(why="could not be approved through the selected approval transport "
+                                  f"({attempt.get('failure')}).")
+    if transport_choice is not None:
+        # Consent is an allow-list: only an approve choice passes; deny or anything else refuses.
+        return None if transport_choice in {"once", "session", "always"} else denied
+
+    # Gateway surface: block on the button round-trip when a notify callback
+    # is registered for this session, or a background child's lease carries one
+    # past its parent turn (#133514). One-operation only — no scope buttons.
     notify_cb = _approval._gateway_notify_cb(session_key)
 
     if notify_cb is not None:

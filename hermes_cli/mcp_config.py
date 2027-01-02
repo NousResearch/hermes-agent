@@ -9,7 +9,7 @@ import re
 import shlex
 import sys
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from agent.i18n import t
 from agent.redaction.cut import hidden_tail
@@ -191,25 +191,31 @@ def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
     return _exact_forms(_Applied(named, MIN_KNOWN_SECRET_CHARS))
 
 
-def _server_output(server: Any, config: Mapping[str, Any]) -> str:
-    """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none."""
+def _server_output(server: Any, config: Mapping[str, Any], caller_mask: Callable[[str], str] = str) -> str:
+    """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none.
+    *caller_mask* sees the whole output first, before a line or length limit cuts it."""
+    from hermes_cli.doctor_report import may_name_a_secret  # health: allow PLC0415 -- only a failed server needs it
     secrets = _configured_secrets(config)
+    names = tuple(filter(may_name_a_secret, secrets))  # the redactor needs them to find the secret of ``name=...``
 
     def mask(text: str) -> str:
         for secret in secrets:
+            text = text if secret in names else text.replace(secret, "***")
+        text = redact_mcp_probe_text(text)
+        for secret in names:
             text = text.replace(secret, "***")
-        return redact_mcp_probe_text(text)
+        return text
 
-    text = strip_ansi(server.stderr_tail()).strip()
+    text = caller_mask(strip_ansi(server.stderr_tail())).strip()
     lines = [line for line in hidden_tail(text, 2000, mask).splitlines() if line.strip()]
     return "\n".join(f"  {line}" for line in lines[-8:])
 
 
-def _redact_probe_exception(exc: BaseException, server_output: str = "") -> Exception:
+def _redact_probe_exception(exc: BaseException, server_output: str = "", mask: Callable[[str], str] = str) -> Exception:
     """Return a raise-able exception whose ``str()`` is safe to print. *server_output* (already masked) says
-    why a stdio server died or hung, which the bare transport error does not."""
+    why a stdio server died or hung, which the bare transport error does not; *mask* sees the original error text first."""
     root = _unwrap_exception_group(exc)
-    safe = redact_mcp_probe_text(root)
+    safe = redact_mcp_probe_text(mask(str(root)))
     if server_output and not isinstance(root, NodeAbiMismatchError):  # that one already explains the output
         safe += f"{_SERVER_WROTE}{server_output}"
     if safe == str(root) and isinstance(root, Exception):
@@ -496,6 +502,7 @@ def probe_connect_timeout(config: dict) -> float:
 def _probe_single_server(
     name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None,
     inventory: bool = True, dropped_out: Optional[dict] = None, findings_out: Optional[dict] = None,
+    mask: Callable[[str], str] = str,
 ) -> list[tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
@@ -503,6 +510,7 @@ def _probe_single_server(
     out-param filled with ``initialized`` and, with ``inventory``, ``schema_chars``/``prompts``/``resources``
     so the return shape stays stable; ``dropped_out`` gets the tools the listing guard skipped and
     ``findings_out`` what the phrase scan matched in each tool's text (tool name -> reasons).
+    ``mask`` hides the caller's known credentials in a connection error, before anything shortens or redacts it.
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -513,6 +521,8 @@ def _probe_single_server(
         raise rejected
 
     from tools.mcp.runtime import _run_on_mcp_loop, borrowed_mcp_loop
+    from tools.mcp.auth.flows import contextvar_set
+    from tools.mcp.known_credentials import mask_known
     from tools.mcp.manager import _connect_server
     from tools.mcp.models import _parse_boolish
 
@@ -530,7 +540,7 @@ def _probe_single_server(
         if details is not None:
             details["initialized"] = False
         try:
-            with capture_connected_servers(claimed):
+            with capture_connected_servers(claimed), contextvar_set(mask_known, mask):
                 server = await asyncio.wait_for(_connect_server(name, config), timeout=connect_timeout)
         except TimeoutError:
             raise TimeoutError(
@@ -602,7 +612,7 @@ def _probe_single_server(
     if failure is None:
         return tools_found
     # Raised outside the handler: as its ``__context__`` the original would be quoted a second time.
-    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config) if claimed else "")
+    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config, mask) if claimed else "", mask)
     with contextlib.suppress(Exception):
         redacted.interrupted = isinstance(failure, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
         redacted.failure_class = probe_failure_class(failure)

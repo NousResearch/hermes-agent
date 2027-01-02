@@ -28,6 +28,7 @@ from typing import Any, List, Optional
 from urllib.parse import urlparse
 from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
+from tools.mcp.known_credentials import mask_known
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 from tools.mcp.unsent_calls import RPC_NOT_SENT, apply_connect_limit
@@ -266,6 +267,8 @@ def _make_http_rejection_recorder(sink: dict):
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
             try:
                 raw = await response.aread()  # buffered: the SDK's own aread() afterwards sees the same bytes
+                if (mask := mask_known.get()) is not str:
+                    raw = mask(raw.decode("utf-8", "replace")).encode()
                 body = " ".join(raw[:_HTTP_REJECTION_BODY_CHARS * 4].decode("utf-8", "replace").split())
             except Exception:
                 body = ""
@@ -274,7 +277,7 @@ def _make_http_rejection_recorder(sink: dict):
         if retry_after is not None:
             retry_after = min(retry_after, _models._PARKED_RETRY_INTERVAL)
         detail = dict(status=response.status_code, method=response.request.method,
-                      url=_shown_url(str(response.request.url)),
+                      url=_shown_url(mask_known.get()(str(response.request.url))),
                       # _sanitize_error too: the log lines that append this detail do not
                       # sanitize, so a Bearer token in the body must be masked here.
                       # Redact before truncating: cutting first can slice a secret
@@ -354,7 +357,7 @@ def _validate_remote_mcp_url(server_name: str, url: Any) -> str:
     def _bad(detail: str) -> InvalidMcpUrlError:
         from agent.redact import redact_sensitive_text
         return InvalidMcpUrlError(
-            f"Invalid MCP URL for '{server_name}': {redact_sensitive_text(detail, redact_url_credentials=True)}")
+            f"Invalid MCP URL for '{server_name}': {redact_sensitive_text(mask_known.get()(detail), redact_url_credentials=True)}")
     if not isinstance(url, str):
         raise _bad(f"expected a string, got {type(url).__name__}")
     stripped = url.strip()
@@ -370,7 +373,13 @@ def _validate_remote_mcp_url(server_name: str, url: Any) -> str:
         raise _bad(f"missing host ({stripped!r})")
     if not parsed.hostname:  # ``urlparse`` accepts ``http://:8080`` (empty host, explicit port)
         raise _bad(f"missing hostname ({stripped!r})")
-    return stripped
+    import httpx  # health: allow PLC0415 -- keep httpx lazy on CLI startup
+    with contextlib.suppress(httpx.InvalidURL):
+        httpx.URL(stripped)
+        return stripped
+    # httpx may have quoted the start of a password as the port, so neither the message nor its context repeats it.
+    raise _bad("the HTTP client cannot read it; check the port, and write '/', '?' and '#' in a user name or "
+               "password percent-encoded")
 
 
 def _resolve_client_cert(server_name: str, config: dict):
@@ -521,7 +530,7 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
             self._inner, self._is_sse, self._url = inner, is_sse, url
 
         def _reject(self, kind: str):
-            return httpx_mod.ReadError(f"MCP {kind} exceeds {limit} bytes (from {_shown_url(self._url)})")
+            return httpx_mod.ReadError(f"MCP {kind} exceeds {limit} bytes (from {_shown_url(mask_known.get()(self._url))})")
 
         async def __aiter__(self):
             counted = 0
@@ -565,7 +574,7 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
                 if declared is not None and int(declared) > limit:
                     await response.aclose()
                     raise httpx_mod.ReadError(f"MCP HTTP response declares Content-Length {declared} > {limit} "
-                                              f"bytes cap (from {_shown_url(str(request.url))})")
+                                              f"bytes cap (from {_shown_url(mask_known.get()(str(request.url)))})")
             is_sse = "text/event-stream" in response.headers.get("content-type", "").lower()
             response.stream = _CappedStream(response.stream, is_sse, str(request.url))
             return response

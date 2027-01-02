@@ -41,6 +41,7 @@ from tools.mcp.auth.unusual_servers import (
     mcp_host_metadata_url, metadata_absent, metadata_issued_by_origin, settle_follow_up,
 )
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
+from tools.mcp.known_credentials import mask_known
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 
@@ -180,7 +181,7 @@ def _plain_registration_error(message: str) -> str:
     whole response body, so a server that answers with a web page put its markup in the terminal. The
     status keeps its standard phrase: ``humanize_oauth_registration_error`` reads 403 and 404 by it."""
     from agent.api_error_summary import html_page_title  # health: allow PLC0415 -- only a failed registration needs it
-    title = html_page_title(message)
+    title = html_page_title(mask_known.get()(message))
     if title is None:
         return message
     lead = message.split("<", 1)[0].strip()  # "Registration failed: <status>"
@@ -1220,7 +1221,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
-            excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
+            text = re.sub(r"<[^>]+>", " ", mask_known.get()(response.text))
+            excerpt = hidden_head(" ".join(text.split()), 200, _sanitize_error)
             raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError
         from mcp.client.auth.utils import handle_token_response_scopes

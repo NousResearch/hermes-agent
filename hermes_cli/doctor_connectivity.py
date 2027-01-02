@@ -16,6 +16,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from hermes_cli.colors import Colors, color
+from hermes_cli.doctor_report import credential_parts, format_probe_error
 from hermes_cli.version_info import hermes_user_agent
 from hermes_constants import OPENROUTER_MODELS_URL
 from utils import base_url_host_matches, normalize_proxy_env_vars
@@ -143,7 +144,7 @@ def _probe_openrouter() -> ProbeResult:
         import httpx
         r = httpx.get(OPENROUTER_MODELS_URL, headers={"Authorization": f"Bearer {key}"}, timeout=10)
     except Exception as e:
-        return _row(name, "fail", f"({e})", ["Check network connectivity"])
+        return _row(name, "fail", f"({format_probe_error(e, key)})", ["Check network connectivity"])
     if r.status_code == 200:
         return _row(name, "ok")
     detail, issue = _OPENROUTER_STATUS.get(r.status_code, (f"(HTTP {r.status_code})", None))
@@ -201,11 +202,13 @@ def _probe_anthropic() -> ProbeResult:
     from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
     key = get_anthropic_key()
     base = _anthropic_probe_base()
+    secrets = [key]
     try:
         import httpx
         if _is_third_party_anthropic_endpoint(base):
             # The route's key may be its owning entry's or Foundry's, with no ANTHROPIC_* key set at all.
             route_key = _anthropic_gateway_key(base, key)
+            secrets += [route_key, *_route_header_secrets(base)]
             return _probe_anthropic_gateway(name, base, route_key) if key or route_key else _skip(name)
         if not key:
             return _skip(name)
@@ -222,7 +225,7 @@ def _probe_anthropic() -> ProbeResult:
             headers["anthropic-beta"] = ",".join([b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS))
             r = httpx.get(url, headers=headers, timeout=10)
     except Exception as e:
-        return _row(name, "warn", f"({e})")
+        return _row(name, "warn", f"({format_probe_error(e, *secrets)})")
     return _row(name, *{200: ("ok",), 401: ("fail", "(invalid API key)")}.get(r.status_code, ("warn", "(couldn't verify)")))
 
 
@@ -231,6 +234,7 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     if not key:
         return _skip(pname)
     label = pname.ljust(20)
+    secrets = [key]
     if not supports_health_check:
         return _row(pname, "ok", "(key configured)", label=label)
     try:
@@ -238,6 +242,7 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
         base, url, headers = _apikey_request(key, base_env, default_url)
         if base.rstrip("/").endswith("/anthropic"):
             # Anthropic-only gateway (no OpenAI-compat sibling, so no /models): probe the route the runtime uses.
+            secrets += _route_header_secrets(base)
             r = _anthropic_messages_probe(base, key)
             if _is_anthropic_error_400(r):  # still proves route + auth (#66756)
                 return _row(pname, "ok", label=label)
@@ -248,10 +253,16 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
         if pname == "Alibaba/DashScope" and not base and r.status_code == 401:
             r = httpx.get("https://dashscope.aliyuncs.com/compatible-mode/v1/models", headers=headers, timeout=10)
     except Exception as e:
-        return _row(pname, "warn", f"({e})", label=label)
+        return _row(pname, "warn", f"({format_probe_error(e, *secrets)})", label=label)
     if r.status_code == 401:
         return _row(pname, "fail", "(invalid API key)", [f"Check {env_vars[0]} in .env"], label=label)
     return _row(pname, "ok", label=label) if r.status_code == 200 else _row(pname, "warn", f"(HTTP {r.status_code})", label=label)
+
+
+def _route_header_secrets(base: str) -> list[str]:
+    """The values of the route's ``extra_headers``."""
+    from hermes_cli.config import get_custom_provider_extra_headers
+    return [part for value in get_custom_provider_extra_headers(base).values() for part in credential_parts(value)]
 
 
 def _anthropic_messages_probe(base: str, key: str):
@@ -354,7 +365,9 @@ def _probe_bedrock() -> ProbeResult:
         return _row(name, "warn", "(boto3 not installed)", [hint], label=label)
     except Exception as e:
         err_name = type(e).__name__
-        return _row(name, "warn", f"({err_name}: {e})", [f"AWS Bedrock: {err_name} — check IAM permissions for bedrock:ListFoundationModels"], label=label)
+        # boto3 reads these from the process environment itself.
+        keys = [os.environ.get(v) for v in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")]
+        return _row(name, "warn", f"({err_name}: {format_probe_error(e, *keys)})", [f"AWS Bedrock: {err_name} — check IAM permissions for bedrock:ListFoundationModels"], label=label)
 
 
 def _probe_azure_entra() -> ProbeResult:
@@ -380,7 +393,8 @@ def _probe_azure_entra() -> ProbeResult:
             EntraIdentityConfig, SCOPE_AI_AZURE_DEFAULT, describe_active_credential, has_azure_identity_installed,
         )
     except Exception as exc:
-        return _row(name, "warn", f"(adapter import failed: {exc})", [f"Azure Foundry adapter import failed: {exc}"], label=label)
+        error = format_probe_error(exc)
+        return _row(name, "warn", f"(adapter import failed: {error})", [f"Azure Foundry adapter import failed: {error}"], label=label)
     if not has_azure_identity_installed():
         return _row(name, "warn", "(azure-identity not installed)", ["From the Hermes environment, run: "
                      f"{install_hint('azure-identity')}. "
@@ -391,7 +405,8 @@ def _probe_azure_entra() -> ProbeResult:
     if info.get("ok"):
         tag = ", ".join(info.get("env_sources") or []) or "default credential chain"
         return _row(name, "ok", f"({tag}, scope={scope})", label=label)
-    err = info.get("error") or "credential chain exhausted"
+    from agent.secret_scope import get_secret
+    err = format_probe_error(info.get("error") or "credential chain exhausted", get_secret("AZURE_CLIENT_SECRET"))
     hint = info.get("hint") or "Run `az login`, set AZURE_TENANT_ID/AZURE_CLIENT_ID/AZURE_CLIENT_SECRET, or attach a managed identity to this VM."
     return _row(name, "warn", f"({err})", [f"Azure Foundry Entra: {err}. {hint}"], label=label)
 
@@ -456,7 +471,7 @@ def _probe_github_token() -> ProbeResult:
     """
     name = "GitHub token"
     from hermes_cli.config import get_env_value, load_env
-    var = next((v for v in ("GITHUB_TOKEN", "GH_TOKEN") if get_env_value(v)), None)
+    var, key = next(((v, value) for v in ("GITHUB_TOKEN", "GH_TOKEN") if (value := get_env_value(v))), (None, None))
     if var is None:
         return _skip(name)  # the Skills Hub section already reports gh-CLI / no-token state
     from hermes_cli.doctor import _DHH
@@ -464,10 +479,10 @@ def _probe_github_token() -> ProbeResult:
     try:
         import httpx
         r = httpx.get(GITHUB_API_PROBE_URL, timeout=10, headers={
-            "Authorization": f"Bearer {get_env_value(var)}", "User-Agent": hermes_user_agent(),
+            "Authorization": f"Bearer {key}", "User-Agent": hermes_user_agent(),
             "Accept": "application/vnd.github+json"})
     except Exception as e:
-        return _row(name, "fail", f"({e})", ["Check network connectivity"])
+        return _row(name, "fail", f"({format_probe_error(e, key)})", ["Check network connectivity"])
     if r.status_code == 200:
         return _row(name, "ok", f"({var} from {where} accepted by api.github.com)")
     if r.status_code == 401:

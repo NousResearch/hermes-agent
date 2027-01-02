@@ -195,6 +195,99 @@ def test_stranded_in_ready_fires_when_age_exceeds_threshold():
     assert stranded[0].data["assignee"] == "demo"
 
 
+@pytest.mark.parametrize("payload", [
+    {"status": "ready"},
+    '{"status": "ready"}',
+])
+def test_stranded_in_ready_recognises_status_to_ready_event(payload):
+    now = 100_000
+    task = _task(status="ready", assignee="demo", created_at=now - 6 * 3600)
+    events = [
+        _event("created", ts=now - 6 * 3600),
+        {"kind": "status", "created_at": now - 10 * 60, "payload": payload},
+    ]
+    diags = kd.compute_task_diagnostics(task, events, [], now=now)
+    assert [d for d in diags if d.kind == "stranded_in_ready"] == []
+
+
+@pytest.mark.parametrize("status_value", ["done", "todo"])
+def test_stranded_in_ready_ignores_non_ready_status_event(status_value):
+    now = 100_000
+    task = _task(status="ready", assignee="demo", created_at=now - 4 * 3600)
+    events = [
+        _event("created", ts=now - 4 * 3600),
+        _event("status", ts=now - 10 * 60, status=status_value),
+    ]
+    diags = kd.compute_task_diagnostics(task, events, [], now=now)
+    stranded = [d for d in diags if d.kind == "stranded_in_ready"]
+    assert len(stranded) == 1
+    assert stranded[0].data["age_seconds"] == 4 * 3600
+
+
+@pytest.mark.parametrize("payload", [None, "[1]"])
+def test_stranded_in_ready_handles_malformed_status_payload(payload):
+    now = 100_000
+    task = _task(status="ready", assignee="demo", created_at=now - 4 * 3600)
+    events = [
+        _event("created", ts=now - 4 * 3600),
+        {"kind": "status", "created_at": now - 10 * 60, "payload": payload},
+    ]
+    diags = kd.compute_task_diagnostics(task, events, [], now=now)
+    stranded = [d for d in diags if d.kind == "stranded_in_ready"]
+    assert len(stranded) == 1
+    assert stranded[0].data["age_seconds"] == 4 * 3600
+
+
+def test_stranded_in_ready_recognises_promoted_manual():
+    now = 100_000
+    task = _task(status="ready", assignee="demo", created_at=now - 6 * 3600)
+    events = [
+        _event("created", ts=now - 6 * 3600),
+        _event("promoted_manual", ts=now - 10 * 60, actor="alice"),
+    ]
+    diags = kd.compute_task_diagnostics(task, events, [], now=now)
+    assert [d for d in diags if d.kind == "stranded_in_ready"] == []
+
+
+def test_stranded_in_ready_changes_requested_checks_landing_status():
+    now = 100_000
+    task = _task(status="ready", assignee="demo", created_at=now - 4 * 3600)
+    ready_events = [
+        _event("created", ts=now - 4 * 3600),
+        _event("changes_requested", ts=now - 10 * 60, status="ready"),
+    ]
+    assert [d for d in kd.compute_task_diagnostics(task, ready_events, [], now=now) if d.kind == "stranded_in_ready"] == []
+
+    todo_events = [
+        _event("created", ts=now - 4 * 3600),
+        _event("changes_requested", ts=now - 10 * 60, status="todo"),
+    ]
+    stranded = [d for d in kd.compute_task_diagnostics(task, todo_events, [], now=now) if d.kind == "stranded_in_ready"]
+    assert len(stranded) == 1
+    assert stranded[0].data["age_seconds"] == 4 * 3600
+
+
+@pytest.mark.parametrize("payload, expects_stranded", [
+    (None, False),
+    ('{"status": "ready", "implementer": "dev"}', False),
+    ('{"status": "todo"}', True),
+    ("[1]", True),
+])
+def test_stranded_in_ready_review_reopened_payloads(payload, expects_stranded):
+    now = 100_000
+    task = _task(status="ready", assignee="demo", created_at=now - 4 * 3600)
+    events = [
+        _event("created", ts=now - 4 * 3600),
+        {"kind": "review_reopened", "created_at": now - 10 * 60, "payload": payload},
+    ]
+    stranded = [d for d in kd.compute_task_diagnostics(task, events, [], now=now) if d.kind == "stranded_in_ready"]
+    if expects_stranded:
+        assert len(stranded) == 1
+        assert stranded[0].data["age_seconds"] == 4 * 3600
+    else:
+        assert stranded == []
+
+
 
 
 # ---------------------------------------------------------------------------

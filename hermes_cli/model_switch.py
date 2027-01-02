@@ -14,15 +14,17 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
-    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
-    host_mandated_api_mode, is_aggregator, normalize_provider, resolve_provider_full)
-from hermes_cli.model_normalize import normalize_model_for_provider
+    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label, managed_local_identity,
+    host_mandated_api_mode, is_aggregator, moves_to_managed_local, normalize_provider, overlay_profile_id, resolve_provider_full)
+from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _extra_headers_from_config, _saved_entry_on_other_origin, list_authenticated_providers)
+    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
+    list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
+from hermes_cli.route_identity import normalize_route_base_url
 
 
 logger = logging.getLogger(__name__)
@@ -217,37 +219,23 @@ def _load_direct_aliases(cfg: Optional[dict] = None) -> dict[str, DirectAlias]:
         if cfg is None:
             from hermes_cli.config import load_config
             cfg = load_config()
-
-        user_aliases = cfg.get("model_aliases")
-        if isinstance(user_aliases, dict):
-            for name, entry in user_aliases.items():
-                if isinstance(entry, dict) and entry.get("model", ""):
-                    merged[name.strip().lower()] = DirectAlias(
-                        model=entry.get("model", ""), provider=entry.get("provider", "custom"),
-                        base_url=entry.get("base_url", ""), api_key=_clean(entry.get("api_key", "")),
-                        key_env=_clean(entry.get("key_env", "")))
-
         model_section = cfg.get("model", {})
-        simple_aliases = model_section.get("aliases") if isinstance(model_section, dict) else None
-        if isinstance(simple_aliases, dict):
-            current_provider = model_section.get("provider", "")
-            for name, value in simple_aliases.items():
-                key = name.strip().lower()
-                if not key or key in merged:
-                    continue
-                if isinstance(value, dict):
-                    model = _clean(value.get("model"))
-                    if model:
-                        merged[key] = DirectAlias(
-                            model=model, provider=_clean(value.get("provider")) or current_provider or "custom",
-                            base_url=_clean(value.get("base_url", "")),
-                            api_key=_clean(value.get("api_key", "")),
-                            key_env=_clean(value.get("key_env", "")))
-                elif isinstance(value, str) and value.strip():
-                    val = value.strip()
-                    provider, model = val.split("/", 1) if "/" in val else (current_provider, val)
-                    merged[key] = DirectAlias(
-                        model=model.strip(), provider=provider.strip() or current_provider, base_url="")
+        current_provider = model_section.get("provider", "") if isinstance(model_section, dict) else ""
+        for key, (section, value) in user_alias_table(cfg, merged).items():
+            if section == "model_aliases":
+                merged[key] = DirectAlias(
+                    model=value.get("model", ""), provider=value.get("provider", "custom"),
+                    base_url=value.get("base_url", ""), api_key=_clean(value.get("api_key", "")),
+                    key_env=_clean(value.get("key_env", "")))
+            elif isinstance(value, dict):
+                merged[key] = DirectAlias(
+                    model=_clean(value.get("model")), provider=_clean(value.get("provider")) or current_provider or "custom",
+                    base_url=_clean(value.get("base_url", "")), api_key=_clean(value.get("api_key", "")),
+                    key_env=_clean(value.get("key_env", "")))
+            else:
+                val = value.strip()
+                provider, model = val.split("/", 1) if "/" in val else (current_provider, val)
+                merged[key] = DirectAlias(model=model.strip(), provider=provider.strip() or current_provider, base_url="")
     except Exception:
         pass
     return merged
@@ -358,7 +346,7 @@ class StartupModelRoute(NamedTuple):
 
 
 def resolve_startup_model_route(
-    raw_model: str, *, explicit_provider: str = "", current_provider: str = "",
+    raw_model: str, *, explicit_provider: str = "", current_provider: str = "", pinned_provider: str = "",
     user_providers: Optional[dict] = None,
     custom_providers: Optional[list] = None, alias_config: Optional[dict] = None) -> Optional[StartupModelRoute]:
     """Resolve aliases, ``provider:model`` and configured ``provider/model`` input at startup.
@@ -369,7 +357,9 @@ def resolve_startup_model_route(
     ``current_provider`` is a routing aggregator and the raw string is an aggregator-native slug
     (``anthropic/claude-opus-4.6`` on OpenRouter) the input stays on the aggregator — a
     ``providers:`` block for the same vendor must not steal the route. ``alias_config`` is a
-    caller's config snapshot to read aliases from instead of the process-global cache."""
+    caller's config snapshot to read aliases from instead of the process-global cache. ``pinned_provider``
+    is a config-sourced model's provider: a prefix naming another provider (not ``custom:``/``moa:``) stays
+    in the model id, as ``hf:`` must on some endpoints, and the runtime refuses an unknown pin (#125578)."""
     raw = _clean(raw_model)
     if not raw:
         return None
@@ -383,11 +373,6 @@ def resolve_startup_model_route(
             # An explicit --provider wins over the alias's own label; the alias contributes
             # model/base_url only.
             return StartupModelRoute(model=direct.model, provider=explicit_provider, base_url=direct.base_url)
-        # Same owner as the interactive /model and oneshot paths: credential for the alias HOST.
-        # Resolve through the SAME owner the interactive /model and oneshot paths use: a URL-bearing alias
-        # must resolve its credential for the alias HOST, never for its provider label — a label like
-        # ``anthropic`` on a foreign URL would otherwise reach that provider's explicit-runtime branch and
-        # put the live vendor token on the foreign wire (#28660).
         alias_provider, alias_key = direct_alias_runtime_request(direct)
         return StartupModelRoute(
             model=direct.model, provider=alias_provider, base_url=direct.base_url, api_key=alias_key or "")
@@ -399,12 +384,19 @@ def resolve_startup_model_route(
     # the model name and the whole prompt goes to its endpoint before it 404s (#73943). The
     # configured ids come from the caller's config, the same source the ``/`` branch below uses.
     from hermes_cli.models import parse_model_input
-    from hermes_cli.providers import custom_provider_slug
+    from hermes_cli.providers import custom_provider_slug, provider_identity, resolve_user_provider
     custom_ids = {custom_provider_slug(str(entry.get("name") or key), str(key))
                   for key, entry in (user_providers or {}).items() if isinstance(entry, dict)}
     custom_ids.update(custom_provider_slug(str(entry.get("name") or ""))
                       for entry in (custom_providers or []) if isinstance(entry, dict) and _clean(entry.get("name")))
     qualified_provider, qualified_model = parse_model_input(raw, "", custom_ids=custom_ids)
+    pin = provider_identity(pinned_provider) if _clean(pinned_provider) else "auto"
+    from hermes_cli.runtime_provider_custom import custom_endpoint_source
+    if _clean(pinned_provider).lower() == "custom" and not (custom_endpoint_source() or resolve_user_provider("custom", user_providers or {})):
+        pin = "auto"  # bare custom without an endpoint is the OpenRouter rung, not a pinned endpoint
+    if (qualified_provider and pin != "auto" and raw.split(":", 1)[0].strip().lower() not in ("custom", "moa")
+            and provider_identity(qualified_provider) != pin):
+        return StartupModelRoute(model=raw)
     if qualified_provider:
         return StartupModelRoute(model=qualified_model, provider=qualified_provider)
     if "/" not in raw:
@@ -458,19 +450,16 @@ class ModelSwitchResult:
     request_overrides: Optional[dict] = None
     error_message: str = ""
     warning_message: str = ""
-    # Window plans only: the Large-model warning (display only, never a confirm). Empty for every other
-    # account and model, so their switch output is unchanged.
-    usage_notice: str = ""
     provider_label: str = ""
     resolved_via_alias: str = ""
     capabilities: Optional[ModelCapabilities] = None
     runtime_capabilities: Optional[dict[str, bool]] = None
     model_info: Optional[ModelInfo] = None
     is_global: bool = False
-    # The resolved direct alias's own ``base_url`` (and the credential decided for it) replaced the
-    # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
-    # entry or a process provider's declared id, which name a model like a plain pick.
+    # The resolved direct alias's own ``base_url`` (and its credential) replaced the provider's route. ``resolved_via_alias``
+    # alone is also set by a built-in shortcut, an endpointless entry or a process provider's declared id (a plain pick).
     alias_endpoint_applied: bool = False
+    local_pick_failed: str = ""  # the managed local server was picked; what failed: "model", "server", "other"
 
 
 @dataclass(frozen=True)
@@ -571,7 +560,7 @@ MODEL_SWITCH_ERR_RESET_WITH_FLAGS = "reset_with_flags"
 MODEL_SWITCH_ERROR_TEXT = {
     MODEL_SWITCH_ERR_ONCE_WITH_GLOBAL: "/model --once cannot be combined with --global",
     MODEL_SWITCH_ERR_ONCE_REQUIRES_TARGET: "/model --once requires a model or provider.",
-    MODEL_SWITCH_ERR_BAD_REASONING: "/model --reasoning takes none, minimal, low, medium, high, xhigh, max or ultra.",
+    MODEL_SWITCH_ERR_BAD_REASONING: "/model --reasoning takes none, minimal, low, medium, high, xhigh, max, ultra or persistent.",
     MODEL_SWITCH_ERR_RESET_WITH_FLAGS: (
         "/model reset takes no flags — it clears this session's model override so the "
         "configured default applies again.")}
@@ -771,6 +760,22 @@ def _provider_identity(name: str, user_providers: Optional[dict] = None,
     return pdef.id if pdef is not None else normalize_provider(name or "")
 
 
+def match_direct_alias(
+        key: str, current_provider: str, aliases: dict[str, DirectAlias], user_providers: Optional[dict] = None,
+        custom_providers: Optional[list] = None) -> Optional[tuple[str, DirectAlias]]:
+    """``(alias name, alias)`` a typed *key* stands for: an alias name, else the full model id of one."""
+    if key in aliases:
+        return key, aliases[key]
+    # Reverse lookup so full names ("kimi-k2.5") route through direct aliases instead of
+    # falling through to the catalog/OpenRouter. Several aliases may expose one model id on
+    # different providers: prefer the one served by current_provider, since insertion order is
+    # not a routing decision and the wrong alias hands back another provider's base_url.
+    matches = [(name, da) for name, da in aliases.items() if da.model.lower() == key]
+    current_id = _provider_identity(current_provider, user_providers, custom_providers) if matches else ""
+    return next((m for m in matches if _provider_identity(m[1].provider, user_providers, custom_providers) == current_id),
+                matches[0] if matches else None)
+
+
 def resolve_alias(raw_input: str, current_provider: str, user_providers: Optional[dict] = None,
                   custom_providers: Optional[list] = None) -> Optional[tuple[str, str, str]]:
     """Resolve a short alias against the current provider's catalog.
@@ -782,25 +787,9 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
     key = raw_input.strip().lower()
 
     _ensure_direct_aliases()
-    direct = DIRECT_ALIASES.get(key)
+    direct = match_direct_alias(key, current_provider, DIRECT_ALIASES, user_providers, custom_providers)
     if direct is not None:
-        return (direct.provider, direct.model, key)
-
-    # Reverse lookup so full names ("kimi-k2.5") route through direct aliases instead of
-    # falling through to the catalog/OpenRouter. Several aliases may expose one model id on
-    # different providers: prefer the one served by current_provider, since insertion order is
-    # not a routing decision and the wrong alias hands back another provider's base_url.
-    reverse_fallback: Optional[tuple[str, str, str]] = None
-    current_id = _provider_identity(current_provider, user_providers, custom_providers)
-    for alias_name, da in DIRECT_ALIASES.items():
-        if da.model.lower() != key:
-            continue
-        if _provider_identity(da.provider, user_providers, custom_providers) == current_id:
-            return (da.provider, da.model, alias_name)
-        if reverse_fallback is None:
-            reverse_fallback = (da.provider, da.model, alias_name)
-    if reverse_fallback is not None:
-        return reverse_fallback
+        return (direct[1].provider, direct[1].model, direct[0])
 
     process_catalog, process_aliases = _external_process_catalog(current_provider)
     if process_catalog:
@@ -1093,7 +1082,7 @@ def _unknown_provider_message(explicit_provider: str) -> str:
         f"providers, or define it in config.yaml under 'providers:'.")
     try:  # Surface common config issues that cause provider resolution failures
         from hermes_cli.config import validate_config_structure
-        issues = validate_config_structure()
+        issues = validate_config_structure(hooks=False)
         if issues:
             msg += "\n\nRun 'hermes doctor' — config issues detected:" + "".join(f"\n  • {ci.message}" for ci in issues[:3])
     except Exception:
@@ -1142,7 +1131,7 @@ def _config_declares_model(
     if user_providers:
         from hermes_cli.config import is_provider_enabled
         cfg = user_providers.get(target_provider)
-        if cfg is not None and is_provider_enabled(cfg) and new_model in _declared_model_ids(cfg.get("models", {})):
+        if isinstance(cfg, dict) and is_provider_enabled(cfg) and new_model in _declared_model_ids(cfg.get("models", {})):
             return True
     for entry in _custom_entries(custom_providers):
         if (target_provider.lower() in _entry_aliases(entry) or entry.get("base_url", "") == base_url) and (
@@ -1190,7 +1179,7 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
     if not alias_key and st.target_provider.strip().lower() == "ollama":
         ollama_cfg, ollama_cfg_base = _ollama_configured_base()
         if ollama_cfg_base and _same_ollama_native_root(st.base_url, ollama_cfg_base):
-            configured_key = _entry_configured_key(ollama_cfg, lambda n: os.environ.get(n, "").strip())
+            configured_key = _entry_configured_key(ollama_cfg, _scoped_key_env)
             if configured_key:
                 st.api_key = configured_key
         else:
@@ -1236,6 +1225,7 @@ class _Switch:
     api_mode: str = ""
     validation_headers: dict = field(default_factory=dict)
     suppress_ollama_headers: bool = False
+    trust_config: bool = True
     validation: dict = field(default_factory=dict)
 
     def fail(self, message: str, **fields) -> ModelSwitchResult:
@@ -1254,8 +1244,9 @@ class _Switch:
         for ``new_model``; headers keep their current value when the resolver returns none."""
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(target_model=self.new_model, **kwargs)
-        self.api_key, self.base_url = rt.get("api_key", ""), rt.get("base_url", "")
-        self.api_mode = rt.get("api_mode", "")
+        self.api_key, self.base_url, self.api_mode = (rt.get(k, "") for k in ("api_key", "base_url", "api_mode"))
+        if self.target_provider in LLAMACPP_ALIASES and rt.get("requested_provider") == "custom":
+            self.target_provider = "custom"  # an alias with an address of its own: the user's own server
         self.validation_headers = rt.get("extra_headers") or self.validation_headers
 
 
@@ -1268,7 +1259,8 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     if pdef is None:
         return st.fail(_unknown_provider_message(st.explicit_provider))
 
-    st.target_provider, st.provider_label = pdef.id, pdef.name  # label is re-derived in the credential step
+    # pdef.id is an overlay's models.dev key (github-copilot); save the provider's own id (#157658).
+    st.target_provider, st.provider_label = overlay_profile_id(pdef.id), pdef.name  # label re-derived later
     if st.target_provider == "moa" and not st.new_model:
         st.new_model = _moa_default_preset()
 
@@ -1295,12 +1287,13 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         return st.fail(_ambiguous_alias_message(err), target_provider=st.target_provider)
     if alias_result is not None:
         alias_provider, st.new_model, alias_name = alias_result
-        # Adopt the alias (and with it its base_url and key) only when it belongs to the provider
-        # the user named: a reverse model-id match may land on another provider's alias, and
-        # honouring it would send the turn to that provider's endpoint under this one's identity.
+        # Adopt the alias (its url/key) only if it is the named provider's, else it borrows this identity.
         if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
                 == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
             st.resolved_alias = alias_name
+            if (da := DIRECT_ALIASES.get(alias_name)) and normalize_provider(da.provider) == "custom" and (
+                    normalize_route_base_url(da.base_url) not in ("", normalize_route_base_url(pdef.base_url))):
+                st.target_provider = "custom"  # bare `custom` -> model.base_url's entry; elsewhere is its own route
     return None
 
 
@@ -1534,7 +1527,7 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     return None
 
 
-def _creds_for_current_provider(st: _Switch) -> None:
+def _creds_for_current_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     """Credentials when staying on the current provider. Mid-session ``/model <name>`` on a local
     Ollama-compatible endpoint keeps the endpoint in use; re-resolving bare ``custom`` from config
     can fall through to an unrelated default provider."""
@@ -1561,8 +1554,11 @@ def _creds_for_current_provider(st: _Switch) -> None:
         st.api_mode = determine_api_mode(st.current_provider, st.base_url)
         st.validation_headers = ollama_headers
     else:
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError, named_entry_not_serving
         try:
             st.resolve_runtime(requested=st.current_provider)
+        except LocalRuntimeUnavailableError as e:
+            return st.fail_on_target(str(e))  # keeping the last address would switch the chat to a dead server
         except Exception:
             pass
         # Bare ``custom``/``local`` sessions whose base_url is session-only (not a trusted config
@@ -1570,12 +1566,16 @@ def _creds_for_current_provider(st: _Switch) -> None:
         # (#74143). Keep the session endpoint + key then (also when the resolver came back empty,
         # whatever host the session is on); a config-backed custom URL still wins so key/endpoint
         # rotation is not pinned to a stale session.
-        if (
-            st.current_provider in {"custom", "local"} and st.current_base_url
-            and (not st.base_url or _fell_back_to_openrouter_default(st))
-        ):
+        # So does a chat on another address than ``providers.custom``: it is not that entry's.
+        if st.current_provider in {"custom", "local"} and st.current_base_url and (
+                not st.base_url or _fell_back_to_openrouter_default(st)
+                or named_entry_not_serving("custom", st.base_url, st.current_base_url)):
             st.base_url, st.api_key = st.current_base_url, st.current_api_key
             st.api_mode = determine_api_mode(st.current_provider, st.base_url)
+        elif not st.api_key or not st.base_url:
+            # Nothing re-resolved for the provider the session already runs on (#44490): keep its key on its origin.
+            same_origin = not st.base_url or base_url_origin(st.base_url) == base_url_origin(st.current_base_url)
+            st.api_key, st.base_url = st.api_key or (st.current_api_key if same_origin else ""), st.base_url or st.current_base_url
 
 
 def _fell_back_to_openrouter_default(st: _Switch) -> bool:
@@ -1583,32 +1583,12 @@ def _fell_back_to_openrouter_default(st: _Switch) -> bool:
     the user configured: the built-in default host, or the ``OPENROUTER_BASE_URL`` mirror — the
     credential ladder's last rung (#10622), which ``provider: custom`` reaches only when no
     ``CUSTOM_BASE_URL`` / trusted ``model.base_url`` exists."""
+    from hermes_cli.runtime_provider_custom import custom_endpoint_source
     mirror = _openrouter_mirror_base_url()
-    if mirror and st.base_url.rstrip("/") == mirror and not _custom_endpoint_source():
+    if mirror and st.base_url.rstrip("/") == mirror and not custom_endpoint_source():
         return True
     return (base_url_host_matches(st.base_url, "openrouter.ai")
             and not base_url_host_matches(st.current_base_url, "openrouter.ai"))
-
-
-def _custom_endpoint_source() -> str:
-    """The endpoint the credential ladder prefers over its OpenRouter rung for bare ``custom``:
-    ``CUSTOM_BASE_URL``, else the config's ``model.base_url`` when that config backs bare custom.
-    Non-empty means a resolved URL matching the mirror came from a configured custom endpoint (two
-    env vars pointed at one proxy), so the mirror guard must not call it a fallback."""
-    from agent.secret_scope import get_secret_str
-    try:
-        env_url = (get_secret_str("CUSTOM_BASE_URL", "") or "").strip()
-        if env_url:
-            return env_url
-        from hermes_cli.runtime_provider import (
-            _config_base_url_trustworthy_for_bare_custom, _get_model_config)
-        model_cfg = _get_model_config() or {}
-        base = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
-        provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
-        base = (base or "").strip()
-        return base if base and _config_base_url_trustworthy_for_bare_custom(base, provider) else ""
-    except Exception:
-        return ""
 
 
 def _openrouter_mirror_base_url() -> str:
@@ -1628,12 +1608,9 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
     final (provider, base_url) before validation."""
     st.provider_label = _switch_provider_label(st)
     st.api_key, st.base_url = st.current_api_key, st.current_base_url
-    if st.provider_changed or st.explicit_provider:
-        fail = _creds_for_switched_provider(st)
-        if fail is not None:
-            return fail
-    else:
-        _creds_for_current_provider(st)
+    creds = _creds_for_switched_provider if st.provider_changed or st.explicit_provider else _creds_for_current_provider
+    if (fail := creds(st)) is not None:
+        return fail
 
     # Direct alias override: use the alias's exact base_url if set.
     if st.resolved_alias:
@@ -1661,16 +1638,14 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     from hermes_cli.models_local import _get_ollama_request_headers
     from hermes_cli.models_validate import validate_requested_model
     st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
-    st.new_model = normalize_model_for_provider(st.new_model, st.target_provider)
+    st.new_model = normalize_model_for_provider(strip_ollama_prefix(st.new_model, st.base_url), st.target_provider)
 
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if is_known_non_chat_model(st.new_model):
         return st.fail(
             f"`{st.new_model}` is a generation model and cannot be used for chat. "
             "Pick a chat model, or use image generation for image models.",
-            new_model=st.new_model, target_provider=st.target_provider,
-            provider_label=st.provider_label,
-        )
+            new_model=st.new_model, target_provider=st.target_provider, provider_label=st.provider_label)
 
     if st.target_provider.strip().lower() == "ollama":
         headers = {} if st.suppress_ollama_headers else (st.validation_headers or _get_ollama_request_headers())
@@ -1690,22 +1665,21 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
         # validation branch (#120020; mirrors ``_lap_lmstudio_row``'s endpoint test).
         if pdef is not None and pdef.source == "user-config" and (pdef.base_url or ""):
             validate_as = f"custom:{validate_as}"
+    declared = _config_declares_model(st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers)
     try:
         validation = validate_requested_model(
-            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url,
-            api_mode=st.api_mode or None, headers=headers)
+            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode or None,
+            headers=headers, declared=declared and st.trust_config)
     except Exception as e:
-        validation = {"accepted": False, "persist": False, "recognized": False,
-                      "message": f"Could not validate `{st.new_model}`: {e}"}
+        validation = {"accepted": False, "persist": False, "recognized": False, "message": f"Could not validate `{st.new_model}`: {e}"}
 
-    if not validation.get("accepted"):
-        if not _config_declares_model(
-                st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers):
-            return st.fail(
-                validation.get("message", "Invalid model"),
-                new_model=st.new_model, target_provider=st.target_provider, provider_label=st.provider_label)
-        validation = {"accepted": True, "persist": True, "recognized": False, "message": validation.get("message", "")}
     st.validation = validation
+    if not validation.get("accepted"):
+        if not declared:
+            return st.fail(
+                validation.get("message", "Invalid model"), new_model=st.new_model,
+                target_provider=st.target_provider, provider_label=st.provider_label)
+        st.validation = {"accepted": True, "persist": True, "recognized": False, "message": validation.get("message", "")}
     return None
 
 
@@ -1758,7 +1732,8 @@ def model_derived_api_mode(provider: str, model: str, api_key: str = "") -> Opti
 def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     """COMMON PATH part 3: final api_mode / base_url shaping, metadata, warnings."""
     from hermes_cli.runtime_provider_custom import persisted_provider_id
-    st.target_provider = persisted_provider_id(st.target_provider, st.user_providers)
+    provider_changed = st.provider_changed
+    st.target_provider = persisted_provider_id(st.target_provider, st.user_providers, st.base_url)
     derived = model_derived_api_mode(st.target_provider, st.new_model, st.api_key)
     if derived is not None:
         st.api_mode = derived
@@ -1773,19 +1748,16 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
 
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
-    from agent.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.modes.native import resolve_native_compaction_capabilities
     runtime_capabilities = resolve_native_compaction_capabilities(
         model=st.new_model, base_url=st.base_url, provider=st.target_provider,
         is_codex_backend=st.target_provider.strip().lower() == "openai-codex")
     model_info = get_model_info(st.target_provider, st.new_model, allow_network=True)
 
     warnings = [w for w in (st.validation.get("message"), _check_hermes_model_warning(st.new_model)) if w]
-    from hermes_cli.model_picker_usage import large_model_notice
-    usage_notice = large_model_notice(st.new_model, st.target_provider, fetch=True) or ""
 
     # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
     # chat_template_kwargs) so the gateway applies them like the default-provider path does.
-    request_overrides = None
     try:
         from hermes_cli.runtime_provider import _get_named_custom_provider, _custom_provider_request_overrides
         cp_for_ro = _get_named_custom_provider(st.target_provider)
@@ -1794,9 +1766,9 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         request_overrides = None
     return ModelSwitchResult(
         success=True, new_model=st.new_model, target_provider=st.target_provider,
-        provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
+        provider_changed=provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
-        usage_notice=usage_notice, provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
+        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
         runtime_capabilities={
             k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
         model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
@@ -1805,27 +1777,28 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 def switch_model(
     raw_input: str, current_provider: str, current_model: str, current_base_url: str = "",
     current_api_key: str = "", is_global: bool = False, explicit_provider: str = "",
-    user_providers: dict | None = None, custom_providers: list | None = None) -> ModelSwitchResult:
+    user_providers: dict | None = None, custom_providers: list | None = None, trust_config: bool = True) -> ModelSwitchResult:
     """Core model-switching pipeline shared between CLI and gateway.
 
     Route (PATH A with ``--provider``, else PATH B) -> credentials -> validation -> result; each
     step returns a failure :class:`ModelSwitchResult` to stop the chain, or ``None`` to continue.
-    ``user_providers`` / ``custom_providers`` are the config.yaml ``providers:`` dict and
-    ``custom_providers:`` list."""
+    ``user_providers`` / ``custom_providers`` are config.yaml's ``providers:`` dict and list. A model
+    they name needs no check with its endpoint, unless not ``trust_config`` (that endpoint is being saved)."""
     st = _Switch(
-        raw_input=raw_input, current_provider=current_provider, current_model=current_model,
-        current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,
+        raw_input=raw_input, current_provider=(current := managed_local_identity(current_provider, current_base_url)),
+        current_model=current_model, current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers, custom_providers=custom_providers,
-        new_model=raw_input.strip(), target_provider=current_provider)
+        new_model=raw_input.strip(), target_provider=current, trust_config=trust_config)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
     for step in (route, _resolve_switch_credentials, _validate_switch):
-        fail = step(st)
-        if fail is not None:
+        if (fail := step(st)) is not None:
+            if moves_to_managed_local(current, st.explicit_provider or st.target_provider, user_providers, custom_providers):
+                fail.local_pick_failed = st.validation.get("failed") or ("server" if step is _resolve_switch_credentials else "other")
             return fail
     return _build_switch_result(st)
 
 
-def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any) -> dict[str, Any]:
+def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any, alias_credential: Optional[dict] = None) -> dict[str, Any]:
     """The ONE config.yaml shape a persisted model selection produces, as ``model.<key>`` -> value
     (``None`` = clear). ``current_model_cfg`` is the on-disk ``model:`` block (raw).
 
@@ -1842,7 +1815,8 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
     route changed: left behind it routes the NEW provider's requests to the OLD endpoint's env
     var, but a same-provider same-base_url model re-pick keeps it whatever the provider is. The
     dashboard re-adds an explicitly submitted key / the target provider's own pointer after this
-    (``model_assignment.apply_main_model_assignment`` / ``_resolve_assignment_credentials``)."""
+    (``model_assignment.apply_main_model_assignment`` / ``_resolve_assignment_credentials``). ``alias_credential``
+    (the picked alias's own on-disk key field, ``alias_credential_on_disk``) is applied last, over the clears."""
     from hermes_cli.route_identity import ENDPOINT_CREDENTIAL_KEYS, ENDPOINT_KEY_POINTER_KEYS, should_clear_context_pin
     model_cfg = current_model_cfg if isinstance(current_model_cfg, dict) else {}
     updates: dict[str, Any] = {
@@ -1856,19 +1830,26 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
             updates["context_length"] = None
     target = str(result.target_provider or "").strip().lower()
     route_changed = selection_route_changed(model_cfg, result)
-    stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed) else []
-    if route_changed:
-        stale += ENDPOINT_KEY_POINTER_KEYS
+    from hermes_cli.runtime_provider import _resolves_to_custom  # ollama / vllm aliases keep their key pointer too
+    alias_target = result.target_provider
+    if alias_credential and not (target.startswith("custom") or _resolves_to_custom(target)):
+        if named_alias_needs_custom_route(target, result.base_url, alias_credential):
+            alias_target = "custom"
+        else:
+            alias_credential = None
+    stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed or alias_credential) else []
+    stale += list(ENDPOINT_KEY_POINTER_KEYS) if (route_changed or alias_credential) else []
     for key in stale:
         if key in model_cfg:
             updates[key] = None
+    if alias_credential:  # its key on a named entry's route would lose to that entry's at relaunch
+        updates.update(alias_credential, provider=alias_route_provider(alias_target, None))
     return updates
 
 
 def selection_route_changed(model_cfg: dict, result: ModelSwitchResult) -> bool:
     """Provider or endpoint differs between a ``model:`` block and the switch target. The one
     route-identity test for endpoint-bound credentials (inline keys, ``key_env``, launch keys)."""
-    from hermes_cli.route_identity import normalize_route_base_url
     if str(model_cfg.get("provider") or "").strip().lower() != str(result.target_provider or "").strip().lower():
         return True
     return normalize_route_base_url(model_cfg.get("base_url")) != normalize_route_base_url(result.base_url)
@@ -1883,7 +1864,7 @@ def apply_model_selection(model_cfg: Any, result: ModelSwitchResult, *, mask_cle
     a removal only drops the profile override, so an upper level's old-endpoint ``api_key`` /
     ``key_env`` / ``context_length`` would still apply at the new endpoint (contract §5.4: a
     stored null is "no value"). The same rule :func:`persist_model_selection` applies."""
-    return _merge_selection_updates(model_cfg, model_selection_config_updates(result, model_cfg),
+    return _merge_selection_updates(model_cfg, model_selection_config_updates(result, model_cfg, alias_credential_on_disk(None, result)),
                                     mask_cleared=mask_cleared)
 
 
@@ -1936,10 +1917,11 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
     config lock, once one exists, must wrap the same section."""
     from pathlib import Path
     from hermes_cli.config import _CONFIG_LOCK, atomic_config_replace, get_config_path, read_user_config_raw
-    from hermes_cli.config_backend import supports_file_tooling, write_config_keys
+    from hermes_cli.config_backend import finish_interactive_config_save, supports_file_tooling
     path = Path(config_path) if config_path else get_config_path()
-    planned_from = read_user_config_raw(path).get("model")
-    updates = model_selection_config_updates(result, planned_from)
+    planned_from = (raw_cfg := read_user_config_raw(path)).get("model")
+    alias_credential = alias_credential_on_disk(raw_cfg, result)
+    updates = model_selection_config_updates(result, planned_from, alias_credential)
     if not supports_file_tooling():
         # No config file (Remote Config): one keyed write, so a lock on any key refuses the whole
         # switch instead of a document save silently omitting the locked part. The planned-from
@@ -1958,7 +1940,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
         config = read_user_config_raw(path)
         model_cfg = config.get("model")
         if model_cfg != planned_from:
-            updates = model_selection_config_updates(result, model_cfg)
+            updates = model_selection_config_updates(result, model_cfg, alias_credential)
         merged = _merge_selection_updates(model_cfg, updates)
         if isinstance(model_cfg, dict):
             # A YAML anchor on ``model:`` reused elsewhere (``vision: *route``) loads as ONE shared
@@ -1969,10 +1951,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
         else:
             config["model"] = merged
         atomic_config_replace(path, config)
-    try:  # owner-only: config files contain API keys
-        os.chmod(path, 0o600)
-    except (OSError, NotImplementedError):
-        pass
+    finish_interactive_config_save(path)
 
 
 def _scoped_key_env(name: str) -> str:
@@ -1992,6 +1971,11 @@ def _scoped_key_env(name: str) -> str:
         if current_secret_scope() is not None or is_multiplex_active():
             return (get_secret(name, "") or "").strip()
         from agent.credential_pool import get_env_prefer_dotenv
-        return (get_env_prefer_dotenv(name) or "").strip()
+        value = (get_env_prefer_dotenv(name) or "").strip()
+        if "${" in value:  # a .env template: the value a load publishes, not the literal line
+            from hermes_cli.env_loader import resolve_home_dotenv
+            from hermes_constants import get_hermes_home
+            value = (resolve_home_dotenv(get_hermes_home()).get(name) or os.getenv(name, "")).strip()
+        return value
     except Exception:
         return ""

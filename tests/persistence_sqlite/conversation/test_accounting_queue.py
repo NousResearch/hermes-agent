@@ -13,7 +13,6 @@ from persistence import PermanentStoreError
 from persistence.conversation.sessions import NewSession
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
 from persistence.sqlite import SQLiteBackend, _holder
-from persistence.sqlite.conversation import usage as sqlite_usage
 from tests.persistence_sqlite.conftest import store_for
 
 SESSION = "acct-1"
@@ -115,10 +114,6 @@ def _busy_writer(side, monkeypatch, calls):
         sibling.join(10.0)
 
 
-def test_the_holder_applies_deltas_through_the_usage_repository():
-    assert _holder._token_delta_applier is sqlite_usage._apply_usage_delta
-
-
 def test_flush_times_out_while_the_writer_is_busy_and_never_raises(side, monkeypatch):
     calls = []
     with _busy_writer(side, monkeypatch, calls):
@@ -195,3 +190,33 @@ def test_the_stopped_writer_fallback_raises_where_the_writer_only_logs(side):
     finally:
         reader.close()
     assert _raw_totals(side.path, SESSION) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("session_id", (SESSION, "acct-new"))
+def test_one_delta_is_one_transaction(side, session_id):
+    begins = []
+    conn = side.store.holder()._conn
+    conn.set_trace_callback(lambda sql: begins.append(sql) if sql.startswith("BEGIN") else None)
+    try:
+        side.queue(session_id, 7)
+        assert side.flush()
+    finally:
+        conn.set_trace_callback(None)
+    assert len(begins) == 1
+    assert _raw_totals(side.path, session_id) == (7, 1, 1)
+
+
+def test_a_failed_first_delta_leaves_no_empty_session(side, monkeypatch):
+    from persistence.sqlite.conversation._store import usage
+
+    def fail(*_args, **_kwargs):
+        raise sqlite3.IntegrityError("planted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(usage, "_record_model_usage", fail)
+        side.queue("acct-new", 7)
+        assert side.flush()
+    assert _raw_totals(side.path, "acct-new") is None
+    side.queue("acct-new", 7)
+    assert side.flush()
+    assert _raw_totals(side.path, "acct-new") == (7, 1, 1)

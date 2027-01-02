@@ -71,10 +71,7 @@ import { AuthWidget } from "@/components/AuthWidget";
 import { PageHeaderProvider } from "@/contexts/PageHeaderProvider";
 import { useProfileScope } from "@/contexts/useProfileScope";
 import { ProfileSwitcher } from "@/components/ProfileSwitcher";
-import { ProfileScopeBanner } from "@/components/ProfileScopeBanner";
-import { MemoryPressureBanner } from "@/components/MemoryPressureBanner";
-import { MultiplexStandaloneBanner } from "@/components/MultiplexStandaloneBanner";
-import { SharedMetricsConsentBanner } from "@/components/SharedMetricsConsentBanner";
+import { ShellNotices } from "@/components/ShellNotices";
 import { useSystemActions } from "@/contexts/useSystemActions";
 import type { SystemAction } from "@/contexts/system-actions-context";
 // Route pages are lazy-loaded so the initial dashboard shell does not pay for
@@ -104,6 +101,7 @@ import { useI18n } from "@/i18n";
 import type { Translations } from "@/i18n/types";
 import { PluginPage, PluginSlot, usePlugins } from "@/plugins";
 import type { PluginManifest } from "@/plugins";
+import { partitionPluginRoutes } from "@/plugins/overrides";
 import { useTheme } from "@/themes";
 import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
 import { latchChatActivation } from "@/lib/chat-activation";
@@ -315,16 +313,7 @@ function buildRoutes(
   path: string;
   element: ReactNode;
 }> {
-  const byOverride = new Map<string, PluginManifest>();
-  const addons: PluginManifest[] = [];
-
-  for (const m of manifests) {
-    if (m.tab.override) {
-      byOverride.set(m.tab.override, m);
-    } else {
-      addons.push(m);
-    }
-  }
+  const { byOverride, addons } = partitionPluginRoutes(manifests);
 
   const routes: Array<{
     key: string;
@@ -576,10 +565,7 @@ export default function App() {
           stacked three offsets (NS-656 review P3). One spacer, applied once. */}
       <div aria-hidden className="h-14 shrink-0 lg:hidden" />
       <PluginSlot name="header-banner" />
-      <ProfileScopeBanner />
-      <MemoryPressureBanner status={sidebarStatus} />
-      <MultiplexStandaloneBanner status={sidebarStatus} />
-      <SharedMetricsConsentBanner />
+      <ShellNotices status={sidebarStatus} />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1">

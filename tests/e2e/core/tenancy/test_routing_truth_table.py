@@ -357,6 +357,8 @@ def test_tui_gateway_model_switch_routing(tmp_path: Path, request: pytest.Fixtur
     # Built-in vendor label + foreign host, no key: ANTHROPIC_API_KEY must stay home (#28660).
     config["model_aliases"]["builtin-label-lan"] = {
         "model": MODEL_ID, "provider": "anthropic", "base_url": fleet.url("alias")}  # id the host lists
+    # A finished turn's self-improvement review runs on that turn's host, so it can land after the next switch.
+    config.setdefault("auxiliary", {})["background_review"] = {"enabled": False}
     pool_state = {"fail": False}
     fleet.script("pool", lambda _r: Error(429, "scripted pool exhaustion") if pool_state["fail"] else None)
     write_home(home / ".hermes", config, env, pool_auth("pool-host", fleet.keys["pool"]))

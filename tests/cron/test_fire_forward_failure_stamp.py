@@ -44,14 +44,6 @@ class TestNoteFireForwardFailure:
     def test_unknown_job_returns_false(self, tmp_cron_dir):
         assert note_fire_forward_failure("nope", "gateway unreachable") is False
 
-    def test_repeated_failures_overwrite_latest_wins(self, tmp_cron_dir):
-        job = create_job(prompt="Daily invoice triage", schedule="every 1h")
-        note_fire_forward_failure(job["id"], "first miss")
-        note_fire_forward_failure(job["id"], "second miss")
-        err = get_job(job["id"])["last_fire_error"]
-        assert err["detail"] == "second miss"
-
-
     def test_successful_run_clears_stamp(self, tmp_cron_dir):
         """The stamp describes CURRENT auto-fire health — a run that made it
         through the fire path proves the hand-off works again."""

@@ -13,7 +13,9 @@ from hermes_cli.doctor_platform import _system_package_install_cmd
 from hermes_cli.doctor_report import Finding, _fail_and_issue, check_bool, check_info, check_ok, check_warn, doctor_check
 from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_constants import is_termux as _is_termux
-from tools.environments.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+from hermes_platform.resolver.git import inspect_git
+from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+from terminal_backends.remote_common import ssh_connect_timeout
 
 
 def _safe_which(cmd: str) -> str | None:
@@ -59,18 +61,25 @@ def _pm_package_for_command(command: str) -> str | None:
     return None
 
 
+def _pm_staged_command(name: str) -> Path | None:
+    for package_name in (name, _pm_package_for_command(name)):
+        if not package_name:
+            continue
+        staged = _pm_tool_path(package_name)
+        if staged:
+            return staged
+    return None
+
+
 def _doctor_tool(name: str) -> tuple[str | None, str]:
     """Resolve the tool Hermes would actually run: the pm store first
     (pinned installs run tools out of the store, which nothing puts on
     PATH), then PATH. *name* is the command ("rg"); its pm package
     ("ripgrep") is resolved from pm's own definitions. Returns
     ``(path, ok-row detail)``."""
-    for package_name in (name, _pm_package_for_command(name)):
-        if not package_name:
-            continue
-        staged = _pm_tool_path(package_name)
-        if staged:
-            return str(staged), "(pm store)"
+    staged = _pm_staged_command(name)
+    if staged:
+        return str(staged), "(pm store)"
     return _safe_which(name), ""
 
 
@@ -84,9 +93,8 @@ def _run_ok(cmd: list[str], timeout: int, **kw) -> bool:
 
 _TERMUX_INSTALL_ALL_FALLBACK_NOTES = (
     "Termux uses the Hermes APT package: pkg install hermes-agent.",
-    "Matrix E2EE extra is excluded on Termux (python-olm currently fails to build).",
-    "Local faster-whisper extra is excluded on Termux (ctranslate2/av build path unavailable).",
-    "STT fallback: use Groq Whisper (set GROQ_API_KEY) or OpenAI Whisper (set VOICE_TOOLS_OPENAI_KEY).",
+    "Matrix E2EE extra is excluded on Termux (vodozemac ships no Android wheel; a source build needs Rust).",
+    "Whisper models are not available on Termux; the default local speech-to-text (TinyASR) is.",
 )
 
 
@@ -149,7 +157,7 @@ def _enabled_cli_toolsets_for_doctor() -> set[str] | None:
     """Return toolsets enabled for the CLI, or None if config resolution fails."""
     try:
         from hermes_cli.config import load_config
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         return {str(toolset) for toolset in _get_platform_tools(load_config() or {}, "cli")}
     except Exception:
         return None
@@ -176,9 +184,18 @@ def _missing_api_key_toolsets_for_summary(unavailable: list[dict]) -> list[dict]
 
 @doctor_check()
 def _check_git_and_rg(should_fix: bool, f: Finding) -> None:
-    git, git_detail = _doctor_tool("git")
+    staged_git = _pm_staged_command("git")
+    if staged_git:
+        git, git_detail, git_clt_stub = str(staged_git), "(pm store)", False
+    else:
+        git_res = inspect_git(cached=False)
+        git, git_detail, git_clt_stub = git_res.executable, "", git_res.status == "clt_stub"
     rg, rg_detail = _doctor_tool("rg")
-    check_bool(git, ("git", git_detail), ("git not found", "(optional)"))
+    if git_clt_stub:
+        check_warn("git not found", "(optional — macOS /usr/bin/git stub requires Command Line Tools)")
+        check_info("Install git: run `xcode-select --install` or `brew install git`")
+    else:
+        check_bool(git, ("git", git_detail), ("git not found", "(optional)"))
     if not check_bool(rg, ("ripgrep (rg)", f"{rg_detail} (faster file search)".strip()),
                       ("ripgrep (rg) not found", "(file search uses grep fallback)")):
         check_info(f"Install for faster search: {_system_package_install_cmd('ripgrep')}")
@@ -219,13 +236,12 @@ def _check_ssh_backend(issues: list[str]) -> None:
         return _fail_and_issue("SSH host not configured", "(needed for the 'ssh' terminal backend)",
                                "run `hermes setup terminal` and enter the SSH host and user.", issues)
     ssh_user, ssh_port, ssh_key = (os.getenv(f"TERMINAL_SSH_{k}") for k in ("USER", "PORT", "KEY"))
-    cmd = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"]
-    if ssh_port:
-        cmd += ["-p", ssh_port]
-    if ssh_key:
-        cmd += ["-i", os.path.expanduser(ssh_key)]
-    cmd += [f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
-    _require(_run_ok(cmd, timeout=15, text=True, encoding='utf-8', errors='replace'),
+    # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+    target = [*(["-p", ssh_port] if ssh_port else []), *(["-i", os.path.expanduser(ssh_key)] if ssh_key else []),
+              "--", f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host]
+    connect_opts, connect_secs = ssh_connect_timeout(target, default=5)
+    cmd = ["ssh", *connect_opts, "-o", "BatchMode=yes", *target, "echo ok"]
+    _require(_run_ok(cmd, timeout=max(15, connect_secs + 10), text=True, encoding='utf-8', errors='replace'),
              f"SSH connection to {ssh_host}", (f"SSH connection to {ssh_host}", ""), f"Check SSH configuration for {ssh_host}", issues)
 
 
@@ -247,7 +263,7 @@ def _check_daytona_backend(issues: list[str]) -> None:
 
 
 def _check_vercel_backend(issues: list[str]) -> None:
-    from tools.terminal_tool_backends import _SUPPORTED_VERCEL_RUNTIMES
+    from terminal_backends.backends import _SUPPORTED_VERCEL_RUNTIMES
     runtime = os.getenv("TERMINAL_VERCEL_RUNTIME", "node24").strip() or "node24"
     supported = ", ".join(_SUPPORTED_VERCEL_RUNTIMES)
     _require(runtime in _SUPPORTED_VERCEL_RUNTIMES, ("Vercel runtime", f"({runtime})"),
@@ -261,10 +277,17 @@ def _check_vercel_backend(issues: list[str]) -> None:
     auth_status = describe_vercel_auth()
     if auth_status.ok:
         check_ok("Vercel auth", f"({auth_status.label})")
+    elif auth_status.gateway_refuses:
+        _fail_and_issue("Vercel auth refused by the multi-profile gateway", f"({auth_status.label})",
+                        "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID in this profile's .env or secret source; "
+                        "the gateway ignores VERCEL_OIDC_TOKEN", issues)
     elif auth_status.label.startswith("partial"):
         _fail_and_issue("Vercel auth incomplete", f"({auth_status.label})", "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID together", issues)
     else:
         _fail_and_issue("Vercel auth not configured", f"({auth_status.label})", "Configure Vercel Sandbox auth with VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID", issues)
+    if auth_status.gateway_unknown:
+        check_warn("Vercel auth under the multi-profile gateway unknown", f"({auth_status.gateway_unknown})")
+        issues.append("Fix the default profile's config.yaml so doctor can check the multi-profile gateway's Vercel auth")
     for line in auth_status.detail_lines:
         check_info(f"Vercel auth {line}")
     persistent = os.getenv("TERMINAL_CONTAINER_PERSISTENT", "true").lower() in {"1", "true", "yes", "on"}
@@ -325,23 +348,33 @@ def _chromium_not_needed_reason() -> str:
     return f"cloud provider {provider} is selected" if provider not in ("", "local") else ""
 
 
+def _chromium_installs_on_first_use() -> bool:
+    try:
+        from browser.launcher import chromium_installs_on_first_use
+    except ImportError:  # a broken browser module is surfaced by the tool-availability rows
+        return False
+    return chromium_installs_on_first_use()
+
+
 def _check_chromium(should_fix: bool) -> None:
     """The Chromium browser_exec launches for a local session (``chromium_executable()``: browser.executable_path,
     pm, the Docker image's baked build, a Termux system build). Only --fix may acquire it through PM."""
     import pm
-    from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint, resolved_chromium_executable
 
-    found = chromium_executable()
-    if not found and should_fix and not _is_termux():
+    # A pinned browser.executable_path, even a missing one, is the user's choice: never install over it.
+    if should_fix and not chromium_executable() and not _is_termux():
         try:
             pm.ensure("chromium", explicit=True)
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure
             check_warn("Chromium install failed", f"({exc})")
-        found = chromium_executable()
+    found = resolved_chromium_executable()
     if found:
         check_ok("Chromium", f"({found})")
     elif reason := _chromium_not_needed_reason():
         check_info(f"Chromium not installed (not needed: {reason})")
+    elif not should_fix and _chromium_installs_on_first_use():
+        check_info("Chromium not installed yet (downloads on first browser use; `hermes doctor --fix` installs it now)")
     else:
         check_warn("Chromium not installed", "(browser_exec cannot start a local browser)")
         check_info(chromium_missing_hint())
@@ -350,7 +383,7 @@ def _check_chromium(should_fix: bool) -> None:
 def _check_lightpanda() -> None:
     """Lightpanda engine (browser.engine); browser_exec spawns ``lightpanda serve`` itself."""
     try:
-        from tools.browser_lightpanda import (
+        from browser.lightpanda import (
             LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary, lightpanda_engine_status, using_lightpanda_engine)
     except ImportError:  # a broken browser module is surfaced by the tool-availability rows
         return
@@ -450,11 +483,9 @@ def _check_npm_audit(should_fix: bool, f: Finding) -> None:
     # Termux has no pnpm: nothing installs the JS workspaces on device.
     pnpm_bin = _pm_tool_path("pnpm")
     try:
-        # The WhatsApp bridge may live under a writable HERMES_HOME mirror instead of the (possibly
-        # read-only) install tree in Docker — resolve it through the shared helper so we audit the dir
-        # that actually holds node_modules. See #49561.
-        from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
-        whatsapp_bridge_dir = resolve_whatsapp_bridge_dir()
+        # Read-only lookup: doctor must not write-probe a sealed bundle or mirror scripts into HERMES_HOME.
+        from gateway.platforms.whatsapp_common import locate_whatsapp_bridge_dir
+        whatsapp_bridge_dir = locate_whatsapp_bridge_dir(project_root=PROJECT_ROOT)
     except Exception:
         whatsapp_bridge_dir = PROJECT_ROOT / "scripts" / "whatsapp-bridge"
     for tool, tree, label, audit_extra in (
@@ -479,7 +510,7 @@ def _check_tool_availability(should_fix: bool, f: Finding) -> None:
     from hermes_cli.doctor import PROJECT_ROOT
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
-    from model_tools import check_tool_availability
+    from tools.schemas import check_tool_availability
     available, unavailable = _apply_doctor_tool_availability_overrides(*check_tool_availability())
     # Web is split into search/extract readiness rows so an explicitly
     # selected but unconfigured backend cannot look healthy.
@@ -510,7 +541,8 @@ def _warn_partially_stripped_toolsets(f: Finding) -> None:
     """An enabled CLI toolset that agent.disabled_toolsets cuts down still reads as available above;
     name the missing tools and the entry removing them (#134593)."""
     from hermes_cli.config import load_config
-    from hermes_cli.tools_config import _get_platform_tools, toolsets_partially_stripped
+    from hermes_cli.tools_config import toolsets_partially_stripped
+    from tools.toolsets import _get_platform_tools
     config = load_config() or {}
     for ts, (tools, by, hint) in toolsets_partially_stripped(config, _get_platform_tools(config, "cli")).items():
         check_warn(f"{ts} (partly disabled)", f"({', '.join(tools)} removed by agent.disabled_toolsets: {', '.join(by)})")

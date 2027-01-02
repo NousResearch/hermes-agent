@@ -86,11 +86,19 @@ _ARG_FILTERS = (
     ("branch_like", "branch", "git branch contains '{v}'"),
     ("min_tokens", "min_tokens", ">= {v} tokens"),
     ("max_tokens", "max_tokens", "<= {v} tokens"),
-    ("min_cost", "min_cost", ">= ${v}"),
-    ("max_cost", "max_cost", "<= ${v}"),
     ("min_tool_calls", "min_tool_calls", ">= {v} tool calls"),
     ("max_tool_calls", "max_tool_calls", "<= {v} tool calls"),
 )
+
+
+#: Retired cost bounds. They select sessions to DELETE, so a caller that still sends one is refused, never ignored.
+REMOVED_COST_FILTERS = ("min_cost", "max_cost")
+
+
+def removed_cost_filter_error(name: str) -> str:
+    """Why *name* (a flag or request field) is refused, and what to use instead."""
+    return (f"{name} was removed because Hermes cannot know what a session cost. No sessions were changed. "
+            "Filter by tokens or age instead.")
 
 
 def build_prune_filters(args: Any) -> dict[str, Any]:
@@ -99,16 +107,20 @@ def build_prune_filters(args: Any) -> dict[str, Any]:
     ``--older-than`` / ``--newer-than`` bound last activity (freshest of ``last_activity_at`` /
     latest message / ``started_at``); ``--before`` / ``--after`` bound session start time.
     """
+    for name in REMOVED_COST_FILTERS:  # a script that builds its own args skips the parser's refusal
+        if getattr(args, name, None) is not None:
+            raise ValueError(removed_cost_filter_error(name))
     bounds: dict[str, Optional[float]] = {
         key: None if (raw := getattr(args, attr, None)) is None else parse_point_in_time(raw, flag)
         for key, attr, flag, _ in _TIME_BOUNDS
     }
     for lo, hi, label, lo_flag, hi_flag in _WINDOWS:
-        if bounds[hi] is not None and bounds[lo] is not None and bounds[lo] >= bounds[hi]:
+        lo_val, hi_val = bounds[lo], bounds[hi]
+        if hi_val is not None and lo_val is not None and lo_val >= hi_val:
             raise ValueError(
                 f"Empty {label} window: the {lo_flag} bound "
-                f"({format_epoch(bounds[lo])}) is not earlier than the "
-                f"{hi_flag} bound ({format_epoch(bounds[hi])})."
+                f"({format_epoch(lo_val)}) is not earlier than the "
+                f"{hi_flag} bound ({format_epoch(hi_val)})."
             )
 
     # older_than_days=None: the epoch bounds are the whole story; otherwise prune_sessions' default

@@ -2,14 +2,14 @@
  * A socket drop while the answer after a tool streams must not leave the reply
  * on its first chunk.
  *
- * The reconnect replay (`session.events.since`) is answered before
- * `session.resume` rebinds the new socket, so a turn that commits in between
- * sends its tail and message.complete to the dropped socket. This spec forces
- * that window: it holds the reconnect's `session.resume`, releases the tail
- * right after the replay answer, and lets the turn finish while the resume is
- * still held. Only the idle resume answer can then tell the view the reply is
- * durable, so the full reply must render promptly after it, not after a
- * periodic session sweep tens of seconds later.
+ * The reconnect replay (`client.hello` or legacy `session.events.since`) is
+ * answered before `session.resume` rebinds the new socket, so a turn that
+ * commits in between sends its tail and message.complete to the dropped
+ * socket. This spec forces that window: it holds the reconnect's
+ * `session.resume`, releases the tail right after the replay answer, and lets
+ * the turn finish while the resume is still held. Only the idle resume answer
+ * can then tell the view the reply is durable, so the full reply must render
+ * promptly after it, not after a periodic session sweep tens of seconds later.
  *
  * Real Electron + real gateway; only the LLM is scripted.
  */
@@ -60,6 +60,36 @@ const parse = (raw: string | Buffer) => {
   }
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object')
+
+const targetSessionId = (params: unknown): null | string => {
+  if (!isRecord(params)) {
+    return null
+  }
+
+  const value = params.session_id ?? params.sessionId
+
+  return typeof value === 'string' && value ? value : null
+}
+
+const isReplayRequest = (msg: unknown, sessionId: string): boolean => {
+  if (!isRecord(msg) || msg.id === undefined || msg.id === null) {
+    return false
+  }
+
+  if (msg.method === 'session.events.since') {
+    const target = targetSessionId(msg.params)
+
+    return target === null || target === sessionId
+  }
+
+  if (msg.method === 'client.hello' && isRecord(msg.params) && isRecord(msg.params.watermarks)) {
+    return Object.prototype.hasOwnProperty.call(msg.params.watermarks, sessionId)
+  }
+
+  return false
+}
+
 test('a reply that commits between the reconnect replay and the resume renders in full', async () => {
   const provider = await startScriptedProvider()
   const sandbox = createCoreSandbox('reply-tail')
@@ -70,7 +100,7 @@ test('a reply that commits between the reconnect replay and the resume renders i
 
   // After the drop: hold the first resume, and run `afterReplay` once the
   // reconnect's replay request is answered.
-  const gap = { armed: false, held: false, replayIds: new Set<unknown>(), afterReplay: null as null | (() => void) }
+  const gap = { armed: false, held: false, replayed: false, afterReplay: null as null | (() => void) }
 
   try {
     await waitForInteractive(app, page)
@@ -88,6 +118,7 @@ test('a reply that commits between the reconnect replay and the resume renders i
       await page.routeWebSocket(/\/api\/ws/, client => {
         const server = client.connectToServer()
         const socket = ws.sockets.push({ id: ws.sockets.length, url: client.url(), closed: false }) - 1
+        const replayIds = new Set<unknown>()
 
         client.onMessage(raw => {
           const msg = parse(raw)
@@ -96,15 +127,19 @@ test('a reply that commits between the reconnect replay and the resume renders i
             ws.sent.push({ socket, method: msg.method, params: msg.params })
           }
 
-          if (gap.armed && msg?.method === 'session.events.since') {
-            gap.replayIds.add(msg.id)
+          if (gap.armed && isReplayRequest(msg, session.sessionId)) {
+            replayIds.add(msg.id)
           }
 
           if (gap.armed && !gap.held && (msg?.method === 'session.resume' || msg?.method === 'session.activate')) {
-            gap.held = true
-            setTimeout(() => server.send(raw), RESUME_HOLD_MS)
+            const target = targetSessionId(msg.params)
 
-            return
+            if (target === null || target === session.sessionId) {
+              gap.held = true
+              setTimeout(() => server.send(raw), RESUME_HOLD_MS)
+
+              return
+            }
           }
 
           server.send(raw)
@@ -124,7 +159,8 @@ test('a reply that commits between the reconnect replay and the resume renders i
 
           client.send(raw)
 
-          if (msg && gap.replayIds.has(msg.id) && gap.afterReplay) {
+          if (msg && !msg.error && replayIds.has(msg.id) && gap.afterReplay) {
+            gap.replayed = true
             const release = gap.afterReplay
             gap.afterReplay = null
             release()
@@ -169,6 +205,7 @@ test('a reply that commits between the reconnect replay and the resume renders i
       const socketsBefore = ws.sockets.length
       expect(proxy.dropAll()).toBeGreaterThan(0)
       await expect.poll(() => ws.sockets.length, { timeout: 60_000 }).toBeGreaterThan(socketsBefore)
+      await expect.poll(() => gap.replayed, { timeout: 60_000, message: 'reconnect replay answered' }).toBe(true)
       await expect.poll(() => gap.held, { timeout: 60_000, message: 'reconnect resume held' }).toBe(true)
       await tail.opened
 

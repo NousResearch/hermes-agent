@@ -23,6 +23,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     ),
     Codicon: () => null,
     GlyphSpinner: () => null,
+    onBrowserZoomSettled: () => () => {},
     Tip: ({ children }: { children: ReactNode }) => <>{children}</>,
     EmptyState: () => null,
     useValue: useStore,
@@ -62,13 +63,11 @@ vi.mock('@novnc/novnc', () => ({
     focus() {}
   }
 }))
-
-// eslint-disable-next-line no-restricted-imports
 import { emitGatewayEvent } from '../../contrib/events'
 
 import { displayRequest } from './screen-connection'
 import { BotScreenPane } from './screen-pane'
-import { $screenState } from './screen-state'
+import { $screenState, beginScreenStatusRequest, screenStateFor, setScreenStatus } from './screen-state'
 
 const bot: RosterRow = { name: 'ops', sourceScoped: true, connectionId: 'host-a', connectionKind: 'remote' }
 
@@ -119,5 +118,33 @@ it('a stopped pane learns of an external start from the pushed display.status ev
   act(() => emitGatewayEvent({ type: 'display.status', connectionId: 'host-a', profile: 'ops', payload: running }))
   await waitFor(() => expect(vi.mocked(displayRequest)).toHaveBeenCalledWith(bot, 'display.observe', expect.anything()))
   expect(view.queryByText('Stopped')).toBeNull()
+  view.unmount()
+})
+
+it("a refresh's late -32601 does not void a newer status request's answer", async () => {
+  let rejectRefresh: (error: Error) => void = () => undefined
+  vi.mocked(displayRequest).mockImplementation(
+    (_bot, method) =>
+      new Promise((_resolve, reject) => {
+        if (method === 'display.status') {
+          rejectRefresh = reject
+        }
+      })
+  )
+
+  const view = render(<BotScreenPane bot={bot} />)
+  await waitFor(() => expect(vi.mocked(displayRequest)).toHaveBeenCalledWith(bot, 'display.status'))
+
+  // A portal probe starts after the pane's refresh and answers after the refresh's -32601.
+  const newer = beginScreenStatusRequest(bot)
+  await act(async () => {
+    rejectRefresh(Object.assign(new Error('Method not found: display.status'), { code: -32601 }))
+    await Promise.resolve()
+  })
+  act(() => setScreenStatus(bot, stopped, newer))
+
+  const state = screenStateFor($screenState.get(), bot)
+  expect(state?.unavailable).toBeFalsy()
+  expect(state?.status?.running).toBe(false)
   view.unmount()
 })

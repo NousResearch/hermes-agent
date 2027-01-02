@@ -26,6 +26,10 @@ export const deNotifications = {
       label: 'Hintergrund-Task fertig',
       description: 'Ein Terminal-Befehl im Hintergrund wurde abgeschlossen.'
     },
+    inbox: {
+      label: 'Ergebnisse geplanter Jobs',
+      description: 'Ein geplanter Job ist fertig und sein Ergebnis liegt im Posteingang.'
+    },
     credits: {
       label: 'Credit-Alerts',
       description: 'Der Credit-Zugriff wird pausiert oder wiederhergestellt.'
@@ -47,6 +51,15 @@ export const deNotifications = {
       unsupported: 'Dieser Browser kann keine Benachrichtigungen anzeigen. Der Tab-Titel blinkt trotzdem.'
     }
   },
+  phonePresence: {
+    title: 'Dieser Computer für Telefon-Benachrichtigungen',
+    description: 'Was dieses Fenster Hermes darüber mitteilt, ob du hier bist. Ein Plugin für Telefon-Benachrichtigungen entscheidet, was daraus folgt.',
+    unsupported: 'Telefon-Benachrichtigungen hängen auf diesem Backend nicht von deiner Aktivität ab.',
+    disconnected: 'Nicht verbunden.',
+    watchingComputer: (time: string) => `Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du diesen Computer zuletzt benutzt hast. Letzte Eingabe vor ${time}.`,
+    watchingWindow: (time: string) => `Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du dieses Fenster zuletzt benutzt hast. Letzte Eingabe vor ${time}.`,
+    watchingWindowNoInput: 'Solange in diesem Fenster eine Unterhaltung geöffnet ist, erfährt Hermes, wann du dieses Fenster zuletzt benutzt hast. Noch keine Eingabe bemerkt.'
+  },
   test: 'Testbenachrichtigung senden',
   testTitle: 'Hermes',
   testBody: 'Benachrichtigungen funktionieren.',
@@ -59,5 +72,7 @@ export const deNotifications = {
   completionSoundTitle: 'Abschluss-Sound',
   completionSoundDesc:
     'Wird abgespielt, wenn ein Agent-Turn endet. Wählen Sie eine Vorlage aus und hören Sie sie hier an.',
-  completionSoundPreview: 'Vorschau'
+  completionSoundPreview: 'Vorschau',
+  completionSoundVolumeTitle: 'Lautstärke des Abschluss-Sounds',
+  completionSoundVolumeDesc: 'Steuert die Lautstärke des Abschluss-Sounds am Ende eines Agent-Turns.'
 }

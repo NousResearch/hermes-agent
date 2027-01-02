@@ -6,7 +6,6 @@ resolution in the command registry. The CLI and gateway surfaces both
 route through these helpers, so the flag semantics are pinned here once.
 """
 
-from hermes_cli.commands import resolve_command
 from hermes_cli.partial_compress import (
     DEFAULT_KEEP_LAST,
     extract_compress_flags,
@@ -24,13 +23,6 @@ def _history(n_pairs: int) -> list[dict[str, str]]:
 
 
 # ── /compact alias resolution ─────────────────────────────────────────
-
-
-def test_compact_resolves_to_compress():
-    cmd = resolve_command("compact")
-    assert cmd is not None
-    assert cmd.name == "compress"
-    assert "compact" in cmd.aliases
 
 
 # ── extract_compress_flags ────────────────────────────────────────────

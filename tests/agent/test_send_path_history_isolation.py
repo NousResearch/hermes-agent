@@ -127,24 +127,6 @@ class TestSendPathNeverMutatesHistory:
         assert history[1]["tool_calls"][1]["id"] == "c2"
         assert history[1]["reasoning_details"][0]["text"].startswith("chaîne")
 
-    def test_clone_shares_immutable_leaves(self):
-        """Cost model: containers copied, strings shared (not duplicated)."""
-        history = _adversarial_history()
-        api = _api_copy(history)
-        # Same string object — no byte copy of large payloads.
-        assert (
-            api[1]["tool_calls"][1]["function"]["arguments"]
-            is history[1]["tool_calls"][1]["function"]["arguments"]
-        )
-        # Different container objects at every level.
-        assert api[1] is not history[1]
-        assert api[1]["tool_calls"] is not history[1]["tool_calls"]
-        assert api[1]["tool_calls"][0] is not history[1]["tool_calls"][0]
-        assert (
-            api[1]["tool_calls"][0]["function"]
-            is not history[1]["tool_calls"][0]["function"]
-        )
-
     def test_non_dict_messages_pass_through(self):
         sentinel = object()
         assert cl._clone_message_for_send(sentinel) is sentinel

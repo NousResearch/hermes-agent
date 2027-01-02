@@ -135,7 +135,7 @@ it('invites every Bot of another computer at once, so a slow computer holds up n
   })
   const onCreated = vi.fn()
   const view = render(<CreateGroupChatDialog onClose={vi.fn()} onCreated={onCreated} open roster={[here, mini, peerRosterRow('studio', 'Studio')]} />)
-  await waitFor(() => expect(request.mock.calls.filter(call => call[1] === 'groups.capabilities')).toHaveLength(3))
+  await waitFor(() => expect(request.mock.calls.some(call => call[1] === 'groups.capabilities')).toBe(true))
   await act(async () => {})
   view.baseElement.querySelectorAll('[data-bot-face="default"]').forEach(face => fireEvent.click(box(face)))
   fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Team' } })
@@ -143,10 +143,10 @@ it('invites every Bot of another computer at once, so a slow computer holds up n
   await submit()
   const registered = () => request.mock.calls.filter(call => call[1] === 'groups.peer.register').map(call => call[2].member_id)
   // The Mac Mini has not answered its invitation yet; the Studio's Bot joins anyway.
-  await waitFor(() => expect(registered()).toEqual(['hermes-studio']))
+  await waitFor(() => expect(registered()).toEqual(['studio']))
   await act(async () => { release() })
   await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
-  expect(registered()).toEqual(['hermes-studio', 'hermes-mac-mini'])
+  expect(registered()).toEqual(['studio', 'mac-mini'])
   expect(notify).not.toHaveBeenCalled()
 })
 

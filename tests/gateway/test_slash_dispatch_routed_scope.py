@@ -14,7 +14,6 @@ from gateway.platforms.base import MessageEvent, MessageType
 from gateway.run import GatewayRunner, _profile_runtime_scope
 from gateway.session import SessionSource
 from hermes_constants import get_hermes_home
-from tools import write_approval as wa
 
 
 @pytest.fixture
@@ -40,25 +39,6 @@ def _event(text):
     source = SessionSource(platform=Platform.TELEGRAM, user_id="u", user_name="u",
                            chat_id="c", chat_type="dm", profile="beta")
     return MessageEvent(text=text, message_type=MessageType.TEXT, source=source, message_id="m")
-
-
-@pytest.mark.asyncio
-async def test_idle_dispatch_runs_table_handlers_under_the_routed_runtime(homes):
-    launch, routed = homes
-    with _profile_runtime_scope(routed):
-        staged = wa.stage_write(wa.MEMORY, {"action": "add", "target": "memory", "content": "beta"},
-                                summary="beta-only", origin="foreground")
-    runner = _runner(routed)
-    event = _event("/memory pending")
-
-    # Ambient scope is the LAUNCH home (what the receiving bot's handler binds); the dispatcher
-    # must still resolve the routed runtime for the handler.
-    with _profile_runtime_scope(launch):
-        handled, reply = await runner._hm_dispatch_canonical_command(event, event.source, "k", "memory")
-        assert get_hermes_home() == launch  # scope restored after dispatch
-
-    assert handled and staged["id"] in reply
-    assert not list((launch / "pending" / "memory").glob("*.json"))
 
 
 @pytest.mark.asyncio

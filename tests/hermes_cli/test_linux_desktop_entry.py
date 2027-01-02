@@ -939,15 +939,6 @@ def test_running_interpreter_keeps_venv_semantic_path(tmp_path, monkeypatch):
     assert lde._running_interpreter() == str(base)
 
 
-def test_running_interpreter_resolves_plain_interpreter(monkeypatch):
-    """A non-symlinked, non-venv executable resolves to itself."""
-    monkeypatch.setattr(lde.sys, "executable", "/usr/bin/python3")
-    out = lde._running_interpreter()
-    assert Path(out).is_absolute()
-
-
-
-
 def test_exec_falls_back_to_running_interpreter_when_probe_fails(
     tmp_path, xdg_home, monkeypatch
 ):

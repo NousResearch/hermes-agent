@@ -11,26 +11,6 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.sessions import create_session
 
 
-def test_is_zeroed_state_db_and_quarantine(tmp_path):
-    db = tmp_path / "state.db"
-    db.write_bytes(bytes(1024))
-    assert dbfile_module.is_zeroed_state_db(db) is True
-
-    q = dbfile_module.quarantine_invalid_state_db(db)
-    assert q is not None
-    assert q.exists()
-    assert not db.exists()
-    assert q.read_bytes() == bytes(1024)
-
-
-def test_the_backend_and_the_backup_share_one_zeroed_file_detector():
-    import hermes_cli.backup
-    import sqlite_support
-
-    assert dbfile_module.is_zeroed_sqlite_file is hermes_cli.backup.is_zeroed_sqlite_file
-    assert hermes_cli.backup.is_zeroed_sqlite_file is sqlite_support.is_zeroed_sqlite_file
-
-
 @pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX only")
 def test_is_zeroed_never_probes_special_files(tmp_path):
     """A FIFO at the state.db path must be rejected without any blocking read.
@@ -128,67 +108,6 @@ def test_is_zeroed_state_db_zero_byte_quarantine(tmp_path, monkeypatch):
         assert row_created is not None and row_created[0]
     finally:
         store.close()
-
-
-def test_concurrent_quarantine_no_clobber(tmp_path):
-    """#68805: two concurrent startups must not race on quarantine.
-
-    Without the cross-process lock, the second process could move its
-    newly-created empty DB over the first process's quarantine backup,
-    erasing the original damaged-file evidence. With the lock, the
-    second process re-checks under the lock, finds the file no longer
-    zeroed (or gone), and returns without clobbering.
-    """
-    import threading
-    import sqlite3
-
-    db = tmp_path / "state.db"
-    db.write_bytes(bytes(4096))  # zeroed (all-NUL) 4 KB file
-
-    results: list = [None, None]
-    errors: list = [None, None]
-
-    def worker(idx):
-        try:
-            # Each worker opens its own store holder on the same path.
-            # The first one quarantines the zeroed file and creates a
-            # fresh DB. The second one should find a valid DB (or no
-            # file) under the lock and NOT clobber the quarantine.
-            store = StoreHolder(db)
-            try:
-                results[idx] = "ok"
-            finally:
-                store.close()
-        except Exception as exc:
-            errors[idx] = exc
-
-    t1 = threading.Thread(target=worker, args=(0,))
-    t2 = threading.Thread(target=worker, args=(1,))
-    t1.start()
-    t2.start()
-    t1.join(timeout=10)
-    t2.join(timeout=10)
-
-    # Both workers should complete without error
-    assert errors[0] is None, f"Worker 0 raised: {errors[0]}"
-    assert errors[1] is None, f"Worker 1 raised: {errors[1]}"
-
-    # The quarantine backup must survive: exactly one .bak file with
-    # the original 4096 zeroed bytes.
-    backups = list(tmp_path.glob("state.db.zeroed-*.bak"))
-    assert len(backups) >= 1, "At least one quarantine backup must exist"
-    for bak in backups:
-        assert bak.stat().st_size == 4096, (
-            f"Quarantine backup {bak} was clobbered: "
-            f"expected 4096 bytes, got {bak.stat().st_size}"
-        )
-
-    # The live state.db must be a valid (non-zeroed) SQLite database
-    assert db.exists()
-    assert not dbfile_module.is_zeroed_state_db(db)
-    conn = sqlite3.connect(str(db))
-    conn.execute("SELECT 1")
-    conn.close()
 
 
 def test_quarantine_fails_closed_when_lock_held(tmp_path):

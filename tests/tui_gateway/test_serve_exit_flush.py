@@ -21,6 +21,8 @@ import time
 
 import pytest
 
+from tests.process_scan import children_matching
+
 from tui_gateway import server
 
 class _FlushAgent:
@@ -116,7 +118,7 @@ def test_ignored_sigint_leaves_terminal_commands_runnable():
     """SIGINT inherited as SIG_IGN (a server started as ``cmd &`` from a non-interactive shell) ends
     nothing, so it must not raise the one-way exit fence: the process lives on and every later
     terminal command would return 'host is exiting' rc 130."""
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     prev = {signal.SIGTERM: signal.getsignal(signal.SIGTERM),
             signal.SIGINT: signal.signal(signal.SIGINT, signal.SIG_IGN)}
@@ -184,8 +186,8 @@ def test_shutdown_mid_tool_kills_the_command_and_keeps_its_result(monkeypatch):
 
     import psutil
 
-    from tools.environments.local import LocalEnvironment
-    from tools.interrupt import set_interrupt
+    from terminal_backends.local import LocalEnvironment
+    from tools.context import set_interrupt
 
     env = LocalEnvironment(cwd=os.getcwd())
     messages = [{"role": "assistant", "tool_calls": [{"id": "call-1"}]}]
@@ -207,8 +209,8 @@ def test_shutdown_mid_tool_kills_the_command_and_keeps_its_result(monkeypatch):
     deadline = time.monotonic() + 20.0
     sleeper = None
     while sleeper is None and time.monotonic() < deadline:
-        sleeper = next((p for p in psutil.Process().children(recursive=True)
-                        if p.name() == "sleep" and "3518" in " ".join(p.cmdline())), None)
+        sleeper = next(iter(children_matching(
+            os.getpid(), lambda p: p.name() == "sleep" and "3518" in " ".join(p.cmdline()), recursive=True)), None)
         time.sleep(0.05)
     assert sleeper is not None, "test setup: foreground sleep never started"
 
@@ -246,7 +248,7 @@ def test_sigterm_grace_hard_exit_kills_a_sigterm_ignoring_command(monkeypatch):
 
     import psutil
 
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
     from tui_gateway import entry
 
     env = LocalEnvironment(cwd=os.getcwd())
@@ -256,8 +258,8 @@ def test_sigterm_grace_hard_exit_kills_a_sigterm_ignoring_command(monkeypatch):
     deadline = time.monotonic() + 20.0
     sleeper = None
     while sleeper is None and time.monotonic() < deadline:
-        sleeper = next((p for p in psutil.Process().children(recursive=True)
-                        if p.name() == "sleep" and "3522" in " ".join(p.cmdline())), None)
+        sleeper = next(iter(children_matching(
+            os.getpid(), lambda p: p.name() == "sleep" and "3522" in " ".join(p.cmdline()), recursive=True)), None)
         time.sleep(0.05)
     assert sleeper is not None, "test setup: foreground sleep never started"
     exits: list = []

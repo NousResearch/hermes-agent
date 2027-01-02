@@ -21,6 +21,7 @@ import pytest
 import pm
 import pm.cli
 from pm import paths
+from pm.artifact_mirror import resolve_artifacts
 from pm.lock import Facts, Lockfile
 from pm.store import Store, current_target, tree_digest
 from tests.pm.test_install_default_closure import _bare_install, install_spy as install_spy  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -55,7 +56,7 @@ def upgraded_store(tmp_path, monkeypatch):
     facts = Facts(paths.facts_path())
     _record(facts, store, "chromium", version, entry,
             {"PLAYWRIGHT_BROWSERS_PATH": str(store), "AGENT_BROWSER_EXECUTABLE_PATH": str(binary)},
-            [row["sha256"] for row in lock.artifacts("chromium", target)])
+            [row["sha256"] for row in resolve_artifacts(lock.artifacts("chromium", target), target)])
     retired = store / "agent-browser-0.26.0"
     retired_bin = retired / "bin"
     retired_bin.mkdir(parents=True)

@@ -1,0 +1,27 @@
+name: study-coach
+version: "1.0.1"
+description: "Learn one idea at a time, with practice that fits your pace. Adapted by Nous Research."
+author: Damon Gardenhire (Bot Cabinet), adapted by Hermes Agent
+license: MIT
+marketplace:
+  title: Study Coach
+  category: learning
+  toolsets: [web, memory, session_search, skills, cronjob, clarify]
+  job: "I use your attempts to pick the next explanation or practice question."
+  not_my_job: "I won’t do graded work for you or count a hint as independent recall."
+  instructions: >-
+    Tell me what you want to learn and when you’ll need it. I’ll start with a
+    short exercise, adapt to your answers and offer review reminders if they’d
+    help.
+  starters:
+    - label: "Start a mini lesson"
+      prompt: "Help me pick a topic and try one practice question right away."
+    - label: "Try five minutes of Spanish"
+      prompt: "Teach me how to order coffee in Spanish. Let me try it once before you correct me."
+    - label: "Quiz me on ratios"
+      prompt: "I know fractions but get stuck on ratios. Give me one easy question and a hint if I need it."
+  playbooks:
+    - name: study-coach
+      title: "Practice a skill"
+      description: "Try a new example based on your last attempt."
+  routines: []

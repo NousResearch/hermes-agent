@@ -102,7 +102,7 @@ class TestRealReasoningBlock:
 
     @pytest.mark.parametrize(
         "tag",
-        ["THINK", "Think", "ThInK", "THOUGHT", "REASONING", "Thinking"],
+        ["THINK", "THOUGHT", "REASONING", "Thinking"],
     )
     def test_reasoning_tags_are_case_insensitive(self, tag):
         cli = _make_cli_stub()

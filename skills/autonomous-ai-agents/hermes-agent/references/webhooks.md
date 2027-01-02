@@ -86,7 +86,7 @@ hermes webhook subscribe todoist-hermes \
   --deliver telegram --deliver-chat-id "12345"
 ```
 
-Full filter syntax: https://hermes-agent.nousresearch.com/docs/user-guide/messaging/webhooks#payload-filters
+Full filter syntax: https://hermesagent.com/docs/user-guide/messaging/webhooks#payload-filters
 
 ### List subscriptions
 ```bash
@@ -139,7 +139,7 @@ hermes webhook subscribe github-prs \
   --events "pull_request" \
   --signature github \
   --prompt "PR #{pull_request.number} {action}: {pull_request.title}\nBy: {pull_request.user.login}\nBranch: {pull_request.head.ref}\n\n{pull_request.body}" \
-  --skills "github-code-review" \
+  --skills "github" \
   --deliver github_comment
 ```
 
@@ -216,7 +216,7 @@ If webhooks aren't working:
 
 1. **Is the gateway running?** Check with `systemctl --user status hermes-gateway` or `ps aux | grep gateway`
 2. **Is the webhook server listening?** `curl http://localhost:8644/health` should return `{"status": "ok"}`
-3. **Check gateway logs:** `search_files` for `webhook` in `~/.hermes/logs/gateway.log` and read the newest hits (or `read_file` its last page)
+3. **Check gateway logs:** `search_files` for `webhook` in `~/.hermes/logs/gateway.log` (oldest first, 50 at a time: for the newest, repeat with `offset` 50, 100, … until a call returns fewer than 50), or `read_file` its last page
 4. **Signature mismatch?** Verify the secret in your service matches the route's `secret` in `webhook_subscriptions.json` (or the value passed with `--secret`). GitHub sends `X-Hub-Signature-256`, GitLab sends `X-Gitlab-Token`. A route pinned with `--signature` rejects every other scheme: re-run `subscribe` with the `--signature` matching the sender.
 5. **Firewall/NAT?** The webhook URL must be reachable from the service. For local development, use a tunnel (ngrok, cloudflared).
 6. **Wrong event type?** Check `--events` filter matches what the service sends. Use `hermes webhook test <name>` to verify the route works.

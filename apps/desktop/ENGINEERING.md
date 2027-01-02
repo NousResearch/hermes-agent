@@ -25,6 +25,24 @@ rename via `migrateTilesForProfile(old, new)` (`store/session-states.ts`), the
 rename sibling of `dropTilesForProfile`. Add any new profile-keyed localStorage
 family to BOTH, or a rename leaves it pointing at a backend that no longer
 exists ("Couldn't open this session" on every restore).
+Explicitly scoped local renames follow that same migration path; supplying a
+scope object does not make a local agent remote.
+The settings rename continuation follows the visible owner route, not a
+history-entry key: state-only replacements must not strand the old name.
+Leaving that destination or unmounting still cancels the continuation.
+
+Deletion is scoped by machine and profile as well as stored ID. A copied ID
+on another owner must not clear the active conversation's runtime, queues,
+tiles, or cached history, including when navigation changes during the request.
+Failed deletions restore rows to their canonical sidebar slice without
+overwriting newer rows or restoring messaging/schedule chats into recents.
+
+Tile rotation stays coordinated by `store/session-states.ts`; its owner-profile projection,
+owner comparisons and placement-preserving merge live in `store/session-tile-identity.ts`. Matching
+stored ids alone must not merge tiles from different backend routes or Bot owners.
+Live-turn silence deadlines use the same monotonic clock as their latest-event
+stamp. A timer armed before newer activity waits out the remaining silence window
+instead of probing a turn that is still producing events.
 
 When an id is verifiably gone anyway (`goneSessionVerdict` → `'draft'`), the
 window drops to a fresh draft without toasting or looping — and the unsent
@@ -52,9 +70,18 @@ assume:
   into the shared view; background work updates its own cache quietly.
 - **Coalesce noise, flush signal.** Batch high-frequency cosmetic updates, but
   let terminal transitions (a turn finishing, needing input, failing) reach the
-  user immediately.
+  user immediately. Frame-batched console logs follow the bottom in the same
+  layout commit, before another append can mistake DOM growth for a user scroll.
+  Clear publishes immediately; a queued append frame must not revive cleared rows.
 - **Preserve reference identity on no-ops.** Handing React a fresh array that
   contains the same data re-renders expensive trees for nothing.
+
+In `use-message-stream`, stream-row lookup probes the tail before searching sealed
+history; unchanged parts and pending state preserve the original transcript reference.
+`gateway-event/session-info.ts` reconciles foreground preferences separately from
+workspace ownership and per-runtime turn state. A terminal running=false still
+flushes owned queued text before settling. Watchdog deadlines use the monotonic
+clock for both activity stamps and remaining-delay calculations.
 
 ## Voice detection follows audio, not paint
 
@@ -119,11 +146,68 @@ There are three distinct switch shapes, and conflating them is the classic bug:
 - A **live profile swap** in the same window activates another profile's socket
   while background profiles keep streaming; lists merge rather than wipe, and
   only an explicit user selection starts a fresh foreground draft.
+  Failed rail picks, including registry-owned profiles, offer Retry without replacing
+  that draft. Automatic stored-session resume is not a new user selection and must
+  not cancel launch restoration.
 
 Treating a soft switch as hard flickers the app; treating a hard one as soft
 strands stale rows. After any swap, the active socket, active profile, and
 connection atoms must agree, or REST and filesystem calls route to the wrong
 backend.
+
+## Plugin scoping
+
+A unified plugin package has two halves, and each one has a single scope:
+
+- **The desktop half is app-level.** The app runs exactly one copy of a package's
+  `plugin.js`, the copy in `<root>/desktop-plugins/<name>/`, whichever agent is on
+  screen. Panes never appear, disappear or re-scope when you switch agents. The copy
+  keeps following the package it was taken from while that package is installed. A
+  name with no copy yet takes the first home that has it, the default home first
+  (`reconcilePass` in `electron/desktop-plugins-root.ts` and its Python twin in
+  `hermes_cli/desktop_plugin_halves.py`). So once a copy comes from an agent (taken
+  first, or adopted with "Use vX in the app"), a later install of the same package
+  in the default home does not take it over; it shows as a mismatch instead. When
+  the followed package's new half is refused (the plain-tree check), the app keeps
+  the copy it has and the plugin's detail sheet names the refusal. Only an
+  uninstalled package, or one with no desktop half left, hands the name to the next
+  home.
+- **The agent half is per agent.** Each agent runs the `plugin.yaml` package
+  installed in its own home.
+- **"The current agent" is the agent the plugin is being used for.** That is the
+  owner of the focused chat, or a draft's agent, else the window's own agent. A chat
+  listed without a machine belongs to the one the window talks to; a chat that several
+  machines or agents claim is never guessed and counts as the window's agent. While
+  nothing names the chat in front (a list drops its row before the next one has it, or
+  compression gave it a new id), its last known owner stands. It is
+  never the socket's home: one multiplexed backend serves every agent, so the socket
+  stays where it was when you open another agent's chat. `store/focused-agent.ts` is
+  the one derivation, fallbacks included (`$pluginAgent`). `host.state.profile` and
+  `focusedSessionProfile` read it, and so do a plugin request's `windowServesProfile`,
+  `ctx.rest` and `ctx.socket` (a plugin's
+  backend calls carry that agent's profile and connection; every plugin socket URL
+  names it as `?profile=` through `pluginSocketPathFor`, whatever credential the dial
+  rides on). A plugin that has to
+  fence work to the socket reads `host.state.gatewayProfile` with `connectionId` and
+  `gateway`.
+- **A page installed from Git for an agent on another machine follows that agent.** Its
+  package is out of reach here, so `plugins.manage list` reports the commit it is at
+  (`installed_source`, `installed_sha`) and the app moves its copy to that commit on
+  connect, hourly, and after an update (`electron/desktop-plugin-follow.ts`). It follows
+  one agent (`follows` in the marker), only within the repository it was installed from,
+  and never installs or enables anything new. Every other difference is a mismatch:
+- **A mismatch is shown, never resolved silently.** When an agent's installed package
+  (its manifest's version, or the catalog commit when both name one) differs from
+  the app's copy (the package marker stamps both), the plugin's detail sheet and
+  that agent's Plugins row say so: "work has v2.0.0 · the app is running v1.0.0". The
+  only way to switch copies is the explicit "Use v2.0.0 in the app". It re-copies
+  through the same reconcile copy and marker (`adoptDesktopHalf`), and later passes
+  keep following that choice. Both sides read the version the manifest declares, as
+  written (`declared_version` in `hermes_cli/plugins_manifest.py`; Electron's
+  marker writer parses the same text with YAML's failsafe schema), so an unquoted
+  `version: 1.10` is `1.10` on both and never a mismatch with itself. A native
+  window's remote backend keeps its packages on another machine, so that case keeps
+  saying "unavailable (remote backend)".
 
 ## Cross everything as an observable ladder
 
@@ -140,6 +224,8 @@ for all of it is the same — an ordered ladder of candidates:
    enable a compatibility path or a disabled state; the second should retry.
 5. Retries are bounded and end in a real recovery affordance — never an infinite
    spinner or a hot loop.
+   Background callers back off a failed local owner-route probe; foreground retries and
+   remote primaries bypass it. Local owner bring-up gets the source-switch budget, not the shorter remote probe budget.
 6. One resolver owns each policy so every caller gets the same answer. Scatter is
    how two call sites drift apart.
 
@@ -169,34 +255,57 @@ Two auth-flavored corollaries worth naming because they are easy to get wrong:
 Untrusted HTML runs in two places: sandboxed `allow-scripts` iframes (artifact
 previews) and the preview pane's `<webview>` (`persist:hermes-preview`). Neither
 may drive the OS browser without the user's hand on it (GHSA-9f4c-93c8-jc8g):
-`setWindowOpenHandler` denies everything and never opens a URL as a side
-effect (`electron/window-open-policy.ts`), and the webview has no
-`allowpopups` — do not add it.
+app windows' `setWindowOpenHandler` denies everything and never opens a URL as a
+side effect (`electron/window-open-policy.ts`).
 
-A guest page's `target="_blank"` links (Streamlit's "Ask Google" traceback
-button) reach the OS browser through one explicit bridge instead:
+In-app Browser pages do open things, through `electron/preview-guest-popups.ts`:
 
-- `main.ts` installs `electron/preview-guest-preload-entry.ts` via
-  `will-attach-webview`, keyed on the `persist:hermes-preview` partition only.
-  It is the app's only guest preload; a new webview does not inherit it unless
-  it opts into that partition.
-- The preload runs in the isolated world, exposes nothing to the page, and
-  forwards only a **trusted** (`event.isTrusted`) primary-button click on an
-  `a[target="_blank"]` to the host via `ipcRenderer.sendToHost`. A synthetic
-  `dispatchEvent(click)` from page script is dropped there; page `window.open`
-  stays blocked.
-- `PreviewPane` admits `http:`/`https:` only (`src/lib/preview-external.ts`)
-  and hands the URL to the existing `hermes:openExternal` IPC, which applies
-  main's URL policy. `file:` is excluded on purpose: a guest must never reach
-  `shell.openPath`.
-
-Widening any of those three (partition key, trusted-click gate, scheme set)
-reopens the gesture-less forced-navigation class the advisory closed.
+- Electron's handler details do not say whether the user clicked, or in which
+  frame, so `electron/preview-guest-gesture.ts` keeps its own record. The press
+  comes from `before-mouse-event` and `before-input-event` in main; the pressed
+  frame from our isolated preload, which runs in every frame and is identified
+  by `senderFrame`. (`focusedFrame` is no evidence: an ad can `window.focus()`.)
+- A press counts for the frame that got it, the frames around it and frames of
+  its origin, as in Chromium. The asking frame is known by the request's
+  referrer, which Chromium fills from that frame's address. A page can blank it
+  but not name another origin; a blank one passes only when every frame in the
+  page qualifies, or for the very link the user clicked.
+- A stalled ad can deliver its report during a later press, so a report carries
+  its event's own time and counts only between the previous input main saw and
+  this press. No tolerance would do: main itself can lag by hundreds of ms.
+- One press admits one opening by any route, expires after Chromium's own 5
+  seconds (counted from the release of that same button or key), and is dropped
+  when the page navigates. A refusal spends nothing.
+- A popup with window features becomes a real child window: `window.opener`,
+  the cookie partition and the preview permission policy stay the page's, there
+  is no Node and no preload, and it closes with its tab. We build that window
+  ourselves, because Electron also reads `frame=no` and `kiosk=yes` from the
+  page's feature string. The title is always the origin, never the page's title.
+  A blank popup and a `_blank` form also get a window: a tab could not keep the
+  opener's handle or the form's body. To the rest of the app it is no Hermes
+  window: `focusedAppWindow()` answers with its parent, and app broadcasts sent
+  to it go nowhere.
+- Any other request becomes a Browser tab beside its opener
+  (`src/store/preview-page-tab.ts`). `pageIsInFront()` there decides whether a
+  tab or popup may come to the front: only when the page's own chat is on screen,
+  even if the page is pinned. Ctrl/Cmd+click and middle-click go to the
+  system browser through `openExternalUrl`. The click kind is Chromium's
+  `disposition`, taken from the input event, so a synthetic Ctrl-click has none.
+  Ctrl/Cmd+Shift+click looks like a plain new tab there, so the guest preload
+  hands over that one **trusted** click (`electron/preview-guest-preload.ts`)
+  after spending the press in main.
+- `main.ts` installs the handler on every `<webview>` guest; one outside the
+  preview partitions is denied everything. `will-attach-webview` keeps
+  `webSecurity` on, installs our preload on those partitions only, and drops one
+  named in the element's own attributes.
 
 ## Rendering work follows visibility and ownership
 
 - Live transcript navigation reads the session store; the shared navigation
   context carries only the selected historical page, not every streamed delta.
+- Stable markdown adapters preserve block identity when streaming finishes.
+  Rich-fence error boundaries must retry on that transition even when the source
+  is unchanged: listing cards deliberately reject incomplete streamed input.
 - Hidden terminals stay mounted and keep parsing output. Suppress only their
   DOM rows, not the measurable host/helpers or terminal state. Do not reduce
   scrollback or replace parser state to save painting work. Unchanged retained
@@ -216,6 +325,7 @@ reopens the gesture-less forced-navigation class the advisory closed.
   follows the audio clock. The shared read-aloud preference is not ownership.
   Completed interim replies publish without waiting for a frame so read-aloud
   can speak tool-progress narration while hidden; partial text stays coalesced.
+  Live voice owners also bypass the hidden-window delta batching floor.
   Interims and finals that arrive before ownership IPC settles share the pending
   turn claim; message claims stay distinct so only the newest eligible reply plays.
 - Functional stream deadlines are not display loops. Delta coalescing and the

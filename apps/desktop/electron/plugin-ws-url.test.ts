@@ -1,7 +1,9 @@
 import { expect, test, vi } from 'vitest'
 
+import { pluginWsPath } from '../../shared/src/plugin-ws-path'
+
 import { createLocalGatewayDials, type GatewayEndpoint } from './local-gateway'
-import { createPluginWsUrlHandler, pluginWsPath } from './plugin-ws-url'
+import { createPluginWsUrlHandler } from './plugin-ws-url'
 
 // PLG-1: a local gateway's plugin socket rides the native-http grant its REST twin uses. The grant
 // is attached as a header to the one dial main prepared, never placed in the renderer's URL.
@@ -73,7 +75,7 @@ test('mints a native-http grant for a local gateway and null elsewhere', async (
     prepare
   })
 
-  await expect(handler({ path: '/events', pluginId: 'kanban', profile: 'default' }, 3)).resolves.toBe('http://127.0.0.1:9|/api/plugins/kanban/events|grant-2|3')
+  await expect(handler({ path: '/events', pluginId: 'kanban', profile: 'default' }, 3)).resolves.toBe('http://127.0.0.1:9|/api/plugins/kanban/events?profile=default|grant-2|3')
   expect(mint).toHaveBeenCalledWith(expect.objectContaining({ profile_id: '/home/u/.hermes' }), 'native-http')
   await expect(handler({ connectionId: 'homelab', path: '/events', pluginId: 'kanban' }, 3)).resolves.toBeNull()
   await expect(handler({ path: '/../ws', pluginId: 'kanban' }, 3)).rejects.toThrow('Invalid plugin socket path')

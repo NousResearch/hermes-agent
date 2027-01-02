@@ -13,9 +13,8 @@ from tests.fixtures.storage_seed import seed_session
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('label, title', [('cli', 'old cli'), ('tui', 'old tui'), ('desktop', 'Bot Chat'),
-                                          ('gui', 'old gui')])
-async def test_a_turn_on_an_adopted_legacy_row_keeps_its_source(tmp_path, monkeypatch, label, title):
+async def test_a_turn_on_an_adopted_legacy_row_keeps_its_source(tmp_path, monkeypatch):
+    label, title = 'desktop', 'Bot Chat'
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore

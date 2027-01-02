@@ -6,24 +6,51 @@ Calls go through the adapter's ``_record_delivery_obligation`` / ``_finalize_del
 methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
+import functools
 import logging
+import weakref
 from typing import Any, Awaitable, Callable, Optional
+
+from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
+from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger("gateway.platforms.base")
 
 
 async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_content: str,
-                         send: Callable[[Any, Optional[str]], Awaitable[Any]], *,
+                         send: Callable[[Any, Optional[str], dict[str, Any]], Awaitable[Any]], *,
+                         metadata: Optional[dict[str, Any]] = None,
                          is_ephemeral_response: bool = False) -> "tuple[Any, Any]":
-    """Resolve the CURRENT delivery adapter, record, ``send(delivery_adapter, obligation_id)``, finalize.
-    Returns the send result with the adapter that owns it."""
+    """Use the current delivery adapter and ledger the routing used by the same send. A row saved
+    without a send (``ledger_attempted``) resolves the same routing, or a relay replay of it
+    would have no tenant to send to."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
+    send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
     obligation_id = await adapter._record_delivery_obligation(
-        event, session_key, text_content, delivery_adapter, is_ephemeral_response)
-    result = await send(delivery_adapter, obligation_id)
+        event, session_key, text_content, delivery_adapter, is_ephemeral_response,
+        routing_metadata=send_metadata)
+    result = await send(delivery_adapter, obligation_id, send_metadata)
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
     return result, delivery_adapter
+
+
+async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_content: str,
+                              metadata: dict[str, Any], *, reply_to: Optional[str],
+                              is_ephemeral_response: bool) -> "tuple[Any, Any]":
+    async def _send(delivery_adapter: Any, obligation_id: Optional[str],
+                    send_metadata: dict[str, Any]) -> Any:
+        logger.info("[%s] Sending response (%d chars) to %s", delivery_adapter.name,
+                    len(text_content), event.source.chat_id)
+        if obligation_id is not None:
+            await adapter._release_turn_marker(event)  # the ledger now owns the crash recovery
+        result = await delivery_adapter._send_with_retry(
+            chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=send_metadata)
+        stop_reply_clock(delivery_adapter, event.source.chat_id, result)
+        return result
+
+    return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,
+                                is_ephemeral_response=is_ephemeral_response)
 
 
 async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str, error: str) -> bool:
@@ -32,7 +59,8 @@ async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str
     and a lost send is not silence. False when nothing was saved (ledger off, a refused reply)."""
     saved: list[str] = []
 
-    async def _attempted(_delivery_adapter: Any, obligation_id: Optional[str]) -> Any:
+    async def _attempted(_delivery_adapter: Any, obligation_id: Optional[str],
+                         _metadata: dict[str, Any]) -> Any:
         from gateway.platforms.base import SendResult
         if obligation_id:
             saved.append(obligation_id)
@@ -43,12 +71,32 @@ async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str
     return bool(saved)
 
 
+def reply_is_private(adapter: Any, event: Any) -> bool:
+    """True when *adapter* says *event*'s replies reach only its sender through a lane this process
+    holds (Slack's native slash response_url, ``SlackAdapter.reply_is_private``). The delivery ledger
+    and restart auto-resume deliver through the public lane, so both skip such a turn. An adapter
+    without the hook answers False; a hook that raises answers True for that event (no recovery, the
+    live send and the shutdown loop go on). ``event._reply_private`` (the runner's verdict on the turn
+    a synthetic or chain-opening event stands for) wins over the hook."""
+    override = getattr(event, "_reply_private", None)
+    if isinstance(override, bool):
+        return override
+    try:
+        check = getattr(adapter, "reply_is_private", None)
+        return bool(check is not None and check(event))
+    except Exception:
+        logger.warning("%s.reply_is_private failed; this turn gets no restart recovery",
+                       type(adapter).__name__, exc_info=True)
+        return True
+
+
 async def record_final_obligation(adapter: Any, event: Any, session_key: str, text_content: str,
-                            delivery_adapter: Any, is_ephemeral_response: bool) -> Optional[str]:
+                            delivery_adapter: Any, is_ephemeral_response: bool,
+                            routing_metadata: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Ledger the final response BEFORE the send so a crash before platform ACK redelivers on
     next boot; best-effort, skips slash-command and ephemeral replies. Returns the obligation id
     or None."""
-    if is_ephemeral_response or str(event.text or "").lstrip().startswith(
+    if is_ephemeral_response or reply_is_private(adapter, event) or str(event.text or "").lstrip().startswith(
         ("/", adapter.typed_command_prefix or "!")):
         return None
     try:
@@ -69,7 +117,8 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
             platform=str(getattr(source.platform, "value", source.platform)),
             chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
             content=text_content,
-            adapter_profile=getattr(delivery_adapter, "_owner_profile", None))
+            adapter_profile=getattr(delivery_adapter, "_owner_profile", None),
+            routing_metadata=routing_metadata)
         await asyncio.to_thread(mark_attempting, obligation_id)
         return obligation_id
     except Exception:
@@ -83,15 +132,17 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
     replacement adapter live, trigger another redelivery sweep (the watcher's may have run
     before this failure landed; atomic claiming keeps it idempotent). On any other rejection arm
     the runner's timed redelivery, so the reply goes out once the flood penalty or the retry
-    backoff has passed instead of waiting for the next restart (#91653)."""
+    backoff has passed instead of waiting for the next restart (#91653). A send the platform refused
+    for good is settled: nothing is armed and no sweep picks it up."""
     try:
         from gateway.dead_targets import classify_dead_error
-        from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_failed
+        from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_refused
         if getattr(result, "success", False):
             await asyncio.to_thread(mark_delivered, obligation_id)
             return
         error = str(getattr(result, "error", "") or "")
-        await asyncio.to_thread(mark_failed, obligation_id, error)
+        if await asyncio.to_thread(mark_refused, obligation_id, result, error):
+            return
         if is_reconnect_only(error):
             redeliver = getattr(
                 adapter.gateway_runner, "_redeliver_failed_obligations_for_platform", None)
@@ -106,3 +157,36 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
                          profile=getattr(delivery_adapter, "_owner_profile", None))
     except Exception:
         logger.debug("delivery ledger update failed", exc_info=True)
+
+
+# One release at a time per chat, so a cancelled one only ever gives back its own claim.
+_PEER_LOCKS: weakref.WeakValueDictionary[tuple, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def redeliver_after_peer_wrote(adapter: Any, chat_id: str, text: str) -> None:
+    """Send what the platform refused until *chat_id*'s peer wrote again (``PEER_WAIT_ERROR`` rows), unless its
+    conversation is over: oldest first, until one is not taken. An adapter method: such a platform calls it once
+    per accepted inbound message with its *text*, after storing what the message renewed. A slash command releases
+    nothing: ``/new`` has not ended the conversation yet at that point, so the rows wait for the next message."""
+    from gateway.delivery_ledger import claim_after_peer_wrote
+    runner = adapter.gateway_runner
+    if runner is None or text.lstrip().startswith("/"):
+        return
+    if runner._early_peer_writes is not None:
+        runner._early_peer_writes.append((adapter, chat_id, text))  # the previous process's rows are not this one's yet
+        return
+    store, profile = runner.session_store, getattr(adapter, "_owner_profile", None)
+
+    def still_wanted(session_key: str, held_at: float) -> bool:
+        if store is None or session_key.startswith("cron:"):  # a cron run has no conversation to end
+            return True
+        entry = store.lookup_by_session_key(session_key)
+        if entry is None or entry.created_at.timestamp() > held_at:  # /new since then
+            return False
+        answered, row = store._owned_row(entry.session_id, session_key)
+        return not answered or row is not None  # deleted from another surface
+
+    claim = functools.partial(claim_after_peer_wrote, adapter.platform.value, chat_id, profile=profile, still_wanted=still_wanted)
+    async with _PEER_LOCKS.setdefault((id(runner), adapter.platform.value, profile, str(chat_id)), asyncio.Lock()):
+        while await runner._redeliver_failed_obligations_for_platform(adapter.platform, profile=profile, claim_rows=claim):
+            pass

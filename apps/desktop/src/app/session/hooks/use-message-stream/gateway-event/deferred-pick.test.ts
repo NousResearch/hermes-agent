@@ -5,11 +5,15 @@ import { $currentModel, $currentProvider, setCurrentModelTransient, setCurrentPr
 import { handleDeferredPickEvent } from './deferred-pick'
 import type { GatewayEventContext } from './types'
 
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
+
+const notify = vi.hoisted(() => vi.fn())
 const notifyError = vi.hoisted(() => vi.fn())
 const surfaceModelSwitchConfirm = vi.hoisted(() => vi.fn(async () => true))
 const requestGatewayForAgent = vi.hoisted(() => vi.fn(async () => ({})))
 
-vi.mock('@/store/notifications', async importOriginal => ({ ...(await importOriginal<object>()), notifyError }))
+vi.mock('@/store/notifications', async importOriginal => ({ ...(await importOriginal<object>()), notify, notifyError }))
 vi.mock('@/lib/guarded-model-switch', () => ({ surfaceModelSwitchConfirm }))
 vi.mock('@/store/gateway', async importOriginal => ({ ...(await importOriginal<object>()), requestGatewayForAgent }))
 
@@ -39,6 +43,23 @@ function context(payload: Record<string, unknown>, overrides: Record<string, unk
 
 describe('handleDeferredPickEvent', () => {
   afterEach(() => { vi.clearAllMocks() })
+
+  it.each(['Revoked', undefined])('reconnects the refused provider on a deferred pick with detail %s', detail => {
+    const { ctx } = context({ operation: 'model', status: 'refused', reason: 'provider_reauth_required',
+      detail, field: 'nous', provider: 'openrouter' },
+    { event: { connectionId: 'remote', profile: 'beta', type: 'session.updated' } })
+    handleDeferredPickEvent(ctx)
+    const toast = notify.mock.lastCall?.[0]
+    expect(toast).toMatchObject({ message: detail ?? 'Your session expired. Reconnect to resume.', title: 'Nous Portal sign-in expired' })
+    toast.action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'remote', profile: 'beta' })
+  })
+
+  it('shows the model resolution detail instead of its wire code', () => {
+    handleDeferredPickEvent(context({ operation: 'model', status: 'refused', reason: 'model_resolution_failed',
+      detail: 'Unknown deployment' }).ctx)
+    expect(notify).toHaveBeenCalledWith({ kind: 'error', message: 'Unknown deployment', title: 'Model switch failed' })
+  })
 
   it('shows a refused next-turn pick by name and repaints the committed model', () => {
     setCurrentModelTransient('picked')

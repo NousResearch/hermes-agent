@@ -51,13 +51,37 @@ function proxyToApi(req, res) {
   req.pipe(proxy, { end: true });
 }
 
+// Decoded before the containment check in serveStatic; null for a malformed
+// escape or a NUL byte.
+function requestPath(url) {
+  try {
+    const decoded = decodeURIComponent(url.split('?')[0]);
+    return decoded.includes('\0') ? null : decoded;
+  } catch {
+    return null;
+  }
+}
+
 function serveStatic(req, res) {
-  const urlPath = req.url.split('?')[0];
-  let filePath = path.join(DIST_DIR, urlPath === '/' ? 'index.html' : urlPath);
+  const urlPath = requestPath(req.url);
+  if (urlPath === null) {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    res.end('Bad request');
+    return;
+  }
+  const base = path.resolve(DIST_DIR);
+  let filePath = path.resolve(base, urlPath === '/' ? 'index.html' : '.' + urlPath);
+
+  // Serve only paths that resolve inside the dist dir.
+  if (filePath !== base && !filePath.startsWith(path.join(base, path.sep))) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Forbidden');
+    return;
+  }
 
   // SPA fallback: if file doesn't exist and isn't a static asset, serve index.html
   if (!fs.existsSync(filePath) && !path.extname(filePath)) {
-    filePath = path.join(DIST_DIR, 'index.html');
+    filePath = path.join(base, 'index.html');
   }
 
   const ext = path.extname(filePath);
@@ -84,9 +108,9 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`GitNexus proxy listening on http://localhost:${PORT}`);
-  console.log(`  Web UI: http://localhost:${PORT}/`);
-  console.log(`  API:    http://localhost:${PORT}/api/repos`);
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`GitNexus proxy listening on http://127.0.0.1:${PORT}`);
+  console.log(`  Web UI: http://127.0.0.1:${PORT}/`);
+  console.log(`  API:    http://127.0.0.1:${PORT}/api/repos`);
   console.log(`  Backend: http://127.0.0.1:${API_PORT}`);
 });

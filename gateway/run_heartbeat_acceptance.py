@@ -25,6 +25,17 @@ async def resolve_heartbeat_owner(runner, event, entry):
         tip = await runner._run_in_executor_with_context(compression_tip)
         if tip != resolved:
             return False
+
+    def paused():  # since it was queued: by its user, or because the chat no longer fits its model
+        from hermes_cli.heartbeat import load_heartbeat
+        state = load_heartbeat(resolved)
+        return state is not None and state.status == "paused"
+
+    from gateway.run_loop_acceptance import LOOP_TICK_METADATA, loop_tick_id
+    # A quiet /loop run is marked like a heartbeat but answers to its own claim (an empty one for a slash command).
+    is_loop_run = loop_tick_id(event) is not None or LOOP_TICK_METADATA in (getattr(event, "metadata", None) or {})
+    if not is_loop_run and await runner._run_in_executor_with_context(paused):
+        return False
     # Keep a value, not the mutable routing entry: preparation and hooks can yield
     # to /new or /stop before the agent runner starts.
     event._heartbeat_resolved_session_id = resolved
@@ -47,8 +58,26 @@ def settle_heartbeat_attempt(event, manager):
             logger.warning("Failed to refund unexecuted heartbeat", exc_info=True)
 
 
-async def admit_heartbeat(runner, adapter, source, session_id, route):
-    """Coalesce overdue ticks behind the canonical FIFO, not an adapter-local slot."""
+def _route_has_no_committed_input(authority, source, route):
+    """A messaging route whose chat has committed no human input yet (only slash commands, which
+    are not admissions): an automation admission has no provenance to borrow there and is refused
+    ``not_found``. A LOCAL or detached route needs none (it rides ``local_automation_v1``)."""
+    from gateway.config import Platform
+    from gateway.session_automation import wake_route_envelope
+    from gateway.session_detached import detached_route_of, route_entry
+    if source.platform == Platform.LOCAL or detached_route_of(source):
+        return False
+    entry = route_entry(authority, route)
+    return entry is not None and wake_route_envelope(authority, entry) is None
+
+
+async def admit_heartbeat(runner, adapter, source, session_id, route) -> bool:
+    """Coalesce overdue ticks behind the canonical FIFO, not an adapter-local slot.
+
+    ``False`` only when the route holds no committed human input yet
+    (``_route_has_no_committed_input``): the authority cannot take the tick and the caller runs the
+    tick through the adapter, as ``admit_route_wake``'s callers do for a /loop tick; that turn's
+    admission commits the provenance every later tick borrows."""
     import json
     from gateway.platforms.event import MessageEvent
     from hermes_cli.heartbeat import HeartbeatManager
@@ -58,7 +87,7 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
     from gateway.session_persistence import authority_persistence
     authority = active_authority(runner)
     if authority is None:
-        return
+        return True  # a profile this runtime no longer serves: nobody runs the tick
     if (store := authority_persistence(authority)) is None:
         raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
     # Admissions live on the route's logical owner (the compression root), not its transcript tip;
@@ -66,11 +95,16 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
     pending = store.admissions.list(session_id=authority.logical_owner(session_id))
     if any(row.payload.get('native_text_v1', {}).get('automation', {}).get('heartbeat')
            or row.payload.get('local_automation_v1', {}).get('heartbeat') for row in pending):
-        return
+        return True
     manager = HeartbeatManager(session_id)
+    state = manager.state
+    if state is None or not state.is_due():
+        return True
+    if _route_has_no_committed_input(authority, source, route):
+        return False
     prompt = manager.due_prompt()
     if prompt is None:
-        return
+        return True
     state = manager.state
     identity = json.dumps(['heartbeat', session_id, state.created_at, state.fire_count], separators=(',', ':'))
     event = MessageEvent(text=prompt, source=source, internal=True, message_id=identity,
@@ -83,3 +117,4 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
         if getattr(event, '_gateway_accepted', False) is not True:
             manager.abandon_fire()
         raise
+    return True

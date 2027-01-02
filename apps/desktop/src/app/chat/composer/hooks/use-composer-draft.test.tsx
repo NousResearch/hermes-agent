@@ -14,15 +14,18 @@ import {
   dismissRestoredDraftNotice,
   mainComposerScope,
   NEW_SESSION_DRAFT_KEY,
+  requestComposerDraftSync,
   rotateFreshDraftKey,
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { useComposerActions } from '../../hooks/use-composer-actions'
 import type { QueueEditState } from '../composer-utils'
-import { type ComposerTarget, getActiveComposer, markActiveComposer } from '../focus'
+import { type ComposerTarget, getActiveComposer, markActiveComposer, requestComposerSetDraft } from '../focus'
+import { forgetLandedWords, holdsLandedWords } from '../land-dictation'
 import { caretOffsetInEditor, composerPlainText } from '../rich-editor'
 import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
@@ -86,6 +89,52 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     vi.unstubAllGlobals()
     $connection.set(null)
+  })
+
+  it('declines a Library draft flush while the composer holds a queue edit, without disturbing another draft', () => {
+    const queueEditRef: { current: QueueEditState | null } = { current: null }
+
+    function EditingComposer() {
+      useComposerDraft({
+        activeQueueSessionKey: 'session-A',
+        focusKey: null,
+        inputDisabled: false,
+        queueEditRef,
+        sessionId: 'session-A'
+      })
+
+      return null
+    }
+
+    stashSessionDraft('session-A', 'normal draft', [])
+    render(<EditingComposer />)
+    queueEditRef.current = { attachments: [], draft: 'normal draft', entryId: 'queued', sessionKey: 'session-A' }
+    expect(requestComposerDraftSync('flush', 'main', 'session-A')).toBe(false)
+    expect(requestComposerDraftSync('flush', 'main', 'session-B')).toBe(true)
+    expect(takeSessionDraft('session-A').text).toBe('normal draft')
+    queueEditRef.current = null
+    expect(requestComposerDraftSync('flush', 'main', 'session-A')).toBe(true)
+  })
+
+  it("a plugin's setDraft counts as words nobody typed, and emptying the draft does not", async () => {
+    function Composer() {
+      const { editorRef } = useComposerDraft({
+        activeQueueSessionKey: 'session-A',
+        focusKey: null,
+        inputDisabled: false,
+        queueEditRef: { current: null },
+        sessionId: 'session-A'
+      })
+
+      return <div contentEditable ref={editorRef} suppressContentEditableWarning />
+    }
+
+    render(<Composer />)
+    await act(async () => expect(await requestComposerSetDraft(['session-A'], '')).toBe(true))
+    expect(holdsLandedWords('session-A', 'Restart Hermes')).toBe(false)
+    await act(async () => expect(await requestComposerSetDraft(['session-A'], 'Restart Hermes')).toBe(true))
+    expect(holdsLandedWords('session-A', 'Restart Hermes')).toBe(true)
+    forgetLandedWords('session-A')
   })
 
   it('clears the outgoing session attachments by the layout phase right after switching sessions', () => {
@@ -379,6 +428,33 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     clearSessionDraft(key)
   })
 
+  it('keeps a late clipboard reply out of the next draft when pastes finish in reverse order', async () => {
+    let finishFirst!: (path: string) => void
+    const first = new Promise<string>(resolve => {
+      finishFirst = resolve
+    })
+    Object.assign(window, {
+      hermesDesktop: {
+        saveClipboardImage: vi.fn().mockReturnValueOnce(first).mockResolvedValue('B.png'),
+        readFileDataUrl: async () => ''
+      }
+    })
+    let actions!: ReturnType<typeof useComposerActions>
+    function Chat({ id }: { id: string }) {
+      actions = useComposerActions({ activeSessionId: null, currentCwd: '', requestGateway: vi.fn() })
+      return <ProbeHarness activeQueueSessionKey={id} onLayoutSnapshot={() => undefined} sessionId={id} />
+    }
+    const { rerender } = render(<Chat id="session-A" />)
+    const pending = actions.pasteClipboardImage()
+    rerender(<Chat id="session-B" />)
+    await act(async () => {
+      await actions.pasteClipboardImage()
+      finishFirst('A.png')
+      await pending
+    })
+    expect(mainComposerScope.$attachments.get().map(item => item.path)).toEqual(['B.png'])
+  })
+
   it('applies a delayed image preview when it resolves while its attachment draft is inactive', async () => {
     const fullResolution =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+GkZcAAAAASUVORK5CYII='
@@ -640,23 +716,23 @@ describe('useComposerDraft — a closing composer hands the focus-bus key back',
     const { unmount } = renderScoped('tile:abc')
 
     // Mounting claims the bus for this tile — the leak precondition.
-    expect(getActiveComposer()).toBe('tile:abc')
+    expect(getActiveComposer('focus')).toBe('tile:abc')
 
     unmount()
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 
   it('leaves the key alone when another composer claimed it before this one unmounted', () => {
     const { unmount } = renderScoped('tile:abc')
-    expect(getActiveComposer()).toBe('tile:abc')
+    expect(getActiveComposer('focus')).toBe('tile:abc')
 
     // The user clicks into a second tile, which claims the bus.
     markActiveComposer('tile:other')
 
     unmount()
 
-    expect(getActiveComposer()).toBe('tile:other')
+    expect(getActiveComposer('focus')).toBe('tile:other')
   })
 })
 
@@ -684,16 +760,10 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
     )
   }
 
-  it('does not claim the focus bus when the composer mounts inside a hidden pane', () => {
-    renderScopedHidden('tile:bg', true)
-
-    expect(getActiveComposer()).toBe('main')
-  })
-
   it('still claims the bus when the same composer becomes visible', () => {
     const { rerender } = renderScopedHidden('tile:fg', true)
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     rerender(
       <PaneVisibleContext.Provider value={true}>
@@ -707,10 +777,10 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
       </PaneVisibleContext.Provider>
     )
 
-    expect(getActiveComposer()).toBe('tile:fg')
+    expect(getActiveComposer('focus')).toBe('tile:fg')
   })
 
-  it('preserves session-tab focus through mount and activation while allowing an explicit composer focus request', () => {
+  it.each(['tab', 'button', 'textbox'] as const)('preserves %s focus through mount and activation while allowing an explicit composer focus request', role => {
     let focusInput!: () => void
 
     function Draft({ focusKey }: { focusKey: string }) {
@@ -726,27 +796,51 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
 
       return (
         <>
-          <div ref={element => element?.focus()} role="tab" tabIndex={0}>
-            Session tab
-          </div>
-          <div contentEditable data-slot="composer-rich-input" ref={draft.editorRef} role="textbox" tabIndex={0} />
+          <div aria-label="Other control" ref={element => element?.focus()} role={role} tabIndex={0}>Other control</div>
+          <div aria-label="Composer" contentEditable data-slot="composer-rich-input" ref={draft.editorRef} role="textbox" tabIndex={0} />
         </>
       )
     }
 
     const { getByRole, rerender } = render(<Draft focusKey="first" />)
-    const tab = getByRole('tab')
+    const tab = getByRole(role, { name: 'Other control' })
     expect(globalThis.document.activeElement).toBe(tab)
     rerender(<Draft focusKey="second" />)
     expect(globalThis.document.activeElement).toBe(tab)
     act(() => focusInput())
-    expect(globalThis.document.activeElement).toBe(getByRole('textbox'))
+    expect(globalThis.document.activeElement).toBe(getByRole('textbox', { name: 'Composer' }))
   })
 
-  it('claims the bus on mount when visible', () => {
-    renderScopedHidden('tile:vis', false)
+  // Main (classic) keeps only a focused tab header: revealing a session from a sidebar button
+  // moves the caret into the composer.
+  it.each([
+    ['tab', 'Other control'],
+    ['button', 'Composer']
+  ] as const)('in classic, a focused %s leaves focus on %s when a session is revealed', (role, focused) => {
+    $shellChoice.set(false)
 
-    expect(getActiveComposer()).toBe('tile:vis')
+    function Draft({ focusKey }: { focusKey: string }) {
+      const draft = useComposerDraft({
+        activeQueueSessionKey: 'keyboard-focus',
+        focusKey,
+        inputDisabled: false,
+        queueEditRef: { current: null },
+        sessionId: 'keyboard-focus'
+      })
+
+      return (
+        <>
+          <div aria-label="Other control" ref={element => element?.focus()} role={role} tabIndex={0}>Other control</div>
+          <div aria-label="Composer" contentEditable data-slot="composer-rich-input" ref={draft.editorRef} role="textbox" tabIndex={0} />
+        </>
+      )
+    }
+
+    const { getByLabelText, rerender } = render(<Draft focusKey="first" />)
+    getByLabelText('Other control').focus()
+    rerender(<Draft focusKey="second" />)
+    expect(globalThis.document.activeElement).toBe(getByLabelText(focused))
+    $shellChoice.set(null)
   })
 
   function renderHiddenDraftHarness() {
@@ -925,11 +1019,21 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
     expect(globalThis.document.activeElement).toBe(draft.editorRef.current)
   })
 
+  it('restores a switched chat draft on touch without moving selection into the unfocused composer', () => {
+    stashSessionDraft('touch-clear', 'saved draft', [])
+    const { rerender } = render(<TouchDraft sessionId="touch-focus" />)
+    window.getSelection()?.removeAllRanges()
+    rerender(<TouchDraft sessionId="touch-clear" />)
+
+    expect(draft.editorRef.current?.textContent).toBe('saved draft')
+    expect(draft.editorRef.current?.contains(window.getSelection()?.anchorNode ?? null)).toBe(false)
+  })
+
   // iOS treats a selection placed in a contenteditable during a tap as focus,
   // so clearing after Send must not put the caret back into a blurred editor.
   it('on touch, clears a sent draft without re-entering an editor whose keyboard was put away', () => {
     render(<TouchDraft sessionId="touch-clear" />)
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
     window.getSelection()?.removeAllRanges()
 
     act(() => draft.clearDraft())
@@ -938,5 +1042,64 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
     act(() => draft.focusInput())
     act(() => draft.clearDraft())
     expect(draft.editorRef.current?.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
+  })
+})
+
+describe('useComposerDraft — empty-to-empty switch skips redundant DOM/selection churn', () => {
+  let draft!: ReturnType<typeof useComposerDraft>
+
+  function DesktopDraft({ sessionId }: { sessionId: string }) {
+    draft = useComposerDraft({
+      activeQueueSessionKey: sessionId,
+      focusKey: null,
+      inputDisabled: false,
+      queueEditRef: { current: null },
+      sessionId
+    })
+
+    return <div contentEditable data-slot="composer-rich-input" ref={draft.editorRef} tabIndex={0} />
+  }
+
+  afterEach(() => {
+    cleanup()
+    clearSessionDraft('empty-A')
+    clearSessionDraft('empty-B')
+    clearSessionDraft('draft-C')
+    vi.restoreAllMocks()
+  })
+
+  it('does not touch window.getSelection or replaceChildren when switching between empty sessions', () => {
+    const { rerender } = render(<DesktopDraft sessionId="empty-A" />)
+    const editor = draft.editorRef.current!
+    expect('empty' in editor.dataset).toBe(true)
+    expect(editor.childNodes.length).toBe(0)
+
+    const selection = window.getSelection()!
+    const removeSpy = vi.spyOn(selection, 'removeAllRanges')
+    const addSpy = vi.spyOn(selection, 'addRange')
+    const replaceSpy = vi.spyOn(editor, 'replaceChildren')
+
+    act(() => {
+      rerender(<DesktopDraft sessionId="empty-B" />)
+    })
+
+    expect(removeSpy).not.toHaveBeenCalled()
+    expect(addSpy).not.toHaveBeenCalled()
+    expect(replaceSpy).not.toHaveBeenCalled()
+
+    // Still repaints and updates the caret when loading a non-empty draft or forcing a reload.
+    stashSessionDraft('draft-C', 'hello', [])
+    act(() => {
+      rerender(<DesktopDraft sessionId="draft-C" />)
+    })
+    expect(composerPlainText(editor)).toBe('hello')
+    expect(replaceSpy).toHaveBeenCalled()
+
+    // And still repaints when switching back from a non-empty draft to an empty session.
+    act(() => {
+      rerender(<DesktopDraft sessionId="empty-A" />)
+    })
+    expect(composerPlainText(editor)).toBe('')
+    expect('empty' in editor.dataset).toBe(true)
   })
 })

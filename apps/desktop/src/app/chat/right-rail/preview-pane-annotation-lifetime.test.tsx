@@ -22,6 +22,7 @@ async function setup() {
   const leases = new Set<number>()
   let token = 0
   let waits = 0
+  const marks: string[] = []
   const capture = vi.fn(() => captured.promise)
   const rendered = render(
     <PreviewPane
@@ -32,6 +33,10 @@ async function setup() {
   Object.assign(webview, {
     getWebContentsId: () => 42,
     executeJavaScript: async (code: string) => {
+      if (code.includes('.showPins(')) {
+        marks.push(code)
+      }
+
       if (code.includes('.wait()')) {
         waits++
 
@@ -51,13 +56,14 @@ async function setup() {
     endPreviewGuestActivity: async held => {
       leases.delete(held)
     },
-    executePreviewGuestScript: async () => undefined,
+    // The overlay's word that the page is covered for the picture.
+    executePreviewGuestScript: async () => true,
     capturePreview: capture
   }
   fireEvent.click(rendered.getByRole('button', { name: 'Annotate' }))
   await waitFor(() => expect(waits).toBe(1))
 
-  return { captured, capture, leases, pick, rendered, webview }
+  return { captured, capture, leases, marks, pick, rendered, webview }
 }
 
 function setupGuestDocument() {
@@ -119,6 +125,44 @@ describe('annotation document lifetime', () => {
     expect(fixture.leases.size).toBe(0)
   })
 
+  it('draws the marks again when the page moves to another address without loading', async () => {
+    const { captured, marks, pick, rendered, webview } = await setup()
+    let url = 'https://example.com/one'
+    Object.assign(webview, { getURL: () => url })
+    await act(async () => pick.resolve(area))
+    await act(async () => captured.resolve('data:image/png;base64,AA=='))
+    const form = await rendered.findByRole('form', { name: 'Comment 1' })
+    await act(async () => void fireEvent.submit(form))
+    expect(marks.at(-1)).toContain('"number":1')
+
+    const go = (to: string) => {
+      url = to
+
+      return act(async () => void webview.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { url })))
+    }
+
+    await go('https://example.com/two')
+    expect(marks.at(-1)).toContain('showPins([], false, true)')
+    await go('https://example.com/one')
+    expect(marks.at(-1)).toContain('"number":1')
+  })
+
+  it('hands the page the draft for its mark also when the address changed since the pick', async () => {
+    const { captured, marks, pick, rendered, webview } = await setup()
+    let url = 'https://example.com/page#one'
+    Object.assign(webview, { getURL: () => url })
+    await act(async () => pick.resolve(area))
+    await act(async () => captured.resolve('data:image/png;base64,AA=='))
+    const form = await rendered.findByRole('form', { name: 'Comment 1' })
+    url = 'https://example.com/page#two'
+    await act(async () => void webview.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { url })))
+    expect(marks.at(-1)).toContain('[], true, false)')
+    await act(async () => void fireEvent.submit(form))
+
+    expect(marks.at(-1)).toContain('"number":1')
+    expect(marks.at(-1)).toContain('], false, false)')
+  })
+
   it.each(['document-commit', 'conversation-change'])(
     'releases a pending crop and rejects its late draft on %s',
     async kind => {
@@ -150,7 +194,7 @@ describe('annotation document lifetime', () => {
         if (kind === 'document-commit') {
           fixture.webview.dispatchEvent(Object.assign(new Event('did-navigate'), { url: 'https://example.com/next' }))
         } else if (kind === 'stop') {
-          fireEvent.click(fixture.rendered.getByRole('button', { name: 'Stop annotating' }))
+          fireEvent.click(fixture.rendered.getAllByRole('button', { name: 'Stop annotating' })[0])
         } else if (kind === 'conversation-change') {
           $selectedStoredSessionId.set('another-conversation')
         } else {
@@ -171,7 +215,7 @@ describe('annotation document lifetime', () => {
     const finishInstall = delayed === 'install' ? fixture.holdNextScript() : undefined
     fireEvent.click(fixture.rendered.getByRole('button', { name: 'Annotate' }))
     const finishCleanup = delayed === 'cleanup' ? fixture.holdNextScript() : undefined
-    fireEvent.click(fixture.rendered.getByRole('button', { name: 'Stop annotating' }))
+    fireEvent.click(fixture.rendered.getAllByRole('button', { name: 'Stop annotating' })[0])
     fireEvent.click(fixture.rendered.getByRole('button', { name: 'Annotate' }))
     await finishInstall?.()
     await finishCleanup?.()

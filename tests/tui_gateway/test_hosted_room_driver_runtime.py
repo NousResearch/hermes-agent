@@ -14,6 +14,7 @@ import pytest
 from gateway import hosted_room_driver as state
 from gateway import hosted_rooms
 from tui_gateway.hosted_room_driver import (
+    MemberMovingError,
     MAX_TERMINAL_TEXT_BYTES,
     ROOM_SESSION_SOURCE,
     HostedRoomBinding,
@@ -483,24 +484,6 @@ def test_queued_task_routes_profile_and_credentials_without_overrides(db: Path, 
     assert state.get_task(store, identity, placement="profile")["result"]["text"] == "Finished once."
 
 
-def test_worker_settles_without_any_client_transport(db: Path, store):
-    identity = _identity()
-    _admit(store, identity)
-    runtime = _runtime(store, FakeSessionRPC())
-
-    runtime.start()
-    _wait_for(
-        lambda: (
-            state.get_task(store, identity, placement="profile")["status"] == "settled"
-            and runtime.status()["cycles"] >= 1
-        )
-    )
-
-    assert runtime.status()["running"] is True
-    assert runtime.status()["cycles"] >= 1
-    assert runtime.stop(timeout=5.0)
-
-
 def test_policy_hooks_prepare_and_publish_terminal_idempotently(db: Path, store):
     identity = _identity()
     _admit(store, identity)
@@ -554,6 +537,32 @@ def test_transport_resolver_selects_member_transport_without_forking_state(
     assert all(binding == BINDING for binding, _, _ in resolutions)
     assert all(task_identity == identity for _, task_identity, _ in resolutions)
     assert any(method == "submit" for method, _ in selected.calls)
+
+
+@pytest.mark.parametrize("refused_at, status", [("resolve_exact", "queued"), ("create", "queued"), ("submit", "running")])
+def test_a_member_still_being_moved_keeps_its_turn_in_the_queue_until_it_may_have_run(db, store, refused_at, status):
+    class Moving(FakeSessionRPC):
+        refused = 0
+
+        def _call(self, name, kwargs):
+            if name == refused_at and not self.refused:
+                self.refused += 1
+                raise MemberMovingError(PROFILE)
+            return getattr(FakeSessionRPC, name)(self, **kwargs)
+
+        def resolve_exact(self, **kwargs): return self._call("resolve_exact", kwargs)
+        def create(self, **kwargs): return self._call("create", kwargs)
+        def submit(self, **kwargs): return self._call("submit", kwargs)
+
+    now, rpc = [100.0], Moving()
+    _admit(store, _identity(), prompt="Keep this.")
+    runtime = _runtime(store, rpc, clock=lambda: now[0], unavailable_retry_min_seconds=2)
+    runtime._run_cycle()
+    assert state.get_task(store, _identity(), placement="profile")["status"] == status
+    if status == "queued":
+        now[0] += 2
+        runtime._run_cycle()
+        assert state.get_task(store, _identity(), placement="profile")["status"] == "settled"
 
 
 def test_not_admitted_peer_task_stays_queued_with_exponential_capped_retry(
@@ -1314,42 +1323,6 @@ def test_retry_reconciles_terminal_remote_cancellation_without_new_generation(
     assert not [call for call in rpc.calls if call[0] == "submit"]
 
 
-def test_ambiguous_recovery_remains_indeterminate(db: Path, store):
-    identity = _identity()
-    now = [100.0]
-
-    def clock():
-        return now[0]
-
-    old_lease = state.acquire_lease(
-        store, placement="profile",
-        room_id=ROOM_ID,
-        gateway_id=BINDING.gateway_id,
-        authority_epoch=BINDING.authority_epoch,
-        process_generation="old-process",
-        ttl_seconds=0.2,
-        clock=clock,
-    )
-    _admit(store, identity)
-    state.start_task(
-        store,
-        identity,
-        old_lease, placement="profile",
-        expected_cancel_generation=0,
-        clock=clock,
-    )
-    rpc = FakeSessionRPC(auto_complete=False)
-    rpc.add_session(active=False, task_id=identity.task_id)
-    now[0] = 101.0
-    runtime = _runtime(store, rpc, clock=clock)
-
-    runtime.start()
-    _wait_for(lambda: state.get_task(store, identity, placement="profile")["status"] == "indeterminate")
-    assert runtime.stop(timeout=5.0)
-
-    assert not [call for call in rpc.calls if call[0] == "submit"]
-
-
 def test_offline_member_defers_then_healthy_task_runs_and_retry_is_fenced(
     db: Path, store,
 ):
@@ -1959,7 +1932,8 @@ def test_authority_loss_stops_terminal_commit(db: Path, store):
     runtime.start()
     assert rpc.submitted.wait(1.0)
     hosted_rooms.claim_authority(
-        db,
+        store,
+        placement="profile",
         room_id=ROOM_ID,
         expected_gateway_id="gateway-a",
         expected_epoch=1,

@@ -186,7 +186,8 @@ export const isAttachmentRef = (ref: string): boolean => /^@(?:file|folder):/.te
  * mid-prose stays where the user put it.
  */
 export function splitLeadingAttachmentRefs(text: string): { refs: string[]; text: string } {
-  const lines = text.split('\n')
+  // An image-ref line lifted off the top first leaves its blank separator behind.
+  const lines = text.trimStart().split('\n')
   const refs: string[] = []
 
   while (lines.length && isAttachmentRef(lines[0]) && REFERENCE_LINE_RE.test(lines[0].trimEnd())) {
@@ -220,4 +221,41 @@ export function unwrapReferenceValue(raw: string): string {
   const value = unquoteReferenceValue(raw)
 
   return value === raw ? value.replace(/[,.;!?]+$/, '') : value
+}
+
+// Webapp uploads are staged as `web-<16 hex chars>-<sanitized original name>`;
+// file.attach preserves that staged basename when it copies into attachments/.
+const STAGED_UPLOAD_RE = /[\\/](?:attachments|uploads)[\\/]web-[0-9a-f]{16}-([^\\/]+)$/
+
+/** The last part of a POSIX or Windows path, without the staging prefix of an upload. */
+export function referenceFileName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '')
+
+  return STAGED_UPLOAD_RE.exec(trimmed)?.[1] ?? (trimmed.split(/[\\/]/).pop() || path)
+}
+
+// A quoted value may lose its closing quote to a length cut: then it runs to the end of the text.
+const LEADING_PATH_REF_RE =
+  /^\s*@(?:file|folder|image|line):(?:([`"'])(.+?)(?:\1(?::\d+(?:-\d+)?)?[,.;!?]*|$)|(\S+))/
+
+/**
+ * A chat's label without the file references its first message opens with; their
+ * names when nothing else was typed. Display only. Twin of the gateway's
+ * `session_rules/reference_labels.py`, for the row shown before the gateway
+ * answers and for gateways that still send the raw path.
+ */
+export function labelWithoutLeadingRefs(text: string): string {
+  const names: string[] = []
+  let rest = text
+
+  for (let found = LEADING_PATH_REF_RE.exec(rest); found; found = LEADING_PATH_REF_RE.exec(rest)) {
+    names.push(referenceFileName(found[2] ?? unwrapReferenceValue(found[3])))
+    rest = rest.slice(found[0].length)
+  }
+
+  if (!names.length) {
+    return text
+  }
+
+  return /[\p{L}\p{N}]/u.test(rest) ? rest.trimStart() : names.join(', ')
 }

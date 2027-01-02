@@ -17,8 +17,8 @@ async def probe(peer, creator):
     from websockets.asyncio.client import connect
     from gateway.run import GatewayRunner
     from gateway.run_bootstrap import _start_gateway_start_control_socket
-    from gateway.run_runtime import (initialize_gateway_runtime, start_gateway_runtime_api,
-                                     publish_gateway_runtime_ready)
+    from gateway.run_runtime import initialize_gateway_runtime, publish_gateway_runtime_ready
+    from gateway.run_runtime_listener import start_gateway_runtime_api
     from gateway.runtime_ownership import process_ownership
     from hermes_cli import web_server
     from hermes_cli.dashboard_auth import register_provider, clear_providers
@@ -71,8 +71,10 @@ async def probe(peer, creator):
 
         async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
             assert (await client.post('/api/auth/ws-ticket')).status_code == 401
-            # Walk real login, PKCE callback, cookie verification, then ticket mint.
-            login = await client.get('/auth/login', params={'provider': 'stub'})
+            # Walk real login, PKCE callback, cookie verification, then ticket mint. The browser
+            # addressed the public host; the proxy routing it here forwards that host.
+            login = await client.get('/auth/login', params={'provider': 'stub'},
+                                     headers={'X-Forwarded-Host': 'gateway.example.test'})
             assert login.status_code == 302, login.text
             from urllib.parse import urlsplit
             callback_url = urlsplit(login.headers['location'])
@@ -165,10 +167,15 @@ async def probe(peer, creator):
                        for request in peer.requests]
             assert systems[0] == systems[1], 'operator handoff changed frozen system policy'
             assert 'local_operator_v1' not in json.dumps(peer.requests)
-            replay = await rpc(viewer, 'session.events.since', session_id=sid,
-                               replay_epoch=initial['replay_epoch'], last_sequence=initial['last_sequence'])
-            assert not replay['snapshot_required'], replay
-            assert len([event for event in replay['events'] if event['type'] == 'message.complete']) == 2
+            async def both_completions():
+                # A settlement commits before its completion frame is published (a WAL checkpoint may run between).
+                replay = await rpc(viewer, 'session.events.since', session_id=sid,
+                                   replay_epoch=initial['replay_epoch'], last_sequence=initial['last_sequence'])
+                assert not replay['snapshot_required'], replay
+                completions = [event for event in replay['events'] if event['type'] == 'message.complete']
+                assert len(completions) <= 2, completions
+                return replay if len(completions) == 2 else None
+            replay = await async_wait_until(both_completions, timeout=15, what='both completion frames')
             snapshot = await rpc(viewer, 'session.resume', session_id=sid)
             assert snapshot['stored_session_id'] == sid
             assert 'LOCAL_ACK_WS_SHARED' in json.dumps(snapshot['messages'])

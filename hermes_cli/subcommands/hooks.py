@@ -39,7 +39,7 @@ def build_hooks_parser(subparsers, *, cmd_hooks: Callable) -> None:
 
     hooks_subparsers.add_parser(
         "doctor",
-        help="Check each configured hook: exec bit, allowlist, mtime drift, "
+        help="Check each configured hook: exec bit, allowlist, script changed since approval, "
             "JSON validity, and synthetic run timing")
 
     hooks_parser.set_defaults(func=cmd_hooks)

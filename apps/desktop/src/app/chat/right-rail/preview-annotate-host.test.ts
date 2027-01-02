@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
 import { ANNOTATE_CROP_PAD, annotateInPage, type AnnotateInPage } from '@/lib/preview-annotate'
@@ -6,8 +7,8 @@ import { deferred } from '@/test/deferred'
 import {
   bindPreviewExecuteJavaScript,
   captureAnnotateCrop,
-  overlayInstallScript,
   type PreviewAnnotateGuest,
+  syncAnnotatePins,
   waitAnnotateEvent
 } from './preview-annotate-host'
 import { withPreviewGuestActivity } from './preview-drive-channels'
@@ -20,15 +21,6 @@ function withoutScheduling<T>(
 }
 
 describe('preview annotate host', () => {
-  it('does not evaluate guest template interpolations while wrapping the overlay source', () => {
-    const snippet = '${rect.height}'
-    const source = '(function(){return `' + snippet + '`})(document)'
-    const script = overlayInstallScript(source)
-
-    expect(script).toContain(snippet)
-    expect(() => overlayInstallScript(source)).not.toThrow()
-  })
-
   it('calls executeJavaScript as a method so Electron can read this.getWebContentsId', async () => {
     const webview = {
       executeJavaScript(this: { getWebContentsId: () => number }, code: string) {
@@ -43,11 +35,52 @@ describe('preview annotate host', () => {
     await expect(bindPreviewExecuteJavaScript(webview)('1+1')).resolves.toBe(2)
   })
 
+  it('never hands on a pick without a place, or something that is no event', async () => {
+    const answers: unknown[] = [{ type: 'pick-area' }, { rect: { height: 1, width: 1, x: 1 }, type: 'reposition' }, { __zone_symbol__state: null }, null]
+    const guest = { executeJavaScript: async () => answers.shift(), withActivity: withoutScheduling }
+
+    expect(await waitAnnotateEvent(guest)).toEqual({ type: 'lost' })
+    expect(await waitAnnotateEvent(guest)).toEqual({ type: 'lost' })
+    expect(await waitAnnotateEvent(guest)).toEqual({ failed: true, type: 'end' })
+    expect(await waitAnnotateEvent(guest)).toEqual({ failed: true, type: 'end' })
+  })
+
+  it('tells a page nothing of the comments left on another, also when that takes over meanwhile', async () => {
+    const run = vi.fn(async (_code: string) => undefined)
+    const rect = { height: 1, width: 1, x: 1, y: 1 }
+    const identity = { css: {}, html: '<b>Pay</b>', selector: '#pay', tag: 'b', text: 'Pay 90 euros' }
+    const pin = { identity, imageDataUrl: '', kind: 'element' as const, note: 'my note', pageTitle: 'Bank', rect }
+
+    const pins = [
+      { ...pin, id: 'a', number: 1, pageUrl: 'http://site.test/one#part' },
+      { ...pin, id: 'b', number: 2, pageUrl: 'http://bank.test/two', identity: { ...identity, text: 'Other' } }
+    ]
+
+    await syncAnnotatePins({ executeJavaScript: run, withActivity: withoutScheduling }, pins, 'http://site.test/one')
+    const code = run.mock.calls[0][0]
+    expect(code).toContain('Pay 90 euros')
+    expect(code).not.toMatch(/bank|Other|my note/i)
+
+    const showPins = vi.fn()
+
+    const at = (href: string) =>
+      new Function('window', code)({ __hermesAnnotate: { showPins }, location: new URL(href) })
+
+    at('http://evil.test/one')
+    expect(showPins).not.toHaveBeenCalled()
+    at('http://site.test/one#elsewhere')
+    expect(showPins).toHaveBeenCalledWith([expect.objectContaining({ number: 1, selector: '#pay' })], false, true)
+
+    // A site that has none of them hears only that there are some.
+    await syncAnnotatePins({ executeJavaScript: run, withActivity: withoutScheduling }, pins, 'http://evil.test/')
+    expect(run.mock.calls[1][0]).not.toMatch(/bank|pay|Other|my note|site\.test/i)
+  })
+
   it('pads the element crop before capture', async () => {
     const capture = vi.fn(async (_rect: unknown, _signal?: AbortSignal) => 'data:image/png;base64,AA==')
 
     await captureAnnotateCrop(
-      { capture, executeJavaScript: vi.fn(), withActivity: withoutScheduling },
+      { capture, executeJavaScript: vi.fn(async () => true), withActivity: withoutScheduling },
       { height: 16, width: 40, x: 10, y: 20 }
     )
 
@@ -59,57 +92,21 @@ describe('preview annotate host', () => {
     })
   })
 
-  it('brackets the shot so the crop is taken with only this comment marked', async () => {
-    const order: string[] = []
-
-    const executeJavaScript = vi.fn(async (code: string) => {
-      order.push(code.includes('beginCapture') ? 'begin' : 'end')
-
-      return true
-    })
-
-    const capture = vi.fn(async () => {
-      order.push('capture')
-
-      return 'data:image/png;base64,AA=='
-    })
-
-    await captureAnnotateCrop(
-      { capture, executeJavaScript, withActivity: withoutScheduling },
-      { height: 16, width: 40, x: 10, y: 20 }
-    )
-
-    expect(order).toEqual(['begin', 'capture', 'end'])
-  })
-
-  it('restores saved pins even when the capture fails', async () => {
-    const executeJavaScript = vi.fn(async (code: string) => {
-      void code
-
-      return true
-    })
-
-    const capture = vi.fn(async () => {
-      throw new Error('capture exploded')
-    })
-
-    await expect(
-      captureAnnotateCrop(
-        { capture, executeJavaScript, withActivity: withoutScheduling },
-        { height: 16, width: 40, x: 10, y: 20 }
-      )
-    ).rejects.toThrow('capture exploded')
-
-    expect(executeJavaScript.mock.calls.some(([code]) => String(code).includes('endCapture'))).toBe(true)
-  })
-
-  it('still captures when the overlay cannot be reached', async () => {
+  it.each([
+    ['the overlay cannot be reached', new Error('guest is gone'), true, 0],
+    ['the page was not covered', false, true, 0],
+    ['something moved while the picture was taken', true, false, 1],
+    ['the end cannot be confirmed', true, new Error('guest is gone'), 1]
+  ])('gives no picture when %s', async (_when, begin, end, taken) => {
     const capture = vi.fn(async () => 'data:image/png;base64,AA==')
-
     const executeJavaScript = vi.fn(async (code: string) => {
-      void code
+      const answer = code.includes('beginCapture') ? begin : end
 
-      throw new Error('guest is gone')
+      if (answer instanceof Error) {
+        throw answer
+      }
+
+      return answer
     })
 
     await expect(
@@ -117,7 +114,9 @@ describe('preview annotate host', () => {
         { capture, executeJavaScript, withActivity: withoutScheduling },
         { height: 16, width: 40, x: 10, y: 20 }
       )
-    ).resolves.toContain('data:image/png')
+    ).rejects.toThrow()
+    expect(capture).toHaveBeenCalledTimes(taken)
+    expect(executeJavaScript.mock.calls.some(([code]) => code.includes('endCapture'))).toBe(true)
   })
 
   it.each([false, true])(

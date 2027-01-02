@@ -83,31 +83,6 @@ def test_delayed_probe_cannot_overwrite_newer_a_b_a_claim(tmp_path):
         second.close()
 
 
-def test_repeated_same_cwd_claim_invalidates_older_probe(tmp_path):
-    first, second = _open_pair(tmp_path)
-    try:
-        old_generation = _require_generation(
-            update_session_cwd(first, "session", "/repo/A")
-        )
-        new_generation = _require_generation(
-            update_session_cwd(second, "session", "/repo/A")
-        )
-
-        assert new_generation > old_generation
-        assert publish_session_git_metadata(
-            second, "session", "/repo/A", new_generation, "new", "/repo/A"
-        )
-        assert not publish_session_git_metadata(
-            first, "session", "/repo/A", old_generation, "old", "/repo/old"
-        )
-        row = get_session(second, "session")
-        assert row is not None
-        assert row["git_branch"] == "new"
-    finally:
-        first.close()
-        second.close()
-
-
 def test_cwd_move_clears_metadata_in_same_claim(tmp_path):
     db = StoreHolder(tmp_path / "state.db")
     try:

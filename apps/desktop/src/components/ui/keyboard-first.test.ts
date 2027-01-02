@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -33,16 +34,6 @@ describe('usePointerQuiet', () => {
 
     scroll()
     expect(result.current).toBe(false)
-  })
-
-  it('re-arms for the next overlay (each open mounts a fresh guard)', () => {
-    const first = renderHook(() => usePointerQuiet())
-
-    move()
-    expect(first.result.current).toBe(false)
-    first.unmount()
-
-    expect(renderHook(() => usePointerQuiet()).result.current).toBe(true)
   })
 })
 

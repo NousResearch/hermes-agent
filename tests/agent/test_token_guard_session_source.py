@@ -31,8 +31,8 @@ def _response():
 def test_guard_first_writer_carries_the_agent_source(tmp_path):
     db = open_persistence(profile_scope(home=tmp_path))
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(

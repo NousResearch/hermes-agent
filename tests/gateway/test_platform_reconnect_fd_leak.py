@@ -232,6 +232,36 @@ class TestReconnectFDLeakRegression:
             "reconnect watcher is one of the three leak paths in #37011."
         )
 
+    @pytest.mark.asyncio
+    async def test_hung_dispose_does_not_wedge_the_reconnect_watcher(self, monkeypatch):
+        """#142670: a failed reconnect whose disconnect() never returns must not hang the watcher
+        (it serves every queued platform); the attempt is recorded and the next retry scheduled."""
+        monkeypatch.setenv("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", "0.2")
+        runner = _make_runner()
+        _seed_runner_with_one_failure(runner)
+        release = asyncio.Event()
+        adapter = _CountingAdapter(raise_during_connect=True)
+
+        async def _hung_disconnect():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()  # a client task that swallows cancellation
+
+        adapter.disconnect = _hung_disconnect
+        with patch.object(runner, "_create_adapter", return_value=adapter), \
+             patch.object(runner, "_connect_adapter_with_timeout",
+                          new=AsyncMock(side_effect=RuntimeError("boom"))):
+            watcher = asyncio.ensure_future(_run_watcher_one_iteration(runner))
+            try:
+                done, _ = await asyncio.wait({watcher}, timeout=5.0)
+                assert watcher in done, "reconnect watcher hung disposing the failed adapter"
+                assert runner._failed_platforms[Platform.TELEGRAM]["attempts"] == 1
+            finally:
+                runner._running = False
+                release.set()
+                await asyncio.gather(watcher, return_exceptions=True)
+
 
 class TestAPIServerDisconnectClosesResponseStore:
     """The platform-level fix: ``APIServerAdapter.disconnect()`` must close its ResponseStore.

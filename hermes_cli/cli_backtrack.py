@@ -16,6 +16,7 @@ cli.py-internal symbols are imported lazily (import cycle).
 """
 
 from __future__ import annotations
+from typing import Any, Optional
 
 from agent.i18n import t
 
@@ -33,10 +34,13 @@ class BacktrackResend(str):
         obj.ordinal, obj.expected, obj.session_id, obj.number = ordinal, expected, session_id, number
         return obj
 
+    def __getnewargs_ex__(self):  # copy/pickle rebuild via __new__, whose fields are keyword-only
+        return (str(self),), {k: getattr(self, k) for k in self.__slots__}
+
 
 class CLIBacktrackMixin:
     # browse: {"entries": [(ordinal, text)] newest first, "selected", "turns", "_scroll_offset", "_reveal"}
-    _backtrack_state = None
+    _backtrack_state: Optional[dict[str, Any]] = None
     _backtrack_edit = None  # pending edit & resend: {"ordinal", "expected", "session_id", "number"}
     _backtrack_primed = None  # None | "hint" | "silent": the first Esc on an idle, empty composer
     _backtrack_widget = None
@@ -47,6 +51,7 @@ class CLIBacktrackMixin:
         predicate /undo counts turns with, so an ordinal here is the ordinal it rewinds. An image
         prompt gives what the user typed: the vision note or attach hint the model got is dropped,
         and the image is not re-attached (an armed edit sends text only)."""
+        from session_rules.typed_ask import typed_ask_view
         from session_rules.turns import user_originated_turn_view, typed_prompt_content
         from agent.image_routing import split_image_notes
         from hermes_cli.cli_session_mixin import _user_turn_indices
@@ -54,6 +59,8 @@ class CLIBacktrackMixin:
         prompts = []
         for index in _user_turn_indices(history):
             view = user_originated_turn_view(history[index]) or {}
+            # An image turn's ask, without the recalled memory and notes its parts carry for the model.
+            view = typed_ask_view({**history[index], "content": view.get("content")}) or view
             text = self._undo_content_to_text(typed_prompt_content(view.get("content"), history[index]))
             prompts.append(split_image_notes(text)[0])
         return prompts
@@ -70,15 +77,25 @@ class CLIBacktrackMixin:
 
     def _backtrack_handle_escape(self, event) -> None:
         """A lone Esc (no Alt-sequence followed within the escape timeout). On an idle, empty
-        composer the first one primes and the second acts like Esc Esc; with a draft it does
-        nothing, as before."""
-        if not self._backtrack_composer_empty(event) or self._backtrack_blocked():
+        composer the first one primes and the second acts like Esc Esc; with a draft it dismisses
+        an active inline next-prompt suggestion (or does nothing otherwise)."""
+        if not self._backtrack_composer_empty(event):
+            self._backtrack_unprime()
+            if not self._backtrack_blocked():
+                from hermes_cli import prompt_suggestion
+                if prompt_suggestion.dismiss(self):
+                    self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
+            return
+        if self._backtrack_blocked():
             self._backtrack_unprime()
             return
         if self._backtrack_primed:
             self._backtrack_primed = None
             self._backtrack_second_escape()
             return
+        # The first Esc also hides a painted next-prompt suggestion; a second still opens browse.
+        from hermes_cli import prompt_suggestion
+        prompt_suggestion.dismiss(self)
         self._backtrack_primed = "hint" if self._backtrack_edit is None and self._backtrack_prompts() else "silent"
         self._invalidate(min_interval=0.0)
 
@@ -351,8 +368,10 @@ class CLIBacktrackMixin:
         picker = Condition(lambda: bool(self._backtrack_state))
         primable = Condition(lambda: not self._backtrack_state and not modal_prompt_active(self)
                              and not self._prompt_stash.panel_open) & ~vi_insert_mode
+        from hermes_cli import prompt_suggestion
         idle_empty = Condition(lambda: self._backtrack_composer_empty(get_app()) and not self._backtrack_blocked())
-        lone_esc = idle_empty & Condition(lambda: not get_app().key_processor.input_queue)
+        inline_offer = Condition(lambda: not self._backtrack_blocked() and prompt_suggestion.inline_suffix_at_end(self) is not None)
+        lone_esc = (idle_empty | inline_offer) & Condition(lambda: not get_app().key_processor.input_queue)
         kb.add("escape", filter=primable, eager=lone_esc)(self._backtrack_handle_escape)
         # A browse key typed within the escape timeout of the second Esc reaches us as an Alt chord
         # (the parser holds a lone Esc for 0.5 s). While primed on an empty composer that chord is

@@ -2,7 +2,7 @@
 
 Only the runtime that owns delegation state (gateway authority, interactive agent) may
 restore durable completions, and only explicitly; an ordinary client CLI (``hermes cron
-run``, ``hermes sessions list``) imports ``tools.process_registry`` transitively and must
+run``, ``hermes sessions list``) imports ``terminal_backends.process_registry`` transitively and must
 stay a zero-writer against ``state.db``.
 """
 import json
@@ -14,13 +14,14 @@ import time
 
 import pytest
 from persistence_assembly import profile_scope
+from tests.fixtures.child_env import hermes_child_env
 
 _IMPORT_PROBE = r'''
 import json, os, sys
 home = os.environ["HERMES_HOME"]
 connects = []
 sys.addaudithook(lambda ev, a: connects.append(str(a[0])) if ev == "sqlite3.connect" and home in str(a[0]) else None)
-import tools.process_registry  # noqa: F401
+import terminal_backends.process_registry  # noqa: F401
 print(json.dumps(connects))
 '''
 
@@ -28,7 +29,7 @@ print(json.dumps(connects))
 def test_importing_process_registry_does_not_connect_to_state_db(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
+    env = hermes_child_env(lambda k: not k.startswith("HERMES_"))
     env.update(HERMES_HOME=str(home), HOME=str(tmp_path), PYTHONPATH=os.getcwd())
     out = subprocess.run([sys.executable, "-c", _IMPORT_PROBE], env=env, capture_output=True, text=True,
                          timeout=120, stdin=subprocess.DEVNULL, check=False)
@@ -42,8 +43,8 @@ async def test_gateway_startup_restores_pending_delegation_completions(tmp_path,
     """The gateway authority is the owner that rehydrates durable completions, at startup."""
     from unittest.mock import MagicMock
     import gateway.run as gateway_run
-    import tools.async_delegation as ad
-    from tools.process_registry import process_registry
+    import agent.subagents.background as ad
+    from terminal_backends.process_registry import process_registry
 
     monkeypatch.setattr(ad, "_scope", lambda: profile_scope(home=tmp_path))
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)

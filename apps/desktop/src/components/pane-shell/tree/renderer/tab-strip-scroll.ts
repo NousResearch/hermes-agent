@@ -13,6 +13,8 @@ import { type RefObject, useLayoutEffect } from 'react'
 export interface TabStripGeometry {
   /** Visible width of the strip. */
   clientWidth: number
+  /** The active tab's close button, measured like the tab; none = it can't be closed. */
+  close?: { end: number; start: number }
   /** Active tab is the LAST one, so reveal the trailing "+" along with it. */
   last: boolean
   scrollLeft: number
@@ -25,14 +27,24 @@ export interface TabStripGeometry {
 
 /** Where the strip should be scrolled to for the active tab to be in view —
  *  the current offset when it already is (the caller skips the write). */
-export function tabStripScrollLeft({
-  clientWidth,
-  last,
-  scrollLeft,
-  scrollWidth,
-  tabEnd,
-  tabStart
-}: TabStripGeometry): number {
+export function tabStripScrollLeft(strip: TabStripGeometry): number {
+  const { clientWidth, close, tabEnd, tabStart } = strip
+  const offset = tabInViewOffset(strip)
+
+  // Where the tab doesn't fit whole, its × must: it stands at the tab's start (Screen, the tools) or at
+  // its end (a page).
+  if (close && close.start < offset) {
+    return close.end - tabStart <= clientWidth ? tabStart : close.start
+  }
+
+  if (close && close.end > offset + clientWidth) {
+    return Math.max(0, (tabEnd - close.start <= clientWidth ? tabEnd : close.end) - clientWidth)
+  }
+
+  return offset
+}
+
+function tabInViewOffset({ clientWidth, last, scrollLeft, scrollWidth, tabEnd, tabStart }: TabStripGeometry): number {
   const max = Math.max(0, scrollWidth - clientWidth)
 
   // The last tab scrolls to the very end rather than to its own edge: the "+"
@@ -53,7 +65,8 @@ export function tabStripScrollLeft({
 }
 
 /** Scroll `activeId`'s tab into view whenever the activation or the tab set
- *  changes. `last` drives the "+"-follows-the-final-tab case. */
+ *  changes, and keep it there while tabs or the strip change width. `last`
+ *  drives the "+"-follows-the-final-tab case. */
 export function useActiveTabVisible(
   scrollerRef: RefObject<HTMLDivElement | null>,
   activeId: string,
@@ -74,24 +87,102 @@ export function useActiveTabVisible(
       return
     }
 
-    // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
-    // scroller itself isn't positioned), so offsets would be measured against
-    // the wrong origin.
-    const view = scroller.getBoundingClientRect()
-    const rect = tab.getBoundingClientRect()
-    const tabStart = rect.left - view.left + scroller.scrollLeft
+    const target = () => {
+      // Right-to-left strips start at the right edge, and Chromium counts their
+      // scrollLeft from 0 down to -max: measure from the start edge and flip the
+      // sign. Read each time: a language switch flips it without a remount.
+      const sign = getComputedStyle(scroller).direction === 'rtl' ? -1 : 1
+      // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
+      // scroller itself isn't positioned), so offsets would be measured against
+      // the wrong origin.
+      const view = scroller.getBoundingClientRect()
+      const scrolled = sign * scroller.scrollLeft
 
-    const next = tabStripScrollLeft({
-      clientWidth: scroller.clientWidth,
-      last,
-      scrollLeft: scroller.scrollLeft,
-      scrollWidth: scroller.scrollWidth,
-      tabEnd: tabStart + rect.width,
-      tabStart
+      const edges = (element: Element) => {
+        const rect = element.getBoundingClientRect()
+        const start = (sign > 0 ? rect.left - view.left : view.right - rect.right) + scrolled
+
+        return { end: start + rect.width, start }
+      }
+
+      const { end: tabEnd, start: tabStart } = edges(tab)
+      const close = tab.querySelector('[data-slot="pane-tab-close"]')
+
+      return (
+        sign *
+        tabStripScrollLeft({
+          clientWidth: scroller.clientWidth,
+          close: close ? edges(close) : undefined,
+          last,
+          scrollLeft: scrolled,
+          scrollWidth: scroller.scrollWidth,
+          tabEnd,
+          tabStart
+        })
+      )
+    }
+
+    // A pixel off counts as there: at fractional zoom the browser rounds the offset
+    // it was given (323 reads back as 323.2), and a right-to-left strip stops a whole
+    // pixel short of its rounded scrollWidth.
+    const inView = () => Math.abs(target() - scroller.scrollLeft) < 2
+
+    const reveal = () => {
+      if (!inView()) {
+        scroller.scrollLeft = target()
+      }
+    }
+
+    reveal()
+
+    if (typeof ResizeObserver !== 'function') {
+      return
+    }
+
+    // A width change with no scroll — a sent chat's title and status mark
+    // landing in its tab, the strip's own scroll arrow appearing and narrowing
+    // it — left the active tab clipped and pushed the "+" under that arrow, so
+    // a click on "+" scrolled instead of opening a tab. Follow those changes
+    // until the user scrolls the active tab out of view.
+    let following = true
+    let direction = getComputedStyle(scroller).direction
+
+    const onScroll = () => {
+      const now = getComputedStyle(scroller).direction
+
+      // A direction switch (a right-to-left language turned on or off) makes the
+      // browser reset the offset and fire a scroll of its own: not the user's.
+      if (now !== direction) {
+        direction = now
+
+        if (following) {
+          reveal()
+        }
+
+        return
+      }
+
+      following = inView()
+    }
+    const observer = new ResizeObserver(() => {
+      if (following) {
+        reveal()
+      }
     })
 
-    if (next !== scroller.scrollLeft) {
-      scroller.scrollLeft = next
+    observer.observe(scroller)
+
+    // The tabs themselves: their session wrappers are display: contents and
+    // never report a size of their own.
+    for (const child of [...scroller.children, ...scroller.querySelectorAll('[data-tree-tab]')]) {
+      observer.observe(child)
+    }
+
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+
+    return () => {
+      observer.disconnect()
+      scroller.removeEventListener('scroll', onScroll)
     }
   }, [activeId, enabled, last, scrollerRef, tabCount])
 }

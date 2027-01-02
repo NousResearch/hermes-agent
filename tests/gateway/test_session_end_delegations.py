@@ -12,7 +12,7 @@ from types import MethodType, SimpleNamespace
 import pytest
 
 from persistence_assembly import close_stores_under
-from tools import async_delegation as delegation
+from agent.subagents import background as delegation
 from tests.fixtures.storage_read import session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 

@@ -26,8 +26,8 @@ def blocked(*a, **kw):
 socket.socket.connect = blocked
 socket.create_connection = blocked
 from run_agent import AIAgent
-import tools.delegate_tool as dt
-import agent.context_compressor as mod
+import agent.subagents.spawn as dt
+import agent.compaction.context_compressor as mod
 from agent.model_metadata import estimate_messages_tokens_rough
 from persistence_assembly import open_persistence, profile_scope
 from unittest.mock import patch

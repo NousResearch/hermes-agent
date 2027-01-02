@@ -92,12 +92,6 @@ def test_failure_notice_never_starts_a_round(room_db):
     assert _plan(room_db).status == "settled"
 
 
-def test_redelivering_the_same_run_posts_once(room_db):
-    first, again = _post(room_db, "report"), _post(room_db, "report")
-
-    assert again["idempotent"] and again["seq"] == first["seq"]
-
-
 def test_purpose_and_notes_ride_the_user_turn_prompt_and_freeze_per_discussion(room_db):
     context.set_room_context(
         room_db, placement="profile", room_id=ROOM_ID, event_id="ctx-1", purpose="Ship the 2.0 release",

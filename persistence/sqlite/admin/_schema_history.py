@@ -217,6 +217,12 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('32 2026-10-18T10:11Z 1fc1999769', (('+', 'transcript_revision', 'tool_names'),)),
         # Last prompt-cache event (agent/prompt_cache_clock.py), JSON; written with the token batch.
         ('33 2026-11-15T12:00Z feat/prompt-cache-clock', (('+', 'prompt_cache_clock', 'transcript_revision'),)),
+        # Explicit tri-state project membership (NULL=infer, ""=detached, "<id>"=assigned).
+        ('34 2026-12-02T22:00Z fix/project-membership-sync', (('+', 'project_id', 'prompt_cache_clock'),)),
+        # Start of the running turn (NULL while idle).
+        ('35 2026-12-26T12:00Z feat/gateway-turn-started-at', (('+', 'turn_started_at', 'last_activity_provenance'),)),
+        # Durable compressor compaction count (#146153), restored when a compressor binds to a resumed session.
+        ('36 2026-12-28T12:00Z fix/compression-count-durable', (('+', 'compression_count', 'compression_overload_streak'),)),
         ),
     ),
     "messages": _TableHistory(

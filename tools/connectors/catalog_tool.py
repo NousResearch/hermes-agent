@@ -26,6 +26,18 @@ NOT_HERE = (
     "`hermes skills install <id>` for a skill."
 )
 
+GUIDANCE = (
+    "First check current access using whichever tools are available among tool_search, tool_describe, skills_list and "
+    "skill_view; never offer setup the current agent already has access to. When the user asks for a "
+    "task that clearly needs one missing plugin or skill (for example checking due Anki cards), call "
+    "'install' in the same turn so the Install card appears immediately instead of stopping at "
+    "\"Want to install it?\". Showing the card is not consent: the user's click starts the host's "
+    "approved installation flow with every permission and credential check intact. When the user asks "
+    "for advice or compares options (for example generic 3D app advice), explain the tradeoffs first "
+    "and never turn 'search' results into install prompts; use a built-in tool when one suffices. "
+    "Respect a skipped row and never reopen it on your own."
+)
+
 NOTE = (
     "Settled once; do not re-offer a row the user skipped. Each installed row names target_profile: "
     "its tools and skills are live now in that profile's open chats and in every new chat of it; "
@@ -36,7 +48,8 @@ NOTE = (
 MANAGE_CATALOG_SCHEMA = {
     "name": "manage_catalog",
     "description": (
-        "Find and install Hermes catalog plugins and hub skills for the user. 'search' lists matches "
+        "Find and install Hermes catalog plugins and hub skills for the user. " + GUIDANCE + " "
+        "'search' lists matches "
         "(id, kind, display, tier, platforms, installed) and changes nothing. 'install' shows the user "
         "one approval card with a row per item and blocks until every row is installed, skipped or "
         "failed, or the card is closed; the host installs each approved row into this chat's profile at "
@@ -164,8 +177,12 @@ def _plugin_rows(query: str) -> list[dict[str, Any]]:
     from tools.connectors.catalog import _display
 
     try:
-        installed = {str(rec["catalog"]["name"]) for rec in _read_install_metadata().values()
-                     if isinstance(rec, dict) and isinstance(rec.get("catalog"), dict) and rec["catalog"].get("name")}
+        installed: set[str] = set()
+        for rec in _read_install_metadata().values():
+            if isinstance(rec, dict):
+                cat = rec.get("catalog")
+                if isinstance(cat, dict) and cat.get("name"):
+                    installed.add(str(cat["name"]))
     except PluginOperationError:
         installed = set()
     return [{"id": e.name, "kind": "plugin", "display": _display(e.name), "tier": e.tier,

@@ -88,6 +88,7 @@ function Harness({ tile = false }: { tile?: boolean }) {
     getRouteToken: () => 'token',
     handleSkinCommand: () => '',
     openMemoryGraph: () => undefined,
+    openPickedSession: () => undefined,
     refreshSessions: async () => undefined,
     requestGateway,
     resumeStoredSession: () => undefined,
@@ -311,6 +312,31 @@ describe('steer mid-turn keeps arrival order (user bubble never above prior outp
     ])
   })
 
+  it.each([false, true])('messages redirected while a tool runs leave that tool running (tile=%s)', async tile => {
+    await mountHarness(tile)
+
+    emit({ payload: {}, session_id: SID, type: 'message.start' })
+    emit({ payload: { args: { goal: 'audit' }, name: 'delegate_task', tool_id: 't1' }, session_id: SID, type: 'tool.start' })
+
+    await steer('use euros')
+    await steer('sort by supplier')
+
+    // The gateway answers 'redirected' here too, though no tool is stopped for it.
+    const waitedOn = states.get(SID)!.messages[0]
+    expect(waitedOn.pending).toBe(true)
+    expect(waitedOn.parts[0]).not.toHaveProperty('completedAt')
+    expect(waitedOn.parts[0]).not.toHaveProperty('interrupted')
+
+    emit({ payload: { name: 'delegate_task', result: 'ok', tool_id: 't1' }, session_id: SID, type: 'tool.complete' })
+    expect(states.get(SID)!.messages[0].pending).toBe(false)
+
+    emit({ payload: { text: 'in euros, sorted' }, session_id: SID, type: 'message.delta' })
+    await flushDeltas()
+    emit({ payload: { text: 'in euros, sorted' }, session_id: SID, type: 'message.complete' })
+
+    expect(transcript()).toEqual(['assistant:', 'user:use euros', 'user:sort by supplier', 'assistant:in euros, sorted'])
+  })
+
   it.each([false, true])('an accepted steer paints text still buffered above it, and a lost tool.complete cannot outlive the turn (tile=%s)', async tile => {
     await mountHarness(tile)
 
@@ -397,27 +423,6 @@ describe('steer mid-turn keeps arrival order (user bubble never above prior outp
     await act(async () => { accept(); await pending })
     expect(states.get(SID)!.streamId).toBe(newStreamId)
     expect(states.get(SID)!.messages.map(message => chatMessageText(message))).toEqual(['old reply', 'correction', 'new reply'])
-  })
-
-  it('a redirect the gateway rejects discards the optimistic bubble instead of stranding it', async () => {
-    await mountHarness()
-
-    emit({ payload: {}, session_id: SID, type: 'message.start' })
-    emit({ payload: { text: 'streaming along' }, session_id: SID, type: 'message.delta' })
-    await flushDeltas()
-
-    requestGatewayMock.mockImplementationOnce(async () => ({ status: 'not_running' }))
-
-    await act(async () => {
-      await expect(redirect!('too late')).resolves.toBe(false)
-    })
-
-    // The rejected correction never reached the model — a bubble for it would
-    // lie about the transcript. No user row, stream still live below.
-    expect(states.get(SID)!.messages.some(message => message.role === 'user')).toBe(false)
-
-    emit({ payload: { text: 'streaming along — done' }, session_id: SID, type: 'message.complete' })
-    expect(chatMessageText(states.get(SID)!.messages.at(-1)!)).toContain('done')
   })
 
   it('a redirect inside a regenerated turn keeps the partial reply and the correction on screen', async () => {

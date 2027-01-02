@@ -53,16 +53,17 @@ def test_observed_group_command_resets_shared_session_and_tools_see_the_sender(t
         director.script("t1", Text("ONE"))
         director.script("t2", ToolCall("terminal", {"command": "echo ACTOR=$HERMES_SESSION_ACTOR_ID ROUTE=$HERMES_SESSION_USER_ID."}), Text("TWO"))
         drv.group("hello [in:t1]", mention=True)
-        _await_turn(director, "t1")
+        # A model request is not a completed turn; /new during it tests an interrupt instead.
+        wait_until(lambda: any("ONE" in msg.text for msg in drv.visible(gid)), "the first group reply was delivered",
+                   on_timeout=drv.describe)
         shared = f"agent:main:telegram:group:{gid}"
         assert _session_keys(gw.db_path) == {shared}
 
         command = f"/new@{BOT_USERNAME}"
         drv.standin._inbound({"id": int(gid), "type": "supergroup", "title": "Standin Group"}, int(drv.user_id),
                              text=command, entities=[{"type": "bot_command", "offset": 0, "length": len(command)}])
-        wait_until(lambda: any("session" in str((c.params or {}).get("text") or "").lower()
-                               for c in drv.standin.calls_of("sendMessage")), "the /new reply was sent",
-                   on_timeout=lambda: repr([(c.params or {}).get("text") for c in drv.standin.calls_of("sendMessage")]))
+        wait_until(lambda: any("Session reset!" in C.norm(msg.text) for msg in drv.visible(gid)),
+                   "the observed group's reset was acknowledged", on_timeout=drv.describe)
 
         drv.group("again [in:t2]", mention=True)
         _await_turn(director, "t2")
@@ -86,8 +87,10 @@ _PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000
                      "5478da63fccfc0500f000485018084a98c210000000049454e44ae426082")
 
 
-def test_observed_group_photo_points_the_next_addressed_turn_at_the_cached_file(tmp_path) -> None:
-    """Observed context stays text-only, but the agent learns where the photo is and how to look at it."""
+@pytest.mark.parametrize("shape", ["photo", "rich_message"])
+def test_observed_group_photo_points_the_next_addressed_turn_at_the_cached_file(tmp_path, shape) -> None:
+    """Observed context stays text-only, but the agent learns where the photo is and how to look at it,
+    also when the photo arrives as a ``rich_message`` photo block (#155902)."""
     drv = TelegramDriver()
     drv.start()
     director = Director()
@@ -101,9 +104,10 @@ def test_observed_group_photo_points_the_next_addressed_turn_at_the_cached_file(
     try:
         gw.start()
         drv.standin.files["ph-1"], drv.standin.file_paths["ph-1"] = _PNG, "photos/desk.png"
-        drv.standin._inbound({"id": int(gid), "type": "supergroup", "title": "Standin Group"}, int(drv.user_id),
-                             photo=[{"file_id": "ph-1", "file_unique_id": "u-ph-1", "width": 1, "height": 1,
-                                     "file_size": len(_PNG)}], caption="desk sheet")
+        sizes = [{"file_id": "ph-1", "file_unique_id": "u-ph-1", "width": 1, "height": 1, "file_size": len(_PNG)}]
+        fields = ({"photo": sizes, "caption": "desk sheet"} if shape == "photo" else
+                  {"rich_message": {"blocks": [{"type": "photo", "photo": sizes, "caption": {"text": "desk sheet"}}]}})
+        drv.standin._inbound({"id": int(gid), "type": "supergroup", "title": "Standin Group"}, int(drv.user_id), **fields)
         wait_until(lambda: "Cached observed group image" in gw.tail(), "the unmentioned photo was observed")
         drv.group("what was in that image? [in:p1]", mention=True)
         _await_turn(director, "p1")

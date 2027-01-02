@@ -6,7 +6,15 @@ import { externalUrlTarget } from "@hermes/shared";
 import { api } from "@/lib/api";
 import { runDashboardPluginUpdate } from "@/lib/plugin-update";
 import { InstalledPluginsHeader } from "@/pages/PluginsPage_updateAll";
-import { setupHasDetails, setupHasInstallableSteps } from "@/lib/memory-provider-setup";
+import { MemoryCredentialsNote, MemoryStatusBadge } from "@/pages/PluginsPage_memoryStatus";
+import {
+  fieldIsVisible,
+  setupHasDetails,
+  setupHasInstallableSteps,
+  withOpenedSetup,
+  withSetupResult,
+  type MemoryProviderInfo,
+} from "@/lib/memory-provider-setup";
 import type {
   CatalogEntry,
   CatalogRemovedEntry,
@@ -14,7 +22,7 @@ import type {
   HubAgentPluginRow,
   MemoryProviderConfig,
   MemoryProviderField,
-  MemoryProviderInfo,
+  MemoryProviderSetupResponse,
   MemoryProviderSetupResult,
   PluginsHubResponse,
 } from "@/lib/api";
@@ -41,32 +49,10 @@ const MEMORY_PROVIDER_BUILTIN = "__hermes_memory_builtin__";
 
 type MemoryFormValue = string | boolean | number;
 
-const MEMORY_STATUS_LABEL: Record<MemoryProviderInfo["status"], string> = {
-  ready: "ready",
-  needs_config: "needs setup",
-  unavailable: "unavailable",
-  missing: "missing",
-};
-
-const MEMORY_STATUS_TONE: Record<MemoryProviderInfo["status"], "success" | "warning" | "destructive" | "secondary"> = {
-  ready: "success",
-  needs_config: "warning",
-  unavailable: "destructive",
-  missing: "destructive",
-};
-
 function fieldInitialValue(field: MemoryProviderField): MemoryFormValue {
   if (field.kind === "secret") return "";
   if (field.kind === "boolean") return Boolean(field.value);
   return String(field.value ?? "");
-}
-
-function fieldIsVisible(field: MemoryProviderField, values: Record<string, MemoryFormValue>) {
-  if (!field.when) return true;
-  return Object.entries(field.when).every(([key, expected]) => {
-    const current = values[key];
-    return String(current ?? "") === String(expected);
-  });
 }
 
 function SetupCommandBlock({ code, label }: { code: string; label: string }) {
@@ -289,7 +275,7 @@ export default function PluginsPage() {
   const [contextSel, setContextSel] = useState("compressor");
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memorySetupBusy, setMemorySetupBusy] = useState(false);
-  const [memorySetupResults, setMemorySetupResults] = useState<MemoryProviderSetupResult[] | null>(null);
+  const [memorySetup, setMemorySetup] = useState<MemoryProviderSetupResponse | null>(null);
   const [contextBusy, setContextBusy] = useState(false);
   const [rowBusy, setRowBusy] = useState<string | null>(null);
 
@@ -297,15 +283,13 @@ export default function PluginsPage() {
   const { t } = useI18n();
   const { setAfterTitle } = usePageHeader();
 
-  const loadHub = useCallback((memorySelection?: string) => {
+  const loadHub = useCallback((keepMemorySelection = false) => {
     return api
       .getPluginsHub()
       .then((h) => {
         setHub(h);
         const p = h.providers;
-        setMemorySel(
-          memorySelection ?? (p.memory_provider ? p.memory_provider : MEMORY_PROVIDER_BUILTIN),
-        );
+        if (!keepMemorySelection) setMemorySel(p.memory_provider || MEMORY_PROVIDER_BUILTIN);
         setContextSel(p.context_engine || "compressor");
       })
       .catch(() => showToast(t.common.loading, "error"));
@@ -330,7 +314,7 @@ export default function PluginsPage() {
     void Promise.resolve().then(() => {
       if (cancelled) return;
       setSecretVisible({});
-      setMemorySetupResults(null);
+      setMemorySetup(null);
 
       if (!provider) {
         setMemoryConfig(null);
@@ -402,7 +386,8 @@ export default function PluginsPage() {
         identifier: "",
         catalog_name: entry.name,
         force: entry.installed,
-        enable: false,
+        // A fresh catalog install turns on right away (as on Desktop); a reinstall keeps the state.
+        enable: !entry.installed,
       });
       showToast(`${r.plugin_name ?? entry.name} installed`, "success");
       if ((r.missing_env?.length ?? 0) > 0)
@@ -484,10 +469,11 @@ export default function PluginsPage() {
     if (!provider) return;
 
     setMemorySetupBusy(true);
-    setMemorySetupResults(null);
+    setMemorySetup(null);
     try {
       const result = await api.setupMemoryProvider(provider, currentVisibleMemoryValues());
-      setMemorySetupResults(result.results);
+      setMemorySetup(result);
+      setMemoryConfig((current) => withSetupResult(current, result));
       const failed = result.results.filter((row) => row.status === "failed");
       if (failed.length) {
         const names = Array.from(new Set(failed.map((row) => row.name))).join(", ");
@@ -495,7 +481,7 @@ export default function PluginsPage() {
       } else {
         showToast("Provider setup finished", "success");
       }
-      await loadHub(provider);
+      await loadHub(true);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "Provider setup failed", "error");
     } finally {
@@ -582,11 +568,7 @@ export default function PluginsPage() {
                   <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <Label htmlFor="mem-provider">{t.pluginsPage.memoryProviderLabel}</Label>
-                      {selectedMemoryName && selectedMemoryInfo && (
-                        <Badge tone={MEMORY_STATUS_TONE[selectedMemoryInfo.status]}>
-                          {MEMORY_STATUS_LABEL[selectedMemoryInfo.status]}
-                        </Badge>
-                      )}
+                      <MemoryStatusBadge provider={selectedMemoryInfo} />
                       {selectedMemoryName && selectedMemoryName === providers.memory_provider && (
                         <Badge tone="outline">active</Badge>
                       )}
@@ -635,16 +617,12 @@ export default function PluginsPage() {
                     <MemoryProviderSetupHint
                       installing={memorySetupBusy}
                       onInstall={() => void onSetupMemoryProvider()}
-                      provider={selectedMemoryInfo}
-                      results={memorySetupResults}
+                      provider={withOpenedSetup(selectedMemoryInfo, memoryConfig)}
+                      results={memorySetup?.provider === selectedMemoryName ? memorySetup.results : null}
                     />
                   )}
 
-                  {selectedMemoryName && selectedMemoryInfo?.status === "needs_config" && (
-                    <p className="border border-warning/50 px-3 py-2 text-xs text-warning">
-                      Provider dependencies are installed. Add the required credentials or self-hosted URL below, then save the provider.
-                    </p>
-                  )}
+                  <MemoryCredentialsNote config={memoryConfig} provider={selectedMemoryInfo} values={memoryValues} />
 
                   {selectedMemoryName && memoryConfigBusy && (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -965,8 +943,6 @@ export default function PluginsPage() {
         </div>
 
         {(hub?.orphan_dashboard_plugins?.length ?? 0) > 0 ? (
-
-
           <div className="flex flex-col gap-3 opacity-95">
 
             <h3 className="font-mondwest text-display text-xs tracking-[0.12em] text-text-secondary">
@@ -1019,7 +995,7 @@ export default function PluginsPage() {
                   ? `${t.pluginsPage.catalogRequiresEnv ?? "Requires env"}: ${catalogConfirm.capabilities.requires_env.join(", ")}`
                   : "",
                 t.pluginsPage.catalogConfirmInstallNote ??
-                  "Plugins install disabled; enable it after install to activate.",
+                  "The plugin turns on right away after install.",
               ]
                 .filter(Boolean)
                 .join("\n\n")

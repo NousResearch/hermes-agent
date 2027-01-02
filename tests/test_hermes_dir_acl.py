@@ -197,7 +197,9 @@ def test_tree_grant_never_touches_a_target_outside_the_home(elevated_windows):
 def test_tree_grant_is_a_noop_unelevated(tmp_path, monkeypatch):
     monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", lambda *_a, **_k: pytest.fail("granted"))
     assert hermes_dir_acl.grant_tree_user_access(tmp_path, elevated=False) == (0, [], [])
-    assert hermes_dir_acl.grant_tree_user_access(tmp_path) == (0, [], [])  # the probe off an elevated Windows host
+    # Default *elevated* consults the probe; pin it so the case holds on elevated runners too.
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
+    assert hermes_dir_acl.grant_tree_user_access(tmp_path) == (0, [], [])
 
 
 @pytest.mark.parametrize("shape", ["symlink-only", "symlink-before-a-file", "hardlink-only", "nested-hardlink"])
@@ -345,3 +347,30 @@ def test_icacls_tree_fallback_walks_the_tree_once(tmp_path, monkeypatch):
 
 def _no_pywin32(*_a, **_k):
     raise ImportError("pywin32 missing")
+
+
+def test_repair_user_dir_grants_an_existing_dir_once_and_never_creates(tmp_path, monkeypatch):
+    granted = []
+    elevated = [True]
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: elevated[0])
+    monkeypatch.setattr(hermes_dir_acl, "grant_user_access", lambda p, **k: granted.append((p, k)) or True)
+    monkeypatch.setattr(hermes_dir_acl, "_granted", set())
+    left = tmp_path / "home"
+    left.mkdir()
+    hermes_dir_acl.repair_user_dir(left)
+    hermes_dir_acl.repair_user_dir(left)
+    assert granted == [(left, {"elevated": True, "repair_children": True})]
+
+    left.rmdir()
+    hermes_dir_acl.repair_user_dir(left)
+    assert not left.exists()
+    regular_file = tmp_path / "file"
+    regular_file.touch()
+    hermes_dir_acl.repair_user_dir(regular_file)
+    assert len(granted) == 1
+
+    elevated[0] = False
+    ungranted = tmp_path / "ungranted"
+    ungranted.mkdir()
+    hermes_dir_acl.repair_user_dir(ungranted)
+    assert len(granted) == 1

@@ -10,7 +10,10 @@ import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
+import { $finishingSessions, $thinkingSessions, setSessionFinishing, setSessionModelThinking } from '@/store/provider-wait'
+import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $activeSessionId, $busy, $messages, $turnStartedAt } from '@/store/session'
+import { $draftingToolSessions, setSessionDraftingTool } from '@/store/tool-drafting'
 
 import { stubThreadEnvironment, ThreadRuntime, userMessage } from '../test-utils'
 
@@ -77,6 +80,10 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     $activeSessionId.set(null)
     $turnStartedAt.set(null)
     $busy.set(false)
+    $draftingToolSessions.set({})
+    $finishingSessions.set({})
+    $thinkingSessions.set({})
+    $showReasoning.set(true)
     __resetElapsedTimerRegistryForTests()
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -107,6 +114,156 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
 
     expect(container.querySelector('[data-slot="aui_turn-activity"]')).not.toBeNull()
     expect(timerText('9s').length).toBeGreaterThan(0)
+  })
+
+  it('says what the wait is half a second after a tool finishes', () => {
+    render(<Harness messages={[userMessage('u1', 'read it'), assistant('a1', [toolCall('read_file', true)], true)]} />)
+
+    void act(() => vi.advanceTimersByTime(450))
+    expect(screen.queryByText('Reviewing tool output')).toBeNull()
+
+    void act(() => vi.advanceTimersByTime(100))
+    expect(screen.getByText('Reviewing tool output')).toBeTruthy()
+  })
+
+  it('never flashes a row through a run of quick tool calls', async () => {
+    // Finish-to-start gaps measured on a real gateway whose model answers in 80-400 ms.
+    const gaps = [187, 255, 343, 443, 162, 303, 395]
+    const call = (index: number, settled: boolean) => ({ ...toolCall('terminal', settled), toolCallId: `call-${index}` })
+
+    const run = (calls: number, settled: boolean) => (
+      <Harness
+        messages={[
+          userMessage('u1', 'look around'),
+          assistant('a1', Array.from({ length: calls }, (_, index) => call(index, index < calls - 1 || settled)), true)
+        ]}
+      />
+    )
+
+    const { container, rerender } = render(run(1, false))
+    const row = () => container.querySelector('[data-slot="aui_turn-activity"][data-state="active"]')
+    const flashed: number[] = []
+
+    for (const [index, gap] of gaps.entries()) {
+      rerender(run(index + 1, false))
+      await act(() => vi.advanceTimersByTimeAsync(40))
+      rerender(run(index + 1, true))
+      await act(() => vi.advanceTimersByTimeAsync(gap))
+
+      if (row()) {
+        flashed.push(gap)
+      }
+    }
+
+    expect(flashed).toEqual([])
+
+    // The run then really waits, and the row speaks.
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    expect(row()?.textContent).toContain('Reviewing tool output')
+  })
+
+  it.each([
+    ['terminal', 'Writing command…'],
+    ['write_file', 'Preparing edit…'],
+    ['web_search', 'Preparing search…'],
+    ['mcp_custom_thing', 'Preparing tool call…']
+  ])('says %s is being written, not running, until it starts', async (tool, label) => {
+    const text = { type: 'text', text: 'On it.' }
+    const user = userMessage('u1', 'do it')
+    const { container, rerender } = render(<Harness messages={[user, assistant('a1', [text], true)]} />)
+    const status = () => container.querySelector('[data-slot="aui_turn-activity"]')
+
+    act(() => setSessionDraftingTool(sessionId, tool))
+    await act(() => vi.advanceTimersByTimeAsync(300))
+    expect(status()?.getAttribute('aria-label')).toBe(label)
+    expect(container.textContent).not.toMatch(/Running|Editing|Searching|Using/)
+
+    act(() => setSessionDraftingTool(sessionId, ''))
+    rerender(<Harness messages={[user, assistant('a1', [text, toolCall(tool, false)], true)]} />)
+    await act(() => vi.advanceTimersByTimeAsync(300))
+    expect(container.textContent).not.toContain(label)
+  })
+
+  it('keeps the longer pause after text, where an ending turn would flash a row', () => {
+    const { container } = render(
+      <Harness messages={[userMessage('u1', 'hi'), assistant('a1', [{ type: 'text', text: 'Done.' }], true)]} />
+    )
+
+    void act(() => vi.advanceTimersByTime(1_900))
+    expect(container.querySelector('[data-slot="aui_turn-activity"]')).toBeNull()
+
+    void act(() => vi.advanceTimersByTime(200))
+    expect(container.querySelector('[data-slot="aui_turn-activity"]')).not.toBeNull()
+  })
+
+  it('says it is finishing up, not continuing, once the model has answered', () => {
+    const answered = [userMessage('u1', 'hi'), assistant('a1', [{ type: 'text', text: 'Done.' }], true)]
+    const { container } = render(<Harness messages={answered} />)
+    const status = () => container.querySelector('[data-slot="aui_turn-activity"]')
+
+    // An older gateway never says so: its wait reads as it always has.
+    void act(() => vi.advanceTimersByTime(2_100))
+    const row = status()
+    expect(row?.getAttribute('aria-label')).toBe('Continuing…')
+
+    act(() => setSessionFinishing(sessionId, true))
+    expect(row?.getAttribute('aria-label')).toBe('Finishing up')
+    expect(status()).toBe(row)
+    // Only the words change: the session still counts as working.
+    expect($busy.get()).toBe(true)
+
+    // However long a hook takes, the wait is not the model's.
+    void act(() => vi.advanceTimersByTime(60_000))
+    expect(row?.getAttribute('aria-label')).toBe('Finishing up')
+    expect(row?.hasAttribute('data-prolonged')).toBe(false)
+  })
+
+  // Nothing of the reply is on screen yet: it was not streamed, or only thought with the thinking hidden.
+  it.each([
+    ['an empty reply', []],
+    ['a reply that only holds hidden thinking', [{ type: 'reasoning', text: 'hmm' }]]
+  ])('says it is finishing up under %s', (_, content) => {
+    $showReasoning.set(false)
+    const { container } = render(<Harness messages={[userMessage('u1', 'hi'), assistant('a1', content, true)]} />)
+    const label = () => container.querySelector('[data-slot="aui_response-loading"]')?.getAttribute('aria-label')
+    const waiting = label()
+    expect(waiting).toBeTruthy()
+
+    // Another chat finishing says nothing about this one.
+    act(() => setSessionFinishing('another-session', true))
+    expect(label()).toBe(waiting)
+
+    act(() => setSessionModelThinking(sessionId, true))
+    act(() => setSessionFinishing(sessionId, true))
+    expect(label()).toBe('Finishing up')
+
+    void act(() => vi.advanceTimersByTime(60_000))
+    expect(label()).toBe('Finishing up')
+    expect(container.querySelector('[data-slot="aui_response-loading"]')?.hasAttribute('data-prolonged')).toBe(false)
+
+    // The next turn waits on the model again.
+    act(() => setSessionModelThinking(sessionId, false))
+    act(() => setSessionFinishing(sessionId, false))
+    expect(label()).not.toBe('Finishing up')
+  })
+
+  it('seats the live row as the tool card’s direct next sibling', async () => {
+    // The portal inset keys off `[data-tool-group]/[data-tool-row] +` at the
+    // message-content level. Parts renders its ranges as bare children (no
+    // wrapper) and AssistantStatusSlot sits after MESSAGE_PARTS, so the tool
+    // wrapper must be that row's previous sibling for the 1rem inset to reach
+    // it — a wrapper here would silently kill the selector.
+    const { container } = render(
+      <Harness messages={[userMessage('u1', 'read it'), assistant('a1', [toolCall('read_file', true)], true)]} />
+    )
+
+    await act(() => vi.advanceTimersByTime(9_000))
+
+    expect(
+      container.querySelector(
+        '[data-slot="aui_assistant-message-content"] > :is([data-tool-group], [data-tool-row]) + [data-slot="aui_turn-activity"]'
+      )
+    ).not.toBeNull()
   })
 
   it('stays silent under a tool call still in flight — that row has its own timer', () => {

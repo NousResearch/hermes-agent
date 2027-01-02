@@ -72,16 +72,6 @@ def _make_adapter(**extra):
 
 
 # ---------------------------------------------------------------------------
-# _slack_ignore_other_user_mentions()
-# ---------------------------------------------------------------------------
-
-def test_ignore_other_user_mentions_defaults_off(monkeypatch):
-    monkeypatch.delenv("SLACK_IGNORE_OTHER_USER_MENTIONS", raising=False)
-    adapter = _make_adapter()
-    assert adapter._slack_ignore_other_user_mentions() is False
-
-
-# ---------------------------------------------------------------------------
 # _slack_message_addressed_to_other_user()
 # ---------------------------------------------------------------------------
 

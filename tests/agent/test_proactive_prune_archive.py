@@ -13,10 +13,10 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence_assembly import open_persistence, profile_scope
-from tools.tool_result_storage import archive_compaction_drops, archive_pruned_originals, cleanup_spillover_cache
+from tools.results import archive_compaction_drops, archive_pruned_originals, cleanup_spillover_cache
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _compressor(db=None):
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
         c = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4,
                               proactive_prune_tokens=1_000, proactive_prune_min_result_chars=1_000,
                               proactive_prune_min_reclaim_tokens=1_000)
@@ -71,7 +71,7 @@ def test_every_shortened_result_is_archived_byte_exact_and_named_by_its_stub(hom
 
 def test_a_failed_archive_write_leaves_that_result_unpruned(home):
     msgs = _transcript()
-    real = __import__("tools.tool_result_storage", fromlist=["x"])._write_to_spillover
+    real = __import__("tools.results", fromlist=["x"])._write_to_spillover
     failed = {"n": 0}
 
     def flaky(content, filename, subdir="cache/spillover", exclusive=False):
@@ -80,7 +80,7 @@ def test_a_failed_archive_write_leaves_that_result_unpruned(home):
             return None
         return real(content, filename, subdir, exclusive)
 
-    with patch("tools.tool_result_storage._write_to_spillover", side_effect=flaky):
+    with patch("tools.results._write_to_spillover", side_effect=flaky):
         pruned, count = _compressor().prune_tool_results_only(msgs, current_tokens=100_000)
 
     assert failed["n"] == 1 and count
@@ -130,7 +130,7 @@ def test_pruned_archive_follows_its_session(home):
         db.messages.append_batch("s1", [NewMessage.from_live(m) for m in msgs[1:]])
         stored = [{"role": "system", "content": "sys"}, *(m.as_openai_message() for m in db.messages.read_conversation(
             "s1", ConversationRequest(include_row_ids=True)))]
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         for m in stored[1:]:
             m[_DB_PERSISTED_MARKER] = True
         _, count = _compressor(db).prune_tool_results_only(stored, current_tokens=100_000)
@@ -152,7 +152,7 @@ def test_pruned_archive_follows_its_session(home):
 def test_read_file_pages_a_json_archive_by_the_text_it_wraps(home):
     """A JSON result is archived byte-exact (one long line); read_file must still reach every line of it,
     not cut it at the per-line cap."""
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
 
     body = "\n".join(f"{i}|line {i} " + "z" * 60 for i in range(1, 200)) + "\n198|IMPORTANT: the fact."
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
@@ -167,8 +167,8 @@ def test_read_file_pages_a_json_archive_by_the_text_it_wraps(home):
 
 def test_read_file_pages_a_json_array_archive_through_its_last_item(home):
     """A compact JSON array is one line; read_file must not lose entries past its line cap."""
-    from tools.file_tools import read_file_tool
-    from tools.tool_result_storage import write_pruned_original
+    from tools.builtin.files.tool import read_file_tool
+    from tools.results import write_pruned_original
 
     rows = [{"rank": i, "detail": "x" * 120} for i in range(70)]
     rows[-1]["detail"] = "IMPORTANT: final search hit"
@@ -184,29 +184,13 @@ def test_read_file_pages_a_json_array_archive_through_its_last_item(home):
 
 def test_a_repeated_tool_call_id_never_overwrites_an_earlier_original(home):
     """Resumed histories can repeat a tool_call_id: each original gets its own file."""
-    from tools.tool_result_storage import write_pruned_original
+    from tools.results import write_pruned_original
 
     first = write_pruned_original("first body", "s1", "terminal", "dup")
     second = write_pruned_original("second body", "s1", "terminal", "dup")
 
     assert first and second and first[0] != second[0]
     assert Path(first[0]).read_text() == "first body" and Path(second[0]).read_text() == "second body"
-
-
-def test_a_plugin_engine_without_the_builtins_fields_still_prunes():
-    """The store-row gate is the built-in's own; a plugin engine is called without those fields."""
-    from types import SimpleNamespace
-
-    from agent.turn_preflight import _proactive_tool_result_prune
-
-    class Engine:
-        def prune_tool_results_only(self, messages, current_tokens=None):
-            return messages[:1], 1
-
-    agent = SimpleNamespace(compression_checkpoint_required=False, session_id="s1")
-    msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
-    with patch("agent.compaction_events.publish_prune"):
-        assert _proactive_tool_result_prune(agent, Engine(), msgs, 100_000) == msgs[:1]
 
 
 def test_existing_pointer_is_not_archived_again(home):
@@ -218,8 +202,66 @@ def test_existing_pointer_is_not_archived_again(home):
     assert not (home / "cache" / "pruned").exists()
 
 
-def test_compaction_remote_backend_keeps_plain_stubs(home, monkeypatch):
+def test_compaction_on_a_synced_backend_names_the_remote_archive(home, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     original = [{"role": "tool", "content": "original" * 1000}]
     replacement = [{"role": "tool", "content": "shorter"}]
-    assert archive_compaction_drops(original, replacement, "s1") == (replacement, [], 0)
+    rows, written, reverted = archive_compaction_drops(original, replacement, "s1")
+    assert (len(written), reverted) == (1, 0)
+    assert "full result: ~/.hermes/cache/pruned/" in rows[0]["content"]
+
+
+def _use_home(monkeypatch, path):
+    path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(path))
+    return path
+
+
+def test_archive_list_resolves_the_display_home_once_and_follows_a_home_change(tmp_path, monkeypatch):
+    import hermes_constants
+    from tools.results import ARCHIVE_LIST_HEADING, archive_list_for_summary
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    real, calls = hermes_constants.display_hermes_home, []
+    monkeypatch.setattr(hermes_constants, "display_hermes_home", lambda *a: calls.append(1) or real(*a))
+    names = [f"cache/pruned/r{i:02d}.txt" for i in range(30)]
+    for folder in ("one", "two"):  # nothing may be remembered from the first home
+        _use_home(monkeypatch, tmp_path / folder)
+        calls.clear()
+        text = archive_list_for_summary(set(names), [])
+        assert text.strip().split("\n") == [ARCHIVE_LIST_HEADING, *(f"- ~/{folder}/{name}" for name in names)]
+        assert len(calls) == 1  # not once per archive
+
+
+@pytest.mark.parametrize("inside_user_home", [True, False])
+def test_each_write_names_the_home_it_was_saved_in(tmp_path, monkeypatch, inside_user_home):
+    from tools.results import write_pruned_original
+
+    monkeypatch.setenv("HOME", str(tmp_path if inside_user_home else tmp_path / "user"))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    for folder in ("one", "two", "one"):
+        home = _use_home(monkeypatch, tmp_path / folder)
+        host_path, stub_path = write_pruned_original(f"body {folder}", "s1", "terminal", "call_1")
+        assert Path(host_path).parent == home / "cache" / "pruned"
+        assert stub_path.startswith(f"~/{folder}/" if inside_user_home else f"{home.as_posix()}/")
+        assert Path(os.path.expanduser(stub_path)).read_text() == f"body {folder}"
+
+
+def test_a_home_switched_right_after_the_save_does_not_lose_the_pointer(tmp_path, monkeypatch):
+    """A host that swaps HERMES_HOME in the process env between turns can do so while another thread archives."""
+    from tools import results
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    _use_home(monkeypatch, tmp_path / "one")
+    real = results._write_to_spillover
+
+    def switching(*args, **kwargs):
+        written = real(*args, **kwargs)
+        _use_home(monkeypatch, tmp_path / "two")
+        return written
+
+    monkeypatch.setattr(results, "_write_to_spillover", switching)
+    _host_path, stub_path = results.write_pruned_original("the body", "s1", "terminal", "call_1")
+    assert Path(os.path.expanduser(stub_path)).read_text() == "the body"

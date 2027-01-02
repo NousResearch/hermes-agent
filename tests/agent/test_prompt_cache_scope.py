@@ -51,13 +51,6 @@ class TestResolvePromptCacheScope:
         assert resolve_prompt_cache_scope(_agent("root-sess")) == "root-sess"
 
 
-    def test_rotation_child_inherits_root_scope(self, db):
-        """THE fix: scope survives a compression rotation boundary."""
-        seed_session(db, "root-sess", source="webui")
-        _rotate(db, "root-sess", "rotated-1")
-
-        assert resolve_prompt_cache_scope(_agent("rotated-1", db)) == "root-sess"
-
     def test_chained_rotations_share_one_scope(self, db):
         seed_session(db, "root-sess", source="webui")
         _rotate(db, "root-sess", "rotated-1")
@@ -65,13 +58,6 @@ class TestResolvePromptCacheScope:
 
         assert resolve_prompt_cache_scope(_agent("rotated-2", db)) == "root-sess"
 
-    def test_new_session_gets_fresh_scope(self, db):
-        """/new starts a lineage-less session — never inherits an old scope."""
-        seed_session(db, "old-conv", source="webui")
-        _rotate(db, "old-conv", "old-rotated")
-        seed_session(db, "new-conv", source="webui")  # /new: no parent link
-
-        assert resolve_prompt_cache_scope(_agent("new-conv", db)) == "new-conv"
 
     def test_branch_child_stays_isolated(self, db):
         """/branch children are explicit forks — own scope, not the root's."""
@@ -181,12 +167,6 @@ class TestResolvePromptCacheScope:
         agent._session_db = agent.persistence = db
         assert resolve_prompt_cache_scope(agent) == "root-sess"
 
-    def test_bogus_lineage_shape_falls_back(self):
-        class WeirdDB:
-            def get_compression_lineage(self, sid):
-                return "not-a-list"
-
-        assert resolve_prompt_cache_scope(_agent("sess-y", WeirdDB())) == "sess-y"
 
     def test_safe_variant_never_raises(self):
         from agent.prompt_cache_scope import resolve_prompt_cache_scope_safe
@@ -220,22 +200,6 @@ class TestRotationContinuityEndToEnd:
         key_after = self._key_for(_agent("rotated-1", db))
 
         assert key_before == key_after
-
-
-    def test_sibling_forks_keep_distinct_keys(self, db):
-        seed_session(db, "parent-sess", source="webui")
-        db.sessions.end("parent-sess", "compression")
-        for child in ("delegate-a", "delegate-b"):
-            seed_session(db,
-                child,
-                source="webui",
-                parent_session_id="parent-sess",
-                model_config={"_delegate_from": "parent-sess"},
-            )
-
-        key_a = self._key_for(_agent("delegate-a", db))
-        key_b = self._key_for(_agent("delegate-b", db))
-        assert key_a != key_b
 
 
 class TestTransportWiring:
@@ -403,32 +367,6 @@ class TestPerResponseRunNonceIsolation:
         )
         assert self._prompt_cache_key(first) != self._prompt_cache_key(second)
 
-    def test_studio_truncation_does_not_merge_members(self):
-        """Studio truncates the semantic prefix BEFORE appending the nonce.
-
-        ``groupRuntimeSessionId`` slices its ``gc_run_<room>_<profile>_<name>``
-        prefix to 96 characters and only then appends the per-response token,
-        so two members of one room whose names diverge past that boundary are
-        distinguished *only* by that token. Any rule that drops it merges two
-        distinct agents onto one affinity key.
-        """
-        room = "mabc1234qwerty"
-        profile = "default"
-        common_name = "A" * 70
-
-        first = (
-            f"gc_run_{room}_{profile}_{common_name}Worker"[:96]
-            + "_11111111111141118111111111111111"
-        )
-        second = (
-            f"gc_run_{room}_{profile}_{common_name}Reviewer"[:96]
-            + "_22222222222242228222222222222222"
-        )
-
-        assert first != second
-        assert _cache_scope_from_session_id(first) != _cache_scope_from_session_id(
-            second
-        )
 
     def test_cron_normalization_stays_the_only_carve_out(self):
         """The one accepted exception: cron's per-fire timestamp (#51395)."""

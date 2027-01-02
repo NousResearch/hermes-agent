@@ -91,15 +91,22 @@ _SCHEMA_CACHE: dict[str, ProviderConfigSchema] = {}
 _SCHEMA_FAILURES_LOGGED: set[str] = set()
 
 
+class ProviderTurnedOffError(Exception):
+    """The provider ships a settings panel, but ``plugins.disabled`` lists it; the message names the way back on."""
+
+
 def get_provider_config_schema(name: str) -> ProviderConfigSchema | None:
     """``CONFIG_SCHEMA`` of provider ``name``; None (no panel) without a ``config_schema.py``.
-    Cached by resolved file path, not name: user plugins are per-profile."""
-    from plugins.memory import find_provider_dir
+    ``ProviderTurnedOffError`` when it has one that stays unloaded because ``plugins.disabled`` lists the
+    provider. Cached by resolved file path, not name: user plugins are per-profile."""
+    from plugins.memory import find_provider_dir, parked_provider_notice
 
     provider_dir = find_provider_dir(name)
     path = provider_dir / "config_schema.py" if provider_dir else None
     if path is None or not path.is_file():
         return None
+    if notice := parked_provider_notice(name):
+        raise ProviderTurnedOffError(notice)
 
     key = str(path)
     if key in _SCHEMA_CACHE:

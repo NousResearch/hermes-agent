@@ -80,11 +80,11 @@ def _fail_first_recovery(monkeypatch, run_runtime):
 
     real, calls = run_runtime.recover_profile_native_sessions, []
 
-    async def flaky(runner, authority):
+    async def flaky(runner, authority, **kwargs):
         calls.append(authority)
         if len(calls) == 1:
             raise RuntimeError('database is locked')
-        return await real(runner, authority)
+        return await real(runner, authority, **kwargs)
 
     monkeypatch.setattr(run_runtime, 'recover_profile_native_sessions', flaky)
     monkeypatch.setattr(routes, '_RECOVERY_RETRY_DELAYS', (0,))

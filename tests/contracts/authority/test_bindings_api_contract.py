@@ -1,6 +1,6 @@
 """Contract suite for ``SessionBindingRepository.bind_api``, ``api_binding`` and ``declared_session``.
 
-The session row, its route columns, the routing entry, the declared key and the receipt publish in one write; every refusal writes nothing. The broken-writer case arms the reference backend's publication failpoint.
+The session row, its route columns, the routing entry, the declared key and the receipt publish in one write; every refusal writes nothing.
 """
 
 from __future__ import annotations
@@ -14,9 +14,7 @@ from persistence import AuthorityRefusal, FenceStale, ProofRejected, SessionId
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.bindings import NewApiBinding, api_generation_id
 from persistence.conversation.sessions import NewSession
-from tests.contracts._reference._authority import AuthorityState, InjectedFailure, authority_state
 from tests.contracts.authority.test_bindings_contract import assert_refusal, begin
-from tests.contracts.conftest import require_failpoints
 from tests.contracts._scopes import MEDIA_ROOT
 
 STAMP = "2026-09-25T10:00:00"
@@ -183,20 +181,6 @@ def test_stale_epoch_precedes_the_stored_receipt(backend, scope_a):
             store_a.bindings.bind_api(epoch=stale, binding=command)
     assert store_a.sessions.get(SessionId("api-2")) is None
     assert store_a.bindings.declared_session("conv-2") is None
-
-
-def test_failed_publication_leaves_nothing(backend, scope_a):
-    store_a = backend.open(scope_a)
-    require_failpoints(backend)
-    epoch = begin(store_a)
-    authority_state(backend, scope_a).failpoints.arm(AuthorityState.PUBLISH)
-    with pytest.raises(InjectedFailure):
-        store_a.bindings.bind_api(epoch=epoch, binding=api_binding("api-1", declared_key="conv-1"))
-    assert store_a.sessions.get(SessionId("api-1")) is None
-    assert store_a.routing.load_routing_entries() == {}
-    assert store_a.bindings.declared_session("conv-1") is None
-    store_a.bindings.bind_api(epoch=epoch, binding=api_binding("api-1", declared_key="conv-1"))
-    assert store_a.bindings.api_binding(SessionId("api-1")) is not None
 
 
 def test_bind_keeps_the_whole_routing_entry_as_given(backend, scope_a):

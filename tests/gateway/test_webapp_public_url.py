@@ -25,10 +25,6 @@ def _home(tmp_path, config):
     return home
 
 
-def test_the_webapp_has_no_public_url_unless_configured(tmp_path):
-    assert webapp.webapp_settings(_home(tmp_path, "webapp:\n  enabled: true\n")).public_url == ""
-
-
 @pytest.mark.parametrize(("value", "url"), [
     ("https://webapp.example.net", "https://webapp.example.net"),
     ("https://webapp.example.net/", "https://webapp.example.net"),
@@ -157,4 +153,3 @@ def test_a_webapp_public_url_without_sign_in_leaves_native_clients_a_listener(tm
     assert report["status"]["state"] == "unavailable"
     assert "webapp.public_url" in report["status"]["reason"]
     assert "dashboard.public_url" not in report["status"]["reason"]
-

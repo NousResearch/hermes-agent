@@ -253,6 +253,7 @@ test('channel stamps verify the real checkout and retain source version and nati
     const provenance: InstallStamp = resolveStamp({ env, repoRoot: dir })
     const payload: StampPayload = { runtime: { repoDir: 'repo', commands: { hermes: 'bin/hermes' } } }
     const built: InstallStamp = buildStampPayload(provenance, env, 'darwin', payload)
+    assert.throws(() => buildStampPayload(provenance, env, 'linux', payload), /native update owner/)
     assert.equal(built.source, 'channel-build')
     assert.equal(built.updateMechanism, 'electron-updater')
     assert.equal(built.baseVersion, build.sourceVersion)
@@ -399,8 +400,13 @@ test('actual MSIX manifest writer consumes the channel quad across rollover inst
     // The version parser imports the PM package, and desktop_prepare imports
     // release helpers that import each other (versioning -> semver). Copy both
     // complete trees so a new intra-package import cannot break the fixture.
+    // Skip __pycache__: Python tests running in parallel create and delete it
+    // mid-copy, which made cpSync fail with ENOENT.
     for (const tree of ['pm', 'scripts/releases']) {
-      fs.cpSync(path.join(repo, tree), path.join(root, tree), { recursive: true })
+      fs.cpSync(path.join(repo, tree), path.join(root, tree), {
+        recursive: true,
+        filter: (src) => path.basename(src) !== '__pycache__',
+      })
     }
 
     // Mirror both install trees so the copied desktop files resolve their

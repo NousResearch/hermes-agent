@@ -1,4 +1,4 @@
-"""``auxiliary.skills_hub`` is gone: no picker offers it and a leftover block is inert.
+"""``auxiliary.skills_hub`` is gone: a leftover block is inert.
 
 Skills Hub search/install never called an LLM, so the slot was a silent no-op (#40703,
 #142403). The web and desktop rows are pinned by their own ``auxTaskRows`` tests.
@@ -9,16 +9,6 @@ from __future__ import annotations
 import hermes_yaml as yaml
 import pytest
 from fastapi import HTTPException
-
-
-def test_no_backend_surface_offers_skills_hub_slot():
-    from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from hermes_cli.main_provider_setup import _AUX_TASKS
-    from hermes_cli.web_server_config import _AUX_TASK_SLOTS
-
-    assert "skills_hub" not in DEFAULT_CONFIG["auxiliary"]
-    assert "skills_hub" not in {key for key, _name, _desc in _AUX_TASKS}
-    assert "skills_hub" not in _AUX_TASK_SLOTS
 
 
 def test_leftover_skills_hub_block_is_kept_but_never_acted_on(tmp_path, monkeypatch):

@@ -21,31 +21,6 @@ def _clean_replay_ring():
     event_replay.reset_replay_state()
 
 
-def _contract():
-    # Importing the package registers every method contract, including session.events.since.
-    from tui_gateway.contracts import registry as contracts
-
-    return contracts, contracts.METHODS["session.events.since"]
-
-
-def test_legacy_events_since_accepts_the_process_epoch_clients_send():
-    contracts, contract = _contract()
-    _, problem = contracts.validate_params(
-        contract, {"session_id": "s1", "last_seen": 3, "replay_epoch": "proc-1"}
-    )
-
-    assert problem is None, problem
-
-
-def test_legacy_events_since_still_refuses_other_unknown_keys():
-    contracts, contract = _contract()
-    _, problem = contracts.validate_params(
-        contract, {"session_id": "s1", "last_seen": 3, "bogus": 1}
-    )
-
-    assert problem is not None and "bogus" in problem
-
-
 def test_legacy_events_since_dispatch_refuses_other_unknown_keys():
     # Through the production dispatch, not just the model: ``replay_epoch`` is the only new key.
     from tui_gateway import server

@@ -155,6 +155,14 @@ def test_parser_five_roles(
 # ── tier catalog parsing (the picker) ────────────────────────────────
 
 
+@pytest.mark.parametrize("fields, paid", [
+    ({}, None), ({"current": {}}, None), ({"current": None}, False), ({"current": {"tierId": "missing"}}, None),
+])
+def test_only_an_explicit_no_subscription_implies_free(fields, paid):
+    state = subscription_state_from_payload({"org": {"id": "org1"}, **fields})
+    assert state.paid_plan is paid
+
+
 def test_parser_maps_tiers_catalog():
     payload = {
         "tiers": [
@@ -225,19 +233,6 @@ def test_preview_parser_charge_now():
 def test_no_fixture_when_env_unset(monkeypatch):
     monkeypatch.delenv("HERMES_DEV_SUBSCRIPTION_FIXTURE", raising=False)
     assert dev_fixture_subscription_state() is None
-
-
-
-
-def test_dev_fixture_exposes_tier_catalog(monkeypatch):
-    # A picker needs a catalog: the mid fixture lists tiers with the active one flagged.
-    monkeypatch.setenv("HERMES_DEV_SUBSCRIPTION_FIXTURE", "mid")
-    s = dev_fixture_subscription_state()
-    assert s is not None and len(s.tiers) >= 2
-    current = [t for t in s.tiers if t.is_current]
-    assert len(current) == 1 and current[0].tier_id == "plus"
-
-
 
 
 def test_build_subscription_state_uses_fixture(monkeypatch):

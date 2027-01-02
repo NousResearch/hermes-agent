@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ⌘1…⌘9 / ⌃Tab must index the same tabs the strip paints. A chrome-hidden
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 describe('activateTreeTabSlot indexes shown panes only', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 
@@ -19,7 +21,10 @@ describe('activateTreeTabSlot indexes shown panes only', () => {
   })
 
   async function setup() {
-    const tree = await import('@/components/pane-shell/tree/store')
+    const tree = {
+      ...(await import('@/components/pane-shell/tree/store')),
+      ...(await import('@/components/pane-shell/tree/tab-zone-target'))
+    }
     const model = await import('@/components/pane-shell/tree/model')
     const { registry } = await import('@/contrib/registry')
 

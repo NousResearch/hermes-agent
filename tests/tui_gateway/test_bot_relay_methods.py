@@ -11,13 +11,14 @@ The Desktop's relay door on each connected gateway. Contracts:
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
 
 import tui_gateway.server as srv
 from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER, INTERNAL_USER_ID
-from tools import bot_relay
+from bots import relay as bot_relay
 
 
 @pytest.fixture
@@ -48,6 +49,22 @@ def test_roster_sync_persists_and_counts(home):
     )
     assert out["count"] == 1
     assert [r["profile"] for r in bot_relay.read_remote_roster(home)] == ["scout"]
+
+
+def test_the_wire_carries_the_publishing_desktop(home, monkeypatch):
+    """The Desktop names itself on both calls, and params models are closed: the key must get
+    through the real dispatcher, which the handlers called directly never show."""
+    from tui_gateway.contracts import registry
+
+    monkeypatch.setattr(registry, "STRICT", True)
+    desktop, agents = "a" * 32, [{"profile": "scout", "handle": "scout", "connection_id": "cloud-1"}]
+
+    def call(method, params):
+        return srv.handle_request({"id": 1, "method": method, "params": params})
+
+    assert _result(call("bot_relay.roster.sync", {"agents": agents, "desktop": desktop})) == {"count": 1}
+    assert [r["desktop"] for r in bot_relay.read_remote_roster(home)] == [desktop]
+    assert _result(call("bot_relay.outbox.drain", {"desktop": desktop})) == {"envelopes": []}
 
 
 def test_outbox_drain_replays_canonical_envelope_until_reply_acknowledged(home):
@@ -98,7 +115,7 @@ def test_deliver_forwards_stable_id_to_target_profile_authority(home, monkeypatc
     """The relay door is a transport bridge: it resolves the target profile's
     own home and forwards the envelope id + message to THAT authority. It
     never runs a CLI turn of its own."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     forwarded = []
     spawned = []
@@ -133,7 +150,7 @@ def test_deliver_forwards_stable_id_to_target_profile_authority(home, monkeypatc
 
 
 def test_deliver_unreachable_authority_is_a_typed_refusal(home, monkeypatch):
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     def _down(target_home, params):
         raise ValueError("profile authority is not ready")
@@ -157,7 +174,7 @@ def test_deliver_unreachable_authority_is_a_typed_refusal(home, monkeypatch):
     {"id": "e" * 32, "profile": "../ops", "message": "x"},
 ])
 def test_deliver_requires_stable_id_and_valid_profile(home, monkeypatch, params):
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     monkeypatch.setattr(live, "authority_delivery",
                         lambda *a, **k: pytest.fail("malformed requests never reach an authority"))
@@ -211,7 +228,7 @@ def test_deliver_accepts_a_sender_from_an_admitted_non_login_client(home, monkey
     NOT the Desktop: it mints a ws-ticket carrying the signed-in ``{user_id, provider}`` on every
     gateway that requires sign-in (``hermes_cli/dashboard_auth/routes.py``), so it is a login
     identity and takes the principal-author branch below."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
     forwarded = []
     monkeypatch.setattr(live, "authority_delivery",
                         lambda home, params: forwarded.append(params) or {"status": "queued"})
@@ -231,7 +248,7 @@ def test_deliver_from_a_logged_in_client_is_attributed_to_its_principal_never_to
     itself a logged-in client there. Dropping the AUTHOR would make the turn the human's to the recipient's
     memory. So the author is derived from the caller's minted identity: stable, unspoofable, and still a bot —
     whether or not the client named a sender — and the authority receives it with the sender fields stripped."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
     forwarded = []
     monkeypatch.setattr(live, "authority_delivery",
                         lambda home, params: forwarded.append(params) or {"status": "queued"})
@@ -260,7 +277,7 @@ def test_deliver_restamps_relayed_sender_with_a_reply_safe_handle(home, monkeypa
     ``@hermes`` — the recipient's OWN default. The text forwarded to the target authority names the
     sender by the form this gateway resolves back to it: its title slug when the local relay roster
     carries it, else ``handle@connection``. A stamp that is not the relay's is left alone."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
     seen = []
     monkeypatch.setattr(live, "authority_delivery",
                         lambda home, params: seen.append(params["message"]) or {"status": "queued"})
@@ -279,26 +296,145 @@ def test_deliver_restamps_relayed_sender_with_a_reply_safe_handle(home, monkeypa
                     "plain text (@hermes): x"]
 
 
-@pytest.mark.parametrize("subdir", ["profiles/ops", "dev"])
-def test_gateway_drains_the_mailbox_the_tools_write_to(tmp_path, monkeypatch, subdir):
-    """Both ends of the relay mailbox derive the install root from HERMES_HOME with ONE formula.
-    The writer side (``message_agent``'s ``_hermes_root``) and the drain side
-    (``methods_bot_relay._relay_root``) must agree for a ``profiles/<name>`` home AND for an
-    arbitrary subdir of the native ``~/.hermes`` — a split here is silent non-delivery."""
-    from tools.bot_mode_probe import _default_home, _hermes_root
-    from tui_gateway import methods_bot_relay
+@pytest.mark.parametrize("subdir", ["profiles/ops", "dev", ""])
+def test_gateway_relays_through_the_mailbox_message_agent_uses(tmp_path, monkeypatch, subdir):
+    """A real ``message_agent`` call reads the relay roster, queues its envelope and starts its reply
+    waiter in the sender's own folder: the agent's ``persistence.scope.profile_dir``, the ambient
+    ``profile_scope()`` an agent opens its store with. The stdio doors must use that same folder for a
+    named ``profiles/<name>`` home, a subdir of ``~/.hermes`` and the default home: a split is a remote
+    teammate the bot never sees and a DM nobody drains."""
+    from types import SimpleNamespace
 
-    monkeypatch.setenv("HOME", str(tmp_path))
+    from bots.roster_probe import _hermes_root
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+    from tools.message_agent_tool import message_agent_tool
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     home = tmp_path / ".hermes" / subdir
-    home.mkdir(parents=True)
+    home.mkdir(parents=True, exist_ok=True)
+    managed = _hermes_root(home) / "profiles" / "researcher"  # a Bot-Mode-managed teammate gates message_agent
+    managed.mkdir(parents=True)
+    (managed / "profile.yaml").write_text("ui_meta:\n  hermes-bots:\n    shape: cloud\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
+    waiters = []
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery",
+                        lambda command, *a, **k: waiters.append(command) or json.dumps({"status": "queued"}))
 
-    writer_root = _hermes_root(Path(_default_home()))
     target = {"profile": "scout", "handle": "scout", "connection_id": "cloud-1",
               "connection_label": "", "title": "", "description": ""}
-    env = bot_relay.enqueue_envelope(
-        writer_root, target=target, message="m", sender_profile="default", sender_handle="hermes")
+    assert _result(srv._methods["bot_relay.roster.sync"](1, {"agents": [target]})) == {"count": 1}
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "s1", "desktop", title="Bot Chat", hidden=True)
+        agent = SimpleNamespace(session_id="s1", _turn_author=None, persistence=store)
+        assert json.loads(message_agent_tool(target="scout", message="m", agent=agent)) == {"status": "queued"}
+    drained = _result(srv._methods["bot_relay.outbox.drain"](2, {}))
+    assert [e["target_profile"] for e in drained["envelopes"]] == ["scout"]
+    env_id = drained["envelopes"][0]["id"]
+    _result(srv._methods["bot_relay.reply"](3, {"id": env_id, "reply": "done"}))
+    [waiter] = waiters
+    reply = next(p for p in home.rglob(f"{env_id}.json") if p.parent.name == bot_relay.REPLIES_DIR)
+    argv = shlex.split(waiter)
+    assert Path(argv[argv.index("--wait-reply") + 1]) == reply
+    assert json.loads(reply.read_text(encoding="utf-8"))["reply"] == "done"
 
-    assert methods_bot_relay._relay_root() == writer_root
-    drained = _result(srv._methods["bot_relay.outbox.drain"](1, {}))
-    assert [e["id"] for e in drained["envelopes"]] == [env["id"]]
+
+@pytest.mark.parametrize("spelling", ["profiles/x/../w", "profiles/w/sub/.."])
+def test_a_dotdot_home_delivers_to_and_lists_every_teammate(tmp_path, monkeypatch, spelling):
+    """A ``..`` HERMES_HOME keeps its own mailbox folder, but its teammates are the whole install's,
+    as ``message_agent`` sees them: ``deliver`` and ``bot_delivery.list`` resolve a sibling profile."""
+    from bots import live_delivery as live
+    from tui_gateway import methods_bot_relay
+
+    root = tmp_path / ".hermes"
+    for name in ("w", "a", "x"):
+        (root / "profiles" / name).mkdir(parents=True)
+        (root / "profiles" / name / "config.yaml").write_text("{}\n")
+    (root / "profiles" / "w" / "sub").mkdir()  # the OS opens <root>/profiles/w/sub/.. only when sub exists
+    home = f"{root}/{spelling}"
+    monkeypatch.setenv("HERMES_HOME", home)
+    forwarded = []
+
+    def _fake_authority(target_home, params):
+        forwarded.append(target_home)
+        return {"status": "queued", "delivery_id": params["id"], "reply": ""}
+
+    monkeypatch.setattr(live, "authority_delivery", _fake_authority)
+    _result(srv._methods["bot_relay.deliver"](1, {"id": "a" * 32, "profile": "a", "message": "ping"}))
+    assert forwarded == [root / "profiles" / "a"]
+    assert _result(srv._methods["bot_delivery.list"](2, {"profile": "a"})) == {"sender": "a", "deliveries": []}
+    assert methods_bot_relay._relay_root() == Path(home)
+
+
+@pytest.mark.parametrize("status", ["queued", "settled", "failed", "ambiguous", "refused"])
+def test_deliver_dispatch_preserves_delivery_identity_and_receipt(home, monkeypatch, status):
+    from bots import live_delivery as live
+    from tui_gateway.contracts import registry
+
+    envelope_id = "a" * 32
+    receipt = {
+        "status": "failed" if status == "refused" else status,
+        "delivery_id": envelope_id,
+        "profile_home": str(home / "profiles" / "ops"),
+        "session_id": "bot-chat",
+        "message": "ping",
+        "target_state": "working",
+    }
+    if status == "refused":
+        receipt.update(refused=True, error="queue full", reason="target_busy")
+    else:
+        receipt["admission_id"] = "admission-1"
+        if status == "settled":
+            receipt["reply"] = "pong"
+        elif status == "failed":
+            receipt.update(reply="", error="turn failed", reason="unknown", retry_admission_id="retry-1")
+
+    forwarded = []
+
+    def authority(target_home, params):
+        forwarded.append((target_home, params.copy()))
+        return receipt.copy()
+
+    monkeypatch.setattr(live, "authority_delivery", authority)
+    monkeypatch.setattr(registry, "STRICT", True)
+    params = {"id": envelope_id, "profile": "ops", "message": "ping", **SENDER}
+    for rid in (1, 2):
+        response = srv.handle_request({"id": rid, "method": "bot_relay.deliver", "params": params})
+        assert _result(response) == receipt
+    assert [target_home for target_home, _ in forwarded] == [home / "profiles" / "ops"] * 2
+    assert [params["id"] for _, params in forwarded] == [envelope_id] * 2
+    assert all(params["author"] == SENDER_AUTHOR for _, params in forwarded)
+    assert all(not any(key in params for key in SENDER) for _, params in forwarded)
+
+
+@pytest.mark.parametrize("fields", [
+    {"status": "queued"},
+    {"status": "failed", "admission_id": "admission-1", "refused": True},
+    {"status": "queued", "refused": True},
+])
+def test_deliver_receipt_names_its_admission_or_is_a_refused_failure(fields):
+    from pydantic import ValidationError
+    from tui_gateway.contracts.groups_bot_relay import BotRelayDeliverResult
+
+    base = {"delivery_id": "a" * 32, "profile_home": "/h", "session_id": "s", "message": "ping"}
+    with pytest.raises(ValidationError, match="names its admission"):
+        BotRelayDeliverResult.model_validate({**base, **fields})
+
+
+@pytest.mark.parametrize("extra, code, reason", [
+    ({"unexpected": True}, 4000, None),
+    ({"id": None}, 4090, "invalid_params"),
+    ({"id": "../evil"}, 4090, "invalid_params"),
+    ({"id": ...}, 4090, "invalid_params"),
+])
+def test_deliver_dispatch_rejects_invalid_requests_before_authority(home, monkeypatch, extra, code, reason):
+    from bots import live_delivery as live
+
+    monkeypatch.setattr(live, "authority_delivery", lambda *a, **k: pytest.fail("invalid delivery reached authority"))
+    params = {"id": "a" * 32, "profile": "ops", "message": "ping", **extra}
+    params = {key: value for key, value in params.items() if value is not ...}
+    error = srv.handle_request({"id": 1, "method": "bot_relay.deliver", "params": params})["error"]
+    assert error["code"] == code
+    assert (error.get("data") or {}).get("reason") == reason
+    if code == 4000:
+        assert "unexpected" in error["message"]

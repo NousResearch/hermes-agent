@@ -33,12 +33,6 @@ describe('resolveUpdateCopy', () => {
     expect(r.body).toBe(copy.availableBodyNoChangelog)
   })
 
-  it('no changelog on client: same honest degrade', () => {
-    const r = resolveUpdateCopy({ target: 'client', shownItems: 0, copy })
-    expect(r.title).toBe('New update available')
-    expect(r.body).toBe(copy.availableBodyNoChangelog)
-  })
-
   it('stable channel with a known tag names the release, not the commit count', () => {
     const r = resolveUpdateCopy({
       target: 'client',
@@ -87,9 +81,9 @@ describe('resolveUpdateCopy', () => {
         target: 'client',
         shownItems: 0,
         mechanism: 'electron-updater',
-        latestTag: 'v0.29.0+canary.20260906T000000Z',
+        latestTag: 'canary.20260906T000000Z-v0.29.0',
         copy
       }).body
-    ).toBe(copy.availableBodyRelease('v0.29.0+canary.20260906T000000Z'))
+    ).toBe(copy.availableBodyRelease('canary.20260906T000000Z-v0.29.0'))
   })
 })

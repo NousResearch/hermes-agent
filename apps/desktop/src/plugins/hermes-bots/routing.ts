@@ -367,19 +367,30 @@ export function beginAliasRouteIndex(): number {
 /** Rebuild the alias index from the credential-free route inventory. Only
  *  genuine aliases (route.profile !== route.targetProfile) participate. A
  *  rebuild overtaken by a newer one drops its result. */
-export function indexAliasRoutes(routes: ProfileRoute[], epoch = beginAliasRouteIndex()) {
+export function indexAliasRoutes(routes: ProfileRoute[], epoch = beginAliasRouteIndex(), scopeConnectionId?: string) {
   if (epoch < aliasRouteEpoch) {
     return
   }
 
-  const next = new Map<string, AliasIdentity | null>()
+  const next = new Map<string, AliasIdentity | null>(
+    // Profile names exclude colons; connection IDs may contain the separator.
+    scopeConnectionId
+      ? [...aliasRouteIndex].filter(([key]) => key.slice(0, key.lastIndexOf('::')) !== scopeConnectionId)
+      : []
+  )
 
   for (const route of Array.isArray(routes) ? routes : []) {
     const connectionId = String(route?.connectionId || '').trim()
     const profile = String(route?.profile || '').trim()
     const target = String(route?.targetProfile || '').trim()
 
-    if (!connectionId || !profile || !target || profile === target) {
+    if (
+      !connectionId ||
+      (scopeConnectionId && connectionId !== scopeConnectionId) ||
+      !profile ||
+      !target ||
+      profile === target
+    ) {
       continue
     }
 
@@ -474,11 +485,19 @@ export function botRosterMeta(bot: RosterRow, metaByName: Record<string, BotMeta
 type TranscriptEntry = { from?: GroupMessageAuthor } | null | undefined
 
 function speaksAs(from: GroupMessageAuthor, bot: Partial<RosterRow>): boolean {
-  return (
-    bot.name === from.name &&
-    (from.source ? (bot.connectionLabel || bot.connectionId) === from.source : !bot.remoteSource)
-  )
+  if (bot.name !== from.name) {
+    return false
+  }
+
+  // install_id names the same gateway on every Desktop; `source` is only the
+  // writer's label for it. Decisive when both sides carry it.
+  if (from.gateway && bot.installId) {
+    return from.gateway === bot.installId
+  }
+
+  return from.source ? (bot.connectionLabel || bot.connectionId) === from.source : !bot.remoteSource
 }
+
 
 /** The row a transcript line's speaker is named from. Seated members first; a
  *  former member (or a seat whose source has not painted yet) resolves against
@@ -503,6 +522,30 @@ export function groupTranscriptSpeaker(
   }
 
   return from.source ? { connectionLabel: from.source, name: from.name, remoteSource: true } : { name: from.name }
+}
+
+/** The machine and profile of the agent that wrote a transcript line, or null unless it is certain: the
+ *  line carries its gateway's own id, and exactly one owner in the roster has that id and name. A
+ *  `source` label is only the writing Desktop's name for a connection, so it proves nothing here. */
+export function groupMessageOwner(
+  entry: TranscriptEntry,
+  members: RosterRow[],
+  roster: RosterRow[] = []
+): null | { connectionId: string; profile: string } {
+  const from = entry?.from
+
+  if (from?.kind !== 'member' || !from.gateway) {
+    return null
+  }
+
+  const routes = [...members, ...roster]
+    .filter(bot => bot.name === from.name && bot.installId === from.gateway)
+    .flatMap(bot => resolveBotConnectionRoute(bot).route ?? bot.route ?? [])
+
+  const owners = new Map(routes.map(route => [`${route.connectionId}::${route.targetProfile}`, route]))
+  const [route] = owners.values()
+
+  return owners.size === 1 ? { connectionId: route.connectionId, profile: route.targetProfile } : null
 }
 
 /** Group Chat transcript speaker meta (#96432). Owner-aware: a source-qualified

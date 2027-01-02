@@ -13,9 +13,9 @@ import gateway.run as gateway_run
 
 
 def _quiet_tool_side(monkeypatch, tool_count):
-    import model_tools
+    from tools import schemas as tool_schemas
 
-    monkeypatch.setattr(model_tools, "get_tool_definitions", lambda quiet_mode=False, **_kw: ["t"] * tool_count)
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda quiet_mode=False, **_kw: ["t"] * tool_count)
     monkeypatch.setattr(
         "hermes_cli.config.load_config_readonly", lambda: {"agent": {"environment_probe": False}})
 
@@ -46,3 +46,28 @@ def test_model_context_warmup_failure_is_non_fatal(monkeypatch):
     _quiet_tool_side(monkeypatch, 7)
 
     assert gateway_run._warm_turn_machinery_sync() == 7
+
+
+def test_warmup_builds_the_transport_the_turn_mounts_under_ssl_cert_file(tmp_path, monkeypatch):
+    """``SSL_CERT_FILE`` changes the turn's TLS context, which keys the shared transport: the first turn must find
+    its transport already built, with nothing else left behind."""
+    import certifi
+
+    from agent import process_bootstrap
+    from agent.ssl_verify import resolve_httpx_verify
+
+    base_url = "https://api.example.com/v1"
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(gateway_run, "_resolve_gateway_model_context", lambda: gateway_run._GatewayModelContext(
+        model="m", provider="p", base_url=base_url, context_length=128000, context_source="detected"))
+    _quiet_tool_side(monkeypatch, 1)
+    process_bootstrap.close_shared_transports()
+    try:
+        gateway_run._warm_turn_machinery_sync()
+        warmed = set(process_bootstrap._SHARED_TRANSPORTS)
+        process_bootstrap.build_keepalive_http_client(base_url, verify=resolve_httpx_verify(base_url=base_url)).close()
+        assert warmed and set(process_bootstrap._SHARED_TRANSPORTS) == warmed
+    finally:
+        process_bootstrap.close_shared_transports()

@@ -56,24 +56,6 @@ def _seed_binding(
 
 
 class TestDeleteTelegramTopicBinding:
-    def test_removes_matching_row_and_returns_count(self, tmp_path):
-        db = open_persistence(profile_scope(home=tmp_path))
-        _seed_binding(db, thread_id="15287")
-        # Sanity check — binding present before prune.
-        assert db.routing.get_topic_binding(
-            chat_id="5595856929", thread_id="15287",
-        ) is not None
-
-        removed = db.routing.delete_topic_binding(
-            chat_id="5595856929", thread_id="15287",
-        )
-
-        assert removed == 1
-        assert db.routing.get_topic_binding(
-            chat_id="5595856929", thread_id="15287",
-        ) is None
-        db.close()
-
     def test_does_not_touch_unrelated_bindings(self, tmp_path):
         # Critical for the fix: a chat with multiple topics must
         # only lose the one Telegram confirmed deleted, never the

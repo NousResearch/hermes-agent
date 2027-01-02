@@ -50,14 +50,4 @@ describe('toggleBrowserTab', () => {
     expect(tabs).toHaveLength(1)
     expect(tabs[0]?.target.url).toBe('https://example.com')
   })
-
-  it('leaves other preview tabs alone', () => {
-    openPreview({ kind: 'file', label: 'notes.md', source: '/work/notes.md', url: 'file:///work/notes.md' })
-    toggleBrowserTab()
-
-    const tabs = $previewTabs.get()
-
-    expect(tabs).toHaveLength(2)
-    expect(tabs.map(tab => tab.target.url)).toContain('file:///work/notes.md')
-  })
 })

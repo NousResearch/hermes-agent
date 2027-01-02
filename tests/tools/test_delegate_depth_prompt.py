@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tools import delegate_tool
+from agent.subagents import spawn as delegate_tool
 from tools.registry import registry
 
 
@@ -50,7 +50,7 @@ def test_dispatched_child_prompt_matches_depth_capability(
     if legacy_role is not None:
         args["role"] = legacy_role
     with (
-        patch("tools.delegate_tool_config._load_config", return_value=config),
+        patch("agent.subagents.config._load_config", return_value=config),
         patch.object(delegate_tool, "_resolve_workspace_hint", return_value=str(tmp_path)),
         patch("run_agent.AIAgent", return_value=child) as agent_class,
     ):
@@ -62,8 +62,9 @@ def test_dispatched_child_prompt_matches_depth_capability(
     prompt = kwargs["ephemeral_system_prompt"]
     depth = parent_depth + 1
     can_delegate = enabled and depth < max_depth
-    assert child._delegate_depth == depth
-    assert child._delegate_role == ("orchestrator" if can_delegate else "leaf")
+    identity = kwargs["child_identity"]  # bound at construction
+    assert identity.depth == depth
+    assert identity.role == ("orchestrator" if can_delegate else "leaf")
     assert ("delegation" in kwargs["enabled_toolsets"]) == can_delegate
     assert ("CAN spawn your own subagents" in prompt) == can_delegate
     # Neither sibling note may teach a nonexistent model-controlled role knob.

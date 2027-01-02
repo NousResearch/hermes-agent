@@ -31,7 +31,7 @@ async def owner(tmp_path, monkeypatch):
     monkeypatch.setattr(run, '_hermes_home', home)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
-                             _cached_agent_for=lambda route: None)
+                             _cached_agent_for=lambda route: None, _peek_session_state=lambda route: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
     runner._adapters_for_profile = lambda profile: runner.adapters
     authority = await initialize_session_authority(runner, profile_id=str(home), instance_id='first')
@@ -56,8 +56,9 @@ async def test_tui_status_is_main_tui_status(owner):
     assert lines[0] == 'Hermes TUI Status' and lines[1] == '', out
     assert lines[2].startswith('Session ID: ') and lines[3].startswith('Path: ')
     labels = [line.split(':')[0] for line in lines[4:]]
-    assert labels == ['Model', 'Created', 'Last Activity', 'Tokens', 'Agent Running'], out
+    assert labels == ['Model', 'Reasoning', 'Fast mode', 'Created', 'Last Activity', 'Tokens', 'Agent Running'], out
     assert 'Model: fake-model (custom)' in out and 'Agent Running: No' in out
+    assert 'Reasoning: default' in out and 'Fast mode: normal' in out
     assert '**' not in out and 'Gateway Status' not in out
 
 

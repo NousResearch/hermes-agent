@@ -61,7 +61,7 @@ def _model_history(store, tip) -> list:
 def _status(authority, ref, live, policy, agent, arg) -> str:
     """``tui_gateway/methods_session.py`` ``session.status`` on main, for the owner's session."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.status_report import build_status_fields, status_lines, status_sections
+    from hermes_cli.status_report import TUI_STATUS_KEYS, build_status_fields, status_lines, status_sections
     from tui_gateway import server
     stored = _stored_id(authority, ref)
     row = {}
@@ -82,10 +82,28 @@ def _status(authority, ref, live, policy, agent, arg) -> str:
     project = server._project_info_for_cwd(policy.cwd)
     with _profile_runtime_scope(Path(authority.profile_id)):  # /egress's section reads the owner's profile
         sections = status_sections(fields["provider"])
+        fields.update(_effort_fields(authority.runner, live, policy, agent, fields['model']))
     return '\n'.join([
         'Hermes TUI Status', '', *status_lines(fields, 'session_id', 'path'),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running'), *sections])
+        *status_lines(fields, *TUI_STATUS_KEYS), *sections])
+
+
+def _effort_fields(runner, live, policy, agent, model) -> dict:
+    """The reasoning level and /fast tier the session's next turn runs (the policy's own resolvers, as
+    ``run_turn_runner`` asks them), the tier checked against the resident agent's next route, else the policy's."""
+    from agent.voice_turn_route import next_turn_view
+    from hermes_cli.status_report import fast_status, reasoning_status
+    config = policy.current_reasoning_config(runner, live.route)
+    tier = policy.current_service_tier(runner, live.route)
+    if agent is not None:
+        view = next_turn_view(agent)
+        model = getattr(view, 'model', None) or model
+        provider, base_url, api_mode = (getattr(view, k, None) for k in ('provider', 'base_url', 'api_mode'))
+    else:
+        provider, base_url, api_mode = policy.provider, policy.base_url, policy.config().get('model', {}).get('api_mode')
+    return {'reasoning': reasoning_status(config, provider, model, api_mode, base_url),
+            'fast': fast_status(tier, model, provider, base_url)}
 
 
 def _context(authority, ref, live, policy, agent, arg) -> str:

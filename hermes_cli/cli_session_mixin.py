@@ -340,7 +340,8 @@ class CLISessionMixin:
 
     def _show_session_status(self):
         """Show gateway-style status for the current CLI session."""
-        from hermes_cli.status_report import build_status_fields, status_lines, status_sections
+        from hermes_cli.status_report import (
+            EFFORT_WORDS, build_status_fields, fast_status, reasoning_status, status_lines, status_sections)
         session_meta = {}
         if self._session_db:
             with contextlib.suppress(Exception):
@@ -353,17 +354,20 @@ class CLISessionMixin:
             created_fallback=self.session_start, agent_running=bool(getattr(self, "_agent_running", False)),
         )
 
-        reasoning_label = None
+        def route(field):  # the route /fast is offered on (``_fast_command_available``)
+            return getattr(agent, field, None) or getattr(self, field, None)
+
+        words = {**EFFORT_WORDS, "reasoning_default": t("cli.session.reasoning_default"),
+                 "reasoning_off": t("cli.shared.label_off"), "unavailable": t("cli.session.fast_unavailable")}
         rc = getattr(agent, "reasoning_config", None) or getattr(self, "reasoning_config", None)
-        if isinstance(rc, dict):
-            if rc.get("enabled") is False:
-                reasoning_label = t("cli.shared.label_off")
-            elif rc.get("effort"):
-                reasoning_label = str(rc.get("effort"))
+        reasoning_label = reasoning_status(
+            rc, route("provider"), fields["model"], route("api_mode"), route("base_url"), words=words)
         show_r = getattr(self, "show_reasoning", None)
-        if reasoning_label and show_r is not None:
+        if show_r is not None:
             state = t("cli.shared.label_on") if show_r else t("cli.shared.label_off")
             reasoning_label += t("cli.session.reasoning_display_suffix", state=state)
+        fast_label = fast_status(getattr(self, "service_tier", None), fields["model"], route("provider"),
+                                 route("base_url"), words=words)
 
         approval_label = None
         try:
@@ -392,6 +396,7 @@ class CLISessionMixin:
 
         lines = [t("cli.session.status_title"), "", *status_lines(fields, "session_id", "path", "title", "model")]
         optional = ((t("cli.session.label_reasoning"), reasoning_label),
+                    (t("cli.session.label_fast"), fast_label),
                     (t("cli.session.label_approvals"), approval_label),
                     (t("cli.session.label_context"), ctx_label))
         for label, value in optional:

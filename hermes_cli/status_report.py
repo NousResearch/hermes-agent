@@ -8,10 +8,13 @@ flag. Each used to derive them independently (three ``getattr(agent, "model")`` 
 chains, three ``updated_at`` candidate scans, three timestamp formats to keep aligned).
 They now all call :func:`build_status_fields`; a surface only adds its own header, labels
 (the gateway translates through ``t("gateway.status.*")``) and surface-specific extras.
+The reasoning and ``/fast`` lines go through :func:`reasoning_status` / :func:`fast_status`, fed
+the level and tier each surface's next turn resolves.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,10 +33,25 @@ STATUS_LABELS = {
     "path": "Path",
     "title": "Title",
     "model": "Model",
+    "reasoning": "Reasoning",
+    "fast": "Fast mode",
     "created": "Created",
     "last_activity": "Last Activity",
     "tokens": "Tokens",
     "agent_running": "Agent Running",
+}
+
+# The TUI's session lines after Path/Project, in order: its sidecar's ``session.status`` and a TUI session
+# on the shared owner (``gateway/session_tui_reads.py``) print the same lines.
+TUI_STATUS_KEYS = ("title", "model", "reasoning", "fast", "created", "last_activity", "tokens", "agent_running")
+
+# The words ``reasoning_status`` / ``fast_status`` print; the gateway and CLI pass their catalog's.
+# ``unavailable`` names a tier the route does not carry, so the line never reads as Fast being on.
+EFFORT_WORDS = {
+    "reasoning_default": "default",
+    "reasoning_off": "off",
+    "normal": "normal",
+    "unavailable": "{mode} (not available on this route)",
 }
 
 
@@ -102,6 +120,44 @@ def build_status_fields(
         "tokens": f"{int(tokens or 0):,}",
         "agent_running": bool(agent_running),
     }
+
+
+def reasoning_status(
+    config: Any, provider: str | None = None, model: str | None = None, api_mode: str | None = None,
+    base_url: str | None = None, *, words: Mapping[str, str] = EFFORT_WORDS,
+) -> str:
+    """The reasoning level the session's next turn asks for. No level set reads ``default`` (the
+    provider picks, which is not always medium); a disabled config reads ``off``; a level reads as the
+    route sends it (``effort_display_label``, e.g. ``ultra (sends max on this route)``)."""
+    from agent.reasoning_effort import effort_display_label
+
+    config = config if isinstance(config, dict) else {}
+    if config.get("enabled") is False:
+        return words["reasoning_off"]
+    effort = str(config.get("effort") or "").strip()
+    return effort_display_label(effort, provider, model, api_mode, base_url) if effort else words["reasoning_default"]
+
+
+def fast_status(
+    tier: Any, model: str | None, provider: str | None = None, base_url: str | None = None, *,
+    words: Mapping[str, str] = EFFORT_WORDS,
+) -> str:
+    """The session's ``/fast`` mode. A tier the route does not carry (a profile-wide ``service_tier``
+    on a local model or a proxy) is named as unavailable: the turn's gate sends nothing for it."""
+    from agent.fast_mode import STATIC_TIERS, service_tier_word
+    from hermes_cli.models import resolve_fast_mode_overrides
+
+    if not tier:
+        return words["normal"]
+    word = service_tier_word(tier)
+    mode = words.get(word, word)
+    try:
+        # auto / cold open windows of the plain fast override, so they need the route's base support.
+        carried = resolve_fast_mode_overrides(model, provider=provider or None, base_url=base_url or None,
+                                              tier=tier if tier in STATIC_TIERS else None) is not None
+    except Exception:  # health: allow BLE001 -- the turn's gate reads a failed lookup as no fast overrides
+        carried = False
+    return mode if carried else words["unavailable"].format(mode=mode)
 
 
 def account_usage_status_lines(provider: str) -> list[str]:

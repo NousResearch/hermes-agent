@@ -299,6 +299,25 @@ def _load_service_tier() -> str | None:
     return parse_service_tier((_load_cfg().get("agent") or {}).get("service_tier", ""))
 
 
+def _status_effort(session: dict, model: str, provider: str) -> dict:
+    """``reasoning`` / ``fast`` for /status, read off the agent as ``_session_info`` reads them for the status
+    bar. Before the agent exists: its create-time pins, else the profile config, as the agent will be built."""
+    from hermes_cli.status_report import fast_status, reasoning_status
+    agent = session.get("agent")
+    if agent is None:
+        pin, tier = session.get("create_reasoning_override"), session.get("create_service_tier_override")
+        config = pin if isinstance(pin, dict) else _load_reasoning_config(model)
+        tier = _load_service_tier() if tier is None else tier
+        return {"reasoning": reasoning_status(config, provider, model), "fast": fast_status(tier, model, provider)}
+    agent = next_turn_view(agent)  # ty: ignore[unresolved-reference] -- bound from server.py
+    mirror = _metadata_mirror(session)  # ty: ignore[unresolved-reference] -- bound from server.py
+    tier = getattr(agent, "service_tier", None) or mirror.get("service_tier")
+    model, provider = getattr(agent, "model", None) or model, getattr(agent, "provider", None) or provider
+    base_url, api_mode = getattr(agent, "base_url", None), getattr(agent, "api_mode", None)
+    return {"reasoning": reasoning_status(getattr(agent, "reasoning_config", None), provider, model, api_mode, base_url),
+            "fast": fast_status(tier, model, provider, base_url)}
+
+
 def _load_provider_routing() -> dict:
     """OpenRouter ``provider_routing`` prefs (gateway/CLI parity — without them OpenRouter picks an effectively random provider)."""
     with contextlib.suppress(Exception):

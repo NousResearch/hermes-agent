@@ -22,7 +22,7 @@ from gateway.session_info_reads import (
 )
 from gateway.slash_access import is_private_chat, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
-from hermes_cli.status_report import STATUS_STAMP, build_status_fields
+from hermes_cli.status_report import STATUS_STAMP, build_status_fields, fast_status, reasoning_status
 from persistence.core.errors import FenceStale
 
 if TYPE_CHECKING:
@@ -272,6 +272,17 @@ def _fallback_suffix(agent, shown_model: str) -> str:
     return t("gateway.shared.fallback_model_suffix", primary=primary) if primary else ""
 
 
+def _effort_words() -> dict[str, str]:
+    """The catalog words for the reasoning and /fast lines, as ``/reasoning`` and ``/fast`` word them."""
+    return {
+        "reasoning_default": t("gateway.status.reasoning_default"),
+        "reasoning_off": t("gateway.reasoning.level_disabled"),
+        "normal": t("gateway.fast.status_normal"),
+        "fast": t("gateway.fast.status_fast"),
+        "unavailable": t("gateway.status.fast_unavailable"),
+    }
+
+
 def _context_compressor_lines(agent, snapshot, used: int) -> list[str]:
     """/context full view: auto-compression threshold/headroom, compression count + last savings,
     and cumulative throughput (labelled as throughput, NOT context size). Every compaction figure is
@@ -351,6 +362,8 @@ class GatewayStatusCommandsMixin:
         def _adapters_for_profile(self, profile: str | None) -> dict: ...
         def _delivery_adapter_for(self, source: SessionSource | None) -> Any: ...
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
+        def _resolve_session_reasoning_config(self, *, source=None, session_key=None, model: str = "") -> dict | None: ...
+        def _resolve_session_service_tier(self, source=None, session_key=None) -> str | None: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
@@ -411,6 +424,10 @@ class GatewayStatusCommandsMixin:
             lines.append(t("gateway.status.model_provider", model=fields["model"], provider=fields["provider"]) + fallback)
         elif fields["model"]:
             lines.append(t("gateway.status.model", model=fields["model"]) + fallback)
+        reasoning, fast = await asyncio.to_thread(
+            self._status_effort, source, session_key, fields["model"], route, status_agent, active_override,
+            _effort_words())
+        lines += [t("gateway.status.reasoning", level=reasoning), t("gateway.status.fast", mode=fast)]
         mark = _snapshot_mark(snapshot)
         if context_total:
             from agent.compaction.context_accounting import agent_context_suffix  # (pinned) / (fallback) for the agent's own window
@@ -524,6 +541,18 @@ class GatewayStatusCommandsMixin:
         profile's ``custom:<name>`` entries come from ITS config, and the read never blocks the loop."""
         with self._profile_scope_for_source(source):
             return _status_model_route(*args)
+
+    def _status_effort(self, source, session_key, model, route, agent, override, words) -> tuple[str, str]:
+        """``(reasoning, fast)`` for /status: the level and tier the next turn resolves (session
+        ``/reasoning`` / ``/fast`` > per-model > config, the resolvers ``run_turn_runner`` calls), read
+        in the owning profile's scope, with the Fast tier checked against the route /status shows."""
+        api_mode = getattr(agent, "api_mode", None) or override.get("api_mode")
+        provider, base_url = route.get("provider"), route.get("base_url")
+        with self._profile_scope_for_source(source):
+            config = self._resolve_session_reasoning_config(source=source, session_key=session_key, model=model)
+            tier = self._resolve_session_service_tier(source=source, session_key=session_key)
+            return (reasoning_status(config, provider, model, api_mode, base_url, words=words),
+                    fast_status(tier, model, provider, base_url, words=words))
 
     def _status_next_turn_route(self, source, session_key) -> tuple[str, str, str]:
         """``(model, provider, base_url)`` the next turn resolves for this session, from the turn's own

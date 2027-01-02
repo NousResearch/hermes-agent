@@ -11,6 +11,7 @@ from tools import tool_backend_helpers
 logger = logging.getLogger("hermes_cli.setup")
 
 from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE as _SANDBOX_IMAGE, DEFAULT_VERCEL_IMAGE
+from hermes_cli.terminal_env import DAYTONA_LANGUAGES
 _RUN_KW = dict(capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
@@ -193,10 +194,45 @@ def _setup_backend_modal(config: dict) -> None:
     _prompt_secret_env("    Modal Token Secret", "MODAL_TOKEN_SECRET")
 
 
+def _prompt_daytona_number(terminal: dict, key: str, label: str, default: int) -> None:
+    current = terminal.get(key, default)
+    try:
+        value = int(_setup.prompt(f"  {label}", str(current)))
+        if value < (1 if key.startswith("container_") else 0):
+            raise ValueError
+    except ValueError:
+        _setup.print_warning(f"Invalid value for {key}. Keeping {current}.")
+        return
+    terminal[key] = value
+
+
+def _prompt_daytona_source(terminal: dict) -> None:
+    snapshot = _setup.prompt_choice(
+        "Create new Daytona sandboxes from", ["Docker image", "Existing Daytona snapshot"],
+        int(terminal.get("daytona_create_mode") == "snapshot")) == 1
+    terminal["daytona_create_mode"] = "snapshot" if snapshot else "image"
+    if snapshot:
+        name = _setup.prompt("  Snapshot name", terminal.get("daytona_snapshot", "")).strip()
+        while not name:
+            _setup.print_warning("Snapshot mode requires a Daytona snapshot name.")
+            name = _setup.prompt("  Snapshot name").strip()
+        terminal["daytona_snapshot"] = name
+        _setup.print_info("  The snapshot defines CPU, memory, disk and GPU resources.")
+        return
+    image = terminal.get("daytona_image") or _SANDBOX_IMAGE
+    terminal["daytona_image"] = _setup.prompt("  Sandbox image", image).strip() or image
+    for key, label, default in (
+        ("container_cpu", "CPU cores", 1), ("container_memory", "Memory in MiB", 5120),
+        ("container_disk", "Disk in MiB (maximum 10240)", 10240), ("daytona_gpu", "GPUs", 0),
+    ):
+        _prompt_daytona_number(terminal, key, label, default)
+    if terminal.get("daytona_gpu"):
+        _setup.print_warning("Daytona deletes GPU sandboxes when they stop.")
+
+
 def _setup_backend_daytona(config: dict) -> None:
     _setup.print_success("Terminal backend: Daytona")
-    _setup._info("Persistent cloud development environments.",
-                 "Each session gets a dedicated sandbox with filesystem persistence.",
+    _setup._info("Cloud sandboxes with optional filesystem persistence.",
                  "Sign up at: https://daytona.io")
     _ensure_sdk("daytona")
     print()
@@ -204,7 +240,34 @@ def _setup_backend_daytona(config: dict) -> None:
     if not _existing_secret_keeps("DAYTONA_API_KEY", "Daytona API key", "  Update API key?"):
         _prompt_secret_env("    Daytona API key", "DAYTONA_API_KEY",
                            confirm_msg="    Updated" if had_key else "    Configured")
-    config["terminal"].setdefault("daytona_image", _SANDBOX_IMAGE)
+    terminal = config.setdefault("terminal", {})
+    _prompt_daytona_source(terminal)
+    languages = ("", *DAYTONA_LANGUAGES)
+    language = str(terminal.get("daytona_language", "")).lower()
+    terminal["daytona_language"] = languages[_setup.prompt_choice(
+        "  Sandbox language", ["SDK default", *DAYTONA_LANGUAGES],
+        languages.index(language) if language in languages else 0)]
+    scopes = ("task", "profile", "global", "legacy")
+    scope = terminal.get("daytona_name_scope")
+    terminal["daytona_name_scope"] = scopes[_setup.prompt_choice(
+        "  Sandbox name scope",
+        ["Task", "Profile and task", "Global (shared across tasks)", "Legacy (hermes-<task>)"],
+        scopes.index(scope) if scope in scopes else 0)]
+    if terminal["daytona_name_scope"] != "legacy":
+        terminal["daytona_name_prefix"] = _setup.prompt(
+            "  Sandbox name prefix", terminal.get("daytona_name_prefix") or "hermes")
+    _prompt_daytona_number(terminal, "daytona_auto_stop_interval", "Auto-stop after idle minutes (0 disables)", 0)
+    terminal["daytona_ephemeral"] = _setup.prompt_yes_no(
+        "  Delete the sandbox as soon as it stops?", terminal.get("daytona_ephemeral", False))
+    if not terminal["daytona_ephemeral"] and not (terminal["daytona_create_mode"] == "image" and terminal.get("daytona_gpu")):
+        for action in ("archive", "delete"):
+            _prompt_daytona_number(terminal, f"daytona_auto_{action}_interval",
+                                   f"Auto-{action} after stopped minutes (0 uses Daytona default)", 0)
+    terminal["daytona_network_block_all"] = _setup.prompt_yes_no(
+        "  Block all network access?", terminal.get("daytona_network_block_all", False))
+    terminal["daytona_network_allow_list"] = _setup.prompt(
+        "  Network allow list (comma-separated CIDR ranges)", terminal.get("daytona_network_allow_list", ""))
+    _setup.print_info("  Configure volume mounts and optional project upload in config.yaml under terminal.")
 
 
 def _setup_backend_vercel(config: dict) -> None:

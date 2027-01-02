@@ -1755,7 +1755,7 @@ def write_platform_config_field(
 # by tests/compat/old_updater_surface.json and catalog plugins; the remaining helpers serve
 # existing in-repo callers on hermes_cli.config.
 from hermes_cli.terminal_env import (
-    TERMINAL_CONFIG_ENV_MAP,
+    DAYTONA_DEFAULTS, TERMINAL_CONFIG_ENV_MAP,
     apply_terminal_env as _apply_terminal_env,
     is_ssh_remote_tilde_cwd as _is_ssh_remote_tilde_cwd,
     terminal_config_env_var_for_key,
@@ -2913,9 +2913,9 @@ def set_config_value(key: str, value: str, force: bool = False):
     with edit_for_config_set(config_path, key, value, force) as user_config:
         key, value, _route_notice = _set_user_key(config_path, user_config, key, value, legacy_key, force)
 
-    # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.
+    # Keep legacy .env mirrors only. A second upload opt-in would survive removal from config.yaml.
     env_var = terminal_config_env_var_for_key(key)
-    if env_var and key != "terminal.cwd":
+    if env_var and key != "terminal.cwd" and key.removeprefix("terminal.") not in DAYTONA_DEFAULTS:
         save_env_value(env_var, _terminal_env_value(value))
 
     _touch_skin_file(key, value)

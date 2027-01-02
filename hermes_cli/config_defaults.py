@@ -7,6 +7,7 @@ docs of config.yaml.
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
+from hermes_cli.terminal_env import DAYTONA_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection, DatabaseSection, FallbackSection, RuntimeSection, SessionSection)
 
@@ -316,9 +317,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # go first because n/nvm/asdf write PATH exports there without an interactivity guard. Turn
         # off if an rc file misbehaves when sourced non-interactively (exits on TTY check).
         "auto_source_bashrc": True,
-        # The default sandbox for every container backend: the nikolaik/python-nodejs base
-        # (Python 3.13 / Node 26) plus a display stack, so Bot Screen, computer_use and the
-        # bot's browser run INSIDE the sandbox and the pane can watch them (see bot_desktop).
+        # The default sandbox includes a display stack for Bot Screen, computer_use and the browser.
         "docker_image": DEFAULT_SANDBOX_IMAGE,
         "docker_forward_env": [],
         # Exact key-value env pairs set inside Docker containers (unlike docker_forward_env, which
@@ -327,6 +326,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "docker_env": {},
         "modal_image": DEFAULT_SANDBOX_IMAGE,
         "daytona_image": DEFAULT_SANDBOX_IMAGE,
+        **DAYTONA_DEFAULTS,
         "vercel_image": DEFAULT_VERCEL_IMAGE,  # vercel_sandbox backend only: a Vercel-managed or VCR image
         "vercel_runtime": "",  # deprecated by Vercel; a legacy runtime pin (node24 | node22 | python3.13) overrides vercel_image
         # Container limits (docker, modal, daytona, vercel_sandbox, container plugin backends; not local/ssh).

@@ -12,12 +12,14 @@ from hermes_cli._startup_fast import project_root_str
 
 PROJECT_ROOT = Path(project_root_str())
 
+from agent.secret_scope import get_secret
 from hermes_cli.auth import AuthError, resolve_provider
 from hermes_cli.colors import Colors, color
 from hermes_cli.config import get_env_path, get_env_value, get_hermes_home, load_config
 from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE, DEFAULT_VERCEL_IMAGE
 from hermes_cli.models import provider_label
 from hermes_cli.runtime_provider import resolve_requested_provider
+from hermes_cli.terminal_env import DaytonaConfigError, DaytonaSettings, configured_terminal_env
 from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_cli.status_auth import (  # renderers wired into _SECTIONS below
     _render_api_keys, _render_apikey_providers, _render_auth_providers, _render_nous_gateway)
@@ -115,7 +117,6 @@ def _estop_status_line():
 _TERMINAL_ENV_ROWS = {
     "ssh": (("SSH Host:", "TERMINAL_SSH_HOST", "(not set)", True), ("SSH User:", "TERMINAL_SSH_USER", "(not set)", True)),
     "docker": (("Docker Image:", "TERMINAL_DOCKER_IMAGE", DEFAULT_SANDBOX_IMAGE, False),),
-    "daytona": (("Daytona Image:", "TERMINAL_DAYTONA_IMAGE", DEFAULT_SANDBOX_IMAGE, False),),
 }
 
 # Gateway manager label when the runtime snapshot is unavailable, keyed by platform.
@@ -160,15 +161,53 @@ def _render_environment(ctx):
     _kv("Provider:", _effective_provider_label())
 
 
+def _render_daytona(values: dict[str, str]) -> None:
+    _kv("API key:", _configured(get_secret("DAYTONA_API_KEY")))
+    _kv_flag("SDK:", importlib.util.find_spec("daytona") is not None, "installed", "run hermes setup terminal")
+    try:
+        settings = DaytonaSettings.from_env(values.get)
+    except DaytonaConfigError as exc:
+        _kv("Config error:", exc)
+        return
+    _kv("Mode:", settings.create_mode)
+    if settings.create_mode == "snapshot":
+        _kv("Snapshot:", settings.snapshot)
+    else:
+        _kv("Image:", values.get("TERMINAL_DAYTONA_IMAGE") or DEFAULT_SANDBOX_IMAGE)
+        if settings.gpu:
+            _kv("GPUs:", settings.gpu)
+    if settings.language:
+        _kv("Language:", settings.language)
+    _kv("Name scope:", settings.name_scope)
+    if settings.name_scope != "legacy":
+        _kv("Name prefix:", settings.name_prefix)
+    _kv("Auto-stop:", f"{settings.auto_stop_interval} min" if settings.auto_stop_interval else "disabled")
+    if settings.auto_archive_interval:
+        _kv("Auto-archive:", f"{settings.auto_archive_interval} min")
+    if settings.delete_on_stop:
+        _kv("Auto-delete:", "on stop")
+    elif settings.auto_delete_interval > 0:
+        _kv("Auto-delete:", f"{settings.auto_delete_interval} min after stop")
+    if settings.network_block_all:
+        _kv("Network:", "block all requested")
+    if settings.network_allow_list:
+        _kv("Allow list:", "configured")
+    _kv("Volumes:", len(settings.volume_mounts))
+    _kv("Sync CWD:", "enabled (fresh directory under /workspace)" if settings.sync_cwd else "disabled")
+
+
 def _render_terminal(ctx):
     _section("Terminal Backend")
     terminal_cfg = ctx.config.get("terminal", {}) if isinstance(ctx.config.get("terminal"), dict) else {}
-    terminal_env = os.getenv("TERMINAL_ENV", "") or terminal_cfg.get("backend", "local")
+    resolved = configured_terminal_env(terminal_cfg)
+    terminal_env = resolved.backend or "local"
     _kv("Backend:", terminal_env)
     if terminal_env in _TERMINAL_ENV_ROWS:
         for label, var, default, empty_is_unset in _TERMINAL_ENV_ROWS[terminal_env]:
             value = (os.getenv(var, "") or default) if empty_is_unset else os.getenv(var, default)
             print(f"  {label:<13} {value}")
+    elif terminal_env == "daytona":
+        _render_daytona(resolved.values)
     elif terminal_env == "vercel_sandbox":
         persist = os.getenv("TERMINAL_CONTAINER_PERSISTENT")
         persist_enabled = (bool(terminal_cfg.get("container_persistent", True)) if persist is None

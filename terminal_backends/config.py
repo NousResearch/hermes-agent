@@ -98,6 +98,22 @@ def _is_host_cwd(path: str) -> bool:
     return path.startswith(_HOST_CWD_PREFIXES) or bool(_WINDOWS_DRIVE_RE.match(path))
 
 
+DAYTONA_UPLOAD_ROOT = re.compile(r"^/workspace/hermes-[0-9a-f]{32}(?=/|$)")
+
+
+def daytona_project_cwd(recorded: str | None, env: Any) -> str | None:
+    """A session's cwd can outlive its sandbox. Follow a new upload, preserving a nested cd."""
+    root = getattr(env, "project_cwd", None)
+    if not isinstance(root, str):
+        return recorded
+    if not recorded:
+        return root
+    match = DAYTONA_UPLOAD_ROOT.match(recorded)
+    if not match:
+        return recorded
+    return root + recorded[match.end():] if DAYTONA_UPLOAD_ROOT.match(root) else root
+
+
 def _is_windows_drive_path(path: str) -> bool:
     """True for any ``D:\\...`` / ``e:/...`` path. Not a username check."""
     return bool(path) and bool(_WINDOWS_DRIVE_RE.match(path))

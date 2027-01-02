@@ -9,12 +9,120 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass
-from typing import Any, Literal, Mapping, MutableMapping, Optional
+from dataclasses import asdict, dataclass, field
+from typing import Any, Callable, Literal, Mapping, MutableMapping, Optional
 
 from hermes_constants import display_hermes_home
+from utils.env import TRUTHY_STRINGS
 
 logger = logging.getLogger(__name__)
+
+
+class DaytonaConfigError(ValueError):
+    """An actionable configuration problem, safe to show without a traceback."""
+
+
+@dataclass(frozen=True)
+class DaytonaSettings:
+    """Creation and upload options shared by the terminal, setup and diagnostics."""
+
+    create_mode: str = "image"
+    snapshot: str = ""
+    language: str = ""
+    name_prefix: str = "hermes"
+    name_scope: str = "task"
+    labels: dict[str, str] = field(default_factory=dict)
+    auto_stop_interval: int = 0
+    auto_archive_interval: int = 0
+    auto_delete_interval: int = 0
+    ephemeral: bool = False
+    env_vars: dict[str, str] = field(default_factory=dict, repr=False)
+    network_block_all: bool = False
+    network_allow_list: str = ""
+    volume_mounts: list[dict[str, str]] = field(default_factory=list)
+    gpu: int = 0
+    sync_cwd: bool = False
+    sync_cwd_source: str = ""
+
+    @property
+    def delete_on_stop(self) -> bool:
+        return self.ephemeral or (self.create_mode == "image" and self.gpu > 0)
+
+    @classmethod
+    def from_env(cls, read: Callable[[str, str], str]) -> DaytonaSettings:
+        """Decode the scoped bridge. Never include user-supplied values in errors."""
+        return cls(**{
+            key.removeprefix("daytona_"): _daytona_value(
+                key, read(TERMINAL_CONFIG_ENV_MAP[key], terminal_env_value(default)), default)
+            for key, default in DAYTONA_DEFAULTS.items()
+        })
+
+    def __post_init__(self) -> None:
+        if self.create_mode not in ("image", "snapshot"):
+            raise DaytonaConfigError("terminal.daytona_create_mode must be image or snapshot")
+        if self.create_mode == "snapshot" and not self.snapshot.strip():
+            raise DaytonaConfigError("Snapshot mode requires terminal.daytona_snapshot")
+        if self.name_scope not in ("task", "profile", "global", "legacy"):
+            raise DaytonaConfigError("terminal.daytona_name_scope must be task, profile, global or legacy")
+        if not self.name_prefix.strip():
+            raise DaytonaConfigError("terminal.daytona_name_prefix cannot be empty")
+        if self.language and self.language not in DAYTONA_LANGUAGES:
+            raise DaytonaConfigError(f"terminal.daytona_language must be one of {', '.join(DAYTONA_LANGUAGES)}")
+        if self.sync_cwd and not self.sync_cwd_source.strip():
+            raise DaytonaConfigError("terminal.daytona_sync_cwd requires terminal.daytona_sync_cwd_source")
+        for key, mapping in (("labels", self.labels), ("env_vars", self.env_vars)):
+            if not all(isinstance(v, str) for v in mapping.values()):
+                raise DaytonaConfigError(f"terminal.daytona_{key} must map names to strings")
+        for mount in self.volume_mounts:
+            _validate_daytona_mount(mount, self.sync_cwd)
+
+
+DAYTONA_LANGUAGES = ("python", "typescript", "javascript")
+
+
+def _daytona_value(key: str, raw: str, default: Any) -> Any:
+    if isinstance(default, str):
+        return raw.strip().lower() if key == "daytona_language" else raw.strip()
+    if isinstance(default, bool):
+        value = raw.strip().lower()
+        if value not in TRUTHY_STRINGS and value not in ("false", "0", "no", "off"):
+            raise DaytonaConfigError(f"terminal.{key} must be true or false")
+        return value in TRUTHY_STRINGS
+    if isinstance(default, int):
+        try:
+            number = int(raw)
+        except ValueError:
+            raise DaytonaConfigError(f"terminal.{key} must be an integer") from None
+        if number < 0 and key != "daytona_auto_delete_interval":
+            raise DaytonaConfigError(f"terminal.{key} cannot be negative")
+        return number
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        raise DaytonaConfigError(f"Invalid JSON for terminal.{key} in config.yaml") from None
+    if not isinstance(parsed, type(default)):
+        raise DaytonaConfigError(f"terminal.{key} must be a {'list' if isinstance(default, list) else 'mapping'}")
+    return parsed
+
+
+def _validate_daytona_mount(mount: dict[str, str], sync_cwd: bool) -> None:
+    if (not isinstance(mount, dict) or mount.keys() - {"volume_id", "mount_path", "subpath"}
+            or not all(isinstance(v, str) for v in mount.values())
+            or not mount.get("volume_id", "").strip()):
+        raise DaytonaConfigError("terminal.daytona_volume_mounts entries need volume_id, mount_path and optional subpath")
+    validate_daytona_mount_path(mount.get("mount_path", ""), sync_cwd)
+
+
+def validate_daytona_mount_path(path: str, sync_cwd: bool) -> None:
+    """Check both configured mounts and volumes already attached to a persistent sandbox."""
+    if not path.startswith("/") or ".." in path.split("/"):
+        raise DaytonaConfigError("terminal.daytona_volume_mounts requires absolute sandbox paths without '..'")
+    parts = [part for part in path.split("/") if part and part != "."]
+    if sync_cwd and (not parts or parts[0] == "workspace"):
+        raise DaytonaConfigError("Daytona volume overlaps /workspace. Move the mount or disable terminal.daytona_sync_cwd")
+
+
+DAYTONA_DEFAULTS = {f"daytona_{key}": value for key, value in asdict(DaytonaSettings()).items()}
 
 # ``terminal.<key>`` -> env var read by tools.terminal_tool. Every key maps to ``TERMINAL_<KEY>``
 # except ``backend`` (historically ``TERMINAL_ENV``). Non-secret settings only: ``SUDO_PASSWORD``
@@ -26,7 +134,8 @@ TERMINAL_CONFIG_ENV_MAP: dict[str, str] = {
         for key in (
             "modal_mode", "degraded_mode", "cwd", "temp_dir", "timeout", "lifetime_seconds",
             "docker_image", "docker_forward_env", "modal_image",
-            "daytona_image", "vercel_runtime", "vercel_image", "ssh_host", "ssh_user", "ssh_port", "ssh_key",
+            "daytona_image", *DAYTONA_DEFAULTS,
+            "vercel_runtime", "vercel_image", "ssh_host", "ssh_user", "ssh_port", "ssh_key",
             "ssh_sync_files", "ssh_passthrough_env",
             "container_cpu", "container_memory", "container_disk", "container_persistent",
             "docker_volumes", "docker_env", "docker_mount_cwd_to_workspace", "docker_network",
@@ -50,6 +159,14 @@ class ResolvedTerminalEnv:
     sources: dict[str, TerminalEnvSource]
     backend: str
     docker_image_pinned: bool
+
+
+def configured_terminal_env(defaults: Optional[Mapping[str, Any]] = None) -> ResolvedTerminalEnv:
+    """Resolve a CLI diagnostic view with the same precedence as the runtime, without exporting it."""
+    from hermes_cli.config_effective import load_user_config_effective  # health: allow PLC0415 -- imports config, which imports this bridge
+
+    return resolve_terminal_env(raw_terminal=load_user_config_effective(backup=False).get("terminal"),
+                                default_terminal=defaults, base_env=os.environ)
 
 
 def _warn_legacy_terminal_key_once(key: str, message: str) -> None:
@@ -111,8 +228,9 @@ def is_ssh_remote_tilde_cwd(backend: str, cwd: str) -> bool:
 
 
 def format_terminal_env_value(cfg_key: str, value: Any, backend: str) -> str:
-    """Format one bridgeable terminal setting, expanding ``~`` on non-SSH ``cwd``."""
-    if cfg_key == "cwd" and isinstance(value, str) and not is_ssh_remote_tilde_cwd(backend, value.strip()):
+    """Keep remote SSH and Daytona working directories relative to the remote home."""
+    if (cfg_key == "cwd" and isinstance(value, str) and backend != "daytona"
+            and not is_ssh_remote_tilde_cwd(backend, value.strip())):
         value = os.path.expanduser(value)
     return terminal_env_value(value)
 

@@ -9,8 +9,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from agent.secret_scope import get_secret
 from hermes_cli.doctor_platform import _system_package_install_cmd
 from hermes_cli.doctor_report import Finding, _fail_and_issue, check_bool, check_info, check_ok, check_warn, doctor_check
+from hermes_cli.terminal_env import DaytonaConfigError, DaytonaSettings, ResolvedTerminalEnv, configured_terminal_env
 from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_constants import is_termux as _is_termux
 from hermes_platform.resolver.git import inspect_git
@@ -251,15 +253,27 @@ def _require(cond, ok, bad, issue: str, issues: list[str]) -> None:
         issues.append(issue)
 
 
-def _check_daytona_backend(issues: list[str]) -> None:
-    _require(os.getenv("DAYTONA_API_KEY"), ("Daytona API key", "(configured)"),
+def _check_daytona_backend(issues: list[str], terminal: ResolvedTerminalEnv) -> None:
+    _require(get_secret("DAYTONA_API_KEY"), ("Daytona API key", "(configured)"),
              ("Daytona API key missing", "(needed for the 'daytona' terminal backend)"),
              "run `hermes setup terminal` (Daytona) to enter it.", issues)
+    _require(importlib.util.find_spec("daytona") is not None, ("Daytona SDK", "(installed)"),
+             ("Daytona SDK not installed", "(run hermes setup terminal)"),
+             "Run hermes setup terminal and select Daytona, then restart Hermes", issues)
     try:
-        from daytona import Daytona
-        check_ok("daytona SDK", "(installed)")
-    except ImportError:
-        _fail_and_issue("daytona SDK not installed", "(run hermes setup terminal)", "Run hermes setup terminal and select Daytona, then restart Hermes", issues)
+        settings = DaytonaSettings.from_env(terminal.values.get)
+        if settings.sync_cwd:
+            from terminal_backends.daytona import project_source  # health: allow PLC0415 -- only load the backend for its optional local upload check
+            project_source(settings.sync_cwd_source)
+    except DaytonaConfigError as exc:
+        return _fail_and_issue("Invalid Daytona configuration", str(exc), f"Fix config.yaml. {exc}", issues)
+    check_ok(f"Daytona {settings.create_mode} mode", f"({len(settings.volume_mounts)} volume mounts)")
+    if settings.delete_on_stop:
+        check_warn("Daytona sandbox will be deleted on stop", "(ephemeral mode or GPU request)")
+    if settings.create_mode == "image" and terminal.sources.get("TERMINAL_CONTAINER_DISK") == "config":
+        disk = terminal.values["TERMINAL_CONTAINER_DISK"]
+        if disk.isdecimal() and int(disk) > 10240:
+            check_warn("Daytona caps image disk size at 10 GiB", "(terminal.container_disk exceeds 10240 MiB)")
 
 
 def _check_vercel_backend(issues: list[str]) -> None:
@@ -310,13 +324,17 @@ def _check_plugin_backend(terminal_env: str, issues: list[str]) -> None:
         _require(ok, (label, detail), (label, detail), detail.strip("()"), issues)
 
 
-_BACKEND_CHECKS = {"ssh": _check_ssh_backend, "daytona": _check_daytona_backend, "vercel_sandbox": _check_vercel_backend}
+_BACKEND_CHECKS = {"ssh": _check_ssh_backend, "vercel_sandbox": _check_vercel_backend}
 
 
 @doctor_check()
 def _check_terminal_backend(should_fix: bool, f: Finding) -> None:
     """Docker/SSH/Daytona/Vercel/plugin terminal backends, gated on TERMINAL_ENV."""
-    terminal_env = os.getenv("TERMINAL_ENV", "local")
+    terminal = configured_terminal_env()
+    terminal_env = terminal.backend or "local"
+    if terminal_env == "daytona":
+        _check_daytona_backend(f.issues, terminal)
+        return
     try:
         from hermes_constants import is_container as _is_container
         running_in_container = _is_container()

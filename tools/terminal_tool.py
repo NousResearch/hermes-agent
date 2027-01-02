@@ -10,13 +10,8 @@ Cloud-sandbox persistent filesystems preserve working state across sandbox
 recreation but do NOT guarantee the same live sandbox or long-running
 processes survive cleanup, idle reaping, or Hermes exit.
 
-Companion modules (re-exported here, so ``tools.terminal_tool.<name>`` stays the
-import/patch target): ``terminal_tool_config`` (TERMINAL_* reads, ``_quiet``),
-``terminal_tool_backends`` (env builders + requirement checkers),
-``terminal_tool_lifecycle`` (reaper/teardown/ensure_task_env),
-``terminal_tool_sudo`` (sudo password + shell rewrites), ``terminal_tool_guards``
-(pre-exec blocks), ``terminal_tool_background`` (background spawn),
-``terminal_tool_result`` (foreground result post-processing).
+Backends, configuration and lifecycle live in ``terminal_backends``. The
+``terminal_tool_*`` modules handle guards, background jobs and results.
 """
 
 import json
@@ -41,6 +36,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
+from hermes_cli.terminal_env import DaytonaConfigError, DaytonaSettings
 from tools.context import acting_for_tid, hard_stop_pending
 from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
@@ -52,7 +48,7 @@ from terminal_backends.config import (
     _is_container_backend, _is_host_cwd, _is_mounted_host_cwd, _is_unusable_container_cwd,
     _is_windows_drive_path, _parse_env_var, _plugin_env_flag, _quiet, _safe_getcwd, _tenv, _tenv_bool,
     _in_sandbox_home, coerce_ssh_remote_cwd, home_profile_name, profile_container_key,
-    translate_mounted_host_path,
+    daytona_project_cwd, translate_mounted_host_path,
 )
 from terminal_backends.docker_mount_guard import is_within_host_dir
 from terminal_backends.backends import (
@@ -936,12 +932,12 @@ def _backend_default_cwd(env_type: str) -> str:
 def _resolve_config_cwd(env_type: str, mount_docker_cwd: bool) -> tuple:
     """``(cwd, host_cwd)`` from TERMINAL_CWD for *env_type*.
 
-    Container backends are sanity-checked: with Docker cwd passthrough the host
-    path is remapped to /workspace and tracked as host_cwd; otherwise host paths
-    are discarded in favor of the backend default.
+    Only Docker can use TERMINAL_CWD as a host bind source.
     """
     default_cwd = _backend_default_cwd(env_type)
     cwd = _tenv("TERMINAL_CWD", default_cwd)
+    if env_type == "daytona" and (cwd.startswith(("/", "~/")) or cwd == "~"):
+        return cwd, None  # Remote POSIX path, even on a Windows host.
     from hermes_cli.config import _is_ssh_remote_tilde_cwd
     from terminal_backends.hosted_scope import hosted_scope
     # The backend's own default is an in-sandbox path: its ``~`` is the sandbox home, not ours. So is a
@@ -987,9 +983,7 @@ def _get_env_config() -> dict[str, Any]:
     env_type = _tenv("TERMINAL_ENV", "local")
     mount_docker_cwd = _tenv_bool("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false")
 
-    # Container/docker-only payloads are parsed only when such a backend is
-    # selected: a stale or invalid Docker value bridged from config.yaml must
-    # not make local terminal/execute_code unusable.
+    # Ignore malformed options for inactive backends.
     if _is_container_backend(env_type):
         container_cpu = _parse_env_var("TERMINAL_CONTAINER_CPU", "1", float, "number")
         container_memory = _parse_env_var("TERMINAL_CONTAINER_MEMORY", "5120")
@@ -1016,6 +1010,7 @@ def _get_env_config() -> dict[str, Any]:
         "docker_forward_env": docker_forward_env,
         "modal_image": _tenv("TERMINAL_MODAL_IMAGE", default_image),
         "daytona_image": _tenv("TERMINAL_DAYTONA_IMAGE", default_image),
+        "daytona_settings": DaytonaSettings.from_env(_tenv) if env_type == "daytona" else None,
         "vercel_runtime": _tenv("TERMINAL_VERCEL_RUNTIME", "").strip(),
         "vercel_image": _tenv("TERMINAL_VERCEL_IMAGE", "").strip(),
         "cwd": cwd,
@@ -1176,7 +1171,9 @@ def _container_visible_cwd(path: str, env_type: str | None, env=None) -> str:
 
 
 def _container_visible_default(default_cwd: str, env_type: str | None, env=None) -> str:
-    """Point a planner ``/workspace`` assumption at the mount that actually holds the host cwd."""
+    """Resolve the default after the backend has prepared its actual workspace."""
+    if env_type == "daytona" and default_cwd == "/root":
+        return daytona_project_cwd(None, env) or default_cwd
     if not _is_container_backend(env_type or ""):
         return default_cwd
     for item in _mount_envs(env):
@@ -1217,6 +1214,8 @@ def _resolve_command_cwd(
     if workdir:
         return coerce_ssh_remote_cwd(_container_visible_cwd(workdir, env_type, env), env_type)
     recorded = get_session_cwd(session_key)
+    if env_type == "daytona" and recorded:
+        recorded = daytona_project_cwd(recorded, env)
     if env_type and _is_container_backend(env_type) and _under_refused_host_cwd(default_cwd, env):
         # A plan default at or under the unmounted host dir: use the container's own /workspace,
         # the same cwd the Docker backend starts in for it.
@@ -1254,6 +1253,8 @@ def _fatal_error_json(e: BaseException) -> str:
     Exception text can embed the failing command line (and any secrets inline
     in it), so both fields are force-redacted before reaching the model.
     """
+    if isinstance(e, DaytonaConfigError):
+        return _error_json(str(e), status="error")
     import traceback
     from terminal_backends.hosted_scope import hosted_scope
     tb_str = traceback.format_exc()

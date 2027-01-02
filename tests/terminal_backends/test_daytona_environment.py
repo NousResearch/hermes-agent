@@ -1,10 +1,14 @@
 """Unit tests for the Daytona cloud sandbox environment backend."""
 
+import subprocess
 import threading
+from pathlib import PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+
+from hermes_cli.terminal_env import DaytonaSettings
 
 
 # ---------------------------------------------------------------------------
@@ -19,6 +23,7 @@ def _make_sandbox(sandbox_id="sb-123", state="started"):
     sb = MagicMock()
     sb.id = sandbox_id
     sb.state = state
+    sb.volumes = []
     sb.process.exec.return_value = _make_exec_response()
     return sb
 
@@ -38,12 +43,19 @@ def _patch_daytona_imports(monkeypatch):
     daytona_mod = _types.ModuleType("daytona")
     daytona_mod.Daytona = MagicMock
     daytona_mod.DaytonaConfig = lambda **kw: SimpleNamespace(**kw)
-    daytona_mod.CreateSandboxFromImageParams = MagicMock
+    daytona_mod.CreateSandboxFromImageParams = SimpleNamespace
+    daytona_mod.CreateSandboxFromSnapshotParams = SimpleNamespace
+    daytona_mod.VolumeMount = SimpleNamespace
+    daytona_mod.ListSandboxesQuery = SimpleNamespace
     daytona_mod.DaytonaError = type("DaytonaError", (Exception,), {})
+    daytona_mod.DaytonaNotFoundError = type("DaytonaNotFoundError", (daytona_mod.DaytonaError,), {})
     daytona_mod.Resources = MagicMock(name="Resources")
     daytona_mod.SandboxState = _SandboxState
 
     monkeypatch.setitem(__import__("sys").modules, "daytona", daytona_mod)
+    filesystem = _types.ModuleType("daytona.common.filesystem")
+    filesystem.FileUpload = SimpleNamespace
+    monkeypatch.setitem(__import__("sys").modules, "daytona.common.filesystem", filesystem)
     return daytona_mod
 
 
@@ -65,9 +77,8 @@ def make_env(daytona_sdk, monkeypatch):
     # Prevent is_interrupted from interfering — patch where it's used (base.py)
     monkeypatch.setattr("terminal_backends.environment.is_interrupted", lambda: False)
     # Prevent skills/credential sync from consuming mock exec calls
-    monkeypatch.setattr("terminal_backends.credential_files.get_credential_file_mounts", list)
-    monkeypatch.setattr("terminal_backends.credential_files.get_skills_directory_mount", lambda **kw: None)
-    monkeypatch.setattr("terminal_backends.credential_files.iter_skills_files", lambda **kw: [])
+    monkeypatch.setattr("terminal_backends.daytona.iter_sync_files", lambda *args: [])
+    monkeypatch.setattr("terminal_backends.daytona.FileSyncManager.sync_back", lambda self: None)
 
     def _factory(
         sandbox=None,
@@ -88,7 +99,7 @@ def make_env(daytona_sdk, monkeypatch):
             mock_client.get.side_effect = get_side_effect
         else:
             # Default: no existing sandbox found via get()
-            mock_client.get.side_effect = daytona_sdk.DaytonaError("not found")
+            mock_client.get.side_effect = daytona_sdk.DaytonaNotFoundError("not found")
 
         # Default: no legacy sandbox found via list()
         if list_return is not None:
@@ -185,7 +196,7 @@ class TestCwdResolution:
 
 class TestPersistence:
     def test_persistent_resumes_via_get(self, make_env):
-        existing = _make_sandbox(sandbox_id="sb-existing")
+        existing = _make_sandbox(sandbox_id="sb-existing", state="stopped")
         existing.process.exec.return_value = _make_exec_response(result="/root")
         env = make_env(get_side_effect=lambda name: existing, persistent=True,
                        task_id="mytask")
@@ -358,3 +369,228 @@ class TestSyncSafety:
         assert "; touch" not in mkdir_cmd.replace(
             "'/root/.hermes/skills/evil; touch /tmp/daytona-owned'", ""
         )
+
+
+class TestCreation:
+    @pytest.mark.parametrize(("scope", "expected_name"), [
+        ("task", "custom-t1"), ("legacy", "hermes-t1"), ("global", "custom"), ("profile", None),
+    ])
+    def test_lookup_and_creation_use_the_same_identity(self, make_env, scope, expected_name):
+        settings = DaytonaSettings(name_scope=scope, name_prefix="custom", labels={
+            "team": "dev", "hermes_task_id": "other", "hermes_backend": "other",
+            "hermes_profile_id": "other", "hermes_extra": "other"})
+        env = make_env(settings=settings, task_id="t1")
+        params, = env._mock_client.create.call_args.args
+        labels = params.labels
+        assert labels == {"team": "dev", "hermes_task_id": "t1", "hermes_backend": "daytona",
+                          "hermes_profile_id": labels["hermes_profile_id"]}
+        assert labels["hermes_profile_id"] != "other"
+        assert params.name == (expected_name or f"custom-{labels['hermes_profile_id']}-t1")
+        env._mock_client.get.assert_called_once_with(params.name)
+        query, = env._mock_client.list.call_args.args
+        assert query.limit == 1 and query.labels == labels
+
+    def test_default_image_does_not_request_deletion_on_stop(self, make_env):
+        env = make_env()
+        params, = env._mock_client.create.call_args.args
+        assert params.image == "test-image:latest"
+        assert params.auto_stop_interval == 0
+        assert params.auto_archive_interval is None
+        assert params.auto_delete_interval is None
+        assert not params.ephemeral and not params.volumes
+
+    @pytest.mark.parametrize("ephemeral", [False, True])
+    def test_snapshot_with_prepared_volume_needs_no_project(self, make_env, daytona_sdk, ephemeral):
+        settings = DaytonaSettings(
+            create_mode="snapshot", snapshot="tools", gpu=2, language="python",
+            volume_mounts=[{"volume_id": "vol", "mount_path": "/workspace", "subpath": "repo"}],
+            auto_stop_interval=20, auto_archive_interval=30, auto_delete_interval=40, ephemeral=ephemeral,
+        )
+        env = make_env(settings=settings, cwd="/workspace")
+        params, = env._mock_client.create.call_args.args
+        assert params.snapshot == "tools" and params.language == "python"
+        assert params.auto_stop_interval == 20 and params.auto_archive_interval == 30
+        assert params.auto_delete_interval == (0 if ephemeral else 40)
+        assert bool(params.ephemeral) == ephemeral
+        daytona_sdk.Resources.assert_not_called()
+        volume, = params.volumes
+        assert vars(volume) == settings.volume_mounts[0]
+        assert env.cwd == "/workspace"
+        env._sandbox.fs.upload_files.assert_not_called()
+
+    def test_lookup_failure_never_creates_a_replacement(self, make_env, daytona_sdk):
+        with pytest.raises(daytona_sdk.DaytonaError, match="unavailable"):
+            make_env(get_side_effect=daytona_sdk.DaytonaError("unavailable"))
+        daytona_sdk.Daytona.return_value.create.assert_not_called()
+
+
+@pytest.fixture()
+def project(tmp_path):
+    project = tmp_path / "project"
+    (project / "src" / "nested folder").mkdir(parents=True)
+    (project / "src" / "nested folder" / "résumé.txt").write_bytes(b"local")
+    return project
+
+
+class TestProjectUpload:
+    def test_disabled_source_is_never_read(self, make_env, tmp_path):
+        env = make_env(settings=DaytonaSettings(sync_cwd_source=str(tmp_path / "missing")))
+        assert env.cwd == "/root"
+        env._sandbox.fs.upload_files.assert_not_called()
+
+    @pytest.mark.parametrize("path", ["/", "/workspace", "/workspace/cache", "//workspace/./repo",
+                                       "/./workspace", "/data/../workspace"])
+    def test_mount_must_be_disjoint_from_upload(self, project, path):
+        with pytest.raises(ValueError, match="overlaps|absolute sandbox paths"):
+            DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project),
+                            volume_mounts=[{"volume_id": "v", "mount_path": path}])
+
+    @pytest.mark.parametrize("by_name", [True, False])
+    def test_actual_mount_on_resume_is_checked_before_use(self, make_env, project, by_name):
+        existing = _make_sandbox(state="stopped")
+        # The paginated sandbox result can omit mount information until refreshed.
+        existing.volumes = None
+        existing.refresh_data.side_effect = lambda: setattr(
+            existing, "volumes", [SimpleNamespace(mount_path="/workspace/data")])
+        lookup = {"get_side_effect": lambda name: existing} if by_name else {"list_return": [existing]}
+        with pytest.raises(ValueError, match="overlaps /workspace"):
+            make_env(settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project)), **lookup)
+        existing.start.assert_not_called()
+        existing.process.exec.assert_not_called()
+        existing.fs.upload_files.assert_not_called()
+        existing.fs.delete_file.assert_not_called()
+
+    def test_mount_reported_by_a_new_sandbox_blocks_upload(self, make_env, project):
+        sandbox = _make_sandbox()
+        sandbox.volumes = [SimpleNamespace(mount_path="/workspace")]
+        with pytest.raises(ValueError, match="overlaps /workspace"):
+            make_env(sandbox=sandbox, settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project)))
+        sandbox.fs.upload_files.assert_not_called()
+        sandbox.fs.delete_file.assert_not_called()
+        sandbox.stop.assert_called_once()
+
+    @pytest.mark.parametrize("excluded_only", [False, True])
+    def test_empty_selection_preserves_resumed_workspace(self, make_env, tmp_path, excluded_only):
+        source = tmp_path / "empty"
+        source.mkdir()
+        if excluded_only:
+            (source / ".env").write_bytes(b"private")
+        existing = _make_sandbox()
+        existing.process.exec.return_value = _make_exec_response("/home/remote")
+        env = make_env(get_side_effect=lambda name: existing,
+                       settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(source)))
+        assert env.cwd == "/home/remote"
+        existing.fs.upload_files.assert_not_called()
+        existing.fs.delete_file.assert_not_called()
+        assert all("/workspace" not in call.args[0] for call in existing.process.exec.call_args_list)
+
+    def test_protected_and_missing_roots_rejected_before_lookup(self, make_env, tmp_path, daytona_sdk, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+        (home / ".hermes" / "profile").mkdir(parents=True)
+        for source in [home, tmp_path, home / ".hermes" / "profile", home / "missing"]:
+            with pytest.raises(ValueError, match="daytona_sync_cwd_source"):
+                make_env(settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(source)))
+            daytona_sdk.Daytona.assert_not_called()
+
+    @pytest.mark.platforms("windows", "posix")
+    def test_nested_native_paths_and_secret_exclusions(self, make_env, project):
+        # Use the host's actual Path and filesystem, including drive letters on Windows.
+        for directory in (".git", ".venv", ".aws", ".SSH", ".docker", "node_modules", ".hermes", ".daytona"):
+            path = project / "src" / directory
+            path.mkdir()
+            (path / "private").write_bytes(b"excluded")
+        for filename in (".ENV", ".env.development", ".envrc", ".npmrc", ".pypirc", ".netrc",
+                         ".git-credentials", ".dockercfg", "credentials.json", "id_rsa", "id_ed25519",
+                         "cert.CRT", "private.key", "bundle.p12", "server.pem", "token.pfx", "client.cert",
+                         "secret-token", "a.secret.json", "account.secrets.yml"):
+            (project / "src" / filename).write_bytes(b"excluded")
+        env = make_env(settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project)))
+        upload, = env._sandbox.fs.upload_files.call_args.args[0]
+        assert env.cwd.startswith("/workspace/hermes-")
+        assert upload.destination == f"{env.cwd}/src/nested folder/résumé.txt"
+        assert upload.source == b"local"
+
+    @pytest.mark.platforms("posix")
+    def test_symlinks_do_not_escape_the_source_or_bypass_exclusions(self, make_env, project, tmp_path):
+        external = tmp_path / "elsewhere"
+        external.mkdir()
+        (external / "outside").write_bytes(b"external")
+        (project / "linked").symlink_to(external, target_is_directory=True)
+        (project / "file").symlink_to(external / "outside")
+        (project / ".env").write_bytes(b"credential")
+        (project / "innocent").symlink_to(project / ".env")
+        env = make_env(settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project)))
+        upload, = env._sandbox.fs.upload_files.call_args.args[0]
+        assert upload.source == b"local"
+
+    @pytest.mark.platforms("posix")
+    def test_real_directory_commands_preserve_remote_edits_across_uploads(self, make_env, tmp_path, project):
+        # Redirect the sandbox's directory commands to a disposable workspace. A successful SDK
+        # mock alone would miss a shell command that erased everything before the transfer.
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "remote-only").write_bytes(b"keep")
+        sandbox = _make_sandbox()
+
+        def execute(command, **kwargs):
+            if command.startswith("bash ") or command == "echo $HOME":
+                return _make_exec_response()
+            result = subprocess.run(["sh", "-c", command.replace("/workspace", "./workspace")],
+                                    cwd=tmp_path, capture_output=True, timeout=10, check=False)
+            return _make_exec_response(exit_code=result.returncode)
+
+        def upload(batch):
+            for file in batch:
+                path = PurePosixPath(file.destination).relative_to("/workspace")
+                (workspace / path).write_bytes(file.source)
+
+        sandbox.process.exec.side_effect = execute
+        sandbox.fs.upload_files.side_effect = upload
+        settings = DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project))
+        first = make_env(get_side_effect=lambda name: sandbox, settings=settings)
+        filename = "src/nested folder/résumé.txt"
+        old_copy = workspace / PurePosixPath(first.cwd).name / filename
+        old_copy.write_bytes(b"remote edit")
+        first.cleanup()
+        (project / filename).write_bytes(b"new local content")
+        second = make_env(get_side_effect=lambda name: sandbox, settings=settings)
+        assert (workspace / PurePosixPath(second.cwd).name / filename).read_bytes() == b"new local content"
+        assert old_copy.read_bytes() == b"remote edit"
+        assert (workspace / "remote-only").read_bytes() == b"keep"
+
+    @pytest.mark.parametrize("failure", ["root", "parent", "transfer"])
+    def test_failed_resume_never_touches_existing_files(self, make_env, daytona_sdk, project, failure):
+        existing = _make_sandbox()
+        existing.volumes = [SimpleNamespace(mount_path="/workspace-data")]
+        original = {"/workspace/remote-only": b"keep", "/workspace/src/edited": b"remote edits",
+                    "/workspace/hermes-previous/file": b"earlier project", "/workspace-data/volume": b"volume"}
+        files = original.copy()
+        responses = [_make_exec_response("/home/remote"), _make_exec_response(exit_code=7 if failure == "root" else 0),
+                     _make_exec_response(exit_code=7 if failure == "parent" else 0)]
+        existing.process.exec.side_effect = responses
+
+        def upload(batch):
+            files[batch[0].destination] = batch[0].source
+            raise RuntimeError("upload failed")
+
+        def delete(path, recursive):
+            assert recursive and path.startswith("/workspace/hermes-")
+            for entry in list(files):
+                if entry.startswith(path + "/"):
+                    del files[entry]
+
+        existing.fs.upload_files.side_effect = upload
+        existing.fs.delete_file.side_effect = delete
+        settings = DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project))
+        with pytest.raises(RuntimeError, match="upload failed" if failure == "transfer" else "exit 7"):
+            make_env(get_side_effect=lambda name: existing, settings=settings)
+        assert files == original
+        assert existing.fs.upload_files.call_count == int(failure == "transfer")
+        assert existing.fs.delete_file.call_count == int(failure != "root")
+        existing.stop.assert_not_called()
+        daytona_sdk.Daytona.return_value.create.assert_not_called()
+        daytona_sdk.Daytona.return_value.delete.assert_not_called()

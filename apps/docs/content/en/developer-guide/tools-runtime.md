@@ -212,7 +212,7 @@ The terminal system supports multiple backends:
 - docker
 - ssh
 - modal
-- daytona
+- [daytona](../user-guide/configuration.mdx#daytona-backend) (images or snapshots, volumes and optional project upload)
 - vercel_sandbox
 - plugin backends (e.g. `singularity`), declared with `plugin.provider(...)` and [`TerminalEnvironmentProvider`](./plugins/sdk/terminal.md#terminal-environment-provider); start with the [Python SDK guide](./plugins/sdk-guide.md)
 

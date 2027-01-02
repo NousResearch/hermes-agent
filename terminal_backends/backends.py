@@ -20,7 +20,7 @@ from terminal_backends.managed_modal import ManagedModalEnvironment as _ManagedM
 from terminal_backends.modal import ModalEnvironment as _ModalEnvironment
 from terminal_backends.ssh import SSHEnvironment as _SSHEnvironment
 from tools.managed_tool_gateway import is_managed_tool_gateway_ready
-from terminal_backends.config import _get_plugin_env_provider
+from terminal_backends.config import DAYTONA_UPLOAD_ROOT, _get_plugin_env_provider, _tenv
 from tools.tool_backend_helpers import (has_direct_modal_credentials, managed_nous_tools_enabled,
                                         nous_tool_gateway_unavailable_message, resolve_modal_backend_state)
 
@@ -66,6 +66,7 @@ _RESOURCE_KEYS = (("cpu", "container_cpu", 1), ("memory", "container_memory", 51
 _CONTAINER_KEYS = (
     ("container_cpu", 1), ("container_memory", 5120), ("container_disk", 51200),
     ("container_persistent", True), ("modal_mode", "auto"), ("vercel_runtime", ""), ("vercel_image", ""),
+    ("daytona_settings", None),
     ("docker_volumes", []), ("docker_mount_cwd_to_workspace", False), ("docker_forward_env", []),
     ("docker_env", {}), ("docker_run_as_host_user", False), ("docker_extra_args", []),
     ("docker_shm_size", "1g"), ("docker_network", True), ("docker_persist_across_processes", True),
@@ -189,11 +190,21 @@ def _build_modal_env(*, image, cwd, timeout, cc, task_id, **_):
                persistent_filesystem=res["persistent_filesystem"], task_id=task_id)
 
 
+def _daytona_kwargs(cc, kwargs):
+    settings = cc.get("daytona_settings")
+    cwd = kwargs["cwd"]
+    # A session may still have a cwd from an earlier upload after its sandbox went idle.
+    if settings and settings.sync_cwd and (cwd == "/root" or DAYTONA_UPLOAD_ROOT.match(cwd or "")):
+        explicit = _tenv("TERMINAL_CWD")
+        cwd = explicit if explicit.startswith(("/", "~/")) or explicit == "~" else None
+    return {"cpu": int(kwargs["cpu"]), "settings": settings, "cwd": cwd}
+
+
 # env_type -> (class getter, takes image, extra kwargs from (cc, resource kwargs)). SDK-backed modules
 # (daytona/vercel) are imported lazily so they are only required when that backend is selected.
 _SANDBOX_ROWS = {
     "daytona": (lambda: importlib.import_module("terminal_backends.daytona").DaytonaEnvironment, True,
-                lambda cc, kw: {"cpu": int(kw["cpu"])}),
+                _daytona_kwargs),
     "vercel_sandbox": (lambda: importlib.import_module("terminal_backends.vercel_sandbox").VercelSandboxEnvironment,
                        False, lambda cc, kw: {"runtime": cc.get("vercel_runtime") or None,
                                        "image": cc.get("vercel_image") or None}),

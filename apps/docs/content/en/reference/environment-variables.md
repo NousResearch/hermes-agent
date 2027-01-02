@@ -251,7 +251,6 @@ These variables configure the [Tool Gateway](../user-guide/features/tool-gateway
 | `TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE` | Advanced opt-in: mount the launch cwd into Docker `/workspace` (`true`/`false`, default: `false`) |
 | `TERMINAL_SINGULARITY_IMAGE` | Singularity image or `.sif` path (read by the [`singularity` plugin](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity)) |
 | `TERMINAL_MODAL_IMAGE` | Modal container image |
-| `TERMINAL_DAYTONA_IMAGE` | Daytona sandbox image |
 | `TERMINAL_VERCEL_RUNTIME` | Vercel Sandbox runtime (`node24`, `node22`, `python3.13`) |
 | `TERMINAL_TIMEOUT` | Command timeout in seconds |
 | `TERMINAL_LIFETIME_SECONDS` | Max lifetime for terminal sessions in seconds |
@@ -259,6 +258,14 @@ These variables configure the [Tool Gateway](../user-guide/features/tool-gateway
 | `SUDO_PASSWORD` | Enable sudo without interactive prompt. Sent to the backend that runs the command; see [Sudo Support](../user-guide/features/tools.md#sudo-support) |
 
 For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETIME_SECONDS` controls when Hermes cleans up an idle terminal session, and later resumes may recreate the sandbox rather than keep the same live processes running.
+
+## Daytona Backend
+
+Store `DAYTONA_API_KEY` in the active profile's `.env`. Configure non-secret Daytona
+settings under `terminal` in `config.yaml` or with `hermes config set terminal.<key> <value>`.
+See [Daytona configuration](../user-guide/configuration.mdx#daytona-backend)
+for snapshot, lifecycle, network, volume, and CWD-upload settings.
+Hermes manages the internal `TERMINAL_DAYTONA_*` variables.
 
 ## SSH Backend
 

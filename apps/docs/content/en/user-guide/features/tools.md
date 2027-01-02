@@ -89,7 +89,7 @@ The terminal tool can execute commands in different environments:
 | `singularity` (plugin) | HPC containers | Cluster computing, rootless |
 | `sprites` (plugin) | Stateful Fly.io cloud sandbox | Persistent cloud environments with checkpoint & restore |
 | `modal` | Cloud execution | Serverless, scale |
-| `daytona` | Cloud sandbox workspace | Persistent remote dev environments |
+| [`daytona`](../configuration.mdx#daytona-backend) | Cloud sandbox workspace | Docker images or prepared snapshots with persistent volumes and optional project upload |
 | `vercel_sandbox` | Vercel Sandbox cloud microVM | Cloud execution with snapshot-backed filesystem persistence |
 
 ### Configuration

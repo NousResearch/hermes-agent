@@ -555,15 +555,36 @@ terminal:
 # OPTION 6: Daytona cloud execution
 # Commands run in Daytona cloud sandboxes
 # Great for: Cloud dev environments, persistent workspaces, team collaboration
-# Requires: pip install daytona, DAYTONA_API_KEY env var
+# Run hermes setup terminal and store DAYTONA_API_KEY in the profile's .env
 # -----------------------------------------------------------------------------
 # terminal:
 #   backend: "daytona"
-#   cwd: "~"
 #   timeout: 180
 #   lifetime_seconds: 300
+#   container_persistent: true
+#   daytona_create_mode: "image"   # Set to "snapshot" to use daytona_snapshot
 #   daytona_image: "nousresearch/hermes-sandbox:desktop"
-#   container_disk: 10240          # Daytona max is 10GB per sandbox
+#   daytona_snapshot: ""          # Required in snapshot mode. The snapshot sets resources.
+#   daytona_language: ""          # SDK default, python, typescript or javascript
+#   daytona_name_scope: "task"    # task, profile, global or legacy
+#   daytona_name_prefix: "hermes"
+#   daytona_labels: {}            # String values. Hermes reserves hermes_* labels.
+#   daytona_env_vars: {}          # Non-secret strings only
+#   daytona_auto_stop_interval: 0     # Idle minutes. 0 disables auto-stop.
+#   daytona_auto_archive_interval: 0  # Minutes after stop. 0 uses Daytona's default.
+#   daytona_auto_delete_interval: 0   # Minutes after stop. 0 uses Daytona's default.
+#   daytona_ephemeral: false          # true deletes the sandbox immediately on stop
+#   daytona_network_block_all: false
+#   daytona_network_allow_list: ""    # Comma-separated CIDR ranges
+#   # daytona_volume_mounts:
+#   #   - volume_id: "vol_123"
+#   #     mount_path: "/data"
+#   #     subpath: "project"      # Optional
+#   # cwd: "/data"                # Explicit remote working directory
+#   daytona_sync_cwd: false       # Upload into a new directory under /workspace (no overlapping mounts)
+#   daytona_sync_cwd_source: ""   # Required local project directory when upload is enabled
+#   daytona_gpu: 0                # GPU image sandboxes are deleted on stop
+#   container_disk: 10240         # Image mode caps disk at 10 GiB
 
 #
 # --- Container resource limits (docker, modal, daytona, container plugin backends -- ignored for local/ssh) ---

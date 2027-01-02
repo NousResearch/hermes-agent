@@ -312,8 +312,15 @@ terminal:
   client_env_passthrough: []  # Extra non-secret toolchain names (e.g. GEM_HOME) a local CLI/TUI session's tools take from its launching shell
   sync_back_max_bytes: 2147483648  # Remote backends: refuse to extract a state archive larger than this (bytes)
   modal_image: "nousresearch/hermes-sandbox:desktop"                 # Container image for Modal backend
-  daytona_image: "nousresearch/hermes-sandbox:desktop"               # Container image for Daytona backend
+  daytona_create_mode: image      # image or snapshot
+  daytona_image: "nousresearch/hermes-sandbox:desktop"
+  daytona_snapshot: ""            # Required in snapshot mode
+  daytona_volume_mounts: []       # Existing Daytona volumes
+  daytona_sync_cwd: false         # Upload a local project only when explicitly enabled
+  daytona_sync_cwd_source: ""     # Local project directory for that upload
 ```
+
+See [Daytona Backend](#daytona-backend) for a prepared snapshot and volume example.
 
 `terminal.temp_dir` controls where Hermes puts session temp artifacts on the
 local backend — background-process logs/pid/exit files, code-execution
@@ -742,22 +749,90 @@ terminal:
 
 ### Daytona Backend
 
-Runs commands in a [Daytona](https://daytona.io) managed workspace. Supports stop/resume for persistence.
+Run `hermes setup terminal` and select [Daytona](https://daytona.io) to set up the SDK and API key.
+Keep `DAYTONA_API_KEY` in the active profile's `.env`. Put the sandbox settings in that profile's
+`config.yaml`. The terminal, file tools and `execute_code` share the same sandbox.
+
+To start with tools already installed and a project on a Daytona volume, select your snapshot
+and mount the volume where you want to work. This setup requires no local project upload.
 
 ```yaml
 terminal:
   backend: daytona
-  container_cpu: 1                 # CPU cores
-  container_memory: 5120           # MB → converted to GiB
-  container_disk: 10240            # MB → converted to GiB (max 10 GiB)
-  container_persistent: true       # Stop/resume instead of delete
+  daytona_create_mode: snapshot
+  daytona_snapshot: my-build-tools
+  daytona_volume_mounts:
+    - volume_id: vol_123
+      mount_path: /workspace
+      subpath: project            # Optional directory within the volume
+  cwd: /workspace
+  container_persistent: true
 ```
 
-**Required:** `DAYTONA_API_KEY` environment variable.
+`terminal.daytona_create_mode` controls how Hermes creates a **new** sandbox.
 
-**Persistence:** When enabled, sandboxes are stopped (not deleted) on cleanup and resumed on next session. Sandbox names follow the pattern `hermes-{task_id}`.
+- **`image`** (default) uses `terminal.daytona_image` as a Docker image. Set `terminal.container_cpu`
+  in cores, `terminal.container_memory` and `terminal.container_disk` in MiB, and
+  `terminal.daytona_gpu` to the GPU count (default `0`).
+  Hermes rounds memory and disk up to GiB and caps disk at 10 GiB.
+- **`snapshot`** requires `terminal.daytona_snapshot`. Daytona supplies the snapshot's resources.
+  If the snapshot is missing, creation fails. Hermes never retries its name as a Docker image.
 
-**Disk limit:** Daytona enforces a 10 GiB maximum. Requests above this are capped with a warning.
+Each `terminal.daytona_volume_mounts` entry needs a `volume_id` and an absolute POSIX `mount_path`.
+Set `terminal.daytona_language` to `python`, `typescript` or `javascript`, or leave it empty
+for the SDK default.
+
+`terminal.daytona_env_vars` and `terminal.daytona_labels` accept mappings of names to strings.
+Keep secrets out of both. Hermes reserves labels starting with `hermes_`.
+Use `terminal.daytona_network_block_all` and `terminal.daytona_network_allow_list`
+(comma-separated CIDR ranges) to request network restrictions from Daytona.
+
+#### Persistence and naming
+
+With `container_persistent: true`, Hermes looks for a matching sandbox before creating one
+and stops it on cleanup. A resumed sandbox keeps its existing image, resources and mounts.
+With `false`, Hermes skips lookup and deletes the sandbox on cleanup.
+
+`terminal.daytona_name_prefix` defaults to `hermes`. The `terminal.daytona_name_scope` options are `task`
+(prefix and task ID, the default), `profile` (also includes a profile identifier), `global`
+(one shared name across tasks) and `legacy` (`hermes-<task>` regardless of prefix). Choose
+`profile` when multiple profiles use the same account. Changing the prefix, scope or labels
+can leave older sandboxes behind. Check the Daytona dashboard before removing them.
+
+| Setting | Effect in minutes |
+| --- | --- |
+| `terminal.daytona_auto_stop_interval` | Stop after inactivity. The default `0` disables auto-stop. |
+| `terminal.daytona_auto_archive_interval` | Archive after this long stopped. The default `0` leaves Daytona's archive policy in place. |
+| `terminal.daytona_auto_delete_interval` | Delete after this long stopped. The default `0` leaves Daytona's default policy in place. A negative value disables auto-delete. |
+
+**Daytona deletes the sandbox as soon as it stops** if you set `terminal.daytona_ephemeral`
+to `true` or request a GPU with an image. This also applies when `terminal.container_persistent`
+is enabled. Keep work you need on an external volume.
+
+#### Optional project upload
+
+To copy local files into a sandbox, set both keys below. Leave `terminal.cwd` unset to start
+in the uploaded project. An explicit absolute `terminal.cwd` names a directory in the sandbox.
+
+```yaml
+terminal:
+  backend: daytona
+  daytona_sync_cwd: true
+  daytona_sync_cwd_source: ~/Code/my-project
+```
+
+Hermes uploads the project once when it opens or resumes a sandbox. It creates a fresh
+`/workspace/hermes-<id>` directory and switches to it only after the upload succeeds.
+Existing files and earlier uploads stay in place. Remove old copies yourself when you no
+longer need them. Changes to these files stay in the sandbox. Hermes handles its own state
+and skills separately.
+
+Review the source before enabling upload. Hermes skips links, version-control metadata,
+dependency folders and common credentials such as `.env*`, `.ssh`, `.aws` and private keys.
+Other files may still contain secrets. Filesystem roots, home directories and the active
+Hermes profile are protected. A volume mounted at, under or above `/workspace` prevents
+upload, including on a resumed sandbox. An empty selection leaves the working directory
+unchanged. An upload failure or a selection over 100 MiB stops setup before commands run.
 
 ### Vercel Sandbox Backend
 

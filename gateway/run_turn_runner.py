@@ -1872,7 +1872,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
-            **{key: result[key] for key in ("silence_turn_id", "answer_text") if key in result},
+            **{key: result[key] for key in (
+                "silence_turn_id", "answer_text", "refused_turn_boundary_row_id",
+            ) if key in result},
             # Not ``answer_kept`` itself: settlement reads that key, and the API reports the ``partial`` it derives.
             **({"runtime_reply": True} if result.get("answer_kept") is False else {}),
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},

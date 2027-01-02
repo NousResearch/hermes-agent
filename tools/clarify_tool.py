@@ -5,6 +5,7 @@ callback (cli.py, gateway/run.py, tui_gateway)."""
 import json
 from typing import Callable, Dict, List, Optional
 
+from agent.i18n import t
 from approval.human_input_hooks import ClarifyQuestion, human_input_request
 
 MAX_CHOICES = 4  # the UI always appends an "Other (type your answer)" row
@@ -28,11 +29,20 @@ def mark_recommended(choices: list[str]) -> list[str]:
 
 
 def strip_recommended(text: str) -> str:
-    """Remove the recommendation label so presentation never leaks into ``user_response``."""
+    """Remove the recommendation label (wire or localized) so presentation never leaks into ``user_response``."""
     stripped = str(text).strip()
-    if stripped.casefold().endswith(RECOMMENDED_LABEL.casefold()):
-        return stripped[: -len(RECOMMENDED_LABEL)].strip()
+    for label in (RECOMMENDED_LABEL, t("gateway.clarify.recommended_label")):
+        if label and stripped.casefold().endswith(label.casefold()):
+            return stripped[: -len(label)].strip()
     return stripped
+
+
+def localize_recommended(choices: list[str]) -> list[str]:
+    """Swap the wire label for the active language's one. For chat cards only: Desktop and the
+    terminal match RECOMMENDED_LABEL themselves, so what they receive must keep it."""
+    if not choices or not choices[0].endswith(RECOMMENDED_LABEL):
+        return choices
+    return [f"{strip_recommended(choices[0])} {t('gateway.clarify.recommended_label')}".strip()] + list(choices[1:])
 
 
 def _clean_answer(raw, multi: bool):
@@ -128,7 +138,7 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
         if not texts:
             return texts
         out: list[str] = []
-        for text in (redact_approval_display(t, prose=True) for t in texts):
+        for text in (redact_approval_display(raw, prose=True) for raw in texts):
             label, n = text, 1
             while label in out:  # choices that redact alike (two `***` secrets) stay distinct, so a pick maps back to its own raw
                 n += 1

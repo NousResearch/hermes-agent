@@ -173,11 +173,16 @@ def test_clarify_tool_batch_route_answers_and_stops_together(adapter_cls, outcom
 
 
 @pytest.mark.parametrize(("platform", "hinted"), [("local", False), ("telegram", True)])
-def test_skip_hint_only_on_messaging_platforms(platform, hinted):
+def test_skip_hint_and_localized_label_only_on_messaging_platforms(platform, hinted, monkeypatch):
     """The messaging "Reply \"skip\"" hint is for chat adapters, where a typed reply answers the card.
-    A local viewer (TUI / Desktop / CLI) renders a modal with its own skip key, as on main (row 8)."""
+    A local viewer (TUI / Desktop / CLI) renders a modal with its own skip key, as on main (row 8),
+    and matches the wire "(Recommended)" label itself, so only a chat card gets the localized one."""
     from gateway.config import Platform
+    monkeypatch.setenv("HERMES_LANGUAGE", "de")
     adapter = _CardAdapter()
+    offered = []
+    send = adapter.send_clarify
+    adapter.send_clarify = lambda **kwargs: offered.append(kwargs["choices"]) or send(**kwargs)
     from gateway.run_turn_runner import TurnRunner
     from approval import clarify_gateway as cm
     runner = object.__new__(TurnRunner)
@@ -200,6 +205,7 @@ def test_skip_hint_only_on_messaging_platforms(platform, hinted):
         return entry
     with patch.object(cm, "register", _register), \
             patch("approval.clarify_gateway.get_clarify_timeout", return_value=0.05):
-        runner._clarify_callback_sync(_ONE_QUESTION)
+        runner._clarify_callback_sync([{**_ONE_QUESTION[0], "choices": ["a (Recommended)", "b"]}])
     assert adapter.asked[0].startswith("Pick one")
+    assert offered[0][0] == ("a (Empfohlen)" if hinted else "a (Recommended)"), offered
     assert ("skip" in adapter.asked[0]) is hinted, adapter.asked

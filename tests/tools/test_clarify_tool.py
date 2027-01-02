@@ -148,6 +148,27 @@ class TestClarifyRecommendedLabel:
         }])
         assert result["responses"][0]["user_response"] == ["Rebase", "Merge"]
 
+    def test_chat_cards_show_the_label_in_the_active_language(self, monkeypatch):
+        """Chat cards carry the catalog's label; a button value, a typed bare option and a
+        multi-select list all come back without it."""
+        import json
+        from approval.clarify_gateway import _match_label
+        from tools.clarify_tool import _clean_answer, localize_recommended
+        monkeypatch.setenv("HERMES_LANGUAGE", "de")
+        shown = localize_recommended(["Rebase (Recommended)", "Merge"])
+        assert shown == ["Rebase (Empfohlen)", "Merge"]
+        assert _clean_answer(shown[0], False) == "Rebase"
+        assert _clean_answer(json.dumps(shown), True) == ["Rebase", "Merge"]
+        assert _match_label("rebase", shown) == shown[0]
+        assert localize_recommended(["Only"]) == ["Only"]
+
+    def test_blank_catalog_label_keeps_the_answer(self, monkeypatch):
+        """A locale overlay may blank the label: the card shows the bare choice and answers survive."""
+        from tools import clarify_tool as ct
+        monkeypatch.setattr(ct, "t", lambda key: "")
+        assert ct.localize_recommended(["Rebase (Recommended)", "Merge"]) == ["Rebase", "Merge"]
+        assert ct.strip_recommended("Rebase") == ct.strip_recommended("Rebase (Recommended)") == "Rebase"
+
     def test_single_choice_is_not_labelled(self):
         """One option isn't a recommendation — there's nothing to prefer it over."""
         seen = []

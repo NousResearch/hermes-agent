@@ -135,3 +135,19 @@ def test_chat_stream_json_rejects_interactive_combinations(monkeypatch, capsys, 
         cli_entry.cmd_chat(parser.parse_args(argv))
     assert exc_info.value.code == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("agent_result, reported", [
+    # A provider failed mid-run: the agent names both models.
+    ({"model": "glm", "provider": "newapi", "requested_model": "astra", "served_model": "glm"},
+     {"model": "glm", "provider": "newapi", "requested_model": "astra", "served_model": "glm"}),
+    # No fallback: the launch name was an alias of the model that answered, which is no switch.
+    ({"model": "glm", "requested_model": "glm", "served_model": None}, {"model": "glm", "requested_model": "glm"}),
+    # A proxy's upstream address is not printed.
+    ({"model": "astra", "requested_model": "astra", "served_model": "https://llm.internal:4000/v1"},
+     {"model": "astra", "requested_model": "astra"}),
+])
+def test_result_says_which_model_answered(capsys, agent_result, reported):
+    StreamJsonEmitter(model="astra", session_id="s").emit_result({"final_response": "OK", **agent_result})
+    result = _events(capsys)[-1]
+    assert {key: result[key] for key in ("model", "provider", "requested_model", "served_model") if key in result} == reported

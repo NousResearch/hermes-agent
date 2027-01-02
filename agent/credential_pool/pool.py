@@ -1371,8 +1371,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     # An access-only singleton is cleared only by the exact bearer that supplied it.
                     if (store_refresh == str(entry.refresh_token or "").strip() if store_refresh
                             else bool(store_access) and store_access == str(entry.access_token or "").strip()):
-                        tokens.pop("access_token", None)
-                        tokens.pop("refresh_token", None)
+                        dropped = (tokens.pop("access_token", None), tokens.pop("refresh_token", None))
+                        # On the error itself: a row that survives records it too (``_mark_dead_refresh_grant``).
+                        exc.args = (redact_error_text(str(exc), (*dropped, entry.access_token, entry.refresh_token)),)
                         state["tokens"] = tokens
                         state["last_auth_error"] = {
                             "provider": self.provider,

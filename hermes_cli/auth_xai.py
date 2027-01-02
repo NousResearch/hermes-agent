@@ -504,9 +504,10 @@ def _refresh_xai_oauth_tokens(
     return updated_tokens
 
 
-def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
+def _quarantine_xai_oauth_tokens(exc: AuthError, rejected: Optional[dict[str, Any]] = None) -> None:
     """Clear dead xAI tokens after a terminal (400/401/403) refresh failure so later sessions fail fast.
 
+    ``rejected``: the tokens that were sent; a profile without its own login uses the root's, so *state* may lack them.
     Best-effort: persistence failures are logged and swallowed; the caller re-raises regardless.
     """
     from hermes_cli.auth import _last_auth_error_marker, _load_auth_store, _load_provider_state, _save_auth_store, _store_provider_state
@@ -514,14 +515,14 @@ def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
         store = _load_auth_store()
         state = _load_provider_state(store, "xai-oauth") or {}
         tokens = dict(state.get("tokens") or {})
-        tokens.pop("access_token", None)
-        tokens.pop("refresh_token", None)
+        dropped = [tokens.pop(key, None) for key in ("access_token", "refresh_token")]
+        dropped += [(rejected or {}).get(key) for key in ("access_token", "refresh_token")]
         # Capture the previous singleton tokens BEFORE overwriting them. The pool-sync step uses this to
         # distinguish legacy singleton-aliases (which should be refreshed) from independent accounts that
         # ``hermes auth add openai-codex`` created (which must not be overwritten — see #39236).
         state["tokens"] = tokens
         state["last_auth_error"] = _last_auth_error_marker(
-            "xai-oauth", exc, reason="runtime_refresh_failure", default_code="xai_refresh_failed",
+            "xai-oauth", exc, reason="runtime_refresh_failure", default_code="xai_refresh_failed", dropped=dropped,
         )
         _store_provider_state(store, "xai-oauth", state, set_active=False)
         _save_auth_store(store)
@@ -584,7 +585,7 @@ def resolve_xai_oauth_runtime_credentials(
                     )
                 except AuthError as exc:
                     if _is_terminal_xai_oauth_refresh_error(exc):
-                        _quarantine_xai_oauth_tokens(exc)
+                        _quarantine_xai_oauth_tokens(exc, tokens)
                     raise
 
     return {

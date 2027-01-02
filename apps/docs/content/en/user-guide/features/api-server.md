@@ -754,7 +754,7 @@ List all scheduled jobs.
 
 ### POST /api/jobs
 
-Create a new scheduled job. Body accepts the same shape as `hermes cron` — prompt, schedule, skills, provider override, delivery target.
+Create a new scheduled job. Body accepts the same shape as `hermes cron` — prompt, schedule, skills, `provider` and `model` override, delivery target.
 
 ### GET /api/jobs/\{job_id\}
 
@@ -762,7 +762,7 @@ Fetch a single job's definition and last-run state.
 
 ### PATCH /api/jobs/\{job_id\}
 
-Update fields on an existing job (prompt, schedule, etc.). Partial updates are merged.
+Update fields on an existing job (prompt, schedule, `provider`, `model`, etc.; `null` clears an override). Partial updates are merged.
 
 ### DELETE /api/jobs/\{job_id\}
 

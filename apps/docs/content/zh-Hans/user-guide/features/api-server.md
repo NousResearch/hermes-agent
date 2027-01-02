@@ -294,7 +294,7 @@ run 会保持 `stopping` 并继续被跟踪，直到 executor 支持的工作退
 
 ### POST /api/jobs
 
-创建新的计划任务。请求体接受与 `hermes cron` 相同的结构——prompt（提示词）、schedule（计划）、skills（技能）、provider 覆盖、投递目标。
+创建新的计划任务。请求体接受与 `hermes cron` 相同的结构——prompt（提示词）、schedule（计划）、skills（技能）、`provider` 和 `model` 覆盖、投递目标。
 
 ### GET /api/jobs/\{job_id\}
 
@@ -302,7 +302,7 @@ run 会保持 `stopping` 并继续被跟踪，直到 executor 支持的工作退
 
 ### PATCH /api/jobs/\{job_id\}
 
-更新现有任务的字段（prompt、schedule 等）。部分更新会被合并。
+更新现有任务的字段（prompt、schedule、`provider`、`model` 等；`null` 清除覆盖）。部分更新会被合并。
 
 ### DELETE /api/jobs/\{job_id\}
 

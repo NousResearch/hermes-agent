@@ -188,6 +188,11 @@ def _model_config_option(session: dict[str, Any]) -> dict[str, Any] | None:
                  and "model" in (option.get("category"), option.get("id"))), None)
 
 
+def _mode_config_option(session: dict[str, Any]) -> dict[str, Any] | None:
+    return next((option for option in (session.get("configOptions") or []) if isinstance(option, dict)
+                 and "mode" in (option.get("category"), option.get("id"))), None)
+
+
 def _session_model_ids(session: dict[str, Any], disabled: Callable[[dict[str, Any]], bool] = _never_disabled) -> list[str]:
     """Account-authorized model ids advertised by ``session/new`` in ACP v1 or its legacy extension."""
     if option := _model_config_option(session):
@@ -219,6 +224,41 @@ def _model_selection_request(
         return "session/set_config_option", {"sessionId": session_id, "configId": str(option.get("id") or "model"), "value": requested_model}
     available = _legacy_session_model_ids(session, disabled)
     return None if available and requested_model not in available else ("session/set_model", {"sessionId": session_id, "modelId": requested_model})
+
+
+def _session_mode_ids(session: dict[str, Any]) -> list[str]:
+    """Mode ids ``session/new`` advertises in ``modes`` or the ACP v1 ``mode`` option."""
+    modes = session.get("modes")
+    advertised = _enabled_id_list(modes.get("availableModes"), "id") if isinstance(modes, dict) else []
+    option = _mode_config_option(session)
+    configured = _enabled_id_list(option.get("options"), "value") if option else []
+    return list(dict.fromkeys([*advertised, *configured]))
+
+
+def _session_mode_current(session: dict[str, Any]) -> str:
+    modes = session.get("modes")
+    current = str(modes.get("currentModeId") or "").strip() if isinstance(modes, dict) else ""
+    if current:
+        return current
+    option = _mode_config_option(session)
+    return str((option or {}).get("currentValue") or "").strip()
+
+
+def _session_mode_request(session: dict[str, Any], requested_mode: str) -> tuple[str, dict[str, str]] | None:
+    """ACP request selecting ``requested_mode``: the v1 ``mode`` config option when it
+    offers the mode, else ``session/set_mode`` when the session advertises it. An
+    unadvertised mode or the current mode returns None instead of being sent."""
+    session_id = str(session.get("sessionId") or "").strip()
+    requested_mode = str(requested_mode or "").strip()
+    if not session_id or not requested_mode or requested_mode not in _session_mode_ids(session):
+        return None
+    if requested_mode == _session_mode_current(session):
+        return None
+    option = _mode_config_option(session)
+    if option and requested_mode in _enabled_id_list(option.get("options"), "value"):
+        return "session/set_config_option", {
+            "sessionId": session_id, "configId": str(option.get("id") or "mode"), "value": requested_mode}
+    return "session/set_mode", {"sessionId": session_id, "modeId": requested_mode}
 
 
 def _format_messages_as_prompt(
@@ -322,6 +362,8 @@ class ACPClient:
     default_args: tuple[str, ...] = ()
     command_env_vars: tuple[str, ...] = ()
     args_env_var: str = ""
+    #: Env var naming the ACP session mode id to select (empty = keep the agent default).
+    mode_env_var: str = ""
     #: ``base_url`` reported when none is passed (an ``acp://`` marker, never dialled).
     marker_base_url: str = "acp://agent"
     #: Model id meaning "the session default": never sent as a model selection.
@@ -344,6 +386,19 @@ class ACPClient:
     def early_exit_error(self, stderr_text: str) -> str | None:
         """Error message for a CLI that exited before answering, or None for the generic one."""
         return None
+
+    def session_mode(self) -> str | None:
+        """ACP mode id to select after ``session/new``, or None to keep the agent default.
+
+        The id must be one the session advertises (``modes.availableModes`` or the ACP v1
+        ``mode`` config option); an unavailable mode is logged and ignored. Applied after
+        model selection, which may reset other config options. Prefers an injected
+        ``acp_mode`` value (pass ``""`` to explicitly suppress ``mode_env_var``);
+        falls back to ``mode_env_var`` from the process environment when omitted.
+        """
+        if self._acp_mode is not None:
+            return self._acp_mode
+        return os.getenv(self.mode_env_var, "").strip() if self.mode_env_var else None
 
     def _resolve_command(self) -> str:
         return next((v for name in self.command_env_vars if (v := os.getenv(name, "").strip())), "") or self.default_command
@@ -368,13 +423,14 @@ class ACPClient:
         self, *, api_key: str | None = None, base_url: str | None = None, default_headers: dict[str, str] | None = None,
         acp_command: str | None = None, acp_args: list[str] | None = None, acp_cwd: str | None = None, command: str | None = None,
         args: list[str] | None = None, process_env: Callable[[], dict[str, str]] | None = None,
-        select_model: bool = True, timeout_cap: float | None = None, **_: Any,
+        select_model: bool = True, timeout_cap: float | None = None, acp_mode: str | None = None, **_: Any,
     ):
         self.api_key, self.base_url = api_key or self.placeholder_model, base_url or self.marker_base_url
         self._default_headers = dict(default_headers or {})
         self._process_env = process_env or _build_subprocess_env
         self._select_model = select_model
         self._timeout_cap = timeout_cap
+        self._acp_mode = str(acp_mode).strip() if acp_mode is not None else None
         self._acp_command = acp_command or command or self._resolve_command()
         self._acp_args = list(acp_args or args or self._resolve_args())
         # The session's workspace, not the process cwd: under the gateway every turn runs in
@@ -561,21 +617,70 @@ class ACPClient:
                     selection = _model_selection_request(
                         session, requested_model, placeholder=self.placeholder_model, disabled=self.model_entry_disabled)
                     if selection is not None:
-                        _request(*selection)
+                        selection_result = _request(*selection)
+                        # Model selection can reset other config options (e.g. mode); refresh the
+                        # session snapshot so the follow-up mode restore compares against live state.
+                        if isinstance(selection_result, dict):
+                            if isinstance(selection_result.get("configOptions"), list):
+                                session["configOptions"] = selection_result["configOptions"]
+                                mode_option = _mode_config_option(session)
+                                if mode_option and isinstance(session.get("modes"), dict):
+                                    session["modes"] = {
+                                        **session["modes"],
+                                        "currentModeId": str(mode_option.get("currentValue") or "").strip(),
+                                    }
+                            if isinstance(selection_result.get("modes"), dict):
+                                session["modes"] = selection_result["modes"]
                     else:
                         logger.warning("%s does not offer model %r; using the session default.", self.label, requested_model)
-                # _request raises RuntimeError/TimeoutError/OSError (broken pipe); vendor ``session/new`` payload
-                # drift (e.g. a non-list ``configOptions``) raises TypeError/AttributeError in the parsers.
-                # Either way model choice degrades to the session default instead of failing the turn.
-                except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
-                    logger.warning("%s model selection for %r failed; continuing with the session default: %s",
-                                   self.label, requested_model,
-                                   exc.display_text if isinstance(exc, ReportedCauseError) else exc)
+                except ReportedCauseError as exc:
+                    # Explicit RPC rejection from the agent: keep the session default and continue.
+                    logger.warning("%s model selection for %r was rejected; continuing with the session default: %s",
+                                   self.label, requested_model, exc.display_text)
+                except (TypeError, AttributeError) as exc:
+                    # Vendor payload drift (e.g. a non-list ``configOptions``) in the parsers.
+                    logger.warning("%s model selection for %r failed due to unexpected session payload; continuing with the session default: %s",
+                                   self.label, requested_model, exc)
+                # TimeoutError/OSError/RuntimeError propagate: shared deadline or transport is no longer reliable.
+            self._apply_session_mode(session, _request)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
             _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
             return "".join(text_parts), "".join(reasoning_parts)
+
+    def _apply_session_mode(self, session: dict[str, Any], request: Callable[..., Any]) -> None:
+        """Select :meth:`session_mode` through the advertised mode.
+
+        Explicit RPC rejections and malformed session payloads keep the session default.
+        Timeout/transport failures propagate because the shared session deadline is no longer
+        reliable for a follow-up prompt.
+        """
+        try:
+            requested = str(self.session_mode() or "").strip()
+            if not requested:
+                return
+            if not _session_mode_ids(session):
+                logger.warning("%s offers no session modes; mode %r is not applied.", self.label, requested)
+                return
+            selection = _session_mode_request(session, requested)
+            if selection is None:
+                if requested != _session_mode_current(session):
+                    logger.warning("%s does not offer session mode %r; keeping the session default.", self.label, requested)
+                return
+        except (TypeError, AttributeError) as exc:
+            logger.warning("%s session mode selection failed due to unexpected session payload; keeping the session default: %s",
+                           self.label, exc)
+            return
+        try:
+            request(*selection)
+        except ReportedCauseError as exc:
+            logger.warning("%s session mode selection for %r was rejected; keeping the session default: %s",
+                           self.label, requested, exc.display_text)
+        except (TypeError, AttributeError) as exc:
+            logger.warning("%s session mode selection failed due to unexpected session payload; keeping the session default: %s",
+                           self.label, exc)
+        # TimeoutError/OSError/RuntimeError propagate: the session cannot safely continue to prompt.
 
     def _handle_server_message(
         self, msg: dict[str, Any], *, process: subprocess.Popen[str], cwd: str, text_parts: list[str] | None, reasoning_parts: list[str] | None,

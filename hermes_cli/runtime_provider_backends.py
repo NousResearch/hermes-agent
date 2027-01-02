@@ -290,9 +290,12 @@ def _resolve_openrouter_runtime(
             from hermes_cli.route_identity import normalize_route_base_url
             env_or_url = get_secret_str("OPENROUTER_BASE_URL", "").strip()
             is_or_route = bool(env_or_url) and normalize_route_base_url(base_url) == normalize_route_base_url(env_or_url)
+        # Same gate as _resolve_from_pool: plain OpenRouter only, never a mirror, owned URL or explicit key.
+        pool = (rp.env_key_pool("openrouter", api_key, base_url) if not declared and is_openrouter_url
+                and rp._openrouter_should_use_pool(requested_provider, model_cfg, explicit_api_key, explicit_base_url) else None)
         return rp._runtime("openrouter" if is_or_route else "custom",
                            cfg_api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
-                           api_key, source=source)
+                           api_key, source=source, credential_pool=pool)
     # An explicit launch key is the operator's credential for this route and wins over the pool (R2-M1).
     if base_url and not rp.has_usable_secret(explicit_api_key):
         pool_result = rp._try_resolve_from_custom_pool(base_url, "custom", cfg_api_mode, provider_name=None)

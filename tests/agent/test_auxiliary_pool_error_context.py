@@ -63,7 +63,7 @@ def test_retry_after_header_sizes_the_bench_instead_of_the_blind_hour(monkeypatc
     now = time.time()
     recovered, pool = _recover(monkeypatch, _err(429, _RATE_LIMIT_BODY, headers={"retry-after": "30"}))
 
-    assert recovered is True
+    assert recovered is pool._next
     assert len(pool.rotate_calls) == 1
     context = pool.rotate_calls[0]["error_context"]
     assert context["reset_at"] == pytest.approx(now + 30, abs=5)
@@ -76,7 +76,7 @@ def test_vendor_bucket_header_reaches_the_pool_window(monkeypatch):
     headers = {"anthropic-ratelimit-requests-reset": "45s"}
     recovered, pool = _recover(monkeypatch, _err(429, _RATE_LIMIT_BODY, headers=headers))
 
-    assert recovered is True
+    assert recovered is pool._next
     reset_at = pool.rotate_calls[0]["error_context"]["reset_at"]
     assert reset_at == pytest.approx(now + 45, abs=5)
 
@@ -87,14 +87,14 @@ def test_window_carrying_body_survives_the_handoff(monkeypatch):
     body = {"error": {"message": "Rate limit exceeded", "code": 429, "resets_in_seconds": 120}}
     recovered, pool = _recover(monkeypatch, _err(429, _RATE_LIMIT_BODY, body=body))
 
-    assert recovered is True
+    assert recovered is pool._next
     assert pool.rotate_calls[0]["error_context"]["reset_at"] == pytest.approx(now + 120, abs=5)
 
 
 def test_message_still_carries_through_when_headers_say_nothing(monkeypatch):
     recovered, pool = _recover(monkeypatch, _err(429, "Error code: 429 - rate limited, retry after 20s"))
 
-    assert recovered is True
+    assert recovered is pool._next
     context = pool.rotate_calls[0]["error_context"]
     assert "retry after 20s" in context["message"]
     # The message was always parsed downstream; the header path must not have displaced it.
@@ -105,7 +105,7 @@ def test_benches_without_any_window_still_rotate_and_keep_the_status(monkeypatch
     """No reported window is not a reason to stop rotating — the blind TTL remains the floor."""
     recovered, pool = _recover(monkeypatch, _err(429, "Error code: 429 - too many requests"))
 
-    assert recovered is True
+    assert recovered is pool._next
     call = pool.rotate_calls[0]
     assert call["status_code"] == 429
     assert call["api_key_hint"] == "sk-failed"
@@ -143,7 +143,8 @@ def test_pool_entry_lands_with_the_reported_window_not_the_hour(monkeypatch):
 
     now = time.time()
     exc = _err(429, _RATE_LIMIT_BODY, headers={"retry-after": "30"})
-    assert ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary") is True
+    recovered = ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary")
+    assert recovered is not None and recovered.id == "spare00"
 
     benched = next(e for e in pool.entries() if e.id == "pref0000")
     assert benched.last_status == "exhausted"
@@ -175,8 +176,9 @@ def test_generic_body_message_does_not_hide_a_window_stated_beside_it(monkeypatc
     monkeypatch.setattr(ac, "load_pool", lambda _provider: pool)
     monkeypatch.setattr(ac, "_evict_cached_clients", lambda _provider: None)
 
-    assert ac._recover_provider_pool("anthropic", _err(429, "Error code: 429 - " + repr(body), body=body),
-                                     failed_api_key="sk-primary") is True
+    recovered = ac._recover_provider_pool("anthropic", _err(429, "Error code: 429 - " + repr(body), body=body),
+                                          failed_api_key="sk-primary")
+    assert recovered is not None and recovered.id == "spare00"
 
     benched = next(e for e in pool.entries() if e.id == "pref0000")
     assert benched.last_status == "exhausted"
@@ -194,7 +196,8 @@ def test_window_past_the_five_hundred_char_truncation_still_sizes_the_bench(monk
     monkeypatch.setattr(ac, "_evict_cached_clients", lambda _provider: None)
 
     exc = _err(429, "quota exhausted. " * 40 + "please retry after 90s")
-    assert ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary") is True
+    recovered = ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary")
+    assert recovered is not None and recovered.id == "spare00"
 
     benched = next(e for e in pool.entries() if e.id == "pref0000")
     assert benched.last_error_reset_at == pytest.approx(now + 90, abs=5)
@@ -217,7 +220,8 @@ def test_spent_account_four_twenty_nine_benches_for_its_reported_window(monkeypa
 
     now = time.time()
     exc = _err(429, _ANTHROPIC_ACCOUNT_BODY, headers={"retry-after": "1543"})
-    assert ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary") is True
+    recovered = ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary")
+    assert recovered is not None and recovered.id == "spare00"
 
     benched = next(e for e in pool.entries() if e.id == "pref0000")
     reset_at = benched.last_error_reset_at
@@ -247,7 +251,8 @@ def test_open_window_four_twenty_nine_keeps_the_account_briefly_benched_only(mon
         "anthropic-ratelimit-requests-reset": _iso_later(1800),
     }
     exc = _err(429, _ANTHROPIC_ACCOUNT_BODY, headers=headers)
-    assert ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary") is True
+    recovered = ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary")
+    assert recovered is not None and recovered.id == "spare00"
 
     benched = next(e for e in pool.entries() if e.id == "pref0000")
     assert benched.last_error_reset_at is None

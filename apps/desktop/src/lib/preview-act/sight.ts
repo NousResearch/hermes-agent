@@ -54,7 +54,8 @@ export function sightKit(
       'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
         '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
         '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
-        '[role="textbox"], [contenteditable=""], [contenteditable="true"]'
+        '[role="textbox"], [role="gridcell"], [role="cell"], [contenteditable=""], [contenteditable="true"], ' +
+        'td[tabindex], th[tabindex]'
 
     const known = single + ', [onclick], [tabindex]:not([tabindex="-1"])'
 

@@ -172,12 +172,29 @@ export async function pressControlKey(input: PreviewInputHandle, key: string): P
   await wait(KEY_MS)
 }
 
+/** Delete whatever is currently selected. One trusted key, not one per
+ *  character: after select-all this is how a field or cell is emptied. */
+export async function deleteSelection(input: PreviewInputHandle): Promise<void> {
+  await pressControlKey(input, 'Delete')
+}
+
+/** Platform undo chord: Cmd+Z on macOS, Ctrl+Z elsewhere. No `char` phase. */
+export async function undoChord(input: PreviewInputHandle): Promise<void> {
+  const chord = isMacPlatform() ? ['meta'] : ['control']
+
+  input.send({ keyCode: 'z', modifiers: chord, type: 'keyDown' })
+  input.send({ keyCode: 'z', modifiers: chord, type: 'keyUp' })
+  await wait(KEY_MS)
+}
+
 /** Empty the focused field deterministically: park the caret at the tail, then
  *  Backspace `count` characters. Independent of any active selection, so it
  *  still works when a re-render has just thrown a whole-field selection away —
  *  End collapses any selection to the caret, and each Backspace is a real,
  *  trusted key the page (React included) applies to the DOM as it stands.
- *  `count` is the field's value length in UTF-16 code units. */
+ *  `count` is the field's value length in UTF-16 code units.
+ *
+ *  Last resort only: the fast path is select-all + Delete. */
 export async function clearCharsBack(input: PreviewInputHandle, count: number): Promise<void> {
   await pressControlKey(input, 'End')
 

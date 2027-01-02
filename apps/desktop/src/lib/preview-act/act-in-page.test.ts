@@ -1392,6 +1392,7 @@ describe('scroll', () => {
         const holder = page('<div id="ced" contenteditable="true" aria-label="Body"></div>')
         const result = actInPage(document, holder, { kind: 'type', ref: firstRef(holder), text: 'hello' })
 
+        expect(execSpy).toHaveBeenCalledWith('selectAll', false)
         expect(execSpy).toHaveBeenCalledWith('insertText', false, 'hello')
         expect(result.success).toBe(true)
       } finally {
@@ -1426,6 +1427,23 @@ describe('scroll', () => {
       expect(inputEv?.data).toBe('test')
       expect(inputEv?.inputType).toBe('insertText')
       expect(result.success).toBe(true)
+    })
+
+    it('inventories a gridcell so type can target it', () => {
+      const holder = page('<table><tr><td role="gridcell" aria-label="Qty">12</td></tr></table>')
+      const listed = inventory(holder)
+
+      expect(listed.elements?.some(entry => entry.role === 'gridcell' && entry.label === 'Qty')).toBe(true)
+    })
+
+    it('marks a located gridcell as a cell type may edit', () => {
+      const holder = page('<table><tr><td id="qty" role="gridcell" aria-label="Qty">12</td></tr></table>')
+      inventory(holder)
+      const located = actInPage(document, holder, { kind: 'locate', selector: '#qty' })
+
+      expect(located.success).toBe(true)
+      expect(located.typable).toBe(false)
+      expect((located as { cell?: boolean }).cell).toBe(true)
     })
 
     it('submit KeyboardEvent includes keyCode 13', () => {

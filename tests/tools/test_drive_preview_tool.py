@@ -37,6 +37,13 @@ def test_type_needs_text_and_press_needs_a_key():
     assert calls == []
 
 
+def test_undo_needs_no_target():
+    seen = {}
+    ap.drive_preview_tool(action="undo", callback=lambda p: seen.update(p) or "{}")
+
+    assert seen == {"action": "undo"}
+
+
 def test_typing_an_empty_string_is_allowed():
     """Clearing a field is a real intent — only a missing `text` is an error."""
     seen = {}

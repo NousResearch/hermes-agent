@@ -14,7 +14,7 @@ from tools.desktop_ui import passthrough_json
 from tools.browser_vault_preview import redact_preview_result
 from tools.registry import registry, tool_error
 
-ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload")
+ACTIONS = ("elements", "click", "hover", "type", "undo", "scroll", "press", "strobe", "back", "forward", "reload")
 SCROLL_TO = ("top", "bottom")
 
 # Verbs that need something to act on — a ref from the last inventory, or a
@@ -82,9 +82,19 @@ ACT_PREVIEW_SCHEMA = {
         "unchanged; do not re-read to check. Input is real (pointer travels, "
         "hover menus open). Actions: elements, click, hover (park the "
         "pointer — opens dropdowns before clicking in), type (submit=true "
-        "also presses Enter), scroll, press, strobe (visual flourish only — "
+        "also presses Enter), undo, scroll, press, strobe (visual flourish only — "
         "one call runs a multi-second burst; never loop it), back/forward/"
-        "reload. Moves draw live and fade; annotate_preview leaves a lasting "
+        "reload. To clear a field, call type with text=\"\" — one call "
+        "select-alls and deletes; do not press Backspace once per character. "
+        "A table cell is cleared or replaced only after its editor is open, "
+        "or with a single-cell Delete or type-over; select-all is not sent "
+        "to a cell that is merely focused. "
+        "undo sends the platform undo shortcut to the field, contenteditable, "
+        "or grid cell last edited by drive_preview on this page, and only if "
+        "that value is still the one the edit left. It does not undo a secret "
+        "field, clicks, submits, navigation, or data already saved to a server, "
+        "and a grid only undoes if the grid itself supports undo. "
+        "Moves draw live and fade; annotate_preview leaves a lasting "
         "mark. A printable press on body/html is refused unless allow_shortcut "
         "is true. Page text only: desktop_preview action=read. Separate automated "
         "browser: browser_* tools."
@@ -105,7 +115,10 @@ ACT_PREVIEW_SCHEMA = {
                 "type": "string",
                 "description": "CSS selector fallback. Prefer ref.",
             },
-            "text": {"type": "string", "description": "type: the text."},
+            "text": {
+                "type": "string",
+                "description": "type: the text. Empty string clears the field or cell in one call.",
+            },
             "submit": {
                 "type": "boolean",
                 "description": "type: press Enter + submit the form after.",

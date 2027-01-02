@@ -66,6 +66,10 @@ describe('stemOf', () => {
     expect(stemOf('input:date')).toBe('inp')
     expect(stemOf('textbox')).toBe('inp')
   })
+
+  it('names a grid cell as a cell', () => {
+    expect(naming().stemOf('gridcell')).toBe('cel')
+  })
 })
 
 describe('labelOf', () => {

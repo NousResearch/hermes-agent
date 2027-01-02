@@ -23,7 +23,7 @@ Hermes reads environment variables from the process environment and, for user-ma
 | `AI_GATEWAY_BASE_URL` | Override AI Gateway base URL (default: `https://ai-gateway.vercel.sh/v1`) |
 | `OPENAI_API_KEY` | OpenAI API key (`openai-api` provider), or the key for a custom OpenAI-compatible endpoint when `OPENAI_BASE_URL` is set; bound that way, it is sent only to that URL's exact origin (scheme, host and port), never to another port or to `http://` on the same host. Counts as an OpenRouter key only when it starts with `sk-or-`; put OpenRouter keys in `OPENROUTER_API_KEY` |
 | `OPENAI_BASE_URL` | Base URL for custom endpoint (VLLM, SGLang, etc.) |
-| `HERMES_CODEX_BASE_URL` | Route the `openai-codex` (ChatGPT subscription) provider through a proxy instead of the default Codex backend. Applies everywhere the credential is used: pool resolution, auxiliary/raw clients, and 401/429 credential rotation. `model.base_url` under `model.provider: openai-codex` is the secondary override when this is unset; a `model.base_url` that is another provider's endpoint (for example the installer's `https://openrouter.ai/api/v1` kept after switching to Codex) is ignored with a warning and the default Codex backend is used. |
+| `HERMES_CODEX_BASE_URL` | Route the `openai-codex` (ChatGPT subscription) provider through a proxy instead of the default Codex backend. Applies everywhere the credential is used: pool resolution, auxiliary/raw clients, and 401/429 credential rotation. `model.base_url` under `model.provider: openai-codex` is the secondary override when this is unset; a `model.base_url` that is another provider's endpoint (for example the installer's `https://openrouter.ai/api/v1` kept after switching to Codex) is ignored with a warning and the default Codex backend is used. The same applies to an `openai-codex` fallback entry, saved route, `delegation.base_url` or `--base-url` that names such an endpoint without a key of its own. |
 | `LM_API_KEY` | API key for LM Studio (`lmstudio` provider). Often a placeholder for local servers |
 | `LM_BASE_URL` | LM Studio base URL (default: `http://localhost:1234/v1`) |
 | `GH_TOKEN` | GitHub token (also used by the `gh` CLI); honoured wherever Hermes reads `GITHUB_TOKEN` |
@@ -139,7 +139,7 @@ For native Anthropic auth, Hermes prefers Claude Code's own credential files whe
 | `NOUS_INFERENCE_BASE_URL` | Override Nous inference API URL. Also the only non-production host a Portal response may name: when the Portal's returned inference URL matches this override it is accepted and persisted instead of being healed to production. Per-agent under multiplexing. |
 | `HERMES_NOUS_MIN_KEY_TTL_SECONDS` | Min agent key TTL before re-mint (default: 1800 = 30min) |
 | `HERMES_NOUS_TIMEOUT_SECONDS` | HTTP timeout for Nous credential / token flows |
-| `HERMES_DUMP_REQUESTS` | Dump API request payloads to log files (`true`/`false`) |
+| `HERMES_DUMP_REQUESTS` | Request dumps under `sessions/request_dump_*.json` (the whole request, with credentials masked and long base64 data such as attached media left out). Unset: only a request that failed for good is dumped (a 4xx that cannot be retried, or all retries used up). `true`: every request is also dumped before it is sent. `false`: no request dump is written at all. |
 | `HERMES_PREFILL_MESSAGES_FILE` | Path to a JSON file of ephemeral prefill messages injected at API-call time |
 | `HERMES_TIMEZONE` | IANA timezone override (for example `America/New_York`). On Linux/macOS it is also exported as `TZ` to `execute_code` children; on Windows those children keep the OS zone instead, because the Windows C runtime only understands POSIX-form `TZ` strings and mis-parses an IANA name into a wrong offset |
 
@@ -422,17 +422,17 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `SIGNAL_HOME_CHANNEL_NAME` | Display name for the Signal home channel |
 | `SIGNAL_IGNORE_STORIES` | Ignore Signal stories/status updates |
 | `SIGNAL_ALLOW_ALL_USERS` | Allow all Signal users without an allowlist |
-| `TWILIO_ACCOUNT_SID` | Twilio Account SID (shared with telephony skill) |
-| `TWILIO_AUTH_TOKEN` | Twilio Auth Token (shared with telephony skill; also used for webhook signature validation) |
-| `TWILIO_PHONE_NUMBER` | Twilio phone number in E.164 format (shared with telephony skill) |
-| `SMS_WEBHOOK_URL` | Public URL for Twilio signature validation — must match the webhook URL in Twilio Console (required) |
-| `SMS_WEBHOOK_PORT` | Webhook listener port for inbound SMS (default: `8080`) |
-| `SMS_WEBHOOK_HOST` | Webhook bind address (default: `127.0.0.1`) |
-| `SMS_INSECURE_NO_SIGNATURE` | Set to `true` to disable Twilio signature validation (local dev only — not for production) |
-| `SMS_ALLOWED_USERS` | Comma-separated E.164 phone numbers allowed to chat |
-| `SMS_ALLOW_ALL_USERS` | Allow all SMS senders without an allowlist |
-| `SMS_HOME_CHANNEL` | Phone number for cron job / notification delivery |
-| `SMS_HOME_CHANNEL_NAME` | Display name for the SMS home channel |
+| `TWILIO_ACCOUNT_SID` | SMS plugin: Twilio Account SID (shared with telephony skill) |
+| `TWILIO_AUTH_TOKEN` | SMS plugin: Twilio Auth Token (shared with telephony skill; also used for webhook signature validation) |
+| `TWILIO_PHONE_NUMBER` | SMS plugin: Twilio phone number in E.164 format (shared with telephony skill) |
+| `SMS_WEBHOOK_URL` | SMS plugin: Public URL for Twilio signature validation — must match the webhook URL in Twilio Console (required) |
+| `SMS_WEBHOOK_PORT` | SMS plugin: Webhook listener port for inbound SMS (default: `8080`) |
+| `SMS_WEBHOOK_HOST` | SMS plugin: Webhook bind address (default: `127.0.0.1`) |
+| `SMS_INSECURE_NO_SIGNATURE` | SMS plugin: Set to `true` to disable Twilio signature validation (local dev only — not for production) |
+| `SMS_ALLOWED_USERS` | SMS plugin: Comma-separated E.164 phone numbers allowed to chat |
+| `SMS_ALLOW_ALL_USERS` | SMS plugin: Allow all SMS senders without an allowlist |
+| `SMS_HOME_CHANNEL` | SMS plugin: Phone number for cron job / notification delivery |
+| `SMS_HOME_CHANNEL_NAME` | SMS plugin: Display name for the SMS home channel |
 | `EMAIL_ADDRESS` | Email address for the Email gateway adapter |
 | `EMAIL_PASSWORD` | Password or app password for the email account |
 | `EMAIL_IMAP_HOST` | IMAP hostname for the email adapter |
@@ -514,6 +514,7 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `MATTERMOST_ALLOW_ALL_USERS` | Allow any Mattermost user to trigger the bot (dev only). |
 | `MATTERMOST_ALLOWED_CHANNELS` | If set, the bot only responds in these channels (whitelist). |
 | `MATTERMOST_HOME_CHANNEL` | Channel ID for proactive message delivery (cron, notifications) |
+| `MATTERMOST_HOME_CHANNEL_NAME` | Display name for the Mattermost home channel |
 | `MATTERMOST_REQUIRE_MENTION` | Require `@mention` in channels (default: `true`). Set to `false` to respond to all messages. |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | Comma-separated channel IDs where bot responds without `@mention` |
 | `MATTERMOST_REPLY_MODE` | Reply style: `thread` (threaded replies) or `off` (flat messages, default) |
@@ -529,6 +530,7 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `MATRIX_HOME_ROOM` | Room ID for proactive message delivery (e.g. `!abc123:matrix.org`) |
 | `MATRIX_ENCRYPTION` | Enable end-to-end encryption (`true`/`false`, default: `false`) |
 | `MATRIX_E2EE_MODE` | Matrix E2EE behavior: `off`, `optional`, or `required`. Overrides `MATRIX_ENCRYPTION` when set. |
+| `MATRIX_E2EE_BACKEND` | Olm/Megolm implementation: `auto` (default; vodozemac, libolm only if vodozemac is missing), `vodozemac`, or `libolm` (deprecated fallback, Linux only, `matrix-libolm` extra). Any other value disables E2EE. Process-wide. |
 | `MATRIX_DEVICE_ID` | Stable Matrix device ID for E2EE persistence across restarts (e.g. `HERMES_BOT`). Without this, E2EE keys rotate every startup and historic-room decrypt breaks. |
 | `MATRIX_REACTIONS` | Enable processing-lifecycle emoji reactions on inbound messages (default: `true`). Set to `false` to disable. |
 | `MATRIX_REQUIRE_MENTION` | Require `@mention` in rooms (default: `true`). Set to `false` to respond to all messages. A room with 2 or fewer joined members is auto-classified as a DM and never requires a mention, regardless of this setting — add a third member if you need a deliberately-2-person room to behave like a regular room. |
@@ -558,7 +560,7 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `API_SERVER_PORT` | Port for the API server (default: `8642`) |
 | `API_SERVER_HOST` | Host/bind address for the API server (default: `127.0.0.1`). `API_SERVER_KEY` is still required on loopback; use a narrow `API_SERVER_CORS_ORIGINS` allowlist for browser access. |
 | `API_SERVER_MODEL_NAME` | Model name advertised on `/v1/models`. Defaults to the agent name (or `hermes-agent` for the default agent). Useful for multi-user setups where frontends like Open WebUI need distinct model names per connection. |
-| `GATEWAY_PROXY_URL` | URL of a remote Hermes API server to forward messages to ([proxy mode](../user-guide/messaging/matrix.md#proxy-mode-e2ee-on-macos)). When set, the gateway handles platform I/O only — all agent work is delegated to the remote server. Also configurable via `gateway.proxy_url` in `config.yaml`. |
+| `GATEWAY_PROXY_URL` | URL of a remote Hermes API server to forward messages to ([proxy mode](../user-guide/messaging/matrix.md#proxy-mode-matrix-adapter-in-a-separate-environment)). When set, the gateway handles platform I/O only — all agent work is delegated to the remote server. Also configurable via `gateway.proxy_url` in `config.yaml`. |
 | `GATEWAY_PROXY_KEY` | Bearer token for authenticating with the remote API server in proxy mode. Must match `API_SERVER_KEY` on the remote host. |
 | `MESSAGING_CWD` | Deprecated compatibility fallback for gateway working directory. Prefer `terminal.cwd` in `config.yaml`. |
 | `GATEWAY_ALLOWED_USERS` | Comma-separated user IDs allowed across all platforms |
@@ -575,7 +577,7 @@ Four sign-in providers ship in the box. **Nous Portal OAuth (`nous`) is the reco
 | `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` | Username for the bundled username/password sign-in provider (`plugins/dashboard_auth/basic`). Activates the provider when set together with a password. Overrides `dashboard.basic_auth.username` (or set via `hermes webapp password`). |
 | `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` | Plaintext password for the basic provider (hashed in-memory at load). Wins over a config `password_hash` so you can rotate via env. Overrides `dashboard.basic_auth.password`. |
 | `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` | scrypt password hash for the basic provider (preferred — no plaintext at rest). Set via `hermes webapp password` or compute with `python -c "from plugins.dashboard_auth.basic import hash_password; print(hash_password('PW'))"`. Overrides `dashboard.basic_auth.password_hash`. |
-| `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | HMAC key (32+ bytes, base64/hex/raw) signing the basic provider's stateless session tokens. Set explicitly so sessions survive restarts / span multiple workers; blank → random per-process (you'll be logged out on every restart). A value that still holds unexpanded shell text such as `$(openssl rand -base64 32)` is ignored with an error and a random per-process key is used instead. Overrides `dashboard.basic_auth.secret`. |
+| `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | HMAC key (32+ bytes, base64/hex/raw) signing the basic provider's stateless session tokens. Blank → a key is generated once and kept in `webapp/basic-auth-key` in the Hermes home, so sign-ins survive restarts; set it to share one key between machines. A value that still holds unexpanded shell text such as `$(openssl rand -base64 32)` is ignored with an error and a random per-process key is used instead. Overrides `dashboard.basic_auth.secret`. |
 | `HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS` | Access-token lifetime for the basic provider (default 12h). Overrides `dashboard.basic_auth.session_ttl_seconds`. |
 | `HERMES_DASHBOARD_OAUTH_CLIENT_ID` | OAuth client id (`agent:{instance_id}`) for hosted/container deploys using the Nous (`plugins/dashboard_auth/nous`) provider. Overrides `dashboard.oauth.client_id`. For self-hosted Webapp installs, prefer `hermes webapp register` (which writes `<gateway_home>/webapp/sign-in-registration.json`). |
 | `HERMES_DASHBOARD_SESSION_TOKEN` | Deployment session token for gated token-only deploys (`plugins/dashboard_auth/session_token`, supports `file:<path>`) and per-process token for launcher-spawned backends. A value injected by the parent process is kept as-is: a `HERMES_DASHBOARD_SESSION_TOKEN` line in `~/.hermes/.env` does not replace it. See [Deployment session token](../user-guide/features/webapp-auth.md#deployment-session-token). |
@@ -674,24 +676,26 @@ See [the ntfy messaging guide](../user-guide/messaging/ntfy.md) — particularly
 
 ### IRC
 
-Connect Hermes to an IRC server. No external dependencies. See [the IRC messaging guide](../user-guide/messaging/irc.md).
+Connect Hermes to an IRC server. Read by the `irc` Hermes Labs plugin; see [IRC](../user-guide/messaging/irc.md).
 
 | Variable | Description |
 |----------|-------------|
-| `IRC_SERVER` | IRC server hostname (e.g. `irc.libera.chat`). Required. |
+| `IRC_SERVER` | IRC server hostname (e.g. `irc.example.org`). Required. |
 | `IRC_CHANNEL` | Channel(s) to join (e.g. `#hermes`); comma-separate for multiple. Required. |
 | `IRC_NICKNAME` | Bot nickname (default: `hermes-bot`). Required. |
 | `IRC_PORT` | Server port (default: `6697` with TLS, `6667` without). |
 | `IRC_USE_TLS` | Use TLS (`true`/`false`; default `true` on port 6697). |
 | `IRC_SERVER_PASSWORD` | Server password for the `PASS` command (optional). |
 | `IRC_NICKSERV_PASSWORD` | NickServ password for automatic IDENTIFY on connect (optional). |
+| `IRC_SASL_USERNAME` | Account for SASL PLAIN login (default: the nickname). |
+| `IRC_SASL_PASSWORD` | Password for SASL PLAIN login before registration (optional). |
 | `IRC_ALLOWED_USERS` | Comma-separated nicks allowed to talk to the bot. |
 | `IRC_ALLOW_ALL_USERS` | Allow anyone in the channel to talk to the bot (dev only). |
 | `IRC_HOME_CHANNEL` | Channel for cron / notification delivery (defaults to `IRC_CHANNEL`). |
 
 ### SimpleX
 
-Connect Hermes to a [SimpleX Chat](https://simplex.chat/) network via a local `simplex-chat` daemon. See [the SimpleX messaging guide](../user-guide/messaging/simplex.md).
+Connect Hermes to a [SimpleX Chat](https://simplex.chat/) network via a local `simplex-chat` daemon. Read by the `simplex` Hermes Labs plugin; see [SimpleX Chat](../user-guide/messaging/simplex.md).
 
 | Variable | Description |
 |----------|-------------|
@@ -751,6 +755,9 @@ The Microsoft Teams platform adapter (Bot Framework / Azure AD), distinct from t
 | `TEAMS_CLIENT_ID` | Azure AD application (Bot Framework) client ID. |
 | `TEAMS_CLIENT_SECRET` | Azure AD application client secret. |
 | `TEAMS_TENANT_ID` | Azure AD tenant ID hosting the bot application. |
+| `TEAMS_CLIENT_CERTIFICATE_PATH` | PEM or PFX certificate file used to download files; required for that from March 1, 2027. |
+| `TEAMS_CLIENT_CERTIFICATE_PASSWORD` | Password of that certificate file, when it has one. |
+| `TEAMS_MANAGED_IDENTITY_CLIENT_ID` | Managed identity to download files with, instead of a certificate. |
 | `TEAMS_HOST` | Webhook bind host (default: unset → dual-stack, all interfaces IPv4+IPv6). |
 | `TEAMS_PORT` | Webhook listen port (Bot Framework default: `3978`). |
 | `TEAMS_ALLOWED_USERS` | Comma-separated Teams user IDs / UPNs allowed to talk to the bot. |
@@ -759,6 +766,8 @@ The Microsoft Teams platform adapter (Bot Framework / Azure AD), distinct from t
 | `TEAMS_HOME_CHANNEL_NAME` | Display name for the Teams home channel. |
 
 ### Raft
+
+Read by the `raft` Hermes Labs plugin; see [Raft](../user-guide/messaging/raft.md).
 
 | Variable | Description |
 |----------|-------------|
@@ -837,7 +846,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_API_TIMEOUT` | LLM API call timeout in seconds (default: `1800`) |
 | `HERMES_API_CALL_STALE_TIMEOUT` | Non-streaming stale-call timeout in seconds (default: `90`). Auto-disabled for local providers when left unset, and may scale upward for very large contexts. Also configurable via `providers.<id>.stale_timeout_seconds` or `providers.<id>.models.<model>.stale_timeout_seconds` in `config.yaml`. |
 | `HERMES_STREAM_READ_TIMEOUT` | Streaming socket read timeout in seconds (default: `120`). Auto-increased to `HERMES_API_TIMEOUT` for local providers. Increase if local LLMs time out during long code generation. |
-| `HERMES_STREAM_STALE_TIMEOUT` | Stale stream detection timeout in seconds (default: `180`). Auto-disabled for local providers. Triggers connection kill if no chunks arrive within this window. |
+| `HERMES_STREAM_STALE_TIMEOUT` | Stale stream detection timeout in seconds (default: `180`). Auto-disabled for local providers. Triggers connection kill if no chunks arrive within this window. When unset, the default waits four times as long while the server sends keep-alive pings; a value you set is used as is. |
 | `HERMES_LOCAL_STREAM_STALE_TIMEOUT` | Stale stream ceiling for local providers (Ollama, oMLX, llama-cpp) in seconds (default: `900`). When the base stale timeout is at its default and a local endpoint is detected, this finite ceiling replaces the former infinite disable so a wedged local server eventually trips the detector instead of hanging forever. Also configurable via `agent.local_stream_stale_timeout` in `config.yaml`. |
 | `HERMES_STREAM_RETRIES` | Number of mid-stream reconnect attempts on transient network errors (default: `3`). |
 | `HERMES_STREAM_STALE_GIVEUP` | Cross-turn circuit breaker: after this many consecutive stale kills (streaming or non-streaming) with no completed response, abort each call immediately with an actionable error instead of re-waiting out the stale timeout (default: `5`, `0` disables). Resets on any completed response, `/model` switch, fallback activation, or turn-start primary restore. |
@@ -865,7 +874,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_BUNDLED_SKILLS` | Comma-separated override for the list of bundled skills loaded at startup. |
 | `HERMES_OPTIONAL_SKILLS` | Comma-separated list of optional-skill names to auto-install on first run. |
 | `HERMES_DEBUG_INTERRUPT` | Set to `1`/`true` to log detailed interrupt/cancel tracing to `agent.log`; `0`/`false`/`off` (or unset) keep it off. |
-| `HERMES_DUMP_REQUESTS` | Dump API request payloads to log files (`true`/`false`) |
+| `HERMES_DUMP_REQUESTS` | Request dumps under `sessions/request_dump_*.json` (the whole request, with credentials masked and long base64 data such as attached media left out). Unset: only a request that failed for good is dumped (a 4xx that cannot be retried, or all retries used up). `true`: every request is also dumped before it is sent. `false`: no request dump is written at all. |
 | `HERMES_DUMP_REQUEST_STDOUT` | Dump API request payloads to stdout instead of log files. |
 | `HERMES_OAUTH_TRACE` | Set to `1` to log OAuth token exchange and refresh attempts. Includes redacted timing info. |
 | `HERMES_AGENT_HELP_GUIDANCE` | Append additional guidance text to the system prompt for custom deployments. |
@@ -915,6 +924,13 @@ Hermes sets these itself to carry state across a boundary where no `config.yaml`
 | `HERMES_SESSION_ID` | **Exported automatically into every tool subprocess** Hermes spawns (`terminal`, `execute_code`, persistent shell, Docker/Singularity backends, delegated subagent runs). Set by the agent to the current session ID; user scripts called from tools can read it to correlate their output, telemetry, or side effects with the originating Hermes session. **You should not set this manually** — overriding it from a parent shell only takes effect outside an agent run, and is overwritten the moment the agent starts a session. |
 | `AI_AGENT` | **Set to `hermes-agent` by the CLI and gateway entry points** (only when not already set by an outer harness), and exported into every terminal-tool shell — including remote backends (Docker, SSH, Modal, Daytona, Singularity, Vercel). The emerging cross-agent standard for child-process attribution — generic tooling (e.g. huggingface_hub's agent detection) reads it to know it runs under an AI agent. The value matches Hermes' id in the public agent-harness registry. Don't set manually. |
 | `HERMES_AGENT` | **Set to `true` by the CLI and gateway entry points** and exported into every terminal-tool shell so child processes can detect they run inside Hermes specifically. Don't set manually. |
+
+Agent shells have no terminal to type into, so there Hermes also sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`,
+`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never`: a git command that would open an editor or ask for a password in the
+terminal fails at once with git's own message instead of hanging. A password helper you set yourself (`GIT_ASKPASS`)
+still runs and can wait for you. A do-nothing editor (`true` or `:`) you chose anywhere git looks
+(`core.editor`, `EDITOR`, `git -c core.editor=true`) keeps working, and an editor set on the command itself is used
+(`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). Background processes started with a PTY keep your editor.
 
 Terminal session snapshots do not persist injected session/agent attribution
 variables. Hermes supplies the current values for each command; an export

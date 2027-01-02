@@ -28,7 +28,8 @@ export function createTimelinePositionReader(viewport: HTMLElement, indexes: Rea
         prompts = null
       }
     },
-    read(leadingIndex = -1): number {
+    /** Select the tick at *viewportTop* (the viewport's upper edge), read live when omitted. */
+    read(viewportTop = viewport.getBoundingClientRect().top, leadingIndex = -1): number {
       if (prompts === null) {
         prompts = []
 
@@ -51,7 +52,7 @@ export function createTimelinePositionReader(viewport: HTMLElement, indexes: Rea
         return Math.max(0, leadingIndex)
       }
 
-      const top = viewport.getBoundingClientRect().top + 8
+      const top = viewportTop + 8
       let before = 0
       let after = prompts.length
 

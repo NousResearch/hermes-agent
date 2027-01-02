@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -82,6 +83,55 @@ function unsignedEnv(base = process.env) {
     CSC_LINK: '',
   }
 }
+
+test('a mirror cannot vouch for its own Electron zip unless remote checksums are asked for', async () => {
+  const source = path.resolve(import.meta.dirname, '../../..')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prepared-mirror-'))
+  roots.push(root)
+  // A foreign-arch unpacked build downloads only the Electron zip.
+  const arch = process.arch === 'arm64' ? 'x64' : 'arm64'
+  const zip = Buffer.from('not the released Electron')
+  /** @type {string[]} */
+  const served = []
+  const server = http.createServer((request, response) => {
+    const name = path.posix.basename(String(request.url))
+    served.push(name)
+    response.end(name === 'SHASUMS256.txt'
+      ? `${createHash('sha256').update(zip).digest('hex')} *electron-v${electronVersion}-${process.platform}-${arch}.zip\n`
+      : zip)
+  })
+  const { version: electronVersion } = JSON.parse(
+    fs.readFileSync(path.join(source, 'apps/desktop/node_modules/electron/package.json'), 'utf8'))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(undefined)))
+  const mirror = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}/`
+  /** @param {string} name @param {NodeJS.ProcessEnv} extra @returns {Promise<{ status: number | null, stderr: string, out: string }>} */
+  const prepare = (name, extra) => new Promise((resolveRun, rejectRun) => {
+    const out = path.join(root, name)
+    // npm spellings of these settings outrank ELECTRON_MIRROR.
+    const inherited = Object.entries(unsignedEnv()).filter(([key]) => !/^(npm_(package_)?config_)?electron_/i.test(key))
+    const env = { ...Object.fromEntries(inherited), ELECTRON_MIRROR: mirror, NO_PROXY: '127.0.0.1', ...extra }
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'), '--source', source,
+      '--out', out, '--cache', path.join(root, `${name}-cache`), '--format', 'dir', '--target', `${process.platform}-${arch}`],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] })
+    let stderr = ''
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', rejectRun)
+    child.on('close', status => resolveRun({ status, stderr, out }))
+  })
+  try {
+    const refused = await prepare('refused', {})
+    assert.notEqual(refused.status, 0)
+    assert.match(refused.stderr, /did not match expected checksum/)
+    assert.equal(fs.existsSync(path.join(refused.out, 'electron.zip')), false)
+    assert.equal(served.includes('SHASUMS256.txt'), false)
+
+    const optedOut = await prepare('opted-out', { electron_use_remote_checksums: '1' })
+    assert.equal(optedOut.status, 0, optedOut.stderr)
+    assert.deepEqual(fs.readFileSync(path.join(optedOut.out, 'electron.zip')), zip)
+  } finally {
+    await new Promise(resolve => server.close(() => resolve(undefined)))
+  }
+})
 
 test('an unpacked build prepares from the lock-pinned install with every release host unreachable', async () => {
   const source = path.resolve(import.meta.dirname, '../../..')

@@ -167,6 +167,7 @@ def test_update_installs_matrix_e2ee_by_the_profiles_own_mode(monkeypatch, tmp_p
         f"platforms:\n  matrix:\n    enabled: true\n    token: syt_profile_token\n    e2ee_mode: '{profile_mode}'\n"
         "    extra:\n      homeserver: https://matrix.example.org\n      user_id: '@bot:example.org'\n",
         encoding="utf-8")
+    monkeypatch.setattr(pm.extras, "_PLATFORM_GATES", {})  # a host where python-olm installs
     monkeypatch.setattr(pm.extras, "available", lambda extra: extra != "matrix-e2ee")  # plain SDK only
     monkeypatch.setattr(pm, "available", pm.extras.available)
     monkeypatch.setattr(matrix_adapter, "_check_e2ee_deps", lambda: False)

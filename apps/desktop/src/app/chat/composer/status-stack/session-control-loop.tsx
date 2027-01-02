@@ -27,7 +27,13 @@ import {
   type SessionControlLoop
 } from '@/store/session-control'
 
-import { type ConfirmState, formatCountdown, formatInterval, useCountdownClock } from './session-control-utils'
+import {
+  type ConfirmState,
+  controlFailureMessage,
+  formatCountdown,
+  formatInterval,
+  useCountdownClock
+} from './session-control-utils'
 
 interface LoopSectionProps {
   loop: SessionControlLoop
@@ -75,8 +81,7 @@ export const SessionControlLoopSection = memo(function SessionControlLoopSection
 
         return true
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        onFeedback(ctrl.actionFailed(msg), null)
+        onFeedback(controlFailureMessage(ctrl, err), null)
 
         return false
       }

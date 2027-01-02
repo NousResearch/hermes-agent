@@ -3,12 +3,28 @@ import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { FieldLabelProvider } from '@/components/ui/field-label'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 
-function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+function Dialog({
+  isAppQuestion = false,
+  open,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Root> & {
+  /** The question the others wait for (store/app-question.ts). */
+  isAppQuestion?: boolean
+}) {
+  const openAfterQuestion = useOpenAfterAppQuestion(open)
+
+  return (
+    <FieldLabelProvider value={undefined}>
+      <DialogPrimitive.Root data-slot="dialog" open={isAppQuestion ? open : openAfterQuestion} {...props} />
+    </FieldLabelProvider>
+  )
 }
 
 function DialogTrigger({ ...props }: React.ComponentProps<typeof DialogPrimitive.Trigger>) {
@@ -104,6 +120,7 @@ function DialogContent({
   onOpenAutoFocus,
   onCloseAutoFocus,
   onFocusCapture,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -219,13 +236,17 @@ function DialogContent({
           data-slot="dialog-content"
           onCloseAutoFocus={handleCloseAutoFocus}
           onFocusCapture={handleFocusCapture}
+          onInteractOutside={keepOpenForToast(onInteractOutside)}
           onOpenAutoFocus={handleOpenAutoFocus}
           ref={setContentNode}
           {...props}
         >
           <DialogPortalContainerContext.Provider value={contentNode}>
             {/* Scroll lives on an inner box so this shell keeps a painted bottom radius. */}
-            <div className="relative z-10 overflow-hidden rounded-xl border border-b-0 border-(--stroke-nous) bg-(--ui-chat-bubble-background)">
+            <div
+              className="relative z-10 overflow-hidden rounded-xl border border-b-0 border-(--stroke-nous) bg-(--ui-chat-bubble-background)"
+              data-dialog-body=""
+            >
               <div
                 className={cn(
                   'grid max-h-[calc(var(--dialog-max-h,85vh)-5rem)] min-h-0 grid-cols-[minmax(0,1fr)] gap-[var(--dialog-body-gap,0.75rem)] overflow-y-auto p-[var(--dialog-body-padding,1rem)]',
@@ -275,6 +296,7 @@ function DialogContent({
         data-slot="dialog-content"
         onCloseAutoFocus={handleCloseAutoFocus}
         onFocusCapture={handleFocusCapture}
+        onInteractOutside={keepOpenForToast(onInteractOutside)}
         onOpenAutoFocus={handleOpenAutoFocus}
         ref={setContentNode}
         {...props}
@@ -292,6 +314,7 @@ function DialogContent({
               'grid min-h-0 grid-cols-[minmax(0,1fr)] gap-[var(--dialog-body-gap,0.75rem)] overflow-y-auto rounded-[inherit] p-[var(--dialog-body-padding,1rem)]',
               bodyClassName
             )}
+            data-dialog-body=""
           >
             {children}
           </div>

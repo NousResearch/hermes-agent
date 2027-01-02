@@ -5,9 +5,10 @@ import { useRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { useMessageStream } from '@/app/session/hooks/use-message-stream'
+import { reconcileDurableHistory } from '@/app/session/hooks/use-session-actions/utils'
 import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cache'
 import { getLatestSessionMessages } from '@/hermes'
-import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, textPart, toChatMessages } from '@/lib/chat-messages'
 import { resetLiveSync } from '@/store/live-sync'
 import {
   setActiveSessionId,
@@ -185,6 +186,40 @@ it.each(['complete', 'partial', 'none'] as const)(
     expect(texts).toContain('Earlier answer')
   }
 )
+
+// A chat switch and a reconnect read the folded turn. The line was drawn after the reply this window streamed.
+const LINE: ChatMessage = { id: 'system-1', parts: [textPart('slash:/usage\nTokens: 42')], role: 'system' }
+
+const LATER: SessionMessage[] = [
+  { id: 9, role: 'user', content: 'And now?', timestamp: 9 },
+  { id: 10, role: 'assistant', content: 'Done.', timestamp: 10 }
+]
+
+const withFinal = (final: Partial<SessionMessage>) => durableTurn.map(row => (row.id === 8 ? { ...row, ...final } : row))
+
+it.each([
+  ['the same history', durableTurn, -1],
+  ['a longer history', [...durableTurn, ...LATER], -3],
+  ['a page from before the reply, which this window still shows', history, -1],
+  ['an undone turn', [...history.slice(0, 2), ...LATER], null],
+  ['a changed reply', withFinal({ content: 'Something else.' }), null],
+  ['another reply with the same text', withFinal({ id: 20 }), null]
+])('a command line after a streamed tool turn stays at that turn or goes with it: %s', async (_what, stored, place) => {
+  await streamToolTurn('complete')
+
+  const kept = reconcileDurableHistory(toChatMessages(stored), [...$sessionStates.get()[RUNTIME].messages, LINE])
+  const at = kept.findIndex(message => message.id === LINE.id)
+
+  expect(at).toBe(place === null ? -1 : kept.length + place)
+
+  if (place !== null) {
+    expect(chatMessageText(kept[at - 1])).toContain('Everything checks out.')
+  }
+
+  // The next read of the same history keeps it there.
+  const again = reconcileDurableHistory(toChatMessages(stored), kept)
+  expect(again.findIndex(message => message.id === LINE.id)).toBe(at)
+})
 
 it('keeps the settled live reply when the fold lacks one of its tool rounds', async () => {
   await streamToolTurn('none')

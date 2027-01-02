@@ -149,11 +149,12 @@ def suggest_name(profile: LocalProfile, taken: Iterable[str], host: Optional[str
 def _named_ignore(profile_dir: Path):
     """``export_profile``'s rules for a named profile, plus the root's runtime state."""
     from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS
+    from hermes_cli.plugin_identity import plugin_working_copies
     from hermes_cli.profiles import (
         DEFAULT_EXPORT_EXCLUDE_ROOT, _export_credential_entries, _non_exportable_entries, profile_path_is_private)
 
     def ignore(directory: str, contents: list) -> set:
-        ignored = _non_exportable_entries(directory, contents)
+        ignored = _non_exportable_entries(directory, contents) | plugin_working_copies(directory, contents, profile_dir)
         ignored.update(_export_credential_entries(directory, contents))
         rel = Path(directory).relative_to(profile_dir).parts
         ignored.update(entry for entry in contents if profile_path_is_private((*rel, entry)))

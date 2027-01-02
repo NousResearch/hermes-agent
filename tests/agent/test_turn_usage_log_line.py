@@ -134,6 +134,26 @@ def test_usage_is_queued_through_the_writer_handle_with_every_keyword(tmp_path, 
     assert delta.tokens.cache_write_tokens == 28_604
 
 
+def test_a_reply_without_usage_settles_the_cache_miss_reading_as_unreported(tmp_path, monkeypatch, caplog):
+    """A provider omitting ``usage`` still answered the request: the miss reading turns ``unreported``
+    instead of keeping the previous reply's verdict, and no token accounting runs."""
+    from agent.prompt_cache_lifecycle.miss import miss_payload, observe_request
+    a = _agent(tmp_path, monkeypatch)
+    request = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    try:
+        observe_request(a, request)
+        _line(a, caplog, SimpleNamespace(usage=_usage(0, 9_000, 9_100), id=None, model="m"))
+        observe_request(a, request)
+        from agent import turn_usage
+        turn_usage.record_response_usage(a, SimpleNamespace(usage=None, id=None, model="m"), messages=[],
+                                         api_call_count=2, api_duration=0.1, compression_attempts=0,
+                                         max_compression_attempts=3)
+        state = miss_payload(a)
+    finally:
+        a.close()
+    assert (state["observed"], state["requests"], state["surprises"]) == ("unreported", 2, 0)
+
+
 def test_forensics_parser_reads_the_new_fields(tmp_path):
     from evals.postmortem.forensics.logcalls import parse_logs
     log = tmp_path / "agent.log"

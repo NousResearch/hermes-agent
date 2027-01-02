@@ -76,6 +76,32 @@ def is_unattended_turn(agent: Any) -> bool:
             or getattr(agent, "_delegate_depth", 0) > 0)
 
 
+# Sessions started by an event, not a person. ``api_server`` is not one: a person's chat client talks through it.
+_EVENT_PLATFORMS = frozenset({"cron", "subagent", "webhook", "msgraph_webhook"})
+
+
+def no_person_asked(agent: Any) -> bool:
+    """A session whose request no person typed: cron, a webhook, a delegated child, a Kanban card, ``hermes -z``, or a run a
+    Hermes turn launched. Unlike ``is_unattended_turn`` it leaves out persistence-detached forks: ``/btw`` is a person asking,
+    and a same-model fork replays its parent's prompt. Frozen on *agent* at the first prompt build, so a rebuild outside the
+    turn's scope answers the same (prompt cache)."""
+    cached = getattr(agent, "_no_person_asked", None)
+    if not isinstance(cached, bool):
+        from agent.delegation_context import owned_kanban_task
+        cached = (getattr(agent, "platform", None) in _EVENT_PLATFORMS or getattr(agent, "_delegate_depth", 0) > 0
+                  or bool(owned_kanban_task()) or _scripted_turn())
+        agent._no_person_asked = cached
+    return cached
+
+
+def _scripted_turn() -> bool:
+    try:
+        from gateway.session_finite import hermes_launched_turn, unattended_turn
+    except ImportError:  # install without the gateway package
+        return False
+    return unattended_turn() or hermes_launched_turn()
+
+
 def issue_command_token(agent: Any) -> Optional[str]:
     """Lease the live session ``agent``'s conversation as it stands now, for a plugin slash command
     (its handler's ``side_question_token`` keyword); None before the session's first turn, for an

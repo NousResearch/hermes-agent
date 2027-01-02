@@ -12,8 +12,8 @@ Verifies:
 - The Windows bundle job stages those facts as a digest-bound verdict, and a real
   candidate-manifest run (metadata only, no package bytes) records windowsAutoUpdate in
   release-candidates.json when both x64 and arm64 bundles pass, omits it when either arch
-  fails or the verdict's digests are not the receipted bundles', and leaves downloads_page
-  labels and stable promotion aliases untouched.
+  fails or the verdict's digests are not the receipted bundles', and leaves the
+  downloads page and stable promotion aliases untouched.
 """
 from __future__ import annotations
 
@@ -406,7 +406,7 @@ def _run_assemble(case_dir: Path, *, tag: str, archive: str, win_ver: str, feed_
 def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_flipping_downloads(
     tmp_path: Path, monkeypatch, channel: str,
 ):
-    from scripts.releases import downloads_page, r2
+    from scripts.releases import channel_page, r2
     from scripts.releases.stable import canary_windows_version
 
     uploaded: list[tuple[str, str]] = []
@@ -428,7 +428,7 @@ def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_
         bundle_uri=bundle_uri,
     )
 
-    # Both arches bound -> windowsAutoUpdate records exact per-arch digests, while downloads_page keeps manual label.
+    # Both arches bound -> windowsAutoUpdate records exact per-arch digests.
     manifest_bound = _run_assemble(tmp_path / "both-bound", **claim)
     by_name = {item["path"]: item for item in manifest_bound["files"]}
     assert "windows-autoupdate.json" not in by_name  # Read by assembly, never published.
@@ -442,8 +442,8 @@ def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_
     }
     if channel == "stable":  # The stable download page is the surface PR 8b promotes; recording must not change it.
         unrecorded = {key: value for key, value in manifest_bound.items() if key != "windowsAutoUpdate"}
-        assert (downloads_page.render_channel_page_from_manifest(manifest_bound, public_base)
-                == downloads_page.render_channel_page_from_manifest(unrecorded, public_base))
+        assert (channel_page.render_channel_page_from_manifest(manifest_bound, public_base)
+                == channel_page.render_channel_page_from_manifest(unrecorded, public_base))
 
     # Missing binding on arm64 -> windowsAutoUpdate omitted completely (all-or-nothing).
     manifest_partial = _run_assemble(tmp_path / "arm64-unbound", **claim, arm64_bound=False)

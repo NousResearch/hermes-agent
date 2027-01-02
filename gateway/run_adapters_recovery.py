@@ -24,6 +24,7 @@ from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
 from gateway.restart import is_foreign_startup_conflict
+from gateway.run_first_login import after_first_login, note_first_login_owed
 from gateway.run_shutdown import _log_suppressed
 
 logger = logging.getLogger("gateway.run")
@@ -751,6 +752,7 @@ class GatewaySecondaryReconnectMixin:
                             hand_over_held_inbound(predecessor, adapter)
                             self._sync_voice_mode_state_to_adapter(adapter)
                             logger.info("✓ %s reconnected (profile: %s)", platform.value, profile_name)
+                            after_first_login(self, profile_name, platform, adapter)
                             await self._redeliver_failed_obligations_for_platform(
                                 platform, profile=profile_name
                             )
@@ -840,6 +842,7 @@ class GatewaySecondaryReconnectMixin:
             self._mark_platform_fatal(f"{profile_name}:{platform.value}", adapter)
             return
 
+        note_first_login_owed(self, profile_name, platform)
         # The bridge belongs to this serve of the profile: once it is unserved (its map popped) or served again
         # (a new map), a bridge still waiting for startup to finish hands nothing over.
         profile_map = (getattr(self, "_profile_adapters", None) or {}).get(profile_name)

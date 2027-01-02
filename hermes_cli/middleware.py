@@ -165,13 +165,20 @@ def run_llm_execution_middleware(
         request=request, original_request=context.pop("original_request", request), **context)
 
 
+def llm_execution_middleware_active() -> bool:
+    """Whether any LLM execution middleware is registered (it may rewrite the request, even in place)."""
+    from hermes_cli.plugins import _delivery_manager
+
+    return bool(_delivery_manager().middleware_callbacks(LLM_EXECUTION_MIDDLEWARE))
+
+
 def agent_tool_wrappers() -> tuple[list[Callable], list[Callable]]:
     """Native wrappers may rewrite before policy. SDK wrappers see the authorized call."""
     from hermes_cli.plugins import _delivery_manager
 
     native: list[Callable] = []
     sdk: list[Callable] = []
-    for callback in _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()):
+    for callback in _delivery_manager().middleware_callbacks(TOOL_EXECUTION_MIDDLEWARE):
         (sdk if isinstance(callback, SdkMiddleware) else native).append(callback)
     return native, sdk
 
@@ -221,7 +228,7 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
 
     payload_key = "request" if "request" in kwargs else "args"
     manager = _delivery_manager()
-    callbacks = wrappers if wrappers is not None else list(manager._middleware.get(kind, []))
+    callbacks = wrappers if wrappers is not None else list(manager.middleware_callbacks(kind))
     if not callbacks:
         return terminal_call(kwargs[payload_key])
 

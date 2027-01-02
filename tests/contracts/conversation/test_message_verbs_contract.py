@@ -13,6 +13,7 @@ import pytest
 from persistence import CompressionClosed, HeldRowRewritten, PruneRowStale, PruneRowUnresolved, RowVisibility, TurnLeaseLost
 from persistence.core.identity import MessageId, SessionId
 from persistence.conversation.messages import (
+    ConversationRequest,
     HeldMessage,
     NewMessage,
     PrunedRowChange,
@@ -23,6 +24,7 @@ from persistence.conversation.messages import (
     Watermark,
 )
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
+from session_rules.turns import STEER_DISPLAY_KIND, STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tests.contracts.conftest import require_capability
 from tests.contracts.conversation.test_messages import rewind_from, totals
 
@@ -218,6 +220,28 @@ def test_read_session_timeline_pages_the_human_prompts(backend, scope_a):
     assert (empty.entries, empty.total, empty.has_more) == ((), 0, False)
 
 
+def test_read_later_prompts_gives_the_users_words_in_sent_order(backend, scope_a):
+    """CONTRACT: prompts sent after the message, once each, through compaction copies; an undone one, a notice and a summary are none; content is what the user typed."""
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    steer = f"{STEER_MARKER_OPEN}\nCancel it.\n{STEER_MARKER_CLOSE}"
+    skill = '[IMPORTANT: The user has invoked the "review" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]\n\nBody.\n\n' \
+            "The user has provided the following instruction alongside the skill invocation: use 9933"
+    for i, row in enumerate([msg(steer, 7, display_kind=STEER_DISPLAY_KIND), msg("u3", 8, display_kind=STEER_DISPLAY_KIND, api_content=steer),
+                             msg(skill, 9), msg("[ASYNC DELEGATION BATCH COMPLETE] done", 10)]):
+        repo.append(S, row)
+    words = ["u2", "u3", "Cancel it.", "Cancel it.", "/review use 9933"]
+    assert [m.content for m in repo.read_later_prompts(S, ids[0], limit=9)] == words
+    live = [m.as_openai_message() for m in repo.read_conversation(S, ConversationRequest(include_row_ids=True))]
+    repo.compact(S, [msg("[CONTEXT COMPACTION] summary", 11, compressed_summary=True), *map(NewMessage.from_live, live[2:])], carried_tail_count=len(live) - 2)
+    repo.append(S, msg("undone", 12))
+    repo.rewind_user_turn(S, -1)
+    copied = repo.read_later_prompts(S, ids[0], limit=9)
+    assert [m.content for m in copied] == words and copied[0].id > ids[5]
+    assert repo.read_later_prompts(S, copied[0].id, limit=2) == copied[1:3]
+    assert repo.read_later_prompts(SessionId("other"), ids[0], limit=9) == ()
+
+
 def test_read_prompt_page_starts_at_a_displayed_prompt(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages
@@ -264,6 +288,51 @@ def test_rewritten_held_row_ids_is_the_compare_compact_runs_under_cas(backend, s
     assert visibility(backend, scope_a) == before
     assert repo.compact(S, [msg("SUMMARY", 9, "assistant")], held_for_cas=held[1:]).active_count == 1
     assert repo.rewritten_held_row_ids(S, held) == ()  # inactive rows are not reported
+
+
+def _held_twins(repo) -> list[HeldMessage]:
+    """The unaddressed held shape (``message_uid`` + version, no row id) of two ``twin`` user rows."""
+    repo.append(S, msg("steer", 0, message_uid="twin"))
+    repo.append(S, msg("working", 1, "assistant"))
+    repo.append(S, msg("summary with steer", 2, message_uid="twin"))
+    repo.append(S, msg("done", 3, "assistant"))
+    held = [HeldMessage(role=live.role, content=live.content, timestamp=live.timestamp,
+                        db_row_snapshot=live.db_row_snapshot, message_uid=live.message_uid,
+                        persisted=live.db_persisted)
+            for live in repo.read_conversation(S, ConversationRequest(repair_alternation=True))
+            if live.message_uid == "twin"]
+    assert len(held) == 2 and all(message.row_id is None for message in held)
+    return held
+
+
+def test_prune_cannot_restore_a_fully_rewound_uid(backend, scope_a):
+    """A held copy named by ``message_uid`` alone whose whole group was rewound has no active row left to
+    compare: the read-only probe reports nothing, and the commit refuses instead of restoring it."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    held = _held_twins(repo)
+    repo.rewind_user_turn(S, -2)
+    before = visibility(backend, scope_a)
+    assert repo.rewritten_held_row_ids(S, held) == ()  # a read names no active row and never refuses
+    with pytest.raises(HeldRowRewritten):
+        repo.compact(S, [msg("SUMMARY", 9, "assistant")], held_for_cas=held)
+    assert visibility(backend, scope_a) == before
+
+
+def test_a_stale_prune_cannot_resurrect_a_compacted_uid_group(backend, scope_a):
+    """A competing compaction archives both copies of the uid instead of rewinding them. The stale
+    unaddressed prune must refuse there too: the whole group is inactive, and pruning would put it back."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    held = _held_twins(repo)
+    repo.compact(S, [msg("SUMMARY", 9, "assistant")])  # the other writer's commit archives the group
+    before = visibility(backend, scope_a)
+    assert repo.rewritten_held_row_ids(S, held) == ()
+    with pytest.raises(HeldRowRewritten):
+        repo.compact(S, [msg("OTHER", 9, "assistant")], held_for_cas=held)
+    assert visibility(backend, scope_a) == before
 
 
 def test_plan_user_turn_rewind_reads_and_checks_without_writing(backend, scope_a):

@@ -16,11 +16,13 @@ export function getSkills(profile?: ProfileScope): Promise<SkillInfo[]> {
  *  learned — backing the Capabilities detail pane's full-skill view. */
 export function getSkillContent(
   name: string,
-  profile?: ProfileScope
+  profile?: ProfileScope,
+  /** The row's own folder: the name alone may resolve to another skill. */
+  folder?: string
 ): Promise<{ content: string; name: string; path: string }> {
   return window.hermesDesktop.api<{ content: string; name: string; path: string }>({
     ...capabilityScoped(profile),
-    path: `/api/skills/content?name=${encodeURIComponent(name)}`
+    path: `/api/skills/content?name=${encodeURIComponent(name)}${folder ? `&path=${encodeURIComponent(folder)}` : ''}`
   })
 }
 
@@ -204,5 +206,15 @@ export function updateSkillsFromHub(profile?: ProfileScope): Promise<ActionRespo
     path: '/api/skills/hub/update',
     method: 'POST',
     body: {}
+  })
+}
+
+/** Update the one hub skill recorded under `name`. An older Hermes has no such route and refuses. */
+export function updateSkillFromHub(name: string, profile?: ProfileScope): Promise<ActionResponse> {
+  return window.hermesDesktop.api<ActionResponse>({
+    ...capabilityScoped(profile),
+    path: '/api/skills/hub/update-one',
+    method: 'POST',
+    body: { name }
   })
 }

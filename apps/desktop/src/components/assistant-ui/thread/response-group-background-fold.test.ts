@@ -44,6 +44,12 @@ function fold(messages: { id: string; role: string; content: unknown }[]): null 
 }
 
 describe('a response fold across background deliveries', () => {
+  it('respects a settled turn receipt even if the background start was missed', () => {
+    const first = { ...reply('a', [call('t1'), said('ANSWER A')]), metadata: { custom: { turnRowIds: [1, 2] } } }
+
+    expect(fold([first, reply('b', [call('t2'), said('ANSWER B')])])?.cutoffs).toEqual({ a: 0, b: 0 })
+  })
+
   it('keeps the answer written before a delegation result visible, and folds the turn it woke', () => {
     const result = fold([
       reply('a', [thought, call('t1'), said('ANSWER A')]),
@@ -90,7 +96,7 @@ describe('a response fold across background deliveries', () => {
 
     expect(
       stretches([timed('a', [call('t1'), said('A')], 12), delegation('bg'), timed('b', [call('t2'), said('B')], 30)]).map(
-        f => [f.startId, f.durationS]
+        f => [f.runs[0]!.id, f.durationS]
       )
     ).toEqual([
       ['a', 12],
@@ -101,7 +107,7 @@ describe('a response fold across background deliveries', () => {
     // wrote anything: its calls keep a line of their own under the answer, not the earlier turn's.
     const woken = { ...reply('w', [call('t2'), call('t3')]), metadata: { custom: { afterHiddenPrompt: true } } }
 
-    expect(stretches([reply('a', [call('t1'), said('A')]), woken]).map(f => [f.startId, f.cutoffs])).toEqual([
+    expect(stretches([reply('a', [call('t1'), said('A')]), woken]).map(f => [f.runs[0]!.id, f.cutoffs])).toEqual([
       ['a', { a: 0 }],
       ['w', { w: 1 }]
     ])

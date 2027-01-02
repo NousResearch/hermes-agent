@@ -839,7 +839,7 @@ class TestSecondaryProfileConfigHandling:
 
         reviewer_cfg = GatewayConfig(multiplex_profiles=True)
         reviewer_cfg.platforms = {
-            Platform.SMS: PlatformConfig(enabled=True, extra={"webhook_port": 8080}),
+            Platform.BLUEBUBBLES: PlatformConfig(enabled=True, extra={"webhook_port": 8645}),
             Platform.WEBHOOK: PlatformConfig(enabled=True, extra={"port": 8644}),
             Platform.TELEGRAM: PlatformConfig(enabled=True, token="t"),
         }
@@ -860,8 +860,8 @@ class TestSecondaryProfileConfigHandling:
         connected = await runner._start_one_profile_adapters("reviewer", "/tmp/x", {})
 
         assert connected == 2
-        assert set(created) == {Platform.SMS, Platform.TELEGRAM}  # webhook is a default-listener mirror
-        assert created[Platform.SMS]._shared_listener_profile == "reviewer"
+        assert set(created) == {Platform.BLUEBUBBLES, Platform.TELEGRAM}  # webhook is a default-listener mirror
+        assert created[Platform.BLUEBUBBLES]._shared_listener_profile == "reviewer"
         assert getattr(created[Platform.TELEGRAM], "_shared_listener_profile", None) is None
 
     def test_configured_secondary_adapter_namespaces_runtime_status(self):
@@ -1371,7 +1371,7 @@ class TestPluginPortBindingConditional:
             assert platform_binds_port("modebinder", {"connection_mode": "websocket"}) is False
             assert platform_binds_port("modebinder", None) is False
             assert platform_binds_port("unregistered-platform", {"connection_mode": "webhook"}) is False
-            assert platform_binds_port("sms", None) is True  # core's own port-binders need no entry
+            assert platform_binds_port("bluebubbles", None) is True  # core's own port-binders need no entry
         finally:
             platform_registry.unregister("modebinder")
 

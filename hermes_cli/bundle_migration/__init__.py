@@ -10,6 +10,7 @@ Modules:
 - ``inspect``: read-only assembly of source-install inspection snapshots.
 - ``service_handoff``: OS service stop/remove, gateway PID stop, and bundled service re-registration.
 - ``cleanup``: scoped shim/PATH/leftover/checkout cleanup and migration orchestration.
+- ``state_compat``: D7b saved-state compatibility refusal and CLI exit-code helpers.
 - ``cli``: dry-run previews, interactive confirmation, and shared CLI argument dispatch.
 """
 

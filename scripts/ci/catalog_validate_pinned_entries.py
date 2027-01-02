@@ -24,6 +24,12 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * an unscannable payload: compiled binary, bytecode or archive hiding either (README rule 17);
 * a self-updater (README rule 3).
 
+With ``--agents`` the entries are agent-catalog ones. The clone and confinement checks are the same, then
+``hermes profile validate --catalog-entry`` judges the package; it reads files and runs none of them.
+An agent packaged in this repository (``agent-catalog/bundled/``) is judged where it is.
+The log lists every file and web address, links every script, and links the changes since the listing's last pin.
+Every caution, declared MCP servers included, is also a ``::warning`` for the reviewer.
+
 Entries arrive in the environment, not on stdin, and every child runs with stdin closed:
 ``hermes plugins validate`` executes plugin-declared install code that could otherwise read stdin
 and silently drain the remaining entry list. Run it with ``python3 -I``: cwd is the PR tree.
@@ -44,10 +50,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 _FIELDS_SCRIPT = Path(__file__).resolve().with_name("catalog_entry_fields.py")
 _MANIFESTS = ("plugin.yaml", "plugin.yml", "plugin.json")
@@ -92,6 +99,8 @@ _SELF_UPDATER_ALLOWLIST = Path(__file__).resolve().with_name("catalog_self_updat
 # 600s: listed repos reach >1 GB (hermes-jackal-verified 1.43 GB, hindsight 741 MB); 120s would
 # false-fail a re-pin on a slow runner.
 _CLONE_SECONDS = 600
+_CLONE_ATTEMPTS = 3
+_CLONE_RETRY_SECONDS = 10
 _VALIDATE_SECONDS = 600
 _ATTEST_SECONDS = 120
 _PROVENANCE = "https://slsa.dev/provenance/v1"
@@ -171,8 +180,15 @@ def escaping_symlink(clone_dir: str) -> str | None:
 
 def _checkout_pin(repo: str, sha: str, clone_dir: str) -> None:
     # Full clone (no --depth 1): the pinned sha may not be the branch tip.
-    if _run(["git", "clone", repo, clone_dir], timeout=_CLONE_SECONDS).returncode != 0:
-        raise EntryRejected(f"clone failed for {repo}")
+    for attempt in range(1, _CLONE_ATTEMPTS + 1):
+        returncode = _run(["git", "clone", repo, clone_dir], timeout=_CLONE_SECONDS).returncode
+        if returncode == 0:
+            break
+        # This gate blocks merges, so ride out a short outage at the host. Not a clone that hit
+        # its limit (124): repeating it would use up the job's own time limit.
+        if returncode == 124 or attempt == _CLONE_ATTEMPTS:
+            raise EntryRejected(f"clone failed for {repo}")
+        time.sleep(_CLONE_RETRY_SECONDS)
     # The pin must name a commit object -- a tag-object sha would peel to a commit the reviewer
     # never declared as the pin.
     kind = _run(["git", "-C", clone_dir, "cat-file", "-t", sha],
@@ -291,9 +307,16 @@ def core_version() -> str:
 _LOAD_CHECKS = frozenset({"capability probe"})
 
 
+def _printable(text: object) -> str:
+    # Author text shows its control and invisible characters as escapes, so it cannot recolor, erase or
+    # hide part of the log.
+    return "".join(c if c.isprintable() else c.encode("unicode_escape", "surrogatepass").decode("ascii")
+                   for c in str(text))
+
+
 def _report_line(text: object) -> str:
     # One line, and no "::" anywhere in it, so no part of it can be read as a workflow command.
-    return "  " + str(text).replace("\r", " ").replace("\n", " ").replace("::", ": :")
+    return "  " + _printable(str(text).replace("\r", " ").replace("\n", " ")).replace("::", ": :")
 
 
 _Packages = frozenset[tuple[str, str]]
@@ -338,10 +361,12 @@ def _warn_sdk_required_soon(name: str, issues: list[str]) -> None:
     title = "Python SDK required soon"
     name, *lines = [_report_line(text).strip() for text in (name, *issues)]
     rest = (
-        f"is not on hermes_sdk yet ({len(issues)} issue(s)). This is warn-only during the 1-week grace period "
-        "while users wait for a Hermes release shipping hermes_sdk; enforcement flips to --require-sdk-for-added "
-        "next week. See apps/docs/content/en/developer-guide/plugins/sdk-guide.md. If you adopt hermes_sdk before "
-        "the next release, set requires_hermes in your manifest so older installs do not load it."
+        f"is not on hermes_sdk yet ({len(issues)} issue(s)). This is only a warning for now. Starting "
+        "January 31, 2027, catalog CI rejects new and updated Python plugins that do not use hermes_sdk. Please "
+        "migrate before then: see apps/docs/content/en/developer-guide/plugins/sdk-guide.md, and set "
+        "requires_hermes in your manifest so older installs do not load the plugin. If the SDK lacks a seam you "
+        "need, reach out early (https://discord.gg/NousResearch) and open an issue: "
+        "https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml"
     )
     print(f"::warning title={title}::{_escape_gha_data(f'New Python plugin {name} {rest}')}")
     for line in lines:
@@ -380,7 +405,8 @@ def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _
         if issues:
             print(
                 "::warning::Existing Python plugin is not on hermes_sdk yet "
-                f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md"
+                f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md. "
+                "Starting January 31, 2027, catalog CI rejects updates to Python plugins that do not use hermes_sdk."
             )
             for issue in issues:
                 print(_report_line(issue))
@@ -397,10 +423,11 @@ def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _
     return True
 
 
-def _validate_without_load(plugin_dir: str, entry: str) -> None:
-    """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
-    run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", "--catalog-entry", entry, plugin_dir],
-               timeout=_VALIDATE_SECONDS, stdout=subprocess.PIPE)
+def _json_report(command: list[str]) -> tuple[int, list[str], dict]:
+    """Run a validate command with ``--json``, print its checks and warnings and return
+    (exit code, failed checks, the report)."""
+    label = " ".join(command[:3])
+    run = _run(command, timeout=_VALIDATE_SECONDS, stdout=subprocess.PIPE)
     out = os.fsdecode(run.stdout or b"")
     # The report is printed last, its "{" alone at column 0; the dependency sync may print first.
     try:
@@ -408,17 +435,24 @@ def _validate_without_load(plugin_dir: str, entry: str) -> None:
         checks, warnings = report["checks"], report.get("warnings") or []
         failed = [check["name"] for check in checks if not check["ok"]]
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise EntryRejected("hermes plugins validate gave no readable report") from None
+        raise EntryRejected(f"{label} gave no readable report") from None
     # The report the plain run prints, for the reviewer: caution scan findings pass admission and
     # are read here. Details are plugin-controlled (_report_line neutralises them).
     for check in checks:
         print(_report_line(f"{'✓' if check['ok'] else '✗'} {check['name']} — {check.get('detail') or ''}"))
     for warning in warnings:
         print(_report_line(f"⚠ {warning}"))
+    return run.returncode, failed, {**report, "warnings": warnings}
+
+
+def _validate_without_load(plugin_dir: str, entry: str) -> None:
+    """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
+    returncode, failed, _ = _json_report(
+        ["hermes", "plugins", "validate", "--json", "--install-deps", "--catalog-entry", entry, plugin_dir])
     static = [str(name).replace("\n", " ") for name in failed if name not in _LOAD_CHECKS]
     if static:
         raise EntryRejected(f"hermes plugins validate failed: {', '.join(static)}")
-    if run.returncode != 0 and not failed:
+    if returncode != 0 and not failed:
         raise EntryRejected("hermes plugins validate failed")
 
 
@@ -491,6 +525,96 @@ def _check_default_venv_rebuild(
     )
 
 
+def _clone_entry(fields: dict[str, str], workroot: str) -> str:
+    """The entry's directory inside a confined clone at its pin."""
+    # Check before echo: a rejected value must never reach the log, where a newline in it would
+    # smuggle workflow commands like ::error::.
+    if fields.get("BAD"):
+        raise EntryRejected(fields["BAD"])
+    repo, sha, subdir = fields.get("REPO", ""), fields.get("SHA", ""), fields.get("SUBDIR", "")
+    print(_printable(f"repo={repo} sha={sha} subdir={subdir}"))
+
+    clone_dir = os.path.realpath(tempfile.mkdtemp(prefix="tmp.", dir=workroot))
+    _checkout_pin(repo, sha, clone_dir)
+    package_dir = f"{clone_dir}/{subdir}" if subdir else clone_dir
+    _check_confinement(clone_dir, package_dir, subdir)
+    return package_dir
+
+
+def _github(repo: str) -> str:
+    """The repository's github.com page, or "" for another host."""
+    page = _package(repo, "")[0]
+    return page if page.startswith("https://github.com/") else ""
+
+
+def _print_change(entry: str, fields: dict[str, str]) -> None:
+    """What the listing pinned before this PR (the merge's first parent), with a link to the difference."""
+    _import_from_workspace()
+    from catalog_entry_fields import source_fields
+    from ruamel.yaml import YAML, YAMLError
+
+    show = _run(["git", "show", f"HEAD^1:./{entry}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if show.returncode:
+        print("New listing: no earlier version of this entry.")
+        return
+    try:
+        old = source_fields(YAML(typ="safe").load(show.stdout))
+    except YAMLError:
+        old = {"BAD": "unparseable"}
+    if old["BAD"]:
+        print("::warning::The earlier version of this entry named no usable repository.")
+        return
+    if _package(old["REPO"], old["SUBDIR"]) != _package(fields["REPO"], fields["SUBDIR"]):
+        moved = [" ".join(filter(None, (row["REPO"], row["SUBDIR"]))) for row in (old, fields)]
+        print(f"::warning file={_escape_gha_property(entry)}::"
+              + _escape_gha_data(_printable(f"The source changed from {moved[0]} to {moved[1]}")))
+    if _package(old["REPO"], "") == _package(fields["REPO"], "") and old["SHA"] != fields["SHA"]:
+        page = _github(fields["REPO"])
+        between = f"{old['SHA']}...{fields['SHA']}"
+        print(f"Changes since the last review: {page}/compare/{between}" if page else f"Changed: {between}")
+
+
+def _print_inventory(report: dict, fields: dict[str, str]) -> None:
+    """Every file the package ships and every web address it names. A script also gets a link to it at the
+    pinned commit."""
+    rows = report.get("files") or []
+    print(f"Files ({len(rows)}):")
+    for row in rows:
+        marks = "".join(f", {mark}" for mark in ("script", "executable") if row[mark])
+        print(_report_line(f"{row['path']} ({row['type']}, {row['size']} bytes{marks})"))
+    scripts = [row["path"] for row in rows if row["script"] or row["executable"]]
+    print(f"Scripts to read ({len(scripts)}):")
+    page = _github(fields["REPO"]) if fields["REPO"] else ""
+    for path in scripts:
+        place = "/".join(filter(None, (page, "blob", fields["SHA"], fields["SUBDIR"], quote(path))))
+        print(f"  {place}" if page else _report_line(path))
+    named = report.get("addresses") or []
+    print(f"Web addresses ({len(named)}):")
+    for row in named:
+        print(_report_line(f"{row['address']} ({', '.join(row['places'])})"))
+
+
+def validate_agent_entry(entry: str, workroot: str) -> None:
+    """Run every gate on one agent entry; raises EntryRejected on the first failure."""
+    if os.path.islink(entry) or not os.path.isfile(entry):
+        raise EntryRejected("catalog entry must be a regular file")
+    fields = _read_fields(entry)
+    bundled = Path(entry).parent / "bundled" / Path(entry).stem
+    command = ["hermes", "profile", "validate", "--json"]
+    # An entry that names a repo is always judged at its pin, whatever else is in this checkout.
+    in_tree = not fields["REPO"] and bundled.is_dir()
+    package = str(bundled) if in_tree else _clone_entry(fields, workroot)
+    if not in_tree:
+        _print_change(entry, fields)
+    returncode, failed, report = _json_report([*command, "--catalog-entry", entry, package])
+    _print_inventory(report, fields)
+    for warning in report["warnings"]:
+        print(f"::warning file={_escape_gha_property(entry)}::{_escape_gha_data(_printable(warning))}")
+    if returncode != 0 or failed:
+        names = ", ".join(str(name).replace("\n", " ") for name in failed)
+        raise EntryRejected(f"hermes profile validate failed: {names}")
+
+
 def validate_entry(entry: str, workroot: str, *, core_version: str,
                    fail_on_default_rebuild: bool = False,
                    base_packages: Callable[[], _Packages] | None = None,
@@ -504,17 +628,8 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
     if os.path.islink(entry) or not os.path.isfile(entry):
         raise EntryRejected("catalog entry must be a regular file")
     fields = _read_fields(entry)
-    # Check before echo: a rejected value must never reach the log, where a newline in it would
-    # smuggle workflow commands like ::error::.
-    if fields.get("BAD"):
-        raise EntryRejected(fields["BAD"])
-    repo, sha, subdir = fields.get("REPO", ""), fields.get("SHA", ""), fields.get("SUBDIR", "")
-    print(f"repo={repo} sha={sha} subdir={subdir}")
-
-    clone_dir = os.path.realpath(tempfile.mkdtemp(prefix="tmp.", dir=workroot))
-    _checkout_pin(repo, sha, clone_dir)
-    plugin_dir = f"{clone_dir}/{subdir}" if subdir else clone_dir
-    _check_confinement(clone_dir, plugin_dir, subdir)
+    plugin_dir = _clone_entry(fields, workroot)
+    repo, sha, subdir = fields["REPO"], fields["SHA"], fields["SUBDIR"]
     # Native plugin.yaml OR portable Agent Plugins v1 plugin.json (#81196; native manifest wins
     # when both exist).
     if not any(os.path.isfile(f"{plugin_dir}/{name}") for name in _MANIFESTS):
@@ -549,6 +664,7 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate changed catalog entries at their pins.")
+    parser.add_argument("--agents", action="store_true", help="the entries are agent-catalog ones")
     parser.add_argument(
         "--fail-on-default-rebuild",
         action="store_true",
@@ -563,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
     sdk.add_argument(
         "--warn-sdk-for-added", action="store_true",
         help="warn loudly instead of rejecting new native Python packages not yet on hermes_sdk "
-             "(temporary grace period until a release ships hermes_sdk)",
+             "(until enforcement starts on January 31, 2027)",
     )
     args = parser.parse_args(argv)
     base_packages = cache(_base_packages) if args.require_sdk_for_added or args.warn_sdk_for_added else None
@@ -572,10 +688,15 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(line_buffering=True, errors="surrogateescape")
     failed = False
     workroot = os.path.realpath(tempfile.mkdtemp(prefix="tmp."))
-    version = core_version()
+    version = "" if args.agents else core_version()
     for entry in filter(None, os.environ["CHANGED_FILES"].split("\n")):
-        print(f"::group::validate {entry}")
+        # A reviewer has to see an agent's whole report, so it is never folded away.
+        print(f"validate {entry}" if args.agents else f"::group::validate {entry}")
         try:
+            if args.agents:
+                validate_agent_entry(entry, workroot)
+                print(f"✅ PASS: {entry}")
+                continue
             skipped = validate_entry(entry, workroot, core_version=version,
                                      fail_on_default_rebuild=args.fail_on_default_rebuild,
                                      base_packages=base_packages,
@@ -587,9 +708,10 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"✅ PASS: {entry}")
         except EntryRejected as rejected:
-            print(f"::error file={entry}::{rejected}")
+            print(f"::error file={entry}::{_printable(rejected)}")
             failed = True
-        print("::endgroup::")
+        if not args.agents:
+            print("::endgroup::")
     shutil.rmtree(workroot)
 
     if failed:

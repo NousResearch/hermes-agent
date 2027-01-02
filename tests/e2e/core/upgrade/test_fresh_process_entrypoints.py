@@ -90,7 +90,7 @@ _OPTIONAL_IMPORTS = {
     "pyasn1": "pyasn1", "sentencepiece": "sentencepiece", "sherpa_onnx": "sherpa-onnx",
     "slack_bolt": "slack-bolt", "slack_sdk": "slack-sdk", "sounddevice": "sounddevice",
     "telegram": "python-telegram-bot", "uvloop": "uvloop",
-    "vercel": "vercel", "youtube_transcript_api": "youtube-transcript-api",
+    "vercel": "vercel", "vodozemac": "vodozemac", "youtube_transcript_api": "youtube-transcript-api",
     # Windows-only core requirements (their markers exclude Linux).
     "pywintypes": "pywin32", "win32api": "pywin32", "win32con": "pywin32", "win32event": "pywin32",
     "win32file": "pywin32", "win32job": "pywin32", "win32process": "pywin32", "win32security": "pywin32",

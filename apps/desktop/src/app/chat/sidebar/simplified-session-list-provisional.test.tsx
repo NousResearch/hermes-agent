@@ -85,6 +85,16 @@ afterEach(() => {
   $apiRequestScope.set({ connectionId: null, profile: null })
 })
 
+it('a Bot Chat found by a search opens and offers no ordinary chat actions (#175123)', () => {
+  const row = makeSessionInfo({ bot_chat: true, id: 'bot-tip', profile: 'research', title: 'Bot Chat' })
+  const { onResumeSession } = mount([row])
+
+  expect(screen.getAllByRole('button')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Bot Chat' }))
+  expect(onResumeSession).toHaveBeenCalledTimes(1)
+  expect(onResumeSession).toHaveBeenCalledWith('bot-tip', row)
+})
+
 describe('the provisional new-chat row', () => {
   it('reads as a muted, selectable chat', () => {
     const provisional = makeSessionInfo({

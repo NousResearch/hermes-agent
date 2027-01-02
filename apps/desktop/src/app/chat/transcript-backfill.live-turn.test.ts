@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { extendRefreshPageToOverlap, graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import {
   preserveLocalPendingTurnMessages,
   reconcileDurableHistory
@@ -91,10 +92,23 @@ const history = [...olderTurn(1, 'old-a'), ...olderTurn(7, 'old-b')]
 const count = (messages: ChatMessage[], needle: string) =>
   messages.filter(message => chatMessageText(message).includes(needle)).length
 
+/** The same send made mid-turn: its bubble keeps a screen id and carries the send id beside it. */
+const sentMidTurn = (window: ChatMessage[]) =>
+  window.map((message, index) =>
+    message.role === 'user' && message.rowId === undefined && message.id.startsWith('user-')
+      ? { ...message, id: `user-1-${index}`, submissionId: message.id.slice('user-'.length) }
+      : message
+  )
+
 const compositions = {
   // use-background-sync's sessions.changed / post-turn reads.
   'a background refresh': (page: ChatMessage[], window: ChatMessage[]) =>
     preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, window), window),
+  'a background refresh after a mid-turn send': (page: ChatMessage[], drawn: ChatMessage[]) => {
+    const window = sentMidTurn(drawn)
+
+    return preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, window), window)
+  },
   // The warm reopen of the chat (use-session-actions' session.activate branch).
   'a warm reopen': (page: ChatMessage[], window: ChatMessage[]) =>
     reconcileDurableHistory(graftRefreshedTailOntoBackfill(page, window), window)

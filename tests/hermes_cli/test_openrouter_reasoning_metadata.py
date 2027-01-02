@@ -255,3 +255,20 @@ class TestOpenRouterProfileClamp:
             reasoning_config={"enabled": False}, supports_reasoning=True, model="z-ai/glm-5.1",
         )
         assert extra_body["reasoning"] == {"enabled": False}
+
+    @pytest.mark.parametrize("catalog, model, effort, sent", [
+        (None, "openai/o3", "xhigh", "high"),  # nothing cached yet: the first request of a fresh install
+        ({"openai/o3": {"supports_reasoning": True, "supported_efforts": None}}, "openai/o3", "xhigh", "high"),
+        ({"openai/o3": {"supports_reasoning": True, "supported_efforts": ["low"]}}, "openai/o3", "xhigh", "low"),
+        ({"openai/o3": {"supports_reasoning": False}}, "openai/o3", "xhigh", "xhigh"),
+        (None, "openai/gpt-6.1-sol", "max", "max"),
+        (None, "openai/gpt-5.5", "xhigh", "xhigh"),
+    ])
+    def test_older_openai_ladder_fills_only_what_the_catalog_leaves_open(self, monkeypatch, catalog, model, effort, sent):
+        import hermes_cli.models as models_mod
+        from providers import get_provider_profile
+
+        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_failed_at", None)
+        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_cache", catalog)
+        cfg = {"enabled": True, "effort": effort}
+        assert get_provider_profile("openrouter")._clamp_reasoning_to_catalog(cfg, model)["effort"] == sent

@@ -1,0 +1,19 @@
+name: wayfern
+title: Wayfern
+repo: https://github.com/zhom/wayfern-mcp
+sha: "eb7198117ce139a488c4f95aa8286fc52dc62138"
+version: "0.1.1"
+description: "Live web search and web data in Hermes through Wayfern's hosted MCP server (Streamable HTTP at https://api.wayfern.com/mcp): search Google, Bing and DuckDuckGo, scrape a page as markdown, extract JSON, map and crawl sites, and capture screenshots. Portable Agent Plugins v1 package (plugin.json, mcp.json and one skill), configuration only. Disclosure — hosted and closed source; every call sends the URLs, queries and prompts the agent gives it to api.wayfern.com and spends Wayfern credits (paid, no free plan). MCP server: OAuth sign-in (Hermes stores the token), declared untrusted so Hermes asks before tool calls, and each tool description states its price. Skill: used only when the user asks for Wayfern by name or chose it earlier; it calls the REST API with curl and a separate REST token from WAYFERN_API_TOKEN (web and search scopes), outside the MCP approval flow, so it tells the agent to state the cost and ask before the first paid call, before spending past what the user accepted, and before a residential retry (320 credits per GB on top). Wayfern has no per-call credit cap: the ask-first rule is a skill instruction, not a service limit; the service stops at a zero balance or, with auto top-up on, at the user's monthly spend limit. The hosted tools are not covered by the pinned sha. No local code, background processes or telemetry in the package."
+maintainer: zhom
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://wayfern.com/docs/mcp
+readme: true
+known_issues:
+  - "Sign in once after installing: hermes mcp add wayfern --url https://api.wayfern.com/mcp --auth oauth"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

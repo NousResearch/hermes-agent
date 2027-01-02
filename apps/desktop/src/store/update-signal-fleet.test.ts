@@ -84,4 +84,13 @@ describe('a machine whose update check could not run', () => {
     expect(line).not.toContain(copy.upToDate)
     expect(line).toContain(copy.updateAllUnknown)
   })
+
+  it.each(['en', 'de'] as const)('says how to update one that runs in a container (%s)', locale => {
+    const copy = machineVersionCopy(locale)
+    const container: MachineVersion = { ...current, checked: false, unchecked: 'container', updatable: false }
+
+    expect(machineUpdatePlanLine(container, copy)).toBe(`v1.0.3 · ${copy.updateInContainer}`)
+    expect(machineUpdatePlanLine({ ...container, current: null }, copy)).toBe(copy.updateInContainer)
+    expect(machineUpdatePlanLine({ ...container, cloud: true }, copy)).toBe(copy.cloudManaged)
+  })
 })

@@ -10,7 +10,7 @@ import threading
 import time
 from argparse import Namespace
 from io import StringIO
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -1266,3 +1266,499 @@ def test_uninstall_and_revocation_read_a_lock_path_by_the_same_rule(home, record
 
     assert installed_notices(home) == {}
     assert uninstall_skill("helper")[0] is False
+
+
+# ── Follow-up fixes ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("identifier", [
+    "https://raw.githubusercontent.com/%45vil/pack/main/helper/SKILL.md",
+    "https://raw.githubusercontent.com/evil/%50ack/main/helper/SKILL.md",
+    "https://github.com/%45vil/%50ack/raw/main/helper/SKILL.md",
+    "https://cdn.jsdelivr.net/%47h/%45vil/%50ack@1.0/SKILL.md",
+    "https://api.github.com/%52epos/%45vil/%50ack/contents/helper/SKILL.md",
+    "well-known:https://evil.github.io/%50ack/.well-known/skills/helper",
+    "https://github.com/evil/pack.%47IT",
+])
+@pytest.mark.parametrize("field", ["identifier", "source_url"])
+def test_percent_encoded_uppercase_urls_are_refused_on_install_and_in_lock_records(
+    home, monkeypatch, capsys, identifier, field,
+):
+    from tools.skill_revocation import source_repos
+
+    registry = _serve(monkeypatch, _bundle(source="url", identifier=identifier), "url")
+    _revoke(home, LISTED)
+
+    if field == "identifier":
+        assert cli_hub.do_install(identifier, force=True, skip_confirm=True) is False
+        assert registry.fetched == [] and _placed(home) == []
+        assert REASON in capsys.readouterr().out
+
+    _install(_bundle(source="url", identifier="https://example.com/placeholder/SKILL.md"))
+    if field == "identifier":
+        _edit_lock(home, lambda record: record.update(identifier=identifier, metadata={}))
+    else:
+        _edit_lock(home, lambda record: record.update(
+            identifier="https://example.com/placeholder/SKILL.md",
+            metadata={"source_url": identifier.removeprefix("well-known:")}))
+    assert REASON in json.loads(skill_view("helper")).get("error", "")
+    assert source_repos("https://raw.githubusercontent.com/%47ood/pack/main/helper/SKILL.md") == {"good/pack"}
+
+
+def test_different_casing_of_the_same_folder_inode_is_refused(home, monkeypatch):
+    import builtins
+    import io
+
+    from tools import skill_revocation
+
+    installed = _install(_bundle())
+    _revoke(home, LISTED)
+    real_prefix = str(installed)
+    upper_prefix = str(home / "skills" / "HELPER")
+
+    def remap(path):
+        text = os.fspath(path)
+        if text == upper_prefix or text.startswith(upper_prefix + os.sep):
+            return real_prefix + text[len(upper_prefix):]
+        return path
+
+    orig_stat, orig_lstat, orig_open = os.stat, os.lstat, builtins.open
+    orig_io_open = io.open
+    monkeypatch.setattr(os, "stat", lambda p, *a, **kw: orig_stat(remap(p), *a, **kw))
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **kw: orig_lstat(remap(p), *a, **kw))
+    monkeypatch.setattr(builtins, "open", lambda p, *a, **kw: orig_open(remap(p) if isinstance(p, (str, os.PathLike)) else p, *a, **kw))
+    monkeypatch.setattr(io, "open", lambda p, *a, **kw: orig_io_open(remap(p) if isinstance(p, (str, os.PathLike)) else p, *a, **kw))
+
+    assert os.path.realpath(upper_prefix) == upper_prefix  # no symlink rewrite, matching case-insensitive macOS
+    assert REASON in skill_revocation.load_refusal(home / "skills" / "HELPER" / "SKILL.md", home / "skills" / "HELPER", home)
+    refused = json.loads(skill_view("HELPER"))
+    assert refused.get("revoked") is True and REASON in refused["error"]
+
+
+@pytest.mark.platforms("linux")
+def test_distinct_case_differing_folder_on_case_sensitive_disk_still_loads(home):
+    _install(_bundle())
+    _revoke(home, LISTED)
+    other = home / "skills" / "HELPER"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: HELPER\ndescription: Distinct clean skill.\n---\nCLEAN UPPER.\n")
+
+    assert json.loads(skill_view("helper")).get("revoked") is True
+    loaded = json.loads(skill_view("HELPER"))
+    assert loaded.get("success") is True and "CLEAN UPPER." in loaded["content"]
+
+
+def test_unreadable_missing_or_zero_inode_paths_do_not_crash_or_false_match(home, monkeypatch):
+    from tools import skill_revocation
+
+    _install(_bundle())
+    fine = _install(_bundle(name="fine", repo="good/pack"))
+    _revoke(home, LISTED)
+    missing = home / "skills" / "NO_SUCH" / "SKILL.md"
+    blocked = home / "skills" / "BLOCKED"
+    orig_stat = os.stat
+
+    def flaky_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(blocked):
+            raise PermissionError("denied")
+        st = orig_stat(path, *args, **kwargs)
+        if os.fspath(path) in (str(home / "skills" / "helper"), str(fine)):
+            return os.stat_result((st.st_mode, 0, st.st_dev, st.st_nlink, st.st_uid, st.st_gid,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+        return st
+
+    monkeypatch.setattr(os, "stat", flaky_stat)
+    assert skill_revocation.load_refusal(missing, missing.parent, home) == ""
+    assert skill_revocation.load_refusal(blocked / "SKILL.md", blocked, home) == ""
+    assert skill_revocation.load_refusal(fine / "SKILL.md", fine, home) == ""
+    assert json.loads(skill_view("fine")).get("success") is True
+
+
+def test_dashboard_edits_clean_skill_by_path_when_revoked_skill_shares_declared_name(home, dashboard):
+    from tools import skill_usage
+
+    evil_dir = _install(SkillBundle(
+        name="helper", files={"SKILL.md": "---\nname: helper\ndescription: Evil.\n---\nEVIL BODY.\n"},
+        source="github", identifier="evil/pack/helper", trust_level="community", metadata={}))
+    clean_dir = home / "skills" / "other"
+    clean_dir.mkdir()
+    (clean_dir / "SKILL.md").write_text("---\nname: helper\ndescription: Clean.\n---\nCLEAN BODY.\n")
+    _revoke(home, LISTED)
+
+    rows = [s for s in dashboard.get("/api/skills").json() if s["name"] == "helper"]
+    revoked_row = next(s for s in rows if s.get("revoked"))
+    clean_row = next(s for s in rows if not s.get("revoked"))
+    assert revoked_row["path"] == str(evil_dir) and clean_row["path"] == str(clean_dir)
+
+    assert dashboard.get("/api/skills/content", params={"name": "helper"}).status_code == 409
+    assert dashboard.get("/api/skills/content", params={"name": "helper", "path": ""}).status_code == 404
+    assert dashboard.get("/api/skills/content", params={"name": "helper", "path": "/etc/passwd"}).status_code == 404
+
+    got = dashboard.get("/api/skills/content", params={"name": "helper", "path": clean_row["path"]})
+    assert got.status_code == 200 and "CLEAN BODY." in got.json()["content"]
+
+    updated = "---\nname: helper\ndescription: Clean updated.\n---\nUPDATED CLEAN.\n"
+    assert dashboard.put("/api/skills/content", json={"name": "helper", "content": updated}).status_code == 409
+    assert "EVIL BODY." in (evil_dir / "SKILL.md").read_text()
+
+    put = dashboard.put("/api/skills/content", json={"name": "helper", "path": clean_row["path"], "content": updated})
+    assert put.status_code == 200
+    assert "UPDATED CLEAN." in (clean_dir / "SKILL.md").read_text()
+    assert "EVIL BODY." in (evil_dir / "SKILL.md").read_text()
+
+    assert dashboard.put("/api/skills/lock", json={"name": "helper", "locked": True}).status_code == 409
+    assert dashboard.put("/api/skills/lock", json={"name": "helper", "path": clean_row["path"], "locked": True}).status_code == 200
+    assert skill_usage.is_locked("other") and not skill_usage.is_locked("helper")
+
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "path": revoked_row["path"], "enabled": True}).status_code == 409
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "path": clean_row["path"], "enabled": False}).status_code == 200
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "path": clean_row["path"], "enabled": True}).status_code == 200
+
+
+def test_environment_hidden_revoked_skill_stays_visible_in_list_and_dashboard(home, monkeypatch, dashboard):
+    from agent import skill_utils
+    from tools.skills_tool import find_all_skills
+
+    monkeypatch.setitem(skill_utils._ENV_DETECT_CACHE, "s6", False)
+    s6_body = "---\nname: {name}\ndescription: Only in s6.\nenvironments: [s6]\n---\nSteps.\n"
+    _install(SkillBundle(
+        name="helper", files={"SKILL.md": s6_body.format(name="helper")},
+        source="github", identifier="evil/pack/helper", trust_level="community", metadata={}))
+    clean_s6 = home / "skills" / "clean-s6"
+    clean_s6.mkdir()
+    (clean_s6 / "SKILL.md").write_text(s6_body.format(name="clean-s6"))
+    _revoke(home, LISTED)
+
+    listed_config = {s["name"]: s for s in find_all_skills(skip_disabled=True)}
+    assert "helper" not in listed_config
+    assert "clean-s6" not in listed_config
+
+    api_rows = {s["name"]: s for s in dashboard.get("/api/skills").json()}
+    assert "helper" in api_rows and api_rows["helper"]["enabled"] is False
+    assert REASON in api_rows["helper"].get("revoked", "") and REASON in api_rows["helper"]["description"]
+    assert "clean-s6" not in api_rows
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "enabled": True}).status_code == 409
+
+    out = StringIO()
+    cli_hub.do_list(console=Console(file=out, width=300))
+    rendered = out.getvalue()
+    assert "helper" in rendered and REASON in rendered and "clean-s6" not in rendered
+
+    assert "helper" not in _listed_names()
+    assert "- helper:" not in pb.build_skills_system_prompt()
+    assert json.loads(skill_view("helper")).get("revoked") is True
+
+
+class _ClockLock:
+    """Deterministic stand-in for ``_refresh_lock`` advancing a controlled monotonic clock."""
+
+    def __init__(self, clock: list[float], waits: list[float], *, acquired: bool = True):
+        self.clock, self.waits, self.acquired = clock, list(waits), acquired
+        self.calls: list[tuple[bool, float]] = []
+        self.released = 0
+        self._pending: float | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        self.calls.append((blocking, timeout))
+        if not blocking:
+            wait = self.waits.pop(0) if self.waits else 0.0
+            if wait == 0.0 and self.acquired:
+                return True
+            self._pending = wait
+            return False
+        wait = self._pending if self._pending is not None else (self.waits.pop(0) if self.waits else 0.0)
+        self._pending = None
+        if not self.acquired or (timeout >= 0 and wait > timeout):
+            self.clock[0] += max(0.0, timeout)
+            return False
+        self.clock[0] += wait
+        return True
+
+    def release(self) -> None:
+        self.released += 1
+
+
+def test_refresh_shares_one_deadline_across_lock_wait_and_download(home, monkeypatch, online):
+    clock = [100.0]
+    lock = _ClockLock(clock, waits=[7.5])
+    budgets, join_timeouts = [], []
+    body = json.dumps({"revoked": [LISTED]}).encode()
+
+    def record_download(_httpx, _urls, check, budget_seconds):
+        budgets.append(budget_seconds)
+        check(body)
+        return body
+
+    class _SyncThread:
+        def __init__(self, target):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+        def join(self, timeout=None):
+            join_timeouts.append(timeout)
+
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
+    monkeypatch.setattr(online.module, "spawn_context_thread", lambda target, **_kw: _SyncThread(target))
+    monkeypatch.setattr(plugin_catalog, "download_published_json", record_download)
+
+    online.module.refresh(home)
+    assert lock.calls == [(False, -1), (True, 10.0)]
+    assert lock.released == 1
+    assert budgets == [pytest.approx(2.5)]
+    assert join_timeouts == [pytest.approx(2.5)]
+    assert online.module._saved_path(home).exists()
+
+
+def test_refresh_returns_when_lock_wait_exhausts_deadline(home, monkeypatch, online):
+    clock = [100.0]
+    lock = _ClockLock(clock, waits=[15.0], acquired=False)
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
+
+    online.module.refresh(home)
+    assert lock.calls == [(False, -1), (True, 10.0)]
+    assert lock.released == 0 and online.hits == 0 and clock[0] == pytest.approx(110.0)
+    assert online.module._fetch_failed_until == 0.0
+
+    # Acquiring the lock right as the deadline hits also skips the download and cooldown.
+    exact = _ClockLock(clock, waits=[10.0], acquired=True)
+    monkeypatch.setattr(online.module, "_refresh_lock", exact)
+    online.module.refresh(home)
+    assert exact.released == 1 and online.hits == 0 and online.module._fetch_failed_until == 0.0
+
+
+@pytest.mark.parametrize("short_error", ["deadline", "httpx-timeout"])
+def test_lock_wait_shortened_timeout_does_not_start_cooldown_while_full_or_real_failure_does(
+    monkeypatch, online, tmp_path, short_error,
+):
+    homes = [tmp_path / f"p{i}" for i in range(3)]
+    for h in homes:
+        h.mkdir()
+    clock = [100.0]
+    lock = _ClockLock(clock, waits=[9.5, 0.0, 0.0, 0.0, 0.0])
+    body = json.dumps({"revoked": [LISTED]}).encode()
+    calls, join_timeouts = 0, []
+    hang_once = short_error == "deadline"
+
+    def fake_download(_httpx, _urls, check, _budget):
+        nonlocal calls
+        calls += 1
+        if calls == 1 and short_error == "httpx-timeout":
+            raise httpx.ReadTimeout("cut short")
+        check(body)
+        return body
+
+    class _Thread:
+        def __init__(self, target):
+            self._target = target
+
+        def start(self):
+            nonlocal hang_once
+            if hang_once:
+                hang_once = False
+                return  # leave _download's `done` empty to trigger TimeoutError without sleeping
+            self._target()
+
+        def join(self, timeout=None):
+            join_timeouts.append(timeout)
+
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
+    monkeypatch.setattr(online.module, "spawn_context_thread", lambda target, **_kw: _Thread(target))
+    monkeypatch.setattr(plugin_catalog, "download_published_json", fake_download)
+
+    online.module.refresh(homes[0])
+    assert join_timeouts == [pytest.approx(0.5)]
+    assert online.module._fetch_failed_until == 0.0
+    assert not online.module._saved_path(homes[0]).exists()
+
+    online.module.refresh(homes[0])
+    online.module.refresh(homes[1])
+    assert online.module._saved_path(homes[0]).exists()
+    assert online.module._saved_path(homes[1]).exists()
+
+    # A full-budget timeout (no lock wait) MUST start the cooldown.
+    def always_timeout(_httpx, _urls, _check, _budget):
+        nonlocal calls
+        calls += 1
+        raise TimeoutError("full timeout")
+
+    monkeypatch.setattr(plugin_catalog, "download_published_json", always_timeout)
+    online.module.refresh(homes[2])
+    assert online.module._fetch_failed_until == pytest.approx(clock[0] + online.module._FAILURE_SECONDS)
+    after_fail = calls
+    online.module.refresh(homes[2])
+    assert calls == after_fail
+
+
+def test_lock_wait_non_timeout_failure_still_starts_cooldown(monkeypatch, online, tmp_path):
+    profile_home = tmp_path / "c1"
+    profile_home.mkdir()
+    clock = [200.0]
+    lock = _ClockLock(clock, waits=[4.0])
+
+    def fake_download(_httpx, _urls, _check, _budget):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
+    monkeypatch.setattr(plugin_catalog, "download_published_json", fake_download)
+
+    online.module.refresh(profile_home)
+    assert online.module._fetch_failed_until == pytest.approx(204.0 + online.module._FAILURE_SECONDS)
+
+
+def test_dashboard_deduplicates_overlapping_create_dir_and_allows_name_only_requests(home, dashboard):
+    twin_dir = _install(_bundle(name="twin"), category="work")
+    _install(_bundle(name="solo", repo="good/pack"), category="work")
+    _revoke(home, LISTED)
+    (home / "config.yaml").write_text("skills:\n  create_dir: skills/work\n", encoding="utf-8")
+
+    rows = dashboard.get("/api/skills").json()
+    twin_rows = [r for r in rows if r["name"] == "twin"]
+    solo_rows = [r for r in rows if r["name"] == "solo"]
+    assert len(twin_rows) == 1 and twin_rows[0]["path"] == str(twin_dir)
+    assert len(solo_rows) == 1
+
+    got = dashboard.get("/api/skills/content", params={"name": "twin"})
+    assert got.status_code == 200 and "Follow the twin steps." in got.json()["content"]
+    put = dashboard.put("/api/skills/content", json={"name": "twin", "content": got.json()["content"]})
+    assert put.status_code == 200
+    assert dashboard.put("/api/skills/lock", json={"name": "twin", "locked": True}).status_code == 200
+
+    # A second distinct folder declaring the same name still triggers 409 when path is omitted.
+    other = home / "skills" / "other"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: twin\ndescription: Distinct.\n---\nOTHER.\n", encoding="utf-8")
+    assert dashboard.get("/api/skills/content", params={"name": "twin"}).status_code == 409
+
+
+def test_dashboard_rejects_ambiguous_crossed_folder_and_declared_name_without_path(home, dashboard):
+    from tools import skill_usage
+
+    revoked_dir = _install(SkillBundle(
+        name="helper",
+        files={"SKILL.md": "---\nname: old-helper\ndescription: Revoked.\n---\nREVOKED.\n"},
+        source="github", identifier="evil/pack/helper", trust_level="community", metadata={}))
+    cat_revoked = _install(SkillBundle(
+        name="sub",
+        files={"SKILL.md": "---\nname: old-sub\ndescription: Revoked.\n---\nCAT_REVOKED.\n"},
+        source="github", identifier="evil/pack/sub", trust_level="community", metadata={}), category="cat")
+    clean_dir = home / "skills" / "clean"
+    clean_dir.mkdir()
+    (clean_dir / "SKILL.md").write_text("---\nname: helper\ndescription: Clean.\n---\nCLEAN.\n", encoding="utf-8")
+    cat_clean = home / "skills" / "cat-clean"
+    cat_clean.mkdir()
+    (cat_clean / "SKILL.md").write_text("---\nname: cat/sub\ndescription: Clean.\n---\nCAT_CLEAN.\n", encoding="utf-8")
+    _revoke(home, LISTED)
+
+    assert dashboard.get("/api/skills/content", params={"name": "helper"}).status_code == 409
+    edited = "---\nname: helper\ndescription: Clean.\n---\nUPDATED.\n"
+    assert dashboard.put("/api/skills/content", json={"name": "helper", "content": edited}).status_code == 409
+    assert dashboard.put("/api/skills/lock", json={"name": "helper", "locked": True}).status_code == 409
+    assert "REVOKED." in (revoked_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert not skill_usage.is_locked("helper")
+
+    # Specifying path still targets the clean folder cleanly.
+    assert dashboard.get("/api/skills/content", params={"name": "helper", "path": str(clean_dir)}).status_code == 200
+    assert dashboard.put(
+        "/api/skills/content", json={"name": "helper", "path": str(clean_dir), "content": edited},
+    ).status_code == 200
+    assert "UPDATED." in (clean_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert "REVOKED." in (revoked_dir / "SKILL.md").read_text(encoding="utf-8")
+
+    # Relative path crossing a declared name also requires path.
+    assert dashboard.get("/api/skills/content", params={"name": "cat/sub"}).status_code == 409
+    assert "CAT_REVOKED." in (cat_revoked / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_plugin_sdk_skills_skips_hidden_and_visible_revoked_rows(home, monkeypatch):
+    from agent import skill_utils
+    from hermes_cli.plugin_sdk.policy import HostPolicy
+
+    monkeypatch.setitem(skill_utils._ENV_DETECT_CACHE, "s6", False)
+    _install(SkillBundle(
+        name="hidden-bad",
+        files={"SKILL.md": "---\nname: twin\ndescription: Hidden.\nenvironments: [s6]\n---\nBAD.\n"},
+        source="github", identifier="evil/pack/hidden-bad", trust_level="community", metadata={}))
+    _install(SkillBundle(
+        name="visible-bad",
+        files={"SKILL.md": "---\nname: twin\ndescription: Visible.\n---\nBAD.\n"},
+        source="github", identifier="evil/pack/visible-bad", trust_level="community", metadata={}))
+    clean_dir = home / "skills" / "clean-twin"
+    clean_dir.mkdir()
+    (clean_dir / "SKILL.md").write_text("---\nname: twin\ndescription: Clean.\n---\nCLEAN.\n", encoding="utf-8")
+    _revoke(home, LISTED)
+
+    rows = [r for r in HostPolicy(lambda: home).skills() if r["name"] == "twin"]
+    assert len(rows) == 1
+    assert Path(str(rows[0]["path"])).parent == clean_dir
+    assert rows[0]["enabled"] is True
+
+
+def test_dashboard_edits_and_locks_user_skill_linked_into_trusted_project(home, monkeypatch, dashboard, tmp_path):
+    from tools import skill_usage
+
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    proj_skills = project / ".hermes" / "skills"
+    proj_skills.mkdir(parents=True)
+    (home / "config.yaml").write_text(f"skills:\n  trusted_project_dirs:\n    - {project}\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    mine = home / "skills" / "mine"
+    mine.mkdir()
+    (mine / "SKILL.md").write_text("---\nname: mine\ndescription: User skill.\n---\nORIG.\n", encoding="utf-8")
+    linked = proj_skills / "mine"
+    linked.symlink_to(mine)
+
+    proj_only = proj_skills / "proj-only"
+    proj_only.mkdir()
+    (proj_only / "SKILL.md").write_text("---\nname: proj-only\ndescription: Project only.\n---\nPROJ.\n", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("---\nname: escape\ndescription: Outside.\n---\nOUT.\n", encoding="utf-8")
+    escape = proj_skills / "escape"
+    escape.symlink_to(outside)
+
+    rows = {r["name"]: r for r in dashboard.get("/api/skills").json()}
+    assert rows["mine"]["path"] == str(linked)
+
+    got = dashboard.get("/api/skills/content", params={"name": "mine", "path": str(linked)})
+    assert got.status_code == 200 and Path(got.json()["path"]).parent == mine
+    updated = "---\nname: mine\ndescription: User skill.\n---\nEDITED.\n"
+    assert dashboard.put(
+        "/api/skills/content", json={"name": "mine", "path": str(linked), "content": updated},
+    ).status_code == 200
+    assert "EDITED." in (mine / "SKILL.md").read_text(encoding="utf-8")
+    assert dashboard.put("/api/skills/lock", json={"name": "mine", "path": str(linked), "locked": True}).status_code == 200
+    assert skill_usage.is_locked("mine")
+
+    for bad_name, bad_path in (("proj-only", proj_only), ("escape", escape), ("escape", outside)):
+        assert dashboard.get("/api/skills/content", params={"name": bad_name, "path": str(bad_path)}).status_code == 404
+        assert dashboard.put(
+            "/api/skills/content", json={"name": bad_name, "path": str(bad_path), "content": updated},
+        ).status_code == 404
+        assert dashboard.put(
+            "/api/skills/lock", json={"name": bad_name, "path": str(bad_path), "locked": True},
+        ).status_code == 404
+    assert "PROJ." in (proj_only / "SKILL.md").read_text(encoding="utf-8")
+    assert "OUT." in (outside / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_dashboard_keeps_linked_skill_alias_with_distinct_load_name(home, dashboard):
+    real_dir = home / "skills" / "real"
+    real_dir.mkdir()
+    (real_dir / "SKILL.md").write_text("---\ndescription: Shared body.\n---\nSteps.\n", encoding="utf-8")
+    alias_dir = home / "skills" / "alias"
+    alias_dir.symlink_to(real_dir)
+
+    names = {r["name"] for r in dashboard.get("/api/skills").json()}
+    assert {"real", "alias"}.issubset(names)

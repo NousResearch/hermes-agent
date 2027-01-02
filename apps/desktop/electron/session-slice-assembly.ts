@@ -110,11 +110,15 @@ export function assembleSidebarSessionSlices(recents: unknown, cron: unknown, me
   const slice = (data: unknown) => {
     const errors = errorsOf(data)
     const uncovered = fieldOf(data, 'uncovered_connections')
+    const unread = fieldOf(data, 'unread_agents')
+    const totals = fieldOf(data, 'agent_totals')
 
     return {
       sessions: rowsOf(data),
       ...(errors ? { errors } : {}),
-      ...(Array.isArray(uncovered) ? { uncovered_connections: uncovered } : {})
+      ...(Array.isArray(uncovered) ? { uncovered_connections: uncovered } : {}),
+      ...(unread ? { unread_agents: unread } : {}),
+      ...(totals ? { agent_totals: totals } : {})
     }
   }
 
@@ -145,6 +149,7 @@ export function assembleSidebarSessionSlices(recents: unknown, cron: unknown, me
     cron: slice(cron),
     messaging: {
       ...slice(messaging),
+      profile_totals: recordOf(fieldOf(messaging, 'profile_totals')),
       total: Number(fieldOf(messaging, 'total')) || rowsOf(messaging).length
     },
     ...(Object.keys(storage).length ? { storage } : {}),

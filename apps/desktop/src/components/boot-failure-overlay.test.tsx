@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
+import { ROLLBACK_DOCS_URL } from '@/lib/docs'
 import { $desktopBoot } from '@/store/boot'
 import { $notifications } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -213,6 +214,35 @@ describe('BootFailureOverlay', () => {
     expect(screen.queryByRole('button', { name: en.boot.failure.useLocalGateway })).toBeNull()
   })
 
+  it.each([true, false])('leads with the way back when saved work is unreadable (bundled=%s)', async bundled => {
+    const openExternal = vi.fn()
+
+    const restore = stubDesktop(
+      { mode: 'local' },
+      { getBootstrapState: async () => ({ bundled }), openExternal }
+    )
+
+    $desktopBoot.set({
+      ...$desktopBoot.get(),
+      error: 'Gateway inaccessible (incompatible_saved_state). this version of Hermes cannot use /home/x/.hermes/state.db.'
+    })
+
+    try {
+      await act(async () => { render(<BootFailureOverlay />) })
+      expect(screen.getByText(en.boot.causes.savedState)).toBeTruthy()
+      expect(screen.getByText(en.boot.failure.savedStateHint)).toBeTruthy()
+      // Reinstalling this version cannot read the newer saved work either.
+      expect(screen.queryByRole('button', { name: /repair|reinstall/i })).toBeNull()
+      // Still there for after the user has restored or updated.
+      expect(screen.getByRole('button', { name: en.boot.failure.retry })).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: en.boot.failure.savedStateGuide }))
+      expect(openExternal).toHaveBeenCalledWith(ROLLBACK_DOCS_URL)
+    } finally {
+      restore()
+    }
+  })
+
   it('leads with Gateway settings and drops Repair for a remote (token) failure', async () => {
     const restore = stubDesktop(remoteToken)
 
@@ -268,6 +298,31 @@ describe('BootFailureOverlay', () => {
       expect(logout).toHaveBeenCalledTimes(1)
       expect(logout).toHaveBeenCalledWith(gatewayUrl)
       expect(login).toHaveBeenCalledTimes(1)
+    } finally {
+      restore()
+    }
+  })
+
+  it.each([
+    ['The remote Hermes machine uses OAuth, but you are not signed in.', true],
+    ['[object Object]', false]
+  ])('with the session still shown connected, "%s" offers the direct sign-in: %s', async (error, offered) => {
+    const restore = stubDesktop(
+      {
+        ...remoteToken,
+        remoteAuthMode: 'oauth',
+        remoteOauthConnected: true,
+        remoteTokenSet: false,
+        remoteUrl: 'http://100.116.104.53:9191'
+      },
+      { probeConnectionConfig: vi.fn().mockResolvedValue({ providers: [{ id: 'basic', type: 'password' }] }) }
+    )
+
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), error, phase: 'renderer.error', running: false, visible: true })
+      render(<BootFailureOverlay />)
+      await screen.findByRole('button', { name: /retry/i })
+      expect(screen.queryByRole('button', { name: /sign out & sign in/i }) !== null).toBe(offered)
     } finally {
       restore()
     }

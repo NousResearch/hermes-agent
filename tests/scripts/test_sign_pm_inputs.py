@@ -68,7 +68,7 @@ class _PublicMirror:
         self._thread.join(timeout=5)
 
 
-def test_real_repo_selects_only_windows_llamacpp_zips_and_excludes_vc_vsix():
+def test_real_repo_selects_only_windows_engine_zips_and_excludes_vc_vsix():
     from scripts.ci.sign_pm_inputs import SIGNED_PACKAGES, signable_windows_pins
 
     lock = json.loads((ROOT / "pm/lock.json").read_text(encoding="utf-8"))
@@ -86,7 +86,8 @@ def test_real_repo_selects_only_windows_llamacpp_zips_and_excludes_vc_vsix():
     pins = signable_windows_pins(ROOT)
     assert pins
     assert all(p.url.endswith(".zip") for p in pins)
-    assert all(p.name.startswith("llamacpp-") for p in pins)
+    assert all(p.name.startswith(("llamacpp-", "hermes-asr@", "chromium@", "whispercpp-cpu@")) for p in pins)
+    assert "whispercpp-cpu@win32-arm64" in {p.name for p in pins}
     assert all("@win32-" in p.name for p in pins)
     assert not any(".vsix" in p.url for p in pins)
     assert not any("darwin" in p.name or "linux" in p.name for p in pins)

@@ -35,6 +35,32 @@ export function registerPaneOpener(paneId: string, open: () => void) {
   paneOpeners[paneId] = open
 }
 
+const paneIntents: Record<string, () => boolean> = {}
+
+/** The owning store's own open/closed answer for a pane, apart from any
+ *  environmental gate folded into its tree visibility (files hides while no
+ *  workspace exists, yet ⌘J still reads open). Saving a layout rests a pane by
+ *  this answer, so an apply never closes a side the user left open. */
+export function registerPaneIntent(paneId: string, read: () => boolean) {
+  paneIntents[paneId] = read
+}
+
+export const paneIntent = (paneId: string): (() => boolean) | undefined => paneIntents[paneId]
+
 export const paneCloser = (paneId: string): (() => void) | undefined => paneClosers[paneId]
 
 export const paneOpener = (paneId: string): (() => void) | undefined => paneOpeners[paneId]
+
+type TabCloseHook = (paneId: string, close: () => void) => void
+
+let tabCloseHook: TabCloseHook | undefined
+
+/** ⌘⇧T's history (`store/closed-tabs.ts`) wraps every tab Close: it reads the
+ *  pane BEFORE the close (a closer may unregister it, losing what it was) and
+ *  records it AFTER, only if the close really took the pane off screen. */
+export function onTabPaneClose(hook: TabCloseHook) {
+  tabCloseHook = hook
+}
+
+export const runTabPaneClose = (paneId: string, close: () => void): void =>
+  tabCloseHook ? tabCloseHook(paneId, close) : close()

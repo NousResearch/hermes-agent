@@ -36,6 +36,7 @@ import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-run
 import {
   $attentionSessionIds,
   $draftSessionIds,
+  $runtimeStatus,
   $sessionStates,
   $stalledSessionIds,
   $workingSessionIds
@@ -173,9 +174,11 @@ export interface CollapsedLiveSummary {
   running: number
 }
 
+/** `own` names one chat's state itself, for a chat whose state the map does not hold. */
 export function summarizeLiveDotStates(
   sessions: readonly { id: string }[],
-  states: Readonly<Record<string, SessionDotState>>
+  states: Readonly<Record<string, SessionDotState>>,
+  own?: { id: string; state: SessionDotState }
 ): CollapsedLiveSummary {
   let dominant: LiveSessionDotState | null = null
   let bestRank = Infinity
@@ -184,7 +187,7 @@ export function summarizeLiveDotStates(
   let running = 0
 
   for (const session of sessions) {
-    const state = states[session.id]
+    const state = own && session.id === own.id ? own.state : states[session.id]
 
     if (!state || !hasLiveTurn(state)) {
       continue
@@ -310,6 +313,26 @@ export const $sessionDotStateById = computed(
     claim(attention, 'needs-input')
 
     return (dotStates = stableRecord(dotStates, next))
+  }
+)
+
+let listedStatuses: Readonly<Record<string, SessionDotState>> = Object.create(null)
+
+/** What the status filter and the status order read: the dot, plus an explicit `idle` for a chat this window holds
+ *  with no live state. A listed row's `is_running` can predate the end this window saw, so it only speaks for a
+ *  chat that is not held here (one running in another process). */
+export const $listedSessionStatusById = computed(
+  [$runtimeStatus, $sessionDotStateById, $sessions],
+  (runtimes, dots, sessions) => {
+    const next: Record<string, SessionDotState> = Object.create(null)
+
+    for (const { storedSessionId } of Object.values(runtimes)) {
+      for (const alias of storedSessionId ? lineageAliases(storedSessionId, sessions) : []) {
+        next[alias] = 'idle'
+      }
+    }
+
+    return (listedStatuses = stableRecord(listedStatuses, Object.assign(next, dots)))
   }
 )
 

@@ -83,3 +83,65 @@ describe('sent user image attachment alignment (HADESK-842)', () => {
     expect(attachments.querySelector('[data-slot="aui_embedded-images"]')).not.toBeNull()
   })
 })
+
+it.each([
+  {
+    displayName: 'research-summary.pdf',
+    path: '/Users/analyst/custom-home/profiles/research/attachments/turn-42/research-summary.pdf'
+  },
+  {
+    displayName: 'research-summary.pdf',
+    path: '/Users/analyst/custom-home/profiles/research/attachments/web-bfa581a1a51d7625-research-summary.pdf'
+  },
+  {
+    displayName: 'research-summary.pdf',
+    path: '/Users/analyst/custom-home/profiles/research/uploads/web-bfa581a1a51d7625-research-summary.pdf'
+  },
+  {
+    displayName: 'web-bfa581a1a51d7625research-summary.pdf',
+    path: '/Users/analyst/custom-home/profiles/research/attachments/web-bfa581a1a51d7625research-summary.pdf'
+  },
+  {
+    displayName: 'web-bfa581a1a51d7625-research-summary.pdf',
+    path: '/Users/analyst/custom-home/profiles/research/workspace/web-bfa581a1a51d7625-research-summary.pdf'
+  },
+  {
+    displayName: 'web-bfa581a1a51d7625-research-summary.pdf',
+    path: '/Users/analyst/custom-home/profiles/research/attachments/turn-42/web-bfa581a1a51d7625-research-summary.pdf'
+  }
+])(
+  'shows $displayName on the sent attachment chip while keeping its profile path available',
+  async ({ displayName, path }) => {
+    const base = userMessage('with-file', `Please review this document: @file:${path}`)
+    assert(base.role === 'user')
+    const withFile: ThreadMessage = {
+      ...base,
+      metadata: {
+        ...base.metadata,
+        custom: {
+          ...base.metadata.custom,
+          attachmentRefs: [`@file:${path}`]
+        }
+      }
+    }
+
+    const { container } = render(<Harness messages={[withFile, assistantMessage()]} />)
+    const chip = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        '[data-slot="aui_user-message-attachments"] [data-slot="aui_directive-chip"]'
+      )
+      expect(found).not.toBeNull()
+
+      return found!
+    })
+
+    expect(chip.textContent?.trim()).toBe(displayName)
+    expect(chip.getAttribute('title')).toBe(path)
+    expect(chip.getAttribute('data-directive-id')).toBe(path)
+    const bodyChip = container.querySelector<HTMLElement>(
+      '[data-slot="aui_user-message-text"] [data-slot="aui_directive-chip"]'
+    )
+    expect(bodyChip?.textContent?.trim()).toBe(displayName)
+    expect(bodyChip?.getAttribute('title')).toBe(path)
+  }
+)

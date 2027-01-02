@@ -53,6 +53,7 @@
 
 import { readJsonErrorBody, readStatusCode } from './api-transport'
 import { isSessionTokenCookieName } from './connection-config'
+import { SilentLoginSuppressedError } from './oauth-login-flights'
 import { retryCookie401WithLogin } from './oauth-rest-request'
 import { originKeyFor, type RemoteSessionCookieStore } from './remote-session-cookies'
 
@@ -101,7 +102,7 @@ export interface SessionCookieRecoveryDeps<T> {
 }
 
 /** The session-token cookies in a `Cookie` header Desktop built, name to value. */
-function sessionCookiesIn(cookieHeader: string): Map<string, string> {
+export function sessionCookiesIn(cookieHeader: string): Map<string, string> {
   const sent = new Map<string, string>()
 
   for (const pair of cookieHeader.split(';')) {
@@ -232,9 +233,11 @@ export function requestWithSessionCookieRecovery<T>(
         try {
           await deps.login(origin)
         } catch (reloginError) {
-          deps.log(
-            `Remote session re-login after 401 failed for ${new URL(url).host}: ${(reloginError as Error)?.message || reloginError}`
-          )
+          if (!(reloginError instanceof SilentLoginSuppressedError)) {
+            deps.log(
+              `Remote session re-login after 401 failed for ${new URL(url).host}: ${(reloginError as Error)?.message || reloginError}`
+            )
+          }
 
           throw reloginError
         }

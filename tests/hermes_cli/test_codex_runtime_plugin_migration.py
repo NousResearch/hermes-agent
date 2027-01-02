@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tomllib
 
+import pytest
 
 from hermes_cli.codex_runtime_plugin_migration import (
     MIGRATION_MARKER,
@@ -113,6 +115,63 @@ class TestStripExistingManagedBlock:
 # ---- end-to-end migrate(, expose_hermes_tools=False) ----
 
 class TestMigrate:
+
+    @pytest.mark.parametrize("user_setting", [
+        'sandbox_mode = "danger-full-access"',
+        'default_permissions = ":danger-full-access"',
+    ])
+    def test_preserves_user_permission_setting_on_repeated_migration(
+        self, tmp_path, user_setting
+    ):
+        target = tmp_path / "config.toml"
+        target.write_text(f'{user_setting}\napproval_policy = "never"\n')
+        for _ in range(2):
+            report = migrate({}, codex_home=tmp_path, discover_plugins=False,
+                             expose_hermes_tools=False)
+            assert report.written
+            assert report.wrote_permissions_default is None
+            text = target.read_text()
+            assert text.count(user_setting) == 1
+            assert ':workspace' not in text
+            assert text.count(MIGRATION_MARKER) == 1
+            assert text.count(MIGRATION_END_MARKER) == 1
+            assert tomllib.loads(text)["approval_policy"] == "never"
+
+    def test_keeps_user_tables_after_codex_removes_the_closing_marker(self, tmp_path):
+        """`codex mcp remove` deletes the marker line above the user table it removes. The next
+        migration took every later server, permission profile and plugin for its own and dropped it."""
+        target = tmp_path / "config.toml"
+        user_text = ('[mcp_servers.keep_me]\ncommand = "true"\n[mcp_servers.keep_me.env]\nK = "v"\n'
+                     '[permissions.mine.filesystem]\n":root" = "read"\n[plugins."a@b"]\nenabled = false\n')
+        target.write_text(
+            'default_permissions = "mine"\n'
+            f'{MIGRATION_MARKER}\n\n[mcp_servers.docs]\ncommand = "old"\n\n' + user_text)
+        for _ in range(2):
+            migrate({"mcp_servers": {"docs": {"command": "new"}}}, codex_home=tmp_path,
+                    discover_plugins=False, expose_hermes_tools=False)
+        parsed, expected = tomllib.loads(target.read_text()), tomllib.loads(user_text)
+        assert parsed["mcp_servers"].pop("docs") == {"command": "new"}
+        assert parsed == {"default_permissions": "mine", **expected}
+
+    def test_recovers_config_after_permissions_picker_removes_opening_marker(self, tmp_path):
+        target = tmp_path / "config.toml"
+        target.write_text(
+            'approval_policy = "never"\n'
+            'sandbox_mode = "danger-full-access"\n'
+            '[mcp_servers.hermes-tools]\ncommand = "python"\n'
+            f'{MIGRATION_END_MARKER}\n'
+        )
+        report = migrate({"mcp_servers": {"hermes-tools": {"command": "python"}}},
+                         codex_home=tmp_path, discover_plugins=False,
+                         expose_hermes_tools=False)
+        text = target.read_text()
+        assert report.written
+        assert report.preserved_user_servers == ["hermes-tools"]
+        assert text.count("[mcp_servers.hermes-tools]") == 1
+        assert text.count(MIGRATION_MARKER) == 1
+        assert text.count(MIGRATION_END_MARKER) == 1
+        assert ':workspace' not in text
+        assert tomllib.loads(text)["sandbox_mode"] == "danger-full-access"
 
 
 
@@ -414,6 +473,28 @@ class TestSameNameUserMcpTable:
         assert parsed["mcp_servers"]["gbrain"]["command"] == "existing-gbrain"
         assert parsed["mcp_servers"]["other"]["command"] == "o"
 
+
+    @pytest.mark.parametrize("user_text", [
+        'mcp_servers = { gbrain = { command = "mine", env = { K = "a#b" } } }  # mine\nmodel = "m"\n[features]\nx = true\n',
+        'model = "m"\nmcp_servers = { gbrain = { command = "mine", args = [\n  "}", # why\n  "2"] } }\n',
+        "mcp_servers = {}\n",
+    ])
+    def test_root_inline_mcp_servers_table_accepts_hermes_servers(self, tmp_path, user_text):
+        """A root inline table is closed to `[mcp_servers.x]` headers, so the migration refused to
+        write and Codex ran without any Hermes server. The user's own settings keep their values."""
+        target = tmp_path / "config.toml"
+        target.write_text(user_text, encoding="utf-8")
+        for _ in range(2):
+            report = migrate(
+                {"mcp_servers": {"gbrain": {"command": "projected"}, "other": {"command": "o"}}},
+                codex_home=tmp_path, discover_plugins=False, expose_hermes_tools=False,
+                default_permission_profile=None)
+            assert report.written and report.errors == []
+        parsed, before = (tomllib.loads(t) for t in (target.read_text(encoding="utf-8"), user_text))
+        servers = parsed.pop("mcp_servers")
+        assert servers.pop("other")["command"] == "o"
+        mine = before.pop("mcp_servers") or {"gbrain": servers["gbrain"]}
+        assert (parsed, servers) == (before, mine)
 
     def test_cli_migrate_dry_run_json_reports_without_writing(self, tmp_path, monkeypatch, capsys):
         """`hermes codex-runtime migrate --dry-run --json` is the supported automation seam:

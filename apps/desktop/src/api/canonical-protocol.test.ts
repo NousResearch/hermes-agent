@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
-import { CanonicalDesktopProtocol, slashMutation } from './canonical-protocol'
+import { CanonicalDesktopProtocol, pickerModelMutation, slashMutation } from './canonical-protocol'
 
 test('sibling routes survive every rebuilt control and compression follow-up', async () => {
   const protocol = new CanonicalDesktopProtocol()
@@ -167,6 +167,30 @@ test('composer branch and model switch become canonical prepared mutations with 
   expect(protocol.wire('slash.exec', protocol.prepare('slash.exec', { session_id: 's', command: 'help' }))).toBe('slash.exec')
 })
 
+test('a model id with spaces is picked under its exact id, and a typed option never joins it', () => {
+  const id = 'kimi-k3.2-flash/Today AI（国内站）'
+
+  // A picked id is a listed one: whatever it contains, it is never read as a command.
+  for (const picked of [id, 'Lab  Model —provider -x', 'odd --global id']) {
+    for (const scope of ['', ' --session']) {
+      expect(pickerModelMutation(`${picked} --provider lab${scope}`)).toEqual({ model: picked, provider: 'lab' })
+    }
+  }
+
+  expect(slashMutation(`/model ${id} --provider lab`)).toEqual({ operation: 'model', payload: { model: id, provider: 'lab' } })
+  expect(slashMutation(`/model ${id}`)).toEqual({ operation: 'model', payload: { model: id } })
+  expect(pickerModelMutation(`${id} --provider lab --global`)).toBeNull()
+
+  // A typed option never becomes part of the id: a pasted smart dash is read, anything unknown refuses.
+  for (const dash of ['\u2012', '\u2013', '\u2014', '\u2015']) {
+    expect(slashMutation(`/model kimi-k3 ${dash}provider other`)?.payload).toEqual({ model: 'kimi-k3', provider: 'other' })
+  }
+
+  for (const typed of ['kimi-k3 -p lab', 'kimi-k3 —p lab', 'kimi-k3 —global', 'kimi-k3 --provider lab extra', '—provider lab']) {
+    expect(slashMutation(`/model ${typed}`)).toBeNull()
+  }
+})
+
 test('/model with --provider becomes the same canonical model mutation the CLI and ACP send', () => {
   expect(slashMutation('/model gpt-5 --provider openai')).toEqual({ operation: 'model', payload: { model: 'gpt-5', provider: 'openai' } })
   expect(slashMutation('/model gpt-5 --provider openai --session')).toEqual({ operation: 'model', payload: { model: 'gpt-5', provider: 'openai' } })
@@ -272,6 +296,22 @@ test('a branch refused for a live compression lock is not retained for its retry
   // The refusal wrote nothing: the next branch is a new request at the owner's fences, not a replay.
   const retried = protocol.prepare('session.branch', { session_id: 's', idempotency_key: 'k', count: 2, through_message_id: 41 })
   expect(retried.request_id).not.toBe(refused.request_id)
+})
+
+test.each([
+  ['reasoning', (value: string) => ({ key: 'reasoning', value, session_id: 's' })],
+  ['model', (value: string) => ({ key: 'model', value: `model-${value} --provider lab`, session_id: 's' })]
+])('the answer to one quick %s edit does not cost the next one its retry', (_operation, params) => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 3, execution_generation: 1 })
+  const conflict = { data: { reason: 'revision_conflict', revision: 4, execution_generation: 2 } }
+  const [first, second, third] = ['high', 'low', 'medium'].map(value => protocol.prepare('config.set', params(value)))
+
+  // All three left at revision 3. The first commits: its broadcast and its answer arrive before the refusals.
+  protocol.event({ type: 'session.updated', session_id: 's', payload: { session_id: 's', revision: 4 } })
+  protocol.result('config.set', first, { session_id: 's', revision: 4, execution_generation: 2 })
+  // Only the newest is sent again: resending the second would undo the third.
+  expect([second, third].map(edit => protocol.retryableFence(edit, conflict))).toEqual([false, true])
 })
 
 test('a refused branch retries once at a fresh revision_conflict, never on stale_generation', () => {

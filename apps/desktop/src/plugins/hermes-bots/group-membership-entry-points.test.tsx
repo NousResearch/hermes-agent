@@ -10,7 +10,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { GroupDialog } from './create-dialog'
-import { $botMeta, $lastRoster } from './data'
+import { $botMeta, $lastRoster, botMetaKey } from './data'
+import { $groupChats } from './group-chat'
 import { GroupMemberPicker } from './group-chat-view-members'
 import { botsText } from './i18n'
 import { translateBots } from './i18n-test-helper'
@@ -155,16 +156,14 @@ function renderToolbar(roster: RosterRow[]) {
   return setGroupCreateOpen
 }
 
-it('New Group Chat is disabled, with the reason, when every seatable bot is on one other connection', async () => {
+it('New Group Chat is offered when every seatable bot is on one other connection: it is created there', async () => {
   // This connection's only bot is one the authority will not seat.
   const setGroupCreateOpen = renderToolbar([{ name: 'parked', connectionId: 'local' }, remote('scout'), remote('scribe')])
-  const note = botsText().crossGateway.selectionElsewhere('Other box')
 
-  const item = await screen.findByRole('menuitem', { name: new RegExp(botsText().group.newTitle) })
-  await waitFor(() => expect(item.hasAttribute('data-disabled')).toBe(true))
-  expect(item.textContent).toContain(note)
+  const item = await screen.findByRole('menuitem', { name: botsText().group.newTitle })
+  await waitFor(() => expect(item.hasAttribute('data-disabled')).toBe(false))
   fireEvent.click(item)
-  expect(setGroupCreateOpen).not.toHaveBeenCalled()
+  expect(setGroupCreateOpen).toHaveBeenCalledOnce()
 })
 
 it('New Group Chat stays offered for a selection that can span connections', async () => {
@@ -176,4 +175,17 @@ it('New Group Chat stays offered for a selection that can span connections', asy
   expect(item.hasAttribute('data-disabled')).toBe(false)
   fireEvent.click(item)
   expect(setGroupCreateOpen).toHaveBeenCalledOnce()
+})
+
+it('Manage groups lists two group chats of one name apart, each ticked only when it seats the bot', async () => {
+  const room = (roomId: string, members: RosterRow[]) => ({ log: [], members, roomId, sessions: {}, watermarks: {} })
+  $lastRoster.set([alpha, beta])
+  $botMeta.set({ [botMetaKey(alpha)]: { groups: ['Budget'] }, [botMetaKey(beta)]: { groups: ['Budget'] } })
+  $groupChats.set({ Budget: room('x', [alpha]), 'Budget 2': { ...room('y', [beta]), sharedName: 'Budget' } } as never)
+  render(<GroupDialog bot={beta} onClose={vi.fn()} />)
+
+  const ticked = () => Object.fromEntries(screen.getAllByRole('checkbox').map(box => [box.closest('label')?.textContent, box.getAttribute('data-state')]))
+  expect(ticked()).toEqual({ Budget: 'unchecked', 'Budget 2': 'checked' })
+  $groupChats.set({})
+  $botMeta.set({})
 })

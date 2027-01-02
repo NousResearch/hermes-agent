@@ -1,0 +1,31 @@
+name: palette-notes
+version: "1.0.0"
+description: "Turn color choices into a design note and flag decisions still open this week."
+author: Hermes Agent contributors
+license: MIT
+plugins:
+  - name: accent-picker
+    ref: "1b6b4148f3c6d11617caa9bca7b5ad634cba7df6"
+    required: false
+marketplace:
+  title: Palette Notes
+  category: design
+  tags: [color, design-notes]
+  toolsets: [skills, file, clarify, cronjob]
+  job: "I turn your swatches and reasons into a note a teammate can use."
+  not_my_job: "I don’t change your theme, certify contrast or post your notes."
+  instructions: "Paste a color and its purpose. I’ll draft a decision and one check to try. No picker needed."
+  starters:
+    - label: "Draft a decision"
+      prompt: "Draft a note for #176B5D on a white Save button. We picked it to match our logo. Contrast is untested."
+    - label: "Compare two choices"
+      prompt: "Compare navy and orange for an alert icon. What should I check before choosing?"
+    - label: "Review this week"
+      prompt: "Ask for my notes, then list this week’s open color decisions. Show me the list before offering a repeat."
+  playbooks:
+    - name: palette-decision
+      title: "Record a color choice"
+      description: "Separate the decision, the reason and what still needs testing."
+  routines:
+    - id: palette-weekly
+      description: "List open color decisions dated in the last seven days from one file you choose."

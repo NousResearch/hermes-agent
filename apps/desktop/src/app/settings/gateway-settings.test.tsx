@@ -2,6 +2,8 @@ import { GatewayReauthRequiredError } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
+import { de } from '@/i18n/de'
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
@@ -294,6 +296,26 @@ describe('GatewaySettings', () => {
     )
   })
 
+  it('does not offer the previous gateway token for a gateway saved with a sign-in', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localConnection,
+      mode: 'remote',
+      remoteAuthMode: 'oauth',
+      remoteTokenPreview: 'previous-gateway',
+      remoteTokenSet: true,
+      remoteUrl: 'https://b.example'
+    })
+    Object.assign(window.hermesDesktop, {
+      probeConnectionConfig: vi
+        .fn()
+        .mockResolvedValue({ acceptsSessionToken: true, authMode: 'oauth', providers: [], reachable: true })
+    })
+    render(<GatewaySettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use a session token instead' }))
+    expect(screen.getByPlaceholderText('Paste session token')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Test remote' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('discards an old token test while saving the current credential-ready payload', async () => {
     getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'remote', remoteUrl: 'https://a.example' })
     const probeConnectionConfig = vi.fn().mockResolvedValue({ reachable: true, authMode: 'token', providers: [] })
@@ -421,6 +443,16 @@ describe('GatewaySettings', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Nous Research' }))
 
       await waitFor(() => expect(oauthLoginConnectionConfig).toHaveBeenCalledWith(envUrl))
+    })
+
+    it('keeps sign-in, with no token to choose, when the gateway takes both', async () => {
+      getConnectionConfig.mockResolvedValue({ ...envRemote, remoteOauthConnected: false, remoteTokenSet: true })
+      Object.assign(window.hermesDesktop, {
+        probeConnectionConfig: vi.fn().mockResolvedValue({ ...oauthProbe, acceptsSessionToken: true })
+      })
+      render(<GatewaySettings embedded />)
+      expect(await screen.findByRole('button', { name: 'Sign in with Nous Research' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Use a session token instead' })).toBeNull()
     })
 
     it('a Deny in the browser is a quiet "not signed in", not a warning', async () => {
@@ -803,13 +835,28 @@ describe('GatewaySettings', () => {
     // "SSH connection failed." fallback the table previously collapsed to.
     // (This file records notification calls, so read what was reported.)
     await waitFor(() =>
-      expect(notifyErrorMock).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringContaining('ssh <host> true') }),
-        expect.anything()
+      expect(notifyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'error', message: expect.stringContaining('ssh <host> true') })
       )
     )
-    expect(notifyErrorMock.mock.calls.some(([error]) => (error as Error)?.message === 'SSH connection failed.')).toBe(
-      false
+    expect(notifyErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('shows a classified SSH reason that is longer in another language', async () => {
+    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'ssh', sshHost: 'build-box', sshPort: 22 })
+    const testConnectionConfig = vi.fn().mockResolvedValue({ reachable: false, sshError: 'interactive-auth' })
+    Object.assign(window.hermesDesktop, { testConnectionConfig })
+    const copy = de.settings.gateway
+
+    render(
+      <I18nProvider configClient={null} initialLocale="de">
+        <GatewaySettings />
+      </I18nProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: copy.sshTestConnection }))
+
+    await waitFor(() =>
+      expect($notifications.get().map((n: { message?: string }) => n.message)).toContain(copy.sshErrInteractiveAuth)
     )
   })
 

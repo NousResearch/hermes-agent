@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  $settledSubagentsBySession,
   $subagentsBySession,
   activeSubagentCount,
   buildSubagentTree,
@@ -124,6 +125,32 @@ describe('subagent store', () => {
     )
     reconcileSubagentSnapshot('live', [], [failure])
     expect(listFor('live').map(item => item.id)).toEqual(['sa-1'])
+  })
+
+  it('counts a split failure once across live events, repeated snapshots and turn pruning', () => {
+    const task = { goal: 'Audit billing', status: 'error', task_index: 0 }
+    const live = { ...task, delegation_id: 'deleg_abcd1234', subagent_id: 'sa-0', summary: 'Live failure' }
+    const failure = { ...task, delegation_id: 'deleg_abcd1234-1', error: 'Stored failure' }
+    const failures = [failure, { ...failure, task_index: 1 }, { ...failure, delegation_id: 'deleg_1234abcd-1' }]
+
+    upsertSubagent('owner', live, true, 'subagent.complete')
+    reconcileSubagentSnapshot('owner', [], failures)
+    const first = listFor('owner')
+    expect(failedSubagentCount(first)).toBe(3)
+    expect(first[0]).toMatchObject({ id: 'sa-0', summary: 'Live failure' })
+    reconcileSubagentSnapshot('owner', [], failures)
+    expect(listFor('owner')).toBe(first)
+
+    pruneFinishedSessionSubagents('owner')
+    reconcileSubagentSnapshot('owner', [], failures)
+    expect(listFor('owner')).toEqual([])
+
+    reconcileSubagentSnapshot('snapshot-first', [], [failure])
+    upsertSubagent('snapshot-first', live, true, 'subagent.complete')
+    expect(failedSubagentCount(listFor('snapshot-first'))).toBe(1)
+    pruneFinishedSessionSubagents('snapshot-first')
+    upsertSubagent('snapshot-first', live, true, 'subagent.complete')
+    expect(listFor('snapshot-first')).toEqual([])
   })
 
   it('builds parent/child trees', () => {
@@ -460,6 +487,33 @@ describe('subagent store', () => {
       expect(first()).toMatchObject({ delegationId: 'd2', status: 'completed', summary: 'Done 2' })
     })
 
+    it.each(['live', 'list'] as const)(
+      'keeps the finished run outcome for its own card when a continued run (via=%s) reuses its id',
+      via => {
+        $settledSubagentsBySession.set({})
+        start('d1', { goal: 'Pass 1', task_index: 0 })
+        done('d1', 'completed', { summary: 'Done 1' })
+        if (via === 'live') {
+          start('d2', { goal: 'Pass 2', task_index: 0 })
+        } else {
+          snap({ delegation_id: 'd2', goal: 'Pass 2', started_at: 200, task_index: 0 })
+        }
+        expect(first()).toMatchObject({ delegationId: 'd2', status: 'running', taskIndex: 0 })
+        expect($settledSubagentsBySession.get().owner).toMatchObject([
+          { delegationId: 'd1', id: 'sa-1', status: 'completed' }
+        ])
+
+        done('d2', 'failed', { summary: 'Done 2' })
+        pruneFinishedSessionSubagents('owner')
+        expect(
+          ($settledSubagentsBySession.get().owner ?? []).map(o => [o.delegationId, o.status])
+        ).toEqual([
+          ['d1', 'completed'],
+          ['d2', 'failed']
+        ])
+      }
+    )
+
     it('handles consecutive follow-ups, stop and failure outcomes, and rejects stale frames', () => {
       start('d1')
       done('d1')
@@ -488,7 +542,6 @@ describe('subagent store', () => {
       })
       done('d1', 'completed', {
         duration_seconds: 12,
-        cost_usd: 0.25,
         input_tokens: 500,
         output_tokens: 200,
         tool_count: 3,
@@ -506,7 +559,8 @@ describe('subagent store', () => {
         delegationId: 'd2',
         model: 'm1',
         taskCount: 1,
-        taskIndex: 0,
+        // Run-scoped: not d1's index 2. An unindexed frame gets the "no index" sentinel.
+        taskIndex: -1,
         startedAt: 20_000,
         updatedAt: 20_000,
         filesRead: [],
@@ -515,7 +569,6 @@ describe('subagent store', () => {
       })
       for (const k of [
         'durationSeconds',
-        'costUsd',
         'inputTokens',
         'outputTokens',
         'toolCount',
@@ -530,7 +583,7 @@ describe('subagent store', () => {
       expect(first()).toMatchObject({
         delegationId: 'd3',
         taskCount: 1,
-        taskIndex: 0,
+        taskIndex: -1,
         startedAt: 5_000,
         updatedAt: 5_000
       })

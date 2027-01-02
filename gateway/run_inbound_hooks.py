@@ -17,12 +17,16 @@ import os
 import signal
 import subprocess
 import sys
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import detached_hygiene, hold_for_inflight_compression
 from gateway.session import AsyncSessionStore, SessionSource, build_session_context
+from gateway.session_claim_return import give_back_claim
+
+if TYPE_CHECKING:
+    from hermes_cli.commands import CommandDef
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -90,6 +94,8 @@ def _carry_replied_voice_answer(event, rewritten, new_text: str) -> None:
     attr = "_telegram_replied_voice_typed_text"  # read by _prepare_clarify_reply_text
     if (typed := getattr(event, attr, None)) is not None:
         setattr(rewritten, attr, typed if new_text == event.text else new_text.strip())
+    if event.typed_text is not None and new_text != event.text:
+        rewritten.typed_text = new_text.strip()
 
 
 class GatewayInboundHooksMixin:
@@ -202,6 +208,19 @@ class GatewayInboundHooksMixin:
         key = registered_command_key(quick, command) if command else None
         return (key, quick[key]) if key is not None else (command, None)
 
+    def _hm_canonical_command(self, command: Optional[str]) -> tuple[Optional[CommandDef], Optional[str]]:
+        """The command that runs for typed *command* → ``(built-in or None, registered name)``, so dispatch,
+        hook names and access checks don't depend on an alias or a ``_``/``-`` spelling. Dispatch's
+        precedence: built-in, quick command, plugin command; any other name is returned unchanged. A
+        CLI-only built-in is returned as well: ``is_gateway_known_command`` tells whether the gateway runs it."""
+        from hermes_cli.commands import resolve_command
+        if not command:
+            return None, command
+        if (definition := resolve_command(command)) is not None:
+            return definition, definition.name
+        name, quick = self._hm_quick_command(command)
+        return None, name if quick is not None else self._hm_registered_plugin_name(command)
+
     @staticmethod
     def _hm_expand_alias_quick_command(event: MessageEvent, qcmd: dict) -> Optional[str]:
         """Rewrite ``event.text`` to an alias quick command's target; returns the new command name."""
@@ -309,6 +328,7 @@ class GatewayInboundHooksMixin:
         """Drain gate, user-defined quick commands (exec/alias) and plugin slash commands →
         ``(handled, result, command)``; an alias quick command rewrites ``command``."""
         if self._draining and getattr(event, "_admitted_before_drain", False) is not True:
+            await give_back_claim(event)
             return True, t("gateway.busy.drain_rejected_new_work", action=self._status_action_gerund()), command
 
         # User-defined quick commands (bypass agent loop, no LLM call)
@@ -340,6 +360,59 @@ class GatewayInboundHooksMixin:
             return False, None, command
         return await self._hm_dispatch_plugin_command(event, source, command)
 
+    def _hm_skill_slash_denied(self, event: MessageEvent, source: SessionSource, *keys: str) -> Optional[str]:
+        """The slash-access refusal for the resolved ``/slug`` keys of a bundle or of every skill a message
+        stacks, else None. Skill and bundle commands are never in the registry either, so the early gate
+        never fires for them: under ``allow_admin_from`` a non-admin needs each one in
+        ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``). Without an admin list
+        nobody does, bots included."""
+        from gateway.slash_access import admin_only_reply, policy_for_runner_source
+        if event._operator_loop:
+            return None
+        policy = policy_for_runner_source(self, source)
+        if policy.bots_only or policy.is_admin(source.user_id):
+            return None
+        for name in (key.lstrip("/") for key in keys):
+            if name.lower().replace("_", "-") not in policy.listed_names:
+                logger.info(
+                    "Skill command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
+                    name, source.platform.value if source.platform else "?", source.user_id,
+                )
+                return admin_only_reply(policy, name)
+        return None
+
+    def _hm_bundle_slash_rewrite(
+        self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
+    ) -> tuple[bool, Optional[str]]:
+        """Rewrite ``/<bundle>`` to the bundle invocation message → ``(handled, refusal)``.
+        Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
+        try:
+            from agent.skill_bundles import (
+                build_bundle_invocation_message, resolve_bundle_command_key
+            )
+            bundle_key = resolve_bundle_command_key(command)
+            if bundle_key is None:
+                return False, None
+            if (denied := self._hm_skill_slash_denied(event, source, bundle_key)) is not None:
+                return True, denied
+            # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
+            # scan-time disabled filter, and one gateway process serves several platforms, so
+            # env-var platform resolution can't be trusted here.
+            # Mirrors the stacked-skill gate (#58888).
+            bundle_result = build_bundle_invocation_message(
+                bundle_key, event.get_command_args().strip(), task_id=_quick_key,
+                platform=source.platform.value if source.platform else None,
+            )
+            if not bundle_result:
+                return False, None
+            event.text, _loaded, missing = bundle_result
+            if missing:
+                logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
+            return True, None  # Fall through to normal message processing with bundle content
+        except Exception as exc:
+            logger.warning("Bundle dispatch failed: %s", exc, exc_info=True)
+            return False, None
+
     async def _hm_busy_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: Optional[str]
     ) -> tuple[bool, Optional[str]]:
@@ -357,6 +430,16 @@ class GatewayInboundHooksMixin:
             return False, None
         handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
         return handled, result
+
+    @staticmethod
+    def _hm_registered_plugin_name(command: str) -> str:
+        """The registered name of the plugin command typed as *command*, else *command* unchanged."""
+        try:
+            from hermes_cli.plugins import registered_plugin_command
+            return registered_plugin_command(command) or command
+        except Exception as e:  # health: allow BLE001 -- failed plugin discovery leaves every other command working, as at dispatch below
+            logger.debug("Plugin command lookup failed: %s", e, exc_info=True)
+            return command
 
     async def _hm_dispatch_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: str

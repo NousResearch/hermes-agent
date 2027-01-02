@@ -3,7 +3,7 @@
 A store over ``MAX_TRACKED_ROWS`` only fingerprints its most recently active rows, so a write to an
 older row is invisible to the window diff. These tests pin that such writes are never acknowledged
 silently, whether they land alone, coalesced with a recent update, or at the window boundary, while
-ordinary activity on recent chats keeps producing targeted (non-full) deltas.
+ordinary activity on recent chats keeps producing targeted (non-full) deltas that read only the written rows.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+import persistence.sqlite.housekeeping.maintenance as sqlite_maintenance
+from persistence.housekeeping.maintenance import session_fingerprints
 from persistence_assembly import open_persistence, profile_scope
 from tui_gateway import server
 from tui_gateway.change_notice_log import MAX_TRACKED_ROWS, ChangeNoticeLog, ProfileSessionSig, diff_profile_sessions
@@ -147,6 +149,25 @@ def test_missing_revision_trigger_falls_back_to_full_refresh_until_reinstalled(l
     assert large.notice() == {**full, "seq": 3}
     large.write(_hot(large, 1))
     assert large.notice()["full_refresh"] is False
+
+
+def test_a_large_profile_reads_only_the_written_rows(large, monkeypatch):
+    read: list[int] = []
+
+    def counted(*args, **kwargs):
+        rows = session_fingerprints(*args, **kwargs)
+        read.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(sqlite_maintenance, "session_fingerprints", counted)
+    large.write("UPDATE sessions SET title = 'renamed' WHERE id = 's1'", _hot(large, 0))
+    assert large.notice()["session_ids"] == ["s1", f"s{MAX_TRACKED_ROWS + 499}"]
+    # The old row is remembered, so a second rename is known not to move it in the project tree.
+    large.write("UPDATE sessions SET title = 'again' WHERE id = 's1'")
+    assert large.notice() == {
+        "profile": "default", "seq": 2, "full_refresh": False, "tree_changed": False, "session_ids": ["s1"],
+    }
+    assert sum(read) == 3
 
 
 def test_hot_appends_on_a_large_profile_never_full_refresh(large):

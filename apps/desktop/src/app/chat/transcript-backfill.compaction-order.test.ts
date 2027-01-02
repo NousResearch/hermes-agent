@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 
-import { extendRefreshPageToOverlap, graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage } from '@/types/hermes'
 
@@ -81,4 +82,28 @@ it('keeps reading past the page that starts at the request until it reaches the 
   const page = await extendRefreshPageToOverlap(newest, held, async () => toChatMessages(older.shift() ?? []))
 
   expect(texts(graftRefreshedTailOntoBackfill(page, held))).toEqual(['first', 'first answer', 'long', 'long answer'])
+})
+
+it('keeps the page that places an unsaved request when older paging ends before reaching the screen', async () => {
+  const carrier = toChatMessages([row(30, 'user', 'long', { display_metadata: '{"submission_id":"send-long"}' })])
+  const newest = toChatMessages([row(31, 'assistant', 'long answer')])
+  const pages: (ChatMessage[] | null)[] = [carrier, null]
+
+  const page = await extendRefreshPageToOverlap(newest, window.slice(0, 4), async () => pages.shift() ?? null)
+
+  // A null page ends the walk: keep the collected page that places `send-long`
+  // instead of dropping it for the bare refreshed tail.
+  expect(texts(page)).toEqual(['long', 'long answer'])
+})
+
+it('keeps a compaction re-saved prompt ahead of its answer when overlapping offset pages merge', async () => {
+  const carrier = row(30, 'user', 'long', { display_metadata: '{"submission_id":"send-long"}' })
+  const answer = row(21, 'assistant', 'long answer')
+  const newest = toChatMessages([answer, ...later])
+  const overlappingOlder = toChatMessages([...history, carrier, answer, later[0]])
+
+  const page = await extendRefreshPageToOverlap(newest, window, async () => overlappingOlder)
+
+  expect(page.map(message => message.rowId)).toEqual([10, 11, 30, 21, 40, 41])
+  expect(texts(page)).toEqual(['first', 'first answer', 'long', 'long answer', 'later', 'later answer'])
 })

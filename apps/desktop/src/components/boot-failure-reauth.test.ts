@@ -76,6 +76,13 @@ describe('isRemoteReauthFailure', () => {
     ).toBe(true)
   })
 
+  it('true when the indicator reads connected and the error is the gateway re-auth sentence from main', () => {
+    const message = 'The remote Hermes machine uses OAuth, but you are not signed in.'
+
+    expect(isRemoteReauthFailure(config({ remoteOauthConnected: true }), message)).toBe(true)
+    expect(isRemoteReauthFailure(config({ remoteOauthConnected: true }), '[object Object]')).toBe(false)
+  })
+
   it('false for a local gateway', () => {
     expect(isRemoteReauthFailure(config({ mode: 'local' }))).toBe(false)
   })

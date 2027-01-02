@@ -2,9 +2,12 @@ import type { OwnerScope } from '@/api/client'
 
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
+import { fadeGain, pcm16ToFloat32, PcmPlayer } from './pcm-player'
+import { openVoiceMicrophone } from './voice-input-device'
 import {
   chunkForCommentary,
   greetingInstruction,
+  keepFragment,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   progressInstruction,
@@ -14,6 +17,7 @@ import {
   wrapUpInstruction
 } from './voice-live'
 import { mintLiveGrant, takeLiveGrant } from './voice-live-grant'
+import { followVoiceMicrophone } from './voice-mic-follow'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from './voice-talk-over'
 
 /**
@@ -45,6 +49,7 @@ const NOTICE_REPLY_START_MAX_MS = 3_000
 const APPEND_CHAR_LIMIT = 1_400
 const FALLBACK_MODEL = 'gemini-2.5-flash-native-audio-latest'
 const MIC_WORKLET_NAME = 'hermes-gemini-mic-capture'
+const INITIAL_NOISE_FLOOR = 0.01
 
 const MIC_WORKLET_SOURCE = `
 class HermesGeminiMicCapture extends AudioWorkletProcessor {
@@ -205,6 +210,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // Audio capture
   private micStream: null | MediaStream = null
+  private unfollowMic: (() => void) | null = null
   private micCtx: null | AudioContext = null
   private micSource: null | MediaStreamAudioSourceNode = null
   private micWorkletNode: null | AudioWorkletNode = null
@@ -216,15 +222,14 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   // Audio playback
   private outCtx: null | AudioContext = null
   private outGain: null | GainNode = null
-  private playHead = 0
-  private readonly playing = new Set<AudioBufferSourceNode>()
+  private player: null | PcmPlayer = null
   /** [start, end) of each scheduled chunk, play-context seconds: when audio really sounds. */
   private spans: Array<[number, number]> = []
   /** The voice silenced in place the moment the user talks over it; Gemini's `interrupted` (or
    *  TALK_OVER_CONFIRM_MS without one, a cough) ends it. */
   private readonly talkOver = new TalkOverHold(silenced => {
-    if (this.outGain) {
-      this.outGain.gain.value = silenced ? 0 : 1
+    if (this.outCtx && this.outGain) {
+      fadeGain(this.outCtx, this.outGain, silenced ? 0 : 1)
     }
   })
   private modelSpeaking = false
@@ -235,7 +240,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private userSpeaking = false
   private userSpeakingTimer: null | ReturnType<typeof setTimeout> = null
   private lastUserVoiceAt = 0
-  private noiseFloor = 0.01
+  private noiseFloor = INITIAL_NOISE_FLOOR
 
   // Deferred goAway rotation
   private goAwayPending = false
@@ -624,14 +629,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   // ── Audio input ─────────────────────────────────────────────────────────────────────────────
 
   private async startMic(): Promise<void> {
-    this.micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        autoGainControl: true,
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true
-      }
-    })
+    const audio = { autoGainControl: true, channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    this.micStream = await openVoiceMicrophone(audio)
 
     // start() stops this stream; building the capture graph for a dead call is wasted work.
     if (this.abandoned) {
@@ -667,14 +666,39 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       return
     }
 
+    this.listenTo(stream)
+    this.unfollowMic = followVoiceMicrophone({ adopt: next => this.switchMic(next), audio, stream })
+  }
+
+  /** Another microphone feeds the same capture graph: the call never notices. */
+  private switchMic(next: MediaStream): void {
+    const node = this.micWorkletNode ?? this.micScriptNode
+    const source = this.micCtx?.createMediaStreamSource(next) ?? null
+    this.micSource?.disconnect()
+    this.micSource = source
+
+    if (node) {
+      this.micSource?.connect(node)
+    }
+
+    this.micStream = next
+    // How loud the room is differs per microphone: learn it again.
+    this.noiseFloor = INITIAL_NOISE_FLOOR
+    this.listenTo(next)
+  }
+
+  /** The level meter and the talk-over detector read `stream` from now on. */
+  private listenTo(stream: MediaStream): void {
     this.handlers.onMicStream?.(stream)
+    this.talkOverTap?.close()
+    this.talkOverTap = null
     const io = {
       muted: () => this.muted,
       onTalkOver: () => this.talkOver.heard(),
       voiceAudible: () => this.voiceAudible()
     }
     void openTalkOverTap(stream, io).then(tap => {
-      // The mic closed (hangup) while the twin opened.
+      // The mic closed (hangup) or changed while the twin opened.
       if (this.micStream !== stream) {
         tap?.close()
       } else {
@@ -770,6 +794,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   }
 
   private stopMic(): void {
+    this.unfollowMic?.()
+    this.unfollowMic = null
     this.talkOverTap?.close()
     this.talkOverTap = null
 
@@ -821,7 +847,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     this.outGain = this.outCtx.createGain()
     this.outGain.connect(this.outCtx.destination)
-    this.playHead = 0
+    this.player = new PcmPlayer(this.outCtx, this.outGain, () => this.playbackDrained())
 
     return this.outCtx
   }
@@ -831,7 +857,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     this.lastModelAudioAt = Date.now()
     this.receivedModelAudio = true
 
-    if (!ctx || !this.outGain) {
+    if (!ctx || !this.player) {
       if (!this.modelSpeaking) {
         this.modelSpeaking = true
         this.handlers.onSpeakingChange?.(true)
@@ -844,49 +870,14 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       void ctx.resume().catch(() => undefined)
     }
 
-    const bytes = bytesFromBase64(base64)
-    const sampleCount = Math.floor(bytes.byteLength / 2)
+    const played = this.player.play(pcm16ToFloat32(bytesFromBase64(base64)), OUTPUT_SAMPLE_RATE)
 
-    if (sampleCount === 0) {
+    if (!played) {
       return
     }
 
-    const samples = new Int16Array(bytes.buffer, bytes.byteOffset, sampleCount)
-    const buffer = ctx.createBuffer(1, samples.length, OUTPUT_SAMPLE_RATE)
-    const channel = buffer.getChannelData(0)
-
-    for (let i = 0; i < samples.length; i += 1) {
-      channel[i] = samples[i] / 0x8000
-    }
-
-    const node = ctx.createBufferSource()
-    node.buffer = buffer
-    node.connect(this.outGain)
-    const startAt = Math.max(ctx.currentTime + 0.04, this.playHead)
-    node.start(startAt)
-    this.playHead = startAt + buffer.duration
-    this.playing.add(node)
     this.spans = this.spans.filter(([, end]) => end > ctx.currentTime)
-    this.spans.push([startAt, this.playHead])
-
-    node.onended = () => {
-      this.playing.delete(node)
-
-      if (this.playing.size === 0) {
-        this.relayPlaying = false
-
-        if (this.modelSpeaking) {
-          this.modelSpeaking = false
-          this.handlers.onSpeakingChange?.(false)
-        }
-
-        if (this.goAwayPending && !this.turnOpen) {
-          void this.runDeferredGoAway()
-        } else {
-          this.scheduleNotices(450)
-        }
-      }
-    }
+    this.spans.push([played.at, played.end])
 
     if (!this.modelSpeaking) {
       this.modelSpeaking = true
@@ -894,20 +885,25 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
   }
 
-  private flushPlayback(): void {
-    for (const node of this.playing) {
-      try {
-        node.onended = null
-        node.stop()
-      } catch {
-        // already stopped
-      }
+  private playbackDrained(): void {
+    this.relayPlaying = false
+
+    if (this.modelSpeaking) {
+      this.modelSpeaking = false
+      this.handlers.onSpeakingChange?.(false)
     }
 
-    this.playing.clear()
+    if (this.goAwayPending && !this.turnOpen) {
+      void this.runDeferredGoAway()
+    } else {
+      this.scheduleNotices(450)
+    }
+  }
+
+  private flushPlayback(): void {
+    this.player?.stop()
     this.relayPlaying = false
     this.spans = []
-    this.playHead = 0
     this.talkOver.release()
 
     if (this.modelSpeaking) {
@@ -962,11 +958,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       ...(speaker === 'assistant' && this.relaying ? { relayed: true as const } : {})
     }
 
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     this.handlers.onTranscript?.(fragment)
   }
@@ -1117,7 +1109,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (content.turnComplete) {
-      this.relayPlaying = this.relaying && this.playing.size > 0
+      this.player?.endReply()
+      this.relayPlaying = this.relaying && Boolean(this.player?.active)
       this.completeModelTurn()
       this.relaying = false
     }
@@ -1127,15 +1120,15 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     this.turnOpen = false
     this.setUserSpeaking(false)
 
-    if (this.playing.size === 0 && this.modelSpeaking) {
+    if (!this.player?.active && this.modelSpeaking) {
       this.modelSpeaking = false
       this.handlers.onSpeakingChange?.(false)
     }
 
-    if (this.goAwayPending && this.playing.size === 0) {
+    if (this.goAwayPending && !this.player?.active) {
       void this.runDeferredGoAway()
     } else {
-      this.scheduleNotices(this.playing.size > 0 ? 0 : 350)
+      this.scheduleNotices(this.player?.active ? 0 : 350)
     }
   }
 
@@ -1157,7 +1150,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     this.goAwayPending = true
 
-    if (!this.turnOpen && this.playing.size === 0) {
+    if (!this.turnOpen && !this.player?.active) {
       void this.runDeferredGoAway()
 
       return
@@ -1198,11 +1191,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
     }
 
+    // The gateway keeps a turn's first 600 characters (`history_brief`): send the newest 600.
+    const newest = (text: string) => Array.from(text.replace(/\s+/g, ' ').trim()).slice(-600).join('')
+
     const cleaned = turns
-      .map(turn => ({
-        ...turn,
-        content: [{ ...turn.content[0], text: turn.content[0].text.replace(/\s+/g, ' ').trim().slice(0, 1_200) }]
-      }))
+      .map(turn => ({ ...turn, content: [{ ...turn.content[0], text: newest(turn.content[0].text) }] }))
       .filter(turn => turn.content[0].text.length > 0)
 
     return cleaned.length > 0 ? cleaned.slice(-24) : this.seedHistory
@@ -1334,7 +1327,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     const now = Date.now()
     const replyStarting = this.noticeReplyPending && now - this.relayedAt < NOTICE_REPLY_START_MAX_MS
-    const modelBusy = replyStarting || this.turnOpen || this.playing.size > 0 || now - this.lastModelAudioAt < 600
+    const modelBusy = replyStarting || this.turnOpen || Boolean(this.player?.active) || now - this.lastModelAudioAt < 600
     const ignoreUserBusy = this.pendingNotices.some(entry => entry.ignoreUserBusy)
     const userBusy =
       !ignoreUserBusy &&
@@ -1479,8 +1472,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     this.turnOpen = false
     this.stopMic()
     this.flushPlayback()
-    this.outGain?.disconnect()
-    void this.outCtx?.close().catch(() => undefined)
+    this.player?.close()
+    this.player = null
     this.outGain = null
     this.outCtx = null
   }

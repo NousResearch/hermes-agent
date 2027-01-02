@@ -220,8 +220,7 @@ describe('AttachmentList', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove doc.pdf' }))
     expect(onRemove).toHaveBeenCalledWith('a')
-    // CSS keeps this control visible and finger-sized on touch; the hook is the
-    // contract between the chip markup and portal-composer.css.
+    // The shared slot is also used by the browser-level hit-target regression.
     expect(screen.getByRole('button', { name: 'Remove doc.pdf' }).getAttribute('data-slot')).toBe(
       'composer-attachment-remove'
     )

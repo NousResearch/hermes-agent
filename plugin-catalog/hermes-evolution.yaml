@@ -1,23 +1,21 @@
 name: hermes-evolution
 title: Hermes Evolution
 repo: https://github.com/nanan00/hermes-evolution
-sha: 826dba8c250500d058b64385c30af8e6c6d643f0
-version: "1.1.0"
+sha: 10f9afd2a82bfbc2c9e47ae908ac8ccaf13b13ef
+version: "1.2.0"
 description: >-
-  Compare paired baseline, general, domain and composed skill trial results.
-  Flags lost passes and editor gains dropped during composition, even when the
-  overall score improves. Requires a stable held-out gain for human review.
-  Optionally checks every grade against separate, supplied observation IDs and
-  verdicts. Checks coverage and agreement, not authenticity.
-  Disclosure — the tool accepts pregraded JSON in the conversation. No agent
-  launches, automatic edits, network calls or tool persistence. A separate
-  user-run CLI can grade local text outputs and optionally save report metadata
-  to a user-selected SQLite file.
+  Compare paired baseline, general, domain and composed skill trials for lost
+  passes and dropped gains. Optionally cross-check supplied observation records.
+  Disclosure — six in-process hooks receive live tool arguments, results and
+  response text. An opt-in CLI checklist stores labels, fingerprints and states
+  in profile SQLite. Optional assistance annotates gaps and can request one extra
+  model pass; opt-in guards can block tool calls. Best effort, not a security
+  boundary. The comparator receives JSON in chat. No automatic skill edits.
 maintainer: nanan00
 tier: community
 category: tools
 capabilities:
   provides_tools: [evolution_compare]
-  provides_hooks: []
+  provides_hooks: [post_compaction, pre_tool_call, pre_verify, transform_llm_output, on_tool_start, post_tool_call]
   provides_middleware: []
   requires_env: []

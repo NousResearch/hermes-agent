@@ -8,7 +8,7 @@ import { tileOwnerRoute } from '@/app/chat/session-tile-owner'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
-import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
+import { $terminalOnScreen, toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
@@ -30,6 +30,7 @@ import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
 import {
   Activity,
   AlertCircle,
+  BarChart3,
   Clock,
   Command,
   Globe,
@@ -245,7 +246,7 @@ export function useStatusbarItems({
   // What the button paints and flips is whether the terminal is ON SCREEN —
   // the takeover store alone stays true behind a stacked sibling tab or a
   // minimized zone, which lit the button for a pane the user couldn't see.
-  const terminalShowing = useStore($paneVisible('terminal'))
+  const terminalShowing = useStore($terminalOnScreen)
   const sessionsShowing = useStore($paneVisible('sessions'))
   const profileRailVisible = useStore($profileRailVisible)
   const simplifiedAgents = usePortalShell()
@@ -496,7 +497,7 @@ export function useStatusbarItems({
   const approvalModeItem = useApprovalModeStatusbarItem(useFocusedApprovalOwner(), gatewayState, activeSocket)
 
   const systemResourcesItem = useSystemResourcesStatusbarItem()
-  const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until)
+  const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until, currentUsage.cache_miss)
 
   const gatewayMenuContent = useMemo(
     () => (close: () => void) => (
@@ -798,6 +799,7 @@ export function useStatusbarItems({
             usage={gaugeUsage}
           />
         ),
+        rowIcon: <BarChart3 className="size-3" />,
         toggleLabel: copy.toggleContextUsage,
         variant: 'menu'
       },
@@ -825,6 +827,7 @@ export function useStatusbarItems({
         hidden: !sessionStartedAt,
         id: 'session-timer',
         label: copy.focusedSince,
+        rowIcon: <Clock className="size-3" />,
         title: copy.focusedSinceTitle,
         toggleLabel: copy.toggleSessionTimer,
         variant: 'text'

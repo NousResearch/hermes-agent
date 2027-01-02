@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, patchPlugin, publishPlugin } from '@/contrib/plugins-store'
-import { I18nProvider, TRANSLATIONS } from '@/i18n'
+import { EN_CATALOG, I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import {
   clearAgentPluginRestartRequired,
@@ -784,7 +784,7 @@ describe('PluginsTab catalog UX', () => {
     expect(fetchCatalog).toHaveBeenCalledTimes(2)
   })
 
-  it('hides an installed default and its feed card but offers it again after removal', async () => {
+  it('keeps an installed default out of discovery but shows its update until removal', async () => {
     seedCatalog([weatherEntry, { ...weatherEntry, name: 'other-plugin', repo: 'https://github.com/example/other-plugin' }])
     $agentPlugins.set([
       {
@@ -795,6 +795,7 @@ describe('PluginsTab catalog UX', () => {
         name: 'local-weather',
         source: 'git',
         status: 'disabled',
+        update_available: true,
         version: '1.0.0'
       }
     ])
@@ -803,8 +804,18 @@ describe('PluginsTab catalog UX', () => {
     expect(screen.queryByText(weatherEntry.name)).toBeNull()
     expect(screen.queryByText('local-weather')).toBeNull()
 
+    const updates = EN_CATALOG.catalog.updatesAvailable(1)
+    fireEvent.click(screen.getByRole('button', { name: updates }))
+    expect(await screen.findByRole('heading', { name: weatherEntry.name })).toBeTruthy()
+    expect(screen.queryByText('other-plugin')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: updates }))
+    expect(await screen.findByRole('heading', { name: 'other-plugin' })).toBeTruthy()
+    expect(screen.queryByText(weatherEntry.name)).toBeNull()
+
     act(() => $agentPlugins.set([]))
     expect((await screen.findAllByRole('button', { name: weatherEntry.name })).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: updates })).toBeNull()
   })
 
   it('re-pins through plugins.manage update when the chip is clicked', async () => {
@@ -836,6 +847,48 @@ describe('PluginsTab catalog UX', () => {
         expect.any(Number)
       )
     )
+  })
+
+  it.each([
+    ['closes the dialog after a successful uninstall', 'success'],
+    ['keeps the dialog open when the user cancels', 'cancel'],
+    ['keeps the dialog open when the uninstall fails', 'failure']
+  ])('%s', async (_title, outcome) => {
+    $catalogCardView.set(true)
+    $agentPlugins.set(
+      ['clock', 'demo-weather'].map(name => ({
+        description: '',
+        key: name,
+        name,
+        source: 'git',
+        status: 'enabled' as const,
+        version: '1.0.0'
+      }))
+    )
+    requestGateway.mockImplementation(async (_method, params) =>
+      params?.action === 'remove' ? { ok: outcome === 'success' } : { plugins: $agentPlugins.get() }
+    )
+    renderPlugins({ profile: 'workbot' })
+    fireEvent.click(await screen.findByRole('button', { name: 'demo-weather' }))
+    const dialog = await screen.findByRole('dialog')
+    const uninstallLabel = 'Uninstall: demo-weather'
+    fireEvent.click(within(dialog).getByRole('button', { name: uninstallLabel }))
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('demo-weather'))
+    await act(async () => {
+      settleConfirm(outcome !== 'cancel')
+    })
+
+    if (outcome !== 'success') {
+      expect(within(screen.getByRole('dialog')).getByRole('button', { name: uninstallLabel })).toBeTruthy()
+      const hasError = $notifications.get().some(notification => notification.kind === 'error')
+      expect(hasError).toBe(outcome === 'failure')
+
+      return
+    }
+
+    expect($agentPlugins.get().map(row => row.name)).toEqual(['clock'])
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByRole('button', { name: 'clock' })).toBeTruthy()
   })
 
   it('uninstalls through plugins.manage remove only after the confirm dialog is accepted', async () => {
@@ -899,7 +952,7 @@ describe('PluginsTab catalog UX', () => {
       fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
       fireEvent.click(trigger)
 
-      return screen.findByRole('menuitem', { name: TRANSLATIONS.en.skills.plugins.uninstall })
+      return screen.findByRole('menuitem', { name: EN_CATALOG.skills.plugins.uninstall })
     }
 
     beforeEach(() => {
@@ -924,7 +977,7 @@ describe('PluginsTab catalog UX', () => {
       expect(await screen.findByText('demo-weather')).toBeTruthy()
       expect(screen.queryByText('weather-plugin')).toBeNull()
       expect(fetchCatalog).not.toHaveBeenCalled()
-      expect(screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeNull()
+      expect(screen.queryByRole('button', { name: EN_CATALOG.settings.plugins.installModal.installFromGit })).toBeNull()
       expect(screen.getByRole('link', { name: 'Browse the plugin catalog' }).getAttribute('href')).toBe(
         '/capabilities?tab=plugins'
       )
@@ -1001,7 +1054,7 @@ describe('PluginsTab catalog UX', () => {
         agentPage()
       })
 
-      expect(await screen.findByText(TRANSLATIONS.en.skills.plugins.emptyAll)).toBeTruthy()
+      expect(await screen.findByText(EN_CATALOG.skills.plugins.emptyAll)).toBeTruthy()
       expect(screen.queryByText('catalog down')).toBeNull()
     })
 
@@ -1010,7 +1063,7 @@ describe('PluginsTab catalog UX', () => {
         forOwner({ connectionId: 'homelab', profile: 'workbot' })
       })
 
-      await screen.findByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+      await screen.findByRole('button', { name: EN_CATALOG.settings.plugins.installModal.installFromGit })
       expect(screen.queryByRole('link', { name: 'Browse the plugin catalog' })).toBeNull()
     })
 
@@ -1024,8 +1077,8 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(document.querySelector('[data-capability-skeleton]')).not.toBeNull()
-      expect(screen.queryByText(TRANSLATIONS.en.catalog.noResults)).toBeNull()
-      expect(screen.queryByText(TRANSLATIONS.en.skills.plugins.emptyAll)).toBeNull()
+      expect(screen.queryByText(EN_CATALOG.catalog.noResults)).toBeNull()
+      expect(screen.queryByText(EN_CATALOG.skills.plugins.emptyAll)).toBeNull()
     })
 
     it('a list that failed to load shows its error, not a skeleton that never ends', async () => {
@@ -1193,9 +1246,9 @@ describe('PluginsTab catalog UX', () => {
         agentPage({ profile: 'error-bot' })
       })
 
-      expect(await screen.findByText(TRANSLATIONS.en.skills.plugins.loadFailed)).toBeTruthy()
+      expect(await screen.findByText(EN_CATALOG.skills.plugins.loadFailed)).toBeTruthy()
       expect(screen.getByText('scan failed')).toBeTruthy()
-      expect(screen.queryByText(TRANSLATIONS.en.skills.plugins.emptyAll)).toBeNull()
+      expect(screen.queryByText(EN_CATALOG.skills.plugins.emptyAll)).toBeNull()
     })
 
     it('checks for updates on demand, refreshes the list, and updates a row that has one', async () => {
@@ -1223,7 +1276,7 @@ describe('PluginsTab catalog UX', () => {
         agentPage({ profile: 'update-bot' })
       })
 
-      fireEvent.click(await screen.findByRole('button', { name: TRANSLATIONS.en.skills.plugins.checkForUpdates }))
+      fireEvent.click(await screen.findByRole('button', { name: EN_CATALOG.skills.plugins.checkForUpdates }))
 
       await waitFor(() =>
         expect(requestGateway).toHaveBeenCalledWith(
@@ -1264,7 +1317,7 @@ describe('PluginsTab catalog UX', () => {
 
     renderPlugins({ profile: 'workbot' })
 
-    expect(screen.queryByRole('button', { name: TRANSLATIONS.en.skills.plugins.checkForUpdates })).toBeNull()
+    expect(screen.queryByRole('button', { name: EN_CATALOG.skills.plugins.checkForUpdates })).toBeNull()
     // Only the detail pane's own Update remains: the inline row action is the agent page's.
     expect(screen.getAllByRole('button', { name: 'Update to 1.2.0' })).toHaveLength(1)
   })
@@ -1358,7 +1411,7 @@ describe('PluginsTab catalog UX', () => {
   })
 
   it('offers Check for updates in the Capabilities menu beside Update all', async () => {
-    const p = TRANSLATIONS.en.skills.plugins
+    const p = EN_CATALOG.skills.plugins
     renderPlugins({ profile: 'workbot' })
 
     fireEvent.pointerDown(screen.getByRole('button', { name: p.pluginOptions }), {
@@ -1416,7 +1469,7 @@ describe('PluginsTab catalog UX', () => {
 
     const update = within(card).getByRole('button', { name: 'Update to 1.2.0' })
     // Cards stay compact: the short label.
-    expect(update.textContent).toBe(TRANSLATIONS.en.common.update)
+    expect(update.textContent).toBe(EN_CATALOG.common.update)
 
     fireEvent.click(update)
 

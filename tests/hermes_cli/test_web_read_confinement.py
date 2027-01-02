@@ -87,8 +87,9 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
     assert ("PRIVATE_EXAMPLE" in diff) is not locked
     for endpoint in ("/api/git/file-diff", "/api/git/review/diff"):
         response = client.get(endpoint, params={"path": str(root), "file": ".env", "staged": change != "unstaged"})
-        # A credential file is refused as /api/fs refuses it, locked or not.
+        # A credential file is refused as /api/fs refuses it, locked or not, and never called outside.
         assert response.status_code == 403
+        assert response.json()["detail"] == "Access to sensitive files is not allowed"
         # A pathspec is not a file name and must not expand into credential files.
         for file in (":(top)*", ".", "archive"):
             response = client.get(endpoint, params={"path": str(root), "file": file, "staged": change != "unstaged"})
@@ -97,3 +98,4 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
     monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tmp_path / "other"))
     response = client.get("/api/git/review/commit-context", params={"path": str(root)})
     assert response.status_code == 403
+    assert response.json()["detail"] == "Path is outside the managed read boundary"

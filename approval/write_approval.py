@@ -40,26 +40,58 @@ _SUBSYSTEMS = (MEMORY, SKILLS)
 # state — to disable a subsystem use its own enable flag (e.g. ``memory.memory_enabled``).
 CONFIG_KEY = "write_approval"
 _TRUTHY_STRINGS = frozenset({"on", "true", "yes", "1", "approve", "enabled"})
+# The key in raw YAML with any value but a plain "off" one (comments included), for a config.yaml
+# that does not parse.
+_MAYBE_ON_RE = re.compile(CONFIG_KEY + r"""["']?\s*+:\s*+(?!["']?(?:false|off|no|0)\b)""", re.IGNORECASE)
 
 
 # --- Config resolution ---
 
+def _administrator_value(subsystem: str) -> bool | None:
+    """The gate as the managed config sets it, None when it does not or cannot be read. It holds
+    whatever state the user's config.yaml is in."""
+    try:
+        from hermes_cli.config import cfg_get  # health: allow PLC0415 -- deferred as in write_approval_enabled
+        from hermes_cli.managed_scope import apply_managed_overlay  # health: allow PLC0415 -- same
+        value = cfg_get(apply_managed_overlay({}), subsystem, CONFIG_KEY)
+    except Exception:
+        logger.warning("managed %s.%s could not be read", subsystem, CONFIG_KEY, exc_info=True)
+        return None
+    return None if value is None else _normalize_enabled(value)
+
+
 def write_approval_enabled(subsystem: str) -> bool:
-    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off."""
+    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off. A config.yaml that
+    cannot be read, and may turn the gate on, means gate on: the staged write can still be approved,
+    an unreviewed one is already saved."""
     if subsystem not in _SUBSYSTEMS:
         return False
     try:
         from hermes_cli.config import load_config, cfg_get
-        return _normalize_enabled(cfg_get(load_config(), subsystem, CONFIG_KEY, default=False))
+        config = load_config()
+        if _normalize_enabled(cfg_get(config, subsystem, CONFIG_KEY, default=False)):
+            return True
+        from hermes_cli.config_read_errors import FailedConfigRead  # health: allow PLC0415 -- deferred like the config loader above
+        if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+            return False
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
+        # Only once the file failed: a process that outlived an update may hold an approval.context without
+        # this name, and must keep honouring a config it can read.
+        from approval.context import setting_unverifiable  # health: allow PLC0415 -- deferred like the config loader above
+        return setting_unverifiable(config, _MAYBE_ON_RE)
     except Exception:
-        return False
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
+        logger.warning("%s.%s could not be read; holding the write for approval", subsystem, CONFIG_KEY, exc_info=True)
+        return True
 
 
 def _normalize_enabled(value: Any) -> bool:
     """Coerce a config value to bool; unknown → False (gate off). The string branch
-    covers hand-edited configs (YAML already parses bare on/off/yes/no)."""
-    if isinstance(value, bool):
-        return value
+    covers hand-edited configs (YAML already parses bare on/off/yes/no, but 1 stays a number)."""
+    if isinstance(value, (bool, int)):
+        return value == 1
     return isinstance(value, str) and value.strip().lower() in _TRUTHY_STRINGS
 
 
@@ -119,6 +151,15 @@ def get_pending(subsystem: str, pending_id: str) -> Optional[dict[str, Any]]:
         return data if isinstance(data, dict) and data.get("id") == pending_id else None
     except Exception:
         return None
+
+
+def update_pending(record: dict[str, Any]) -> None:
+    """Save a changed pending record; one approved or rejected meanwhile stays gone."""
+    if get_pending(record["subsystem"], record["id"]) is not None:
+        try:
+            atomic_json_write(_pending_path(record["subsystem"], record["id"]), record)
+        except OSError as e:  # it keeps its earlier text
+            logger.error("Failed to update pending %s/%s: %s", record["subsystem"], record["id"], e)
 
 
 def discard_pending(subsystem: str, pending_id: str) -> bool:
@@ -294,8 +335,22 @@ def _find_skill_path(name: str) -> Optional[Path]:
     manager = _skill_manager()
     if manager is None:
         return None
-    found = manager._find_skill(name)
+    found = manager._find_skill(name) or manager._orphan_to_restore(name, "write_file", "SKILL.md")
     return found["path"] if found else None
+
+
+def _refused_target(name: str, action: str, file_path: Optional[str]) -> Optional[str]:
+    """Why approval would refuse this write_file/patch target, or None. The path is staged before the
+    write handler checks it, so the preview applies the same check before it reads anything."""
+    if action == "patch" and not file_path:
+        return None  # approval patches SKILL.md itself
+    if file_path is not None and not isinstance(file_path, str):
+        return "file_path must be a string."  # a flat call is staged before its argument types are checked
+    manager, skill_dir = _skill_manager(), _find_skill_path(name)
+    if manager is None or skill_dir is None:
+        return None  # no installed skill, so the preview reads nothing
+    _target, refusal = manager._resolve_supporting_file(skill_dir, file_path or "")
+    return refusal["error"] if refusal else None
 
 
 def _staged_base(name: str, target_label: str, staged: Optional[dict[str, dict[str, str]]]) -> str:
@@ -333,7 +388,7 @@ def skill_pending_diff(
     return _preview_op(record.get("payload", {}), staged)[0]
 
 
-def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
+def _preview_op(payload, staged, history=None) -> tuple[str, Optional[str]]:
     """Return display text and the action to fold, or None on a rejected patch."""
     action = _preview_action(payload)
     name = payload.get("name", "")
@@ -356,6 +411,8 @@ def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
 
     # patch/write_file target a file inside the skill; edit always targets SKILL.md.
     target_label = "SKILL.md" if action == "edit" else (payload.get("file_path") or "SKILL.md")
+    if action != "edit" and (refusal := _refused_target(name, action, payload.get("file_path"))):
+        return f"({action} would fail: {refusal})", None
     current = _staged_base(name, target_label, staged)
 
     if action == "patch":
@@ -366,7 +423,8 @@ def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
             # Fold through the same matcher approve will run, so the preview can't
             # fabricate a result the approve path would reject (repeated anchor without
             # replace_all, whitespace-only anchor, escape drift, old_string == new_string).
-            folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"))
+            folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"),
+                                             (history or {}).get((name, target_label), []))
             if patch_err:
                 return f"(patch would fail: {patch_err})", None
             new = folded
@@ -377,8 +435,8 @@ def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
     return ("".join(diff) or "(no textual change)"), action
 
 
-def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False
-                ) -> tuple[str, Optional[str]]:
+def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False,
+                history: list[str] | None = None) -> tuple[str, Optional[str]]:
     """Fold one patch op through ``fuzzy_find_and_replace`` — the SAME matcher the approve
     path runs (``_patch_skill`` / ``apply_skill_pending``) — so a previewed diff is exactly
     what an approval would commit, and a patch approval would reject (repeated anchor with
@@ -391,15 +449,19 @@ def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = 
     without the tool chain (fuzzy_match is core-adjacent but guarded for safety anyway).
     """
     from tools.builtin.files.fuzzy import fuzzy_find_and_replace
-    folded, match_count, _strategy, error = fuzzy_find_and_replace(
+    folded, match_count, strategy, error = fuzzy_find_and_replace(
         base, old_string, str(new_string), bool(replace_all))
     if error or match_count == 0:
         return base, error or "Could not find a match for old_string in the file"
+    if history:
+        from tools.skill_manager_batch import _stale_match_error  # health: allow PLC0415 -- avoid loading 108 modules on approval startup
+        if error := _stale_match_error(history, base, old_string, strategy):
+            return base, error
     return folded, None
 
 
 def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
-                 op: dict[str, Any]) -> None:
+                 op: dict[str, Any], history: dict[tuple[str, str], list[str]]) -> None:
     """Record what one op leaves in the staged view the next op diffs against."""
     if not name:
         return
@@ -416,8 +478,10 @@ def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
     elif action == "patch":
         base = _staged_base(name, label, staged)
         folded, patch_err = _fold_patch(base, op.get("old_string") or "",
-                                        op.get("new_string") or "", op.get("replace_all"))
+                                        op.get("new_string") or "", op.get("replace_all"),
+                                        earlier := history.setdefault((name, label), []))
         if patch_err is None:
+            earlier.append(base)
             files[label] = folded
         # On error the staged label keeps its prior content: approve would abort the batch
         # at this op, so nothing later in the preview should diff against a folded result
@@ -434,6 +498,10 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
     ops = [op for op in (payload.get("operations") or []) if isinstance(op, dict)]
     total = len(ops)
     staged: dict[str, dict[str, str]] = {}
+    history: dict[tuple[str, str], list[str]] = {}  # each file's text before each patch so far
+    aliases: dict[Path, str] = {}
+    labels: dict[Path, Optional[str]] = {}
+    manager = _skill_manager()
     parts = []
     for i, op in enumerate(ops):
         op_action, op_name = op.get("action", ""), op.get("name") or ""
@@ -441,8 +509,16 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",
                           new_string=op.get("new_string"))
-        diff, fold_action = _preview_op({**op, "name": op_name}, staged)
+        # A qualified name and its display label can refer to the same installed skill.
+        owner = manager._find_skill(op_name, labels) if manager and op_name else None
+        if owner:
+            op_name = aliases.setdefault(owner["path"], op_name)
+        if isinstance(label := op.get("file_path"), str) and label:
+            op = {**op, "file_path": str(Path(label))}
+        diff, fold_action = _preview_op({**op, "name": op_name}, staged, history)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
         if fold_action is not None:
-            _fold_staged(staged, fold_action, op_name, op)
+            _fold_staged(staged, fold_action, op_name, op, history)
+            if owner and (text := staged.get(op_name, {}).get("SKILL.md")) is not None:
+                labels[owner["path"]] = manager._frontmatter_name(text)
     return "\n\n".join(parts) or "(empty batch)"

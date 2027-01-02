@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { en } from '@/i18n/en'
 
 import {
@@ -236,7 +236,7 @@ describe('managed local model server down', () => {
     expect(card(false).body).toMatch(/install runtime/i)
     expect(card(false).body).toContain('hermes model')
 
-    for (const copy of Object.values(TRANSLATIONS)) {
+    for (const copy of Object.values(TEST_CATALOGS)) {
       expect(card(false, copy.assistant.thread).body).not.toBe(card(true, copy.assistant.thread).body)
       expect(card(false, copy.assistant.thread).body).toContain('hermes model')
     }

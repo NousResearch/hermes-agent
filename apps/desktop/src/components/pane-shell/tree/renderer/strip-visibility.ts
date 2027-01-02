@@ -131,13 +131,7 @@ export function resolveTabStripVisible(zone: StripZone): boolean {
   return zone.shown.length > 1
 }
 
-/**
- * Resolve a zone straight from what the layout knows about it. Both callers —
- * TreeGroup from its render inputs, the store from the registry — go through
- * here, so neither can drift on which chrome flags feed the answer or forget to
- * fold in the app-wide default.
- */
-export function tabStripVisibleForZone(zone: {
+export interface TabStripZone {
   /** The zone's ACTIVE pane. */
   active: string
   isCollapsePane: (id: string) => boolean
@@ -146,18 +140,32 @@ export function tabStripVisibleForZone(zone: {
   paneFor: (id: string) => Contribution | undefined
   /** Panes currently rendered as chips. */
   shown: readonly string[]
-}): boolean {
+}
+
+const stripPanes = (zone: Omit<TabStripZone, 'mode'>): StripPane[] =>
+  zone.shown.map(id => {
+    const chrome = paneChrome(zone.paneFor(id))
+
+    return {
+      collapsePane: zone.isCollapsePane(id),
+      placement: chrome.placement,
+      uncloseable: chrome.uncloseable
+    }
+  })
+
+/** The strip stays whatever the zone's choice, so Hide tabs must not be offered or stored here. */
+export const tabStripPinnedForZone = (zone: Omit<TabStripZone, 'mode'>): boolean => stranded(stripPanes(zone))
+
+/**
+ * Resolve a zone straight from what the layout knows about it. Both callers —
+ * TreeGroup from its render inputs, the store from the registry — go through
+ * here, so neither can drift on which chrome flags feed the answer or forget to
+ * fold in the app-wide default.
+ */
+export function tabStripVisibleForZone(zone: TabStripZone): boolean {
   return resolveTabStripVisible({
     headerVeto: paneChrome(zone.paneFor(zone.active)).headerVeto,
     mode: effectiveTabStripMode(zone.mode),
-    shown: zone.shown.map(id => {
-      const chrome = paneChrome(zone.paneFor(id))
-
-      return {
-        collapsePane: zone.isCollapsePane(id),
-        placement: chrome.placement,
-        uncloseable: chrome.uncloseable
-      }
-    })
+    shown: stripPanes(zone)
   })
 }

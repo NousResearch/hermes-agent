@@ -65,7 +65,7 @@ Camofox 反检测浏览器以目录插件形式提供：`hermes plugins install 
 | **MiniMax** | 良好 | 付费 | `MINIMAX_API_KEY` |
 | **NeuTTS** | 良好 | 免费 | 无需 |
 
-语音转文字支持六个提供商：本地 faster-whisper（免费，设备端运行）、本地命令封装器、Groq、OpenAI Whisper API、Mistral 和 xAI。语音消息转录支持 Telegram、Discord、WhatsApp 及其他消息平台。详见[语音与 TTS](../user-guide/features/tts.md) 和[语音模式](../user-guide/features/voice-mode.md)。
+语音转文字支持六个提供商：本地转录（TinyASR 或 Whisper，免费，设备端运行）、本地命令封装器、Groq、OpenAI Whisper API、Mistral 和 xAI。语音消息转录支持 Telegram、Discord、WhatsApp 及其他消息平台。详见[语音与 TTS](../user-guide/features/tts.md) 和[语音模式](../user-guide/features/voice-mode.md)。
 
 ## IDE 与编辑器集成
 

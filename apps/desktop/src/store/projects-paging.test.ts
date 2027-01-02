@@ -464,6 +464,33 @@ describe('store/projects S4 capability gate and workspace paging', () => {
     expect(mainGroup.sessions.map(s => s.id)).toEqual(['s-stay', 's-older'])
   })
 
+  it.each([
+    ['takes the page cursor where an unpaged list ended short', 3, 'cur-1'],
+    ['offers nothing more below a whole unpaged list', 4, null]
+  ])('%s', (_case, listed, nextCursor) => {
+    const rows = [4, 3, 2, 1].map(at => makeSession(`s-${at}`, 1_700_000_000 + at, { cwd: '/repo' }))
+    const tree = (count: number): SidebarProjectTree => ({
+      id: 'p_short',
+      isAuto: false,
+      label: 'Short',
+      path: '/repo',
+      repos: [
+        {
+          groups: [{ id: 'main', isMain: true, label: 'main', path: '/repo', sessions: rows.slice(0, count) }],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: count
+        }
+      ],
+      sessionCount: count
+    })
+
+    const merged = mergePagedProjectHead(tree(listed), { ...tree(2), hasMore: true, nextCursor: 'cur-1', sessionCount: 4 })
+    expect(merged.repos[0].groups[0].sessions).toHaveLength(listed)
+    expect(merged).toMatchObject({ hasMore: nextCursor !== null, nextCursor })
+  })
+
   it('uses project-wide pre-shelf (ts, id) pageTail across repos and equal-timestamp rows (A3)', () => {
     const tailRow = makeSession('s-m', 1_700_001_000, { cwd: '/repo-a' })
     const newerRow = makeSession('s-z', 1_700_002_000, { cwd: '/repo-a' })
@@ -524,5 +551,45 @@ describe('store/projects S4 capability gate and workspace paging', () => {
     expect(computeProjectPageTail(overviewNode)).toEqual({ id: 's-m', ts: 1_700_001_000 })
     const overviewOverlaid = overlayLiveLanes(overviewNode, [sameTsOlder])
     expect(overviewOverlaid.repos[0].groups.flatMap(g => g.sessions.map(s => s.id))).not.toContain('s-a')
+  })
+
+  it('does not treat 300s is_active rows as running shelf or unclipped live rows (#175950)', () => {
+    const tailRow = makeSession('s-m', 1_700_001_000, { cwd: '/repo-a' })
+    const newerRow = makeSession('s-z', 1_700_002_000, { cwd: '/repo-a' })
+    const pinnedNotRunning = makeSession('s-pin-idle', 1_700_000_100, {
+      cwd: '/repo-a',
+      is_active: true,
+      is_running: false,
+      pinned: true
+    })
+    const olderFinishedActive = makeSession('s-old-finished', 1_700_000_500, {
+      cwd: '/repo-a',
+      is_active: true
+    })
+
+    const project: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_idle',
+      isAuto: false,
+      label: 'IdleShelf',
+      nextCursor: 'cur-1',
+      path: '/repo-a',
+      repos: [
+        {
+          groups: [{ id: '/repo-a::branch::main', isMain: true, label: 'main', path: '/repo-a', sessions: [newerRow, tailRow] }],
+          id: '/repo-a',
+          label: 'repo-a',
+          path: '/repo-a',
+          sessionCount: 40
+        }
+      ],
+      sessionCount: 40,
+      sessionIds: [newerRow.id, tailRow.id, pinnedNotRunning.id],
+      shelfSessions: [pinnedNotRunning]
+    }
+
+    const overlaid = overlayLiveLanes(project, [olderFinishedActive])
+    const ids = overlaid.repos[0].groups.flatMap(g => g.sessions.map(s => s.id))
+    expect(ids).toEqual(['s-z', 's-m'])
   })
 })

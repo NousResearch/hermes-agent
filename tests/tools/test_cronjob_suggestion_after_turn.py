@@ -7,13 +7,16 @@ the turn (a local viewer), the reply is on screen before the card and new input 
 """
 
 import contextvars
+import os
 import queue
 import threading
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import model_tools  # discovery registers cronjob_manage
+from agent.context_engine import ContextEngine
 from tests.tools.cronjob_approval_support import _CREATE, _in_turn, cron_store_env
 from tests.waiting import wait_until
 
@@ -224,11 +227,11 @@ async def test_a_message_the_desktop_composer_queues_reaches_the_owner_and_dismi
         gate._gateway_queues.pop("route", None)
 
 
-def _card(prompt_id, *, optional=True):
+def _card(prompt_id, *, optional=True, once_only=False):
     """A schedule card's data: a suggestion, or a job that acts outward (required, asked once only)."""
     return {"command": "<cronjob_manage>", "description": "Pack", "kind": "schedule", "request_id": prompt_id,
             "pattern_key": "cron_create" if optional else "cron_create_outward",
-            "allow_session": optional, "allow_permanent": optional}
+            "allow_session": optional and not once_only, "allow_permanent": optional and not once_only}
 
 
 @pytest.mark.asyncio
@@ -362,20 +365,21 @@ async def test_a_second_message_before_the_dismissed_cards_turn_returns_is_hande
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("once_only", [False, True])  # True: an offered job that can act beyond the chat
 @pytest.mark.parametrize("queued_by, dismissed", [("person", True), ("automation", False)])
 async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion(
-        tmp_path, monkeypatch, queued_by, dismissed):
+        tmp_path, monkeypatch, queued_by, dismissed, once_only):
     """The message was committed while the reply was still being written, so its own dismissal found no card.
     The card that opens after it must not hold it; a required card, and a queue holding only Hermes' own
     notices, are left alone, and the queued row is untouched."""
     import asyncio
     from approval import gate
     from approval.gateway_wait import _ApprovalEntry
-    from approval.schedule_card import DISMISSED_BY_INPUT
+    from approval.schedule_card import INPUT_CAME_FIRST
     from tests.gateway.test_session_authority_cancel_settlement import _authority, _submit
     db, authority = _authority(tmp_path, monkeypatch)
     monkeypatch.setattr(authority, "_schedule", lambda ref: None)
-    suggestion, outward = _ApprovalEntry(_card("jobs")), _ApprovalEntry(_card("outward", optional=False))
+    suggestion, outward = _ApprovalEntry(_card("jobs", once_only=once_only)), _ApprovalEntry(_card("outward", optional=False))
     try:
         with db:
             if queued_by == "person":
@@ -389,7 +393,7 @@ async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion
             for entry in (outward, suggestion):  # the agent thread, inside the gate's notify
                 await asyncio.to_thread(authority.register_approval, "s", 1, "route", entry.data)
             assert suggestion.event.is_set() is dismissed and suggestion.result is None
-            assert suggestion.cancelled == (DISMISSED_BY_INPUT if dismissed else None)
+            assert suggestion.cancelled == (INPUT_CAME_FIRST if dismissed else None)
             assert not outward.event.is_set() and outward.data in gate.list_gateway_approvals("route")
             assert [row.status for row in authority.persistence.admissions.list(session_id="s")] == ["queued"]
     finally:
@@ -467,24 +471,62 @@ def test_a_steer_the_turn_never_read_runs_next_instead_of_waiting_behind_a_card(
         next(gen, None)
 
 
-def test_an_answer_after_compression_rotated_the_chat_reaches_that_conversation_once(chat, tmp_path):
-    """``compression.in_place: false``: the card outlives rotations, and its note is queued under the old id."""
+def _agent_with_stub_engine(db, session_id: str, platform: str = "telegram"):
+    """A real agent on ``db`` whose context engine returns a fixed two-row compaction without a model call."""
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+        from run_agent import AIAgent
+
+        agent = AIAgent(
+            api_key="test-key",
+            base_url="https://openrouter.ai/api/v1",
+            model="test/model",
+            platform=platform,
+            quiet_mode=True,
+            persistence=db,
+            session_id=session_id,
+            skip_context_files=True,
+            skip_memory=True,
+        )
+
+    # A context engine: the boundary hook is only offered to ContextEngine instances.
+    compressor = MagicMock(spec=ContextEngine)
+    compressor.compress.return_value = [
+        {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+        {"role": "user", "content": "tail"},
+    ]
+    compressor.compression_count = 1
+    compressor.last_prompt_tokens = 0
+    compressor.last_completion_tokens = 0
+    compressor._last_summary_error = None
+    compressor._last_compress_aborted = False
+    compressor._last_summary_auth_failure = False
+    compressor._last_aux_model_failure_model = None
+    compressor._last_aux_model_failure_error = None
+    agent.context_compressor = compressor
+    return agent
+
+
+def _user_rows(n=20):
+    return [{"role": "user", "content": f"m{i}"} for i in range(n)]
+
+
+def test_an_answer_after_compaction_reaches_that_conversation_once(chat, tmp_path):
+    """The card outlives compactions, which keep the session id its note is queued under."""
     from agent.turn_context import consume_cron_session_notes
     from approval import gate
     from cron.session_notes import _path
-    from tests.agent.test_compression_rotation_state import _build_agent_with_db, _msgs
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.fixtures.storage_handles import storage_handle
     db = storage_handle(tmp_path / "store")
     seed_session(db, "sess-chat", "telegram")
-    agent = _build_agent_with_db(db, "sess-chat", platform="telegram")
+    agent = _agent_with_stub_engine(db, "sess-chat", platform="telegram")
     chat.turn(*_TWO)
     chat.hooks[0]()
     card = wait_until(lambda: chat.shown and chat.shown[0], what="the card under the reply")
     for _ in range(2):
         before = agent.session_id
-        agent._compress_context(_msgs(), "sys", approx_tokens=120_000)
-        assert agent.session_id != before
+        agent._compress_context(_user_rows(), "sys", approx_tokens=120_000)
+        assert agent.session_id == before
     seed_session(db, "branch", "telegram", parent_session_id="sess-chat", model_config={"_branched_from": "sess-chat"})
     seed_session(db, "after-new", "telegram", parent_session_id="sess-chat", model_config={"_reset_from": "sess-chat"})
     seed_session(db, "stranger", "telegram")

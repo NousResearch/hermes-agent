@@ -41,6 +41,7 @@ from tools.builtin.files import guards as _write_guards, state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from agent.redaction.cut import CUT_LINE_MARK, seal
+from terminal_backends.terminal_scope import enforce_no_refusal
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
@@ -314,8 +315,9 @@ def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
         _create_configured_env, _get_env_config, _is_mounted_host_cwd, _is_unusable_container_cwd,
         _resolve_task_host_cwd, _select_image, resolve_task_overrides, tool_session_cwd)
 
-    config = _get_env_config()
     overrides = resolve_task_overrides(raw_task_id)
+    enforce_no_refusal(overrides)
+    config = _get_env_config()
     env_type = task_env_type(config, overrides)
     try:
         recorded_cwd = tool_session_cwd(raw_task_id)

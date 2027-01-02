@@ -61,7 +61,7 @@ from hermes_cli.config_backend import (
 from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
-    _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
+    _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping, terminal_defaults)
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config, private_default_read
 from hermes_cli.profile_env import invalidate_env_file_cache, is_process_home, load_env_file
 from home_retirement import per_home
@@ -1787,7 +1787,7 @@ def apply_terminal_config_to_env(
     else:
         eff_t = load_user_config_effective(backup=False).get("terminal")
         loaded = load_config_readonly()
-        loaded_t = loaded.get("terminal") if isinstance(loaded, Mapping) else None
+        loaded_t = terminal_defaults(loaded) if isinstance(loaded, Mapping) else None
         if not isinstance(loaded_t, Mapping):
             return target
         should_override = isinstance(eff_t, Mapping) if override is None else override

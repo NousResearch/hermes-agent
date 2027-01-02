@@ -192,6 +192,16 @@ class FailedConfigRead(dict):
         self.cache_key = cache_key
 
 
+def terminal_defaults(config: Any) -> Any:
+    """``config["terminal"]``, the values that fill in what neither the user nor the managed layer sets. Without
+    ``backend`` when nothing of an existing config.yaml survived: the lost file may have named a sandbox, and
+    writing the default ``local`` would hide that from ``terminal_scope.enforce_no_refusal``."""
+    terminal = config.get("terminal")
+    if isinstance(terminal, dict) and isinstance(config, FailedConfigRead) and config.fallback == "defaults":
+        return {k: v for k, v in terminal.items() if k != "backend"}
+    return terminal
+
+
 class EmptyConfigRead(dict):
     """Config dict returned when ``config.yaml`` was absent or empty (no user settings loaded).
 

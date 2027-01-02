@@ -379,6 +379,8 @@ For cloud sandboxes such as Modal, Daytona, Vercel Sandbox, and Sprites, `contai
 | **singularity** (plugin) | Singularity/Apptainer container | Namespaces (--containall) | HPC clusters, shared machines |
 | **sprites** (plugin) | Sprite on Fly.io | Full (cloud microVM) | Stateful cloud sandboxes that persist between sessions |
 
+If `config.yaml` cannot be read or parsed and has never loaded on this machine, Hermes cannot tell which backend you chose. The terminal, `execute_code` and the file tools then refuse and name the file and line to fix, instead of running on your machine. Terminal and file calls to your own computer through Hermes Desktop or to a saved SSH machine still work, because they do not use this setting. The fix counts at once, without a restart. A file that loaded before keeps its last good settings, and a backend named by `TERMINAL_ENV` or by the [managed config](./managed-scope.md) is used as usual.
+
 ### Local Backend
 
 The default. Commands run directly on your machine with no isolation. No special setup required.

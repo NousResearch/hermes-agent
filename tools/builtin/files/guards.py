@@ -34,6 +34,7 @@ from tools.builtin.files.binary import (
     is_pdf_path,
     is_sqlite_sidecar,
 )
+from terminal_backends.terminal_scope import TerminalPolicyUnavailable, enforce_no_refusal
 from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
@@ -748,6 +749,11 @@ def _check_binary_document_write(filepath: str, task_id: str = "default") -> str
         if state == "unavailable":
             # Fail closed: absence not proven on the filesystem the write would
             # hit, so proceeding could destroy a binary the guard never saw.
+            from tools.terminal_tool import resolve_task_overrides  # health: allow PLC0415 -- lazy like the file ops above
+            try:
+                enforce_no_refusal(resolve_task_overrides(task_id))
+            except TerminalPolicyUnavailable as refusal:  # names the config.yaml line to fix
+                return f"Refusing to write to '{filepath}': {refusal}"
             return (
                 f"Refusing to write to '{filepath}': could not establish whether "
                 "the target file already exists where this write would execute "

@@ -233,12 +233,29 @@ def claim_session_cwd(path: str) -> None:
         _SESSION_CWD_CLAIM = path
 
 
+# The CLI's launch folder while a config.yaml that cannot be parsed hides the backend: the local backend runs there.
+_DEFERRED_LAUNCH_CWD: Optional[str] = None
+
+
+def defer_launch_cwd(path: str) -> None:
+    """Keep the launch folder until a bridge names the backend; :func:`reapply_session_cwd_claim` settles it."""
+    global _DEFERRED_LAUNCH_CWD
+    _DEFERRED_LAUNCH_CWD = path
+
+
 def reapply_session_cwd_claim(target: MutableMapping[str, str], *, staged_process_env: bool = False) -> None:
     """Put the claimed folder back into *target* while its backend is local; a backend switch drops the claim.
+    A deferred launch folder goes in first, once, when *target* names a backend.
     Only this process's own environment: ``os.environ``, or (*staged_process_env*) a copy about to be published
     into it (``reload_env``). Any other mapping, e.g. another profile's child env, is left as main leaves it."""
-    global _SESSION_CWD_CLAIM
-    if _SESSION_CWD_CLAIM is None or (target is not os.environ and not staged_process_env):
+    global _SESSION_CWD_CLAIM, _DEFERRED_LAUNCH_CWD
+    if target is not os.environ and not staged_process_env:
+        return
+    if _DEFERRED_LAUNCH_CWD is not None and "TERMINAL_ENV" in target:
+        if (target["TERMINAL_ENV"] or "local") == "local":
+            target["TERMINAL_CWD"] = _DEFERRED_LAUNCH_CWD
+        _DEFERRED_LAUNCH_CWD = None
+    if _SESSION_CWD_CLAIM is None:
         return
     if (target.get("TERMINAL_ENV") or "local") != "local":
         _SESSION_CWD_CLAIM = None  # the new backend takes its own configured folder

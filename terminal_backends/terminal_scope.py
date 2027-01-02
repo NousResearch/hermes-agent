@@ -18,12 +18,14 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
 from hermes_cli import profile_env
+from hermes_cli.config_read_errors import FailedConfigRead, _yaml_error_details, format_config_parse_failure
 from hermes_cli.terminal_env import (
     TERMINAL_CONFIG_ENV_MAP,
     normalize_terminal_mapping,
     terminal_config_value_is_bridgeable,
     terminal_env_value,
 )
+from hermes_constants import get_hermes_home_override
 
 logger = logging.getLogger(__name__)
 _TERMINAL_TASK: ContextVar[str | None] = ContextVar("terminal_task", default=None)
@@ -124,15 +126,47 @@ def get_terminal_scope() -> Optional[dict[str, str]]:
     return policy.resolve() if isinstance(policy, DeferredTerminalPolicy) else policy
 
 
-def enforce_no_refusal() -> None:
+def _refuse_lost_launch_config() -> None:
+    """Raise when no scope is bound and nothing says where commands run: config.yaml exists, cannot be
+    parsed and has no good copy, and neither the environment nor the managed config names a backend. The
+    file may have selected a sandbox, so the default (this host) is no safe guess (#61882). Bridges
+    again on every call, so a repaired file counts at once."""
+    if "TERMINAL_ENV" in os.environ:
+        return
+    # health: allow PLC0415 -- only a process in which nothing named a backend needs the config loader
+    from hermes_cli.config import apply_terminal_config_to_env, get_config_path, load_config_readonly
+
+    try:
+        config = load_config_readonly()
+        if get_hermes_home_override() is None:  # never another profile's terminal.* in the process env
+            apply_terminal_config_to_env()
+    except Exception:  # only a lost file refuses; any other config problem keeps the terminal usable
+        logger.debug("terminal backend check could not read the config", exc_info=True)
+        return
+    if "TERMINAL_ENV" not in os.environ and isinstance(config, FailedConfigRead) and config.fallback == "defaults":
+        error = config.read_error
+        assert isinstance(error, Exception)
+        raise TerminalPolicyUnavailable(
+            f"terminal policy unavailable, so commands, code and file tools are off: "
+            f"{format_config_parse_failure(get_config_path(), error)} Details: {_yaml_error_details(error)}")
+
+
+def enforce_no_refusal(overrides: Optional[dict[str, Any]] = None) -> None:
     """Raise when the active scope is a refusal scope (fail closed).
 
     Execution paths (terminal tool, execute_code) call this before spawning anything: under a refusal scope
     the profile's terminal policy could not be resolved, and running with the launch process's ambient
     policy is exactly the authority leak this module closes (#68559 requires refusal, not fallback).
-    Non-scoped and policy-scoped contexts pass silently.
+    Policy-scoped contexts pass silently; a non-scoped one is refused only by
+    :func:`_refuse_lost_launch_config`, and not when the task's *overrides* bind it to another machine
+    (the user's computer, a saved SSH machine): config.yaml does not choose that backend.
     """
     scope = get_terminal_scope()
+    if scope is None and "TERMINAL_ENV" not in os.environ:
+        # health: allow PLC0415 -- backends imports this package's environments, which import this module
+        from terminal_backends.backends import bound_env_type
+        if bound_env_type(overrides or {}) is None:
+            _refuse_lost_launch_config()
     if isinstance(scope, TerminalPolicyRefusal):
         raise TerminalPolicyUnavailable(
             f"terminal policy unavailable for this profile: {scope.reason}")

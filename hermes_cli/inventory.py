@@ -756,21 +756,22 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
-    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then.
+    model's declared levels from its config, managed catalog, or custom endpoint discovery.
     ``configured_effort`` is the user's ``agent.reasoning_overrides`` level for the model, present only then."""
     from agent.codex_service_tiers import (
         daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
     )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
+    from hermes_cli.models_discovered_efforts import discovered_route_efforts
     from hermes_constants import resolve_per_model_reasoning_effort
 
     effort_entries_for = _effort_entries_reader(metadata_config)
 
-    def _explicit_efforts(slug: str, model: str, base_url: str | None, entries: list[dict] | None) -> tuple[str, ...]:
+    def _explicit_efforts(slug: str, model: str, base_url: str | None, entries: list[dict] | None, discovered: dict) -> tuple[str, ...]:
         known = {} if entries is None else {"entries": entries}
         try:
-            return explicit_route_efforts(slug, model, base_url, metadata_config, **known)
+            return explicit_route_efforts(slug, model, base_url, metadata_config, discovered=discovered, **known)
         except Exception:  # the picker must never break on a catalog read
             logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
             return ()
@@ -801,6 +802,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         facts = _picker_provider_facts(slug, metadata_config)
         known_facts = {} if facts is None else {"facts": facts}
         codex_row = normalize_provider(slug) == "openai-codex"  # the only route with the two switches below
+        discovered = discovered_route_efforts(slug, row.get("api_url") or "", metadata_config)
         for model in row.get("models") or []:
             reasoning = True
             if get_model_capabilities is not None and slug:
@@ -823,7 +825,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
             if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["persistent_reasoning"] = True
-            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"), effort_entries)):
+            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"), effort_entries, discovered)):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)
 

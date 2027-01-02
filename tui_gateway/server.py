@@ -1513,7 +1513,7 @@ def _session_info(agent, session: dict | None = None) -> dict:
         from hermes_cli.config import recommended_update_command
         # Separate assignments (not one info.update): if recommended_update_command() raises,
         # update_behind must still be reported, as on main.
-        with _session_profile_runtime_scope(sess):  # each profile may follow its own update source
+        with _model_switch._session_profile_runtime_scope(sess, hydrate_secrets=False):
             prefetch_update_check()
             info["update_behind"] = get_update_result(timeout=0.5)
             info["update_source"] = get_update_source() or None

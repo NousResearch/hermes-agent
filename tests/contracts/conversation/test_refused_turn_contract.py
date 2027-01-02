@@ -68,13 +68,17 @@ def test_the_refused_turn_leaves_the_model_and_stays_on_screen_tagged(backend, s
 
 
 def test_the_boundary_row_is_the_target_not_the_newest_user_row(backend, scope_a):
-    store, ids = _store(backend, scope_a, *PRIOR, *REFUSED_RUN, ("user", "actually, do this instead", {}))
+    """What the user typed while it ran (a steer, a correction) leaves the model with it and stays on screen."""
+    store, ids = _store(backend, scope_a, *PRIOR, *REFUSED_RUN, ("user", "use the new file", {"display_kind": "steer"}),
+                        ("user", "a job ended", {"display_kind": "hidden"}), ("assistant", "", {}),
+                        ("user", "actually, do this instead", {}))
 
     assert store.messages.retain_refused_turn_for_display(S, notice=NOTICE, boundary_row_id=ids[2]) is True
 
     assert _model(store) == [("user", "hello"), ("assistant", "hi there")]
     assert _display(store) == [("user", "hello", None), ("assistant", "hi there", None),
-                               ("user", "the blocked ask", CONTENT_REFUSED_DISPLAY_KIND)]
+                               ("user", "the blocked ask", CONTENT_REFUSED_DISPLAY_KIND),
+                               ("user", "use the new file", "steer"), ("user", "actually, do this instead", None)]
 
 
 def test_without_a_boundary_the_newest_user_turn_is_the_target(backend, scope_a):
@@ -101,13 +105,20 @@ def test_a_boundary_that_is_not_an_active_user_row_falls_back_to_the_newest_turn
     assert _display(store)[-1] == ("user", "the blocked ask", CONTENT_REFUSED_DISPLAY_KIND)
 
 
-def test_an_internal_boundary_row_leaves_the_model_with_its_run(backend, scope_a):
-    store, ids = _store(backend, scope_a, *PRIOR, ("user", "[internal] background work finished", {"display_kind": "hidden"}),
+@pytest.mark.parametrize("kind,presentation,shown_as", [
+    ("hidden", None, "hidden"), ("process_complete", None, "process_complete"),
+    ("internal_notification", "notice", "internal_notification"),
+    ("internal_notification", "user", CONTENT_REFUSED_DISPLAY_KIND)])  # an API caller's own words
+def test_an_internal_boundary_row_leaves_the_model_with_its_run(backend, scope_a, kind, presentation, shown_as):
+    """A background result is not shown as a message the user wrote and had refused."""
+    extra = {"display_kind": kind, **({"display_metadata": {"presentation": presentation}} if presentation else {})}
+    store, ids = _store(backend, scope_a, *PRIOR, ("user", "[internal] background work finished", extra),
                         ("assistant", "", {"tool_calls": CALL}), ("tool", "ran", {"tool_call_id": "t1"}))
 
     assert store.messages.retain_refused_turn_for_display(S, notice=NOTICE, boundary_row_id=ids[2]) is True
 
     assert _model(store) == [("user", "hello"), ("assistant", "hi there")]
+    assert _display(store)[2:] == [("user", "[internal] background work finished", shown_as)]
 
 
 def test_nothing_to_retain_without_a_user_turn(backend, scope_a):

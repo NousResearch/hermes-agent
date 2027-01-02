@@ -48,6 +48,13 @@ def _split_target(row: _StoredRow, expected_content: Any, preserve_handoff: bool
     return _scaffold_message(handoff) if preserve_handoff and handoff is not None else None
 
 
+def _typed_by_a_person(message: Any) -> bool:
+    """A prompt, a steer, a correction, or an internal turn that declares a person's words."""
+    return (message.display_metadata or {}).get("presentation") == "user" or policy.user_originated_turn_view(
+        {"role": message.role, "content": message.content, "display_kind": message.display_kind,
+         "display_metadata": message.display_metadata, "_compressed_summary": message.compressed_summary}) is not None
+
+
 class MessageTurnsMixin(MessageBase):
     """``plan_user_turn_rewind``, ``rewind_user_turn`` and ``retain_refused_turn_for_display``."""
 
@@ -147,11 +154,16 @@ class MessageTurnsMixin(MessageBase):
                 return False
             target_row_id, preserve_handoff, expected_active_ids = int(plan.target_row_id), plan.scaffold is not None, plan.expected_active_ids
         _rewound, _scaffold, target = self._rewind_rows(scope, session_id, target_row_id, expected_active_ids, preserve_handoff=preserve_handoff)
-        # The rewound target is shown again as compacted history; the model never reads it.
+        # The rewound target, and what the user typed during its turn, are shown again as compacted history; the model never reads them.
+        for row in self._created(scope, session_id).rows:
+            if row.id == target.id or (row.id > target.id and row.id in expected_active_ids and _typed_by_a_person(row.message)):
+                row.visibility = RowVisibility.COMPACTION_ARCHIVED
+        if not _typed_by_a_person(target.message):
+            self._bump_transcript_revision(scope, session_id)
+            return True
         metadata = dict(target.message.display_metadata or {})
         metadata[CONTENT_REFUSED_METADATA_KEY] = {"notice": notice}
         target.message = replace(target.message, display_kind=CONTENT_REFUSED_DISPLAY_KIND, display_metadata=metadata)
-        target.visibility = RowVisibility.COMPACTION_ARCHIVED
         self._bump_transcript_revision(scope, session_id)
         return True
 

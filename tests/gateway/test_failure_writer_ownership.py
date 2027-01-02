@@ -585,7 +585,8 @@ def test_managed_worker_refusal_is_cleaned_owner_side_in_the_real_db(tmp_path):
         # The original refused ask is retained in the display read, tagged content_refused.
         display = [m for m in conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
                    if m["role"] != "session_meta"]
-        refused = display[-1]
+        refused, redirect = display[-2:]
+        assert (redirect["content"], redirect.get("display_kind")) == ("actually, do this instead", None)  # as typed
         assert refused["content"] == "the request the filter blocked"
         assert refused["display_kind"] == CONTENT_REFUSED_DISPLAY_KIND
         assert CONTENT_REFUSED_METADATA_KEY in (refused.get("display_metadata") or {})

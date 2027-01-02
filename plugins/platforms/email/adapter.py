@@ -475,7 +475,7 @@ def _attach_file(msg: MIMEMultipart, path: Path, filename: str) -> None:
         part = MIMEBase("application", "octet-stream")
         part.set_payload(f.read())
         encoders.encode_base64(part)
-        part.add_header("Content-Disposition", f"attachment; filename={filename}")
+        part.add_header("Content-Disposition", "attachment", filename=filename)
         msg.attach(part)
 
 
@@ -1102,7 +1102,14 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     if not all([address, password, smtp_host]):
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
     try:
-        msg = MIMEText(message, "plain", "utf-8")
+        if media_files:
+            msg = MIMEMultipart()
+            msg.attach(MIMEText(message or "See attached file(s).", "plain", "utf-8"))
+            for media_path, _ in media_files:
+                path = Path(media_path)
+                await asyncio.to_thread(_attach_file, msg, path, path.name)
+        else:
+            msg = MIMEText(message, "plain", "utf-8")
         for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True))):
             msg[key] = value
         server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
@@ -1143,7 +1150,7 @@ def register(ctx) -> None:
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
     ctx.register_platform(
         target_ref_syntax_fn=regex_stripped_parser(_SEND_TARGET_RE),
-        standalone_send=StandaloneSendPolicy(text_direct=True),
+        standalone_send=StandaloneSendPolicy(media=True, text_direct=True, forward_force_document=True),
         name="email", label="Email", adapter_factory=EmailAdapter, check_fn=check_email_requirements, is_connected=_is_connected,
         dashboard_description="Talk to Hermes through an IMAP/SMTP mailbox.",
         docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/",
@@ -1151,7 +1158,7 @@ def register(ctx) -> None:
         dashboard_required_env=("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"),
         required_env=["EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_SMTP_HOST"],
         install_hint="Email uses the Python stdlib (smtplib/imaplib) — no extra deps", cron_deliver_env_var="EMAIL_HOME_ADDRESS", standalone_sender_fn=_standalone_send,
-        max_message_length=50_000, pii_safe=True, emoji="📧", allow_update_command=True,
+        max_message_length=0, pii_safe=True, emoji="📧", allow_update_command=True,
         platform_hint=_PLATFORM_HINT,
         display_tier="minimal",
         env_overrides=gateway_env.ENV_OVERRIDES,

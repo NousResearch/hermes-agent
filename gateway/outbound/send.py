@@ -718,7 +718,7 @@ _CHUNKED_ROUTES = {
     "slack": (False, [], _via_adapter_route)}
 _MEDIA_VIA_ADAPTER_ROUTE = (True, None, _via_adapter_route)
 
-_MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, whatsapp and slack"
+_MEDIA_PLATFORMS_NOTE = "telegram, discord, email, matrix, weixin, signal, feishu, whatsapp and slack"
 
 
 def _record_staging_losses(media_files, unpinned, media_dropped):

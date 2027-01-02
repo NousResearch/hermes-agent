@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 
@@ -41,7 +42,9 @@ def lockfile_path() -> Path:
 def store_root() -> Path:
     from pm.environments import store_root as resolve
 
-    return resolve(repo_root())
+    # Not imported here: launchers ship this file without pm.lookup, and nothing is shared before it loads.
+    shared = getattr(sys.modules.get("pm.lookup"), "shared", None)
+    return resolve(repo_root()) if shared is None else shared("store_root", lambda: resolve(repo_root()))
 
 
 def partials_root() -> Path:

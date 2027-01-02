@@ -21,6 +21,7 @@ time is positive proof the turn never finished. Contract pinned here:
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -133,6 +134,36 @@ def test_marker_survives_corrupt_sidecar(tmp_path):
     assert read_turn_marker(tmp_path, "abc") is None
     record_turn_start(tmp_path, "abc", "prompt")
     assert read_turn_marker(tmp_path, "abc")["prompt"] == "prompt"
+
+
+def test_sibling_backend_record_does_not_resurrect_a_cleared_marker(tmp_path, monkeypatch):
+    """Two backends on one HERMES_HOME: B loads the marker file to start S2, A clears its concluded
+    S1, then B stores — B's stale snapshot must not bring S1 back (resume would re-run a finished turn)."""
+    from hermes_cli import auth
+    from tests.tui_gateway._turn_marker_backend import record_after_parent_moves
+
+    record_turn_start(tmp_path, "S1", "first prompt")
+    context = multiprocessing.get_context("spawn")
+    loaded, proceed = context.Event(), context.Event()
+    backend_b = context.Process(target=record_after_parent_moves, args=(str(tmp_path), "S2", loaded, proceed))
+    backend_b.start()
+    assert loaded.wait(timeout=30)
+
+    original_kernel_lock = auth._kernel_lock
+
+    def lock_releasing_b(lock_file, exclusive):
+        # A is about to wait on B's lock: let B finish so the wait ends instead of deadlocking the test.
+        proceed.set()
+        return original_kernel_lock(lock_file, exclusive)
+
+    monkeypatch.setattr(auth, "_kernel_lock", lock_releasing_b)
+    clear_turn_marker(tmp_path, "S1")
+    proceed.set()
+    backend_b.join(timeout=30)
+
+    assert backend_b.exitcode == 0
+    assert read_turn_marker(tmp_path, "S1") is None
+    assert read_turn_marker(tmp_path, "S2")["prompt"] == "second prompt"
 
 
 def _patch_local_interrupt(monkeypatch, session):
@@ -316,19 +347,15 @@ def test_continuation_turn_records_attempt_and_original_prompt(
     agent = types.SimpleNamespace(
         session_id="session-key", run_conversation=_run, clear_interrupt=lambda: None
     )
-    session = _session(
-        agent=agent,
-        running=True,
-        _auto_continue_attempt=2,
-        _auto_continue_prompt="the original prompt",
-    )
+    claim = server.TurnClaim()
+    claim.auto_continue = (2, "the original prompt")  # the kickoff's claim owns the marker inputs
+    session = _session(agent=agent, running=True, _turn_claim=claim)
 
     server._run_prompt_submit("rid", "sid", session, server._auto_continue_note("the original prompt"))
 
     assert [(m["attempts"], m["prompt"]) for m in seen] == [(2, "the original prompt")]
-    # Consumed, so the NEXT user turn starts from a clean slate.
-    assert "_auto_continue_attempt" not in session
-    assert "_auto_continue_prompt" not in session
+    # Owned by the finished turn's claim, so the NEXT user turn starts from a clean slate.
+    assert session.get("_turn_claim") is None
 
 
 def test_older_agent_still_gets_the_post_turn_stamp(emits, turn_env, marker_home):
@@ -336,7 +363,7 @@ def test_older_agent_still_gets_the_post_turn_stamp(emits, turn_env, marker_home
     original behavior — the row is typed once the turn concludes."""
     stamped: list = []
 
-    class _LegacyDB:
+    class _Messages:
         def set_latest_matching_message_display_kind(self, session_id, **kwargs):
             stamped.append((session_id, kwargs["display_kind"]))
             return True
@@ -348,7 +375,7 @@ def test_older_agent_still_gets_the_post_turn_stamp(emits, turn_env, marker_home
         session_id="session-key",
         run_conversation=_run,
         clear_interrupt=lambda: None,
-        _session_db=_LegacyDB(),
+        persistence=types.SimpleNamespace(messages=_Messages()),
     )
     note = server._auto_continue_note("the original prompt")
 
@@ -368,7 +395,7 @@ def schedule_env(monkeypatch, marker_home):
     monkeypatch.setattr(server.threading, "Thread", _InlineThread)
     monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
     monkeypatch.setattr(server, "_wait_agent", lambda session, rid, timeout=30.0: None)
-    monkeypatch.setattr(server, "_load_cfg", lambda: {})
+    monkeypatch.setattr(server, "_load_cfg", dict)
     submitted: list = []
     monkeypatch.setattr(
         server,
@@ -387,7 +414,7 @@ def test_fresh_marker_schedules_continuation(emits, schedule_env, marker_home):
     assert result is not None
     assert result["attempt"] == 1
     assert session["running"] is True
-    assert session["_auto_continue_attempt"] == 1
+    assert session["_turn_claim"].auto_continue == (1, "fix the flaky test")
     (text, kwargs), = schedule_env
     assert text.startswith("[System note: Your previous turn was interrupted")
     assert "fix the flaky test" in text
@@ -482,8 +509,7 @@ def test_running_session_wins_over_continuation(emits, schedule_env, marker_home
     assert session["_auto_continue_scheduled"] is False
     assert read_turn_marker(marker_home, "session-key") is not None
     # Nothing left behind for the racing user turn to inherit.
-    assert "_auto_continue_attempt" not in session
-    assert "_auto_continue_prompt" not in session
+    assert session.get("_turn_claim") is None
 
 
 def test_double_schedule_is_guarded(emits, schedule_env, marker_home):

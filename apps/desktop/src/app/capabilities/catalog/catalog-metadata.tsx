@@ -6,9 +6,13 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { CheckCircle2 } from '@/lib/icons'
 import { fmtDateTime, relativeTime } from '@/lib/time'
 
 import { type CatalogEntry, catalogLabel } from './catalog-data'
+
+/** Trust tiers read at a glance (same tones as the installed-plugin pill); the rest stay muted. */
+const SOURCE_TONE: Record<string, 'default' | 'success'> = { official: 'default', verified: 'success' }
 
 interface CatalogMetadataProps {
   entry: CatalogEntry
@@ -30,26 +34,92 @@ interface CatalogChip {
   onClick?: () => void
 }
 
-/** Source, version and stars, trailing the author line. */
-export function CatalogHeaderMeta({ entry }: { entry: CatalogEntry }) {
+interface CatalogSourceBadgeProps {
+  source: string
+  label: string
+  /** Makes the badge a filter for its source. */
+  onSource?: (source: string) => void
+  selected?: boolean
+}
+
+export function CatalogSourceBadge({ source, label, onSource, selected }: CatalogSourceBadgeProps) {
+  const content = (
+    <>
+      {source === 'verified' && <CheckCircle2 aria-hidden className="size-3 shrink-0" />}
+      <span className="truncate">{label}</span>
+    </>
+  )
+
   return (
-    <span className="flex min-w-0 shrink-0 items-center gap-1">
-      {entry.source && (
-        <Badge className="max-w-full" size="xs" variant="muted">
-          <span className="truncate">{catalogLabel(entry.source)}</span>
-        </Badge>
+    <Badge asChild={Boolean(onSource)} className="max-w-full" size="xs" variant={SOURCE_TONE[source] ?? 'muted'}>
+      {onSource ? (
+        <button aria-pressed={selected} className="market-tier relative z-10 cursor-pointer" onClick={() => onSource(source)} type="button">
+          {content}
+        </button>
+      ) : (
+        content
       )}
+    </Badge>
+  )
+}
+
+interface CatalogHeaderMetaProps extends Pick<CatalogSourceBadgeProps, 'onSource' | 'selected'> {
+  entry: CatalogEntry
+  /** Drops the Update badge where the surface offers an Update button instead. */
+  hideUpdate?: boolean
+  sourceLabel?: string
+}
+
+/** Source and version, leading the card footer. Stars sit opposite them. */
+export function CatalogHeaderMeta({ entry, hideUpdate, sourceLabel, onSource, selected }: CatalogHeaderMetaProps) {
+  return (
+    <span className="flex min-w-0 items-center justify-start gap-1">
+      {entry.source && (
+        <CatalogSourceBadge
+          label={sourceLabel ?? entry.provider?.label ?? catalogLabel(entry.source)}
+          onSource={onSource}
+          selected={selected}
+          source={entry.source}
+        />
+      )}
+      {entry.updateAvailable && !hideUpdate && <CatalogUpdateBadge />}
       {entry.version && (
         <Badge size="xs" variant="muted">
           v{entry.version}
         </Badge>
       )}
-      {entry.stars !== null && entry.stars > 0 && (
-        <span className="flex shrink-0 items-center gap-0.5 text-[0.65rem] text-(--ui-text-tertiary)">
-          <Codicon name="star-full" size="0.65rem" />
-          {compactNumber(entry.stars)}
-        </span>
-      )}
+    </span>
+  )
+}
+
+function CatalogUpdateBadge() {
+  const { t } = useI18n()
+
+  return (
+    <Badge size="xs" variant="warn">
+      {t.catalog.updateAvailable}
+    </Badge>
+  )
+}
+
+export function CatalogRating({ entry }: { entry: CatalogEntry }) {
+  const { t } = useI18n()
+
+  if ((entry.usage ?? 0) > 0) {
+    return (
+      <span className="flex shrink-0 items-center gap-0.5 text-[0.65rem] text-(--ui-text-tertiary)" title={t.skills.usageCount(entry.usage!)}>
+        <Codicon name="pulse" size="0.65rem" />
+        {compactNumber(entry.usage!)}
+      </span>
+    )
+  }
+
+  if (entry.stars === null || entry.stars <= 0) {return null}
+
+  return (
+    <span className="flex shrink-0 items-center gap-0.5 text-[0.65rem] text-(--ui-text-tertiary)">
+      <Codicon name="star-full" size="0.65rem" />
+      {compactNumber(entry.stars)}
     </span>
   )
 }
@@ -110,7 +180,7 @@ export function CatalogMetadata({ entry, onCategory, onTag, onSearch, onOpen, li
   ]
 
   const commands = (entry.commands ?? []).map(value => `/${value.replace(/^\//, '')}`)
-  const visible = expanded ? secondary : secondary.slice(0, limit ?? 5)
+  const visible = expanded ? secondary : secondary.slice(0, limit ?? 1)
   const remaining = secondary.length - visible.length
 
   const chip = ({ id, label, hint, quiet, onClick }: CatalogChip) => {

@@ -1,13 +1,13 @@
-"""Unit tests for hermes_cli.xai_retirement (May 15, 2026 model retirement)."""
+"""Unit tests for hermes_cli.xai_retirement (xAI model retirements)."""
 from __future__ import annotations
 
+import pytest
 
 import hermes_yaml as yaml
 
 from hermes_cli.xai_retirement import (
     RetirementIssue,
     _RETIRED_MODELS,
-    _looks_like_xai,
     _normalize,
     apply_migration,
     find_retired_xai_refs,
@@ -40,19 +40,12 @@ def _paths(issues):
     return [i.config_path for i in issues]
 
 # ---------------------------------------------------------------------------
-# _normalize / _looks_like_xai
+# _normalize
 # ---------------------------------------------------------------------------
 
 class TestNormalize:
     def test_strips_x_ai_prefix(self):
         assert _normalize("x-ai/grok-4") == "grok-4"
-
-class TestLooksLikeXai:
-
-    def test_non_grok_returns_false(self):
-        assert not _looks_like_xai("gpt-4")
-        assert not _looks_like_xai("claude-sonnet-4-6")
-        assert not _looks_like_xai("openrouter/openai/gpt-4")
 
 # ---------------------------------------------------------------------------
 # find_retired_xai_refs — config scanning
@@ -68,21 +61,37 @@ class TestFindRetiredEdgeCases:
 
     def test_no_xai_models_no_issues(self):
         cfg = {
-            "principal": {"provider": "openai", "model": "gpt-4o"},
+            "model": {"provider": "openai", "default": "gpt-4o"},
             "auxiliary": {"vision": {"model": "claude-sonnet-4-6"}},
             "delegation": {"model": "openai/o3"},
         }
         assert find_retired_xai_refs(cfg) == []
 
 class TestFindRetiredPerSlot:
-    def test_principal_retired(self):
-        cfg = {"principal": {"model": "grok-code-fast-1"}}
-        issues = find_retired_xai_refs(cfg)
-        assert len(issues) == 1
-        assert issues[0].config_path == "principal.model"
-        assert issues[0].current_model == "grok-code-fast-1"
-        assert issues[0].replacement == "grok-4.3"
-        assert issues[0].reasoning_effort is None
+    @pytest.mark.parametrize("main_model, path", [
+        ({"provider": "xai", "default": "grok-3"}, "model.default"),
+        ({"provider": "xai", "model": "grok-3"}, "model.model"),  # alias read when default unset
+        ({"provider": "xai", "default": "grok-3", "model": "grok-4.3"}, "model.default"),
+        ({"provider": "x.ai", "default": "grok-3"}, "model.default"),  # provider alias
+        ({"provider": "grok-oauth", "default": "grok-3"}, "model.default"),  # xAI OAuth route
+        ({"provider": "grok", "default": "grok-3", "_providers": {"grok": {"base_url": "http://localhost:8000/v1"}}},
+         None),  # user-defined endpoint owns the name
+        ({"provider": "xai", "default": "grok-3", "_providers": {"xai": {"base_url": "https://api.x.ai/v1"}}},
+         "model.default"),  # user entry that is xAI itself
+        ({"provider": "grok", "default": "grok-3", "_providers": {"xai": {"base_url": "https://relay.example/v1"}}},
+         "model.default"),  # runtime looks up only the written name: `grok` still goes to api.x.ai
+        ({"provider": "custom", "base_url": "http://localhost:8000/v1", "default": "grok-3"}, None),  # served elsewhere
+        ({"default": "grok-3"}, None),  # no xAI provider named: may be served by another route
+        ({"default": "grok-4.3", "model": "grok-3"}, None),  # inactive alias: runtime never reads it
+        ("xai/grok-3", "model"),  # bare root string
+    ])
+    def test_main_model_scanned_at_the_slot_runtime_reads(self, main_model, path):
+        """The main model lives where runtime_provider._get_model_config reads it."""
+        cfg: dict = {"model": main_model}
+        if isinstance(main_model, dict) and "_providers" in main_model:
+            main_model = dict(main_model)
+            cfg = {"providers": main_model.pop("_providers"), "model": main_model}
+        assert _paths(find_retired_xai_refs(cfg)) == ([path] if path else [])
 
 # ---------------------------------------------------------------------------
 # Migration semantics
@@ -94,6 +103,18 @@ class TestMigrationSemantics:
         cfg = {"plugins": {"image_gen": {"xai": {"model": "grok-imagine-image-pro"}}}}
         issue = find_retired_xai_refs(cfg)[0]
         assert issue.replacement == "grok-imagine-image-quality"
+
+    def test_image_gen_keys_the_picker_and_plugin_use_are_scanned(self):
+        """``hermes tools`` writes ``image_gen.model``; the plugin also reads ``image_gen.xai.model``."""
+        picked = {"image_gen": {"provider": "xai", "model": "grok-imagine-image-quality"}}
+        nested = {"image_gen": {"provider": "xai", "xai": {"model": "grok-imagine-image-pro"}}}
+        other = {"image_gen": {"provider": "fal", "model": "grok-imagine-image-quality"}}
+        assert [i.config_path for i in find_retired_xai_refs(picked)] == ["image_gen.model"]
+        assert [i.config_path for i in find_retired_xai_refs(nested)] == ["image_gen.xai.model"]
+        assert find_retired_xai_refs(other) == []
+        assert {i.replacement for i in find_retired_xai_refs(picked) + find_retired_xai_refs(nested)} == {"grok-imagine-image-2.0"}
+        spaced = {"image_gen": {"provider": " xai ", "model": "grok-imagine-image-quality"}}
+        assert [i.config_path for i in find_retired_xai_refs(spaced)] == ["image_gen.model"]
 
     def test_all_retired_have_replacement(self):
         for name, entry in _RETIRED_MODELS.items():

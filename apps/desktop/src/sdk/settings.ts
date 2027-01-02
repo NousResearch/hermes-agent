@@ -1,19 +1,23 @@
 import type { ReadableAtom } from 'nanostores'
 
 import { $backdrop, setBackdrop } from '@/store/backdrop'
+import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, type ChatTextScale, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
+import { $turnWorkFold, setTurnWorkFold } from '@/store/turn-work-fold'
 
 export interface DesktopSettingValues {
   'backdrop.v1': boolean
+  chatTextScale: ChatTextScale
   'composerPopout.gesturesEnabled': boolean
   'intro-splash.v1': boolean
   'reasoning.collapsedByDefault': boolean
   sessionListDensity: SessionListDensity
   tabStripDefault: TabStripDefault
+  'turnWorkFold.v1': boolean
 }
 
 export type DesktopSettingKey = keyof DesktopSettingValues
@@ -38,6 +42,11 @@ const bindSetting = <T>(
 
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
 
+// Exact presets only: the store snaps an off-preset number to the default,
+// which would turn a plugin's typo into a silent reset of the user's size.
+const isChatTextScale = (value: unknown): value is ChatTextScale =>
+  CHAT_TEXT_SCALE_PRESETS.some(preset => preset === value)
+
 const isSessionListDensity = (value: unknown): value is SessionListDensity =>
   value === 'compact' || value === 'comfortable' || value === 'detailed'
 
@@ -46,6 +55,7 @@ const isTabStripDefault = (value: unknown): value is TabStripDefault =>
 
 const settingBindings = {
   'backdrop.v1': bindSetting($backdrop, setBackdrop, isBoolean),
+  chatTextScale: bindSetting($chatTextScale, setChatTextScale, isChatTextScale),
   'composerPopout.gesturesEnabled': bindSetting(
     $composerPopoutGesturesEnabled,
     setComposerPopoutGesturesEnabled,
@@ -54,7 +64,8 @@ const settingBindings = {
   'intro-splash.v1': bindSetting($introSplash, setIntroSplash, isBoolean),
   'reasoning.collapsedByDefault': bindSetting($reasoningCollapsedByDefault, setReasoningCollapsedByDefault, isBoolean),
   sessionListDensity: bindSetting($sessionListDensity, setSessionListDensity, isSessionListDensity),
-  tabStripDefault: bindSetting($tabStripDefault, setTabStripDefault, isTabStripDefault)
+  tabStripDefault: bindSetting($tabStripDefault, setTabStripDefault, isTabStripDefault),
+  'turnWorkFold.v1': bindSetting($turnWorkFold, setTurnWorkFold, isBoolean)
 } satisfies { [Key in DesktopSettingKey]: SettingBinding<DesktopSettingValues[Key]> }
 
 const bindingsByKey = settingBindings as unknown as Record<string, SettingBinding<unknown>>

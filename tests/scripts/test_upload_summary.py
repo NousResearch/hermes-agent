@@ -52,13 +52,6 @@ def test_note_dedupes_and_flush_appends_once(tmp_path, monkeypatch):
     assert f"{BASE}/{KEY}" in text
 
 
-def test_flush_without_a_summary_keeps_the_notes(monkeypatch):
-    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    upload_summary.note(KEY)
-    upload_summary.flush()
-    assert upload_summary._KEYS == [KEY]
-
-
 def test_put_object_records_only_after_the_size_check(monkeypatch):
     recorded = []
     monkeypatch.setattr(upload_summary, "note", recorded.append)

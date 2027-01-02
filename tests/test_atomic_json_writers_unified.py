@@ -24,9 +24,9 @@ def _leftovers(directory: Path, keep: str) -> list[str]:
 
 @pytest.fixture
 def broken_replace(monkeypatch):
-    import utils
+    import utils.files
 
-    monkeypatch.setattr(utils, "atomic_replace", _failing_replace)
+    monkeypatch.setattr(utils.files, "atomic_replace", _failing_replace)
 
 
 def test_sessions_json_failed_replace_keeps_old_bytes_and_no_temp(tmp_path, monkeypatch, broken_replace):
@@ -119,7 +119,7 @@ def test_mkstemp_heritage_writers_keep_new_files_owner_only(tmp_path):
     import os
     import stat
 
-    from tools.bot_relay import _atomic_write_json
+    from bots.relay import _atomic_write_json
     from tui_gateway.turn_marker import _store
 
     old_umask = os.umask(0o022)

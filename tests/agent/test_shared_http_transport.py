@@ -6,8 +6,10 @@ shared underneath is the connection pool + SSL context, so a fan-out of N
 children no longer holds N TLS socket sets to the same provider.
 """
 
+import gc
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import certifi
@@ -214,3 +216,30 @@ def test_nous_inference_through_a_proxy_keeps_the_20s_reap(no_proxy_env, monkeyp
             asyncio.run(client.aclose())
         else:
             client.close()
+
+
+def test_collecting_a_half_read_reply_under_the_pool_lock_never_hangs_the_pool(local_server):
+    """httpcore allocates while it holds the pool's lock, so a collection can free an abandoned reply there.
+    Closing that reply on the spot waited for the same lock and hung every later request (#181644)."""
+    client = httpx.Client(transport=process_bootstrap._shared_transport_cls()(httpx.HTTPTransport()))
+    response = client.send(client.build_request("GET", local_server + "/x"), stream=True)
+    chunks = response.iter_raw()
+    next(chunks)
+    cycle = [response, chunks]
+    cycle.append(cycle)
+    pool = client._transport._pool
+    del response, chunks, cycle
+    collected = threading.Event()
+
+    def collect_under_the_lock():
+        with pool._optional_thread_lock:
+            gc.collect()
+        collected.set()
+
+    threading.Thread(target=collect_under_the_lock, daemon=True).start()
+    assert collected.wait(10), "the collector waited for the pool lock its own thread holds"
+    deadline = time.monotonic() + 10
+    while pool._requests and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not pool._requests, "the abandoned reply kept its place in the pool"
+    assert client.get(local_server + "/y").status_code == 200

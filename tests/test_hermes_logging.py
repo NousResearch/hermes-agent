@@ -926,6 +926,26 @@ def test_bounded_log_queue_never_evicts_the_listener_sentinel():
     assert list(queue.queue)[1:] == ["record-6", "record-7"]
 
 
+def test_bounded_log_queue_survives_a_finalizer_that_logs_when_a_record_is_dropped():
+    """Freeing a dropped record can run a finalizer that logs: waiting for the queue's own lock there froze
+    every thread that logged afterwards (#181644)."""
+    log_queue = hermes_logging._BoundedLogQueue(maxsize=1)
+    done = threading.Event()
+
+    class LogsWhenFreed:
+        def __del__(self):
+            log_queue.put_nowait("from the finalizer")
+
+    def fill():
+        log_queue.put_nowait(LogsWhenFreed())
+        log_queue.put_nowait("new")
+        done.set()
+
+    threading.Thread(target=fill, daemon=True).start()
+    assert done.wait(10), "the producer waited for the queue lock it already holds"
+    assert log_queue.get_nowait() == "from the finalizer"
+
+
 def test_bounded_log_queue_stop_joins_after_the_sentinel_lands_on_a_full_queue():
     """The regression the queue exists for: the sentinel is enqueued on a full queue and a storm
     follows it, as when logs keep arriving while shutdown starts. A real ``QueueListener`` must read

@@ -50,6 +50,7 @@ DEFAULT_LOOP_WATCHDOG_MAX_STRIKES = 3
 # _FIRE_SAMPLE_BUDGET_S so a stalled procfs read still leaves time for the dump and stamp (#148527).
 _FIRE_FORENSICS_BUDGET_S = 5.0
 _FIRE_SAMPLE_BUDGET_S = 2.0
+_FIRE_LOG_BUDGET_S = 1.0  # the kill line: a wedged log handler still leaves time for the dump
 _DECISION_LOCK_S = 0.1  # commit-vs-stand-down lock: held only for a flag check
 # Bound on the pre-``os._exit`` drain of the async file-log queue (both watchdogs).
 _LOG_DRAIN_S = 1.0
@@ -169,13 +170,18 @@ def _run_liveness_forensics(stop_event: threading.Event, *, strikes: int, exit_c
     decided = threading.Lock()  # commit vs stand-down: exactly one wins; no I/O while held
     committed = False
 
-    def work() -> None:
-        nonlocal committed
+    def log_kill_line() -> None:
         with contextlib.suppress(Exception):
             logger.critical(
                 "Gateway event loop missed %d consecutive liveness probes; dumping all thread "
                 "stacks and exiting with code %d so the service supervisor can restart it.",
                 strikes, exit_code)
+
+    def work() -> None:
+        nonlocal committed
+        # Bounded apart from the rest: a lock the log handlers need can be what froze the loop, and
+        # then only the stacks below name it (#181644).
+        _run_bounded_worker(log_kill_line, "gateway-liveness-kill-line", _FIRE_LOG_BUDGET_S)
         memory = _sample_fire_memory()  # bounded, never raises; {} when sampling failed or stalled
         # File + stderr: a console-less launcher (Windows .vbs login item) discards stderr, so a
         # liveness death used to leave no stack anywhere (#120356, #91097).

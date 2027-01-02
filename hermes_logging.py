@@ -874,10 +874,21 @@ class _BoundedLogQueue(queue.Queue):
     storm then costs the stalest lines instead of the caller's thread. The listener's
     shutdown sentinel is exempt: it is never evicted, and a full queue still accepts it,
     because dropping it would turn ``QueueListener.stop()``'s join into a hung shutdown.
+
+    A finalizer may log while its own thread is inside this queue, so the lock is re-entrant and
+    a discarded record is freed only after the lock is released (#181644).
     """
+
+    def __init__(self, maxsize: int = 0) -> None:
+        super().__init__(maxsize)
+        self.mutex = threading.RLock()  # ty: ignore[invalid-assignment]  # Queue only acquires and releases it
+        self.not_empty = threading.Condition(self.mutex)
+        self.not_full = threading.Condition(self.mutex)
+        self.all_tasks_done = threading.Condition(self.mutex)
 
     def put_nowait(self, item) -> None:
         dropped = False
+        evicted: list = []  # outlives the ``with``: freeing a record can run a finalizer that logs
         with self.mutex:
             if item is _LISTENER_SENTINEL:
                 # Every enqueue of the sentinel must land: ``stop()`` blocks on this queue's
@@ -889,7 +900,7 @@ class _BoundedLogQueue(queue.Queue):
             enqueued = True
             if self.maxsize > 0 and self._qsize() >= self.maxsize:
                 dropped = True
-                enqueued = self._drop_oldest_record_locked()
+                enqueued = self._drop_oldest_record_locked(evicted)
             if enqueued:
                 self._put(item)
                 if not dropped:
@@ -901,8 +912,8 @@ class _BoundedLogQueue(queue.Queue):
             # Outside ``self.mutex``: the counter's lock must never invert against the queue's.
             _note_dropped_log_record()
 
-    def _drop_oldest_record_locked(self) -> bool:
-        """Evict the stalest queued record (``self.mutex`` held); ``False`` if all are sentinels.
+    def _drop_oldest_record_locked(self, evicted: list) -> bool:
+        """Move the stalest queued record to ``evicted`` (``self.mutex`` held); ``False`` if all are sentinels.
 
         Callers then drop the arriving record instead: a sentinel is never displaced.
         """
@@ -911,7 +922,7 @@ class _BoundedLogQueue(queue.Queue):
                 continue
             if index:
                 self.queue.rotate(-index)
-            self.queue.popleft()
+            evicted.append(self.queue.popleft())
             if index:
                 self.queue.rotate(index)
             return True

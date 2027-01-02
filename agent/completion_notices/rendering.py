@@ -406,6 +406,8 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
         else:
             lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
         lines += _missed_steer_lines(r)
+        if r.get("shared_folder"):  # worktree isolation is on, but did not apply
+            lines.append(r["shared_folder"])
         if r_status not in _DONE:
             lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
         if r.get("live_transcript"):

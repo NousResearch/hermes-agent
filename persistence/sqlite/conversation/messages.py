@@ -795,6 +795,14 @@ class SQLiteMessageRepository:
         return MessageStorageState(session_id=SessionId(row["session_id"]),
                                    visibility=_visibility(row["active"], row["compacted"]), superseded=bool(row["superseded"]))
 
+    def has_recent_rewound_row(self, session_id: SessionId, *, rows: int) -> bool:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            row = holder._read_one(
+                "SELECT EXISTS (SELECT 1 FROM (SELECT active, compacted FROM messages WHERE session_id = ?"
+                " ORDER BY id DESC LIMIT ?) WHERE active = 0 AND compacted = 0)", (session_id, rows))
+        return bool(row and row[0])
+
     def latest_row_id(self, session_id: SessionId, *, role: str = "user", offset: int = 0,
                       require_text: bool = True) -> Optional[MessageId]:
         holder = self._store.holder()

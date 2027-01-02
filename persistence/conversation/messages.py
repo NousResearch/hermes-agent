@@ -1410,6 +1410,10 @@ class MessageRepository(Protocol):
         """The owning session, visibility and ``superseded`` flag of the row ``message_id`` names in the scope, or ``None``."""
         ...
 
+    def has_recent_rewound_row(self, session_id: SessionId, *, rows: int) -> bool:
+        """Whether one of the session's newest ``rows`` stored rows was rewound (neither active nor compaction-archived). Reads no content."""
+        ...
+
     def latest_row_id(self, session_id: SessionId, *, role: str = "user", offset: int = 0, require_text: bool = True) -> Optional[MessageId]:
         """The id of the newest active row of ``role``, ``offset`` rows back, skipping rows without text when ``require_text``; ``None`` when there is none or ``role`` is not ``user``/``assistant`` or ``offset`` is negative."""
         ...

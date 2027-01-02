@@ -927,8 +927,6 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # surface — no-op unless this is the install's very first message ever.
     _stage_first_contact_onboarding_note(session, agent, not st.history)
     _stage_onboarding_turn_note(sid, agent, not st.history)
-    if not images:  # an image turn has no sidecar: its notes become part of the stored message
-        _stage_retried_attempt_note(session, agent, text)
     cwd = _session_cwd(session)
     _register_session_cwd(session)
     cols = session.get("cols", 80)
@@ -951,6 +949,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
                 "error", sid, {"message": "\n".join(ctx.warnings) or "Context injection refused."})
             return None
         prompt = ctx.message
+    if not images:  # an image turn has no sidecar: its notes become part of the stored message
+        _stage_retried_attempt_note(session, agent, prompt)  # the stored form, @ references expanded
     st.prompt_text = prompt if isinstance(prompt, str) else ""
     run_message: Any = _route_turn_images(agent, prompt, images) if images else prompt
     from agent.notification_presentation import event_presentation_muted

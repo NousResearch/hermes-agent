@@ -8,16 +8,20 @@ sidecar like the other per-turn notes: later turns replay the same bytes and no 
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any
 
+from agent.compaction.stubs import _unwrapped
+from agent.display import _detect_tool_failure
 from agent.subagents.effect_fence import READ_ONLY_TOOLS
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 from session_rules.tool_outcomes import is_unfinished_tool_result
 from session_rules.turns import (
-    FAILED_TURN_DISPLAY_KIND, coalesce_tool_call_id, is_compaction_summary_message, retryable_user_text,
+    FAILED_TURN_DISPLAY_KIND, is_compaction_summary_message, retryable_user_text,
     tool_call_id_variants, tool_result_id_variants, typed_prompt_content, user_originated_turn_view,
 )
 
@@ -26,8 +30,11 @@ logger = logging.getLogger(__name__)
 _MAX_CALLS = 12
 _VALUE_CHARS = 100
 _ARGS_CHARS = 240
-# A cut turn is followed by at most a kept compaction handoff and the re-sent turn's own row.
-_PEEK_ROWS = 4
+# A cut turn is followed by at most a kept compaction handoff, the re-sent turn's own row and a few
+# rows that are no turn (a model or personality switch, session bookkeeping).
+_PEEK_ROWS = 12
+_SWITCH_KINDS = ("model_switch", "personality_switch")
+_SENDER_LABEL = re.compile(r"\[[^\]\n]+\] ")
 _UNKNOWN = "no result recorded, outcome unknown"
 _HEADER = (
     "[Hermes note, not written by the user: an earlier attempt at this same request failed before it was "
@@ -51,15 +58,26 @@ def _arguments(raw: Any) -> str:
     return _cut(" ".join(text.split()), _ARGS_CHARS)
 
 
-def _outcome(result: dict[str, Any] | None) -> str:
+def _outcome(name: str, result: dict[str, Any] | None) -> str:
+    """How the call ended. ``finished`` tells the model not to do it again, so a failure must never read so."""
     if result is None or is_unfinished_tool_result(result):
         return _UNKNOWN
-    try:
-        envelope = json.loads(result.get("content") or "")
-    except (TypeError, ValueError):
-        return "finished"
-    failed = isinstance(envelope, dict) and (envelope.get("error") or envelope.get("exit_code") not in (0, None))
-    return "returned an error" if failed else "finished"
+    content = result.get("content")
+    text = _unwrapped(content).lstrip() if isinstance(content, str) else ""
+    envelope: Any = None
+    if text.startswith("{"):
+        try:
+            envelope, _ = json.JSONDecoder().raw_decode(text)  # the executor may append a hint after the object
+        except ValueError:
+            return _UNKNOWN
+    if text.startswith("Error executing tool") or _detect_tool_failure(name, envelope or text)[0]:
+        return "returned an error"
+    if isinstance(envelope, dict):
+        if envelope.get("error") or envelope.get("exit_code") not in (0, None):
+            return "returned an error"
+        if name == "terminal" and envelope.get("session_id"):
+            return f"started in the background as {envelope['session_id']}, may still be running"
+    return "finished"
 
 
 def _user_text(row: dict[str, Any]) -> str | None:
@@ -77,21 +95,25 @@ def _failed_attempts(rows: Sequence[dict[str, Any]], text: str) -> list[dict[str
     """The cut rows of the newest attempts at *text*, oldest first: each ended in the failed-turn row, and
     nothing else came between them or after the last one."""
     # Cutting a turn that shares its row with a compaction summary keeps the summary, as a row of its own.
-    rows = [row for row in rows
-            if not (row["active"] and is_compaction_summary_message(row) and _user_text(row) is None)]
+    rows = [row for row in rows if not (row["active"] and (
+        row["role"] == "session_meta" or row.get("display_kind") in _SWITCH_KINDS
+        or (is_compaction_summary_message(row) and _user_text(row) is None)))]
     end = len(rows)
     while end and rows[end - 1]["active"] and _user_text(rows[end - 1]) == text:
         end -= 1
     start = cursor = end
     for index in range(end - 1, -1, -1):
-        if rows[index]["active"]:
+        if rows[index]["active"] or rows[index]["compacted"]:  # archived by a compaction, not cut
             break
         asked = _user_text(rows[index])
         if asked is None:
             continue
-        if asked != text or rows[cursor - 1].get("display_kind") != FAILED_TURN_DISPLAY_KIND:
+        # A shared chat puts the sender's label in front of a re-sent text once more, each time.
+        labelled = text.endswith(asked) and _SENDER_LABEL.fullmatch(text[:-len(asked)]) if asked else False
+        if not (asked == text or labelled) or rows[cursor - 1].get("display_kind") != FAILED_TURN_DISPLAY_KIND:
             break
         start = cursor = index
+        text = asked
     return rows[start:end]
 
 
@@ -99,18 +121,19 @@ def retried_attempt_note(rows: Sequence[dict[str, Any]], text: str) -> str:
     """The note for a turn that asks *text*, from the session's stored rows (rewound ones included, oldest
     first); ``""`` unless *text* re-sends a turn that was cut after it failed with tool calls."""
     attempt = _failed_attempts(rows, text.strip())
-    results = [(tool_result_id_variants(row.get("tool_call_id")), row) for row in attempt if row["role"] == "tool"]
-    calls: dict[str, tuple[bool, str]] = {}
-    for row in attempt:
+    calls: dict[tuple[int, int], tuple[bool, str]] = {}
+    for index, row in enumerate(attempt):
         for position, call in enumerate(row.get("tool_calls") or ()):
+            # A provider can use the same call id in every reply: the result is the one before the next reply.
+            replies = itertools.takewhile(lambda later: later["role"] == "tool", attempt[index + 1:])
             ids = tool_call_id_variants(call)
-            result = next((stored for variants, stored in results if variants & ids), None)
+            result = next((stored for stored in replies if tool_result_id_variants(stored.get("tool_call_id")) & ids), None)
             if result is not None and result.get("effect_disposition") == "none":
                 continue  # blocked or skipped: it never ran
             function = call.get("function") or {}
             name = str(function.get("name") or "(unnamed tool)")
-            line = f"- {name} {_arguments(function.get('arguments'))}: {_outcome(result)}"
-            calls[coalesce_tool_call_id(call) or f"{row['id']}:{position}"] = (name in READ_ONLY_TOOLS, line)
+            line = f"- {name} {_arguments(function.get('arguments'))}: {_outcome(name, result)}"
+            calls[index, position] = (name in READ_ONLY_TOOLS, line)
     if not calls:
         return ""
     # Past the limit, calls that only read give way first: a sent message must not be the one left out.
@@ -127,14 +150,11 @@ def read_retried_attempt_note(store: Any, session_id: str, text: Any) -> str:
     if not isinstance(text, str) or not text.strip() or not session_id:
         return ""
 
-    def read(limit: int | None) -> list[dict[str, Any]]:
-        request = TranscriptRead(view=TranscriptView.ALL, limit=limit, latest=limit is not None)
-        return [row.as_wire_row() for row in store.messages.read_transcript(session_id, request)]
-
     try:
-        if all(row["active"] for row in read(_PEEK_ROWS)):
+        if not store.messages.has_recent_rewound_row(session_id, rows=_PEEK_ROWS):
             return ""
-        return retried_attempt_note(read(None), text)
+        rows = store.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ALL))
+        return retried_attempt_note([row.as_wire_row() for row in rows], text)
     except Exception:  # health: allow BLE001 -- see docstring
         logger.warning("Could not read what a retried turn of %s already ran", session_id, exc_info=True)
         return ""

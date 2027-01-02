@@ -786,6 +786,18 @@ def test_latest_row_id_ignores_inactive_rows(backend, scope_a):
     assert repo.latest_row_id(SESSION, role="user") == ids[0]
 
 
+def test_has_recent_rewound_row_sees_only_a_cut_near_the_end(backend, scope_a):
+    repo = backend.open(scope_a).messages
+    ids = seed_turns(repo, turns=2)
+    # CONTRACT: live rows never count.
+    assert repo.has_recent_rewound_row(SESSION, rows=12) is False
+    rewind_from(repo, SESSION, ids[2])
+    assert repo.has_recent_rewound_row(SESSION, rows=12) is True
+    # CONTRACT: only the newest ``rows`` rows are looked at; a cut further back reads False.
+    repo.append(SESSION, msg("next", i=40))
+    assert repo.has_recent_rewound_row(SESSION, rows=1) is False
+
+
 def test_latest_row_id_out_of_range_arguments_read_none(backend, scope_a):
     repo = backend.open(scope_a).messages
     seed_turns(repo, turns=1)

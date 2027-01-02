@@ -444,6 +444,11 @@ class MessageReadsMixin(MessageBase):
                                            superseded=transcript.superseded(row))
         return None
 
+    def has_recent_rewound_row(self, session_id: SessionId, *, rows: int) -> bool:
+        transcript = self._transcript(self._backend.scope, session_id)
+        newest = [] if transcript is None else sorted(transcript.rows, key=lambda row: row.id)[-rows:]
+        return any(row.visibility is RowVisibility.REWOUND for row in newest)
+
     def latest_row_id(self, session_id: SessionId, *, role: str = "user", offset: int = 0,
                       require_text: bool = True) -> Optional[MessageId]:
         scope = self._backend.scope

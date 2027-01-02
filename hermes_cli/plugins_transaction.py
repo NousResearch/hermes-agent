@@ -93,7 +93,8 @@ def _refresh_declared_dependencies(
     New Python requirements install packages into the shared environment: install and
     reinstall prompt for that, so an update prompts too, and an unattended one (dashboard,
     ``plugins.auto_apply`` from the gateway) is REFUSED rather than consented on the user's
-    behalf. *assume_deps_consent* (used by active ``tier: official`` catalog re-pins) skips that
+    behalf. *assume_deps_consent* (used by re-pins of active ``tier: official`` catalog installs, and of
+    active installs whose entry has ``reviewed_auto_apply`` for the new pin) skips that
     refusal/prompt only when the plugin is already active; disabled or inactive installs and an
     inactive plugin turning itself on (for example via ``kind: model-provider``) still require
     consent. Publication replaces
@@ -160,7 +161,8 @@ def update_plugin(
 
     *interactive*: a terminal user is present to consent to newly declared dependencies;
     the dashboard and the gateway's auto-apply pass False and get a refusal instead unless
-    *assume_deps_consent* is True for an already-active plugin (active ``tier: official`` catalog re-pins).
+    *assume_deps_consent* is True for an already-active plugin (catalog re-pins that are ``tier: official``
+    or carry ``reviewed_auto_apply`` for the new pin).
     Every update is scanned: *force* accepts a caution verdict (the user already saw it), and
     *scan_decision_cb(result)* may accept one by asking; a dangerous verdict always blocks.
     *carry_user_files(staged)* may merge user-owned state into the staged tree before

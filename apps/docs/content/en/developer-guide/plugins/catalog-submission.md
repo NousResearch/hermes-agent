@@ -101,6 +101,16 @@ the same file. The README at the pinned commit renders there by default, and
 4. **SHA bumps are new PRs.** Updating an entry's pin is a new PR whose diff
    (old SHA → new SHA) is re-reviewed like any other change — reviewers are
    expected to look at the upstream commit range being adopted.
+   A re-pin that adds tools, hooks, dependencies or other surface waits for
+   each user's consent. For one that should not wait (a security bump, say), a
+   maintainer who read the range can set `reviewed_auto_apply` on a `verified`
+   or `community` entry: `sha` (the entry's own new `sha`) and a one-line
+   `reason`. Installs where the plugin is already active then take exactly
+   that pin without the new-surface and Python-dependency prompts; every other
+   update check still applies. The field is maintainer-only: authors do not
+   add it, and a PR that leaves an entry carrying it with any change beyond
+   display-only keys needs the same named approval as a trusted tier. The next
+   bump drops it, or a maintainer reviews that pin too.
 5. **Owner-or-major-contributor submissions, or a maintainer-curated sweep.**
    An entry may be submitted by the plugin repository's owner or a major
    contributor to it; drive-by submissions of third-party repos are declined.

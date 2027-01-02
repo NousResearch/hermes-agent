@@ -30,6 +30,16 @@ meaningful:
 4. **SHA bumps are new PRs.** Updating an entry's pin is a new PR whose diff
    (old SHA → new SHA) is re-reviewed like any other change — reviewers are
    expected to look at the upstream commit range being adopted.
+   A re-pin that adds tools, hooks, dependencies or other surface waits for
+   each user's consent. For one that should not wait (a security bump, say), a
+   maintainer who read the range can set `reviewed_auto_apply` on a `verified`
+   or `community` entry: `sha` (the entry's own new `sha`) and a one-line
+   `reason`. Installs where the plugin is already active then take exactly
+   that pin without the new-surface and Python-dependency prompts; every other
+   update check still applies. The field is maintainer-only: authors do not
+   add it, and a PR that leaves an entry carrying it with any change beyond
+   display-only keys needs the same named approval as a trusted tier. The next
+   bump drops it, or a maintainer reviews that pin too.
 5. **Owner-or-major-contributor submissions, or a maintainer-curated sweep.**
    An entry may be submitted by the plugin repository's owner or a major
    contributor to it; drive-by submissions of third-party repos are declined.
@@ -258,6 +268,9 @@ onboarding: false           # optional; offered on the Desktop onboarding card (
 default: false              # optional; installed and enabled once in every home (official or verified entries only)
 known_issues: []            # optional strings shown at the install prompt; informational, never blocks
 reviewed_scan_findings: []  # maintainers only (rule 7): [{pattern_id, file, lines, reason}] reviewed at this sha
+# reviewed_auto_apply:      # maintainers only (rule 4), verified or community entries; omit otherwise
+#   sha: "<the entry's sha>"
+#   reason: "One-line reason"
 capabilities:
   provides_tools: []
   provides_hooks: []
@@ -277,9 +290,9 @@ deletes such an entry, renames its file, changes its `name`, `repo` or `subdir`,
 sets or changes `default` (`true` or a version spec), changes `platforms`,
 `requires_hermes` or `category` on an entry with `default` on, takes a plugin off
 `removed.yaml`, touches a catalog YAML file whose path is not all lower case, or
-leaves an entry carrying `reviewed_scan_findings` with any change beyond its
-display-only keys (`description`, `title`, `category`, `docs_url`, `image`,
-`screenshots`, `readme`, `known_issues`), until @teknium1 or
+leaves an entry carrying `reviewed_scan_findings` or `reviewed_auto_apply` with
+any change beyond its display-only keys (`description`, `title`, `category`,
+`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or
 @unsupportedpastels approves it. Installs follow an entry by its name, so giving up
 a trusted name is reviewed like granting one. Pin bumps of an entry already at its
 tier, dropping a `default`, deleting, renaming or otherwise editing a `community`

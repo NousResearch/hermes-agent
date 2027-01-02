@@ -14,7 +14,8 @@ or touches a catalog YAML file whose path is not all lower case (a checkout that
 for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
 that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
 list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
-named approver makes it. Pin bumps and other edits of an
+named approver makes it. ``reviewed_auto_apply`` (active installs take this pin without a consent prompt)
+is gated the same way, whatever its value; dropping either field is not. Pin bumps and other edits of an
 entry already at its tier, dropping a ``default``, and deleting, renaming or otherwise editing a
 ``community`` entry do not, nor does adding a ``removed.yaml`` row or spelling a listed repo another way.
 A rename counts as a deleted entry and a new one, whatever its content. An entry or a ``removed.yaml``
@@ -207,6 +208,9 @@ def _grant(old: dict | str | None, new: dict | str | None) -> str | None:
             return "default entry changes platforms, requires_hermes or category"
     if new.get("reviewed_scan_findings") and _beyond_display(before, new):
         return "reviewed_scan_findings applied at this pin"
+    # Any value but null counts, falsy ones too: the validator rejects a malformed one, this gate never waves it by.
+    if new.get("reviewed_auto_apply") is not None and _beyond_display(before, new):
+        return "reviewed_auto_apply applied at this pin"
     return None
 
 
@@ -346,7 +350,7 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
         print(f"{judged[0]['head']['sha']} trusted tier: {line}")
     if not gated:
         return "success", ("No catalog change needs a named approval (tier, source, deletion, rename, default, "
-                           "removed.yaml, reviewed findings, path case)")
+                           "removed.yaml, reviewed findings/auto-apply, path case)")
     approvers = sorted({name for pr in judged for name in
                         approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
                                     pr["head"]["sha"])})

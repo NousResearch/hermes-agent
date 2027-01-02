@@ -793,12 +793,13 @@ def repin_catalog_plugin(
     the stale directory.
 
     A pin that widens the plugin (new tools, hooks, Python deps, host capabilities or a Desktop half)
-    is a new grant unless the install is an already-active ``tier: official`` entry (disabled or
-    inactive official installs, like non-official tiers, still require consent).
+    is a new grant unless the install is already active and its entry is ``tier: official`` or carries a
+    maintainer's ``reviewed_auto_apply`` for exactly this pin (disabled or inactive installs, and every
+    other ``verified`` or ``community`` pin, still require consent).
     ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
-    :class:`RepinConsentRequired` with the installed tree untouched. Only active ``tier: official``
-    catalog installs (tier checked against the resolved catalog entry, never a repo file or cached
-    install tier; active state via :func:`pm.workspace.staged_plugin_active`) skip that widening
+    :class:`RepinConsentRequired` with the installed tree untouched. Only those active
+    catalog installs (tier and review read from the resolved catalog entry, never a repo file or cached
+    install record; active state via :func:`pm.workspace.staged_plugin_active`) skip that widening
     prompt and new Python-dependency consent, while keeping ``dangerous`` scan blocking, the kill
     list, ``requires_hermes``, :func:`stale_catalog_pin`, inactive-to-``model-provider`` activation
     checks, and the separate host-capability grant store. The gate runs on the update transaction's
@@ -842,7 +843,9 @@ def repin_catalog_plugin(
         except Exception as exc:  # health: allow BLE001 -- mirrors update_plugin's boundary before staging
             raise PluginOperationError(f"Plugin '{target.name}' update was not published: {exc}") from exc
 
-    official_active = entry.tier == "official" and _is_installed_active()
+    reviewed_pin_active = (entry.tier != "official" and entry.reviewed_auto_apply is not None
+                           and entry.reviewed_auto_apply.sha == entry.sha)
+    skip_repin_consent = (entry.tier == "official" or reviewed_pin_active) and _is_installed_active()
     local, modified = _local_changes(target)
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
     installed_surface = plugin_surface(_read_manifest(target), target)
@@ -853,13 +856,17 @@ def repin_catalog_plugin(
     def _consent_gate(manifest: dict, tree: Path) -> None:
         # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
         # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
-        # Active official catalog pins are Nous-maintained and reviewed in hermes-agent, so widening
-        # skips the prompt while tracked local-file backup still runs; recheck installed activity so
-        # a concurrent disable during clone (like disabled or inactive installs) still requires consent.
-        if not (official_active and _is_installed_active()):
+        # Active official pins are Nous-maintained and reviewed in hermes-agent, and a maintainer reviewed
+        # a ``reviewed_auto_apply`` pin for this, so widening skips the prompt while tracked local-file
+        # backup still runs; recheck installed activity so a concurrent disable during clone (like
+        # disabled or inactive installs) still requires consent.
+        if not (skip_repin_consent and _is_installed_active()):
             delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
             if delta and not (consent_cb is not None and consent_cb(delta)):
                 raise RepinConsentRequired(catalog_name, entry.sha, delta)
+        elif reviewed_pin_active and entry.reviewed_auto_apply is not None:
+            logger.info("Plugin catalog: re-pinning %s to %s without a consent prompt; reviewed_auto_apply: %s",
+                        catalog_name, entry.sha[:8], entry.reviewed_auto_apply.reason)
         _stash_local_files(target, modified, backup)
 
     from hermes_cli.plugins_transaction import update_plugin
@@ -872,7 +879,7 @@ def repin_catalog_plugin(
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
         surface_gate=_consent_gate,
         scan_notes=scan_notes,
-        assume_deps_consent=official_active,
+        assume_deps_consent=skip_repin_consent,
     )
     matches = []
     for installed_name, row in _read_install_metadata().items():

@@ -526,6 +526,10 @@ and the new Python-dependency prompt; `dangerous` scans,
 `requires_hermes`, `--ref` holds, inactive-to-`model-provider` activation, and
 the separate host-capability grant store still apply, while disabled or inactive
 `tier: official` installs, `verified`, `community`, and Git updates still prompt.
+One exception: when a catalog maintainer has reviewed a specific `verified` or
+`community` pin for it (`reviewed_auto_apply` in the catalog entry, for example for
+a security fix), installs where that plugin is already active take that one pin the
+same way an active `tier: official` install does. The gateway log records the reason.
 Auto-update does not manage pinned, manual, drifted, or pip-distribution rows,
 nor a catalog plugin you installed with `--ref` at a commit other than its
 catalog pin: that stays on the commit you chose until you name it
@@ -537,8 +541,8 @@ catalog cannot be downloaded (offline, or slower than its 60-second download
 budget) and the catalog shipped with your Hermes is older than the install, the
 update is reported as unknown and nothing changes. New Python dependencies on
 inactive `tier: official`, `verified`, `community`, or Git updates are never
-installed unattended either: that update waits for `hermes plugins update <name>`
-in a terminal. The same goes for an update that
+installed unattended either (an active install moving to a `reviewed_auto_apply`
+pin excepted): that update waits for `hermes plugins update <name>` in a terminal. The same goes for an update that
 turns on a plugin you have not enabled (its new version declares
 `kind: model-provider`, which loads without a `plugins.enabled` entry): in a
 terminal the update asks first, and unattended it is not applied. While `hermes update` has
@@ -690,7 +694,8 @@ anything moves, and the Desktop / dashboard **Update** button opens the same
 confirmation. Declining (or a non-interactive session) leaves the plugin at
 the old pin. Active `tier: official` catalog installs skip this widening prompt
 and new Python-dependency prompts; disabled or inactive `tier: official`
-installs (like `verified`, `community`, and Git updates) still prompt, and new
+installs (like `verified`, `community`, and Git updates) still prompt, except for an
+active install moving to a pin a catalog maintainer marked `reviewed_auto_apply`; new
 host capabilities still stay ungranted in the separate grant store until you consent.
 
 An MCP server launch is one line per server in a portable plugin's `mcp.json`:
@@ -703,7 +708,7 @@ in another order changes nothing.
 
 Unattended updates (auto-update, **Update all**, `/plugins update`) hold
 any of these changes for review, for tracked Git installs as well as catalog
-pins (active `tier: official` pins excepted, as above). Naming a tracked Git install (`hermes plugins update NAME`, or that
+pins (active `tier: official` and `reviewed_auto_apply` pins excepted, as above). Naming a tracked Git install (`hermes plugins update NAME`, or that
 plugin's own **Update** button) still applies the update, since you chose that
 source. It now names what the update added, for example
 `⚠ This update adds hooks: on_session_start`, and the Desktop/dashboard update

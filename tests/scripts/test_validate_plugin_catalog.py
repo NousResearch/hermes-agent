@@ -207,6 +207,33 @@ def test_reviewed_scan_findings_shape(tmp_path, value, ok):
         assert "reviewed_scan_findings" in result.stdout + result.stderr
 
 
+_AUTO_APPLY = {"sha": VALID_ENTRY["sha"], "reason": "Security bump"}
+
+
+@pytest.mark.parametrize("value, tier, ok", [
+    (_AUTO_APPLY, "verified", True),
+    (_AUTO_APPLY, "community", True),
+    (_AUTO_APPLY, "official", False),
+    ({**_AUTO_APPLY, "sha": "b" * 40}, "community", False),  # a bump that kept the old review
+    ({**_AUTO_APPLY, "sha": VALID_ENTRY["sha"].upper()}, "community", False),
+    ({**_AUTO_APPLY, "sha": VALID_ENTRY["sha"] + "\n"}, "community", False),
+    ({**_AUTO_APPLY, "by": "me"}, "community", False),
+    ({"sha": VALID_ENTRY["sha"]}, "community", False),
+    ({**_AUTO_APPLY, "reason": ""}, "community", False),
+    ({**_AUTO_APPLY, "reason": True}, "community", False),
+    ({**_AUTO_APPLY, "reason": "one\ntwo"}, "community", False),
+    ({**_AUTO_APPLY, "reason": "one\rtwo"}, "community", False),
+    (True, "community", False),
+    (False, "community", False),
+    ({}, "community", False),
+])
+def test_reviewed_auto_apply_shape(tmp_path, value, tier, ok):
+    result = run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, "tier": tier, "reviewed_auto_apply": value})))
+    output = result.stdout + result.stderr
+    assert (result.returncode == 0) is ok, output
+    assert ("reviewed_auto_apply" in output) is not ok  # a known key: no unknown-key warning when valid
+
+
 def test_bad_tier_fails(tmp_path):
     _expect_error(tmp_path, {"tier": "platinum"}, "tier")
 

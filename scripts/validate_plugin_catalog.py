@@ -84,6 +84,7 @@ KNOWN_KEYS = {
     "known_issues",
     "attested_binaries",
     "reviewed_scan_findings",
+    "reviewed_auto_apply",
 }
 # Cosmetic labels attached to the pin. ``version`` is never parsed; ``image`` and ``screenshots``
 # may only point at GitHub so the Desktop catalog browser and the docs site never fetch from
@@ -265,6 +266,7 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
     # attestation; here we only shape-check the paths.
     _check_attested_binaries(data.get("attested_binaries"), errors)
     _check_reviewed_scan_findings(data.get("reviewed_scan_findings"), errors)
+    _check_reviewed_auto_apply(data, errors)
     _check_default(data, errors)
 
     return errors, warnings
@@ -347,6 +349,25 @@ def _check_reviewed_scan_findings(reviewed: object, errors: list[str]) -> None:
         if key in seen:
             errors.append(f"reviewed_scan_findings[{index}]: {key[0]} in {key[1]} is listed twice")
         seen.add(key)
+
+
+def _check_reviewed_auto_apply(data: dict, errors: list[str]) -> None:
+    """Shape-check the maintainer-set ``reviewed_auto_apply`` mapping (README rule 4): it names the entry's
+    own pin, so a bump that keeps it without a new review fails here."""
+    reviewed = data.get("reviewed_auto_apply")
+    if reviewed is None:
+        return
+    if data.get("tier", "community") == "official":
+        errors.append("reviewed_auto_apply is only for tier verified or community entries "
+                      "(active official installs already re-pin without it)")
+    if not isinstance(reviewed, dict) or set(reviewed) != {"sha", "reason"}:
+        errors.append("reviewed_auto_apply must be a mapping with exactly ['reason', 'sha']")
+        return
+    sha, reason = reviewed["sha"], reviewed["reason"]
+    if not isinstance(sha, str) or not SHA_RE.match(sha) or sha != data.get("sha"):
+        errors.append(f"reviewed_auto_apply.sha {sha!r} must be the entry's own 40-character sha")
+    if not _is_nonempty_str(reason) or "\n" in reason or "\r" in reason:
+        errors.append("reviewed_auto_apply.reason must be a non-empty one-line string")
 
 
 def validate_removed(data: object) -> tuple[list[str], list[str]]:

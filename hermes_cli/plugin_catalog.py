@@ -142,6 +142,15 @@ class ReviewedScanFinding:
     reason: str
 
 
+@dataclass(frozen=True)
+class ReviewedAutoApply:
+    """A catalog maintainer's statement that already-active installs of a ``verified`` or ``community``
+    entry may move to exactly this ``sha`` without the widening and new-dependency prompts. It covers the
+    one pin it names, so the next re-pin asks again unless a maintainer reviews that one too."""
+    sha: str
+    reason: str
+
+
 @dataclass
 class PluginCatalogEntry:
     name: str                 # catalog key, [a-z0-9_-]{1,64}
@@ -167,6 +176,8 @@ class PluginCatalogEntry:
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
     # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
     reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
+    # Maintainer-set: active installs re-pin to ``sha`` without consent prompts (never on ``official``).
+    reviewed_auto_apply: Optional[ReviewedAutoApply] = None
     # Lookup-time, not catalog data: True when the live catalog could not be read and this entry is the
     # copy shipped with the checkout (see ``plugins_cmd_catalog.stale_catalog_pin``).
     shipped_fallback: bool = field(default=False, compare=False)
@@ -245,6 +256,25 @@ def _reviewed_scan_findings(raw: Any, label: str) -> tuple[ReviewedScanFinding, 
     return parsed
 
 
+def _reviewed_auto_apply(raw: Any, sha: str, tier: str, label: str) -> Optional[ReviewedAutoApply]:
+    """The entry's ``reviewed_auto_apply`` when it is well formed and names the entry's own *sha*. Anything
+    else is dropped: the field only ever skips a prompt, so dropping it fails closed. ``official`` entries
+    skip those prompts by tier and may not carry it."""
+    if raw is None:
+        return None
+    problem = (
+        "tier official already re-pins active installs without it" if tier == "official"
+        else "must be a mapping with exactly sha and reason" if not isinstance(raw, dict) or set(raw) != {"sha", "reason"}
+        else "sha must be the entry's own sha" if not isinstance(raw["sha"], str) or raw["sha"].strip().lower() != sha
+        else "reason must be a non-empty one-line string"
+        if not isinstance(raw["reason"], str) or not raw["reason"].strip() or "\n" in raw["reason"] or "\r" in raw["reason"]
+        else None)
+    if problem:
+        logger.warning("Plugin catalog: %s: ignoring reviewed_auto_apply (%s)", label, problem)
+        return None
+    return ReviewedAutoApply(sha, raw["reason"].strip())
+
+
 def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     """Validate one entry mapping (YAML file or live-JSON element); ``None`` + warning on any failure."""
     if not isinstance(data, dict):
@@ -299,6 +329,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
         known_issues=_str_list(data.get("known_issues")),
         reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label),
+        reviewed_auto_apply=_reviewed_auto_apply(data.get("reviewed_auto_apply"), sha, tier, label),
         capabilities=CatalogCapabilities(
             provides_tools=_str_list(caps.get("provides_tools")), provides_hooks=_str_list(caps.get("provides_hooks")),
             provides_middleware=_str_list(caps.get("provides_middleware")),

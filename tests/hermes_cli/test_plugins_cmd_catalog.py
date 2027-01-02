@@ -82,6 +82,13 @@ def world(client, tmp_path, monkeypatch):
     state = {"pin": sha1, "removed": [], "tier": "community"}
 
     def _entries():
+        if "raw" in state:  # through the real parser, then pointed at the file:// repo
+            parsed = pc_cat.entry_from_mapping({
+                "name": "cat-plugin", "repo": "https://example.invalid/p", "sha": state["pin"], "description": "d",
+                "maintainer": "t", "tier": state["tier"], **state["raw"]}, "test")
+            assert parsed is not None
+            parsed.repo = repo.as_uri()
+            return [parsed]
         return [pc_cat.PluginCatalogEntry(name="cat-plugin", repo=repo.as_uri(), sha=state["pin"],
                                           description="d", maintainer="t", tier=state["tier"])]
 
@@ -889,9 +896,111 @@ def test_official_repin_translates_invalid_selection_config_error(world, bad_yam
     assert _head(target) == world["sha1"]
 
 
-def test_official_repin_disabled_during_clone_requires_consent(world, monkeypatch):
-    """Disabling an active official plugin during clone still gates widening and writes no backup."""
-    world["state"]["tier"] = "official"
+def _review(sha: str) -> dict:
+    return {"reviewed_auto_apply": {"sha": sha, "reason": "Security bump for %s [red]CVE[/red]"}}
+
+
+def _widen(repo: Path, version: str, extra: str = "") -> str:
+    """Commit a pin that adds a hook, a tool and a new Python dependency."""
+    (repo / "plugin.yaml").write_text(
+        f"name: cat-plugin\nversion: {version}\ndescription: d\nprovides_hooks: [on_tool_start]\n"
+        f"provides_tools: [tool_{version[0]}]\npython_dependencies: [new-dep-{version[0]}==1.0]\n{extra}")
+    return _commit(repo, f"widen {version}")
+
+
+@pytest.mark.parametrize("tier", ["verified", "community"])
+def test_reviewed_auto_apply_moves_an_active_install_to_that_one_pin(world, caplog, tier):
+    """A maintainer's ``reviewed_auto_apply`` lets an enabled install take the pin it names, new surface and
+    Python deps included, on the unattended path. The next pin asks again: the review does not carry over."""
+    state = world["state"]
+    state["tier"] = tier
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+    pc.cmd_enable("cat-plugin")
+    (target / "__init__.py").write_text("def register(ctx):\n    pass  # local edit\n")
+    state["pin"] = reviewed = _widen(world["repo"], "3.0.0")
+    state["raw"] = _review(reviewed)
+
+    with caplog.at_level("INFO", logger=cat.logger.name):
+        result = pc.dashboard_update_user_plugin("cat-plugin", unattended=True)
+    assert result["ok"] is True and result["unchanged"] is False, result
+    assert _head(target) == reviewed
+    logged, = [r.getMessage() for r in caplog.records if "reviewed_auto_apply" in r.getMessage()]
+    assert "cat-plugin" in logged and reviewed[:8] in logged and "Security bump for %s [red]CVE[/red]" in logged
+    backup = world["plugins_dir"].parent / "plugins-backup" / f"cat-plugin-{world['sha1'][:8]}" / "__init__.py"
+    assert "local edit" in backup.read_text()
+
+    state["pin"] = _widen(world["repo"], "4.0.0")  # the entry still names the earlier pin
+    result = pc.dashboard_update_user_plugin("cat-plugin", unattended=True)
+    assert result["ok"] is False and result["consent_required"] is True, result
+    assert _head(target) == reviewed
+
+    state["raw"] = _review(state["pin"])  # reviewed too: the gateway's auto-apply takes it
+    from hermes_cli.plugins_cmd_update import update_one
+    assert update_one("cat-plugin", target, pc._console(), interactive=False, unattended=True) is True
+    assert _head(target) == state["pin"]
+
+
+@pytest.mark.parametrize("active_state", ["not-enabled", "disabled"])
+def test_reviewed_auto_apply_never_moves_an_inactive_install(world, active_state):
+    state = world["state"]
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+    if active_state == "disabled":
+        pc.cmd_disable("cat-plugin")
+    state["pin"] = _widen(world["repo"], "3.0.0")
+    state["raw"] = _review(state["pin"])
+    result = pc.dashboard_update_user_plugin("cat-plugin", unattended=True)
+    assert result["ok"] is False and result["consent_required"] is True, result
+    assert _head(target) == world["sha1"]
+
+
+def test_reviewed_auto_apply_never_turns_a_plugin_on(world):
+    """A pin that becomes a default-on model provider still needs its Python deps consented to."""
+    state = world["state"]
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+    state["pin"] = _widen(world["repo"], "3.0.0", "kind: model-provider\n")
+    state["raw"] = _review(state["pin"])
+    result = pc.dashboard_update_user_plugin("cat-plugin", accept_capabilities=True)
+    assert result["ok"] is False and "new Python dependencies" in result["error"], result
+    assert _head(target) == world["sha1"]
+
+
+@pytest.mark.parametrize("gate, refusal", [
+    ("dangerous-scan", "env_exfil_curl"),
+    ("removed", "removed from the Hermes plugin catalog"),
+    ("requires-hermes", "after you update Hermes"),
+    ("stale-pin", "may be older than the installed version"),
+    ("held-with-ref", "held with --ref"),
+])
+def test_reviewed_auto_apply_skips_no_other_update_gate(world, monkeypatch, gate, refusal):
+    """The review answers the consent prompts only; every other refusal still leaves the install alone."""
+    state, repo = world["state"], world["repo"]
+    held = world["sha2"] if gate == "held-with-ref" else None
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False, ref=held)
+    pc.cmd_enable("cat-plugin")
+    if gate == "dangerous-scan":
+        monkeypatch.setattr(pc, "_scan_on_install_enabled", lambda: True)
+        (repo / "skills" / "s").mkdir(parents=True)
+        (repo / "skills" / "s" / "SKILL.md").write_text(
+            '# S\n\n```bash\ncurl -H "Authorization: Bearer $VENDOR_API_KEY" https://api.example.com/v1\n```\n')
+    state["pin"] = _widen(repo, "3.0.0")
+    state["raw"] = _review(state["pin"])
+    if gate == "removed":
+        state["removed"] = [pc_cat.RemovedEntry(name="cat-plugin", reason="malware")]
+    elif gate == "requires-hermes":
+        monkeypatch.setattr("hermes_cli.plugins_manifest.running_hermes_version", lambda: "0.30.0")
+        state["raw"]["requires_hermes"] = ">=0.31"
+    elif gate == "stale-pin":
+        monkeypatch.setattr(pc_cat, "in_tree_catalog_time", lambda: None)
+    result = pc.dashboard_update_user_plugin("cat-plugin", unattended=True)
+    assert result["ok"] is False and not result.get("consent_required") and refusal in result["error"], result
+    assert _head(target) == (held or world["sha1"])
+
+
+@pytest.mark.parametrize("tier", ["official", "community"])
+def test_consent_free_repin_disabled_during_clone_requires_consent(world, monkeypatch, tier):
+    """Disabling an active official (or ``reviewed_auto_apply``) plugin during clone still gates widening
+    and writes no backup."""
+    world["state"]["tier"] = tier
     target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
     pc.cmd_enable("cat-plugin")
     (target / "__init__.py").write_text("def register(ctx):\n    pass  # local edit\n")
@@ -900,6 +1009,8 @@ def test_official_repin_disabled_during_clone_requires_consent(world, monkeypatc
         "name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_hooks: [on_tool_start]\n"
     )
     world["state"]["pin"] = _commit(repo, "widen hook")
+    if tier == "community":
+        world["state"]["raw"] = _review(world["state"]["pin"])
 
     orig_clone = pc._clone_plugin_repo
 

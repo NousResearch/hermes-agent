@@ -86,3 +86,51 @@ async def test_overflowed_subscriber_is_detached_and_told_to_resume(tmp_path):
             gate.set()
             await fast.close()
             await stalled.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('overflow', ['none', 'entries', 'bytes'])
+async def test_resume_reports_a_replay_gap_after_a_clean_read(tmp_path, overflow):
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+    from tui_gateway import event_replay
+
+    with storage_handle(tmp_path) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='owner')
+        authority = SessionAuthority(
+            SimpleNamespace(_draining=False), profile_id='owned', instance_id='owner',
+            epoch=epoch, persistence=storage_handle(tmp_path))
+        live = authority.sessions['s'] = LiveSession(None, 'route')
+        ref = SessionRef('owned', 's')
+        late = Peer()
+        b = AuthorityConnection(authority, late, {'user_id': 'viewer'})
+        try:
+            replay_epoch, sequence = live.event_stream.watermark()
+            replay = (await b.dispatch({'id': 1, 'method': 'session.events.since', 'params': {
+                'session_id': 's', 'replay_epoch': replay_epoch,
+                'last_sequence': sequence}}))['result']
+            assert not replay['snapshot_required']
+            if overflow == 'entries':
+                for index in range(event_replay._REPLAY_BUFFER_MAX):
+                    live.event_stream.publish('s', {'tool_id': str(index), 'result': 'x'},
+                                              event_type='tool.complete')
+            elif overflow == 'bytes':
+                live.event_stream.publish('s', {'tool_id': 'large',
+                    'result': 'x' * event_replay._REPLAY_BUFFER_BYTES_MAX}, event_type='tool.complete')
+            live.event_stream.publish('s', {'text': 'done'}, event_type='message.complete')
+
+            snapshot = await b.resume(ref, {'omit_messages': True})
+            frame = late.frames.get_nowait()['params']
+            if overflow == 'none':
+                assert frame['type'] == 'message.complete'
+                assert frame['payload']['text'] == 'done'
+            else:
+                assert frame['type'] == 'session.replay_gap'
+                assert frame['session_id'] == 's'
+                assert frame['payload']['replay_epoch'] == snapshot['replay_epoch']
+                assert frame['payload']['latest_seq'] == snapshot['last_sequence']
+            assert late.frames.empty()
+        finally:
+            await b.close()

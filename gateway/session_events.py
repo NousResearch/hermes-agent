@@ -263,9 +263,7 @@ class SessionEvents:
                 # shape as the client's own synthetic gap so one consumer handles both.
                 if self.on_overflow is not None:
                     self.on_overflow(transport)
-                return {'jsonrpc': '2.0', 'method': 'event', 'params': {
-                    'type': 'session.replay_gap', 'session_id': session_id,
-                    'payload': {'replay_epoch': self.epoch, 'latest_seq': self.sequence}}}
+                return self._replay_gap_frame(session_id)
             delivered = self.fanout.write(frame, overflow=overflow, encoded=line)
             for observer in tuple(self.observers):
                 try:
@@ -279,7 +277,12 @@ class SessionEvents:
             # delivery (a detached finite viewer reads nothing until it reattaches).
             return delivered
 
-    def catch_up(self, transport, epoch, sequence):
+    def _replay_gap_frame(self, session_id):
+        return {'jsonrpc': '2.0', 'method': 'event', 'params': {
+            'type': 'session.replay_gap', 'session_id': session_id,
+            'payload': {'replay_epoch': self.epoch, 'latest_seq': self.sequence}}}
+
+    def catch_up(self, transport, epoch, sequence, *, session_id=None):
         """Caller holds ``lock``, before *transport* joins ``fanout``: write it the frames after the
         cursor its connection's replay answered. A reconnect asks ``session.events.since`` and then
         ``session.resume``; whatever the session published in between went to no live peer of this
@@ -287,6 +290,7 @@ class SessionEvents:
         and the view stayed on its first chunk. Under the lock nothing can publish ahead of them."""
         replay = self.since(epoch, sequence, reload_over=None)
         if replay['snapshot_required']:
+            transport.write(self._replay_gap_frame(session_id or self._public_id))
             return
         for frame in replay['events']:
             transport.write({'jsonrpc': '2.0', 'method': 'event', 'params': frame})

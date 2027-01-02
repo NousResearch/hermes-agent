@@ -440,6 +440,24 @@ def test_p3_gates_start_no_pass_and_send_nothing(r2b_llm, cell):
             text_pass.join(20)
 
 
+@pytest.mark.parametrize("origin", ["tool-batch", "turn-end"])
+def test_p3_skip_preparation_while_session_hygiene_holds_the_lock(r2b_llm, origin):
+    srv, _home = r2b_llm
+    with _agent(srv) as (agent, store, summariser):
+        _usage(agent.context_compressor)
+        messages = _transcript()
+        locks = store.coordination
+        assert locks.try_acquire_compression_lock(session_id=_SID, holder="hygiene")
+        thread = pc.maybe_prepare(agent, messages, origin=origin)
+        if thread is not None:
+            thread.join(20)
+        assert summariser.count == 0 and thread is None
+        assert locks.get_compression_lock_holder(session_id=_SID) == "hygiene"
+        locks.release_compression_lock(session_id=_SID, holder="hygiene")
+        _prepared(agent, messages)
+        assert summariser.count == 1
+
+
 # -- P4. the caller's profile scope rides into the pass --------------------------------------------------------
 
 

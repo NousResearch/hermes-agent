@@ -168,6 +168,21 @@ def test_a_failed_worktree_leaves_the_users_absent_worktrees_alone(repo):
     assert subprocess.check_output(["git", "show", ":draft"], cwd=tree) == b"staged"
 
 
+def test_a_worktree_entry_another_git_left_half_written_is_named_as_the_cause(repo):
+    entry = repo / ".git" / "worktrees" / "killed"
+    entry.mkdir(parents=True)
+    (entry / "gitdir").write_text("/nowhere/.git\n", encoding="utf-8")
+    (entry / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    _empty(entry / "commondir")
+
+    with pytest.raises(sw.WorktreeUnavailable, match="killed/commondir"):
+        sw.create_subagent_worktree(str(repo), "x")
+
+    assert subprocess.check_output(["git", "for-each-ref", "refs/heads/hermes-subagent"], cwd=repo) == b""
+    _git("worktree", "prune", cwd=repo)
+    assert sw.create_subagent_worktree(str(repo), "x")
+
+
 def test_a_worktree_registered_at_the_subagents_path_is_not_replaced(repo):
     tree = repo / ".worktrees" / "subagent-x"
     away = _away_with_a_staged_draft(repo, tree, "mine")

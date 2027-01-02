@@ -149,8 +149,9 @@ def _cleanup_failed_worktree_add(repo_root: str, wt_path: Path, branch_name: str
         # A ref update runs the repository's reference-transaction hooks (core.hooksPath, hook.*).
         git, env = workspace_git(repo_root) or (None, None)
         if env is not None:
-            _git_quiet(["branch", "-D", branch_name], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env,
-                       executable=git)
+            # `branch -D` dies, as the add did, on another worktree's half-written admin entry; `update-ref` does not.
+            for args in (["branch", "-D", branch_name], ["update-ref", "-d", f"refs/heads/{branch_name}"]):
+                _git_quiet(args, repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env, executable=git)
     except Exception as e:
         logger.debug("cleanup after failed worktree add: %s", e)
 

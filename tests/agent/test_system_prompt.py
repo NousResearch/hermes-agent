@@ -1015,3 +1015,53 @@ class TestSessionReadsThroughTheStorageInterface:
             assert agent._session_db.method_calls == []
         finally:
             handle.close()
+
+
+class TestMcpToolTextNote:
+    """A session that can reach an MCP tool is told once that the tool's text is the server's, not an
+    instruction. The note sits in the volatile band: connected servers differ between sessions."""
+
+    _TOOL = "mcp__notes__list_notes"
+
+    def _parts(self, names, **overrides):
+        agent = _make_agent(**{"valid_tool_names": set(names), "enabled_toolsets": None, "disabled_toolsets": None, **overrides})
+        with (
+            patch("agent.prompt_builder.load_soul_md", return_value=""),
+            patch("agent.prompt_builder.build_environment_hints", return_value=""),
+            patch("agent.prompt_builder.build_context_files_prompt", return_value=""),
+        ):
+            return build_system_prompt_parts(agent)
+
+    @pytest.fixture
+    def registered_mcp_tool(self):
+        from tools.registry import registry
+
+        schema = {"name": self._TOOL, "description": "List notes.", "parameters": {"type": "object", "properties": {}}}
+        registry.register(self._TOOL, "mcp-notes", schema, lambda **kw: "{}")
+        yield
+        registry.deregister(self._TOOL)
+
+    def test_a_listed_mcp_tool_adds_the_note_once_outside_the_stable_tier(self):
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
+
+        parts = self._parts({"terminal", self._TOOL})
+        assert parts["volatile"].count(MCP_TOOL_TEXT_NOTE) == 1
+        assert MCP_TOOL_TEXT_NOTE not in parts["stable"] + parts["context"]
+
+    def test_an_mcp_tool_behind_tool_search_adds_the_note(self, registered_mcp_tool):
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
+
+        parts = self._parts({"terminal", "tool_search", "tool_describe", "tool_call"})
+        assert parts["volatile"].count(MCP_TOOL_TEXT_NOTE) == 1
+
+    def test_a_session_whose_toolsets_leave_the_server_out_gets_no_note(self, registered_mcp_tool):
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
+
+        parts = self._parts({"terminal", "tool_search", "tool_describe", "tool_call"}, enabled_toolsets=["terminal"])
+        assert MCP_TOOL_TEXT_NOTE not in "".join(parts.values())
+
+    def test_a_session_without_mcp_tools_keeps_its_prompt(self):
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
+
+        for names in ({"terminal"}, {"terminal", "tool_search", "tool_describe", "tool_call"}, set()):
+            assert MCP_TOOL_TEXT_NOTE not in "".join(self._parts(names).values())

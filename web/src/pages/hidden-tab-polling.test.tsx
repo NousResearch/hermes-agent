@@ -43,7 +43,8 @@ afterEach(async () => {
 it("the sidebar status stops in a hidden tab and is current as soon as it is shown", async () => {
   api.getStatus.mockResolvedValue({ active_sessions: 1 });
   function Sidebar() {
-    return <p>{useSidebarStatus()?.active_sessions}</p>;
+    const { status } = useSidebarStatus();
+    return <p>{status.kind === "live" ? status.data.active_sessions : ""}</p>;
   }
   await act(async () => { root.render(<Sidebar />); });
   await show("hidden");

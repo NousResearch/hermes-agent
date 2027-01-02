@@ -24,7 +24,9 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import get_hermes_home, profile_cli_selector
+from hermes_constants import (
+    _container_or_chmod_skipped, get_hermes_home, get_managed_system, named_profile_home, profile_cli_selector)
+from hermes_dir_acl import make_user_dir
 
 logger = logging.getLogger(__name__)
 
@@ -134,16 +136,114 @@ def _is_within(root: Path, path: Path) -> bool:
     return _rel_posix(path, root) is not None
 
 
+def _is_shared_home(home: Path) -> bool:
+    """Homes that several accounts use on purpose: a second account must still read a blob to roll
+    back, so there the umask decides the modes. These are managed installs, containers and a home its
+    group may write to (``HERMES_HOME_MODE=2770``). NixOS marks only the root home as managed and an
+    interactive shell has no ``HERMES_MANAGED``, so a named profile asks the root's marker too."""
+    if get_managed_system(home) is not None or _container_or_chmod_skipped():
+        return True
+    if os.name != "nt" and home.exists() and home.stat().st_mode & 0o070 == 0o070:
+        return True
+    profile = named_profile_home(home)
+    return profile is not None and get_managed_system(profile.parent.parent) is not None
+
+
+def _owner_to_keep(home: Path) -> Optional[tuple[int, int]]:
+    """(uid, gid) of the home when this is root writing into another account's home, else None.
+    What root stores owner-only would otherwise be unreadable to the account that rolls back."""
+    if os.name == "nt" or os.geteuid() != 0:  # windows-footgun: ok — POSIX only
+        return None
+    st = home.stat()
+    return (st.st_uid, st.st_gid) if st.st_uid != 0 else None
+
+
+def _open_blobs_dir_for(owner: tuple[int, int], home: Path) -> tuple[int, bool]:
+    """Root in the home of *owner*: open the blobs directory, created when missing, and say whether
+    what root stores there may be given to *owner*. That holds for a directory below the home or
+    behind a link to a directory of theirs, not behind a link to somebody else's: they would end up
+    owning a file where they cannot write. The caller works through the returned descriptor, so a
+    link swapped in later changes nothing."""
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    fd = os.open(home, flags)
+    try:
+        theirs, linked = os.fstat(fd).st_uid == owner[0], False
+        for name in blobs_dir().relative_to(home).parts:
+            parent, created = fd, False
+            try:
+                with suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=parent)
+                    created = True
+                try:
+                    fd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=parent)
+                except OSError:
+                    fd = os.open(name, flags, dir_fd=parent)
+                    linked, created = True, False
+            finally:
+                if fd != parent:
+                    os.close(parent)
+            ours = created or not linked  # an existing directory behind a link keeps its mode and owner
+            theirs = (theirs and ours) or os.fstat(fd).st_uid == owner[0]
+        if theirs and ours:
+            with suppress(OSError):  # refused: a 0700 directory of root's would lock the owner out
+                os.fchown(fd, *owner)
+                os.fchmod(fd, 0o700)
+        return fd, theirs
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _write_blob(dest: Path, data: bytes, mode: int, *, owner: Optional[tuple[int, int]] = None,
+                dir_fd: Optional[int] = None) -> None:
+    """Publish *data* at *dest* (relative to *dir_fd* when given) through a temp file created with
+    *mode*: a later chmod would leave a window in which another account can read it."""
+    tmp = dest.with_name(f".tmp-{uuid.uuid4().hex[:8]}-{dest.name}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            if owner is not None:
+                os.fchown(fh.fileno(), *owner)
+            fh.write(data)
+        os.replace(tmp, dest, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp, dir_fd=dir_fd)
+        raise
+
+
 def _store_blob(data: bytes) -> str:
     """Write *data* keyed by sha256 (an existing intact blob is left alone; a
-    corrupt one is replaced). Returns the hash."""
+    corrupt one is replaced). Returns the hash.
+
+    A blob can hold a secret (a skill file may embed a live credential), so it is created 0600 in a
+    0700 directory. Blobs an older release wrote keep their mode, so the directory is what closes
+    them off. Exceptions: a shared home (``_is_shared_home``), a linked store (somebody else's
+    directory, whose mode is not ours to change) and what root cannot give to the owner of the home.
+    """
     digest = hashlib.sha256(data).hexdigest()
-    dest = blobs_dir() / digest
-    if read_blob(digest) is None:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f".tmp-{uuid.uuid4().hex[:8]}-{digest}")
-        tmp.write_bytes(data)
-        os.replace(tmp, dest)
+    if read_blob(digest) is not None:
+        return digest
+    home, store = get_hermes_home(), blobs_dir()
+    private = not _is_shared_home(home)
+    owner = _owner_to_keep(home) if private else None
+    if owner is not None:
+        dir_fd, theirs = _open_blobs_dir_for(owner, home)
+        try:
+            if theirs:
+                with suppress(OSError):
+                    _write_blob(Path(digest), data, 0o600, owner=owner, dir_fd=dir_fd)
+                    return digest
+            # Not theirs to have, or root may not change owners: 0600 would lose them the undo.
+            _write_blob(Path(digest), data, 0o666, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+        return digest
+    make_user_dir(store, mode=0o700 if private else 0o777, parents=True, exist_ok=True)
+    if private and os.name != "nt" and not (store.is_symlink() or store.parent.is_symlink()):
+        with suppress(OSError):
+            os.chmod(store, 0o700)
+    _write_blob(store / digest, data, 0o600 if private else 0o666)
     return digest
 
 

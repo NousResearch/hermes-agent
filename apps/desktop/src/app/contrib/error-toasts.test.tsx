@@ -1,4 +1,9 @@
-import { EMPTY_PROVIDER_AUTH_HEALTH_STATE, GatewayTransportError } from '@hermes/shared'
+import {
+  applyProviderAuthEvent,
+  EMPTY_PROVIDER_AUTH_HEALTH_STATE,
+  GatewayTransportError,
+  hydrateProviderAuthState
+} from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -155,6 +160,32 @@ describe('stays away when it cannot help', () => {
     expect(button()).not.toBeNull()
     act(change)
     expect(button()).toBeNull()
+  })
+
+  it('hides Ask Hermes only for the agent borrowing the expired login on this machine', () => {
+    const owner = { connectionId: 'local', profile: 'work' }
+    const stale = { checked_at: 1, cli_command: '', provider: 'nous', provider_label: 'Nous Portal', status: 'stale' }
+    const original = $currentProvider.get()
+    const hydrate = (profile: string, machine: string) => {
+      act(() => $providerAuthHealth.set(hydrateProviderAuthState($providerAuthHealth.get(), [stale], profile, machine)))
+    }
+    try {
+      $currentProvider.set('nous')
+      notify({ kind: 'error', message: 'It broke', owner })
+      show()
+      hydrate('work', 'studio')
+      hydrate('other', 'local')
+      expect(button()).not.toBeNull()
+      hydrate('work', 'local')
+      expect(button()).toBeNull()
+      const own = { ...stale, profile: 'work', status: 'healthy' }
+      act(() => $providerAuthHealth.set(applyProviderAuthEvent($providerAuthHealth.get(), own, 'local').state))
+      expect(button()).not.toBeNull()
+      act(() => $providerAuthHealth.set(hydrateProviderAuthState($providerAuthHealth.get(), [], 'work', 'local')))
+      expect(button()).not.toBeNull()
+    } finally {
+      act(() => $currentProvider.set(original))
+    }
   })
 
   it('but not while only another agent, or the same name on another machine, is out of credits', () => {

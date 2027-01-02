@@ -3,11 +3,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import * as gateway from '@/store/gateway'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 import { setConnection } from '@/store/session'
 
-import { handleProviderAuthChanged, resetProviderAuthHealthForTests } from './provider-auth-health'
+import {
+  handleProviderAuthChanged,
+  hydrateProviderAuthHealth,
+  resetProviderAuthHealthForTests
+} from './provider-auth-health'
 
 const row = { authMode: 'token' as const, tokenPreview: null, tokenSet: false, url: '' }
 const local = { ...row, id: 'local', kind: 'local' as const, label: 'This device' }
@@ -43,6 +48,25 @@ afterEach(() => {
   clearNotifications()
   $connectionsRegistry.set(null)
   setConnection(null)
+})
+
+it('withdraws the only borrowed warning when a named agent missed sign-out while disconnected', async () => {
+  const stale = { checked_at: 1, cli_command: '', provider: 'nous', provider_label: 'Nous Portal', status: 'stale' }
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ providers: [stale] })
+    .mockResolvedValue({ providers: [] })
+  const route = vi
+    .spyOn(gateway, 'gatewayRouteState')
+    .mockReturnValue({ gateway: { request } as never, key: 'work', open: true })
+  try {
+    await hydrateProviderAuthHealth('work', 'studio')
+    expect($notifications.get().map(item => item.id)).toEqual(['provider-auth:studio:default:nous'])
+    await hydrateProviderAuthHealth('work', 'studio')
+    expect($notifications.get()).toHaveLength(0)
+  } finally {
+    route.mockRestore()
+  }
 })
 
 it('says whose login expired when several agents or machines could own it', () => {

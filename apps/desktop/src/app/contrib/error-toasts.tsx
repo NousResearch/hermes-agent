@@ -114,14 +114,18 @@ function useAccountBlocked(owner: AskOwner): boolean {
   const provider = useStore($currentProvider)
   const { entries } = useStore($providerAuthHealth)
 
+  const target = agentBackendProfile(owner) ?? owner.profile
+  const sameMachine = (connectionId?: null | string) =>
+    agentMachine(connectionId || null) === agentMachine(owner.connectionId)
   const isOwner = ({ connectionId, profile }: { connectionId?: null | string; profile?: null | string }) =>
-    agentMachine(connectionId || null) === agentMachine(owner.connectionId) &&
-    (profile || 'default') === (agentBackendProfile(owner) ?? owner.profile)
+    sameMachine(connectionId) && (profile || 'default') === target
 
-  return (
-    Object.values(walls).some(isOwner) ||
-    Object.values(entries).some(entry => entry.status === 'stale' && entry.provider === provider && isOwner(entry))
-  )
+  const logins = Object.values(entries).filter(entry => entry.provider === provider && sameMachine(entry.connectionId))
+  // A profile that now has its own login no longer depends on a previous shared snapshot.
+  const direct = logins.filter(isOwner)
+  const effective = direct.length ? direct : logins.filter(entry => entry.snapshotProfiles?.includes(target))
+
+  return Object.values(walls).some(isOwner) || effective.some(entry => entry.status === 'stale')
 }
 
 /**

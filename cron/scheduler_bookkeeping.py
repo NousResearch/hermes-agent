@@ -52,6 +52,40 @@ def _classify_delivery_outcome(
     return "suppressed"
 
 
+def _bot_chat_notice_durably_queued(job) -> bool:
+    """True when this run's failure notice left the process held by the Bot Chat lane.
+
+    Two dispositions qualify, and both are written into ``job["_bot_chat_delivery_receipts"]`` with
+    status ``queued``: the target profile's authority committed a receipt (``queued``/``claimed``,
+    ``cron.scheduler_delivery._deliver_to_bot_chat``), or the hand-off was parked for a later tick
+    because the target's gateway was down or busy — ``cron.bot_chat_legacy.park`` records the same
+    ``queued`` receipt (``cron/bot_chat_legacy.py:112-114``) and ``drain_legacy_pending`` admits it
+    once the target clears. Either way only the target itself can still lose the notice.
+
+    Inline versus worker lane, and why this is not "delivery": a no-agent fire delivers its notice
+    inline and never enters ``cron.delivery_queue``, so nothing will ever book that send later and
+    the durable queueing IS the alert — the rule
+    ``cron.delivery_outcome._due_delivery_incident`` already applies to lane-keyed incidents
+    ('alerted means a notice was queued: it is stamped then'). A managed external worker with a
+    lane that also names a non-Bot-Chat target hands the WHOLE notice to
+    ``cron.scheduler_delivery._deliver_result``'s ``enqueue_worker_delivery`` branch, so the worker
+    records no receipt at all; that send is booked by the gateway drain on the real send
+    (``cron.scheduler.drain_delivery_queue``), which applies this same helper to the drained job.
+    A plain ``cron.delivery_queue`` admission is still never an alert on its own: a queue row can
+    be fenced, retried or dropped by a replacement gateway, unlike a committed receipt or parked
+    record (pinned by ``TestOutcomeBookkeeping.test_fd_explicit_target_failure_records_delivered``).
+
+    Incident-wide trade-off (accepted with the owner, #177019 review 2026-12-31): a mixed lane such
+    as ``failure_deliver: bot-chat,slack:alerts`` whose other destination refuses books the incident
+    alerted on the strength of the Bot Chat receipt, so the cooldown also withholds the retry to the
+    REFUSING destination until ``cron.failure_repeat_alert_hours`` elapses. Chosen over per-target
+    bookkeeping: the owner really was told, and the ledger still records the refusal as ``failed``.
+    Without this the repeat gate never engages on these lanes and a frequently failing job floods
+    its owner's chat every run (t_0ae4b6db)."""
+    receipts = job.get("_bot_chat_delivery_receipts") or {}
+    return any(receipt.get("status") in ("queued", "claimed") for receipt in receipts.values())
+
+
 def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False,
                          adapters=None, loop=None) -> bool:
     """mark_job_run (owner-fenced) + execution ledger row for a run that reached delivery.
@@ -127,7 +161,15 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     if delivery_outcome == "queued":
         # A drain that already finished this send (cron/delivery_outcome.py) is the real outcome.
         delivery_outcome = settled_outcome(execution_id) or "queued"
-    if delivery_outcome in ("delivered", "not_configured") and not d.success:
+    if not d.success and d.failure_incident_id and (
+            delivery_outcome in ("delivered", "not_configured")
+            # Or the notice is durably held by the Bot Chat lane — a committed receipt or a parked
+            # record — where no drain will ever book it later: the durable queueing IS the alert.
+            # Incident-wide on purpose: a mixed lane whose other destination refused (outcome
+            # ``failed``) still told the owner, and the cooldown then withholds that destination's
+            # retry too (see the helper docstring). #172527's zero-target exclusion, if it lands,
+            # narrows the first clause only and must stay alongside this one.
+            or _bot_chat_notice_durably_queued(job)):
         # Failure ping left the process (or had a configured target): mark the incident alerted.
         scheduler._mark_incident_alerted(d.failure_incident_id)
     from functools import partial

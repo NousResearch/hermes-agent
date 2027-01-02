@@ -552,7 +552,8 @@ from cron.executions import (
 from cron.scheduler_liveness import (
     ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
 from cron.scheduler_bookkeeping import (
-    _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
+    _BoundedCronSessionDB, _bot_chat_notice_durably_queued, _classify_delivery_outcome,
+    end_and_release_cron_session)
 from cron.constants import is_recurring
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
@@ -1371,9 +1372,14 @@ def drain_delivery_queue(adapters, loop, awaits_login: Any = None) -> int:
             for_failure=queued_for_failure,
         )
         # The ping left the process: book the incident alerted. A notice every target hid
-        # (warning notifications suppressed) is a durable disposition, not an alert.
-        if (not error and queued_for_failure
-                and not queued_job.get("_notification_all_targets_suppressed")):
+        # (warning notifications suppressed) is a durable disposition, not an alert. A partly
+        # refused lane books the same way when the Bot Chat leg left a durable receipt: the owner
+        # was told, so the incident is alerted as a whole (cron.scheduler_bookkeeping). Admission
+        # alone still books nothing — a row this drain never reached stays queued for the next
+        # gateway, which is exactly why the queue is not the alert.
+        if (queued_for_failure
+                and not queued_job.get("_notification_all_targets_suppressed")
+                and (not error or _bot_chat_notice_durably_queued(queued_job))):
             _mark_incident_alerted(queued_job.get("_failure_incident_id"))
         return error
 
@@ -2955,6 +2961,12 @@ def _save_compose_deliver(
     if not d.should_deliver:
         return
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
+    if not d.success and d.failure_incident_id:
+        # Carry the incident id onto the live job dict so durable queue rows snapshotted inside
+        # _deliver_result (the restart-safe worker lane) reach the drain with something to book:
+        # drain_delivery_queue marks exactly this key on the real send. The agent-job enqueue
+        # below copies the same value onto its queue row.
+        job["_failure_incident_id"] = d.failure_incident_id
     execution_id = job.get('execution_id')
     if execution_id and not job.get('no_agent'):
         from cron.delivery_queue import enqueue
@@ -3005,6 +3017,10 @@ def _deliver_crash_failure(
     incident_acked, failure_incident_id = _upsert_incident_for_failure(job, err_text)
     if incident_acked:
         return None, "suppressed_acked"
+    if failure_incident_id:
+        # Same carrier as the normal failure path: durable queue rows snapshotted inside
+        # _deliver_result (worker lane) must reach the drain with the incident to book.
+        job["_failure_incident_id"] = failure_incident_id
     delivery_error = None
     try:
         delivery_error = _deliver_result(
@@ -3025,7 +3041,11 @@ def _deliver_crash_failure(
         normalized_deliver=normalized_deliver, incident_acked=False, success=False,
         delivery_queued=job.get("last_delivery_queued"),
         notification_suppressed=bool(job.get("_notification_all_targets_suppressed")))
-    if delivery_outcome in ("delivered", "not_configured"):
+    if delivery_outcome in ("delivered", "not_configured") or _bot_chat_notice_durably_queued(job):
+        # A durably queued Bot Chat notice is the alert on this inline lane — including a mixed
+        # lane whose other destination refused (outcome ``failed``): the owner was told, so the
+        # incident is alerted as a whole and the cooldown withholds every destination's retry
+        # until it expires (see cron.scheduler_bookkeeping._bot_chat_notice_durably_queued).
         _mark_incident_alerted(failure_incident_id)
     return delivery_error, delivery_outcome
 

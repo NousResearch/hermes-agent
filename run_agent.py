@@ -1124,7 +1124,8 @@ class AIAgent(
         """End the session row unless ownership was handed forward (compression helpers, review forks sharing
         the parent's id; end_session() is first-reason-wins), then release the SQLite handle ONLY when this
         agent owns it — a dedicated handle left open pins its fds and token-writer thread for the process
-        lifetime. The owner flag is cleared first so close() stays idempotent."""
+        lifetime. A turn still unwinding on another thread keeps it until its last rows and its lease are
+        written (a parent's teardown closes its running children)."""
         session_db = getattr(self, "_session_db", None)
         session_id = getattr(self, "session_id", None)
         if getattr(self, "_end_session_on_close", True) and session_db and session_id:
@@ -1133,16 +1134,10 @@ class AIAgent(
             _quietly(lambda: store.sessions.end(session_id, "agent_close") if store is not None
                      else session_db.end_session(session_id, "agent_close"))
         if getattr(self, "_owns_session_db", False) and session_db is not None:
-            self._owns_session_db = False
-            # A registry-lent store's close() releases one reference, so the registry closes on the last caller.
-            # See #90837.
-            persistence, self.persistence = getattr(self, "persistence", None), None
-            try:
-                if session_db is not persistence:
-                    session_db.close()
-            finally:
-                if persistence is not None:
-                    _quietly(persistence.close)
+            from agent.agent_init_session import release_closed_store
+            self._store_close_pending = True  # before the holder read: the turn's end reads them in the other order
+            if getattr(self, "_active_session_turn_lease_holder", None) is None:
+                release_closed_store(self)
 
     def _hydrate_todo_store(self, history: list[dict[str, Any]]) -> None:
         """Replay the most recent todo tool response (the gateway builds a fresh AIAgent per message). Only

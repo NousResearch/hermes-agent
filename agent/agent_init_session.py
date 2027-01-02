@@ -1,8 +1,11 @@
 """Session plumbing an agent sets up at construction: publishing its session id, and naming the storage
 interface handle it writes its own store through."""
 
+import logging
 import os
 import sys
+
+logger = logging.getLogger(__name__)
 
 
 def _publish_session_id(session_id: str) -> None:
@@ -41,6 +44,27 @@ def stand_in_interface(session_db):
     if stand_in is None or not isinstance(session_db, stand_in._SessionDB) or session_db.read_only:
         return None
     return session_db._store
+
+
+def release_closed_store(agent) -> None:
+    """Release the store a closed agent owns, once: from ``close()``, or from the end of the turn that was still
+    running then (``DurableTurnLease.release``). The pop lets exactly one of the two do it."""
+    if not vars(agent).pop("_store_close_pending", False):
+        return
+    agent._owns_session_db = False
+    # A registry-lent store's close() releases one reference, so the registry closes on the last caller.
+    # See #90837.
+    session_db = agent._session_db
+    persistence, agent.persistence = getattr(agent, "persistence", None), None
+    try:
+        if session_db is not persistence:
+            session_db.close()
+    finally:
+        if persistence is not None:
+            try:
+                persistence.close()
+            except Exception:
+                logger.debug("closing the agent's storage handle failed", exc_info=True)
 
 
 def agent_interface(agent):

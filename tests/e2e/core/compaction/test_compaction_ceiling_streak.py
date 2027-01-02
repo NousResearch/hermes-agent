@@ -20,7 +20,7 @@ import sqlite3
 
 import pytest
 
-from tests.e2e.core.compaction._helpers import good_summary
+from tests.e2e.core.compaction._helpers import CONTEXT_LENGTH, TRUNCATED_TEXT, good_summary
 from tests.fakes.fake_llm_provider import Text
 
 SID = "ceiling-streak"
@@ -106,3 +106,30 @@ def test_ceiling_cancelled_summary_arms_deterministic_fallback(ceiling_scenario,
         f"{next_agent} agent: the second ceiling-cancelled summary did not fall back to the deterministic "
         f"summary, so the session never compacts: {attempts}")
     assert after < before
+
+
+@pytest.mark.parametrize("abort", [False, True])
+def test_stall_fallback_after_truncation_respects_abort_policy(ceiling_scenario, monkeypatch, abort):
+    sc = ceiling_scenario
+    attempts = _record_attempts(monkeypatch)
+    sc.build_agent().context_compressor.abort_on_summary_failure = abort
+    slow = sc.dispatch.aux
+    sc.dispatch.aux = lambda _rec: Text(TRUNCATED_TEXT, finish_reason="length")
+    before, after = _compress(sc)
+    assert after == before
+    assert attempts == [("aborted", "summary_truncated_failure")]
+
+    # The same agent now exceeds its window, so the first ceiling hit earns the local fallback.
+    _let_cooldown_lapse(sc)
+    sc.dispatch.aux = slow
+    out, _ = sc.agent._compress_context(_history(sc), "", approx_tokens=CONTEXT_LENGTH + 1, trigger="pre_api")
+    saved = _history(sc)
+    if abort:
+        assert attempts[-1] == ("aborted", "summary_generation_aborted")
+        assert len(out) == len(saved) == before
+        warning = next(msg for kind, msg in sc.statuses if kind == "warn" and "stalled" in msg)
+        assert "aborted" in warning and "inserted" not in warning
+    else:
+        assert ("committed", "stall_deterministic_fallback") in attempts, attempts
+        assert len(out) < before and len(saved) < before
+    assert all(TRUNCATED_TEXT not in row["content"] for row in saved)

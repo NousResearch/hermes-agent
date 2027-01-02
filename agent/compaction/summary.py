@@ -653,6 +653,7 @@ class SummaryDispatchMixin:
     """Summary route pinning, main-credential adoption, and the cancellation-safe summary call."""
 
     if TYPE_CHECKING:
+        _clear_terminal_summary_failures: Callable[[], None]
         _derive_auto_focus_topic: Any
         _generate_summary: Any
         api_key: Any
@@ -741,10 +742,9 @@ class SummaryDispatchMixin:
             # A detached stale attempt must not stamp error state or mutate the shared telemetry dict
             # the fallback owns; unwind as a cancellation before any write lands.
             _raise_if_stale_attempt(self)
-            # Surfaces through the fallback summary's reason line and the host's one-shot user warning.
-            self._last_summary_error = (
-                "summary model stalled on every route; deterministic fallback summary inserted"
-            )
+            # The pin starts a new attempt. A previous truncation must not override abort_on_summary_failure.
+            self._clear_terminal_summary_failures()
+            self._last_summary_error = "summary model stalled on every route"
             telemetry = self._active_compression_telemetry
             if isinstance(telemetry, dict):
                 telemetry["failure_class"] = "stall_deterministic_fallback"

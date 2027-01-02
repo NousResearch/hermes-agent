@@ -1,0 +1,26 @@
+name: manual-de-hermes
+repo: https://github.com/P3M-ACTF/manual-de-hermes
+sha: 067aeccc51ec0e595edfe4f96375839e55128a92
+description: >-
+  Visor local en Hermes Desktop de un manual ilustrado y verificado de Hermes en castellano,
+  con fichas por sección, capturas y estado de revisión. Con auto_create_agent activado crea
+  un perfil cuidador y una rutina semanal mediante la CLI pública de Hermes; lee la carpeta
+  del manual configurada y no lee credenciales. Disclosure — lee archivos bajo manual_root,
+  ejecuta hermes profile create y hermes cron create cuando se solicita el agente cuidador,
+  y guarda su estado en el directorio de datos del plugin; no tiene herramientas ni red.
+maintainer: P3M-ACTF
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+version: "2.0.0"
+title: Manual de Hermes
+docs_url: https://github.com/P3M-ACTF/manual-de-hermes
+readme: true
+platforms: []
+onboarding: false
+default: false
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

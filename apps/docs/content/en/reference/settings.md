@@ -108,6 +108,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 |---|---|---|---|---|
 | `approvals.approvers` | `["*"]` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `approvals.approvers_only` | `false` |  |  | [Security](../user-guide/security.md) |
+| `approvals.ask` | empty |  |  | [Security](../user-guide/security.md) |
 | `approvals.ask_in_local_turns.browser_exec` | `false` |  |  | [Security](../user-guide/security.md) |
 | `approvals.ask_in_local_turns.execute_code` | `false` |  |  | [Code Execution](../user-guide/features/code-execution.md) |
 | `approvals.cron_mode` | `"deny"` |  |  | [Computer Use](../user-guide/features/computer-use.md) |

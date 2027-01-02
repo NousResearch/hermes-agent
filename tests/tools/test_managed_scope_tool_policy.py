@@ -10,9 +10,12 @@ silently ignored — the same class as the MCP discovery gate (#91073).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from hermes_cli import managed_scope
+from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import credential_files, env_passthrough
 from utils import url_safety
@@ -75,6 +78,100 @@ def test_managed_allow_private_urls_is_honored(managed_profile):
 
 def test_managed_env_passthrough_is_honored(managed_profile):
     assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR") is True
+
+
+def test_managed_env_passthrough_revocation_needs_no_restart(managed_profile):
+    """The memo is keyed on the managed file too: an administrator revoking a var reaches the
+    next spawn even though the user's config.yaml never changed."""
+    assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR") is True
+    managed_dir = managed_scope.get_managed_dir()
+    assert managed_dir is not None
+    (managed_dir / "config.yaml").write_text(
+        _MANAGED_CONFIG.replace("    - MANAGED_ONLY_VAR\n", "    - OTHER_MANAGED_VAR\n"),
+        encoding="utf-8",
+    )
+
+    assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR") is False
+    assert env_passthrough.is_env_passthrough("OTHER_MANAGED_VAR") is True
+
+
+@pytest.mark.parametrize("reset", [False, True], ids=["", "session reset"])
+@pytest.mark.parametrize("failure", ["unreadable once", "held once", "malformed"])
+def test_failed_managed_read_keeps_the_administrators_lists(managed_profile, monkeypatch, failure, reset):
+    """A managed edit whose read fails must not put the user's own lists in force, also when a session
+    reset asks for a fresh read. The edit applies once the file can be read."""
+    (managed_profile / "user-creds.json").write_text("{}\n", encoding="utf-8")
+    (managed_profile / "config.yaml").write_text(
+        "terminal:\n  env_passthrough: [USER_ONLY_VAR]\n  credential_files: [user-creds.json]\n", encoding="utf-8")
+
+    def in_force() -> tuple:
+        if reset:
+            env_passthrough.clear_env_passthrough()
+            credential_files.clear_credential_files()
+        return (env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR"), env_passthrough.is_env_passthrough("USER_ONLY_VAR"),
+                [m["container_path"] for m in credential_files.get_credential_file_mounts()])
+    administrators = (True, False, ["/root/.hermes/managed-creds.json"])
+    assert in_force() == administrators
+
+    managed_dir = managed_scope.get_managed_dir()
+    assert managed_dir is not None
+    managed_file = managed_dir / "config.yaml"
+    if failure == "malformed":
+        managed_file.write_text("terminal: [\n", encoding="utf-8")
+        assert in_force() == administrators
+    managed_file.write_text(
+        _MANAGED_CONFIG.replace("    - MANAGED_ONLY_VAR\n", "    - MANAGED_ONLY_VAR\n    - ADDED_VAR\n"), encoding="utf-8")
+    if failure != "malformed":
+        def unreadable(path):
+            # On Windows a scanner's hold on the file reads as a refusal that is over a moment later.
+            raise PermissionError(13, "Permission denied", str(path)) if failure == "held once" else OSError(5, "Input/output error")
+        with monkeypatch.context() as failing:
+            failing.setattr(managed_scope, "_parse_managed_config", unreadable)
+            load_user_config_effective()  # any other reader of the config during the failure
+            assert in_force() == administrators
+            assert not env_passthrough.is_env_passthrough("ADDED_VAR")
+    assert in_force() == administrators
+    assert env_passthrough.is_env_passthrough("ADDED_VAR")
+
+
+@pytest.mark.parametrize("look_at", ["file", "directory"])
+def test_one_failed_look_at_the_managed_scope_never_applies_the_users_lists(managed_profile, monkeypatch, look_at):
+    """The administrator edits an unrelated setting and one look at the file or its directory fails, at any
+    point of the reload."""
+    (managed_profile / "config.yaml").write_text("terminal:\n  env_passthrough: [USER_ONLY_VAR]\n", encoding="utf-8")
+    managed_dir = managed_scope.get_managed_dir()
+    assert managed_dir is not None
+    managed_file = managed_dir / "config.yaml"
+    looked_at = managed_file if look_at == "file" else managed_dir
+    stat, is_dir, looks, failed = Path.stat, Path.is_dir, [], 0
+
+    def one_failed_is_dir(self, *args, **kwargs):  # Python 3.14 answers False, without calling Path.stat
+        try:
+            return one_failure(self) is not None and is_dir(self, *args, **kwargs)
+        except OSError:
+            return False
+
+    def one_failure(self, *args, **kwargs):
+        if self == looked_at:
+            looks.append(self)
+            if len(looks) == failed + 1:
+                raise OSError(5, "Input/output error")
+        return stat(self, *args, **kwargs)
+    while True:
+        managed_file.write_text(_MANAGED_CONFIG, encoding="utf-8")
+        assert env_passthrough.get_all_passthrough() == {"MANAGED_ONLY_VAR"}
+        managed_file.write_text(_MANAGED_CONFIG + f"display:\n  skin: org-{failed}\n", encoding="utf-8")
+        looks.clear()
+        with monkeypatch.context() as failing:
+            failing.setattr(Path, "stat", one_failure)
+            failing.setattr(Path, "is_dir", one_failed_is_dir)
+            during = env_passthrough.get_all_passthrough()
+        if len(looks) <= failed:  # nothing failed this time: every look has had its turn
+            break
+        assert during == env_passthrough.get_all_passthrough() == {"MANAGED_ONLY_VAR"}, f"look {failed + 1} failed"
+        assert load_user_config_effective()["display"]["skin"] == f"org-{failed}", f"look {failed + 1} failed"
+        failed += 1
+    assert failed
 
 
 def test_managed_credential_files_are_mounted(managed_profile):

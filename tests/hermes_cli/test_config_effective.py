@@ -38,6 +38,7 @@ def _reset_caches():
     config_effective._EFFECTIVE_CACHE.clear()
     config_effective._LAST_GOOD_USER_RAW.clear()
     config_effective._RAW_RECOVERED.clear()
+    config_effective._MANAGED_READ_WARNED.clear()
     managed_scope.invalidate_managed_cache()
 
 
@@ -85,6 +86,84 @@ def test_effective_is_user_plus_managed_plus_env_with_no_defaults(homes):
         },
         "display": {"skin": "managed-skin"},
     }
+
+
+@pytest.mark.parametrize("error", [OSError(5, "Input/output error"), PermissionError(13, "Permission denied")])
+def test_a_momentary_managed_read_error_is_not_remembered(homes, monkeypatch, caplog, error):
+    """One failed read of the managed file drops the administrator's values from that read only, also when
+    it was refused for a moment (a Windows sharing hold)."""
+    from hermes_cli import managed_scope
+
+    home, managed = homes
+    _write(home / "config.yaml", USER_YAML)
+    _write(managed / "config.yaml", MANAGED_YAML)
+
+    def unreadable(path):
+        raise type(error)(*error.args, str(path))
+    with monkeypatch.context() as failing:
+        failing.setattr(managed_scope, "_parse_managed_config", unreadable)
+        for _ in range(2):
+            assert load_user_config_effective()["display"]["skin"] == "user-skin"
+        assert caplog.text.count("NOT being applied") == 1
+    assert load_user_config_effective()["display"]["skin"] == "managed-skin"
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.skipif(os.name == "nt", reason="chmod does not refuse a read on Windows")
+def test_a_lasting_refusal_of_the_managed_file_is_remembered(homes, monkeypatch, caplog):
+    """A managed file this user may not read costs one attempt and one log line, not one per load."""
+    from hermes_cli import managed_scope
+
+    home, managed = homes
+    _write(home / "config.yaml", USER_YAML)
+    _write(managed / "config.yaml", MANAGED_YAML)
+    parse, attempts = managed_scope._parse_managed_config, []
+    monkeypatch.setattr(managed_scope, "_parse_managed_config", lambda path: attempts.append(path) or parse(path))
+    (managed / "config.yaml").chmod(0)
+    for _ in range(3):
+        assert load_user_config_effective()["display"]["skin"] == "user-skin"
+    assert len(attempts) == 1
+    assert caplog.text.count("NOT being applied") == 1
+    (managed / "config.yaml").chmod(0o600)
+    assert load_user_config_effective()["display"]["skin"] == "managed-skin"
+
+
+@pytest.mark.parametrize("name, is_dir_raises", [("config.yaml", False), ("", False), ("", True)],
+                         ids=["file", "directory", "directory before Python 3.14"])
+def test_one_failed_look_at_the_managed_scope_is_not_remembered(homes, monkeypatch, name, is_dir_raises):
+    """Whichever of a read's looks at the managed file or its directory fails, the next read has the
+    administrator's values."""
+    home, managed = homes
+    stat, is_dir, looks, failed = Path.stat, Path.is_dir, [], 0
+
+    def one_failed_is_dir(self, *args, **kwargs):  # Python 3.14 answers False, without calling Path.stat
+        try:
+            return one_failure(self) is not None and is_dir(self, *args, **kwargs)
+        except OSError:
+            if is_dir_raises:
+                raise
+            return False
+    load_user_config_effective()  # the first load for a home also looks at the scope to choose the config backend
+
+    def one_failure(self, *args, **kwargs):
+        if self == managed / name:
+            looks.append(self)
+            if len(looks) == failed + 1:
+                raise OSError(5, "Input/output error")
+        return stat(self, *args, **kwargs)
+    while True:
+        _write(home / "config.yaml", USER_YAML)
+        _write(managed / "config.yaml", MANAGED_YAML)
+        looks.clear()
+        with monkeypatch.context() as failing:
+            failing.setattr(Path, "stat", one_failure)
+            failing.setattr(Path, "is_dir", one_failed_is_dir)
+            load_user_config_effective()
+        if len(looks) <= failed:  # nothing failed this time: every look has had its turn
+            break
+        failed += 1
+        assert load_user_config_effective()["display"]["skin"] == "managed-skin", f"look {failed} failed"
+    assert failed
 
 
 def test_broken_yaml_serves_last_good_and_fail_closed_raises(homes):

@@ -16,10 +16,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from terminal_backends.config_list import config_list, mark_stale
 from terminal_backends.terminal_scope import bound_terminal_task
-from hermes_cli.config import cfg_get
 from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
-from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
+from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home, hermes_home_key
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
@@ -39,8 +39,9 @@ _MOUNTABLE_SERVICE_TOKENS = frozenset({"google_token.json", "google_client_secre
 # Session-scoped registry; ContextVar prevents cross-session bleed in the gateway.
 _registered_files_var: ContextVar[dict[str, str]] = ContextVar("_registered_files")
 
-# Cache for config-based file list, one entry per profile home (tests reset it).
-_config_files: dict[str, list[dict[str, str]]] = {}
+# Cache for config-based file list, one entry per profile home (tests reset it), with the
+# config signature it was read under so an edit to either config file re-reads it.
+_config_files: dict[str, tuple[tuple | None, tuple[list[dict[str, str]], list[str]]]] = {}
 # Reused across calls so sanitized skill copies don't accumulate.
 _safe_skills_tempdir: Path | None = None
 
@@ -184,38 +185,42 @@ def register_credential_files(entries: list, container_base: str = "/root/.herme
 def _load_config_files() -> list[dict[str, str]]:
     """Load ``terminal.credential_files`` from config.yaml (cached per profile home: the
     multiplexed gateway must never mount the launch profile's credential files into a
-    secondary profile's sandbox)."""
-    from hermes_constants import hermes_home_key
+    secondary profile's sandbox). Re-read when either config file changes, so removing a
+    mount takes effect on the next sandbox without a restart (:func:`config_list`)."""
     home_key = hermes_home_key()
-    cached = _config_files.get(home_key)
-    if cached is not None:
-        return cached
-
-    result: list[dict[str, str]] = []
     try:
         # Effective user config: an administrator may pin the mount list in the managed
         # scope (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        from hermes_cli.config_effective import load_user_config_effective
-        hermes_home = get_hermes_home()
-        cred_files = cfg_get(load_user_config_effective(), "terminal", "credential_files")
-        for item in cred_files if isinstance(cred_files, list) else []:
-            rel = item.strip() if isinstance(item, str) else ""
-            if not rel:
-                continue
-            resolved_path = _contained_host_path(
-                rel, hermes_home,
-                "credential_files: rejected absolute config path %r",
-                "credential_files: rejected config path traversal %r (%s)")
-            # Config/managed mounts must honor the same master-store read guard as
-            # skill registrations: containment alone does not protect auth.json.
-            if (resolved_path is not None and resolved_path.is_file()
-                    and _read_guard_allows_mount(rel, resolved_path, hermes_home, _CONFIG_REFUSALS)):
-                result.append(_mount(resolved_path, f"/root/.hermes/{rel}"))
+        mounts, missing = config_list(_config_files, home_key, "credential_files", _config_mounts)
+        # Looked up again on every call: a token file that is being replaced comes back without a config edit.
+        return mounts + _config_mounts(missing)[0] if missing else mounts
     except Exception as e:
-        logger.warning("Could not read terminal.credential_files from config: %s", e)
+        logger.warning("Could not read terminal.credential_files from config: %s", e, exc_info=True)
+        return []
 
-    _config_files[home_key] = result
-    return result
+
+def _config_mounts(cred_files: list) -> tuple[list[dict[str, str]], list[str]]:
+    """The mounts of the configured names, and the names inside HERMES_HOME that have no file now."""
+    hermes_home = get_hermes_home()
+    result: list[dict[str, str]] = []
+    missing: list[str] = []
+    for item in cred_files:
+        rel = item.strip() if isinstance(item, str) else ""
+        if not rel:
+            continue
+        resolved_path = _contained_host_path(
+            rel, hermes_home,
+            "credential_files: rejected absolute config path %r",
+            "credential_files: rejected config path traversal %r (%s)")
+        if resolved_path is None:
+            continue
+        # Config/managed mounts must honor the same master-store read guard as
+        # skill registrations: containment alone does not protect auth.json.
+        if not os.path.isfile(resolved_path):  # False on an I/O error too; Path.is_file raises before Python 3.14
+            missing.append(rel)
+        elif _read_guard_allows_mount(rel, resolved_path, hermes_home, _CONFIG_REFUSALS):
+            result.append(_mount(resolved_path, f"/root/.hermes/{rel}"))
+    return result, missing
 
 
 def get_credential_file_mounts() -> list[dict[str, str]]:
@@ -530,5 +535,6 @@ def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, st
 
 
 def clear_credential_files() -> None:
-    """Reset the skill-scoped registry (e.g. on session reset)."""
+    """Drop skill registrations and re-expand configured paths on the next mount."""
     _get_registered().clear()
+    mark_stale(_config_files)

@@ -9,8 +9,9 @@ from __future__ import annotations
 import logging
 from typing import Iterable
 from agent import secret_scope
-from hermes_cli.config import cfg_get
 from hermes_cli.profile_env import is_global_env
+from hermes_constants import hermes_home_key
+from terminal_backends.config_list import config_list, mark_stale
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,9 @@ def _get_allowed() -> set[str]:
 
 # Config-based allowlist, keyed by Hermes home: under gateway.multiplex_profiles one process serves
 # many profiles, and a single slot would let the first profile's operator allowlist decide which env
-# vars tunnel into every other profile's sandbox children.
-_config_passthrough: dict[str, frozenset[str]] = {}
+# vars tunnel into every other profile's sandbox children. Each entry carries the
+# config signature it was read under, so an edit to either config file re-reads it.
+_config_passthrough: dict[str, tuple[tuple | None, frozenset[str]]] = {}
 
 
 def _is_hermes_provider_credential(name: str) -> bool:
@@ -101,37 +103,29 @@ def _accepted(names, refusal_msg: str):
 def _load_config_passthrough() -> frozenset[str]:
     """Load ``terminal_backends.env_passthrough`` from config.yaml (cached). Same credential
     filter as register_env_passthrough: operator config must not tunnel provider
-    credentials into sandbox children either (GHSA-rhgp-j443-p4rf)."""
-    from hermes_constants import hermes_home_key
+    credentials into sandbox children either (GHSA-rhgp-j443-p4rf).
 
+    Effective user config: operator policy may come from the managed scope
+    (/etc/hermes/config.yaml), which read_raw_config() does not see. A revocation in either file
+    reaches the next spawn without a restart (:func:`config_list`)."""
     try:
         home_key = hermes_home_key()
     except (RuntimeError, OSError):
         # No resolvable home (stripped environ in a sandbox child): nothing to scope by.
         home_key = ""
-    cached = _config_passthrough.get(home_key)
-    if cached is not None:
-        return cached
-    result: set[str] = set()
     try:
-        # Effective user config: operator policy may come from the managed scope
-        # (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        from hermes_cli.config_effective import load_user_config_effective
-
-        passthrough = cfg_get(load_user_config_effective(), "terminal", "env_passthrough")
-        items = passthrough if isinstance(passthrough, list) else ()
-        result.update(_accepted((i.strip() for i in items if isinstance(i, str)), (
-            "env passthrough: refusing to register Hermes "
-            "provider credential %r from config.yaml (blocked "
-            "by _HERMES_PROVIDER_ENV_BLOCKLIST). Operator "
-            "configuration must not override the execute_code "
-            "sandbox's credential scrubbing; see "
-            "GHSA-rhgp-j443-p4rf."
-        )))
+        return config_list(_config_passthrough, home_key, "env_passthrough", lambda items: frozenset(
+            _accepted((i.strip() for i in items if isinstance(i, str)), (
+                "env passthrough: refusing to register Hermes "
+                "provider credential %r from config.yaml (blocked "
+                "by _HERMES_PROVIDER_ENV_BLOCKLIST). Operator "
+                "configuration must not override the execute_code "
+                "sandbox's credential scrubbing; see "
+                "GHSA-rhgp-j443-p4rf."
+            ))))
     except Exception as e:
         logger.debug("Could not read tools.env_passthrough from config: %s", e)
-    _config_passthrough[home_key] = frozenset(result)
-    return _config_passthrough[home_key]
+        return frozenset()
 
 
 def is_env_passthrough(var_name: str) -> bool:
@@ -190,8 +184,11 @@ def scoped_passthrough_additions(present: Iterable[str]) -> dict[str, str]:
 
 
 def clear_env_passthrough() -> None:
-    """Reset the skill-registered allowlist (e.g. on session reset).
+    """Reset the passthrough state (e.g. on session reset).
 
-    Clears the process-wide set; a later ``skill_view`` re-registers its
-    vars on demand, so recovery is a single skill load."""
+    Clears the process-wide skill set; a later ``skill_view`` re-registers its
+    vars on demand, so recovery is a single skill load. Also marks the config
+    memo stale: a new session re-reads ``terminal.env_passthrough``, including a
+    ``${VAR}`` entry whose value changed while the files did not."""
     _get_allowed().clear()
+    mark_stale(_config_passthrough)

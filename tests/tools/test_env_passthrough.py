@@ -1,6 +1,10 @@
 """Tests for terminal_backends.env_passthrough — skill and config env var passthrough."""
 
 import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 import hermes_yaml as yaml
 
@@ -110,6 +114,119 @@ class TestConfigPassthrough:
         all_pt = get_all_passthrough()
         assert "CONFIG_KEY" in all_pt
         assert "SKILL_KEY" in all_pt
+
+    def test_removed_var_stops_passthrough_without_restart(self, tmp_path, monkeypatch):
+        """Revoking a var in config.yaml must take effect in-process: the memo is
+        keyed on the config file signature, not memoized forever."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["REVOKED_KEY", "KEPT_KEY"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        _ep_mod._config_passthrough.clear()
+
+        assert is_env_passthrough("REVOKED_KEY")
+
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["KEPT_KEY"]}}),
+            encoding="utf-8")
+
+        assert not is_env_passthrough("REVOKED_KEY")
+        assert is_env_passthrough("KEPT_KEY")
+
+
+    def test_added_var_becomes_passthrough_without_restart(self, tmp_path, monkeypatch):
+        """Adding a var to config.yaml mid-process becomes visible on the next check."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["FIRST_KEY"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        _ep_mod._config_passthrough.clear()
+
+        assert is_env_passthrough("FIRST_KEY")
+        assert not is_env_passthrough("SECOND_KEY")
+
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["FIRST_KEY", "SECOND_KEY"]}}),
+            encoding="utf-8")
+
+        assert is_env_passthrough("SECOND_KEY")
+
+    def test_mtime_preserving_replacement_is_seen(self, tmp_path, monkeypatch):
+        """An atomic same-size replacement that restores the old mtime (cp -p, rsync -t, a
+        script pinning the timestamp) still revokes: (mtime, size) alone would not change."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["AUDIT_FIRST_TOKEN"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert is_env_passthrough("AUDIT_FIRST_TOKEN")
+
+        old = config_path.stat()
+        staged = tmp_path / "config.yaml.new"
+        staged.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["AUDIT_OTHER_TOKEN"]}}),
+            encoding="utf-8")
+        assert staged.stat().st_size == old.st_size
+        os.utime(staged, ns=(old.st_atime_ns, old.st_mtime_ns))
+        os.replace(staged, config_path)
+
+        assert not is_env_passthrough("AUDIT_FIRST_TOKEN")
+        assert is_env_passthrough("AUDIT_OTHER_TOKEN")
+
+
+    def test_clear_rereads_config_on_next_check(self, tmp_path, monkeypatch):
+        """A session reset re-reads the config allowlist, so a ``${VAR}`` entry follows
+        its current value even though neither config file changed."""
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["${PT_TOOL_VAR}"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("PT_TOOL_VAR", "OLD_TOOL_TOKEN")
+        assert is_env_passthrough("OLD_TOOL_TOKEN")
+
+        monkeypatch.setenv("PT_TOOL_VAR", "NEW_TOOL_TOKEN")
+        clear_env_passthrough()
+
+        assert not is_env_passthrough("OLD_TOOL_TOKEN")
+        assert is_env_passthrough("NEW_TOOL_TOKEN")
+
+    def test_revocation_survives_a_failed_read(self, tmp_path, monkeypatch):
+        """One I/O error on the first read after an edit serves the last good list for that check
+        only: it is not remembered as the edited file's content."""
+        from hermes_cli import config_effective
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text("terminal: {env_passthrough: [REVOKED_KEY]}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert is_env_passthrough("REVOKED_KEY")
+
+        config_path.write_text("terminal: {env_passthrough: [KEPT_KEY]}\n", encoding="utf-8")
+
+        def unreadable(*_args, **_kwargs):
+            raise OSError(5, "Input/output error")
+        with monkeypatch.context() as failing:
+            failing.setattr(config_effective, "read_config_doc", unreadable)
+            assert is_env_passthrough("REVOKED_KEY")
+
+        assert not is_env_passthrough("REVOKED_KEY")
+        assert is_env_passthrough("KEPT_KEY")
+
+    def test_loads_beside_the_config_module_of_an_older_release(self, tmp_path):
+        """During ``hermes update`` the running process keeps its old ``hermes_cli.config``, which has no
+        ``expand_config_refs``, and loads these modules from the new files."""
+        (tmp_path / "config.yaml").write_text("terminal: {env_passthrough: [KEPT_KEY]}\n", encoding="utf-8")
+        code = ("import sys, hermes_cli.config\n"
+                "assert 'terminal_backends.config_list' not in sys.modules\n"
+                "del hermes_cli.config.expand_config_refs\n"
+                "from terminal_backends import credential_files, env_passthrough\n"
+                "print(credential_files.get_credential_file_mounts(), env_passthrough.is_env_passthrough('OTHER_KEY'))\n")
+        done = subprocess.run(
+            [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2],
+            env={**os.environ, "HERMES_HOME": str(tmp_path)}, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines()[-1] == "[] False"
 
 
 class TestProfileScopedResolution:

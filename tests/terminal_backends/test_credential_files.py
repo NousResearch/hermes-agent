@@ -23,12 +23,9 @@ from terminal_backends.credential_files import (
 @pytest.fixture(autouse=True)
 def _clean_state():
     """Reset module state between tests."""
-    import terminal_backends.credential_files as _cred_mod
     clear_credential_files()
-    _cred_mod._config_files = {}
     yield
     clear_credential_files()
-    _cred_mod._config_files = {}
 
 
 class TestRegisterCredentialFiles:
@@ -345,6 +342,98 @@ class TestConfigPathTraversal:
         mounts = get_credential_file_mounts()
         assert len(mounts) == 1
         assert "oauth.json" in mounts[0]["container_path"]
+
+    def test_reset_reexpands_configured_mounts(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        for name in ("old.json", "new.json"):
+            (tmp_path / name).write_text("{}")
+        self._write_config(tmp_path, ["${MOUNT_NAME}"])
+        monkeypatch.setenv("MOUNT_NAME", "old.json")
+        assert [Path(m["host_path"]).name for m in get_credential_file_mounts()] == ["old.json"]
+
+        monkeypatch.setenv("MOUNT_NAME", "new.json")
+        clear_credential_files()
+        assert [Path(m["host_path"]).name for m in get_credential_file_mounts()] == ["new.json"]
+
+    def test_config_edit_takes_effect_without_restart(self, tmp_path, monkeypatch):
+        """Removing a mount from config.yaml stops mounting it on the next sandbox, and an
+        added one starts: the per-home memo re-reads when the config changes."""
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        (hermes_home / "oauth.json").write_text("{}")
+        (hermes_home / "other.json").write_text("{}")
+        self._write_config(hermes_home, ["oauth.json"])
+        assert [m["container_path"] for m in get_credential_file_mounts()] == [
+            "/root/.hermes/oauth.json"]
+
+        self._write_config(hermes_home, ["other.json", "extra.json"])
+
+        assert [m["container_path"] for m in get_credential_file_mounts()] == [
+            "/root/.hermes/other.json"]
+
+    def test_removed_mount_survives_a_failed_read(self, tmp_path, monkeypatch):
+        """One I/O error on the first read after an edit does not pin the previous mount list."""
+        from hermes_cli import config_effective
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        (hermes_home / "oauth.json").write_text("{}")
+        self._write_config(hermes_home, ["oauth.json"])
+        assert len(get_credential_file_mounts()) == 1
+
+        self._write_config(hermes_home, [])
+
+        def unreadable(*_args, **_kwargs):
+            raise OSError(5, "Input/output error")
+        with monkeypatch.context() as failing:
+            failing.setattr(config_effective, "read_config_doc", unreadable)
+            assert len(get_credential_file_mounts()) == 1
+
+        assert get_credential_file_mounts() == []
+
+    @pytest.mark.parametrize("failing_look", ["signature", "every look"])
+    def test_mounts_stay_while_the_config_cannot_be_read(self, tmp_path, monkeypatch, failing_look):
+        """The list in force survives an I/O error on config.yaml, with and without an edit before it, so
+        file sync does not delete the credential from a running sandbox."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "oauth.json").write_text("{}")
+        config = tmp_path / "config.yaml"
+        self._write_config(tmp_path, ["oauth.json"])
+        assert len(get_credential_file_mounts()) == 1
+        stat, looks = Path.stat, []
+
+        def failing(self, *args, **kwargs):
+            if self == config:
+                looks.append(self)
+                # "every look" lets the signature through, so both reads of the refresh fail.
+                if failing_look == "signature" or len(looks) > 1:
+                    raise OSError(5, "Input/output error")
+            return stat(self, *args, **kwargs)
+        if failing_look == "every look":
+            self._write_config(tmp_path, [])
+        with monkeypatch.context() as broken:
+            broken.setattr(Path, "stat", failing)
+            assert len(get_credential_file_mounts()) == 1
+        assert looks
+        assert len(get_credential_file_mounts()) == (1 if failing_look == "signature" else 0)
+
+    def test_a_file_missing_during_a_reload_is_mounted_once_it_is_back(self, tmp_path, monkeypatch):
+        """An unrelated config edit while a token file is being replaced does not drop its mount. The file
+        that appears is checked like any other."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        token = tmp_path / "oauth.json"
+        token.write_text("{}")
+        self._write_config(tmp_path, ["oauth.json", "later.json"])
+        assert len(get_credential_file_mounts()) == 1
+
+        token.unlink()
+        self._write_config(tmp_path, ["oauth.json", "later.json", "other.json"])
+        assert get_credential_file_mounts() == []
+        token.write_text("{}")
+        (tmp_path / "auth.json").write_text("{}")
+        (tmp_path / "later.json").symlink_to(tmp_path / "auth.json")
+        assert [m["container_path"] for m in get_credential_file_mounts()] == ["/root/.hermes/oauth.json"]
 
 
 # ---------------------------------------------------------------------------

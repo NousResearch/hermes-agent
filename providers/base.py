@@ -792,7 +792,21 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                raw = resp.read()
+                # urllib does not transparently decompress: a provider whose
+                # default_headers advertise ``Accept-Encoding: gzip`` (Kimi
+                # Code, to dodge a brotli streaming bug) gets a gzipped body
+                # back, and the plain decode below used to fail on it.
+                encoding = str(resp.headers.get("Content-Encoding", "") or "").strip().lower()
+                if encoding == "gzip":
+                    import gzip
+
+                    raw = gzip.decompress(raw)
+                elif encoding == "deflate":
+                    import zlib
+
+                    raw = zlib.decompress(raw)
+                data = json.loads(raw.decode())
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

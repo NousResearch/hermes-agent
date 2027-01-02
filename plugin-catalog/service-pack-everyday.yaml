@@ -1,0 +1,21 @@
+name: service-pack-everyday
+repo: https://github.com/camilledesp/hermes-service-pack-everyday
+sha: 132554e862e633ba776b4864687a9cefcd4c6c65
+description: "Makes Hermes a personal assistant you can trust with everyday life: asks the two or three things that matter before it searches, checks prices, hours and facts on the real page, stops after a few honest tries, answers voice messages like texts, sends one 'on it' line on chats without a typing indicator, and keeps a short profile of you that you can read word for word. Disclosure: the plugin makes no network calls of its own and has no telemetry or accounts. The opt-in setup (/everyday setup yes) backs up config.yaml and changes up to eight settings still at their defaults, including web.backend: firecrawl (only when Hermes's profile-scoped secret lookup reports no key for another web service; the plugin never reads .env), which sends web searches and page reads through Firecrawl's keyless free tier; /everyday undo yes restores them. The opt-in nightly review adds one cron job and two scripts that back up the memory files and read the day's sessions read-only from state.db for the configured model. An optional visible folder of symlinks to Hermes's own files is created in the home directory only on request."
+maintainer: camilledesp
+tier: community
+category: general
+title: Everyday Service Pack
+version: "0.1.1"
+image: https://raw.githubusercontent.com/camilledesp/hermes-service-pack-everyday/132554e862e633ba776b4864687a9cefcd4c6c65/assets/banner.png
+readme: true
+docs_url: https://github.com/camilledesp/hermes-service-pack-everyday#readme
+known_issues:
+  - "Windows hasn't been tried: the optional visible Hermes folder uses shortcuts (symlinks) that Windows may refuse."
+  - "The one-time 'on it' message is off when plugins run in a separate process (plugins.isolation: host)."
+  - "Under plugins.isolation: host, the `hermes everyday` terminal command is not available."
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call, transform_tool_result, pre_tool_call, pre_gateway_dispatch, post_gateway_admission]
+  provides_middleware: []
+  requires_env: []

@@ -6,6 +6,8 @@ Name shape and capability type are the catalog's own signals — not one model i
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from providers.base import ProviderProfile
 
 
@@ -13,6 +15,54 @@ def _models_response(items):
     response = MagicMock()
     response.__enter__.return_value.read.return_value = json.dumps({"data": items}).encode()
     return response
+
+
+@pytest.mark.parametrize("metadata", [
+    {"type": "embedding"},
+    {"type": " DeCiSiOn "},
+    {"capabilities": {"type": "embedding"}},
+    {"capabilities": {"type": "decision"}},
+])
+def test_live_catalog_drops_explicit_non_chat_types(metadata, monkeypatch):
+    """Non-chat capability types must not become selectable chat ids (#170418)."""
+    from hermes_cli import chat_catalog
+
+    monkeypatch.setattr(chat_catalog, "_seen_generation_ids", set())
+    profile = ProviderProfile(name="opencode-go", base_url="https://catalog.example.test/v1")
+    items = [
+        {"id": "opaque-specialist", **metadata},
+        {"id": "audio-chat", "type": "chat", "tags": ["audio"],
+         "architecture": {"output_modalities": ["text", "audio"]}},
+        {"id": "unknown-kind", "type": "future-kind"},
+        {"id": "malformed-type", "type": ["embedding"]},
+        {"id": "missing-type"},
+    ]
+    with patch("hermes_cli.urllib_security.open_credentialed_url", return_value=_models_response(items)):
+        assert profile.fetch_models(api_key="test-key") == [
+            "audio-chat", "unknown-kind", "malformed-type", "missing-type",
+        ]
+
+
+def test_cached_catalog_cannot_reintroduce_explicit_non_chat_ids(monkeypatch):
+    """Once a live row proves an opaque id non-chat, the warm picker must exclude it too."""
+    from hermes_cli import chat_catalog
+    from hermes_cli.models import cached_provider_model_ids
+
+    monkeypatch.setattr(chat_catalog, "_seen_generation_ids", set())
+    profile = ProviderProfile(name="opencode-go", base_url="https://catalog.example.test/v1")
+    items = [{"id": "opaque-embedder", "type": "embedding"},
+             {"id": "opaque-decider", "type": "decision"},
+             {"id": "chat-model", "type": "chat"}]
+    with patch("hermes_cli.urllib_security.open_credentialed_url", return_value=_models_response(items)):
+        profile.fetch_models(api_key="test-key")
+
+    entry = {"fp": "fp", "at": 10**10, "models": [item["id"] for item in items]}
+    with (
+        patch("hermes_cli.models._credential_fingerprint", return_value="fp"),
+        patch("hermes_cli.models._load_provider_models_cache", return_value={"opencode-go": entry}),
+        patch("hermes_cli.models._spawn_swr_refresh"),
+    ):
+        assert cached_provider_model_ids("opencode-go") == ["chat-model"]
 
 
 def test_live_catalog_drops_capability_typed_and_name_shaped_generation_models():

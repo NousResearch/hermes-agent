@@ -1,8 +1,8 @@
 """Admit only chat models into shared chat catalogs.
 
-Generation models are identified by the capability type or name shape the
-catalog already publishes. Missing, malformed, or unknown metadata fails open.
-No single model id is special-cased.
+Non-chat models are identified by explicit capability types, or generation
+name shapes the catalog already publishes. Missing, malformed, or unknown
+metadata fails open. No single model id is special-cased.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-# Structured catalog types that mean "this row is not a chat completion".
+# Generation tags and types; audio tags alone do not rule out chat support.
 _GENERATION_TYPES = frozenset({
     "image",
     "image_generation",
@@ -21,6 +21,8 @@ _GENERATION_TYPES = frozenset({
     "video-generation",
     "video-gen",
 })
+
+_NON_CHAT_TYPES = _GENERATION_TYPES | {"embedding", "decision"}
 
 _GENERATION_OUTPUTS = frozenset({"image", "video"})
 _CHAT_OUTPUTS = frozenset({"text", "chat"})
@@ -37,7 +39,7 @@ _GENERATION_ID_RE = re.compile(
     r")(?=$|[/_.-])"
 )
 
-# Ids a live catalog item already proved are generation-only, even when the
+# Ids a live catalog item already proved are non-chat, even when the
 # id itself has no generation token. Process-local: the proof came from this
 # process's catalog parse.
 _seen_generation_ids: set[str] = set()
@@ -68,7 +70,7 @@ def _output_modalities_are_generation(outputs: Any) -> bool:
 
 
 def catalog_item_is_generation(item: Any) -> bool:
-    """Fail open unless this catalog row's own type or name proves it is generation-only."""
+    """Fail open unless this catalog row's own type or name proves it is non-chat."""
     if not isinstance(item, dict):
         return False
     if model_id_is_generation(item.get("id")):
@@ -76,12 +78,12 @@ def catalog_item_is_generation(item: Any) -> bool:
     capabilities = item.get("capabilities")
     if isinstance(capabilities, dict):
         model_type = str(capabilities.get("type") or "").strip().lower()
-        if model_type in _GENERATION_TYPES:
+        if model_type in _NON_CHAT_TYPES:
             return True
         if _tag_list_is_generation(capabilities.get("tags")):
             return True
     top_type = item.get("type")
-    if isinstance(top_type, str) and top_type.strip().lower() in _GENERATION_TYPES:
+    if isinstance(top_type, str) and top_type.strip().lower() in _NON_CHAT_TYPES:
         return True
     if _tag_list_is_generation(item.get("tags")):
         return True
@@ -95,7 +97,7 @@ def catalog_item_is_generation(item: Any) -> bool:
 
 
 def note_catalog_item(item: Any) -> bool:
-    """Remember a generation row and report whether it must leave the chat catalog."""
+    """Remember a non-chat row and report whether it must leave the chat catalog."""
     if not catalog_item_is_generation(item):
         return False
     if isinstance(item, dict):
@@ -110,7 +112,7 @@ def is_known_non_chat_model(model_id: Any) -> bool:
 
 
 def without_generation_models(models):
-    """Drop generation ids, preserving a list subclass (curated-fallback marker)."""
+    """Drop known non-chat ids, preserving a list subclass (curated-fallback marker)."""
     if not models:
         return models
     kept = [model for model in models if not is_known_non_chat_model(model)]
@@ -123,7 +125,7 @@ def without_generation_models(models):
 
 
 def chat_catalog_ids(items: Any) -> list[str]:
-    """Model ids from a ``/models`` payload, minus generation rows."""
+    """Model ids from a ``/models`` payload, minus known non-chat rows."""
     if not isinstance(items, list):
         return []
     ids: list[str] = []

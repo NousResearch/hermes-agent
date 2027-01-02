@@ -991,7 +991,9 @@ def _run_full_backup() -> None:
         display_path = str(out_path)
 
     print(f"  Saved:    {display_path} ({format_bytes(size_bytes)}, {elapsed:.1f}s)")
-    print(f"  Restore:  hermes -p default import {out_path}")
+    from hermes_cli.backup_restore import import_command
+    from hermes_constants import get_default_hermes_root
+    print(f"  Restore:  {import_command(get_default_hermes_root(), str(out_path))}")
     print("  Disable:  set updates.pre_update_backup: quick (or off) in config.yaml")
     print()
 

@@ -108,7 +108,7 @@ from hermes_cli.backup_restore import (
     _extract_member_atomically,
     _memory_store_lock,
     _restored_file_metadata,
-    profile_of_home,
+    import_command,
 )
 from hermes_cli.config import _env_write_lock, atomic_config_replace
 from hermes_cli.home_data_layout import HOME_ENV_FILES
@@ -385,10 +385,7 @@ class KeepHostImport:
         return self.root / "backups" / UNFINISHED_MARKER
 
     def _undo_command(self) -> str:
-        """Always names the profile, ``default`` too: a bare ``hermes`` follows the saved choice, and the
-        archive can bring another one."""
-        name = profile_of_home(self.root)
-        return f"hermes {f'-p {name} ' if name else ''}import {self.undo} --force --keep-host"
+        return import_command(self.root, str(self.undo), "--force", "--keep-host")
 
     def _unfinished_undo(self) -> Optional[Path]:
         try:

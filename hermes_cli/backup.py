@@ -57,6 +57,7 @@ from hermes_cli.backup_restore import (
     _set_config_path_value,
     _validate_backup_zip,
     confirm_import,
+    import_command,
     restore_refusal,
 )
 
@@ -570,7 +571,7 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
     if errors:
         _print_capped(f"\n  Archive kept, but {len(errors)} file(s) could not be added:", errors, "  ")
     else:
-        print(f"\nRestore with: hermes -p default import {out_path.name}")
+        print(f"\nRestore with: {import_command(hermes_root, out_path.name)}")
     # Prune only after a complete archive: a timer hitting the same unreadable file every run must
     # not rotate the last good backups out in favour of incomplete ones.
     keep = getattr(args, "keep", 0)  # 0 / absent: never prune (non-CLI callers)

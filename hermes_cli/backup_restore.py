@@ -10,6 +10,7 @@ which composes these helpers.
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -446,6 +447,25 @@ def profile_of_home(home: Path) -> Optional[str]:
     return name if name in ("default", profile_layout_name(home)) else None
 
 
+def import_command(home: Path, archive: str, *flags: str) -> str:
+    """The command that restores *archive* into *home*, as typed in a shell that sets no ``HERMES_HOME``.
+
+    It names the profile, ``default`` too: a bare ``hermes`` follows the saved choice. Under a root that
+    ``HERMES_HOME`` set, it names that root as well, or the same name would mean the profile below
+    ``~/.hermes``. On Windows, where each shell sets a variable its own way, that part is said in words.
+    """
+    from hermes_platform.host.facts import os_family
+    name = profile_of_home(home)
+    argv = ["hermes", "-p", name or "default", "import", archive, *flags]
+    root = None if name and _profile_reproduces(home) else str(get_default_hermes_root(home=home) if name else home)
+    if os_family() == "win32":
+        command = " ".join(arg if re.fullmatch(r"[\w:\\/.~-]+", arg) else f'"{arg}"' for arg in argv)
+        command += f" (with HERMES_HOME set to {root})" if root else ""
+    else:
+        command = (f"HERMES_HOME={shlex.quote(root)} " if root else "") + shlex.join(argv)
+    return display_text(command)
+
+
 def _profile_replaced_by_default(zf: zipfile.ZipFile, home: Path, *, keep_host: bool) -> Optional[str]:
     """The named profile living in *home*, when the archive holds other profiles than the default one.
 
@@ -471,11 +491,10 @@ def confirm_import(zf: zipfile.ZipFile, home: Path, *, force: bool, keep_host: b
     """
     has_config = (home / "config.yaml").exists()  # config-reader: ok — profile marker for the backup scope (file tooling)
     profile = _profile_replaced_by_default(zf, home, keep_host=keep_host)
-    archive = display_text(str(zf.filename))
-    archive = f'"{archive}"' if " " in archive else archive
+    into_default = import_command(get_default_hermes_root(home=home), str(zf.filename))
     if profile:
         warning = (f"This backup holds several profiles. Importing it into '{profile}' overwrites that profile with "
-                   f"the default one.\nTo put every profile back in its own place: hermes -p default import {archive}")
+                   f"the default one.\nTo put every profile back in its own place: {into_default}")
         question = f"Overwrite '{profile}' with the default profile? [y/N] "
         if force:
             print(f"\nError: nothing was restored. {warning}")
@@ -485,8 +504,7 @@ def confirm_import(zf: zipfile.ZipFile, home: Path, *, force: bool, keep_host: b
                    "Importing will overwrite existing files with backup contents.")
         if (name := profile_of_home(home)) not in (None, "default") and not keep_host:
             # `hermes backup` always packs the default profile on top, also when it is the only one (#181408).
-            warning += (f"\nIt restores into the profile '{name}'. To restore the default profile instead: "
-                        f"hermes -p default import {archive}")
+            warning += f"\nIt restores into the profile '{name}'. To restore the default profile instead: {into_default}"
         question = "Continue? [y/N] "
     else:
         return True

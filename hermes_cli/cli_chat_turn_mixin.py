@@ -1006,6 +1006,7 @@ class CLIChatTurnMixin:
                     _cprint(_post_stream_text)
             else:
                 print_reply_box(self, response, mode=mode)
+            _print_reply_images(self, turn, response)
 
             # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.
@@ -1043,6 +1044,16 @@ class CLIChatTurnMixin:
                     ))
                 except Exception:
                     pass
+        elif response:
+            _print_reply_images(self, turn, response)  # its text is already on screen, its images are not
+
+
+def _print_reply_images(cli, turn, response):
+    """The local images a finished reply embeds (``![alt](path)``, ``MEDIA:<path>``), under it, like tool images."""
+    from agent.terminal_image import reply_image_paths
+    from hermes_cli.cli_inline_images import print_inline_images
+    if not (turn.result and (turn.result.get("failed") or turn.result.get("partial"))):
+        print_inline_images(cli, reply_image_paths(response, cwd=os.getenv("TERMINAL_CWD") or None))
 
 
 def print_reply_box(cli, response, *, mode=None):

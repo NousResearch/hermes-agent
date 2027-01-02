@@ -441,6 +441,26 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     # A brace list is expanded, not stripped: the list has to name the file.
     'cd ~/.hermes && sed -i "s/a/b/" config.yaml{,.bak}',
     'cd ~/.hermes && sed -i "s/a/b/" config.{yaml,yml}',
+    # A `)` inside double quotes is literal, and a `$(…)` opens a frame of its own whatever quote it
+    # sits in, so the pattern's own quote does not end the command.
+    '(sed -i "1i )" ~/.hermes/config.yaml)',
+    '(sed -i "s|a|)|" ~/.hermes/config.yaml)',
+    'cd ~/.hermes && (sed -i "1i )" config.yaml)',
+    'echo "$(sed -i \'1i )\' ~/.hermes/config.yaml)"',
+    'echo "$(sed -i "1i )" ~/.hermes/config.yaml)"',
+    '(find ~/.hermes -name "x)" -exec sed -i s/a/b/ {} +)',
+    r'sed -i -e $(echo "1i )" s/\)/x/) ~/.hermes/config.yaml',
+    # Every brace list is expanded, past a `${…}` expansion, and an explicit path operand still counts
+    # for an `-execdir` action whose search reaches nothing.
+    "sed -i 's/a/b/' ${HOME}/.hermes/config.{yaml,yml}",
+    "sed -i 's/a/b/' ${HERMES_HOME}/{config.yaml,.env}",
+    "sed -i 's/a/b/' ~/.{hermes,tmp}/config.{yaml,yml}",
+    "find /tmp -execdir sed -i s/a/b/ ~/.hermes/config.yaml \\;",
+    # A redirection whose target never arrives must not read past the text.
+    "echo $(find ~/.hermes -exec sed -i s/a/b/ {} + > )",
+    # A launcher inside an action carries that action's `{}` and its `-execdir` directories.
+    "find ~/.hermes -exec busybox sed -i s/a/b/ {} +",
+    "find ~/.hermes -execdir busybox sed -i s/a/b/ config.yaml \\;",
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -512,6 +532,12 @@ def test_an_editor_behind_a_launcher_is_read(command):
     # (`(case x in x) true;; esac; sed … ~/.hermes/config.yaml)` above: bash reads that `)` as a case
     # pattern and the spellings are the same, so this one is gated rather than left to the text.)
     r"echo $(echo \) && sed -i s/a/b/ README.md) ~/.hermes/config.yaml",
+    # An `-execdir` action whose search reaches nothing runs nowhere in particular, so a relative
+    # operand there names no policy file (an absolute one still does, in the group above).
+    "cd ~/.hermes && find /tmp/project/config.yaml -execdir sed -i s/a/b/ config.yaml \\;",
+    "cd ~/.hermes && find /tmp -execdir busybox sed -i s/a/b/ config.yaml \\;",
+    # The lister is not the editor, and a later command's path is not this one's operand.
+    "xargs ls ~/.hermes/config.yaml",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

@@ -1817,6 +1817,7 @@ def create_job(
     _paused_draft: Optional[dict[str, str]] = None,
     approve: Optional[Callable[[dict[str, Any]], None]] = None,
     owner_plugin: Optional[str] = None,
+    last_modified_by: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1907,6 +1908,8 @@ def create_job(
         "enabled_toolsets": f["enabled_toolsets"],
         "workdir": f["workdir"],
     }
+    if last_modified_by is not None:
+        job["last_modified_by"] = last_modified_by
     # Optional keys are persisted only when explicitly set: an absent key falls back to global
     # config (attach/reasoning) or to ``deliver`` (failure_deliver), byte-identical to pre-feature
     # jobs.
@@ -2155,6 +2158,77 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     extra_fire.keep_moved_slot(job, updated, _hermes_now())
     _reject_terminal_activation(job, updated, job_id)
     return updated
+
+
+def adopt_job_origin(job_id: str, actor: Any, *, audit: bool = True) -> dict[str, Any]:
+    """Explicit one-time owner takeover of a legacy job without a verified origin (design §14, Req 23).
+
+    Only a verified owner may take a job over. Sets ``origin.platform``/``origin.user_id`` to the
+    owner's canonical subject and stamps ``last_modified_by``; appends an audit record. No automatic
+    fallback exists — a job without a verified origin is refused at run time until this is called.
+    """
+    from gateway.toolset_access import (
+        AccessSubject, cron_actor_stamp, deny_policy, is_owner, load_policy_from_config, subject_from_origin)
+    job = resolve_job_ref(job_id)
+    if not job:
+        raise ValueError(f"Cron job '{job_id}' not found")
+    if isinstance(actor, dict):
+        actor = AccessSubject(
+            str(actor.get("surface") or ""), str(actor.get("subject_id") or ""),
+            actor.get("verified") is True, str(actor.get("provenance") or "migration"))
+    if not isinstance(actor, AccessSubject) or not actor.verified or not actor.subject_id:
+        logger.warning("cron origin migration denied: no verified subject")
+        raise PermissionError("cron origin migration requires a verified owner subject")
+    try:
+        from hermes_cli.config import load_config
+        policy = load_policy_from_config(load_config() or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying cron origin migration", exc_info=True)
+        policy = deny_policy()
+    if not is_owner(policy, actor):
+        logger.warning("cron origin migration denied: subject is not owner")
+        raise PermissionError("cron origin migration requires an owner")
+    existing_origin = job.get("origin") if isinstance(job.get("origin"), dict) else {}
+    origin_verified = subject_from_origin(
+        existing_origin.get("platform"), existing_origin.get("user_id")) is not None
+    from gateway.toolset_access import cron_modifier_subject
+    if origin_verified and cron_modifier_subject(job) is not None:
+        raise ValueError(
+            "Cron job already has a verified origin and last_modified_by; migration is one-time only")
+    stamp = cron_actor_stamp(actor)
+    if origin_verified:
+        # Legacy job with a verified creator but no usable last_modified_by (it predates the
+        # stamp): a missing modifier is treated like a missing origin. The recorded creator is
+        # kept; the explicit owner takeover supplies only the missing modifier.
+        new_origin = existing_origin
+        updated = update_job(job["id"], {"last_modified_by": stamp})
+    else:
+        new_origin = {**existing_origin, "platform": actor.surface, "user_id": actor.subject_id}
+        updated = update_job(job["id"], {
+            "origin": new_origin,
+            "origin_platform": actor.surface,
+            "last_modified_by": stamp,
+        })
+    if audit:
+        record = {
+            "ts": _hermes_now().isoformat(),
+            "job_id": job["id"],
+            "old_origin": existing_origin or None,
+            "new_origin": ({"platform": new_origin.get("platform"), "user_id": new_origin.get("user_id")}
+                           if origin_verified else
+                           {"platform": actor.surface, "user_id": actor.subject_id}),
+            "owner_subject": {"surface": actor.surface, "subject_id": actor.subject_id},
+            "action": "explicit_owner_takeover",
+            "migration": "modifier_only" if origin_verified else "origin_and_modifier",
+        }
+        try:
+            audit_file = _current_cron_store().cron_dir / "origin_migration_audit.jsonl"
+            audit_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(audit_file, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            logger.warning("cron origin migration audit write failed: %s", exc)
+    return updated or job
 
 
 def update_job(job_id: str, updates: dict[str, Any], *,

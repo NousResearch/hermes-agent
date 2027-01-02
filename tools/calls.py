@@ -56,6 +56,89 @@ logger = logging.getLogger(__name__)
 _post_tool_call_hook_suppressed: ContextVar[bool] = ContextVar("post_tool_call_hook_suppressed", default=False)
 _validate_deferred_after_revival: ContextVar[bool] = ContextVar("validate_deferred_after_revival", default=False)
 
+# P2 toolset RBAC (gateway/toolset_access.py): bound per tool call and inherited by nested calls.
+_RBAC_UNSET = object()
+_rbac_subject: ContextVar[Any] = ContextVar("toolset_rbac_subject", default=None)
+_rbac_policy: ContextVar[Any] = ContextVar("toolset_rbac_policy", default=_RBAC_UNSET)
+
+
+@contextmanager
+def _rbac_bound(subject: Any, policy: Any):
+    """Bind the subject/policy for nested dispatches; the policy is the parent's, never widened."""
+    subject_token = _rbac_subject.set(subject)
+    policy_token = _rbac_policy.set(policy)
+    try:
+        yield
+    finally:
+        _rbac_subject.reset(subject_token)
+        _rbac_policy.reset(policy_token)
+
+
+def _load_rbac_policy() -> Any:
+    try:
+        from gateway.toolset_access import load_policy_from_config
+        from hermes_cli.config import load_config
+        return load_policy_from_config(load_config())
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying tool calls", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        return deny_policy()
+
+
+def _resolve_rbac_context(subject: Any, policy: Any) -> tuple:
+    """(subject, policy) from explicit kwargs, then the bound context, then the profile config."""
+    if subject is None:
+        subject = _rbac_subject.get()
+    if policy is _RBAC_UNSET:
+        policy = _rbac_policy.get()
+    if policy is _RBAC_UNSET:
+        policy = _load_rbac_policy()
+    return subject, policy
+
+
+def _rbac_toolset_for_tool(name: str) -> Optional[str]:
+    """Toolset of a tool at call time: registry first, then TOOLSETS, then ``mcp-<server>`` for parked ``mcp__`` tools."""
+    try:
+        toolset = registry.get_toolset_for_tool(name)
+    except Exception:
+        toolset = None
+    if toolset:
+        return toolset
+    try:
+        from tools import toolsets as _toolsets
+        for ts_name, entry in (getattr(_toolsets, "TOOLSETS", {}) or {}).items():
+            members = entry.get("tools") if isinstance(entry, dict) else entry
+            if members and name in members:
+                return ts_name
+    except Exception:
+        pass
+    if isinstance(name, str) and name.startswith("mcp__"):
+        parts = name.split("__")
+        if len(parts) >= 2 and parts[1]:
+            return f"mcp-{parts[1]}"
+    return None
+
+
+def _rbac_refusal(name: str, subject: Any, policy: Any) -> Optional[str]:
+    """P2 deny: the role does not permit the tool's toolset (or it cannot be resolved)."""
+    if policy is None:
+        return None
+    toolset = _rbac_toolset_for_tool(name)
+    from gateway.toolset_access import permits
+    allowed = toolset is not None and permits(policy, subject, toolset)
+    if allowed:
+        # Req 18: profile-wide writes (memory/skill_manage) are owner-only at P2, independent of
+        # the role's read allowance for the memory/skills toolsets.
+        from gateway.toolset_access import profile_write_refusal
+        if (refusal := profile_write_refusal(policy, subject, name)) is not None:
+            return refusal
+        return None
+    if toolset is None:
+        logger.warning("toolset_rbac deny: tool %s has no resolvable toolset", name)
+    else:
+        logger.warning("toolset_rbac deny: tool %s (toolset=%s) is not permitted for this subject", name, toolset)
+    return f"Tool '{name}' is not permitted for this session."
+
 
 @contextmanager
 def suppress_post_tool_call_hook(suppressed: bool = True):
@@ -356,6 +439,10 @@ def _approval_observability(ids: CallIds, function_name: str = ""):
 
 
 def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict) -> Any:
+    """Central RBAC gate for every dispatch_registry caller (incl. inline tools like browser_vault)."""
+    subject, policy = _resolve_rbac_context(None, _RBAC_UNSET)
+    if (refusal := _rbac_refusal(function_name, subject, policy)) is not None:
+        return json.dumps({"error": refusal}, ensure_ascii=False)
     record = tool_context.before_tool_handler.get()
     if record is None:
         return registry.dispatch(function_name, args, **kwargs)
@@ -376,6 +463,8 @@ class _ToolGrant:
     parent: "_ToolGrant | None"
     whitelist: set[str] | None
     active: bool = True
+    rbac_subject: Any = None
+    rbac_policy: Any = None
 
     def permits(self, name: str) -> bool:
         if not self.active or name == self.name:
@@ -383,6 +472,8 @@ class _ToolGrant:
         if self.whitelist is not None and name not in self.whitelist:
             return False
         if self.parent is not None and not self.parent.permits(name):
+            return False
+        if _rbac_refusal(name, self.rbac_subject, self.rbac_policy) is not None:
             return False
         if self.enabled is None and self.toolsets is None:
             return False
@@ -420,6 +511,7 @@ def call_nested_tool(name: str, args: dict[str, object], scope: str) -> object:
     result = handle_function_call(
         name, args, **grant.ids.hook_kwargs(), enabled_tools=grant.enabled,
         enabled_toolsets=grant.toolsets, disabled_toolsets=grant.disabled,
+        rbac_subject=grant.rbac_subject, rbac_policy=grant.rbac_policy,
     )
     if isinstance(result, str):
         try:
@@ -433,7 +525,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
                   validate_deferred_after_revival: bool = False, tool_policy_checked: bool = False,
-                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None) -> Any:
+                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None,
+                  rbac_subject: Any = None, rbac_policy: Any = _RBAC_UNSET) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration.
 
@@ -512,9 +605,11 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                                lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
 
     whitelist = tool_context._get_tool_whitelist()
+    rbac_subject, rbac_policy = _resolve_rbac_context(rbac_subject, rbac_policy)
     grant = _ToolGrant(function_name, ids, enabled_tools, enabled_toolsets, disabled_toolsets,
-                       _grant.get(), whitelist[0] if whitelist else None)
-    with _approval_observability(ids, function_name), _bound_grant(grant):
+                       _grant.get(), whitelist[0] if whitelist else None,
+                       rbac_subject=rbac_subject, rbac_policy=rbac_policy)
+    with _approval_observability(ids, function_name), _bound_grant(grant), _rbac_bound(rbac_subject, rbac_policy):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
         # run_checked_tool_execution, spelled out: a v1.0.8 process's cached middleware has only this entry.
@@ -555,6 +650,7 @@ def handle_function_call(
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
     conversation_id: Optional[str] = None, tool_policy_checked: bool = False,
+    rbac_subject: Any = None, rbac_policy: Any = _RBAC_UNSET,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -575,6 +671,7 @@ def handle_function_call(
     function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
     ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
     start = time.monotonic()
+    rbac_subject, rbac_policy = _resolve_rbac_context(rbac_subject, rbac_policy)
     if refusal := tool_context.hosted_tool_refusal(function_name):
         # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
         # connector batches) meet the same allowlist before bridges, connectors or the registry.
@@ -601,11 +698,12 @@ def handle_function_call(
         from tools.connectors import CONNECTOR_BATCH_SENTINEL  # health: allow PLC0415 -- lazy surface; does not load dispatch
         if underlying[0] == CONNECTOR_BATCH_SENTINEL:
             from tools.connectors import dispatch_connector_batch  # health: allow PLC0415 -- connector batches only
-            return _emit(dispatch_connector_batch(
-                underlying[1]["calls"], ids, user_task=user_task,
-                enabled_tools=enabled_tools, middleware_trace=trace,
-                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-            ), duration_ms=_elapsed_ms(start))
+            with _rbac_bound(rbac_subject, rbac_policy):
+                return _emit(dispatch_connector_batch(
+                    underlying[1]["calls"], ids, user_task=user_task,
+                    enabled_tools=enabled_tools, middleware_trace=trace,
+                    enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                ), duration_ms=_elapsed_ms(start))
         # The caller's skip_* flags describe the WRAPPER call it already policed, never the
         # underlying tool: forwarding them left the real tool with no pre_tool_call hook,
         # no request middleware and no execution middleware at all. Same rule as the
@@ -618,12 +716,16 @@ def handle_function_call(
                 skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
                 skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
                 enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                rbac_subject=rbac_subject, rbac_policy=rbac_policy,
             )
         finally:
             _validate_deferred_after_revival.reset(validate_token)
 
     from tools.connectors import is_connector_name
     from tools.connectors.gateway.names import parse_connector_name
+    if (rbac_refusal := _rbac_refusal(function_name, rbac_subject, rbac_policy)) is not None:
+        return _emit(tool_error(rbac_refusal), status="blocked", error_type="toolset_rbac",
+                     error_message=rbac_refusal)
     if function_name == "manage_connections" or is_connector_name(function_name):
         if "manage_connections" not in _select_tool_names(enabled_toolsets, disabled_toolsets, quiet_mode=True):
             return _emit(tool_error("Connectors are not available in this session."))
@@ -676,7 +778,7 @@ def handle_function_call(
                                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
                                validate_deferred_after_revival=_validate_deferred_after_revival.get(),
                                tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks,
-                               approved=approved)
+                               approved=approved, rbac_subject=rbac_subject, rbac_policy=rbac_policy)
         duration_ms = _elapsed_ms(start)
         if policy_blocks:
             return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",

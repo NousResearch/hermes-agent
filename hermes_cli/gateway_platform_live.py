@@ -15,24 +15,33 @@ logger = logging.getLogger(__name__)
 
 
 def reconcile_running_gateway_platforms(profile_name: str, home: str | Path, *,
-                                        timeout: float = 15.0) -> Optional[dict]:
+                                        timeout: float = 15.0,
+                                        actor_subject: Optional[str] = None,
+                                        credential: Optional[str] = None) -> Optional[dict]:
     """``reconcile-platforms`` answer of the gateway serving ``profile_name`` (whose home is ``home``,
     a ``str`` or ``Path``, ``~`` and environment variables expanded and made absolute); ``None`` when
-    no gateway answered. ``timeout`` is the per-operation socket timeout. Published for plugins."""
+    no gateway answered. ``timeout`` is the per-operation socket timeout. Published for plugins.
+    ``actor_subject``: the dashboard login forwarded for the gateway owner gate (Req 17); None keeps
+    the control-socket peer path (CLI callers). ``credential``: the login's access token the gateway
+    re-verifies before signing the forward token (Req 21b); never logged."""
     from hermes_constants import _expand_hermes_home
     resolved_home = _expand_hermes_home(str(home)).resolve()
-    return _ask_serving_gateway(profile_name, resolved_home, "reconcile-platforms", {}, timeout)
+    return _ask_serving_gateway(profile_name, resolved_home, "reconcile-platforms", {}, timeout,
+                                actor_subject=actor_subject, credential=credential)
 
 
 def reconcile_running_plugin_platforms(profile_name: str, home: str | Path, plugin_key: str, *,
-                                       timeout: float = 15.0) -> Optional[dict]:
+                                       timeout: float = 15.0,
+                                       actor_subject: Optional[str] = None,
+                                       credential: Optional[str] = None) -> Optional[dict]:
     """Like :func:`reconcile_running_gateway_platforms`, for the platforms the plugin ``plugin_key``
     registers and no other. Its own verb: a gateway predating it answers nothing instead of reconciling
     the whole profile."""
     from hermes_constants import _expand_hermes_home
     resolved_home = _expand_hermes_home(str(home)).resolve()
     return _ask_serving_gateway(profile_name, resolved_home, "reconcile-plugin-platforms",
-                                {"plugin": plugin_key}, timeout)
+                                {"plugin": plugin_key}, timeout, actor_subject=actor_subject,
+                                credential=credential)
 
 
 def serving_gateway_home(profile_name: str, resolved_home: Path) -> Path:
@@ -53,10 +62,22 @@ def serving_gateway_home(profile_name: str, resolved_home: Path) -> Path:
 
 
 def _ask_serving_gateway(profile_name: str, resolved_home: Path, verb: str, params: dict,
-                         timeout: float) -> Optional[dict]:
+                         timeout: float, *, actor_subject: Optional[str] = None,
+                         credential: Optional[str] = None) -> Optional[dict]:
     from gateway.control_socket import query_gateway_control
     gateway_home = serving_gateway_home(profile_name, resolved_home)
-    return query_gateway_control(gateway_home, verb, params={"home": str(resolved_home), **params}, timeout=timeout)
+    request_params = {"home": str(resolved_home), **params}
+    if actor_subject is None:
+        return query_gateway_control(gateway_home, verb, params=request_params, timeout=timeout)
+    from gateway.control_socket import query_gateway_control_response, signed_forward_params
+    from gateway.toolset_access import OwnerRequired, is_owner_refusal
+    request_params = signed_forward_params(gateway_home, request_params, actor_subject, credential,
+                                           timeout=timeout)
+    answer, _reached, error = query_gateway_control_response(
+        gateway_home, verb, params=request_params, timeout=timeout)
+    if is_owner_refusal(error):
+        raise OwnerRequired("owner-only action")
+    return answer
 
 
 def set_config_value_live(key: str, value: str, force: bool = False) -> None:

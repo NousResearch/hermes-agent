@@ -59,7 +59,7 @@ def consume_ticket(ticket: str) -> dict[str, Any]:
             truncated = (ticket[:8] + "…") if ticket else "<empty>"
             raise TicketInvalid(f"unknown ticket: {truncated}")
         expires_at, info = entry
-        if expires_at < now:
+        if expires_at <= now:
             raise TicketInvalid("expired")
         return info
 
@@ -67,7 +67,7 @@ def consume_ticket(ticket: str) -> dict[str, Any]:
 def _gc_expired_locked() -> None:
     """Drop expired tickets. Caller must hold ``_lock``."""
     now = int(time.time())
-    for t in [t for t, (exp, _) in _tickets.items() if exp < now]:
+    for t in [t for t, (exp, _) in _tickets.items() if exp <= now]:
         _tickets.pop(t, None)
 
 

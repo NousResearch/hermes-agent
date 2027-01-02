@@ -741,11 +741,34 @@ def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optiona
     return result
 
 
+def _cron_rbac_gate(job: Optional[dict[str, Any]] = None):
+    """(policy, actor, refusal_json) for a cron write/trigger action under an active policy."""
+    try:
+        from gateway.toolset_access import (
+            cron_actor_from_context, cron_write_allowed, load_policy_from_config)
+        from hermes_cli.config import load_config
+        policy = load_policy_from_config(load_config() or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying cron write", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        policy = deny_policy()
+    if policy is None:
+        return None, None, None
+    actor = cron_actor_from_context()
+    if not cron_write_allowed(policy, actor, job):
+        return policy, actor, tool_error(
+            "Cron job changes are restricted to the job's creator or an owner.", success=False)
+    return policy, actor, None
+
+
 def _action_create(a: dict[str, Any]) -> str:
     prompt, script = a["prompt"], a["script"]
     deliver = _normalize_deliver_param(a["deliver"])
     if not a["schedule"]:
         return tool_error("schedule is required for create", success=False)
+    rbac_policy, rbac_actor, rbac_refusal = _cron_rbac_gate(None)
+    if rbac_refusal:
+        return rbac_refusal
     canonical_skills = _canonical_skills(a["skill"], a["skills"])
     _no_agent = bool(a["no_agent"])
     # no_agent=True -> the script IS the job (prompt/skills optional); else prompt or skills.
@@ -780,6 +803,13 @@ def _action_create(a: dict[str, Any]) -> str:
     context_from = a["context_from"]
     if a["continuity"] is not None:
         context_from = _apply_continuity(context_from, a["continuity"])
+    origin = _origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"]))
+    rbac_extra: dict[str, Any] = {}
+    if rbac_policy is not None and rbac_actor is not None:
+        from gateway.toolset_access import cron_actor_stamp, cron_creation_origin
+        if not (isinstance(origin, dict) and origin.get("user_id")):
+            origin = cron_creation_origin(rbac_actor, origin) or origin
+        rbac_extra["last_modified_by"] = cron_actor_stamp(rbac_actor)
     from cron.scheduler import CronSchedulerRegistrationError, create_job_with_scheduler_registration
     try:
         job = create_job_with_scheduler_registration(
@@ -788,7 +818,7 @@ def _action_create(a: dict[str, Any]) -> str:
             # (cron/inbox.py); a script-only job writes no run session to file, so it keeps its default.
             deliver=(_resolve_cron_context_deliver(deliver) if _no_agent
                      else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
-            origin=_origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"])),
+            origin=origin,
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),
@@ -810,6 +840,7 @@ def _action_create(a: dict[str, Any]) -> str:
             # A model-initiated create asks inside create_job, once the record is final and valid.
             approve=(job_consent := consent.NewJobConsent(a["raw_args"] or {})) if a["approve"] else None,
             **({"owner_plugin": a["_owner_plugin"]} if a.get("_owner_plugin") else {}),
+            **rbac_extra,
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
@@ -1105,6 +1136,9 @@ _UPDATE_STEPS = (_update_core_fields, _update_script_fields, _update_context_fro
 
 
 def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
+    rbac_policy, rbac_actor, rbac_refusal = _cron_rbac_gate(job)
+    if rbac_refusal:
+        return rbac_refusal
     updates: dict[str, Any] = {}
     for step in _UPDATE_STEPS:
         error = step(job, a, updates)
@@ -1118,6 +1152,9 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
                  "message": "The job already has this schedule; nothing changed and its next run stays."},
                 job, _normalize_deliver_param(a["deliver"])))
         return tool_error("No updates provided.", success=False)
+    if rbac_policy is not None and rbac_actor is not None:
+        from gateway.toolset_access import cron_actor_stamp
+        updates["last_modified_by"] = cron_actor_stamp(rbac_actor)
     # Checked on the job as it will be stored: either field may be the one this update changes.
     inbox_error = _inbox_script_job_error(bool(_pick(updates, job, "no_agent")),
                                           _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"))
@@ -1264,6 +1301,9 @@ def cronjob(
         handler = _JOB_ACTIONS.get(normalized)
         if handler is None:
             return tool_error(f"Unknown cron action '{action}'", success=False)
+        _rbac_policy, _rbac_actor, rbac_refusal = _cron_rbac_gate(job)
+        if rbac_refusal and normalized not in {"list"}:
+            return rbac_refusal
         return handler(job, a)
     except Exception as e:
         return tool_error(str(e), success=False)

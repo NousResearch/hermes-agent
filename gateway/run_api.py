@@ -702,6 +702,15 @@ class GatewayRuntimeAPI:
                     await ws.close(code=1013)
                     return
                 return await self.app(scope, receive, send)
+        # Req 21d: the grant carries a gateway-proven person login or a peer subject; one shared
+        # classifier (gateway.login_proof via toolset_access) refuses every other subject (a
+        # deployment login, bare label, claimed owner/principal form) with one WARN, never mapped
+        # to the host owner (I5).
+        from gateway.toolset_access import classify_ticket_subject, ticket_access_subject
+        subject = grant.get('subject') if isinstance(grant, dict) else None
+        if ticket_access_subject(grant) is None or classify_ticket_subject(subject) not in {'login', 'peer'}:
+            await ws.close(code=4403)
+            return
         allow_draining = not operator
         # Decided here, at admission, not at the mint: a restart wait that opened after the client's
         # discovery still refuses the machine poller that asked to stay out of it (a Kanban worker),

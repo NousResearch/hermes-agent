@@ -495,24 +495,78 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     """
     per_job = job.get("enabled_toolsets")
     defaulted = per_job is not None and job.get(TOOLSETS_DEFAULTED) is True
+    policy = _cron_rbac_policy(cfg)
     if per_job is not None and not defaulted:
         if not per_job:
             # Explicit zero: no toolsets at all — no MCP merge either, else every enabled server
             # would ride back in and widen the allowlist the operator just emptied (#82010).
-            return []
-        return _merge_mcp_into_per_job_toolsets(list(per_job), cfg or {})
+            result: list[str] = []
+        else:
+            result = _merge_mcp_into_per_job_toolsets(list(per_job), cfg or {})
+    else:
+        try:
+            # lazy: avoid heavy import at cron module load
+            from tools.toolsets import _get_platform_tools, enabled_mcp_server_names, toolsets_within_platform
+            if defaulted:  # approved without MCP: a server named like a toolset would join it
+                servers = enabled_mcp_server_names(cfg or {})
+                result = toolsets_within_platform([t for t in per_job if t not in servers], cfg or {}, "cron")
+            else:
+                result = sorted(_get_platform_tools(cfg or {}, "cron"))
+        except Exception as exc:
+            raise RuntimeError(
+                "Cron toolset resolution failed, so this run was refused rather than given every "
+                f"tool. Check `platform_toolsets.cron` in config.yaml (`hermes cron doctor`): {exc}"
+            ) from exc
+    if policy is None:
+        return result
+    return _apply_cron_rbac(policy, job, cfg, result)
+
+
+def _cron_rbac_policy(cfg: dict):
+    """Active ``toolset_rbac`` policy for a cron run, or None when gating is off."""
     try:
-        # lazy: avoid heavy import at cron module load
-        from tools.toolsets import _get_platform_tools, enabled_mcp_server_names, toolsets_within_platform
-        if defaulted:  # approved without MCP: a server named like a toolset would join it
-            servers = enabled_mcp_server_names(cfg or {})
-            return toolsets_within_platform([t for t in per_job if t not in servers], cfg or {}, "cron")
-        return sorted(_get_platform_tools(cfg or {}, "cron"))
+        from gateway.toolset_access import load_policy_from_config
+        return load_policy_from_config(cfg or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying cron run", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        return deny_policy()
+
+
+def _apply_cron_rbac(policy, job: dict, cfg: dict, result: list[str]) -> list[str]:
+    """Requirement 10b/10c: job toolsets ∩ role(creator) ∩ role(last modifier) ∩ platform(cron).
+
+    A missing/unverified creator or modifier denies the run (RuntimeError reaches ``run_job``'s
+    failure path, which records the error on the job and opens an incident).
+    """
+    from gateway.toolset_access import cron_creator_subject, cron_modifier_subject, cron_role_cap
+    creator = cron_creator_subject(job)
+    if creator is None:
+        logger.warning("toolset_rbac deny: cron job has no verified creator identity")
+        raise RuntimeError(
+            "Cron RBAC: job has no verified creator identity (origin_platform/origin.user_id); "
+            "an owner can take the job over explicitly (cron origin migration). Run refused.")
+    modifier = cron_modifier_subject(job)
+    if modifier is None:
+        logger.warning("toolset_rbac deny: cron job has no verified last_modified_by")
+        raise RuntimeError(
+            "Cron RBAC: job has no verified last_modified_by; an owner can take the job over "
+            "explicitly (cron origin migration) or edit the job once; Run refused.")
+    allowed = None
+    for label, subject in (("creator", creator), ("last_modified_by", modifier)):
+        ok, cap = cron_role_cap(policy, subject)
+        if not ok:
+            raise RuntimeError(f"Cron RBAC: no usable role for job {label}; Run refused.")
+        if cap is not None:
+            allowed = cap if allowed is None else (allowed & cap)
+    try:
+        from tools.toolsets import _get_platform_tools
+        platform_base = _get_platform_tools(cfg or {}, "cron")
     except Exception as exc:
         raise RuntimeError(
-            "Cron toolset resolution failed, so this run was refused rather than given every "
-            f"tool. Check `platform_toolsets.cron` in config.yaml (`hermes cron doctor`): {exc}"
-        ) from exc
+            f"Cron RBAC: platform_toolsets.cron could not be resolved; Run refused: {exc}") from exc
+    filtered = [tool for tool in result if tool in platform_base and (allowed is None or tool in allowed)]
+    return list(dict.fromkeys(filtered))
 
 
 def _resolve_job_reasoning_config(job: dict, cfg: dict, model: str) -> dict | None:
@@ -2329,7 +2383,7 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
 def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db, persistence=None):
     runtime = setup.runtime
     pr = _cfg.get("provider_routing") or {}
-    return AIAgent(
+    agent = AIAgent(
         model=setup.model,
         api_key=runtime.get("api_key"),
         base_url=runtime.get("base_url"),
@@ -2361,6 +2415,14 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         session_id=session_id,
         session_db=session_db, persistence=persistence,
     )
+    # P2 for cron runs: the agent carries the creator's verified subject + profile policy so
+    # profile-wide writes (memory) and every tool call see the creator's role.
+    policy = _cron_rbac_policy(_cfg)
+    if policy is not None:
+        from gateway.toolset_access import cron_creator_subject
+        agent._toolset_policy = policy
+        agent._rbac_subject = cron_creator_subject(job)
+    return agent
 
 
 class _FireAudit:

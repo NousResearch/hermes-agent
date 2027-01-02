@@ -26,6 +26,7 @@
     "git-worktrees",
     "docker",
     "security",
+    "authorization-policy",
     "checkpoints-and-rollback"
   ]
 }

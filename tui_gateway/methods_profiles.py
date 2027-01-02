@@ -345,6 +345,13 @@ def _(rid, params: dict) -> dict:
     On ``/api/ws`` it runs in the connection's profile (``ws_legacy_fallback.dispatch_legacy`` binds the
     ticket's), so ``--clone`` and the copied keys/model come from the profile the terminal is on. A
     refused create answers 4062 with ``data.type`` / ``data.message_parts`` so a client re-raises it."""
+    # Owner-only control surface (design §3/§7): a create provisions a new profile dir, clones
+    # config/toolsets/SOUL.md and mirrors credentials — a second path around the D2-gated
+    # config.set / tools.configure. The policy consulted is the CALLER's active profile (this
+    # runs in the connection's profile on /api/ws), never the not-yet-existing target.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.profile_provision import (
         CREATE_REFUSALS, ProfileCreateReceipt, ProfileCreateRequest, provision_profile, refusal,
@@ -435,6 +442,13 @@ def _(rid, params: dict) -> dict:
     _name, profile_dir, err = _resolve_profile(rid, params)
     if err is not None:
         return err
+    # Owner-only control surface (design §3/§7): Save writes SOUL.md, model/provider pins,
+    # disabled_skills, platform_toolsets and MCP toggles for ANY named profile — the ws twin
+    # of the D2-gated config.set / tools.configure. The TARGET profile's policy decides (the
+    # tools.configure pattern), the identity comes from the calling dashboard login.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied(profile_home=str(profile_dir)):
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     if _lazy("hermes_cli.config_backend", "user_config_ignored")():  # before SOUL.md or profile.yaml
         return _err(rid, 5064, str(_lazy("hermes_cli.config_backend", "ConfigIgnoredError")()))
     applied = {}

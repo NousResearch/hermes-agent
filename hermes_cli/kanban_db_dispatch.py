@@ -79,6 +79,11 @@ class DispatchResult:
     Code terminal like ``orion-cc``), not a Hermes profile. Expected steady-state
     on multi-lane setups, NOT operator-actionable; tracked apart so health
     telemetry can tell "stuck" from "correctly idle"."""
+    skipped_rbac: list[str] = field(default_factory=list)
+    """Ready task ids not spawned because the assignee profile has an active
+    ``toolset_rbac`` block without an explicit ``subjects.local`` entry for the
+    dispatcher's OS process (design §2/§7). No claim, no failure counter: the
+    card stays ``ready`` until the operator adds the entry."""
     skipped_per_profile_capped: list[tuple[str, str, int]] = field(default_factory=list)
     """``(task_id, assignee, current_running_count)`` deferred because the
     assignee is at ``kanban.max_in_progress_per_profile``. Picked up on a later
@@ -128,6 +133,8 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts[reason] = counts.get(reason, 0) + 1
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
+        if res.skipped_rbac:
+            counts["rbac_denied"] = counts.get("rbac_denied", 0) + len(res.skipped_rbac)
         if res.skipped_locked:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
@@ -1901,6 +1908,21 @@ def _dispatch_lane_task(
                         or last["payload"] != _kb._json_or_null({"assignee": assignee})):
                     _kb._append_event(conn, task_id, "skipped_nonspawnable", {"assignee": assignee})
         return False
+    # Toolset RBAC (design §2/§7, I1): a profile with an active toolset_rbac block and no
+    # explicit subjects.local entry for the dispatcher's OS process gets no worker at all.
+    if not _worker_rbac_allows_spawn(_assignee_profile_home(assignee)):
+        result.skipped_rbac.append(task_id)
+        # Per-task diagnostic like skipped_nonspawnable: one event for the denial, written again
+        # only after something else happened on the card (no row per tick).
+        if not dry_run:
+            with _kb.write_txn(conn):
+                last = conn.execute(
+                    "SELECT kind, payload FROM task_events WHERE task_id = ? "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
+                if (last is None or last["kind"] != "skipped_rbac"
+                        or last["payload"] != _kb._json_or_null({"assignee": assignee})):
+                    _kb._append_event(conn, task_id, "skipped_rbac", {"assignee": assignee})
+        return False
     # Per-profile cap: one profile's local model / API quota / browser pool
     # must not be overwhelmed by a fan-out even with global headroom.
     if per_profile_cap is not None:
@@ -2395,6 +2417,42 @@ def _worker_profile_scope(hermes_home: str):
     from agent.runtime_scope import bind_profile_scope
     with bind_profile_scope(hermes_home, hydrate_secrets=False):
         yield
+
+
+# Profiles/subjects whose RBAC spawn denial was already logged (I1: one WARN per cause, not per tick).
+_rbac_spawn_denied_warned: set = set()
+
+
+def _assignee_profile_home(assignee: str) -> Optional[str]:
+    """Resolved HERMES_HOME of the assigned profile, or None when it has no profile dir."""
+    try:
+        from hermes_cli.profiles import normalize_profile_name, resolve_profile_env
+        return resolve_profile_env(normalize_profile_name(assignee))
+    except Exception:
+        return None
+
+
+def _worker_rbac_allows_spawn(hermes_home: Optional[str]) -> bool:
+    """Whether the assignee profile may receive a dispatcher worker (design §2/§7, I1).
+
+    With an active ``toolset_rbac`` block in the assignee's profile the OS-process subject takes a
+    role only through an explicit ``subjects.local`` entry; without one the dispatcher spawns
+    nothing (card stays ``ready``, no claim, no failure counter). Gating off: always True.
+    Logs one WARN per (profile, OS subject) denial; an invalid config's load rejection is the WARN.
+    """
+    from gateway.toolset_access import local_surface_entry, local_surface_policy, local_surface_subject
+    scope = _worker_profile_scope(hermes_home) if hermes_home else contextlib.nullcontext()
+    with scope:
+        policy = local_surface_policy()
+        if policy is None:
+            return True
+        subject = local_surface_subject()
+        key = (str(hermes_home or ""), subject.subject_id)
+        first = key not in _rbac_spawn_denied_warned
+        if local_surface_entry(policy, subject, warn=first) is not None:
+            return True
+        _rbac_spawn_denied_warned.add(key)
+        return False
 
 
 def _resolve_worker_cli_toolsets(hermes_home: Optional[str]) -> Optional[list[str]]:

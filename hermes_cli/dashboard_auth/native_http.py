@@ -6,6 +6,7 @@ issuer. A browser Origin (including an empty one) always disqualifies this path.
 """
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 HEADER = 'x-hermes-gateway-ticket'
+
+_log = logging.getLogger(__name__)
 
 
 def native_profile_scope(request):
@@ -181,23 +184,71 @@ def _check_registry_scope(request, profile_id, launch_home):
         raise PermissionError('profile_scope_mismatch')
 
 
+def _admit_grant_subject(grant):
+    """Gate the subject of a redeemed loopback grant (Req 21d) through the one classifier.
+
+    The subject is classified by :func:`gateway.login_proof.classify_login_subject` (via
+    :func:`gateway.toolset_access.classify_ticket_subject`):
+
+    * ``login``: a person login (``auth:v1:[provider,issuer,user]``) is accepted only from a
+      MAC- and forward-bound ticket - ``TicketStore.redeem`` recomputed the ticket MAC over
+      ``instance|profile|subject|purpose|expiry`` and the mint refused that login subject
+      without the gateway's own forward token, so such a grant carries that binding (``mac``,
+      ``expiry``, ``instance_id``). A login claim without it is refused with exactly one
+      WARN and the caller answers 401.
+    * ``peer``: a ``local:``/``uid:``/``sid:`` peer label and the Desktop's own ``desktop``
+      label stay valid as before (never a login, never owner).
+    * ``deployment``/``invalid``: a non-person login subject (deployment token, loopback,
+      internal or display provider), a malformed login form or any other non-canonical label
+      is refused with exactly one WARN.
+    """
+    from gateway.session_identity import AUTH_SUBJECT_PREFIX
+    from gateway.toolset_access import classify_ticket_subject, ticket_access_subject
+
+    subject = grant.get('subject') if isinstance(grant, dict) else None
+    kind = classify_ticket_subject(subject)
+    if kind == 'peer':
+        return subject
+    if kind == 'login':
+        if not (grant.get('mac') and isinstance(grant.get('expiry'), int)
+                and not isinstance(grant.get('expiry'), bool) and grant.get('instance_id')):
+            _log.warning('toolset_rbac deny: native grant with a login subject lacks its ticket binding '
+                         '(surface=tui subject=-)')
+            raise PermissionError('unbound native login grant')
+        if ticket_access_subject(grant) is None:
+            raise PermissionError('native login grant subject refused')
+        return subject
+    if kind == 'invalid' and isinstance(subject, str) and subject.startswith(AUTH_SUBJECT_PREFIX):
+        _log.warning('toolset_rbac deny: native grant with a malformed login subject (surface=tui subject=-)')
+        raise PermissionError('malformed native login subject')
+    # deployment or any other invalid claim: one WARN from the central classifier, never admitted.
+    if ticket_access_subject(grant) is None:
+        raise PermissionError('native login grant subject refused')
+    return subject
+
+
 def _redeem_http_ticket(store, ticket, request):
     from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
-    try:
-        grant = store.redeem(ticket, profile_id=None, purpose='native-http')
-    except PermissionError:
-        # Only these host-management operations accept a dedicated same-user grant.
-        # Wrong-purpose redemption does not consume a ticket; ordinary profile grants
-        # still reach _check_profile_scope and remain unable to create, move or delete profiles.
-        if request.method == 'POST' and request.url.path.rstrip('/') in PROFILE_CREATE_PATHS:
-            grant = store.redeem(ticket, profile_id=None, purpose='native-profile-create')
-        elif _registry_target(request) is not None:
-            grant = store.redeem(ticket, profile_id=None, purpose='native-profile-registry')
-        else:
-            raise
+    purposes = ['native-http']
+    # Only these host-management operations accept a dedicated same-user grant.
+    # Wrong-purpose redemption does not consume a ticket; ordinary profile grants
+    # still reach _check_profile_scope and remain unable to create, move or delete profiles.
+    if request.method == 'POST' and request.url.path.rstrip('/') in PROFILE_CREATE_PATHS:
+        purposes.append('native-profile-create')
+    elif _registry_target(request) is not None:
+        purposes.append('native-profile-registry')
+    for index, purpose in enumerate(purposes):
+        try:
+            # Only the last attempt warns: an intermediate wrong-purpose refusal is no noise.
+            grant = store.redeem(ticket, profile_id=None, purpose=purpose, warn=index == len(purposes) - 1)
+            break
+        except PermissionError:
+            if index == len(purposes) - 1:
+                raise
     # The issuer's own purpose -> capability table, not a second copy of it.
     if grant['capabilities'] != _PURPOSE_CAPABILITIES[grant['purpose']]:
         raise PermissionError('invalid native grant')
+    _admit_grant_subject(grant)
     return grant
 
 
@@ -256,8 +307,10 @@ def redeem_native_ws(conn):
     from gateway.session_authorities import authority_for_profile_id
     try:
         grant = store.redeem(tickets[0], profile_id=None, purpose='native-http')
-        if (grant['capabilities'] != frozenset({'http:owner'})
-                or authority_for_profile_id(runner, grant['profile_id']) is None):
+        if grant['capabilities'] != frozenset({'http:owner'}):
+            return None
+        _admit_grant_subject(grant)
+        if authority_for_profile_id(runner, grant['profile_id']) is None:
             return None
         for value in conn.query_params.getlist('profile'):
             _own_profile(value, grant['profile_id'])
@@ -285,6 +338,7 @@ def redeem_audio_ws(ws):
     from gateway.session_authorities import authority_for_profile_id
     try:
         grant = store.redeem(ticket, profile_id=None, purpose='interactive')
+        _admit_grant_subject(grant)
         if authority_for_profile_id(runner, grant['profile_id']) is None:
             return None
         for value in ws.query_params.getlist('profile'):

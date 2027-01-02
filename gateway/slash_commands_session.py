@@ -1007,6 +1007,8 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
+        from gateway.toolset_access import bind_source_agent_rbac
+        bind_source_agent_rbac(self, tmp_agent, source)
         started_id, tell_viewers = session_entry.session_id, None
         # The live agent is evicted below: this compaction splices (or waits for) what it prepared ahead, as
         # hygiene does, instead of paying for a second summary. Another session's agent keeps its own.

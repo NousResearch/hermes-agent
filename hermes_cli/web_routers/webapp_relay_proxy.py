@@ -441,7 +441,18 @@ def _admit_browser(
             return None, False, ""
     elif info.get("plugin") is not None:
         return None, False, ""
-    ws._hermes_auth_identity = info
+    # Only identity fields ride into the connection's identity mapping; server-side ticket
+    # context (portal token, login credential for the gateway's forward-token check) stays off
+    # the identity contract and is carried by its own private attribute (Req 21b).
+    identity = {"user_id": info.get("user_id"), "provider": info.get("provider")}
+    if info.get("issuer"):
+        identity["issuer"] = info["issuer"]
+    if info.get("portal_token"):
+        identity["portal_token"] = info["portal_token"]
+    ws._hermes_auth_identity = identity
+    login_proof = info.get("login_proof")
+    if isinstance(login_proof, str) and login_proof:
+        ws._hermes_ticket_login_proof = login_proof
     return admitted, proto_reason == "ok", bound_profile
 
 

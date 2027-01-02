@@ -172,7 +172,7 @@ async def _native_session_list(runner, origin) -> bool:
     authority = runner.session_authority
     runner.session_ticket_store = TicketStore("webapp-fallback", frozenset({authority.profile_id}))
     ticket = runner.session_ticket_store.mint(
-        profile_id=authority.profile_id, subject="fixture-same-user", purpose="interactive")
+        profile_id=authority.profile_id, subject="uid:fixture-same-user", purpose="interactive")
     url = origin.replace("http:", "ws:") + "/api/ws"
     async with connect(url, subprotocols=["hermes-gateway-v1", f"hermes-gateway-ticket.{ticket}"]) as ws:
         return "result" in await rpc(ws, "session.list")

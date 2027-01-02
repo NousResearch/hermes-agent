@@ -403,7 +403,37 @@ def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[st
     return (built_in + mcp_valid) or False
 
 
-def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
+def _rbac_subject(auth_user_id: str | None):
+    """The dashboard-login subject of a TUI/Desktop session (design §2 ``subjects.tui``)."""
+    from gateway.toolset_access import AccessSubject, validate_subject_id
+    uid = str(auth_user_id or "")
+    return AccessSubject("tui", uid, bool(uid) and validate_subject_id("tui", uid), "dashboard-login")
+
+
+def _load_enabled_toolsets(platform: str | None = None, auth_user_id: str | None = None) -> list[str] | None:
+    """P1 (design §4): the base toolset list intersected with the login subject's RBAC role.
+
+    Without a ``toolset_rbac`` block the base list is returned unchanged. With gating active a
+    missing/unverified login yields ``[]`` (fail closed); ``None`` (all toolsets) is expanded to
+    the known toolset names before the role filter so a role never means "everything".
+    """
+    toolsets = _load_enabled_toolsets_base(platform)
+    from gateway.toolset_access import apply_role, load_policy_from_config
+    from tools.toolsets import get_toolset_names
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config()
+    except Exception:
+        cfg = {}
+    policy = load_policy_from_config(cfg)
+    if policy is None:
+        return toolsets
+    subject = _rbac_subject(auth_user_id)
+    base = list(toolsets) if toolsets is not None else sorted(get_toolset_names())
+    return sorted(apply_role(policy, subject, subject.surface, base))
+
+
+def _load_enabled_toolsets_base(platform: str | None = None) -> list[str] | None:
     """The agent's toolsets for this session (None = all): an explicit HERMES_TUI_TOOLSETS pin; else the
     coding posture (coding_context collapses to coding toolset + enabled MCP servers in a code workspace);
     else the configured CLI toolsets. Client-surface toolsets fold in here — only this surface can answer them.
@@ -689,6 +719,9 @@ def _make_agent(
     ignore_rules = is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
     with _sessions_lock:
         session = _sessions.get(sid)
+    # The dashboard login identity reaches memory providers as the runtime user, like a gateway user id.
+    # Builds that run before the record exists (branch, eager resume, compute host) pass it explicitly.
+    resolved_auth_user_id = auth_user_id if auth_user_id is not None else _session_auth_user_id(session)
     # Built for the user's computer a Desktop connection declared (tui_gateway/user_device_sidecar.py).
     with user_device_sidecar.build_scope(sid, (session or {}).get("transport") or current_transport()):
         agent = AIAgent(
@@ -702,7 +735,7 @@ def _make_agent(
             reasoning_config=(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
             service_tier=service_tier_override if service_tier_override is not None else _load_service_tier(),
-            enabled_toolsets=onboarding_toolsets(_load_enabled_toolsets(platform),
+            enabled_toolsets=onboarding_toolsets(_load_enabled_toolsets(platform, resolved_auth_user_id),
                                                  session_db if session_db is not None else _get_db(), session_id or key,
                                                  persistence=persistence if session_db is not None else _launch_persistence()),
             disabled_toolsets=_load_disabled_toolsets(),
@@ -714,7 +747,7 @@ def _make_agent(
             cwd=cwd_override,
             # The dashboard login identity reaches memory providers as the runtime user, like a gateway user id.
             # Builds that run before the record exists (branch, eager resume, compute host) pass it explicitly.
-            user_id=auth_user_id if auth_user_id is not None else _session_auth_user_id(session),
+            user_id=resolved_auth_user_id,
             session_db=session_db if session_db is not None else _get_db(),
             persistence=persistence if session_db is not None else _launch_persistence(),
             ephemeral_system_prompt=system_prompt or None,
@@ -725,6 +758,9 @@ def _make_agent(
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
             prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
+    from gateway.toolset_access import load_policy_from_config
+    agent._toolset_policy = load_policy_from_config(cfg)
+    agent._rbac_subject = _rbac_subject(resolved_auth_user_id)
     agent.reasoning_started_callback = lambda: _emit("reasoning.started", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
     agent.turn_finishing_callback = lambda: _emit("turn.finishing", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
     if context_cwd_is_launch_artifact is None:

@@ -357,12 +357,66 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             lines.append(t("gateway.session.info_endpoint", url=base_url))
         return "\n".join(lines)
 
+    def _rbac_subject_for_source(self, source: SessionSource):
+        """``AccessSubject`` of a gateway source (design §2), built once and pinned on the source.
+
+        Messaging: verified only when the adapter resolved a canonical ``user_id``; a shared
+        group session gets a neutral id so only ``default_role`` can match (Req 24). Local: the
+        session's own subject (SessionActor.subject pinned by the local-session seam, so ACP is
+        its actor subject, never the process's OS user); a source with no policy keeps the OS
+        process subject (only ``subjects.local`` entries grant, never ``default_role``).
+        A TUI/Desktop source reaching this messaging seam carries no transport login.
+        """
+        pinned = getattr(source, "rbac_subject", None)
+        if pinned is not None:
+            return pinned
+        from gateway.toolset_access import AccessSubject, current_os_subject_id, validate_subject_id
+        platform = getattr(getattr(source, "platform", None), "value", None) or str(getattr(source, "platform", "") or "")
+        if platform == "local":
+            from gateway.session_policy import policy_for_source, policy_rbac_subject
+            try:
+                policy = policy_for_source(self, source)
+            except Exception:
+                policy = None
+            subject = (policy_rbac_subject(policy) if policy is not None else
+                       AccessSubject("local", current_os_subject_id(), True, "os-process"))
+        elif platform in {"tui", "desktop"}:
+            subject = AccessSubject("tui", "", False, "no-login")
+        elif getattr(source, "shared_session", False):
+            chat_id = str(getattr(source, "chat_id", "") or "")
+            subject = AccessSubject(platform, f"shared-session:{chat_id}", True, "shared-group")
+        else:
+            user_id = str(getattr(source, "user_id", None) or "")
+            subject = AccessSubject(platform, user_id, bool(user_id and validate_subject_id(platform, user_id)), "messaging")
+        with suppress(Exception):
+            source.rbac_subject = subject
+        return subject
+
+    def _rbac_policy_and_subject(self, user_config: dict, source: SessionSource):
+        """``(policy, subject)`` for *source*; ``policy is None`` means gating is off."""
+        from gateway.toolset_access import load_policy_from_config
+        policy = load_policy_from_config(user_config)
+        subject = self._rbac_subject_for_source(source) if policy is not None else None
+        return policy, subject
+
+    def _rbac_role_key_for_source(self, user_config: dict, source: SessionSource) -> str:
+        """Agent-cache pin key of the source's role (design §4): role change rebuilds, same role hits."""
+        from gateway.toolset_access import role_key
+        policy, subject = self._rbac_policy_and_subject(user_config, source)
+        return role_key(policy, subject, subject.surface) if policy is not None and subject is not None else ""
+
+    def _bind_rbac_agent(self, agent, user_config: dict, source: SessionSource) -> None:
+        """Attach the turn's policy and subject to a freshly built agent (P2 enforcement)."""
+        policy, subject = self._rbac_policy_and_subject(user_config, source)
+        agent._toolset_policy = policy
+        agent._rbac_subject = subject
+
     def _resolve_enabled_toolsets_for_source(
         self, user_config: dict, source: SessionSource, platform_key: str,
     ) -> list:
         """Enabled toolsets for an agent run, honoring an adapter ``toolsets_for_source()`` override
         validated through the SAME ``_get_platform_tools`` path (unknown / platform-restricted
-        toolsets dropped, not trusted)."""
+        toolsets dropped, not trusted). A ``toolset_rbac`` block then intersects with the role."""
         from tools.toolsets import _get_platform_tools
         try:
             adapter = self._delivery_adapter_for(source)
@@ -373,7 +427,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             pts = dict(user_config.get("platform_toolsets") or {})
             pts[platform_key] = [str(x) for x in override]
             user_config = {**user_config, "platform_toolsets": pts}
-        return sorted(_get_platform_tools(user_config, platform_key))
+        base = sorted(_get_platform_tools(user_config, platform_key))
+        policy, subject = self._rbac_policy_and_subject(user_config, source)
+        if policy is None:
+            return base
+        from gateway.toolset_access import apply_role
+        return sorted(apply_role(policy, subject, subject.surface, base))
 
     def _resolve_turn_toolsets(self, user_config: dict, source: SessionSource, platform_key: str):
         """``(enabled_toolsets, disabled_toolsets)`` for an agent run on ``source``."""

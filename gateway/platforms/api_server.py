@@ -45,6 +45,10 @@ def _prefix_names_served_profile(profile: str) -> bool:
 _api_request_profile: ContextVar[Optional[str]] = ContextVar(
     "api_server_request_profile", default=None)
 
+# Req 6/11: raised by ``_create_agent`` when an active ``toolset_rbac`` block closes this
+# surface (fail-closed: no per-user subject exists here, so no role or owner fallback applies).
+_RBAC_STAGE1_CLOSED_BUILD = "api_server agent builds are disabled while the toolset_rbac policy is active"
+
 # /v1/capabilities static feature flags (order is part of the JSON shape).
 _STATIC_FEATURE_FLAGS = {
     "run_status": True, "run_events_sse": True, "run_stop": True, "run_steer": True,
@@ -1539,6 +1543,13 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/jobs/{job_id}/run", self._handle_run_job)]
         routes.extend(_room_grants._http_routes(self))
         routes.extend(_api_runs._http_routes(self))
+        # Req 6/11: an active toolset_rbac block closes this surface fail-closed (no subject,
+        # no owner fallback) — runs/chat/jobs/toolsets and the room-member control plane answer
+        # 403 before any state is touched. The Chronos fire webhook below is appended after the
+        # gate on purpose: its NAS-minted JWT authenticates the scheduler itself (Req 10a) and
+        # stays the only execution door under gating.
+        from gateway.platforms.api_server_rbac_gate import gated_route
+        routes = [gated_route(*row) for row in routes]
         if _CRON_AVAILABLE:
             # Chronos fire webhook (NAS -> agent): authenticated by a NAS-minted JWT.
             routes.append(("POST", "/api/cron/fire", self._handle_cron_fire))
@@ -2134,6 +2145,14 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             confirmed_runtime_lock=confirmed_runtime_lock)
         request_reasoning_config, request_service_tier = _request_reasoning_config(model_options), _request_service_tier(model_options)
         user_config = _load_gateway_config()
+        # Req 6/11 backstop: the route gate answers 403 first, and this keeps ANY other build
+        # path (a route added later, an internal caller) from constructing an api_server agent
+        # under an active toolset_rbac block — the surface has no subject, so no role and no
+        # owner fallback could ever apply. Without the block: as today; unreadable config denies.
+        from gateway.platforms.api_server_rbac_gate import agent_build_denied
+        if agent_build_denied(user_config):
+            logger.warning("toolset_rbac deny: api_server agent build refused (surface=api_server subject=-)")
+            raise PermissionError(_RBAC_STAGE1_CLOSED_BUILD)
         enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
         # Same gate the messaging gateway and TUI apply: ``display.interim_assistant_messages``
         # off means no callback is installed, so mid-turn commentary never leaves the agent.

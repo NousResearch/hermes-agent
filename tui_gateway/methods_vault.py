@@ -90,6 +90,11 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Enable/disable an external manager: writes ``vault.<name>.enabled`` and locks it when disabling."""
+    # Owner-only control surface (design §3/§7): writes the profile's vault config and
+    # changes which credential backends the profile unlocks.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     from agent.vault_backends.base import external_backend_classes
     from agent.vault_backends.unlock import lock
     from hermes_cli.config import _ensure_dict, load_config, save_config
@@ -116,6 +121,11 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Unlock a manager with the master password typed in the Settings dialog (consumed by the CLI on stdin)."""
+    # Owner-only control surface (design §3/§7): unlocking widens the credentials the profile's
+    # agent tools (browser_vault) can use.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     from agent.vault_backends import enabled_backends
 
     name = str(params.get("name") or "")
@@ -154,6 +164,10 @@ def _(rid, params: dict) -> dict:
     ``secret`` (dict). Result: ``{id}`` — metadata only. Exception text is
     scrubbed of secret values before it can reach a response or a log line.
     """
+    # Owner-only control surface (design §3/§7): writes the profile's credential store.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     from agent.vault_store import (
         VaultError,
         get_vault_store,
@@ -186,6 +200,10 @@ def _(rid, params: dict) -> dict:
     Params: ``id``, ``expected_revision?``, ``label?``, ``origin?``, ``secret?`` (dict). ``kind`` is fixed at creation.
     Result: ``{id}`` — metadata only. Exception text is scrubbed of secret values.
     """
+    # Owner-only control surface (design §3/§7): rewrites a stored credential (origin, label, secret).
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     from agent.vault_store import VaultError, VaultRevisionConflict, get_vault_store, scrub_secret_from_text
 
     item_id = str(params.get("id") or "")
@@ -217,6 +235,10 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Remove a vault item by id. Result: ``{removed: bool}``."""
+    # Owner-only control surface (design §3/§7): deletes a stored profile credential.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     try:
         from agent.vault_store import get_vault_store
 
@@ -237,6 +259,10 @@ def _(rid, params: dict) -> dict:
     ``preview.act`` request on THIS socket, so only the window that asked can answer it."""
     import json as _json
 
+    # Owner-only control surface (design §3/§7): hands a stored login (identifier + password) to a page.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     from tools.browser_vault_preview import run_preview_vault
     from tools.browser_vault_tool import browser_vault_fill
     from tui_gateway import server_requests

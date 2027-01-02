@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping
 
 from gateway.hosted_rooms_common import bounded_int, compact_json, identifier
+
+logger = logging.getLogger(__name__)
 
 POLICY_VERSION = 1
 MAX_POLICY_TOOLSETS = 128
@@ -150,8 +153,36 @@ def profile_routed() -> bool:
     return _PROFILE_ROUTED.get()
 
 
+STAGE1_ROOM_CLOSED_TEXT = (
+    "Hosted rooms are disabled while the toolset_rbac policy is active "
+    "(stage 1: no verified per-user identity on this surface).")
+
+
+def stage1_room_closed_refusal() -> str | None:
+    """Refusal text while an active ``toolset_rbac`` block closes hosted rooms (Req 6/11).
+
+    None means gating is off and the room surface keeps today's behaviour exactly (Req 2).
+    Fail-closed: a config that cannot be loaded or parsed counts as active. Stage 1 closes
+    the whole room surface — a room member turn carries no verified per-user subject, so no
+    role, no ``default_role`` and no owner fallback can ever apply. Callers deny room turns
+    (``run_turn_runner``) and room task approvals (``groups.approve``) with this text.
+    """
+    try:
+        from hermes_cli.config import load_config
+        from gateway.toolset_access import load_policy_from_config
+        policy = load_policy_from_config(load_config() or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying hosted room action", exc_info=True)
+        return STAGE1_ROOM_CLOSED_TEXT
+    if policy is None:
+        return None
+    logger.warning("toolset_rbac deny: hosted room surface closed in stage 1 "
+                    "(surface=hosted_room subject=-)")
+    return STAGE1_ROOM_CLOSED_TEXT
+
+
 __all__ = [
-    "MAX_POLICY_ITERATIONS", "POLICY_VERSION", "RoomExecutionPolicy", "RoomExecutionPolicyError",
-    "bind_profile_routed", "bind_room_execution_policy", "current_room_execution_policy",
-    "execution_policy_mapping", "profile_routed", "reset_profile_routed",
-    "reset_room_execution_policy"]
+    "MAX_POLICY_ITERATIONS", "POLICY_VERSION", "STAGE1_ROOM_CLOSED_TEXT", "RoomExecutionPolicy",
+    "RoomExecutionPolicyError", "bind_profile_routed", "bind_room_execution_policy",
+    "current_room_execution_policy", "execution_policy_mapping", "profile_routed",
+    "reset_profile_routed", "reset_room_execution_policy", "stage1_room_closed_refusal"]

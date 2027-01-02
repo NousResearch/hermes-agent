@@ -93,7 +93,7 @@ async def _attach_while_loading(tmp_path, monkeypatch, *, during_load, purpose='
     from hermes_cli import web_server_chat
 
     tickets = TicketStore('owner', [str(tmp_path)])
-    ticket = tickets.mint(profile_id=str(tmp_path), subject='human', purpose=purpose)
+    ticket = tickets.mint(profile_id=str(tmp_path), subject='uid:human', purpose=purpose)
     authority = SimpleNamespace(persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path.resolve())),
                                 profile_id=str(tmp_path), runner=None)
     runner = SimpleNamespace(_draining=False, session_runtime_descriptor={'state': 'ready'},

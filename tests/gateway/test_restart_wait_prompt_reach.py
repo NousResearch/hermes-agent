@@ -325,7 +325,7 @@ async def test_restart_wait_cuts_sockets_opened_before_it(tmp_path, monkeypatch,
     from hermes_cli import web_server_chat
 
     tickets = TicketStore("owner", [str(tmp_path)])
-    ticket = tickets.mint(profile_id=str(tmp_path), subject="human", purpose="interactive")
+    ticket = tickets.mint(profile_id=str(tmp_path), subject="uid:human", purpose="interactive")
     authority = SimpleNamespace(persistence=SimpleNamespace(scope=profile_scope(home=tmp_path)), profile_id=str(tmp_path), runner=None)
     runner = SimpleNamespace(_draining=False, _running=True, session_runtime_descriptor={"state": "ready"},
                              session_authority=authority, session_ticket_store=tickets)

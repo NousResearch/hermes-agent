@@ -895,6 +895,8 @@ class GatewayTurnHygieneMixin:
             session_id=session_entry.session_id, persistence=_hyg_session_db,
             **compaction_agent_scope(source, session_key),
         )
+        from gateway.toolset_access import bind_source_agent_rbac
+        bind_source_agent_rbac(self, _hyg_agent, source)
         _seed_hygiene_system_prompt(_hyg_agent, _hyg_session_row)
         # The stamp only marks this agent as no real surface. Since #104414 Platform is not a
         # restore-identity field, so it no longer forces the next live turn to rebuild; the seed's

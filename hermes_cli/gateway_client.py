@@ -331,19 +331,21 @@ _BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False, via=None, browser_base="") -> str:
+                    refuse_restart_wait=False, via=None, browser_base="", subject_token=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
     home = control_home_for(home, endpoint)
     # ``subject`` names the principal a same-user caller acts for (the standalone dashboard's
-    # authenticated user) instead of the socket UID; the owner's peer gate stays the boundary.
+    # authenticated user) instead of the socket UID; a structured login subject needs the gateway's
+    # own ``subject_token`` (``_forward_token``) or the socket refuses it (Req 21a/d).
     # ``restart_wait``: the owner refuses the socket at admission if a restart wait has opened by then.
     # ``via``: how the caller came by this dial (the dashboard relaying a signed-in client's chat).
     # ``browser_base``: where that client's browser reaches the dashboard, for a sign-in that returns there.
     newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {})}
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
-              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer,
+              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}),
+              **({"subject_token": subject_token} if subject_token else {}), **newer,
               **({"browser_base": browser_base} if browser_base else {})}
 
     def ask() -> bytes:
@@ -376,6 +378,46 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
     return grant["ticket"]
 
 
+def _forward_token(home: Path, endpoint, subject, purpose="interactive", credential=None) -> str:
+    """Ask the owner's control socket to sign a forward token for a dashboard-login ``subject``.
+
+    The token is the gateway's own proof that the named ``auth:v1`` subject may be minted as a
+    ticket for ``endpoint``'s profile and ``purpose``; it lives at most 30 seconds and is spent on
+    the ``session-ticket`` dial (``subject_token``). Same private control path as ``_session_ticket``.
+    ``credential`` is the login access token the gateway re-verifies before signing (Req 21b);
+    without it the owner refuses (no token)."""
+    from hermes_cli.gateway_runtime import control_home_for
+    from hermes_cli.gateway_runtime_discovery import _identify_response
+    home = control_home_for(home, endpoint)
+    params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id,
+              "purpose": purpose, "subject": subject, "credential": credential}
+    request = json.dumps({"protocol": 1, "id": 1, "verb": "forward-token", "params": params}).encode() + b"\n"
+    answer = private_control_query(home, request)
+    reply = _identify_response(answer)
+    if (any(reply.get(k) != v for k, v in {"profile_id": endpoint.profile_id,
+                                           "instance_id": endpoint.instance_id}.items())
+            or not isinstance(reply.get("token"), str) or not reply["token"]):
+        raise GatewayClientError("Gateway forward token unavailable; retry launch")
+    return reply["token"]
+
+
+def _forward_subject_token(home: Path, endpoint, subject, credential) -> str | None:
+    """Gateway-signed forward token for a structured login ``subject``, else None (Req 21a/21b).
+
+    Only a structured ``auth:v1`` subject with a login ``credential`` asks the owner; any failure
+    (no/old gateway, refused proof) answers None so the ticket dial claims no forwarded subject
+    instead of one without binding. ``credential`` is never logged."""
+    if not subject or not credential:
+        return None
+    from gateway.session_identity import parse_authenticated_subject
+    if parse_authenticated_subject(subject) is None:
+        return None
+    try:
+        return _forward_token(home, endpoint, subject, credential=credential)
+    except (OSError, ValueError):
+        return None
+
+
 # A restart's after-turn wait admits clients so a human can answer a parked prompt (#139041). A machine
 # poller held in it (a Kanban worker reading its card's receipt) keeps the turn the wait is waiting
 # on alive, so the restart, and ``hermes update`` behind it, is held until its cap.
@@ -394,7 +436,7 @@ def outside_restart_wait():
 
 @asynccontextmanager
 async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None,
-                          early=False):
+                          early=False, credential=None):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``sessions_only``: a gateway this call has to start serves sessions only (no messaging platform,
@@ -418,8 +460,10 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     remote = "" if endpoint is not None else os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
     protocols = None
     if endpoint is not None:
-        ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(get_hermes_home()), endpoint,
-                                         subject=subject)
+        dial_home = gateway_profile_home(get_hermes_home())
+        token = await asyncio.to_thread(_forward_subject_token, dial_home, endpoint, subject, credential)
+        ticket = await asyncio.to_thread(_session_ticket, dial_home, endpoint, subject=subject,
+                                         **({"subject_token": token} if token else {}))
         url, protocols = gateway_ws_target(endpoint, ticket)
     elif remote:
         parsed = urlsplit(remote)
@@ -448,6 +492,7 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         endpoint = result.endpoint
         try:
             policy: dict = {"refuse_restart_wait": True} if _REFUSE_RESTART_WAIT.get() else {}
+            # A discovery dial keeps the peer ticket contract (no claimed subject/login).
             ticket = await asyncio.to_thread(_session_ticket, home, endpoint, **policy)
         except DiscoveryError as exc:
             # The control socket refused the ticket: the verdict discovery gives the same refusal.

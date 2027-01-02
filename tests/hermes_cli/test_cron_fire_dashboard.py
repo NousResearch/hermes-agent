@@ -14,6 +14,8 @@ hosted agents don't expose). It must:
     gateway is unreachable so NAS retries.
 """
 
+import logging
+
 from starlette.testclient import TestClient
 
 from hermes_cli import web_server
@@ -48,10 +50,10 @@ def _restore(prev_auth, prev_host):
 
 
 
-def test_bad_token_401(monkeypatch):
+def test_bad_token_401(monkeypatch, caplog):
     """Invalid NAS-JWT -> 401, even with the dashboard auth gate ENGAGED
     (proves the route is reachable past the cookie gate and the verifier is the
-    gate). fire_due must NOT run."""
+    gate). fire_due must NOT run. Req 10a: the deny logs one WARN without the token."""
     fired = []
     monkeypatch.setattr(
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
@@ -63,11 +65,16 @@ def test_bad_token_401(monkeypatch):
 
     client, pa, ph = _client(auth_required=True)
     try:
-        resp = client.post("/api/cron/fire",
-                           headers={"Authorization": "Bearer forged"},
-                           json={"job_id": "abc"})
+        with caplog.at_level(logging.WARNING):
+            resp = client.post("/api/cron/fire",
+                               headers={"Authorization": "Bearer forged"},
+                               json={"job_id": "abc"})
         assert resp.status_code == 401
         assert fired == []
+        warnings = [r for r in caplog.records
+                    if r.levelno >= logging.WARNING and "fire token" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "invalid" in warnings[0].getMessage()
     finally:
         _restore(pa, ph)
         client.close()

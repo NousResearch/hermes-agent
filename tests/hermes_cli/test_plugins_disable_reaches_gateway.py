@@ -38,7 +38,8 @@ def _gateway(monkeypatch, answer, *, shared=None):
     """``answer`` from the profile's own socket; ``shared`` (when given) from the multiplexer's."""
     calls: list[tuple[Path, object]] = []
 
-    def reload_gateway_plugins(target, *, profile_home=None, timeout=30.0):
+    def reload_gateway_plugins(target, *, profile_home=None, timeout=30.0, actor_subject=None,
+                               credential=None):
         calls.append((Path(target), profile_home))
         return answer if profile_home is None else shared
 

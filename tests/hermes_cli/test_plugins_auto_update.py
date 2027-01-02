@@ -91,7 +91,10 @@ def test_rpc_switch_and_update_all_round_trip(home, monkeypatch):
     out = rpc(action="update_all")
     assert [(r["name"], r["status"]) for r in out["results"]] == [("fresh", "updated"), ("widened", "needs_review")]
     assert out["skipped"] == [{"name": "pinned", "reason": "pinned to an exact revision"}]
-    assert calls == [("fresh", {"unattended": True}), ("widened", {"unattended": True})]  # no accept_capabilities / force
+    # D4/D6d forward the dashboard login (None on this CLI-shaped round trip) and its credential
+    # (None without a session); no accept_capabilities / force.
+    assert calls == [("fresh", {"unattended": True, "actor_subject": None, "credential": None}),
+                     ("widened", {"unattended": True, "actor_subject": None, "credential": None})]
 
 
 def test_hermes_update_names_catalog_pins_it_moved_and_rearms_the_check(home, monkeypatch, capsys):

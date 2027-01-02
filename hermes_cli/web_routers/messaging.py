@@ -21,7 +21,7 @@ from collections.abc import Callable, Collection
 from functools import cache
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from gateway import config as gateway_config_module
 from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS as _LISTENER_MIRRORS
@@ -1140,7 +1140,8 @@ def _multiplex_port_binding_conflict(platform_id: str, requested_profile: Option
 
 
 @router.put("/api/messaging/platforms/{platform_id}")
-async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpdate, profile: Optional[str] = None):
+async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpdate, profile: Optional[str] = None,
+                                    request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     target_profile = body.profile or profile
 
     def _resolve():
@@ -1212,7 +1213,13 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
         )
         # The running gateway serving this profile starts/restarts/stops the platform's adapter now
         # and says whether it could; only a "no" (or no answer) leaves a restart to the user.
-        live = await asyncio.to_thread(_apply_platform_live, target_profile, platform_id)
+        from gateway.toolset_access import OwnerRequired, dashboard_login_proof, owner_only_http_detail
+        try:
+            actor, credential = dashboard_login_proof(request)
+            live = await asyncio.to_thread(_apply_platform_live, target_profile, platform_id,
+                                           actor_subject=actor, credential=credential)
+        except OwnerRequired as exc:
+            raise HTTPException(status_code=403, detail=owner_only_http_detail()) from exc
         return {"ok": True, "platform": platform_id, "hot_served": live["applied"], "live": live}
 
 
@@ -1221,7 +1228,9 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
 _LIVE_SETTLED_STATES = frozenset({"connected", "retrying", "disabled", "not_configured", "shared", None})
 
 
-def _apply_platform_live(profile: Optional[str], platform_id: str) -> dict:
+def _apply_platform_live(profile: Optional[str], platform_id: str, *,
+                         actor_subject: Optional[str] = None,
+                         credential: Optional[str] = None) -> dict:
     """Ask the gateway serving ``profile`` (its own, or the multiplexer serving it) to reconcile that
     profile's platforms now. ``{"applied", "state"?, "detail"?}``: ``applied`` False means only a restart
     applies the save (no gateway answered, one predating the verb, or the adapter could not be built)."""
@@ -1231,7 +1240,8 @@ def _apply_platform_live(profile: Optional[str], platform_id: str) -> dict:
     name = (profile or "").strip() or _current_profile_name() or "default"
     with _profile_scope(profile):
         home = Path(get_hermes_home())
-    answer = reconcile_running_gateway_platforms(name, home)
+    answer = reconcile_running_gateway_platforms(name, home, actor_subject=actor_subject,
+                                                 credential=credential)
     if answer is None:
         # A multiplexer predating the verb still rebuilds a named profile from its rescan.
         return {"applied": _notify_multiplexer_hot_serve(profile)}

@@ -1114,6 +1114,7 @@ def dashboard_install_plugin(
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
     unattended: bool = False, capability_consent: Optional[dict] = None,
+    actor_subject: Optional[str] = None, credential: Optional[str] = None,
 ) -> dict[str, Any]:
     """Non-interactive install for the dashboard/TUI. *catalog_name* installs a curated entry at its
     pinned SHA (identifier may be empty); *ref* pins either source to one full commit SHA (same
@@ -1153,7 +1154,8 @@ def dashboard_install_plugin(
         with plugin_update_lock(target) if capability_consent is not None else nullcontext():
             result = _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step, enable=enable,
                                                unattended=unattended, capability_consent=capability_consent,
-                                               arrived=arrived)
+                                               arrived=arrived, actor_subject=actor_subject,
+                                               credential=credential)
         _clear_replaced_update_notice(target, entry=entry, replaced=bool(force and result.get("ok")))
         return result
 
@@ -1181,7 +1183,9 @@ def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
 
 def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
                               unattended: bool, capability_consent: Optional[dict],
-                              arrived: Callable[[], None] = lambda: None) -> dict[str, Any]:
+                              arrived: Callable[[], None] = lambda: None,
+                              actor_subject: Optional[str] = None,
+                              credential: Optional[str] = None) -> dict[str, Any]:
     """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
     if capability_consent is not None:
@@ -1220,7 +1224,8 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     from hermes_cli.plugins_activation import activate_plugin_now
     if enable:
         step(InstallPhase.loading_tools)
-    activated = activate_plugin_now(installed_name) if enable else {
+    activated = activate_plugin_now(installed_name, actor_subject=actor_subject,
+                                    credential=credential) if enable else {
         "gateway_reloaded": False, "activation": None, "restart_required": False}
     return {
         "ok": True, "plugin_name": installed_name, "warnings": warnings,

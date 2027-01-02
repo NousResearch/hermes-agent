@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 from hermes_cli.plugin_catalog import refresh_catalog_once
 
@@ -159,15 +159,21 @@ def _clear_check_marker(home: Path) -> None:
 
 # ── update all, unattended ────────────────────────────────────────────────────────────────────
 
-def _apply_one(name: str) -> dict[str, str]:
+def _apply_one(name: str, actor_subject: Optional[str] = None,
+               credential: Optional[str] = None) -> dict[str, str]:
     """One plan row through the dashboard's non-interactive update. A widened plugin (catalog pin or
     Git update) or a caution scan of a git update is NOT accepted on the user's behalf: the row comes
     back ``needs_review`` (a catalog re-pin accepts caution: a reviewer read that pin at admission).
-    An install held with ``--ref`` after the check comes back ``held``."""
+    An install held with ``--ref`` after the check comes back ``held``. ``actor_subject`` is the
+    dashboard login forwarded for the gateway owner gate (Req 17); an owner refusal propagates."""
     from hermes_cli.plugins_cmd_update import dashboard_update_user_plugin
     try:
-        res = dashboard_update_user_plugin(name, unattended=True)
+        res = dashboard_update_user_plugin(name, unattended=True, actor_subject=actor_subject,
+                                           credential=credential)
     except Exception as exc:  # per-plugin batch boundary: one crash must not stop the rest
+        from gateway.toolset_access import OwnerRequired
+        if isinstance(exc, OwnerRequired):
+            raise
         logger.warning("update of plugin %s failed", name, exc_info=True)
         return {"name": name, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"}
     if res.get("held"):
@@ -180,19 +186,22 @@ def _apply_one(name: str) -> dict[str, str]:
             "detail": ""}
 
 
-def _apply_together(names: list[str]) -> list[dict[str, str]]:
+def _apply_together(names: list[str], actor_subject: Optional[str] = None,
+                    credential: Optional[str] = None) -> list[dict[str, str]]:
     """:func:`_apply_one` for each name, several at a time, answers in the order asked. Downloading and
     checking take most of an update; PM's install lock still publishes one plugin at a time."""
     if len(names) < 2:
-        return [_apply_one(name) for name in names]
+        return [_apply_one(name, actor_subject, credential) for name in names]
     with ThreadPoolExecutor(max_workers=_UPDATES_AT_ONCE, thread_name_prefix="plugin-update") as pool:
         # Each task keeps the request's profile and the batch's one catalog snapshot.
-        return list(pool.map(lambda name, context: context.run(_apply_one, name),
-                             names, [copy_context() for _ in names]))
+        return list(pool.map(
+            lambda name, context: context.run(_apply_one, name, actor_subject, credential),
+            names, [copy_context() for _ in names]))
 
 
 @refresh_catalog_once()
-def update_all_unattended() -> dict[str, Any]:
+def update_all_unattended(actor_subject: Optional[str] = None,
+                          credential: Optional[str] = None) -> dict[str, Any]:
     """Check every installed plugin, then update each one ``hermes plugins update`` would move (same
     plan: catalog re-pins and tracked Git pulls; pinned, held and pip rows are skipped with why).
 
@@ -210,7 +219,7 @@ def update_all_unattended() -> dict[str, Any]:
     plan = plan_update_all(results, checked)
     for name in plan.current_names:  # already at its target: a pending review asked for an update that ran
         clear_update_notices(name)
-    applied = _apply_together([row.name for row in plan.movable])
+    applied = _apply_together([row.name for row in plan.movable], actor_subject, credential)
     return {"results": [r for r in applied if r["status"] != "held"],
             "skipped": [{"name": row.name, "reason": reason} for row, reason in plan.skipped]
                        + [{"name": r["name"], "reason": r["detail"]} for r in applied if r["status"] == "held"],

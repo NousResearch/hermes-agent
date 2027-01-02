@@ -498,23 +498,39 @@ class GatewayControlServer:
                         or set(request) - {"protocol", "verb", "id", "params"}
                         or not isinstance(request.get("params"), dict)):
                     raise PermissionError("authenticated private request required")
-                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
-                            "result": self.private_handlers[verb](request["params"], peer_subject)}
+                private_handler = self.private_handlers[verb]
+                with self._forward_login_scope(private_handler, request["params"]):
+                    result = private_handler(request["params"], peer_subject)
+                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION, "result": result}
             elif verb == "resolve-profile" and self.resolve_handler is not None:
                 response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION, "result": self.resolve_handler(request, self._home)}
             elif verb == "session-ticket":
                 response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
                             "result": self._session_ticket(request, peer_subject)}
+            elif verb == "forward-token":
+                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
+                            "result": self._forward_token(request, peer_subject)}
             elif handler is None:
                 response: dict[str, Any] = {"ok": False, "error": f"unknown verb: {verb!r}",
                                             "protocol": CONTROL_PROTOCOL_VERSION, "supported_verbs": sorted(self._handlers)}
             else:
                 # Verbs that carry arguments (e.g. migrate-profile-identity) declare a ``params``
                 # parameter; argument-less verbs (identify/status/rescan) keep their bare signature.
+                # A handler that also declares ``peer_subject`` gets the authenticated peer (the
+                # owner gates of forwarded verbs judge direct socket calls by it).
                 params = request.get("params") if isinstance(request.get("params"), dict) else {}
-                wants_params = "params" in inspect.signature(handler).parameters
-                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
-                            "result": handler(params) if wants_params else handler()}
+                arities = inspect.signature(handler).parameters
+                wants_params, wants_peer = "params" in arities, "peer_subject" in arities
+                with self._forward_login_scope(handler, params):
+                    if wants_params and wants_peer:
+                        result = handler(params, peer_subject=peer_subject)
+                    elif wants_peer:
+                        result = handler(peer_subject=peer_subject)
+                    elif wants_params:
+                        result = handler(params)
+                    else:
+                        result = handler()
+                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION, "result": result}
         except Exception as exc:
             from storage_user_copy import error_type_name
             response = {"ok": False, "error": f"{error_type_name(exc)}: {exc}", "protocol": CONTROL_PROTOCOL_VERSION}
@@ -533,6 +549,37 @@ class GatewayControlServer:
             encoded = json.dumps(too_large).encode("utf-8")
         return encoded + b"\n"
 
+    def _verified_forward_actor(self, handler: Any, params: Any) -> Optional[str]:
+        """Forwarded login this gateway VERIFIED for one forwarded verb call (Req 21a/21b), or None.
+
+        ``actor_subject`` counts as a verified login only when the same call also carries the
+        gateway's own forward token (``actor_subject_token``) over exactly that subject, minted
+        by this instance for a served profile and the interactive purpose. The token itself is
+        never an identity; an unverified claim stays unverified and the policy core WARNs once.
+        """
+        if (getattr(handler, "rbac_forward_verb", None) is None or self.ticket_store is None
+                or not isinstance(params, dict) or "actor_subject" not in params):
+            return None
+        subject, token = params.get("actor_subject"), params.get("actor_subject_token")
+        if not isinstance(subject, str) or not subject or not isinstance(token, str) or not token:
+            return None
+        from gateway.login_proof import classify_login_subject
+        if classify_login_subject(subject) != "login":
+            return None
+        for profile_id in sorted(self.ticket_store.profile_ids):
+            if self.ticket_store.verify_forward(token, profile_id=profile_id, subject=subject,
+                                                purpose="interactive"):
+                return subject
+        return None
+
+    @contextlib.contextmanager
+    def _forward_login_scope(self, handler: Any, params: Any):
+        """Expose the gateway-verified forwarded login to the policy core for ONE dispatched call."""
+        from gateway.toolset_access import forward_login_scope
+
+        with forward_login_scope(self._verified_forward_actor(handler, params)):
+            yield
+
     def _session_ticket(self, request: dict, peer_subject: Optional[str]) -> dict:
         from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         if not peer_subject or self.ticket_store is None:
@@ -541,8 +588,8 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap envelope")
         params = request.get("params")
         if (not isinstance(params, dict) or not {"profile_id", "instance_id", "purpose"} <= set(params)
-                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via",
-                                  "browser_base"}
+                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "subject_token",
+                                  "restart_wait", "via", "browser_base"}
                 or params.get("restart_wait", "refuse") != "refuse"
                 or params.get("via", DASHBOARD_LOGIN) != DASHBOARD_LOGIN):
             raise PermissionError("invalid bootstrap parameters")
@@ -554,18 +601,78 @@ class GatewayControlServer:
         # it never admits a less-verified caller. Only a structured login subject is nameable
         # (``authenticated_subject``'s ``auth:v1:[provider, issuer, user]`` form); a bare label
         # like ``admin`` could collide with another stored owner representation, so it fails closed.
+        # A forwarded login subject additionally needs this gateway's own forward token over exactly
+        # (profile, subject, purpose): the peer's word alone never mints a login ticket (Req 21a/d).
         subject = params.get("subject", peer_subject)
         if not isinstance(subject, str) or not subject or len(subject) > 256:
+            logger.warning("session-ticket refused: invalid bootstrap subject")
             raise PermissionError("invalid bootstrap subject")
         if subject is not peer_subject and not _structured_login_subject(subject):
+            logger.warning("session-ticket refused: forwarded subject is not a login subject")
             raise PermissionError("invalid bootstrap subject")
+        forwarded = subject != peer_subject
+        subject_token = params.get("subject_token") if forwarded else None
+        # A pre-check only: mint() performs the single consuming verification of the token (N4).
+        if forwarded and not self.ticket_store.verify_forward(
+                subject_token, profile_id=params["profile_id"], subject=subject, purpose=params["purpose"],
+                consume=False):
+            logger.warning("session-ticket refused: forwarded subject requires a gateway signature")
+            raise PermissionError("forwarded subject requires signature")
         ticket = self.ticket_store.mint(profile_id=params["profile_id"], subject=subject,
                                        purpose=params["purpose"], scope=params.get("scope", "profile"),
                                        refuse_restart_wait="restart_wait" in params, via=params.get("via"),
-                                       browser_base=params.get("browser_base", ""))
+                                       browser_base=params.get("browser_base", ""),
+                                       forward_token=subject_token)
         return {"ticket": ticket, "expires_in_seconds": 30,
                 "instance_id": self.ticket_store.instance_id,
                 "profile_id": params["profile_id"], "runtime_protocol": 1}
+
+    def _forward_token(self, request: dict, peer_subject: Optional[str]) -> dict:
+        """Sign a forward token for a structured dashboard-login subject (Req 21a/21b).
+
+        The private envelope matches ``session-ticket``: a same-user peer only, protocol 1, no
+        extra envelope keys. The token is bound to exactly this instance, profile, subject and
+        purpose and lives at most 30 s; the caller then spends it on a ``session-ticket`` mint.
+        The caller must also present the login credential itself (``credential``): this gateway
+        re-verifies it through the configured provider stack and signs only for a proven person
+        login whose subject is exactly the requested one (Req 21b)."""
+        from gateway.login_proof import verify_login_credential
+        from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
+        if not peer_subject or self.ticket_store is None:
+            raise PermissionError("authenticated runtime bootstrap unavailable")
+        if set(request) - {"protocol", "verb", "id", "params"} or request.get("protocol") != 1:
+            raise PermissionError("invalid bootstrap envelope")
+        params = request.get("params")
+        if (not isinstance(params, dict)
+                or not {"profile_id", "instance_id", "purpose", "subject"} <= set(params)
+                or set(params) - {"profile_id", "instance_id", "purpose", "subject", "credential"}):
+            raise PermissionError("invalid bootstrap parameters")
+        if params["instance_id"] != self.ticket_store.instance_id:
+            raise PermissionError("stale runtime instance")
+        if params["profile_id"] not in self.ticket_store.profile_ids:
+            raise PermissionError("bootstrap binding rejected")
+        if params["purpose"] not in _PURPOSE_CAPABILITIES:
+            raise PermissionError("bootstrap binding rejected")
+        subject = params["subject"]
+        if not isinstance(subject, str) or not subject or len(subject) > 256 or not _structured_login_subject(subject):
+            raise PermissionError("invalid bootstrap subject")
+        presented = params.get("credential")
+        if not isinstance(presented, str) or not presented.strip():
+            logger.warning("forward token refused: login proof required")
+            raise PermissionError("login proof required")
+        proof = verify_login_credential(credential=presented)
+        if proof.unavailable:
+            logger.warning("forward token refused: login proof unavailable")
+            raise PermissionError("login proof unavailable")
+        if not proof.verified:
+            logger.warning("forward token refused: no person login proof")
+            raise PermissionError("no person login proof")
+        if proof.subject != subject:
+            logger.warning("forward token refused: subject mismatch")
+            raise PermissionError("subject mismatch")
+        token = self.ticket_store.sign_forward(subject, profile_id=params["profile_id"], purpose=params["purpose"])
+        return {"token": token, "expires_in_seconds": self.ticket_store.TTL_SECONDS,
+                "instance_id": self.ticket_store.instance_id, "profile_id": params["profile_id"]}
 
     def _posix_peer_subject(self, writer) -> Optional[str]:
         # The legacy diagnostic channel may operate without bootstrap-safe metadata.
@@ -908,32 +1015,110 @@ def request_serve_profile_hot(home: Path, name: str, *, follow: bool = False) ->
     return query_gateway_control(home, "serve-profile", params=params, timeout=8.0)
 
 
+def forward_token_for_login(home: Path, subject: str, credential: Optional[str], *,
+                            purpose: str = "interactive",
+                            timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[str]:
+    """Ask the gateway serving ``home`` for a forward token of a signed-in dashboard login.
+
+    The gateway re-verifies ``credential`` and signs only for the person login whose subject is
+    exactly ``subject`` (Req 21a/21b), bound to one served profile and the interactive purpose
+    for at most 30 s. Any failure (no/old gateway, refused proof) answers None: the caller then
+    forwards without a token and the gateway's owner gate refuses fail-closed with one WARN.
+    The credential is never logged."""
+    if (not isinstance(subject, str) or not subject
+            or not isinstance(credential, str) or not credential.strip()):
+        return None
+    identify = query_gateway_control(home, "identify", timeout=timeout)
+    if not isinstance(identify, dict):
+        return None
+    instance_id, profile_id = identify.get("instance_id"), identify.get("profile")
+    if not isinstance(instance_id, str) or not instance_id or not isinstance(profile_id, str) or not profile_id:
+        return None
+    answer = query_gateway_control(home, "forward-token", params={
+        "profile_id": profile_id, "instance_id": instance_id, "purpose": purpose,
+        "subject": subject, "credential": credential}, timeout=timeout)
+    token = answer.get("token") if isinstance(answer, dict) else None
+    return token if isinstance(token, str) and token else None
+
+
+def signed_forward_params(home: Path, params: dict[str, Any], actor_subject: Optional[str],
+                          credential: Optional[str], *, purpose: str = "interactive",
+                          timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> dict[str, Any]:
+    """Copy of ``params`` carrying the forwarded dashboard login and its gateway signature.
+
+    The login is always forwarded when given (empty without one: the gateway refuses fail-closed
+    under an active policy). With a login ``credential`` at hand the gateway's forward token is
+    fetched first and sent as ``actor_subject_token`` (Req 21a/21b); unobtainable -> no token,
+    never a fabricated identity. ``credential`` is never logged."""
+    signed = dict(params)
+    if actor_subject is not None:
+        signed["actor_subject"] = actor_subject
+        if actor_subject and credential:
+            token = forward_token_for_login(home, actor_subject, credential,
+                                            purpose=purpose, timeout=timeout)
+            if token:
+                signed["actor_subject_token"] = token
+    return signed
+
+
+def _forwarded_control(home: Path, verb: str, params: dict[str, Any], timeout: float,
+                       actor_subject: Optional[str],
+                       credential: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Run a dashboard-forwarded control verb.
+
+    A gateway owner-gate refusal raises :class:`gateway.toolset_access.OwnerRequired` when a
+    dashboard login was forwarded (``actor_subject is not None``; HTTP routers map it to 403);
+    CLI callers without one keep the legacy ``None`` answer and its retry hint (Req 17). The
+    forwarded login counts only with its gateway-signed ``actor_subject_token``, minted here
+    from the login ``credential`` (Req 21b)."""
+    signed = signed_forward_params(home, params, actor_subject, credential, timeout=timeout)
+    answer, _reached, error = query_gateway_control_response(home, verb, params=signed, timeout=timeout)
+    if actor_subject is not None:
+        from gateway.toolset_access import OwnerRequired, is_owner_refusal
+        if is_owner_refusal(error):
+            raise OwnerRequired("owner-only action")
+    return answer
+
+
 def migrate_gateway_profile_identity(home: Path, old_name: str, new_name: str, *,
-                                     timeout: float = 8.0) -> Optional[dict[str, Any]]:
+                                     timeout: float = 8.0,
+                                     actor_subject: Optional[str] = None,
+                                     credential: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the multiplexer serving ``home`` to rekey a renamed profile's in-memory + on-disk routing
     from ``agent:<old>:`` to ``agent:<new>:`` now. Returns its ``{"rekeyed": N, ...}`` answer, or None
     when no gateway answers / the gateway predates the verb — the CLI's durable DB rewrite still lands,
-    and a restart reconciles the in-memory copy."""
-    return query_gateway_control(home, "migrate-profile-identity",
-                                 params={"old": old_name, "new": new_name}, timeout=timeout)
+    and a restart reconciles the in-memory copy. ``actor_subject`` (a dashboard login) is forwarded so
+    the gateway's owner gate judges the signed-in user, never this process's OS user (Req 17)."""
+    params: dict[str, Any] = {"old": old_name, "new": new_name}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
+    return _forwarded_control(home, "migrate-profile-identity", params, timeout, actor_subject, credential)
 
 
 def purge_gateway_profile_identity(home: Path, name: str, *,
-                                   timeout: float = 8.0) -> Optional[dict[str, Any]]:
+                                   timeout: float = 8.0,
+                                   actor_subject: Optional[str] = None,
+                                   credential: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the multiplexer serving ``home`` to drop a deleted profile's routing identity now — the
     in-memory index AND the durable rows, neither of which a CLI-side delete can settle: this process
     writes its in-memory copy back, so it re-creates what the CLI removed. Returns its
     ``{"ok": True, "dropped": N, ...}`` answer, or None when no gateway answers / the gateway predates
-    the verb."""
-    return query_gateway_control(home, "purge-profile-identity", params={"name": name}, timeout=timeout)
+    the verb. ``actor_subject`` is forwarded for the gateway owner gate (Req 17)."""
+    params: dict[str, Any] = {"name": name}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
+    return _forwarded_control(home, "purge-profile-identity", params, timeout, actor_subject, credential)
 
 
 def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
-                           timeout: float = 30.0) -> Optional[dict[str, Any]]:
+                           timeout: float = 30.0, actor_subject: Optional[str] = None,
+                           credential: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
     and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
     "adapters_rewired", "platforms_restarted", ...}`` or None when no gateway answers / it predates the
     verb — callers then fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
-    session; only handlers go live."""
-    params = {"home": str(profile_home or home)}
-    return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)
+    session; only handlers go live. ``actor_subject`` is forwarded for the gateway owner gate (Req 17)."""
+    params: dict[str, Any] = {"home": str(profile_home or home)}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
+    return _forwarded_control(home, "reload-plugins", params, timeout, actor_subject, credential)

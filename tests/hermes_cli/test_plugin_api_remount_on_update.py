@@ -187,7 +187,8 @@ def _update_through_the_cli(client, home, monkeypatch) -> dict:
 def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backend, monkeypatch, update):
     client, home = backend
     # A gateway that reloaded its plugins and rebuilt the plugin's platform adapter answers the nudge.
-    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda: {
+    # D4 passes actor_subject (Req 17) to the nudge.
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda **_kw: {
         "reloaded": True, "activations": [], "platforms_restarted": ["push"]})
     steady_module = sys.modules["hermes_dashboard_plugin_steady"]
     steady_routes = [r for r in web_server.app.router.routes if getattr(r, "path", "").startswith("/api/plugins/steady")]
@@ -217,7 +218,7 @@ def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backen
 
 def test_no_gateway_answering_still_asks_for_a_restart(backend, monkeypatch):
     client, home = backend
-    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda: None)
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda **_kw: None)
     result = _update_through_the_dashboard(client, home, monkeypatch)
     assert client.get("/api/plugins/connector/push/version").json() == {"version": "v2"}
     assert result["restart_required"] is True and "platforms_restarted" not in result, result

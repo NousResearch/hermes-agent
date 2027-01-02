@@ -146,10 +146,18 @@ def _candidate_gateway_homes() -> list[Path]:
 
 
 def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 1.5, *,
-                           skip_gateway: Callable[[int], bool] = lambda _pid: False) -> list[dict[str, Any]]:
+                           skip_gateway: Callable[[int], bool] = lambda _pid: False,
+                           actor_subject: Optional[str] = None,
+                           credential: Optional[str] = None) -> list[dict[str, Any]]:
     """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``.
-    *skip_gateway*: gateway PIDs whose work is left out."""
-    from gateway.control_socket import query_gateway_control
+
+    *skip_gateway*: gateway PIDs whose work is left out.
+    ``actor_subject``: the dashboard login forwarded to every gateway's owner gate (Req 17); a
+    gateway answering an owner refusal surfaces as :class:`OwnerRequired`, never as the state-file
+    fallback. ``credential``: the login's access token for the gateway-signed forward token
+    (Req 21b); never logged."""
+    from gateway.control_socket import query_gateway_control, query_gateway_control_response, signed_forward_params
+    from gateway.toolset_access import OwnerRequired, is_owner_refusal
     from gateway.status import (
         read_runtime_status,
         runtime_status_is_stale,
@@ -160,9 +168,18 @@ def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 
     seen_pids: set[int] = set()
     for home in homes:
         fallback_profile = _profile_name_from_home(home, root_home)
-        answer = None
+        answer, error = None, None
         with contextlib.suppress(Exception):
-            answer = query_gateway_control(home, "active-work", timeout=timeout)
+            # No forwarded login (CLI flows): keep the plain client so a test that stubs
+            # query_gateway_control and the pre-D4 answer shape stay untouched.
+            if actor_subject is None:
+                answer = query_gateway_control(home, "active-work", timeout=timeout)
+            else:
+                params = signed_forward_params(home, {}, actor_subject, credential, timeout=timeout)
+                answer, _reached, error = query_gateway_control_response(
+                    home, "active-work", params=params, timeout=timeout)
+        if is_owner_refusal(error):
+            raise OwnerRequired("owner-only action")
         if isinstance(answer, dict) and isinstance(answer.get("active_work"), list):
             pid = answer.get("pid")
             if isinstance(pid, int) and (pid in seen_pids or skip_gateway(pid)):
@@ -321,11 +338,17 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
 
 def collect_update_active_work(
     *, only_homes: Optional[set[Path]] = None, skip_gateway: Callable[[int], bool] = lambda _pid: False,
+    actor_subject: Optional[str] = None, credential: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
+    """Enriched active work units across the served gateway(s) for pre-flight and drain views.
+
+    ``actor_subject``: the dashboard login forwarded to every gateway's owner gate (Req 17);
+    None (CLI update flows) keeps the control-socket peer path. ``credential``: the login's
+    access token for the gateway-signed forward token (Req 21b); never logged."""
     homes = [home for home in _candidate_gateway_homes() if only_homes is None or home in only_homes]
     root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
-    return _enriched_units(_raw_active_work_units(homes, root_home, skip_gateway=skip_gateway), root_home)
+    return _enriched_units(_raw_active_work_units(homes, root_home, skip_gateway=skip_gateway,
+                                                   actor_subject=actor_subject, credential=credential), root_home)
 
 
 def collect_gateway_active_work(homes: list[Path], *, timeout: float) -> list[dict[str, Any]]:

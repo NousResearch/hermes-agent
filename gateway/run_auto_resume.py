@@ -53,8 +53,39 @@ def _session_source(runner: Any, unit: dict[str, Any]) -> Any:
     return runner._build_process_event_source({"session_key": str(unit.get("origin_session") or "")})
 
 
+def _auto_resume_rbac(unit: dict[str, Any], route: dict[str, str]):
+    """(policy, subject, cap) for an auto-resumed child under an active toolset_rbac policy.
+
+    Requirement 10/auto_resume: the ledger ``task.user_id`` is the creator identity; the child
+    runs with that identity's current role (cap). Missing user_id (e.g. an api_server origin)
+    denies: subject is None while policy is active.
+    """
+    try:
+        from hermes_cli.config import load_config
+        from gateway.toolset_access import cron_role_cap, load_policy_from_config, subject_from_origin
+        policy = load_policy_from_config(load_config() or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying auto-resume", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        return deny_policy(), None, None
+    if policy is None:
+        return None, None, None
+    task = unit.get("task") or {}
+    user_id = str(task.get("user_id") or "")
+    platform = str(route.get("platform") or "")
+    if platform == "api_server":
+        platform = "api_server"  # closed surface -> deny below
+    subject = subject_from_origin(platform, user_id) if user_id and platform else None
+    if subject is None:
+        return policy, None, None
+    ok, cap = cron_role_cap(policy, subject)
+    if not ok:
+        return policy, None, None
+    return policy, subject, cap
+
+
 def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, route: dict[str, str],
-                     policy: Any = None) -> Any:
+                     policy: Any = None, unit: Optional[dict[str, Any]] = None) -> Any:
     """A parent agent for the continue only, on the route the parent conversation's next turn would run on
     (``_resolve_session_agent_runtime``: its ``/model``, channel override or launch policy; its own ``/fast`` tier,
     never the runner-wide one the last turn of another conversation left), with the parent's session id and the
@@ -71,6 +102,13 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     tier = (policy.current_service_tier(runner, key) if policy else
             runner._resolve_session_service_tier(source=source, session_key=key))
     turn = runner._resolve_turn_agent_config("", model, runtime, tier=tier)
+    rbac_policy, rbac_subject, rbac_cap = (
+        _auto_resume_rbac(unit, route) if unit is not None else (None, None, None))
+    if rbac_policy is not None and rbac_subject is None:
+        raise PermissionError("delegation auto-resume denied: ledger task has no verified user_id (toolset_rbac)")
+    toolsets = record.get("toolsets") or None
+    if rbac_policy is not None and rbac_cap is not None:
+        toolsets = ([t for t in toolsets if t in rbac_cap] if toolsets is not None else sorted(rbac_cap))
     parent = AIAgent(model=turn["model"], **turn["runtime"], request_overrides=turn.get("request_overrides"),
                      service_tier=tier,
                      providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
@@ -80,10 +118,13 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
                      skip_memory_prompt=bool(policy and policy.ignore_rules),  # the resumed child inherits it
-                     session_db=db, enabled_toolsets=record.get("toolsets") or None,
+                     session_db=db, enabled_toolsets=toolsets,
                      # The resumed child's hooks name who asked for it; a record from before that was saved has only
                      # the route's user.
                      child_identity=ChildIdentity(sender_id=record.get("sender_id", route["user_id"]) or ""))
+    if rbac_policy is not None:
+        parent._toolset_policy = rbac_policy
+        parent._rbac_subject = rbac_subject
     parent._end_session_on_close = False
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
@@ -106,7 +147,7 @@ def _continue_as_parent(runner: Any, db: Any, record: dict[str, Any], unit: dict
         return {"error": f"{STAND_IN_FAILED}: {type(exc).__name__}: {exc}"}
     with policy_scope(policy, authority=active_authority(runner) if policy else None):
         try:
-            parent = _stand_in_parent(runner, db, record, source, route, policy)
+            parent = _stand_in_parent(runner, db, record, source, route, policy, unit=unit)
         except Exception as exc:  # health: allow BLE001 -- as above
             logger.warning("automatic resume of %s: no stand-in parent", record["subagent_id"], exc_info=True)
             return {"error": f"{STAND_IN_FAILED}: {type(exc).__name__}: {exc}"}

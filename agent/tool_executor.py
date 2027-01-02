@@ -44,8 +44,8 @@ from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.inline_tool_executors import (
-    InlineToolContext, ToolRoute, apply_transform_tool_result,
-    emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route,
+    InlineToolContext, ToolRoute, agent_rbac_scope, apply_transform_tool_result,
+    emit_on_tool_start, emit_terminal_post_tool_call, rbac_refusal, resolve_tool_executor, tool_hook_ids, tool_route,
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
@@ -677,6 +677,12 @@ def _dispatch_authorized_once(
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
+    # Toolset RBAC (design §2): refuse a tool the verified subject's role does not permit
+    # before plugin hooks, guardrails or any executor run.
+    if block_message is None:
+        if (rbac_message := rbac_refusal(agent, ref.name)) is not None:
+            logger.warning("toolset_rbac deny: %s", rbac_message)
+            block_message, block_error_type = rbac_message, "toolset_rbac"
     _sid = getattr(agent, "session_id", None)
     raw_args = copy.deepcopy(ref.args) if (has_effect_fence(_sid) and isinstance(ref.args, dict)) else ref.args
     with approvals_checked() as approved_effects:
@@ -736,7 +742,10 @@ def _dispatch_authorized_once(
             try:
                 if receipt := fenced_refusal(_sid, ref.name, ref.args):
                     return _blocked(json.loads(receipt), "effect_fence")
-                return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+                # Inline executors and memory-write seams read the agent's own RBAC subject/policy
+                # from this scope instead of re-resolving the profile config without a subject.
+                with agent_rbac_scope(agent):
+                    return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
             finally:
                 state.facts = facts()
 
@@ -1724,6 +1733,9 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
         execute = lambda next_args: executor(agent, next_args, ctx)
         if function_name == "delegate_task":
+            if (refusal := rbac_refusal(agent, function_name)) is not None:
+                return _SequentialDispatch(
+                    lambda next_args: json.dumps({"error": refusal}, ensure_ascii=False), finish_in_finally=False)
             spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=delegate_spinner_label(function_args))
             agent._delegate_spinner = spinner
             return _SequentialDispatch(execute, spinner=spinner, is_delegate=True)
@@ -1760,6 +1772,8 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
                 tool_request_middleware_trace=list(middleware_trace),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+                rbac_subject=getattr(agent, "_rbac_subject", None),
+                rbac_policy=getattr(agent, "_toolset_policy", None),
             )
 
     return _SequentialDispatch(

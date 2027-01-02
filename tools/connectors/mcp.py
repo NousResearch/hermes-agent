@@ -226,12 +226,33 @@ def _late_key(operation: ConnectionOperation) -> tuple[str, str]:
 _LATE_ATTEMPTS: dict[tuple[str, str], dict[str, Any]] = {}
 
 
+def _rbac_allows_late_mcp(policy: Any, subject: Any, server_name: str) -> bool:
+    """Design §4: adopt a late server only for a verified subject whose role names ``mcp-<server>``."""
+    from gateway.toolset_access import AccessSubject, permits
+    if not (isinstance(subject, AccessSubject) and subject.verified):
+        logger.warning("toolset_rbac deny: late MCP server %s not adopted (no verified subject)", server_name)
+        return False
+    if not permits(policy, subject, f"mcp-{server_name}"):
+        logger.warning("toolset_rbac deny: late MCP server %s not adopted (outside role)", server_name)
+        return False
+    return True
+
+
 def adopt_late_connections(agent: Any) -> list[str]:
     session_key = operation_session_key(getattr(agent, "session_id", None))
     key = (hermes_home_key(), session_key)
     attempts = _LATE_ATTEMPTS.get(key)
     if not attempts:
         return []
+    policy = getattr(agent, "_toolset_policy", None)
+    subject = getattr(agent, "_rbac_subject", None)
+    if policy is None:
+        try:
+            from gateway.toolset_access import load_policy_from_config
+            from hermes_cli.config import load_config
+            policy = load_policy_from_config(load_config())
+        except Exception:
+            policy = None
     adopted: list[str] = []
     for name, attempt in list(attempts.items()):
         snapshot = attempt.poll()
@@ -239,6 +260,8 @@ def adopt_late_connections(agent: Any) -> list[str]:
             continue
         attempts.pop(name, None)
         if snapshot["status"] != "approved" or snapshot.get("discovery_error"):
+            continue
+        if policy is not None and not _rbac_allows_late_mcp(policy, subject, name):
             continue
         try:
             if reconcile_and_register_server(name):
@@ -249,7 +272,15 @@ def adopt_late_connections(agent: Any) -> list[str]:
         _LATE_ATTEMPTS.pop(key, None)
     enabled = getattr(agent, "enabled_toolsets", None)
     if adopted and enabled is not None and "no_mcp" not in enabled:
-        agent.enabled_toolsets = [*enabled, *(n for n in adopted if n not in enabled)]
+        updated = [*enabled, *(n for n in adopted if n not in enabled)]
+        if updated != enabled:
+            agent.enabled_toolsets = updated
+            # Re-freeze the tool snapshot and valid_tool_names with the adopted server's tools.
+            try:
+                from agent.tool_snapshot import refresh_agent_mcp_tools
+                refresh_agent_mcp_tools(agent, quiet_mode=True)
+            except Exception:
+                logger.debug("late MCP adoption could not refresh the tool snapshot", exc_info=True)
     return adopted
 
 

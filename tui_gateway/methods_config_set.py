@@ -346,6 +346,11 @@ def _set_approval_mode(rid, params, key, value, session):
 
 @_cfgset_guarded
 def _set_yolo(rid, params, key, value, session):
+    # Owner-only control surface (design §3/§7): bypasses approvals for the session, the
+    # whole profile (global) or every later child (process env) — owner definition only.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied(session):
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     # scope="session" (default; Shift+Tab) toggles ONLY this session's flag; scope="global"
     # (Shift+click the zap) flips persistent approvals.mode between "off" and "manual".
     scope = _word(params.get("scope") or "session")
@@ -611,6 +616,11 @@ _SESSION_SCOPED_KEYS = frozenset({"model", "fast", "yolo", "reasoning"})
 def _(rid, params: dict) -> dict:
     key, value = params.get("key", ""), params.get("value", "")
     session = _sessions.get(params.get("session_id", ""))
+    # Owner-only control surface (design §3/§7): every config write (approvals, model, yolo,
+    # prompt, ...) is profile-wide, whoever owns the chat it was sent from.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied(session):
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     if session is None and params.get("session_id") and key in _SESSION_SCOPED_KEYS \
             and _word(params.get("scope")) != "global":
         return _sess_nowait(params, rid)[1]

@@ -1419,7 +1419,9 @@ def _toggle_plugin_toolset(name: str, *, enable: bool, toolset_key: Optional[str
         save_config(config)
 
 
-def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool = False) -> dict[str, Any]:
+def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool = False,
+                                       actor_subject: Optional[str] = None,
+                                       credential: Optional[str] = None) -> dict[str, Any]:
     """Enable or disable a plugin in ``config.yaml`` (runtime allow/deny lists). *name* may be the
     canonical key, the manifest name or a unique bare leaf; the canonical key is what gets written
     (the loader never matches a bare leaf, and a stale key in ``disabled`` outranks a manifest-name
@@ -1444,7 +1446,8 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool 
         # Load it now, here and in the running gateway; ``activation`` tells the UI what is live vs
         # deferred, and ``restart_required`` only survives when no gateway answered (#87770).
         from hermes_cli.plugins_activation import activate_plugin_now
-        result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key)}
+        result = {"ok": True, "name": key, "unchanged": False,
+                  **activate_plugin_now(key, actor_subject=actor_subject, credential=credential)}
         # Only now is the plugin loaded here, so its toolset key resolves: a backend that scanned
         # while the plugin was off held a placeholder and the toolset was never re-added.
         _toggle_plugin_toolset(key, enable=True)

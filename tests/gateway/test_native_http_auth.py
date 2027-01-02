@@ -274,3 +274,51 @@ def test_native_http_principal_satisfies_route_local_token_policy(tmp_path):
                               headers=headers(ticket(home, descriptor)))
         assert oauth.status_code == 400, oauth.text
         assert client.delete('/api/providers/oauth/__not_a_real_provider__').status_code == 401
+
+
+def test_a_loopback_grant_accepts_only_bound_login_subjects_and_peer_grants(caplog):
+    """Req 21d: an auth:v1 grant rides a MAC- and forward-bound ticket; peer grants work as today."""
+    import logging
+
+    from gateway.runtime_bootstrap import TicketStore
+    from hermes_cli.dashboard_auth.native_http import _admit_grant_subject
+
+    home = str(Path('/tmp/hermes-native-home'))
+    store = TicketStore('inst-1', frozenset({home}))
+    login = 'auth:v1:["basic","hermes","alice"]'
+    # A signed-in loopback ticket is minted only with the gateway's own forward token.
+    with pytest.raises(PermissionError, match='forwarded subject requires signature'):
+        store.mint(profile_id=home, subject=login, purpose='native-http')
+    token = store.sign_forward(login, profile_id=home, purpose='native-http')
+    grant = store.redeem(
+        store.mint(profile_id=home, subject=login, purpose='native-http', forward_token=token),
+        profile_id=None, purpose='native-http')
+    assert _admit_grant_subject(grant) == login
+    # A peer grant is admitted as today (it never claims a login).
+    peer = store.redeem(store.mint(profile_id=home, subject='uid:501', purpose='native-http'),
+                        profile_id=None, purpose='native-http')
+    assert _admit_grant_subject(peer) == 'uid:501'
+    # Grafted login grants without the store binding, or malformed, are refused with one WARN.
+    unbound = {key: value for key, value in grant.items() if key not in {'mac', 'expiry', 'instance_id'}}
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(PermissionError, match='unbound native login grant'):
+        _admit_grant_subject(unbound)
+    assert len([record for record in caplog.records if record.levelno >= logging.WARNING]) == 1
+    for value in ('auth:v1:["basic","hermes"]', 'auth:v1:not-json'):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING), pytest.raises(PermissionError, match='malformed native login subject'):
+            _admit_grant_subject({'subject': value, 'profile_id': home})
+        assert len([record for record in caplog.records if record.levelno >= logging.WARNING]) == 1, value
+    # The Desktop's own opaque subject label stays valid: no login claim, no binding needed.
+    # Note N2: it is a PEER on every path - never a person login and never the host owner.
+    from gateway.toolset_access import classify_ticket_subject, is_owner, load_toolset_policy, ticket_access_subject
+
+    assert classify_ticket_subject('desktop') == 'peer'
+    assert _admit_grant_subject({'subject': 'desktop', 'profile_id': home}) == 'desktop'
+    desktop = ticket_access_subject({'subject': 'desktop', 'profile_id': home})
+    assert desktop is not None and desktop.verified is False and desktop.surface != 'tui'
+    policy = load_toolset_policy({'toolset_rbac': {
+        'toolset_roles': {'owner': ['*'], 'member': ['web']},
+        'subjects': {'tui': {login: 'owner'}, 'local': {'desktop': 'owner'}},
+        'default_role': 'member'}})
+    assert is_owner(policy, desktop) is False

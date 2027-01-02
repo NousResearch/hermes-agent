@@ -490,39 +490,53 @@ async def _start_gateway_start_control_socket(runner):
                 result = {"pending": True, "served_profiles": runner.served_profile_names()}
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
+        from gateway.rbac_forward_gate import guard_forward_verb
+
+        def _forwarded(verb: str, handler, *, owner_only: bool = True):
+            """Owner gate (Req 17) for a dashboard-forwarded verb: the signed-in login decides."""
+            return guard_forward_verb(handler, verb=verb, owner_only=owner_only, runner=runner)
+
         _control_server = GatewayControlServer(
             verb_handlers={"pause-for-update": _pause_for_update_handler,
                            "cancel-update-pause": _cancel_update_pause_handler,
                            "identify": _identify_runtime,
                            "rescan-profiles": _rescan_profiles_handler,
-                           "migrate-profile-identity": migrate_profile_identity_verb(runner),
+                           "migrate-profile-identity": _forwarded(
+                               "migrate-profile-identity", migrate_profile_identity_verb(runner)),
                            "migrate-group-seats": migrate_group_seats_verb(runner),
                            "unserve-profile": unserve_profile_verb(runner),
                            "serve-profile": serve_profile_verb(runner),
-                           "purge-profile-identity": purge_profile_identity_verb(runner),
+                           "purge-profile-identity": _forwarded(
+                               "purge-profile-identity", purge_profile_identity_verb(runner)),
                            # `hermes gateway stop/restart` refuse while this names live work.
-                           "active-work": active_work_verb(runner, _main_loop),
+                           "active-work": _forwarded("active-work", active_work_verb(runner, _main_loop)),
                            # A plugin installed/enabled by another process loads now and re-wires the
                            # live adapters' handlers (#87770); tools/prompt still wait for the next session.
-                           "reload-plugins": reload_plugins_verb(runner, _main_loop),
+                           "reload-plugins": _forwarded("reload-plugins", reload_plugins_verb(runner, _main_loop)),
                            # A platform saved by another process (dashboard, Desktop, `config set`)
                            # starts/restarts/stops now; the answer is each platform's live state.
-                           "reconcile-platforms": reconcile_platforms_verb(runner, _main_loop),
-                           "reconcile-plugin-platforms": reconcile_plugin_platforms_verb(runner, _main_loop),
+                           "reconcile-platforms": _forwarded(
+                               "reconcile-platforms", reconcile_platforms_verb(runner, _main_loop)),
+                           "reconcile-plugin-platforms": _forwarded(
+                               "reconcile-plugin-platforms", reconcile_plugin_platforms_verb(runner, _main_loop)),
                            # The per-gateway relay secret exists only in this process: the dashboard
                            # mints Team Gateway link codes through it.
-                           "relay-link": relay_link_verb,
+                           "relay-link": _forwarded("relay-link", relay_link_verb),
                            # The hosted dashboard hands each external-provider (Chronos) fire here, so
-                           # scheduled jobs never depend on the API server channel.
+                           # scheduled jobs never depend on the API server channel. Req 10a: the fire
+                           # token authenticates the scheduler, never an owner (no owner gate here).
                            FIRE_VERB: cron_fire_verb(runner, _main_loop),
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
-                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop),
                            # A notification channel's delivery with no session behind it, from any process.
-                           RECORD_VERB: record_delivery_verb(runner)})
+                           RECORD_VERB: record_delivery_verb(runner),
+                           # Req 10c: creator or owner decides inside the verb (cron_write_allowed).
+                           })
+        _control_server.private_handlers[RUN_NOW_VERB] = _forwarded(
+            RUN_NOW_VERB, cron_run_now_verb(runner, _main_loop), owner_only=False)
         _control_server.ticket_store = runner.session_ticket_store
         _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         from gateway.room_link_listener import TARGET_VERB, target_verb
-        _control_server.private_handlers[TARGET_VERB] = target_verb(runner)
+        _control_server.private_handlers[TARGET_VERB] = _forwarded(TARGET_VERB, target_verb(runner))
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
         _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)

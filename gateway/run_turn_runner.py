@@ -344,6 +344,29 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
 
 
 
+def _hosted_room_stage1_result(room) -> Optional[dict]:
+    """Req 6/11: a hosted-room member turn under an active ``toolset_rbac`` block fails closed.
+
+    *room* is the bound ``RoomExecutionPolicy`` (``api_policy_scope`` binds it for every room
+    member turn, local dispatches and API admissions alike); ``None`` is an ordinary turn and
+    passes. A refused turn returns BEFORE any agent is built or room toolsets are consulted:
+    the room surface has no verified per-user subject in stage 1, so no role — and no owner
+    fallback — could ever apply (design §11).
+    """
+    if room is None:
+        return None
+    from agent.turn_failure_copy import stamp_failure
+    from gateway.hosted_room_execution_policy import stage1_room_closed_refusal
+    refusal = stage1_room_closed_refusal()
+    if refusal is None:
+        return None
+    return stamp_failure(
+        {"final_response": refusal, "messages": [], "api_calls": 0, "tools": [],
+         "failed": True, "completed": False,
+         "error": "hosted_room_closed_by_toolset_rbac"},
+        "hosted_room_closed", False)
+
+
 def _reply_context_model_message(run_message, reply_to, persist_user_message=None):
     """``(model input, persisted user message)`` for a Desktop quote-reply turn.
 
@@ -1700,6 +1723,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             max_iterations = _current_max_iterations()
         from gateway.hosted_room_execution_policy import current_room_execution_policy
         room = current_room_execution_policy()
+        # Req 6/11: with an active toolset_rbac block the room surface is closed before any
+        # agent is built (no room subject in stage 1: no role, no owner fallback).
+        refused = _hosted_room_stage1_result(room)
+        if refused is not None:
+            return refused
         if room is not None:
             max_iterations = room.max_iterations
             ctx.enabled_toolsets = list(room.enabled_toolsets)

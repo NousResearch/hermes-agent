@@ -202,7 +202,14 @@ def cron_fire_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
     return _profile_verb(runner, loop, _admit)
 
 
-def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], received_at: float) -> dict:
+def _control_peer_subject(peer_subject: Any):
+    """AccessSubject of the control-socket peer (design §7/§8): ``local:<os-user>`` or unverified."""
+    from gateway.toolset_access import peer_actor_subject
+    return peer_actor_subject(peer_subject)
+
+
+def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], received_at: float,
+             peer_subject: Any = None) -> dict:
     """The dashboard's Run now, claimed with the in-process path's own keywords
     (``hermes_cli.web_server_cron._fire_cron_job_for_profile``) and run detached like a fire."""
     from cron.scheduler_provider import (provider_fire_due_accepts, provider_supports_force_fire,
@@ -210,6 +217,9 @@ def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], recei
     job_id, force = params.get("job_id"), params.get("force") is True
     if not job_id or not isinstance(job_id, str):
         return _answer(400, error="missing job_id")
+    rbac_refusal = _run_now_rbac_refusal(job_id, params, peer_subject)
+    if rbac_refusal is not None:
+        return _answer(403, error=rbac_refusal, job_id=job_id)
     with _ADMISSIONS.reserve() as handoff:
         provider = _wait_for_scheduler(runner, received_at)
         if provider is None:
@@ -236,11 +246,41 @@ def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], recei
         return _answer(202, claimed=True, job_id=job_id)
 
 
-def cron_run_now_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
-    """Control-socket ``cron-run-now`` handler: the dashboard's manual Run now from a standalone serve
-    whose chats the session relay hands to this gateway (``dashboard.sessions: gateway``), so the run
-    and its delivery live here, with the live adapters. Owner-only like the socket's other private
-    verbs; no fire token, since no external scheduler is calling. Params: ``job_id``, ``home`` (the
-    job's profile home) and ``force`` (a paused job: resume and claim atomically). Answers once the
-    claim is decided: ``claimed`` true (202) or false (200, another scheduler holds it)."""
-    return _profile_verb(runner, loop, _run_now)
+def _run_now_rbac_refusal(job_id: str, params: dict, peer_subject: Any) -> Optional[str]:
+    """Req 10c for manual run-now: creator or owner only; no is_owner exemption for the scheduler.
+
+    The acting subject is the dashboard login a relayed HTTP forward carries (Req 17); a direct
+    socket call without ``actor_subject`` keeps the control-socket peer."""
+    from gateway.toolset_access import cron_write_allowed, forward_actor_subject, load_policy_from_config
+    try:
+        from hermes_cli.config import load_config
+        from cron.jobs import resolve_job_ref
+        policy = load_policy_from_config(load_config() or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying cron run-now", exc_info=True)
+        return "cron run refused: toolset_rbac policy unavailable"
+    if policy is None:
+        return None
+    actor = forward_actor_subject(params, peer_subject)
+    job = resolve_job_ref(job_id)
+    if not cron_write_allowed(policy, actor, job):
+        return "cron run refused: creator or owner required"
+    return None
+
+
+def cron_run_now_verb(runner: Any, loop: Any) -> Callable[..., dict]:
+    """Control-socket ``cron-run-now`` handler (private/peer-authenticated): the dashboard's manual
+    Run now from a standalone serve whose chats the session relay hands to this gateway, so the run
+    and its delivery live here, with the live adapters. No fire token; peer auth + Req 10c apply.
+    Params: ``job_id``, ``home`` (the job's profile home) and ``force`` (paused: resume + claim)."""
+    def _handler(params: dict, peer_subject: Any = None) -> dict:
+        received_at = time.monotonic()
+        served, profile = _served_profile(runner, params.get("home"))
+        if not served:
+            return _answer(503, error="profile not served by this gateway; retry", job_id=params.get("job_id"))
+        if profile is None:
+            return _run_now(runner, loop, params, None, received_at, peer_subject=peer_subject)
+        from gateway.run import _profile_runtime_scope
+        with _profile_runtime_scope(Path(params["home"])):
+            return _run_now(runner, loop, params, profile, received_at, peer_subject=peer_subject)
+    return _handler

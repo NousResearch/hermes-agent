@@ -16,6 +16,7 @@ import json
 import logging
 import threading
 import weakref
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from importlib import import_module
@@ -498,12 +499,40 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
 }
 
 
+@contextmanager
+def agent_rbac_scope(agent):
+    """Bind the agent's own toolset_rbac subject/policy for inline executors.
+
+    Inline tools bypass ``handle_function_call``; without this binding they would fall back to
+    the profile config with no subject (or, before the fix, a synthetic OS subject)."""
+    from tools import calls as _calls
+    with _calls._rbac_bound(
+        getattr(agent, "_rbac_subject", None),
+        getattr(agent, "_toolset_policy", _calls._RBAC_UNSET),
+    ):
+        yield
+
+
+def rbac_refusal(agent, function_name: str) -> Optional[str]:
+    """P2 refusal for a tool dispatched outside INLINE_TOOL_EXECUTORS (e.g. sequential delegate_task)."""
+    from tools import calls as _calls
+    subject, policy = _calls._resolve_rbac_context(
+        getattr(agent, "_rbac_subject", None),
+        getattr(agent, "_toolset_policy", _calls._RBAC_UNSET),
+    )
+    return _calls._rbac_refusal(function_name, subject, policy)
+
+
 def _coerced(name: str, executor: InlineToolExecutor) -> InlineToolExecutor:
     # The hosted allowlist is not repeated here: every executor path reaches this table only
     # through ``tool_executor._dispatch_authorized_once``, which refuses first.
     def _exec(agent, args: dict, ctx: InlineToolContext) -> Any:
-        return call_with_arg_checks(
-            registry.get_entry(name), coerce_tool_args(name, args), lambda checked: executor(agent, checked, ctx))
+        if (refusal := rbac_refusal(agent, name)) is not None:
+            logger.warning("toolset_rbac deny: %s", refusal)
+            return json.dumps({"error": refusal}, ensure_ascii=False)
+        with agent_rbac_scope(agent):
+            return call_with_arg_checks(
+                registry.get_entry(name), coerce_tool_args(name, args), lambda checked: executor(agent, checked, ctx))
     return _exec
 
 

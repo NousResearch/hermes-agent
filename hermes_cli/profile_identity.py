@@ -28,7 +28,8 @@ import sys
 from pathlib import Path
 
 
-def migrate_profile_identity(old_name: str, new_name: str) -> bool:
+def migrate_profile_identity(old_name: str, new_name: str, *, actor_subject: str | None = None,
+                             credential: str | None = None) -> bool:
     """Retry the durable identity migration of a rename that already completed.
 
     ``rename_profile`` runs the migration itself; this is the standalone retry behind
@@ -51,10 +52,12 @@ def migrate_profile_identity(old_name: str, new_name: str) -> bool:
         raise ValueError("Identity migration applies to named profiles only.")
     if not get_profile_dir(new_canon).is_dir():
         raise _unknown_profile_error(new_canon)
-    return _migrate_profile_identity(old_canon, new_canon, _live_default_multiplexer())
+    return _migrate_profile_identity(old_canon, new_canon, _live_default_multiplexer(),
+                                     actor_subject=actor_subject, credential=credential)
 
 
-def purge_profile_identity(profile: str) -> bool:
+def purge_profile_identity(profile: str, *, actor_subject: str | None = None,
+                           credential: str | None = None) -> bool:
     """Purge a deleted profile's session/routing identity from the durable stores (#111926).
 
     The mirror of :func:`migrate_profile_identity`: a rename must rekey a profile's identity, a
@@ -85,15 +88,19 @@ def purge_profile_identity(profile: str) -> bool:
         raise ValueError(
             f"Profile '{canon}' exists; purge-identity only settles the identity of a delete that "
             "has already completed.")
-    return _purge_profile_identity(canon, _live_default_multiplexer())
+    return _purge_profile_identity(canon, _live_default_multiplexer(), actor_subject=actor_subject,
+                                   credential=credential)
 
 
-def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
+def _purge_profile_identity(canon: str, live_mux: bool, *, actor_subject: str | None = None,
+                            credential: str | None = None) -> bool:
     """Purge deleted-profile identity without racing a live gateway's in-memory routing index.
 
     Returns True when the identity was purged — by the gateway's control verb, or by this process's
     durable delete when no gateway holds the store — and False when a live gateway did not accept
-    it. Never fatal to the delete, which has already happened by this point.
+    it. Never fatal to the delete, which has already happened by this point. ``actor_subject`` is
+    the dashboard login forwarded for the gateway owner gate (Req 17): its refusal propagates as
+    :class:`gateway.toolset_access.OwnerRequired` so the HTTP route answers 403.
     """
     purged = _settle_app_events(canon, None)
     if live_mux:
@@ -101,8 +108,12 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
         root = get_default_hermes_root()
         try:
             from gateway.control_socket import purge_gateway_profile_identity
-            answer = purge_gateway_profile_identity(root, canon)
+            answer = purge_gateway_profile_identity(root, canon, actor_subject=actor_subject,
+                                                    credential=credential)
         except Exception as exc:
+            from gateway.toolset_access import OwnerRequired
+            if isinstance(exc, OwnerRequired):
+                raise
             reason = f"{type(exc).__name__}: {exc}"
         else:
             if isinstance(answer, dict) and answer.get("ok") is True:
@@ -354,13 +365,16 @@ def repair_group_seats(store) -> int:
     return rooms
 
 
-def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) -> bool:
+def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool, *,
+                              actor_subject: str | None = None,
+                              credential: str | None = None) -> bool:
     """Rekey renamed-profile identity without racing a live gateway's in-memory routing index.
 
     Returns True when every applicable identity was migrated. Session/routing identity is handled
     by the gateway's control verb when it owns the live store, otherwise by this process; checkpoint
     project identity is always durable-only. Never fatal to the rename, which has already happened
-    by this point.
+    by this point. ``actor_subject`` is the dashboard login forwarded for the gateway owner gate
+    (Req 17): its refusal propagates as :class:`gateway.toolset_access.OwnerRequired`.
     """
     checkpoint_migrated = _migrate_checkpoint_identity(old_canon, new_canon)
     checkpoint_migrated = _migrate_kanban_board_owners(old_canon, new_canon) and checkpoint_migrated
@@ -372,8 +386,12 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
         root = get_default_hermes_root()
         try:
             from gateway.control_socket import migrate_gateway_profile_identity
-            answer = migrate_gateway_profile_identity(root, old_canon, new_canon)
+            answer = migrate_gateway_profile_identity(root, old_canon, new_canon,
+                                                      actor_subject=actor_subject, credential=credential)
         except Exception as exc:
+            from gateway.toolset_access import OwnerRequired
+            if isinstance(exc, OwnerRequired):
+                raise
             reason = f"{type(exc).__name__}: {exc}"
         else:
             if isinstance(answer, dict) and answer.get("ok") is True:

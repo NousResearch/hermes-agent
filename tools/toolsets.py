@@ -4,7 +4,8 @@
 validate.
 
 **Selection.** ``_select_tool_names``: the tool names a session's enabled and disabled toolset lists come
-to, before availability checks.
+to, before availability checks; a dispatcher-owned Kanban worker's ``kanban`` toolset follows the
+subject's role on its surface in both directions.
 
 **Platform resolver.** ``_get_platform_tools``: the toolsets a platform gets from config.yaml (a saved
 list, the platform's composite, plugin toolsets, MCP servers, ``agent.disabled_toolsets``).
@@ -669,16 +670,54 @@ def _apply_toolset_selection(tools: set, names: list[str], quiet_mode: bool, *, 
             print(f"{icon} {label} '{name}': {', '.join(resolved) if resolved else 'no tools'}")
 
 
+# Deny already logged by the dispatcher-worker kanban gate (I1: one WARN per cause, not per call).
+_kanban_append_denied: set = set()
+
+
+def _kanban_append_within_role() -> bool:
+    """I3: the dispatcher-worker ``kanban`` gate applies the subject's role in both directions.
+
+    Subject, role and the gated toolset are resolved on the subject's surface: the ``kanban``
+    lifecycle toolset is granted to a dispatcher-owned worker only while the role permits the
+    toolset, and dropped from its selection when the role does not. Without a ``toolset_rbac``
+    block: unchanged (True). With gating active only an explicit ``subjects.local`` entry for the
+    OS process that permits the ``kanban`` toolset keeps it.
+    """
+    from gateway.toolset_access import local_surface_permits, local_surface_policy, local_surface_subject
+    policy = local_surface_policy()
+    if policy is None:
+        return True
+    subject = local_surface_subject()
+    key = (subject.subject_id, policy.subjects.get(subject.surface, {}).get(subject.subject_id, ""))
+    if key in _kanban_append_denied:
+        return False
+    allowed = local_surface_permits(policy, "kanban", subject)
+    if not allowed:
+        _kanban_append_denied.add(key)
+    return allowed
+
+
+def _kanban_worker_gate_applies() -> bool:
+    """True only for a dispatcher-owned worker: its env task id, no delegate child, dispatcher-owned."""
+    return bool(os.environ.get("HERMES_KANBAN_TASK") and not _is_delegated_child_context()
+                and _is_dispatcher_owned_worker())
+
+
 def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]], quiet_mode: bool) -> set:
     """Tool names requested by the toolset selection (before check_fn filtering)."""
     tools: set = set()
     if enabled_toolsets is not None:
         enabled = list(enabled_toolsets)
-        # Dispatcher-spawned kanban workers always get the lifecycle handoff
-        # tools, even when the assignee profile restricts its chat toolsets.
-        if (os.environ.get("HERMES_KANBAN_TASK") and not _is_delegated_child_context()
-                and _is_dispatcher_owned_worker() and "kanban" not in enabled):
-            enabled.append("kanban")
+        # Dispatcher-spawned kanban workers get the lifecycle handoff tools only when the role
+        # permits the toolset, even when the assignee profile restricts its chat toolsets:
+        # appended when missing and permitted, removed from the selection when present and
+        # denied (one WARN per deny, I3).
+        if _kanban_worker_gate_applies():
+            if _kanban_append_within_role():
+                if "kanban" not in enabled:
+                    enabled.append("kanban")
+            elif "kanban" in enabled:
+                enabled.remove("kanban")
         _apply_toolset_selection(tools, enabled, quiet_mode, disable=False)
     else:
         for ts_name in get_all_toolsets():

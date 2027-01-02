@@ -147,6 +147,13 @@ def _session_connector_rpc(rid, request, session, action):
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     sid = request.owner.session_id
+    # Owner-only control surface (design §3/§7): the tool call below reaches the
+    # manage_connections tool directly, outside the agent loop — so the same owner
+    # definition gates it here AND the AccessSubject rides into P2 (grant binding).
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied, tui_subject
+    subject = tui_subject(session)
+    if owner_denied(session, subject=subject):
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     open_op = live.current(session["session_key"], profile_home=session.get("profile_home")) if action == "connect" else None
     is_non_hosted = (
         action == "connect" and open_op is not None and bool(request.connectors)
@@ -182,6 +189,7 @@ def _session_connector_rpc(rid, request, session, action):
         tool_call_id=f"connector-ui-{uuid.uuid4().hex}",
         enabled_toolsets=enabled,
         disabled_toolsets=disabled,
+        rbac_subject=subject,
     )
     data = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(data, dict) or "error" in data:
@@ -244,6 +252,32 @@ def _account_connector_connect(rid, request):
         return _connector_rpc_error(rid, *_refusals().INVALID_PARAMS)
 
 
+def _connector_write_owner_gate(rid, request, session=None, *, scoped=False):
+    """Owner gate for connector control-plane writes (design §3/§7, Req 9).
+
+    ``connectors.connect`` (account branch), ``connectors.operation.wake`` and ``connection.respond``
+    start a managed connect or settle its auth prompt outside the session toolset channel, so the
+    owner definition of :func:`gateway.toolset_access.is_owner` gates them here: deny + one WARN,
+    fail-closed (a policy that cannot be read denies), no owner fallback. Without a ``toolset_rbac``
+    block the gate answers False and the RPC behaves exactly as today (Req 2).
+
+    *scoped*: the caller already entered ``_account_scope(request)`` (the account branch of
+    :func:`_connector_rpc`); the operation verbs are not profile-scoped, so the gate binds the
+    operation's own profile before it reads that profile's policy.
+    """
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied, tui_subject
+
+    subject = tui_subject(session)
+    with contextlib.nullcontext() if scoped else (
+            _account_scope(request) if request.owner.type == "account"
+            else _session_profile_runtime_scope(
+                {"profile_home": (session or {}).get("profile_home") or str(_hermes_home)})):
+        denied = owner_denied(session, subject=subject)
+    if denied:
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
+    return None
+
+
 def _connector_rpc(rid, params, action):
     from tui_gateway.contracts.connectors import ConnectorErrorReason, ConnectorsConnectParams, ConnectorsListParams
 
@@ -253,6 +287,8 @@ def _connector_rpc(rid, params, action):
         return error
     if request.owner.type == "account":
         with _account_scope(request):
+            if action != "status" and (denied := _connector_write_owner_gate(rid, request, scoped=True)):
+                return denied
             if closed := _account_gate_closed(rid):
                 if action != "status":
                     return closed
@@ -366,6 +402,8 @@ def _(rid, params):
     request, session, error = _operation_params(rid, params)
     if error:
         return error
+    if denied := _connector_write_owner_gate(rid, request, session):
+        return denied
     operation, error = _operation_for_request(rid, request, session)
     if error:
         return error
@@ -385,6 +423,8 @@ def _(rid, params):
     request, session, error = _operation_params(rid, envelope)
     if error:
         return error
+    if denied := _connector_write_owner_gate(rid, request, session):
+        return denied
     try:
         answer = ConnectionAnswer.model_validate(params.get("result"))
     except ValidationError:

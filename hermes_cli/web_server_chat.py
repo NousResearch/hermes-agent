@@ -421,6 +421,11 @@ def _consume_ws_ticket(ws: WebSocket, reject, socket: Optional[str] = None, *,
     ws._hermes_auth_identity = {"user_id": info.get("user_id"), "provider": info.get("provider")}
     if info.get("issuer"):
         ws._hermes_auth_identity["issuer"] = info["issuer"]
+    # Server-side only: the login credential the relay re-presents to the gateway for a forward
+    # token (Req 21b). Never part of the identity mapping and never sent to the client.
+    login_proof = info.get("login_proof")
+    if isinstance(login_proof, str) and login_proof:
+        ws._hermes_ticket_login_proof = login_proof
     if info.get("profile_home"):
         ws._hermes_ticket_profile_home = info["profile_home"]
     if (admitted := admitted_with(info)) is not None:

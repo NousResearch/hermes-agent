@@ -121,6 +121,28 @@ def _execute(command: str, **ctx_kwargs):
     return execute_command(command, CommandContext(surface="gateway", **ctx_kwargs))
 
 
+def _rbac_owner_allowed(runner, source) -> bool:
+    """Owner check for an owner-only slash toggle under an active ``toolset_rbac`` policy.
+
+    True when gating is off (no ``toolset_rbac`` block: today's behaviour) or the central policy
+    core (:func:`gateway.toolset_access.is_owner`) grants *source* the owner role. Fail-closed:
+    an unreadable or invalid policy denies. The one WARN comes from the policy loader or from
+    ``is_owner``, never from here.
+    """
+    from gateway.run import _load_gateway_config
+    from gateway.toolset_access import is_owner, load_policy_from_config
+    try:
+        policy = load_policy_from_config(_load_gateway_config() or {})
+    except Exception:  # health: allow BLE001 -- an unreadable policy denies the toggle
+        logger.warning("toolset_rbac policy unavailable; denying owner-only slash command", exc_info=True)
+        return False
+    if policy is None:
+        return True
+    if policy.invalid:
+        return False  # the loader already logged the rejection (deny + 1 WARN)
+    return is_owner(policy, runner._rbac_subject_for_source(source))
+
+
 def _restart_notify_payload(event: MessageEvent) -> dict:
     """Requester routing info so the new gateway process can notify them once back online.
     ``profile`` is persisted so the notice leaves through the requester's own profile bot after the
@@ -1402,6 +1424,9 @@ class GatewaySlashCommandsMixin(
             # enforce admin again at this side-effect boundary, as /approvals does.
             if not policy_for_runner_source(self, event.source).is_admin(event.source.user_id):
                 return EphemeralReply(t("gateway.yolo.admin_only"))
+            # An active toolset_rbac policy narrows the bypass to the owner (design §3/§7).
+            if not _rbac_owner_allowed(self, event.source):
+                return EphemeralReply(t("gateway.yolo.admin_only"))
             # The bypass is keyed by session, not sender: in a chat several people share, every
             # member would inherit it.
             if not is_single_principal_session(
@@ -1728,7 +1753,8 @@ class GatewaySlashCommandsMixin(
                 return t("gateway.approve.no_such_jobs", numbers=", ".join(map(str, missing or include)))
         # Exactly the approvals the sender was checked against, never "the oldest" again. Each settles
         # at its own widest offered tier, so one request without Always never downgrades the batch.
-        settled = approve_gateway_text_requests(session_key, choice, request_ids, include=include)
+        settled = approve_gateway_text_requests(session_key, choice, request_ids, include=include,
+                                                rbac_subject=self._rbac_subject_for_source(event.source))
         if settled is None:
             notice = t("gateway.exec_approval.text_prompt_deny_only")
             return f"⛔ (0/{len(request_ids)}) — {notice}" if len(request_ids) > 1 else notice

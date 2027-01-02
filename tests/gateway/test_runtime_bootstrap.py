@@ -78,6 +78,93 @@ def test_ticket_atomic_single_use_profile_purpose_expiry_and_capacity(monkeypatc
         store.mint(profile_id='a', subject='uid:1', purpose='interactive')
 
 
+def test_ticket_mac_binds_the_grant_and_a_forged_or_expired_one_warns_once(caplog):
+    """Req 21d: the ticket is a store MAC over instance|profile|subject|purpose|expiry; a tampered
+    ticket, an expired one and a binding mismatch each deny with exactly one WARN."""
+    import logging
+    from gateway.runtime_bootstrap import TicketStore
+    store = TicketStore('boot', frozenset({'a'}))
+    ticket = store.mint(profile_id='a', subject='uid:1', purpose='interactive')
+    nonce, mac = ticket.split('.')
+    assert len(nonce) >= 32 and len(mac) == 64 and mac == mac.lower()
+    grant = store.redeem(ticket, profile_id='a', purpose='interactive')
+    assert grant['mac'] == mac and isinstance(grant['expiry'], int)
+    for bad, match in ((ticket.replace('.', ''), 'invalid bootstrap ticket'),
+                       (nonce + '.' + '0' * 64, 'invalid bootstrap ticket'),
+                       ('not-a-ticket', 'invalid bootstrap ticket')):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING), pytest.raises(PermissionError, match=match):
+            store.redeem(bad, profile_id='a', purpose='interactive')
+        assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    mismatch = store.mint(profile_id='a', subject='uid:1', purpose='interactive')
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(PermissionError, match='binding rejected'):
+        store.redeem(mismatch, profile_id='a', purpose='native-http')
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    with pytest.MonkeyPatch.context() as mp:
+        clock = [0.0]
+        mp.setattr('gateway.runtime_bootstrap.time.monotonic', lambda: clock[0])
+        expired = store.mint(profile_id='a', subject='uid:1', purpose='interactive')
+        clock[0] = 30.0
+        caplog.clear()
+        with caplog.at_level(logging.WARNING), pytest.raises(PermissionError, match='expired bootstrap ticket'):
+            store.redeem(expired, profile_id='a', purpose='interactive')
+        assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    # A wrong-purpose redeem leaves the ticket unspent; its own redemption still works.
+    assert store.redeem(mismatch, profile_id='a', purpose='interactive')['subject'] == 'uid:1'
+    assert not store.outstanding()
+    store.revoke()
+
+
+def test_mint_refuses_a_structured_login_subject_without_a_forward_token(caplog):
+    """Req 21a/c: an ``auth:v1`` subject is minted only against the gateway's own forward token for
+    exactly (profile, subject, purpose); a peer subject mints unchanged."""
+    import logging
+    from gateway.runtime_bootstrap import TicketStore
+    login = 'auth:v1:["basic","","wweic"]'
+    store = TicketStore('boot', frozenset({'a', 'b'}))
+    with caplog.at_level(logging.WARNING), pytest.raises(PermissionError, match='forwarded subject requires signature'):
+        store.mint(profile_id='a', subject=login, purpose='interactive')
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    assert len(store._entries) == 0
+    token = store.sign_forward(login, profile_id='a', purpose='interactive')
+    # A non-consuming check (the session-ticket pre-check) accepts the exact binding only.
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive', consume=False) is True
+    assert store.verify_forward(token, profile_id='b', subject=login, purpose='interactive') is False
+    assert store.verify_forward(token, profile_id='a', subject='auth:v1:["basic","","other"]',
+                                purpose='interactive') is False
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='native-http') is False
+    assert store.verify_forward('not-a-token', profile_id='a', subject=login, purpose='interactive') is False
+    # N4: the first consuming check spends the token's nonce; a replay inside the 30 s window fails.
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive') is True
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive') is False
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive', consume=False) is False
+    with pytest.raises(PermissionError, match='forwarded subject requires signature'):
+        store.mint(profile_id='a', subject=login, purpose='interactive', forward_token=token)
+    fresh = store.sign_forward(login, profile_id='a', purpose='interactive')
+    ticket = store.mint(profile_id='a', subject=login, purpose='interactive', forward_token=fresh)
+    assert store.redeem(ticket, profile_id='a', purpose='interactive')['subject'] == login
+    # A peer subject keeps minting without any forward token.
+    assert store.redeem(store.mint(profile_id='a', subject='uid:501', purpose='interactive'),
+                        profile_id='a', purpose='interactive')['subject'] == 'uid:501'
+
+
+def test_forward_token_ttl_is_hard_capped_and_expires(monkeypatch):
+    """Req 21a: no caller-chosen long expiry; the token stops verifying in the live window."""
+    from gateway.runtime_bootstrap import TicketStore
+    now = [1_000_000.0]
+    monkeypatch.setattr('gateway.runtime_bootstrap.time.time', lambda: now[0])
+    store = TicketStore('boot', frozenset({'a'}))
+    login = 'auth:v1:["basic","","wweic"]'
+    token = store.sign_forward(login, profile_id='a', purpose='interactive', expiry=int(now[0]) + 3600)
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive') is True
+    # The MAC was signed over the clamped expiry (now + 30), never the requested hour.
+    monkeypatch.setattr('gateway.runtime_bootstrap.time.time', lambda: now[0] + 31)
+    assert store.verify_forward(token, profile_id='a', subject=login, purpose='interactive') is False
+    with pytest.raises(PermissionError, match='bootstrap binding rejected'):
+        store.sign_forward(login, profile_id='a', purpose='exposure', expiry='3600')
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.asyncio
 async def test_old_socket_cleanup_cannot_unlink_replacement(tmp_path):

@@ -1634,6 +1634,19 @@ def main(
 
     enabled_toolsets_list = _parse_toolset_arg(enabled_toolsets, "🎯 Enabled toolsets")
     disabled_toolsets_list = _parse_toolset_arg(disabled_toolsets, "🚫 Disabled toolsets")
+    # Toolset RBAC (design §2: local surface): the OS-process subject is granted only through an
+    # explicit ``subjects.local`` entry; without one the agent starts with NO toolsets and one WARN.
+    from gateway.toolset_access import local_surface_policy, local_surface_subject, local_surface_toolsets
+    rbac_policy = local_surface_policy()
+    rbac_subject = None
+    if rbac_policy is not None:
+        rbac_subject = local_surface_subject()
+        if enabled_toolsets_list is None:
+            from tools.toolsets import get_all_toolsets
+            base = list(get_all_toolsets())  # enabled_toolsets None means "all"; role caps it
+        else:
+            base = enabled_toolsets_list
+        enabled_toolsets_list = local_surface_toolsets(rbac_policy, base, rbac_subject)
     if save_trajectories:
         print("💾 Trajectory saving: ENABLED")
         print("   - Successful conversations → trajectory_samples.jsonl")
@@ -1648,6 +1661,9 @@ def main(
     except RuntimeError as e:
         print(f"❌ Failed to initialize agent: {e}")
         return
+    if rbac_policy is not None:
+        agent._toolset_policy = rbac_policy
+        agent._rbac_subject = rbac_subject
 
     user_query = query if query is not None else ("Tell me about the latest developments in Python 3.13 and what new features "
                                                   "developers should know about. Please search for current information and try it out.")

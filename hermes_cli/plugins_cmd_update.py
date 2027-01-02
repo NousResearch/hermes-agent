@@ -11,7 +11,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from agent.redaction.url_display import mask_url_credentials, reusable_source
 from hermes_cli.plugin_catalog import refresh_catalog_once
@@ -384,7 +384,8 @@ def cmd_check_updates(args: Any | None = None) -> None:
 
 @refresh_catalog_once()
 def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False, force: bool = False,
-                                 unattended: bool = False) -> dict[str, Any]:
+                                 unattended: bool = False, actor_subject: Optional[str] = None,
+                                 credential: Optional[str] = None) -> dict[str, Any]:
     """The one non-interactive update for the dashboard and Desktop: ``git pull`` inside
     ``~/.hermes/plugins/<name>``; catalog installs re-pin instead. Nothing changes on a refusal:
     a re-pin that widens the plugin returns ``{"ok": False, "consent_required": True, "delta": {...}}``
@@ -405,7 +406,8 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
             except HeldWithRef as exc:
                 return {"ok": False, "held": True, "error": str(exc), "name": name}
             result = _dashboard_update_locked(name, target, accept_capabilities=accept_capabilities, force=force,
-                                              surface_gate=gate)
+                                              surface_gate=gate, actor_subject=actor_subject,
+                                              credential=credential)
     except _pc().PluginOperationError as exc:  # the lock is busy: another updater owns this plugin
         return {"ok": False, "error": str(exc)}
     if result.get("ok"):
@@ -414,7 +416,8 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
 
 
 def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bool, force: bool,
-                             surface_gate=None) -> dict[str, Any]:
+                             surface_gate=None, actor_subject: Optional[str] = None,
+                             credential: Optional[str] = None) -> dict[str, Any]:
     from hermes_cli import plugins_cmd_catalog as catalog
     from hermes_cli.plugins_activation import activate_plugin_now
     from hermes_cli.plugins_cmd_install import scan_blocked_result
@@ -426,7 +429,8 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
             warnings = list(result.warnings)
             new_target = target.parent / result.installed_name
             deps = _pc()._python_dependency_summary(new_target, warnings) if result.changed else []
-            activated = activate_plugin_now(result.installed_name) if result.changed else {}
+            activated = activate_plugin_now(result.installed_name, actor_subject=actor_subject,
+                                            credential=credential) if result.changed else {}
             return {"ok": True, "name": result.installed_name, "sha": result.sha, "unchanged": not result.changed,
                     "python_dependencies": deps, "warnings": warnings, **activated}
         added: list[str] = []
@@ -448,7 +452,8 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
         return {"ok": False, "error": str(exc)}
     _post_pull_housekeeping(target, _pc()._console())
     unchanged = "Already up to date" in msg
-    activated = {} if unchanged else activate_plugin_now(target.name)
+    activated = {} if unchanged else activate_plugin_now(target.name, actor_subject=actor_subject,
+                                                         credential=credential)
     return {"ok": True, "name": name, "output": msg, "unchanged": unchanged, "warnings": added, **activated}
 
 

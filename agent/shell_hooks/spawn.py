@@ -3,6 +3,7 @@ its own process group, and reports every outcome (exit, timeout, spawn failure) 
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -20,6 +21,13 @@ from hermes_constants import get_hermes_home
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spec import ShellHookSpec
 from terminal_backends.fd_wait import open_fd_waiter
+
+logger = logging.getLogger(__name__)
+
+# The benign result a gated-off (non-owner) hook returns: it reads as a clean empty run, so
+# ``_evaluate_result`` parses nothing and the hook contributes nothing (even with fail_closed).
+_SKIPPED_RESULT = {"returncode": 0, "stdout": "", "stderr": "", "timed_out": False, "elapsed_seconds": 0.0,
+                   "error": None, "skipped": True}
 
 # Popen failure -> diagnostic; WinError 193 gets its own below, everything else is str(exc).
 _POPEN_ERRORS = ((FileNotFoundError, "command not found"), (PermissionError, "command not executable"))
@@ -59,11 +67,35 @@ def _windows_script_argv(argv: list[str]) -> list[str]:
     return [_find_bash(), *argv]
 
 
+def _rbac_hook_denied() -> bool:
+    """True when an active ``toolset_rbac`` policy refuses the hook caller the owner role.
+
+    A shell hook is a subprocess on this host, so only an owner may run one while gating is
+    active (design §3/§7). Without a ``toolset_rbac`` block the answer is False (Req 2).
+    Fail-closed: an unreadable or invalid policy denies. The one WARN comes from the policy
+    loader or from ``is_owner``, never from here.
+    """
+    try:
+        from gateway.toolset_access import current_subject, is_owner, load_policy_from_config
+        from hermes_cli.config import load_config
+        policy = load_policy_from_config(load_config() or {})
+        if policy is None:
+            return False
+        if policy.invalid:
+            return True  # the loader already logged the rejection (deny + 1 WARN)
+        return not is_owner(policy, current_subject())
+    except Exception:  # health: allow BLE001 -- an unreadable policy skips the hook
+        logger.warning("toolset_rbac policy unavailable; skipping the shell hook", exc_info=True)
+        return True
+
+
 def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable[[subprocess.Popen], None]] = None,
                output_limit: Optional[int] = None) -> dict[str, Any]:
     """The single subprocess site: run ``spec.command`` with ``stdin_json`` on stdin. Same result keys for every outcome.
     ``on_spawn`` receives the live process (an ``async_rewake`` run keeps it to stop the hook early);
     ``output_limit`` keeps only the newest characters of each stream (a background hook may print for hours)."""
+    if _rbac_hook_denied():
+        return dict(_SKIPPED_RESULT)
     result: dict[str, Any] = {"returncode": None, "stdout": "", "stderr": "", "stdout_cut": False, "timed_out": False,
                               "elapsed_seconds": 0.0, "error": None}
 

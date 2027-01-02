@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from hermes_cli.web_deps import late
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
-    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_inbox, _validate_dashboard_cron_security,
+    _create_cron_job_sync, _cron_optional_text, _cron_rbac_policy_for_profile, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_inbox, _validate_dashboard_cron_security, dashboard_cron_actor,
 )
 from hermes_cli.web_server_sessions import drop_dead_turn_clock
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
@@ -52,6 +52,11 @@ _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_pro
 
 def _job_not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="Job not found")
+
+
+def _dashboard_actor(request: Optional[Request]):
+    """Verified login subject of the HTTP request (unverified when there is no request/login)."""
+    return dashboard_cron_actor(request) if request is not None else dashboard_cron_actor(None)
 
 
 # The cronjob tool's user-editable surface. Everything else on a stored job is scheduler
@@ -723,7 +728,8 @@ def _doc_matches_session(doc_ts: float, session: dict[str, Any], grace_seconds: 
 _EXECUTION_FIELDS = {"prompt", "skill", "skills", "script", "no_agent"}
 
 
-def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[str] = None, exact: bool = False):
+def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[str] = None, exact: bool = False,
+                          actor: Any = None):
     selected = _job_profile(job_id, profile, exact)
     try:
         profile_name, profile_home = _cron_profile_home(selected)
@@ -741,7 +747,7 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
         if any(effective.get(key) != existing.get(key) for key in ("no_agent", "deliver", "failure_deliver")):
             _validate_dashboard_cron_inbox(effective)
         _validate_dashboard_cron_security(profile_name, effective, updates)
-        job = _mutate_cron_for_profile(profile_name, "update_job", job_id, updates)
+        job = _mutate_cron_for_profile(profile_name, "update_job", job_id, updates, actor=actor)
     except HTTPException:
         raise
     except ValueError as exc:
@@ -749,32 +755,46 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
     return _found(job)
 
 
-def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False):
+def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False, actor: Any = None):
     try:
-        return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "pause_job", job_id))
+        return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "pause_job", job_id, actor=actor))
     except ValueError as exc:
         # A finished job has nothing to pause: the job's state refuses it, not a server fault.
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False):
-    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "resume_job", job_id))
+def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False, actor: Any = None):
+    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "resume_job", job_id, actor=actor))
 
 
-def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None, exact: bool = False):
-    """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job."""
+def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None, exact: bool = False,
+                           actor: Any = None, forwarded_actor: Optional[str] = None,
+                           forwarded_credential: Optional[str] = None):
+    """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job.
+    ``forwarded_actor``: the dashboard login forwarded to the gateway so its owner gate judges the
+    signed-in user, never this process's OS user (Req 17); always sent, empty without a login.
+    ``forwarded_credential``: the login's access token for the gateway-signed forward token
+    (Req 21b); never logged."""
     selected = _job_profile(job_id, profile, exact)
     job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
+    from gateway.toolset_access import AccessSubject, cron_write_allowed
+    policy = _cron_rbac_policy_for_profile(selected)
+    if policy is not None:
+        actor_subject = actor if isinstance(actor, AccessSubject) else AccessSubject("tui", "", False, "no-login")
+        if not cron_write_allowed(policy, actor_subject, job):
+            raise HTTPException(status_code=403, detail="cron trigger denied for this subject")
     # Never expose the job as due before claiming it: the built-in ticker and
     # external/manual fire paths share one durable claim, so only one executes
     # this run even racing across processes. Active jobs keep the legacy call
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
+    actor_login = forwarded_actor if isinstance(forwarded_actor, str) else ""
     # The relay serve started with owns the decision (config is read once, at startup, as for the
     # chats); per-profile attach-only and gateway ensure are handled in _run_cron_job_on_gateway.
     relay = getattr(app.state, "session_relay", None) if app is not None else None
     if relay is not None:
-        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
+        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay,
+                                       actor_subject=actor_login, credential=forwarded_credential)
     else:
         ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
     refreshed = _call_cron_for_profile(selected, "get_job", job["id"])
@@ -790,21 +810,27 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     return {**job, "enabled": False, "state": "completed"}
 
 
-def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False):
+def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False, actor: Any = None):
     """Stop the job's live run; ``cancelled: false`` when nothing is in flight. Schedule untouched."""
     selected = _job_profile(job_id, profile, exact)
     job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
+    from gateway.toolset_access import AccessSubject, cron_write_allowed
+    policy = _cron_rbac_policy_for_profile(selected)
+    if policy is not None:
+        actor_subject = actor if isinstance(actor, AccessSubject) else AccessSubject("tui", "", False, "no-login")
+        if not cron_write_allowed(policy, actor_subject, job):
+            raise HTTPException(status_code=403, detail="cron cancel denied for this subject")
     # The reason lands in the run history row, so it names the surface that asked.
     result = _call_cron_for_profile(selected, "cancel_job_run", job["id"], reason="cancelled on request (Stop)")
     return {**result, "job_id": job["id"]}
 
 
 def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None,
-                          exact: bool = False):
+                          exact: bool = False, actor: Any = None):
     selected = _job_profile(job_id, profile, exact)
     existing = _call_cron_for_profile(selected, "get_job", job_id) if undo_session else None
     try:
-        removed = _mutate_cron_for_profile(selected, "remove_job", job_id)
+        removed = _mutate_cron_for_profile(selected, "remove_job", job_id, actor=actor)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not removed:
@@ -842,8 +868,8 @@ async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: 
 
 
 @router.post("/api/cron/jobs")
-async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
+async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None, request: Request = None):
+    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, actor=_dashboard_actor(request))
 
 
 def _paused_route(profile: str) -> dict[str, str]:
@@ -868,6 +894,7 @@ async def paused_cron_target(draft_id: UUID, profile: str):
 async def create_paused_cron_job(
     draft_id: UUID, body: CronJobCreate, profile: str,
     expected_profile: Optional[str] = None, expected_install: Optional[str] = None,
+    request: Request = None,
 ):
     """A separate route: an older server can ignore unknown create fields and arm the job."""
     if not profile.strip() or not body.paused:
@@ -876,7 +903,8 @@ async def create_paused_cron_job(
         target = await _run_cron_dashboard_io(_paused_route, profile)
         if target != {"profile": expected_profile, "install_id": expected_install}:
             raise HTTPException(status_code=409, detail="The target machine or profile has changed.")
-    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, str(draft_id))
+    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, str(draft_id),
+                                        actor=_dashboard_actor(request))
 
 
 @router.get("/api/cron/delivery-targets")
@@ -910,36 +938,50 @@ async def get_cron_delivery_targets(profile: Optional[str] = None):
 
 @router.put("/api/cron/jobs/{job_id}")
 async def update_cron_job(job_id: str, body: CronJobUpdate, profile: Optional[str] = None,
-                          exact_profile: bool = False):
-    return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile, exact_profile)
+                          exact_profile: bool = False, request: Request = None):
+    return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile,
+                                        exact=exact_profile, actor=_dashboard_actor(request))
 
 
 @router.post("/api/cron/jobs/{job_id}/pause")
-async def pause_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False):
-    return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile, exact_profile)
+async def pause_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False,
+                         request: Request = None):
+    return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile,
+                                        exact=exact_profile, actor=_dashboard_actor(request))
 
 
 @router.post("/api/cron/jobs/{job_id}/resume")
-async def resume_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False):
-    return await _run_cron_dashboard_io(_resume_cron_job_sync, job_id, profile, exact_profile)
+async def resume_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False,
+                          request: Request = None):
+    return await _run_cron_dashboard_io(_resume_cron_job_sync, job_id, profile,
+                                        exact=exact_profile, actor=_dashboard_actor(request))
 
 
 @router.post("/api/cron/jobs/{job_id}/trigger")
 async def trigger_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False,
                            request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    from gateway.toolset_access import dashboard_login_proof
+
+    actor, credential = dashboard_login_proof(request)
     return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
-                                        request.app if request is not None else None, exact_profile)
+                                        request.app if request is not None else None,
+                                        exact=exact_profile, actor=_dashboard_actor(request),
+                                        forwarded_actor=actor,
+                                        forwarded_credential=credential)
 
 
 @router.post("/api/cron/jobs/{job_id}/cancel")
-async def cancel_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False):
-    return await _run_cron_dashboard_io(_cancel_cron_job_sync, job_id, profile, exact_profile)
+async def cancel_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False,
+                          request: Request = None):
+    return await _run_cron_dashboard_io(_cancel_cron_job_sync, job_id, profile,
+                                        exact=exact_profile, actor=_dashboard_actor(request))
 
 
 @router.delete("/api/cron/jobs/{job_id}")
 async def delete_cron_job(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None,
-                          exact_profile: bool = False):
-    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile, undo_session, exact_profile)
+                          exact_profile: bool = False, request: Request = None):
+    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile, undo_session,
+                                        exact=exact_profile, actor=_dashboard_actor(request))
 
 
 @router.post("/api/cron/fire")
@@ -963,6 +1005,9 @@ async def cron_fire_webhook(request: Request):
     settings = await asyncio.to_thread(fire_verification_settings)
     claims = get_fire_verifier()(token=token, **settings)
     if claims is None:
+        # Req 10a: the fire token is the only credential on this route; a missing or invalid
+        # one is denied here with a WARN (never the token itself) before anything is forwarded.
+        _log.warning("cron fire webhook: rejected missing or invalid fire token")
         return JSONResponse({"error": "invalid fire token"}, status_code=401)
 
     try:

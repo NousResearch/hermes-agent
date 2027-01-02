@@ -750,12 +750,21 @@ async def api_auth_ws_ticket(request: Request):
     """Mint a 30s single-use ticket for a WS upgrade (browsers cannot set
     ``Authorization`` on the upgrade); one ticket per WS."""
     sess = _require_session(request)
+    from gateway.login_proof import person_login_provider
     from hermes_cli.dashboard_auth.ws_tickets import TTL_SECONDS, mint_ticket
     # On the gateway's Webapp the ticket carries the login's sign-in binding, so the socket it opens
     # closes at sign-out (``hermes_cli.webapp_sign_in``).
     signed_in = webapp_sign_in.sign_in_of(request)
+    extra: dict = {"sign_in": signed_in} if signed_in else {}
+    # Req 21b: a person login's ticket carries its access token server-side, so the relay can ask
+    # the gateway for a signed forward token after re-verifying it; a deployment/loopback session
+    # carries none and never claims a login subject.
+    if person_login_provider(sess.provider):
+        proof = getattr(sess, "access_token", "")
+        if isinstance(proof, str) and proof:
+            extra["login_proof"] = proof
     ticket = mint_ticket(user_id=sess.user_id, provider=sess.provider, issuer=sess.issuer,
-                         extra={"sign_in": signed_in} if signed_in else None)
+                         extra=extra or None)
     _audit(request, AuditEvent.WS_TICKET_MINTED, provider=sess.provider, user_id=sess.user_id)
     return {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
 

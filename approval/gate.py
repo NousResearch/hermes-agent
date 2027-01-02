@@ -223,6 +223,30 @@ def _settled_choice(entry, choice: str) -> str:
     return "session" if entry.data.get("allow_session", True) is not False else "once"
 
 
+def _rbac_capped_choice(choice: str, rbac_subject: Any) -> str:
+    """The tier *choice* may grant under an active ``toolset_rbac`` policy: only the owner holds
+    the permanent (Always) tier, every other answer is capped at the session tier.
+
+    Gating off (no ``toolset_rbac`` block) leaves *choice* unchanged (Req 2). Fail-closed: an
+    unreadable or invalid policy caps too. The one WARN comes from the policy loader or from
+    :func:`gateway.toolset_access.is_owner`, never from here.
+    """
+    if choice != "always":
+        return choice
+    from gateway.toolset_access import AccessSubject, is_owner, load_policy_from_config
+    try:
+        policy = load_policy_from_config(_hermes_config.load_config() or {})
+    except Exception:  # health: allow BLE001 -- an unreadable policy caps the tier
+        logger.warning("toolset_rbac policy unavailable; capping approval choice to session", exc_info=True)
+        return "session"
+    if policy is None:
+        return choice
+    if policy.invalid:
+        return "session"  # the loader already logged the rejection (deny + 1 WARN)
+    subject = rbac_subject if rbac_subject is not None else AccessSubject("", "", False, "no-subject")
+    return choice if is_owner(policy, subject) else "session"
+
+
 def _entry_for_request(session_key: str, request_id: Optional[str]):
     """The pending entry with this ``request_id`` (a fresh uuid per entry, so at most one), never
     another. Caller holds ``_lock``."""
@@ -254,12 +278,16 @@ def restrict_gateway_approval_text_to_deny(session_key: str, request_id: Optiona
 
 
 def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str],
-                                  include: Optional[list] = None) -> Optional[list[str]]:
+                                  include: Optional[list] = None, *, rbac_subject: Any = None) -> Optional[list[str]]:
     """Settle the authorized selection and return the tier each settled request got
     (:func:`_settled_choice`), or None if it includes a Deny-only text prompt. *include*: ``/approve 1,3``.
 
+    *rbac_subject* is the answering person's identity: under an active ``toolset_rbac`` policy
+    only the owner's ``always`` stays permanent (:func:`_rbac_capped_choice`).
+
     Check the whole selection before settling any so an /approve all refusal is unambiguous.
     """
+    choice = _rbac_capped_choice(choice, rbac_subject)
     with _lock:
         entries = [_entry_for_request(session_key, rid) for rid in request_ids]
         if any(entry is not None and entry.text_deny_only for entry in entries):
@@ -271,7 +299,7 @@ def approve_gateway_text_requests(session_key: str, choice: str, request_ids: li
 
 def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Optional[str], *,
                                   actor_id: Any = None, admin_ids: Any = (), extra: Any = None,
-                                  admitted: bool = True) -> int:
+                                  admitted: bool = True, rbac_subject: Any = None) -> int:
     """Resolve the approval a native button card was rendered for.
 
     Only the card's own request can resolve: a card whose request already settled (timed out, answered
@@ -284,7 +312,12 @@ def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Opt
     With *actor_id* the clicker's authority (``gateway.approval_actor.may_answer``, with the platform
     *extra* / *admin_ids*, and the chat's slash policy for the answer's own ``/approve`` or ``/deny``)
     is checked against that same entry (*admitted* as there). The Deny-only check, the authority
-    check and the settle are one critical section."""
+    check and the settle are one critical section.
+
+    A card tap carries no verified identity (*rbac_subject* is None), so under an active
+    ``toolset_rbac`` policy its ``always`` is capped at the session tier (:func:`_rbac_capped_choice`);
+    the owner's permanent grant stays the typed ``/approve always``."""
+    choice = _rbac_capped_choice(choice, rbac_subject)
     if not request_id:
         return 0
     with _lock:  # re-entrant: the settle below takes it again

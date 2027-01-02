@@ -22,6 +22,7 @@ from gateway import hosted_room_links
 from gateway import hosted_rooms
 from gateway import hosted_room_router as router
 from gateway.hosted_room_context import ROUTING_MODES, room_context
+from gateway.hosted_room_execution_policy import stage1_room_closed_refusal
 from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from gateway.hosted_room_peer import (
     GatewayRoomCatalog, HostedMemberDispatch, PROTOCOL_VERSION, room_grant_hard_expiry,
@@ -1329,7 +1330,15 @@ class HostedRoomService:
     def approve_room_task(
         self, room_id: str, *, member_id: str, task_id: str, execution_generation: int,
         choice: str, request_id: str | None = None) -> Mapping[str, Any]:
-        """Resolve one exact local or peer approval and wake room observation."""
+        """Resolve one exact local or peer approval and wake room observation.
+
+        Req 6/11: an active ``toolset_rbac`` block closes the room surface, so ``groups.approve``
+        refuses before any room task is resolved (fail-closed: no room subject, no owner
+        fallback). Without the block, approval is exactly as today (Req 2).
+        """
+        room_refusal = stage1_room_closed_refusal()
+        if room_refusal is not None:
+            raise RuntimeError(room_refusal)
         room_id = hosted_rooms._room_id(room_id)
         key = (room_id, member_id)
         route, client = self.peer_routes.get(key), self.peer_clients.get(key)

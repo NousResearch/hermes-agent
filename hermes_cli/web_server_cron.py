@@ -291,9 +291,66 @@ def _notify_cron_provider_for_profile(target_profile: Optional[str]) -> None:
         _log.debug("Cron provider reconciliation failed for profile %s", target_profile, exc_info=True)
 
 
-def _mutate_cron_for_profile(target_profile: Optional[str], func_name: str, *args, **kwargs):
+def _cron_rbac_policy_for_profile(target_profile: Optional[str]):
+    """Active toolset_rbac policy in the target profile's config scope (None = gating off)."""
+    try:
+        from hermes_cli.web_server_profiles import _config_profile_scope
+        from gateway.toolset_access import load_policy_from_config
+        from hermes_cli.config import load_config
+        profile_name, _home = _cron_profile_home(target_profile)
+        with _config_profile_scope(profile_name):
+            return load_policy_from_config(load_config() or {})
+    except Exception:
+        _log.warning("toolset_rbac policy unavailable; denying cron dashboard action", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        return deny_policy()
+
+
+def dashboard_cron_actor(request: Any):
+    """Verified login subject of a dashboard cron request (Req 10c/17); unverified without login."""
+    from gateway.toolset_access import actor_subject_from_request
+    return actor_subject_from_request(request)
+
+
+_MUTATING_JOB_FUNCS = frozenset({"update_job", "pause_job", "resume_job", "remove_job", "cancel_job_run"})
+
+
+def _authorize_cron_mutation(target_profile: Optional[str], func_name: str, args: tuple, kwargs: dict, actor: Any) -> None:
+    """Requirement 10c gate for every dashboard cron store mutation (HTTPx403 on deny)."""
+    from gateway.toolset_access import (
+        AccessSubject, cron_actor_stamp, cron_creation_origin, cron_write_allowed)
+    policy = _cron_rbac_policy_for_profile(target_profile)
+    if policy is None:
+        return
+    if not isinstance(actor, AccessSubject):
+        actor = AccessSubject("tui", "", False, "no-login")
+    job = None
+    if func_name in _MUTATING_JOB_FUNCS:
+        job_id = args[0] if args else kwargs.get("job_id")
+        job = _call_cron_for_profile(target_profile, "get_job", job_id)
+    if not cron_write_allowed(policy, actor, job):
+        raise HTTPException(status_code=403, detail="cron write denied for this subject")
+    stamp = cron_actor_stamp(actor)
+    if func_name == "create_job":
+        kwargs["last_modified_by"] = stamp
+        if not kwargs.get("origin"):
+            kwargs["origin"] = cron_creation_origin(actor)
+    elif func_name == "update_job":
+        if len(args) > 1 and isinstance(args[1], dict):
+            args = (args[0], {**args[1], "last_modified_by": stamp}, *args[2:])
+        elif isinstance(kwargs.get("updates"), dict):
+            kwargs["updates"] = {**kwargs["updates"], "last_modified_by": stamp}
+    return args, kwargs
+
+
+def _mutate_cron_for_profile(target_profile: Optional[str], func_name: str, *args, actor: Any = None, **kwargs):
     """Apply a cron store mutation and reconcile its scheduler provider."""
-    result = _call_cron_for_profile(target_profile, func_name, *args, **kwargs)
+    from gateway.toolset_access import cron_actor_scope
+    auth = _authorize_cron_mutation(target_profile, func_name, args, kwargs, actor)
+    if auth is not None:
+        args, kwargs = auth
+    with cron_actor_scope(actor):
+        result = _call_cron_for_profile(target_profile, func_name, *args, **kwargs)
     if result:
         _notify_cron_provider_for_profile(target_profile)
     return result
@@ -329,7 +386,8 @@ def _raise_if_cron_registration_error(e: Exception) -> None:
         raise HTTPException(status_code=424, detail=e.to_dict()) from e
 
 
-def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, draft_id: Optional[str] = None):
+def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, draft_id: Optional[str] = None,
+                          actor: Any = None):
     try:
         profile_name, profile_home = _cron_profile_home(profile)
         script = _normalize_dashboard_cron_script(body.script, profile_home)
@@ -379,8 +437,9 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
             timezone=_cron_optional_text(body.timezone),
             grace_minutes=body.grace_minutes,
             wrap_response=body.wrap_response,
-            **{key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
-               if key in body.model_fields_set})
+            **({key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
+               if key in body.model_fields_set}),
+            actor=actor)
     except HTTPException:
         raise
     except PausedDraftConflict as e:
@@ -560,16 +619,28 @@ def _ask_gateway_cron_checked(
     params: dict,
     *,
     listener_home: Optional[Path] = None,
+    actor_subject: Optional[str] = None,
+    credential: Optional[str] = None,
 ) -> tuple[Optional[tuple[int, dict[str, Any]]], bool]:
     """``((status, body) | None, reached)`` from a cron *verb* on the control socket of the gateway
     serving *profile*. ``reached`` is False only when the transport could not connect (zero bytes
-    sent), so non-idempotent callers such as ``cron-run-now`` know whether retrying is safe."""
-    from gateway.control_socket import query_gateway_control_checked
+    sent), so non-idempotent callers such as ``cron-run-now`` know whether retrying is safe.
+    A gateway owner-gate refusal (Req 17) answers 403, never the retryable 503. A forwarded
+    ``actor_subject`` rides with the gateway-signed ``actor_subject_token`` minted here from the
+    login ``credential`` (Req 21b); the credential is never logged."""
+    from gateway.control_socket import query_gateway_control_response
+    from gateway.toolset_access import is_owner_refusal
     if listener_home is None:
         _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
-    answer, reached = query_gateway_control_checked(
+    if actor_subject is not None:
+        from gateway.control_socket import signed_forward_params
+        params = signed_forward_params(listener_home, params, actor_subject, credential,
+                                       timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
+    answer, reached, error = query_gateway_control_response(
         listener_home, verb, params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS,
     )
+    if is_owner_refusal(error):
+        return (403, {"error": "owner-only action", "job_id": params.get("job_id")}), True
     status, body = (answer or {}).get("status"), (answer or {}).get("body")
     if not isinstance(status, int) or not isinstance(body, dict):
         _log.warning("cron %s hand-off to the gateway serving %s got no answer from its control socket (%s)",
@@ -585,20 +656,27 @@ def _ask_gateway_cron(
     params: dict,
     *,
     listener_home: Optional[Path] = None,
+    actor_subject: Optional[str] = None,
+    credential: Optional[str] = None,
 ) -> Optional[tuple[int, dict[str, Any]]]:
     """``(status, body)`` from a cron *verb* on the control socket of the gateway serving *profile*;
     None when it does not answer."""
-    return _ask_gateway_cron_checked(profile, home, verb, params, listener_home=listener_home)[0]
+    return _ask_gateway_cron_checked(profile, home, verb, params, listener_home=listener_home,
+                                     actor_subject=actor_subject, credential=credential)[0]
 
 
 def _gateway_discovery_reason(found: Any) -> str:
     return f"gateway_{found.state}:{found.reason_code or 'not_ready'}"
 
 
-def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None) -> bool:
+def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None,
+                             actor_subject: Optional[str] = None,
+                             credential: Optional[str] = None) -> bool:
     """The dashboard's Run now while the session relay hands this process's chats to the gateway
     (``dashboard.sessions: gateway``): the gateway claims and runs it (its ``cron-run-now`` verb,
     ``gateway/cron_fire.py``), never this process. True when the gateway claimed this run.
+    ``actor_subject``: the dashboard login to forward for the gateway owner gate (Req 17); set on
+    every HTTP forward, empty without a login, never the webserver's OS user.
 
     When the target profile's owner home is attach-only (``attach_only_reason(owner_home)``), only
     discover an already-running gateway (never start one): relay if one is answering, otherwise fall
@@ -614,12 +692,15 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
     profile_name, home = _cron_profile_home(profile)
     owner_home = gateway_profile_home(home)
     params = {"job_id": job_id, "home": str(home), "force": force}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
 
     attach_only = session_relay.attach_only_reason(owner_home) is not None
     if attach_only:
         answer, reached = None, False
     else:
-        answer, reached = _ask_gateway_cron_checked(profile_name, home, "cron-run-now", params)
+        answer, reached = _ask_gateway_cron_checked(profile_name, home, "cron-run-now", params,
+                                                    actor_subject=actor_subject, credential=credential)
     if answer is None and not reached:
         found = (
             session_relay._resolve_gateway(home, 0.0, start=False)
@@ -636,6 +717,7 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
         answer = _ask_gateway_cron(
             profile_name, home, "cron-run-now", params,
             listener_home=control_home_for(owner_home, found.endpoint),
+            actor_subject=actor_subject, credential=credential,
         )
     if answer is None:
         relay_home = getattr(relay, "home", None)

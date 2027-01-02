@@ -381,6 +381,13 @@ def _format_live_approvals_output(sid: str, session: dict | None, arg: str) -> s
         # An isolated turn runs in the compute host, which never sees this process's chat-local mode.
         return "Preapproved-only is not available while this chat's turns run on an isolated compute host."
     with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        # Owner-only control surface (design §3/§7): a persistent approvals.mode is the
+        # profile-wide approval bypass the D2-gated config.set yolo setter writes, so the
+        # live /approvals path answers to the same owner definition. ``preapproved`` is
+        # chat-local and restrictive; the bare form only reads — both stay open.
+        from tui_gateway.rbac_owner_gate import OWNER_ONLY_MESSAGE, owner_denied
+        if (arg or "").strip().lower() in {"manual", "smart", "off"} and owner_denied(session):
+            return OWNER_ONLY_MESSAGE
         result = run_approval_mode_command(arg or None, session_key=session.get("session_key") or "")
     if arg:
         broadcast_session_info()  # ty: ignore[unresolved-reference]  # rebound from server.py
@@ -476,6 +483,15 @@ _LIVE_SLASH_OUTPUT = {
     "rename": (None, "Use /title <name> to rename this session."),
     "effort": (None, "Use /reasoning <effort> to change reasoning effort."),
     "reasoning": (None, _format_live_reasoning_output), "yolo": (None, _format_live_yolo_output)}
+
+
+def live_slash_command(name: str) -> bool:
+    """Whether the live route owns ``/<name>`` (a row in ``_LIVE_SLASH_OUTPUT``).
+
+    ``slash.exec`` asks this before it runs the owner gate for the live control surfaces: the
+    route answers them in-process, so the worker lane's gate never sees them.
+    """
+    return (name or "").lstrip("/").lower() in _LIVE_SLASH_OUTPUT
 
 
 def _live_slash_command_output(sid: str, session: Optional[dict], name: str, arg: str) -> Optional[str]:

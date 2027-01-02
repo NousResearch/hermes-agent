@@ -943,6 +943,20 @@ def run_curator_review(
     consolidate = get_consolidate() if consolidate is None else consolidate
     start = datetime.now(UTC)
     hermes_home = get_hermes_home()  # the LLM pass may run on a thread with no profile binding
+    # Design §6 / Req 15+18: the curator writes profile-wide state (skills, reports), so it runs
+    # only for a verified owner; anyone else is skipped with one WARNING, no fork, no report.
+    try:
+        from hermes_cli.config import load_config
+        from gateway.toolset_access import current_subject, is_owner, load_policy_from_config
+        _curator_policy = load_policy_from_config(load_config() or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying curator run", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        _curator_policy = deny_policy()
+    if _curator_policy is not None and not is_owner(_curator_policy, current_subject()):
+        logger.warning("curator run skipped: subject is not a verified owner (toolset_rbac)")
+        return {"started_at": start.isoformat(), "auto_transitions": {},
+                "summary_so_far": "skipped: not owner (toolset_rbac)", "skipped": True}
     if dry_run:  # count candidates without mutating state
         counts = {"checked": len(_safe_curated_report()), "marked_stale": 0, "archived": 0, "reactivated": 0}
     else:
@@ -1164,6 +1178,11 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
 
             _reset_background_review_read_marks()
         # Silence the fork's tool-call chatter (CLI synchronous foreground runs).
+        with contextlib.suppress(Exception):
+            from gateway.toolset_access import current_subject, load_policy_from_config
+            from hermes_cli.config import load_config as _load_curator_cfg
+            review_agent._toolset_policy = load_policy_from_config(_load_curator_cfg() or {})
+            review_agent._rbac_subject = current_subject()
         with open(os.devnull, "w", encoding="utf-8") as devnull, \
              contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(devnull):
             conv_result = review_agent.run_conversation(user_message=prompt)

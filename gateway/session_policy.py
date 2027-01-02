@@ -226,6 +226,10 @@ class LocalSessionPolicy:
     # An ACP session's edit approval (``session.mutate edit_policy``; main's ACP modes): ``ask`` (Default),
     # ``workspace_session`` (Accept Edits) or ``session`` (Don't Ask). Sensitive paths always ask.
     edit_approval_policy: str = 'ask'
+    # RBAC subject of the connection that created the session (``SessionActor.subject``; design §2):
+    # the ACP subject is this actor subject, never the process's OS user. Empty on old receipts ->
+    # the ACP subject stays unverified (deny while gating is active).
+    principal_subject: str = ''
 
     def client_env(self):
         return None if self.client_env_json is None else json.loads(self.client_env_json)
@@ -356,7 +360,8 @@ class LocalSessionPolicy:
             return self.toolsets
         # The workspace decision is the creation-time one: a project file the agent writes mid-session must
         # not switch this conversation's toolsets (prompt cache). Only a profile change (``focus`` off) does.
-        return tuple(sorted(_resolve_toolsets({}, config, self.source, self.safe_mode, self.coding_posture)))
+        return tuple(sorted(_resolve_toolsets({}, config, self.source, self.safe_mode, self.coding_posture,
+                                             principal_subject=self.principal_subject)))
 
     def current_reasoning_config(self, runner, session_key=None):
         """The next turn's reasoning: a typed session /reasoning (the messaging handler's override), else
@@ -531,7 +536,7 @@ def create_workspace(params):
 
 
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
-                 client_local=False, inferred_provider=None):
+                 client_local=False, inferred_provider=None, principal_subject=None):
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
 
@@ -583,7 +588,9 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     # pick wins anyway; skipping it here also spares the probe.
     named = workspace_posture and source != 'tool' and cwd_named and 'toolsets' not in params
     coding_posture = named and _in_coding_workspace(config, source, cwd)
-    enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
+    principal_subject = str(principal_subject or '')
+    enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config,
+                                principal_subject=principal_subject)
     terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
     # The client's launch folder is a path on THIS host: a remote or container backend keeps its own
     # configured cwd unless the user picked this folder for the session.
@@ -610,7 +617,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
                               safe_mode=safe_mode, ignore_user_config=ignore_user_config,
                               coding_posture=coding_posture, client_env_json=client_env,
                               client_env_remote=client_env is not None and not client_local,
-                              client_env_rules_json=rules)
+                              client_env_rules_json=rules, principal_subject=principal_subject)
 
 
 def terminal_uses_host_cwd(terminal):
@@ -808,7 +815,8 @@ def _apply_launch_overrides(params, config):
         pin_reasoning_effort(config, params['reasoning'])
 
 
-def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, bypass=False):
+def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, bypass=False,
+                      principal_subject=None):
     """Validate explicit toolsets and return the session's enabled toolset set. Without a pick, a
     *coding_posture* session runs ``focus_toolsets`` instead of the profile default while the profile
     stays on ``focus``; the gateway decides it, never the client."""
@@ -868,7 +876,38 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         # Plugin toolsets are user customizations; the safe worker never imports them.
         from tools.toolsets import _get_plugin_toolset_keys
         enabled -= _get_plugin_toolset_keys()
+    from gateway.toolset_access import apply_role, load_policy_from_config
+    rbac_policy = load_policy_from_config(config)
+    if rbac_policy is not None:
+        subject = _rbac_subject(source, principal_subject)
+        enabled = set(apply_role(rbac_policy, subject, subject.surface, sorted(enabled)))
     return enabled
+
+
+def _rbac_subject(source, principal_subject=None):
+    """``AccessSubject`` of a local session policy source (design §2).
+
+    ACP carries the connection's ``SessionActor.subject`` (never the process's OS user) and is
+    granted only through an explicit ``subjects.acp`` entry. CLI-shaped local sessions carry the
+    OS process subject (granted only through an explicit ``subjects.local`` entry). TUI/Desktop
+    need the transport login, which this seam cannot prove, so the subject stays unverified
+    (deny while gating is active).
+    """
+    from gateway.toolset_access import AccessSubject, current_os_subject_id, validate_subject_id
+    if source == 'acp':
+        subject_id = str(principal_subject or '')
+        return AccessSubject('acp', subject_id,
+                             bool(subject_id and validate_subject_id('acp', subject_id)), 'session-actor')
+    if source in {'cli', 'tool', 'oneshot', 'kanban', 'batch'}:
+        return AccessSubject('local', current_os_subject_id(), True, 'os-process')
+    if source in {'tui', 'gui'}:
+        return AccessSubject('tui', '', False, 'no-login')
+    return AccessSubject(str(source or ''), '', False, 'unsupported')
+
+
+def policy_rbac_subject(policy):
+    """``AccessSubject`` of a ``LocalSessionPolicy`` (design §2); the one builder P1 and P2 share."""
+    return _rbac_subject(policy.source, getattr(policy, 'principal_subject', ''))
 
 
 def _unnamed_extension_toolsets(explicit, requested, config):
@@ -1389,7 +1428,15 @@ def policy_turn_toolsets(authority, policy, config, session_id):
     (``agent.onboarding_session.onboarding_chat_toolsets``)."""
     from agent.onboarding_session import onboarding_chat_toolsets
     from gateway.session_persistence import authority_persistence
+    from gateway.toolset_access import apply_role, load_policy_from_config
     toolsets = list(policy.current_toolsets(config))
+    # A follows_mcp session took the role-filtered profile selection already (``_resolve_toolsets``);
+    # a second load/``apply_role`` here would deny twice and warn twice for one turn (I1).
+    if not policy.follows_mcp:
+        rbac_policy = load_policy_from_config(config)
+        if rbac_policy is not None:
+            subject = _rbac_subject(policy.source, getattr(policy, 'principal_subject', ''))
+            toolsets = sorted(apply_role(rbac_policy, subject, subject.surface, toolsets))
     if authority is None:  # a managed worker: the Desktop's window bridges live in the gateway process
         return onboarding_chat_toolsets(toolsets, None, session_id, persistence=None)
     store = authority_persistence(authority)

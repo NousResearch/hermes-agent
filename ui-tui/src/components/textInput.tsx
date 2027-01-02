@@ -1558,7 +1558,7 @@ export function TextInput({
   }
 
   bindGhostApi(ghostApiRef, {
-    cbChange, columns, curRef, emittedValueRef, focus, lineWidthRef, liveValueTarget,
+    cbChange, columns, curRef, editCursorRef, emittedValueRef, focus, lineWidthRef, liveValueTarget,
     mask, parentChangeTimer, pendingParentValue, postSubmitKeys, selRef, self, setCur, setSel, vRef
   })
 

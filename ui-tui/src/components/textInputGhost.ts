@@ -46,6 +46,7 @@ export interface GhostBindContext {
   cbChange: { current: (value: string) => void }
   columns: number
   curRef: { current: number }
+  editCursorRef: { current: number }
   emittedValueRef: { current: null | string }
   focus: boolean
   lineWidthRef: { current: number }
@@ -76,6 +77,7 @@ export function bindGhostApi(target: { current: null | TextInputGhostApi } | und
       ctx.pendingParentValue.current = null
       ctx.vRef.current = next
       ctx.curRef.current = next.length
+      ctx.editCursorRef.current = next.length
       ctx.selRef.current = null
       ctx.emittedValueRef.current = next
       ctx.self.current = true

@@ -651,8 +651,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       if (cur === null) {
         cRefs.historyDraftRef.current = cState.input
         const live = getInputSelection()
-        const liveCursor =
-          live?.value === cState.input ? (live.editCursor ?? live.cursor) : cState.input.length
+        const liveCursor = live?.value === cState.input ? (live.editCursor ?? live.cursor) : cState.input.length
 
         cRefs.historyDraftCursorRef.current = clamp(liveCursor, 0, cState.input.length)
       }

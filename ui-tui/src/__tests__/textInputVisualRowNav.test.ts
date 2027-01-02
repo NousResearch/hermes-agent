@@ -237,8 +237,6 @@ describe('shouldStopVisualRowNavPropagation — plain arrows vs Shift+Arrow scro
   })
 
   it('does NOT stop propagation for non-arrow keys', () => {
-    expect(shouldStopVisualRowNavPropagation({ downArrow: false, shift: false, upArrow: false })).toBe(
-      false
-    )
+    expect(shouldStopVisualRowNavPropagation({ downArrow: false, shift: false, upArrow: false })).toBe(false)
   })
 })

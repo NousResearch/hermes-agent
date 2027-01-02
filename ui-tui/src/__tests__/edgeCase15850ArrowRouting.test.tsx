@@ -227,10 +227,7 @@ function mountComposer(opts: MountOptions = {}) {
 
   unmount = () => instance.unmount()
 
-  const sendWithRawOverride = (
-    baseSeq: string,
-    override: { raw?: string; sequence?: string; shift?: boolean }
-  ) => {
+  const sendWithRawOverride = (baseSeq: string, override: { raw?: string; sequence?: string; shift?: boolean }) => {
     const patch = (ev: { key?: { shift?: boolean }; keypress?: { raw?: string; sequence?: string } }) => {
       if (ev.key) {
         ev.key.shift = override.shift ?? false
@@ -278,28 +275,14 @@ describe('edgeCase15850: raw Shift+Arrow vs plain/Alt/Ctrl/Super/kitty sequences
   const down = { ...baseKey, downArrow: true }
 
   it('matches CSI and kitty Shift+Up/Down across raw and sequence fields', () => {
-    for (const seq of [
-      '\x1b[1;2A',
-      '\x1b[2A',
-      '\x1b[1;2:1A',
-      '\x1b[1;2:2A',
-      '\x1b[57352;2u',
-      '\x1b[57352;2:1u'
-    ]) {
+    for (const seq of ['\x1b[1;2A', '\x1b[2A', '\x1b[1;2:1A', '\x1b[1;2:2A', '\x1b[57352;2u', '\x1b[57352;2:1u']) {
       expect(isShiftArrowChord(up, { keypress: { raw: seq } })).toBe(true)
       expect(isShiftArrowChord(up, { keypress: { raw: '\x1b[A', sequence: seq } })).toBe(true)
       expect(shouldFallThroughForScroll(up, false, { keypress: { sequence: seq } })).toBe(true)
       expect(shouldPassThroughToGlobalHandler('', up as any, undefined, { keypress: { sequence: seq } })).toBe(true)
     }
 
-    for (const seq of [
-      '\x1b[1;2B',
-      '\x1b[2B',
-      '\x1b[1;2:1B',
-      '\x1b[1;2:2B',
-      '\x1b[57353;2u',
-      '\x1b[57353;2:1u'
-    ]) {
+    for (const seq of ['\x1b[1;2B', '\x1b[2B', '\x1b[1;2:1B', '\x1b[1;2:2B', '\x1b[57353;2u', '\x1b[57353;2:1u']) {
       expect(isShiftArrowChord(down, { keypress: { raw: seq } })).toBe(true)
       expect(shouldFallThroughForScroll(down, false, { keypress: { raw: seq } })).toBe(true)
       expect(shouldPassThroughToGlobalHandler('', down as any, undefined, { keypress: { raw: seq } })).toBe(true)

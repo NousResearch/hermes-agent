@@ -74,8 +74,8 @@ describe('isShiftArrowChord and shouldFallThroughForScroll', () => {
     }
 
     // Non-vertical arrows must never match even with shift or raw ;2C/D.
-    expect(isShiftArrowChord({ downArrow: false, shift: true, upArrow: false }, { keypress: { raw: '\x1b[1;2C' } })).toBe(
-      false
-    )
+    expect(
+      isShiftArrowChord({ downArrow: false, shift: true, upArrow: false }, { keypress: { raw: '\x1b[1;2C' } })
+    ).toBe(false)
   })
 })

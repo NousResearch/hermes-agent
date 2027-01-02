@@ -359,6 +359,95 @@ describe("ChatPage", () => {
     }
   });
 
+  it("defers an already scheduled reconnect while the document is hidden", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      await render(
+        <MemoryRouter initialEntries={["/chat"]}>
+          <ChatPage isActive />
+        </MemoryRouter>,
+      );
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      const socket = FakeWebSocket.instances[0];
+      await act(async () => socket.onopen?.());
+      await act(async () => {
+        socket.close();
+        socket.onclose?.({ code: 1001, reason: "", wasClean: true });
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      visibility.mockReturnValue("hidden");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(1);
+
+      visibility.mockReturnValue("visible");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers a second deferred reconnect within the resume throttle window", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      await render(
+        <MemoryRouter initialEntries={["/chat"]}>
+          <ChatPage isActive />
+        </MemoryRouter>,
+      );
+      const first = FakeWebSocket.instances[0];
+      await act(async () => first.onopen?.());
+      visibility.mockReturnValue("hidden");
+      await act(async () => {
+        first.close();
+        first.onclose?.({ code: 1001, reason: "", wasClean: true });
+      });
+      visibility.mockReturnValue("visible");
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      expect(FakeWebSocket.instances).toHaveLength(2);
+
+      // That resume succeeded, but the new connection drops again before
+      // the throttle for the preceding resume has elapsed.
+      const second = FakeWebSocket.instances[1];
+      await act(async () => second.onopen?.());
+      await act(async () => {
+        second.close();
+        second.onclose?.({ code: 1001, reason: "", wasClean: true });
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      visibility.mockReturnValue("hidden");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      visibility.mockReturnValue("visible");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("pageshow"));
+      });
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(FakeWebSocket.instances).toHaveLength(3);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   // #52471: a native/DOM paste (context-menu paste, middle-click, or any
   // Ctrl+V route that bypasses the keydown interception) must deliver its
   // text through term.paste() exactly once — never through the browser's

@@ -135,41 +135,33 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
 
   /** Handle stems by role, so a handle says what it is before it says which
    *  one. Anything unrecognised is `el`. */
+  const stems: Record<string, string> = {
+    a: 'lnk',
+    button: 'btn',
+    cell: 'cel',
+    checkbox: 'chk',
+    combobox: 'sel',
+    gridcell: 'cel',
+    link: 'lnk',
+    menuitem: 'mi',
+    option: 'opt',
+    radio: 'rdo',
+    searchbox: 'srch',
+    select: 'sel',
+    summary: 'btn',
+    switch: 'sw',
+    tab: 'tab',
+    td: 'cel',
+    textarea: 'txt',
+    th: 'cel',
+    'input:checkbox': 'chk',
+    'input:radio': 'rdo',
+    'input:search': 'srch'
+  }
+
   const stemOf = (role: string): string => {
-    if (role === 'button' || role === 'summary') {
-      return 'btn'
-    }
-
-    if (role === 'a' || role === 'link') {
-      return 'lnk'
-    }
-
-    if (role === 'input:search' || role === 'searchbox') {
-      return 'srch'
-    }
-
-    if (role === 'input:checkbox' || role === 'checkbox') {
-      return 'chk'
-    }
-
-    if (role === 'input:radio' || role === 'radio') {
-      return 'rdo'
-    }
-
-    if (role === 'select' || role === 'combobox') {
-      return 'sel'
-    }
-
-    if (role === 'textarea') {
-      return 'txt'
-    }
-
-    if (role === 'switch') {
-      return 'sw'
-    }
-
-    if (role === 'tab' || role === 'menuitem' || role === 'option') {
-      return role === 'menuitem' ? 'mi' : role === 'option' ? 'opt' : 'tab'
+    if (stems[role]) {
+      return stems[role]
     }
 
     // Every `input:*` that isn't one of the special cases above, plus the ARIA

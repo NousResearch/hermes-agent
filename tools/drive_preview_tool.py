@@ -84,7 +84,12 @@ ACT_PREVIEW_SCHEMA = {
         "pointer — opens dropdowns before clicking in), type (submit=true "
         "also presses Enter), scroll, press, strobe (visual flourish only — "
         "one call runs a multi-second burst; never loop it), back/forward/"
-        "reload. Moves draw live and fade; annotate_preview leaves a lasting "
+        "reload. To clear a field, call type with text=\"\" — one call "
+        "select-alls and deletes; do not press Backspace once per character. "
+        "A table cell is cleared or replaced only after its editor is open, "
+        "or with a single-cell Delete or type-over; select-all is not sent "
+        "to a cell that is merely focused. "
+        "Moves draw live and fade; annotate_preview leaves a lasting "
         "mark. A printable press on body/html is refused unless allow_shortcut "
         "is true. Page text only: desktop_preview action=read. Separate automated "
         "browser: browser_* tools."
@@ -105,7 +110,10 @@ ACT_PREVIEW_SCHEMA = {
                 "type": "string",
                 "description": "CSS selector fallback. Prefer ref.",
             },
-            "text": {"type": "string", "description": "type: the text."},
+            "text": {
+                "type": "string",
+                "description": "type: the text. Empty string clears the field or cell in one call.",
+            },
             "submit": {
                 "type": "boolean",
                 "description": "type: press Enter + submit the form after.",

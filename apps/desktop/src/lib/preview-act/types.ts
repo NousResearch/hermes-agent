@@ -114,6 +114,8 @@ export interface PreviewActResult {
   title?: string
   /** locate: whether the target actually takes typed text. */
   typable?: boolean
+  /** locate: a grid or table cell that `type` may edit after a safe focus check. */
+  cell?: boolean
   /** Live document URL after the action — a change means it navigated. */
   url?: string
 }

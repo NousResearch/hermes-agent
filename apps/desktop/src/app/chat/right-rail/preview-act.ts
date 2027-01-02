@@ -39,8 +39,10 @@ import { activePreviewTabFor } from './preview-active-tab'
 import {
   clearCharsBack,
   clickAt,
+  deleteSelection,
   glideTo,
   pointerPlaced,
+  pressControlKey,
   pressKey,
   selectAll,
   typeText,
@@ -321,7 +323,7 @@ ${preamble()}
   // all the first one into a frame. Give it a moment before saying it missed.
   var look = function (left) {
     var active = ${FOCUSED_ELEMENT};
-    var focused = editable && active === aimed;
+    var focused = editable && !!active && (active === aimed || aimed.contains(active));
     if (editable && !focused && left > 0) { return wait(30).then(function () { return look(left - 1); }); }
     return Promise.resolve(JSON.stringify({
       focused: focused,
@@ -330,6 +332,138 @@ ${preamble()}
     }));
   };
   return look(15);
+})()`
+}
+
+/** Before any key in the grid-cell path: the active element must be the aimed
+ *  cell, inside it, or an editor overlay that can be tied to that cell. A page
+ *  posing as a cell must not divert F2, Delete, or typed text into another
+ *  field. */
+function buildCellFocusScript(): string {
+  return `(function () {
+${preamble()}
+  // hermes-cell-focus
+  var cell = holder.aimed;
+  var active = document.activeElement;
+  var tag = active && active.tagName ? active.tagName : '';
+  var secret = function (el) {
+    if (!el || !el.getAttribute) { return false; }
+    if (el.closest && el.closest('[data-secret]')) { return true; }
+    var type = (el.getAttribute('type') || '').toLowerCase();
+    var auto = (el.getAttribute('autocomplete') || '').toLowerCase();
+    return type === 'password' || auto.indexOf('password') !== -1;
+  };
+  var tied = false;
+  var cellFocused = false;
+  var editorOpen = false;
+  var isEditor = function (el) {
+    if (!el) { return false; }
+    var name = el.tagName || '';
+    return name === 'INPUT' || name === 'TEXTAREA' || el.isContentEditable === true;
+  };
+  // A Handsontable capture textarea stays in the DOM, and can keep focus, while
+  // its holder is ht_editor_hidden. That is not an open editor: select-all there
+  // selects the grid, and Delete can clear every cell.
+  var editorShown = function (el) {
+    if (!isEditor(el) || el.disabled) { return false; }
+    if (el.closest && el.closest('.ht_editor_hidden')) { return false; }
+    var holderEl = el.closest && el.closest('.handsontableInputHolder');
+    if (holderEl) {
+      var hs = window.getComputedStyle(holderEl);
+      if (hs && (hs.opacity === '0' || hs.display === 'none' || hs.visibility === 'hidden')) { return false; }
+    }
+    var style = window.getComputedStyle(el);
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) { return false; }
+    var rect = el.getBoundingClientRect();
+    return !!(rect && rect.width >= 2 && rect.height >= 2);
+  };
+  if (cell && active && !secret(active) && !secret(cell)) {
+    cellFocused = active === cell || cell.contains(active);
+    if (cellFocused) {
+      tied = true;
+    } else if (isEditor(active) && !secret(active)) {
+      var ids = ((cell.getAttribute('aria-owns') || '') + ' ' + (cell.getAttribute('aria-controls') || '')).trim().split(/\\s+/);
+      if (active.id && ids.indexOf(active.id) !== -1) {
+        tied = true;
+      } else {
+        var grid = cell.closest('[role="grid"], [role="treegrid"], .ag-root-wrapper, .ag-root, .ht-root-wrapper, .ht-wrapper') || cell.closest('table');
+        var selected = cell.getAttribute('aria-selected') === 'true' ||
+          /(^|\\s)(ag-cell-focus|ag-cell-inline-editing|current)(\\s|$)/.test(cell.className || '');
+        if (grid && selected && grid.contains(active) && grid.contains(cell)) {
+          var a = cell.getBoundingClientRect();
+          var b = active.getBoundingClientRect();
+          tied = !(b.right < a.left || b.left > a.right || b.bottom < a.top || b.top > a.bottom);
+        }
+      }
+    }
+    editorOpen = tied && editorShown(active);
+  }
+  // A control that was already in the cell is not a grid editor opened for
+  // this edit. Enter on it can submit the form that owns it.
+  var permanent = !!(cell && active && cell.contains(active) &&
+    (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') &&
+    !(cell.classList && cell.classList.contains('ag-cell-inline-editing')) &&
+    !(active.closest && active.closest('.ag-cell-inline-editing, .ag-popup-editor, .handsontableInputHolder')));
+  var formOwned = !!(active && active.form);
+  var gridEditor = editorOpen && !permanent && active !== cell && active.isContentEditable !== true;
+  return Promise.resolve(JSON.stringify({
+    cellFocused: cellFocused,
+    editorOpen: editorOpen,
+    focused: tied,
+    formOwned: formOwned,
+    gridEditor: gridEditor,
+    permanent: permanent,
+    success: true,
+    tag: tag
+  }));
+})()`
+}
+
+function buildCellReadScript(expected: string): string {
+  return `(function () {
+${preamble()}
+  // hermes-cell-read
+  var el = holder.aimed;
+  if (!el) { return JSON.stringify({ success: false }); }
+  var control = el;
+  if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') {
+    var inner = el.querySelector && el.querySelector('input, textarea');
+    if (inner && !(el.classList && el.classList.contains('ag-cell-inline-editing'))) { control = inner; }
+  }
+  var secret = !!(control.closest && control.closest('[data-secret]')) ||
+    ((control.getAttribute('type') || '').toLowerCase() === 'password');
+  var value = '';
+  if (control.tagName === 'INPUT' || control.tagName === 'TEXTAREA') { value = String(control.value || ''); }
+  else { value = el.textContent || ''; }
+  var want = ${JSON.stringify(expected)};
+  return JSON.stringify({
+    match: String(value).trim() === String(want).trim(),
+    secret: secret,
+    success: true,
+    value: secret ? '' : value
+  });
+})()`
+}
+
+function buildCellNeighbourScript(remember: boolean): string {
+  return `(function () {
+${preamble()}
+  // hermes-cell-neighbours
+  var cell = holder.aimed;
+  if (!cell) { return JSON.stringify({ success: false }); }
+  var root = cell.closest('[role="grid"], [role="treegrid"], .ag-root-wrapper, .ag-root, .ht-root-wrapper, .ht-wrapper, table') || cell.parentElement;
+  var nodes = root ? root.querySelectorAll('td, th, [role="gridcell"], [role="cell"]') : [];
+  var parts = [];
+  for (var i = 0; i < nodes.length; i++) {
+    if (nodes[i] === cell || cell.contains(nodes[i])) { continue; }
+    parts.push(String(nodes[i].textContent || ''));
+  }
+  var now = parts.join('\\u0001');
+  if (${remember ? 'true' : 'false'}) {
+    holder.neighbours = now;
+    return JSON.stringify({ changed: false, success: true });
+  }
+  return JSON.stringify({ changed: holder.neighbours !== now, success: true });
 })()`
 }
 
@@ -459,25 +593,31 @@ ${preamble()}
 }
 
 /** Report what is focused and would receive keystrokes: its text length and
- *  whether it is a selection-bearing text control (real INPUT/TEXTAREA). Read
+ *  whether it is a text control (INPUT, TEXTAREA, or contenteditable). Read
  *  AFTER the click so it reflects the node the click's re-render actually left
  *  in place, not the pre-render one. Standalone (no preamble/engine) because it
- *  only reads `document.activeElement`, which is exactly who receives keys. */
+ *  only reads `document.activeElement`, which is exactly who receives keys.
+ *  Contenteditable has no selectionStart, so keying off that skipped the clear
+ *  check and typing appended. */
 function buildFieldStateScript(): string {
   return `(function () {
     try {
       var el = ${FOCUSED_ELEMENT};
       if (!el) { return JSON.stringify({ success: true, field: false, len: -1 }); }
       var value = '';
-      var hasStart = false;
+      var field = false;
       try {
-        if (el.value !== undefined) { value = String(el.value || ''); }
-        else if (el.isContentEditable) { value = el.textContent || ''; }
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          value = String(el.value || '');
+          field = true;
+        } else if (el.isContentEditable) {
+          value = el.textContent || '';
+          field = true;
+        }
       } catch (e) {}
-      try { hasStart = typeof el.selectionStart === 'number'; } catch (e) {}
       return JSON.stringify({
         success: true,
-        field: hasStart && value.length >= 0,
+        field: field,
         len: value.length
       });
     } catch (err) {
@@ -516,31 +656,33 @@ async function replaceExisting(
   //     finish mounting/rebuilding its node before we try to select that node.
   await waitMs(TYPE_RENDER_SETTLE_MS)
 
-  for (let backspaced = 0; backspaced <= TYPE_CLEAR_ATTEMPTS; backspaced++) {
+  for (let attempt = 0; attempt <= TYPE_CLEAR_ATTEMPTS; attempt++) {
+    // Select-all does not empty a field: it only highlights the value. Delete
+    // then removes that selection in one trusted key, instead of End plus one
+    // Backspace per character (the old fallback, which a real browser always
+    // took because length stays the same after select-all).
     await selectAll(input)
+    await deleteSelection(input)
 
     const state = await readField(run)
 
-    // Can't confirm the field (or it isn't a selection-bearing text control):
-    // trust select-all the way the pre-verification driver did and type.
+    // Can't confirm the field (or it isn't a text control): trust the
+    // select-all + Delete the way a person would, then type.
     if (!state.ok || !state.field) {
       break
     }
 
-    // selectAll worked — nothing is left to type over.
     if (state.len === 0) {
       break
     }
 
-    // selectAll is confirmed NOT working (its selection was lost to a re-render
-    // that reset/replaced the node, or never landed). Give up only after every
-    // deterministic clear has also failed.
-    if (backspaced === TYPE_CLEAR_ATTEMPTS) {
+    // Still holding text: the selection was lost to a re-render, or Delete
+    // did not land. Give up only after every deterministic clear has failed.
+    if (attempt === TYPE_CLEAR_ATTEMPTS) {
       return { error: TYPE_FAILED_CLEAR, typed: 0 }
     }
 
-    // (b) Clear without relying on a selection: End parks the caret at the
-    //     tail, then one Backspace per remaining character.
+    // Last resort: End + one Backspace per remaining character.
     await clearCharsBack(input, state.len)
   }
 
@@ -784,6 +926,10 @@ function stoppedType(signal: AbortSignal, typed: number, total: number): Preview
 /** Past tense of the verb the agent asked for, against what it actually hit. */
 function describeDone(action: PreviewActAction, target: string): string {
   if (action.kind === 'type') {
+    if (!(action.text ?? '')) {
+      return 'cleared ' + target
+    }
+
     return 'typed into ' + target + (action.submit ? ' and submitted' : '')
   }
 
@@ -811,8 +957,227 @@ async function focusedElsewhere(run: PreviewScriptRunner): Promise<null | string
   return focused === true ? null : String(tag || 'the page')
 }
 
-/** Click into the located field and replace what it holds. Answers only when the
- *  text did not go in. */
+type CellFocus = {
+  cellFocused: boolean
+  editorOpen: boolean
+  focused: boolean
+  formOwned: boolean
+  gridEditor: boolean
+  permanent: boolean
+  tag: string
+}
+
+async function readCellFocus(run: PreviewScriptRunner): Promise<CellFocus> {
+  const probe = await runJson(run, buildCellFocusScript())
+
+  if (probe.kind !== 'answered') {
+    return {
+      cellFocused: false,
+      editorOpen: false,
+      focused: false,
+      formOwned: false,
+      gridEditor: false,
+      permanent: false,
+      tag: 'the page'
+    }
+  }
+
+  const result = probe.result as {
+    cellFocused?: boolean
+    editorOpen?: boolean
+    focused?: boolean
+    formOwned?: boolean
+    gridEditor?: boolean
+    permanent?: boolean
+    tag?: string
+  }
+
+  return {
+    cellFocused: result.cellFocused === true,
+    editorOpen: result.editorOpen === true,
+    focused: result.focused === true,
+    formOwned: result.formOwned === true,
+    gridEditor: result.gridEditor === true,
+    permanent: result.permanent === true,
+    tag: String(result.tag || 'the page')
+  }
+}
+
+const cellOwnsFocus = (focus: CellFocus) => focus.editorOpen || focus.cellFocused || focus.focused
+
+/** Open a grid cell for editing. Select-all is allowed only after this returns
+ *  with an open editor. A focused cell alone gets F2, then double-click, then
+ *  the single-cell Delete or type-over fallback. Focus is re-checked before
+ *  every key. */
+async function activateCell(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  text: string,
+  signal?: AbortSignal
+): Promise<{ aborted?: boolean; error?: string; skipFieldEdit?: boolean; typed?: number }> {
+  let focus = await readCellFocus(run)
+
+  if (focus.editorOpen) {
+    return {}
+  }
+
+  if (!cellOwnsFocus(focus)) {
+    return { error: `grid cell is not focused (${focus.tag}); nothing typed` }
+  }
+
+  if (signal?.aborted) {
+    return { aborted: true, typed: 0 }
+  }
+
+  await pressKey(input, 'F2')
+  focus = await readCellFocus(run)
+
+  if (focus.editorOpen) {
+    return {}
+  }
+
+  if (!cellOwnsFocus(focus)) {
+    return { error: `grid cell is not focused (${focus.tag}); nothing typed` }
+  }
+
+  if (signal?.aborted) {
+    return { aborted: true, typed: 0 }
+  }
+
+  await clickAt(input, 2)
+  focus = await readCellFocus(run)
+
+  if (focus.editorOpen) {
+    return {}
+  }
+
+  if (!cellOwnsFocus(focus)) {
+    return { error: `grid cell is not focused (${focus.tag}); nothing typed` }
+  }
+
+  if (signal?.aborted) {
+    return { aborted: true, typed: 0 }
+  }
+
+  // No editor opened. Never select-all here: on a grid that chord can select
+  // every cell, and Delete would then clear them.
+  if (!text) {
+    await pressControlKey(input, 'Delete')
+
+    return { skipFieldEdit: true, typed: 0 }
+  }
+
+  return { skipFieldEdit: true, typed: await typeText(input, text, signal) }
+}
+
+async function readCellMatch(
+  run: PreviewScriptRunner,
+  expected: string
+): Promise<{ match: boolean; ok: boolean; secret: boolean; value: string }> {
+  const trip = await runJson(run, buildCellReadScript(expected))
+
+  if (trip.kind !== 'answered' || !trip.result.success) {
+    return { match: false, ok: false, secret: false, value: '' }
+  }
+
+  const result = trip.result as { match?: boolean; secret?: boolean; value?: string }
+
+  return {
+    match: result.match === true,
+    ok: true,
+    secret: result.secret === true,
+    value: String(result.value || '')
+  }
+}
+
+async function neighboursChanged(run: PreviewScriptRunner, remember: boolean): Promise<boolean> {
+  const trip = await runJson(run, buildCellNeighbourScript(remember))
+
+  return trip.kind === 'answered' && (trip.result as { changed?: boolean }).changed === true
+}
+
+/** After a cell edit, the aimed cell must hold the intended value and the
+ *  other cells in the same grid must be unchanged. */
+async function finishCellEdit(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  text: string,
+  submit: boolean
+): Promise<{ enterSent: boolean; error: string | null }> {
+  const focus = await readCellFocus(run)
+  let enterSent = false
+
+  // Enter commits a grid editor. It must not be sent to a permanent control
+  // in the cell, and it must not submit a form unless the caller asked.
+  if (focus.gridEditor && (!focus.formOwned || submit)) {
+    await pressKey(input, 'Enter')
+    enterSent = true
+  }
+
+  const read = await readCellMatch(run, text)
+
+  if (!read.ok) {
+    return { enterSent, error: 'The edit was sent, but the cell could not be read back.' }
+  }
+
+  if (!read.match) {
+    const seen = read.secret ? 'a secret value' : JSON.stringify(read.value)
+
+    return {
+      enterSent,
+      error: `The edit was sent, but the cell read back as ${seen} instead of ${JSON.stringify(text)}.`
+    }
+  }
+
+  if (await neighboursChanged(run, false)) {
+    const seen = read.secret ? 'a secret value' : JSON.stringify(read.value)
+
+    return {
+      enterSent,
+      error: `The edit was sent and the cell read back as ${seen}, but a neighbouring cell changed.`
+    }
+  }
+
+  return { enterSent, error: null }
+}
+
+async function aimTypedTarget(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  text: string,
+  cell: boolean,
+  signal?: AbortSignal
+): Promise<{ error?: PreviewActResult; skipFieldEdit: boolean; typed: number }> {
+  if (!cell) {
+    const elsewhere = await focusedElsewhere(run)
+
+    if (elsewhere) {
+      return {
+        error: { error: `target is not focused (${elsewhere}); nothing typed`, success: false },
+        skipFieldEdit: false,
+        typed: 0
+      }
+    }
+
+    return { skipFieldEdit: false, typed: 0 }
+  }
+
+  await neighboursChanged(run, true)
+  const opened = await activateCell(run, input, text, signal)
+
+  if (opened.aborted && signal) {
+    return { error: stoppedType(signal, opened.typed ?? 0, text.length), skipFieldEdit: true, typed: opened.typed ?? 0 }
+  }
+
+  if (opened.error) {
+    return { error: { error: opened.error, success: false }, skipFieldEdit: false, typed: 0 }
+  }
+
+  return { skipFieldEdit: opened.skipFieldEdit === true, typed: opened.typed ?? 0 }
+}
+
+/** Click into the located field or cell and replace what it holds. Answers
+ *  only when the text did not go in. */
 async function typeInto(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
@@ -822,10 +1187,13 @@ async function typeInto(
   halted: () => Promise<null | PreviewActResult>,
   signal?: AbortSignal
 ): Promise<null | PreviewActResult> {
-  const field = lineField(found.tag)
+  const cell = found.cell === true
+  // A cell's tag is not its editor's: a newline there is a commit key, not a
+  // line break, so cells keep the plain key path.
+  const field = cell ? undefined : lineField(found.tag)
   const text = field ? (action.text ?? '').replace(/\r\n?/g, '\n') : (action.text ?? '')
 
-  if (found.typable === false) {
+  if (found.typable === false && !cell) {
     return {
       error: `${String(found.acted || 'That').replace(/^looking at /, '')} is not a text field, so typing into it would only select the text under the pointer. Click it if it opens one, then type into that.`,
       success: false
@@ -847,20 +1215,28 @@ async function typeInto(
   }
 
   // The click is what is supposed to move DOM focus. webContents focus is
-  // not that — refuse unless the located editable is now activeElement,
-  // before select-all or any character.
-  const elsewhere = await focusedElsewhere(run)
-  halt = await halted()
+  // not that — refuse unless the located editable (or, for a grid cell, an
+  // editor tied to that cell) now holds it, before select-all or any
+  // character. aimTypedTarget makes that check, and opens the cell editor.
+  const aimed = await aimTypedTarget(run, input, text, cell, signal)
 
-  if (halt) {
-    return halt
+  if (!cell) {
+    halt = await halted()
+
+    if (halt) {
+      return halt
+    }
   }
 
-  if (elsewhere) {
-    return {
-      error: `target is not focused (${elsewhere}); nothing typed`,
-      success: false
-    }
+  if (aimed.error) {
+    return aimed.error
+  }
+
+  const skipFieldEdit = aimed.skipFieldEdit
+  const typedIntoCell = aimed.typed
+
+  if (signal?.aborted) {
+    return stoppedType(signal, typedIntoCell, text.length)
   }
 
   // Select-and-replace the field's existing value. This is the one spot that
@@ -870,7 +1246,7 @@ async function typeInto(
   // typing over — never append to stale content. If real keystrokes cannot
   // clear a masked field at all (money/date/number masks keep refilling it),
   // fall back to setting the value directly through the DOM.
-  const outcome = await setFocusedField(run, input, text, signal, field)
+  const outcome = skipFieldEdit ? { typed: typedIntoCell } : await setFocusedField(run, input, text, signal, field)
 
   if (outcome.error) {
     return { error: outcome.error, success: false }
@@ -880,7 +1256,19 @@ async function typeInto(
     return stoppedType(signal, outcome.typed, text.length)
   }
 
-  if (action.submit) {
+  let enterSent = false
+
+  if (cell) {
+    const finished = await finishCellEdit(run, input, text, action.submit === true)
+
+    if (finished.error) {
+      return { error: finished.error, success: false }
+    }
+
+    enterSent = finished.enterSent
+  }
+
+  if (action.submit && !enterSent) {
     await pressKey(input, 'Enter')
   }
 

@@ -416,6 +416,72 @@ export function actInPageCore(
     return { clientX: own.x, clientY: own.y }
   }
 
+  const isCell = (node: Element) => {
+    const role = (node.getAttribute('role') || '').toLowerCase()
+
+    return role === 'gridcell' || role === 'cell' || node.tagName === 'TD' || node.tagName === 'TH'
+  }
+
+  /** Scripted type for panes with no real input channel. Nested so the
+   *  injectable core stays under its complexity cap. */
+  const typeInto = (node: HTMLElement, typed: PreviewActAction): PreviewActResult => {
+    const text = typed.text ?? ''
+    const name = describe(node)
+    let acted = 'typed into ' + name
+    const editable = node.isContentEditable || (node.getAttribute('contenteditable') ?? 'false') !== 'false'
+
+    if (editable) {
+      node.focus()
+
+      try {
+        node.ownerDocument.execCommand('selectAll', false)
+        node.ownerDocument.execCommand(text ? 'insertText' : 'delete', false, text.replace(/\r\n?/g, '\n'))
+      } catch {
+        node.textContent = text
+        const init = { data: text, inputType: 'insertText', bubbles: true, composed: true }
+        node.dispatchEvent(new InputEvent('input', init))
+      }
+    } else if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
+      node.focus()
+
+      const proto = node.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+
+      if (setter) {
+        setter.call(node, text)
+      } else {
+        ;(node as HTMLInputElement).value = text
+      }
+    } else if (node.tagName === 'SELECT') {
+      const picked = kit.dropdown.choose(node, text)
+
+      if ('error' in picked) {
+        return fail(picked.error)
+      }
+
+      acted = 'chose ' + picked.chosen + ' in ' + name
+    } else if (isCell(node)) {
+      node.focus()
+      node.textContent = text
+      acted = (text ? 'typed into ' : 'cleared ') + name
+    } else {
+      node.focus()
+
+      return fail(describe(node) + ' is not a text field.')
+    }
+
+    if (node.tagName !== 'SELECT') {
+      node.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true, composed: true }))
+      node.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+
+    if (typed.submit) {
+      submitFrom(node)
+    }
+
+    return answer({ acted: acted + (typed.submit ? ' and submitted' : ''), success: true })
+  }
+
   /** Press Enter in a control and submit the form it belongs to. */
   const submitFrom = (el: HTMLElement) => {
     // Synthetic KeyboardEvent — keyCode and which are read-only on
@@ -507,12 +573,16 @@ export function actInPageCore(
       acted: 'looking at ' + describe(el),
       // Reported, not refused: a key press needs no pointer.
       blocked: spot.blocked,
+      cell: isCell(el),
       point: { x: spot.x, y: spot.y },
       success: true,
       tag,
       // Real typing starts with a select-all to clear the field. On anything
       // that is not a field that gesture selects the paragraph under it
       // instead, which is how the agent ended up highlighting whole pages.
+      // Grid cells are not typable until activated, but `type` may still
+      // target them: the driver clicks, then edits only while focus is tied
+      // to that cell.
       typable: tag === 'TEXTAREA' || tag === 'INPUT' || el.isContentEditable === true
     })
   }
@@ -564,73 +634,7 @@ export function actInPageCore(
   }
 
   if (action.kind === 'type') {
-    const text = action.text ?? ''
-    const name = describe(el)
-    let acted = 'typed into ' + name
-
-    const editable = el.isContentEditable || (el.getAttribute('contenteditable') ?? 'false') !== 'false'
-
-    // Each branch focuses for itself: a dropdown first settles what may be said
-    // about it, since the page can react to the focus.
-    if (editable) {
-      el.focus()
-
-      // contenteditable rich-text editors (Lexical, ProseMirror, Draft —
-      // used by DeepSeek, ChatZhipu, Kimi) ignore plain DOM writes because
-      // their internal model never sees a `beforeinput`/`insertText`
-      // composition.  Use document.execCommand('insertText') which fires the
-      // real editing pipeline the frameworks subscribe to (#98048).
-      // ExecCommand is still supported in Chromium webviews (Electron ≥ 33).
-      try {
-        el.ownerDocument.execCommand('insertText', false, text.replace(/\r\n?/g, '\n'))
-      } catch {
-        // Fallback: direct textContent write + explicit InputEvent for
-        // environments where execCommand fails (about:blank, some sandboxed
-        // pages).
-        el.textContent = text
-        const init = { data: text, inputType: 'insertText', bubbles: true, composed: true }
-        el.dispatchEvent(new InputEvent('input', init))
-      }
-    } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      el.focus()
-
-      // Assign through the prototype's setter: React (and anything else that
-      // tracks the DOM value) shadows `value` with its own accessor and ignores
-      // an input event whose value it thinks it already wrote, so a plain
-      // `el.value = …` types into a field that snaps back on the next render.
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-
-      if (setter) {
-        setter.call(el, text)
-      } else {
-        ;(el as HTMLInputElement).value = text
-      }
-    } else if (el.tagName === 'SELECT') {
-      const picked = kit.dropdown.choose(el, text)
-
-      if ('error' in picked) {
-        return fail(picked.error)
-      }
-
-      acted = 'chose ' + picked.chosen + ' in ' + name
-    } else {
-      el.focus()
-
-      return fail(describe(el) + ' is not a text field.')
-    }
-
-    // A dropdown has already told the page, and only if the choice moved.
-    if (el.tagName !== 'SELECT') {
-      el.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true, composed: true }))
-      el.dispatchEvent(new Event('change', { bubbles: true }))
-    }
-
-    if (action.submit) {
-      submitFrom(el)
-    }
-
-    return answer({ acted: acted + (action.submit ? ' and submitted' : ''), success: true })
+    return typeInto(el, action)
   }
 
   if (action.kind === 'press') {

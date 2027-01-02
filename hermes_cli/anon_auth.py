@@ -482,10 +482,13 @@ def apply_exchange_to_state(state: dict[str, Any], exchanged: dict[str, Any]) ->
     claims = _decode_jwt_claims(access_token)
     now = datetime.now(UTC)
     deadline = _nous_jwt_deadline(claims, now.isoformat())
-    if deadline is not None:
-        expires_at = datetime.fromtimestamp(deadline, tz=UTC)
-    else:
-        expires_at = now + timedelta(seconds=int(exchanged.get("expires_in") or 900))
+    try:
+        if deadline is not None:
+            expires_at = datetime.fromtimestamp(deadline, tz=UTC)
+        else:
+            expires_at = now + timedelta(seconds=int(exchanged.get("expires_in") or 900))
+    except (TypeError, ValueError, OverflowError, OSError):
+        expires_at = now + timedelta(seconds=900)
     if is_connectors_only(access_token):
         state["connectors_token"] = {"access_token": access_token, "expires_at": expires_at.isoformat()}
         return

@@ -7,6 +7,7 @@ import io
 import json
 import socket
 import threading
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -603,3 +604,61 @@ def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) ->
         mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
         with pytest.raises(Exception):
             asyncio.run(login_device("no_dev_srv", mcp_srv.url, {}))
+
+
+def test_corrupt_token_files_fail_closed_without_crashing_reads(hermes_home) -> None:
+    """Corrupt expiry bookkeeping or a non-object token file must never escape
+    ``get_tokens`` or the state-mutation helpers.
+
+    A corrupt ``expires_at`` clamps to ``expires_in=0`` (the past-due marker)
+    so the stored refresh token drives a refresh instead of the grant being
+    discarded; a corrupt ``expires_in`` still fails validation as corrupt.
+    """
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+    path = storage._tokens_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    for expires_at in ("soon", {"x": 1}, [1], float("nan"), float("inf"), 1e400):
+        path.write_text(json.dumps({"access_token": "a", "refresh_token": "r", "expires_at": expires_at}))
+        reloaded = asyncio.run(HermesTokenStorage("srv", hermes_home=hermes_home.path).get_tokens())
+        assert reloaded is not None, expires_at
+        assert reloaded.expires_in == 0, expires_at
+        assert reloaded.refresh_token == "r", expires_at
+
+    for expires_in in ("x", 1e400, float("inf")):
+        path.write_text(json.dumps({"access_token": "a", "refresh_token": "r", "expires_in": expires_in}))
+        assert asyncio.run(HermesTokenStorage("srv", hermes_home=hermes_home.path).get_tokens()) is None, expires_in
+
+    path.write_text(json.dumps({"access_token": "a", "refresh_token": "r", "expires_at": time.time() + 3600}))
+    reloaded = asyncio.run(HermesTokenStorage("srv", hermes_home=hermes_home.path).get_tokens())
+    assert reloaded is not None and 3500 < reloaded.expires_in <= 3600
+
+    from tools.mcp.auth.storage import _read_json
+
+    for raw in (b"[1]", b'"x"', b"5", b"\xff\xfe{}"):
+        path.write_bytes(raw)
+        fresh = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+        assert asyncio.run(fresh.get_tokens()) is None, raw
+        assert _read_json(path) is None, raw
+        tokens = SimpleNamespace(access_token="a", refresh_token=None)
+        fresh.stamp_issuer("https://issuer.example", tokens)
+        fresh.strip_refresh_token(tokens)
+
+    path.unlink(missing_ok=True)
+    asyncio.run(HermesTokenStorage("srv", hermes_home=hermes_home.path).set_tokens(
+        OAuthToken(access_token="a", token_type="Bearer", expires_in=10**400, refresh_token="r")))
+    assert json.loads(path.read_text())["access_token"] == "a"
+
+
+def test_device_flow_positive_seconds_rejects_corrupt_values_with_runtime_error() -> None:
+    """Server-supplied interval/expiry fields: a non-numeric value must raise the
+    intended RuntimeError, not a raw TypeError/ValueError from ``float()``."""
+    from tools.mcp.auth.flows import _positive_seconds
+
+    for bad in ("x", {"a": 1}, [1], None, 10**400):
+        with pytest.raises(RuntimeError, match="invalid interval"):
+            _positive_seconds(bad, "interval")
+    for bad in (0, -5, float("nan"), float("inf")):
+        with pytest.raises(RuntimeError, match="invalid expires_in"):
+            _positive_seconds(bad, "expires_in")
+    assert _positive_seconds("5", "interval") == 5.0

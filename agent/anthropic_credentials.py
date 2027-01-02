@@ -522,7 +522,7 @@ def read_claude_code_credentials() -> Optional[dict[str, Any]]:
     kc_valid, file_valid = is_claude_code_token_valid(kc_creds), is_claude_code_token_valid(file_creds)
     if kc_valid != file_valid:
         return kc_creds if kc_valid else file_creds
-    return kc_creds if (kc_creds.get("expiresAt", 0) or 0) >= (file_creds.get("expiresAt", 0) or 0) else file_creds
+    return kc_creds if _stored_expires_at_ms(kc_creds.get("expiresAt")) >= _stored_expires_at_ms(file_creds.get("expiresAt")) else file_creds
 
 
 def is_claude_code_token_valid(creds: dict[str, Any]) -> bool:
@@ -584,7 +584,10 @@ def _post_oauth_token(
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode())
+                parsed = json.loads(resp.read().decode())
+                if not isinstance(parsed, dict):
+                    raise ValueError(f"Anthropic token {what} response was not a JSON object")
+                return parsed
         except urllib.error.HTTPError as exc:
             error = _oauth_http_error(exc, what=what)
             logger.debug("Anthropic token %s failed at %s: %s", what, endpoint, error)
@@ -677,7 +680,7 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
                 return None  # The operator changed logins after this request selected its credential.
             current_token = current.get("accessToken", "")
             if (current_token and current_token != creds.get("accessToken", "")
-                    and (current.get("expiresAt", 0) or 0) > 0 and is_claude_code_token_valid(current)):
+                    and _stored_expires_at_ms(current.get("expiresAt")) > 0 and is_claude_code_token_valid(current)):
                 logger.debug("Adopted Claude Code's already-refreshed OAuth token")
                 return current_token
 

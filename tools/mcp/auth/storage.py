@@ -238,12 +238,16 @@ def _read_json(path: Path) -> dict | None:
     (EACCES, EIO, EMFILE) RAISES: reporting it as absent makes the SDK register a new client over
     the stored one and ask for a fresh sign-in, although the saved grant is fine."""
     try:
-        return json.loads(read_store_text(path))  # rides out a Windows reader colliding with an atomic save
+        data = json.loads(read_store_text(path))  # rides out a Windows reader colliding with an atomic save
     except FileNotFoundError:
         return None
     except ValueError as exc:  # unparseable JSON or non-UTF-8 bytes
         logger.warning("Failed to read %s: %s", path, exc)
         return None
+    if not isinstance(data, dict):
+        logger.warning("Failed to read %s: expected a JSON object, got %s", path, type(data).__name__)
+        return None
+    return data
 
 
 def _write_json(path: Path, data: dict) -> None:

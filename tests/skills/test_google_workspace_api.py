@@ -1,5 +1,6 @@
 """Tests for Google Workspace gws bridge and CLI wrapper."""
 
+import base64
 import importlib.util
 import json
 import os
@@ -7,8 +8,9 @@ import subprocess
 import sys
 import types
 from datetime import datetime, timedelta, timezone, UTC
+from email.parser import Parser
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -67,6 +69,31 @@ def _write_token(path: Path, *, token="ya29.test", expiry=None, **extra):
     if expiry is not None:
         data["expiry"] = expiry
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _draft_args(module, **overrides):
+    values = {
+        "to": "recipient@example.com",
+        "subject": "Hello",
+        "body": "Body",
+        "cc": "",
+        "from_header": "",
+        "html": False,
+        "thread_id": "",
+        "reply_to": "",
+    }
+    values.update(overrides)
+    return module.argparse.Namespace(**values)
+
+
+def _write_drafts_token(module):
+    module.TOKEN_PATH.write_text(json.dumps({
+        "mode": "drafts",
+        "scopes": [
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.drafts.create",
+        ],
+    }), encoding="utf-8")
 
 
 def test_bridge_main_injects_token_env(bridge_module, tmp_path):
@@ -131,7 +158,13 @@ def test_api_calendar_list_uses_events_list(api_module):
 
 def test_api_get_credentials_refresh_persists_authorized_user_type(api_module, monkeypatch):
     token_path = api_module.TOKEN_PATH
-    _write_token(token_path, token="ya29.old")
+    _write_token(
+        token_path,
+        token="ya29.old",
+        mode="read-only",
+        services="email",
+        requested_scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+    )
     token_path.chmod(0o644)
 
     class FakeCredentials:
@@ -179,6 +212,9 @@ def test_api_get_credentials_refresh_persists_authorized_user_type(api_module, m
     assert isinstance(creds, FakeCredentials)
     assert saved["token"] == "ya29.refreshed"
     assert saved["type"] == "authorized_user"
+    assert saved["mode"] == "read-only"
+    assert saved["services"] == "email"
+    assert saved["requested_scopes"] == ["https://www.googleapis.com/auth/gmail.readonly"]
     if os.name == "posix":
         assert token_path.stat().st_mode & 0o777 == 0o600
 
@@ -304,3 +340,137 @@ def test_docs_get_renders_tables_in_document_order(api_module, monkeypatch, caps
         "| bolt (steel) | | n1 | n2 | |\n"
         "after\n"
     )
+
+
+def test_gmail_draft_creates_only_a_draft(api_module, monkeypatch, capsys):
+    _write_drafts_token(api_module)
+    service = MagicMock()
+    service.users.return_value.drafts.return_value.create.return_value.execute.return_value = {
+        "id": "draft1",
+        "message": {"threadId": "thread1"},
+    }
+    monkeypatch.setattr(api_module, "_gws_binary", lambda: None)
+    monkeypatch.setattr(api_module, "build_service", lambda *args: service)
+
+    api_module.gmail_draft(_draft_args(api_module))
+
+    create = service.users.return_value.drafts.return_value.create
+    body = create.call_args.kwargs["body"]
+    assert "threadId" not in body["message"]
+    parsed = Parser().parsestr(base64.urlsafe_b64decode(body["message"]["raw"]).decode())
+    assert parsed["To"] == "recipient@example.com"
+    assert parsed["Subject"] == "Hello"
+    service.users.return_value.messages.return_value.send.assert_not_called()
+    service.users.return_value.drafts.return_value.send.assert_not_called()
+    assert json.loads(capsys.readouterr().out)["status"] == "draft_created"
+
+
+def test_gmail_reply_draft_preserves_thread_and_headers(api_module, monkeypatch):
+    _write_drafts_token(api_module)
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "id": "msg1",
+        "threadId": "thread1",
+        "payload": {"headers": [
+            {"name": "From", "value": "sender@example.com"},
+            {"name": "Subject", "value": "Original"},
+            {"name": "Message-ID", "value": "<original@example.com>"},
+            {"name": "References", "value": "<older@example.com>"},
+        ]},
+    }
+    service.users.return_value.drafts.return_value.create.return_value.execute.return_value = {
+        "id": "draft-reply",
+        "message": {"threadId": "thread1"},
+    }
+    monkeypatch.setattr(api_module, "_gws_binary", lambda: None)
+    monkeypatch.setattr(api_module, "build_service", lambda *args: service)
+
+    api_module.gmail_draft(_draft_args(
+        api_module,
+        to="",
+        subject="",
+        body="Reply",
+        reply_to="msg1",
+    ))
+
+    get_call = service.users.return_value.messages.return_value.get
+    assert "References" in get_call.call_args.kwargs["metadataHeaders"]
+    body = service.users.return_value.drafts.return_value.create.call_args.kwargs["body"]
+    assert body["message"]["threadId"] == "thread1"
+    parsed = Parser().parsestr(base64.urlsafe_b64decode(body["message"]["raw"]).decode())
+    assert parsed["To"] == "sender@example.com"
+    assert parsed["Subject"] == "Re: Original"
+    assert parsed["In-Reply-To"] == "<original@example.com>"
+    assert "<older@example.com>" in parsed["References"]
+    assert "<original@example.com>" in parsed["References"]
+
+
+def test_gmail_draft_uses_gws_drafts_create(api_module, monkeypatch):
+    _write_drafts_token(api_module)
+    captured = {}
+
+    def fake_run(parts, params=None, body=None):
+        captured.update(parts=parts, params=params, body=body)
+        return {"id": "draft-gws", "message": {"threadId": "thread-gws"}}
+
+    monkeypatch.setattr(api_module, "_gws_binary", lambda: "/usr/bin/gws")
+    monkeypatch.setattr(api_module, "_run_gws", fake_run)
+
+    api_module.gmail_draft(_draft_args(api_module, thread_id="thread-gws"))
+
+    assert captured["parts"] == ["gmail", "users", "drafts", "create"]
+    assert captured["body"]["message"]["threadId"] == "thread-gws"
+
+
+@pytest.mark.parametrize("operation", ["send", "reply", "modify"])
+def test_drafts_mode_blocks_writes_before_backend(api_module, monkeypatch, capsys, operation):
+    _write_drafts_token(api_module)
+    run_gws = Mock()
+    build_service = Mock()
+    monkeypatch.setattr(api_module, "_run_gws", run_gws)
+    monkeypatch.setattr(api_module, "build_service", build_service)
+
+    with pytest.raises(SystemExit):
+        getattr(api_module, f"gmail_{operation}")(api_module.argparse.Namespace())
+
+    run_gws.assert_not_called()
+    build_service.assert_not_called()
+    assert "authorized for drafts mode" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra_scope", [
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/calendar",
+])
+def test_drafts_mode_rejects_broader_token(api_module, monkeypatch, extra_scope):
+    api_module.TOKEN_PATH.write_text(json.dumps({
+        "mode": "drafts",
+        "scopes": [
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.drafts.create",
+            extra_scope,
+        ],
+    }), encoding="utf-8")
+    build_service = Mock()
+    monkeypatch.setattr(api_module, "build_service", build_service)
+
+    with pytest.raises(SystemExit):
+        api_module.gmail_draft(_draft_args(api_module))
+
+    build_service.assert_not_called()
+
+
+@pytest.mark.parametrize("parts", [
+    ["gmail", "users", "messages", "send"],
+    ["gmail", "users", "drafts", "send"],
+])
+def test_gws_backend_also_blocks_send_paths(api_module, monkeypatch, parts):
+    _write_drafts_token(api_module)
+    run = Mock()
+    monkeypatch.setattr(api_module.subprocess, "run", run)
+    monkeypatch.setattr(api_module, "_gws_binary", lambda: "/usr/bin/gws")
+
+    with pytest.raises(SystemExit):
+        api_module._run_gws(parts)
+
+    run.assert_not_called()

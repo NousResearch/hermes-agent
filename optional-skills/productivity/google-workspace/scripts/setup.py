@@ -13,6 +13,8 @@ Commands:
   setup.py --install-deps                   # Install Python dependencies only
 
   --services email,calendar   with --auth-url: ask for these only; with --check: require them
+  --mode read-only            request only .readonly scopes for those services
+  --mode drafts               allow Gmail draft creation, but not send/modify
   --format json               one JSON document on stdout, whatever the outcome
 
 Agent workflow:
@@ -66,6 +68,50 @@ SERVICE_SCOPES = {
 SERVICE_SCOPES["email"] = SERVICE_SCOPES["gmail"]
 SCOPES = list(dict.fromkeys(scope for scopes in SERVICE_SCOPES.values() for scope in scopes))
 SERVICE_SCOPES["all"] = SCOPES
+FULL_SCOPES = list(SCOPES)
+
+# Read-only variants for every service.  Keeping these as a separate map lets
+# --mode compose with --services instead of replacing the service selection.
+READ_ONLY_SERVICE_SCOPES = {
+    "gmail": [_SCOPE + "gmail.readonly"],
+    "calendar": [_SCOPE + "calendar.readonly"],
+    "drive": [_SCOPE + "drive.readonly"],
+    "contacts": [_SCOPE + "contacts.readonly"],
+    "sheets": [_SCOPE + "spreadsheets.readonly"],
+    "docs": [_SCOPE + "documents.readonly"],
+}
+READ_ONLY_SERVICE_SCOPES["email"] = READ_ONLY_SERVICE_SCOPES["gmail"]
+READ_ONLY_SERVICE_SCOPES["all"] = list(
+    dict.fromkeys(scope for scopes in READ_ONLY_SERVICE_SCOPES.values() for scope in scopes)
+)
+READ_ONLY_SCOPES = list(READ_ONLY_SERVICE_SCOPES["all"])
+
+# Draft mode keeps every non-Gmail service read-only and adds only the
+# draft-creation capability to Gmail.  It deliberately excludes compose,
+# modify, send, and the broader drafts scope.
+DRAFTS_SERVICE_SCOPES = {
+    "gmail": [_SCOPE + "gmail.readonly", _SCOPE + "gmail.drafts.create"],
+    "calendar": [_SCOPE + "calendar.readonly"],
+    "drive": [_SCOPE + "drive.readonly"],
+    "contacts": [_SCOPE + "contacts.readonly"],
+    "sheets": [_SCOPE + "spreadsheets.readonly"],
+    "docs": [_SCOPE + "documents.readonly"],
+}
+DRAFTS_SERVICE_SCOPES["email"] = DRAFTS_SERVICE_SCOPES["gmail"]
+DRAFTS_SERVICE_SCOPES["all"] = list(
+    dict.fromkeys(scope for scopes in DRAFTS_SERVICE_SCOPES.values() for scope in scopes)
+)
+DRAFTS_SCOPES = list(DRAFTS_SERVICE_SCOPES["all"])
+MODE_SCOPES = {
+    "full": FULL_SCOPES,
+    "read-only": READ_ONLY_SCOPES,
+    "drafts": DRAFTS_SCOPES,
+}
+MODE_SERVICE_SCOPES = {
+    "full": SERVICE_SCOPES,
+    "read-only": READ_ONLY_SERVICE_SCOPES,
+    "drafts": DRAFTS_SERVICE_SCOPES,
+}
 
 # Fields --format json adds to its status and message.
 _JSON_FIELDS: dict = {}
@@ -83,6 +129,15 @@ def _normalize_authorized_user_payload(payload: dict) -> dict:
     return normalized
 
 
+def _preserve_token_metadata(existing: dict, refreshed: dict) -> dict:
+    """Keep setup metadata that google-auth does not serialize on refresh."""
+    merged = dict(refreshed)
+    for key in ("mode", "services", "requested_scopes"):
+        if key in existing and key not in merged:
+            merged[key] = existing[key]
+    return merged
+
+
 def _load_token_payload(path: Path = TOKEN_PATH) -> dict:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -90,13 +145,16 @@ def _load_token_payload(path: Path = TOKEN_PATH) -> dict:
         return {}
 
 
-def _service_scopes(services: str) -> list[str]:
-    """Scopes of a comma-separated ``--services`` list."""
+def _service_scopes(services: str, mode: str = "full") -> list[str]:
+    """Scopes of a comma-separated ``--services`` list in the selected mode."""
+    if mode not in MODE_SERVICE_SCOPES:
+        raise ValueError(f"Unknown scope mode: {mode}")
+    scope_map = MODE_SERVICE_SCOPES[mode]
     names = [name.strip().lower() for name in services.split(",") if name.strip()]
-    if not names or any(name not in SERVICE_SCOPES for name in names):
-        print(f"ERROR: --services {services!r}: choose from {', '.join(SERVICE_SCOPES)}")
+    if not names or any(name not in scope_map for name in names):
+        print(f"ERROR: --services {services!r}: choose from {', '.join(scope_map)}")
         sys.exit(2)
-    return list(dict.fromkeys(scope for name in names for scope in SERVICE_SCOPES[name]))
+    return list(dict.fromkeys(scope for name in names for scope in scope_map[name]))
 
 
 def _payload_scopes(payload: dict) -> list[str]:
@@ -147,23 +205,52 @@ def _ensure_deps():
         sys.exit(1)
 
 
-def check_auth_live():
-    """Check auth with a real API call to detect disabled_client/account issues."""
+def check_auth_live(required: list[str] | None = None, mode: str = "full"):
+    """Check auth and probe a service that the token actually grants."""
     # quiet=True suppresses the "AUTHENTICATED" print from check_auth so the
     # final status line reflects the live-call outcome (OK or FAILED).
-    if not check_auth(quiet=True):
+    if not check_auth(quiet=True, required=required, mode=mode):
         return False
-    granted = _payload_scopes(_load_token_payload(TOKEN_PATH))
-    if granted and _SCOPE + "calendar" not in granted:
-        print("LIVE_CHECK_FAILED: this check reads Calendar, which this login does not include. Use --check.")
+    granted = set(_payload_scopes(_load_token_payload(TOKEN_PATH)))
+    gmail_read_scopes = {
+        _SCOPE + "gmail.readonly",
+        _SCOPE + "gmail.metadata",
+        _SCOPE + "gmail.messages.readonly",
+        _SCOPE + "gmail.modify",
+        _SCOPE + "gmail.compose",
+        "https://mail.google.com/",
+    }
+    if not granted:
+        # Legacy tokens may not record scopes; retain the old Calendar probe.
+        probe = "calendar"
+    elif granted & gmail_read_scopes:
+        probe = "gmail"
+    elif granted & {_SCOPE + "calendar", _SCOPE + "calendar.readonly"}:
+        probe = "calendar"
+    elif granted & {_SCOPE + "drive", _SCOPE + "drive.readonly"}:
+        probe = "drive"
+    elif granted & {_SCOPE + "contacts", _SCOPE + "contacts.readonly"}:
+        probe = "contacts"
+    else:
+        print("LIVE_CHECK_FAILED: no supported read probe for the granted services. Use --check.")
         return False
     try:
         from googleapiclient.discovery import build
         from google.oauth2.credentials import Credentials
         creds = Credentials.from_authorized_user_file(str(TOKEN_PATH))
-        service = build("calendar", "v3", credentials=creds)
-        service.calendarList().list(maxResults=1).execute()
-        print("LIVE_CHECK_OK: Real API call succeeded.")
+        if probe == "gmail":
+            service = build("gmail", "v1", credentials=creds)
+            service.users().labels().list(userId="me").execute()
+        elif probe == "calendar":
+            service = build("calendar", "v3", credentials=creds)
+            service.calendarList().list(maxResults=1).execute()
+        elif probe == "drive":
+            service = build("drive", "v3", credentials=creds)
+            service.files().list(pageSize=1).execute()
+        else:
+            service = build("people", "v1", credentials=creds)
+            service.people().connections().list(resourceName="people/me", pageSize=1).execute()
+        print(f"LIVE_CHECK_OK: Real {probe} API call succeeded.")
         return True
     except Exception as e:
         err_str = str(e).lower()
@@ -184,8 +271,10 @@ def _report_ungranted(missing_scopes: list[str]) -> bool:
     return False
 
 
-def check_auth(quiet: bool = False, required: list[str] | None = None):
+def check_auth(quiet: bool = False, required: list[str] | None = None, mode: str = "full"):
     """Check if stored credentials are valid, and hold every *required* scope. Prints status, exits 0 or 1."""
+    if mode not in MODE_SCOPES:
+        raise ValueError(f"Unknown scope mode: {mode}")
     if not TOKEN_PATH.exists():
         print(f"NOT_AUTHENTICATED: No token at {TOKEN_PATH}")
         return False
@@ -205,6 +294,9 @@ def check_auth(quiet: bool = False, required: list[str] | None = None):
         return False
 
     payload = _load_token_payload(TOKEN_PATH)
+    if required is None and mode in {"read-only", "drafts"}:
+        recorded = payload.get("requested_scopes")
+        required = recorded if isinstance(recorded, list) and recorded else _service_scopes("all", mode=mode)
     if creds.valid:
         missing_scopes = _missing_scopes_from_payload(payload, required)
         if required and missing_scopes:
@@ -220,9 +312,10 @@ def check_auth(quiet: bool = False, required: list[str] | None = None):
     if creds.expired and creds.refresh_token:
         try:
             creds.refresh(Request())
+            refreshed_payload = _normalize_authorized_user_payload(json.loads(creds.to_json()))
             write_private_json(
                 TOKEN_PATH,
-                _normalize_authorized_user_payload(json.loads(creds.to_json())),
+                _preserve_token_metadata(payload, refreshed_payload),
             )
             missing_scopes = _missing_scopes_from_payload(_load_token_payload(TOKEN_PATH), required)
             if required and missing_scopes:
@@ -278,7 +371,14 @@ def store_client_secret(path: str):
     print(f"OK: Client secret saved to {CLIENT_SECRET_PATH}")
 
 
-def _save_pending_auth(*, state: str, code_verifier: str, scopes: list[str] | None = None):
+def _save_pending_auth(
+    *,
+    state: str,
+    code_verifier: str,
+    scopes: list[str] | None = None,
+    mode: str = "full",
+    services: str | None = None,
+):
     """Persist the OAuth session bits needed for a later token exchange."""
     write_private_json(
         PENDING_AUTH_PATH,
@@ -287,6 +387,8 @@ def _save_pending_auth(*, state: str, code_verifier: str, scopes: list[str] | No
             "code_verifier": code_verifier,
             "redirect_uri": REDIRECT_URI,
             "scopes": scopes,
+            "mode": mode,
+            "services": services,
         },
     )
 
@@ -336,10 +438,21 @@ def _saved_scopes() -> list[str]:
     return (_payload_scopes(payload) or SCOPES) if payload else []
 
 
-def get_auth_url(scopes: list[str] | None = None):
-    """Print the OAuth authorization URL. User visits this in a browser.
+def get_auth_url(
+    scopes: list[str] | None = None,
+    mode: str = "full",
+    *,
+    _merge_saved: bool = True,
+    services: str | None = None,
+):
+    """Print the OAuth authorization URL for the selected service/mode set.
 
-    The new login replaces the saved one, so it also asks for everything that one already holds."""
+    Full mode retains the existing behavior of asking for saved scopes too.
+    Read-only and drafts modes never inherit a broader saved grant: a
+    downgrade requires ``--revoke`` first, or a separate token/profile.
+    """
+    if mode not in MODE_SCOPES:
+        raise ValueError(f"Unknown scope mode: {mode}")
     if not CLIENT_SECRET_PATH.exists():
         print("ERROR: No client secret stored. Run --client-secret first.")
         sys.exit(1)
@@ -347,10 +460,28 @@ def get_auth_url(scopes: list[str] | None = None):
     _ensure_deps()
     from google_auth_oauthlib.flow import Flow
 
-    scopes = list(dict.fromkeys([*(scopes or SCOPES), *_saved_scopes()]))
+    requested = list(scopes) if scopes else _service_scopes("all", mode=mode)
+    if mode != "full":
+        allowed_scopes = MODE_SCOPES[mode]
+        unsafe_requested = [scope for scope in requested if scope not in allowed_scopes]
+        if unsafe_requested:
+            print(f"ERROR: {mode} mode cannot request scopes outside that mode. Use --services with --mode {mode}.")
+            sys.exit(2)
+    if _merge_saved:
+        saved = _saved_scopes()
+        if mode != "full":
+            unsafe_saved = [scope for scope in saved if scope not in MODE_SCOPES[mode]]
+            if unsafe_saved:
+                print(
+                    f"ERROR: The saved login includes scopes outside {mode} mode. "
+                    "Run --revoke first, then retry; otherwise the new consent could retain broader access."
+                )
+                sys.exit(2)
+        requested = list(dict.fromkeys([*requested, *saved]))
+
     flow = Flow.from_client_secrets_file(
         str(CLIENT_SECRET_PATH),
-        scopes=scopes,
+        scopes=requested,
         redirect_uri=REDIRECT_URI,
         autogenerate_code_verifier=True,
     )
@@ -358,7 +489,13 @@ def get_auth_url(scopes: list[str] | None = None):
         access_type="offline",
         prompt="consent",
     )
-    _save_pending_auth(state=state, code_verifier=flow.code_verifier, scopes=scopes)
+    _save_pending_auth(
+        state=state,
+        code_verifier=flow.code_verifier,
+        scopes=requested,
+        mode=mode,
+        services=services,
+    )
     LAST_AUTH_URL_PATH.write_text(auth_url + "\n", encoding="utf-8")
     _JSON_FIELDS["auth_url"] = auth_url
     # Print just the URL so the agent can extract it cleanly
@@ -368,18 +505,28 @@ def get_auth_url(scopes: list[str] | None = None):
 def _refuse_with_fresh_url(pending_auth: dict, reason: str):
     """This code can never work: offer a new link for the same request, so one retry is enough."""
     print(f"ERROR: {reason} Send the user this new link:")
-    get_auth_url(pending_auth.get("scopes"))
+    get_auth_url(
+        pending_auth.get("scopes"),
+        mode=pending_auth.get("mode", "full"),
+        _merge_saved=False,
+        services=pending_auth.get("services"),
+    )
     _JSON_FIELDS["fresh_auth_url"] = _JSON_FIELDS.pop("auth_url")
     sys.exit(1)
 
 
-def exchange_auth_code(code: str):
+def exchange_auth_code(code: str, mode: str | None = None):
     """Exchange the authorization code for a token and save it."""
     if not CLIENT_SECRET_PATH.exists():
         print("ERROR: No client secret stored. Run --client-secret first.")
         sys.exit(1)
 
     pending_auth = _load_pending_auth()
+    pending_mode = pending_auth.get("mode") or "full"
+    if mode is not None and mode != pending_mode:
+        print(f"ERROR: --mode {mode} does not match the pending {pending_mode} authorization.")
+        sys.exit(2)
+    mode = pending_mode
     raw_callback = code
     code, returned_state = _extract_code_and_state(code)
     if returned_state and returned_state != pending_auth["state"]:
@@ -390,7 +537,7 @@ def exchange_auth_code(code: str):
     from urllib.parse import parse_qs, urlparse
 
     # Extract granted scopes from the callback URL if the user pasted the full redirect URL.
-    requested = pending_auth.get("scopes") or SCOPES
+    requested = pending_auth.get("scopes") or _service_scopes("all", mode=mode)
     granted_scopes = list(requested)
     if isinstance(raw_callback, str) and raw_callback.startswith("http"):
         params = parse_qs(urlparse(raw_callback).query)
@@ -432,6 +579,23 @@ def exchange_auth_code(code: str):
         # granted_scopes was extracted from the callback URL
         token_payload["scopes"] = granted_scopes
 
+    if mode in {"read-only", "drafts"}:
+        allowed_scopes = MODE_SCOPES[mode]
+        unsafe_granted = [
+            scope for scope in _payload_scopes(token_payload) if scope not in allowed_scopes
+        ]
+        if unsafe_granted:
+            print(
+                f"ERROR: Google returned scopes outside {mode} mode. "
+                "The existing token was not replaced; run --revoke and retry with a clean authorization."
+            )
+            sys.exit(1)
+
+    token_payload["mode"] = mode
+    token_payload["requested_scopes"] = list(requested)
+    if pending_auth.get("services") is not None:
+        token_payload["services"] = pending_auth["services"]
+
     missing_scopes = _missing_scopes_from_payload(token_payload, requested)
     if missing_scopes:
         print(f"WARNING: Token missing some Google Workspace scopes: {', '.join(missing_scopes)}")
@@ -454,7 +618,7 @@ def revoke():
     from google.auth.transport.requests import Request
 
     try:
-        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
+        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH))
         if creds.expired and creds.refresh_token:
             creds.refresh(Request())
 
@@ -487,11 +651,13 @@ def main():
     group.add_argument("--revoke", action="store_true", help="Revoke and delete stored token")
     group.add_argument("--install-deps", action="store_true", help="Install Python dependencies")
     parser.add_argument("--services", metavar="LIST",
-                        help=f"With --auth-url or --check: comma-separated from {', '.join(SERVICE_SCOPES)}")
+                        help=f"With --auth-url, --check, or --check-live: comma-separated from {', '.join(SERVICE_SCOPES)}")
+    parser.add_argument("--mode", choices=["full", "read-only", "drafts"], default=None,
+                        help="OAuth access mode; drafts allows draft creation without send/modify scopes")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
     args = parser.parse_args()
-    if args.services is not None and not (args.auth_url or args.check):
-        parser.error("--services works with --auth-url and --check only")
+    if args.services is not None and not (args.auth_url or args.check or args.check_live):
+        parser.error("--services works with --auth-url, --check, and --check-live only")
     if args.format == "text":
         return _run(args)
 
@@ -506,17 +672,19 @@ def main():
 
 
 def _run(args):
-    scopes = _service_scopes(args.services) if args.services is not None else None
+    mode = args.mode or "full"
+    scopes = _service_scopes(args.services, mode=mode) if args.services is not None else None
+    required = scopes
     if args.check:
-        sys.exit(0 if check_auth(required=scopes) else 1)
+        sys.exit(0 if check_auth(required=required, mode=mode) else 1)
     if getattr(args, "check_live", False):
-        sys.exit(0 if check_auth_live() else 1)
+        sys.exit(0 if check_auth_live(required=required, mode=mode) else 1)
     elif args.client_secret:
         store_client_secret(args.client_secret)
     elif args.auth_url:
-        get_auth_url(scopes)
+        get_auth_url(scopes, mode=mode, services=args.services)
     elif args.auth_code:
-        exchange_auth_code(args.auth_code)
+        exchange_auth_code(args.auth_code, mode=args.mode)
     elif args.revoke:
         revoke()
     elif args.install_deps:

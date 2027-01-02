@@ -10,6 +10,8 @@ Usage:
   python google_api.py gmail get MESSAGE_ID
   python google_api.py gmail send --to user@example.com --subject "Hi" --body "Hello"
   python google_api.py gmail reply MESSAGE_ID --body "Thanks"
+  python google_api.py gmail draft --to user@example.com --subject "Hi" --body "Hello"
+  python google_api.py gmail draft --reply-to MESSAGE_ID --body "Thanks"
   python google_api.py calendar list [--from DATE] [--to DATE] [--calendar primary]
   python google_api.py calendar create --summary "Meeting" --start DATETIME --end DATETIME
   python google_api.py drive search "budget report" [--max 10]
@@ -54,12 +56,46 @@ SCOPES = [
     "https://www.googleapis.com/auth/documents",
 ]
 
+_GMAIL_SCOPE = "https://www.googleapis.com/auth/"
+DRAFT_CREATE_SCOPE = _GMAIL_SCOPE + "gmail.drafts.create"
+# A clean read-only/drafts token may contain only these read scopes, plus
+# gmail.drafts.create in drafts mode.  Anything else fails closed.
+READ_ONLY_ALLOWED_SCOPES = {
+    _GMAIL_SCOPE + "gmail.readonly",
+    _GMAIL_SCOPE + "gmail.metadata",
+    _GMAIL_SCOPE + "gmail.messages.readonly",
+    _GMAIL_SCOPE + "gmail.drafts.readonly",
+    _GMAIL_SCOPE + "gmail.labels.readonly",
+    _GMAIL_SCOPE + "calendar.readonly",
+    _GMAIL_SCOPE + "drive.readonly",
+    _GMAIL_SCOPE + "contacts.readonly",
+    _GMAIL_SCOPE + "spreadsheets.readonly",
+    _GMAIL_SCOPE + "documents.readonly",
+}
+DRAFTS_ALLOWED_SCOPES = READ_ONLY_ALLOWED_SCOPES | {DRAFT_CREATE_SCOPE}
+
 
 def _normalize_authorized_user_payload(payload: dict) -> dict:
     normalized = dict(payload)
     if not normalized.get("type"):
         normalized["type"] = "authorized_user"
     return normalized
+
+
+def _load_token_payload() -> dict:
+    try:
+        return json.loads(TOKEN_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+
+
+def _preserve_token_metadata(existing: dict, refreshed: dict) -> dict:
+    """Keep setup metadata that google-auth does not serialize on refresh."""
+    merged = dict(refreshed)
+    for key in ("mode", "services", "requested_scopes"):
+        if key in existing and key not in merged:
+            merged[key] = existing[key]
+    return merged
 
 
 def _ensure_authenticated():
@@ -69,15 +105,53 @@ def _ensure_authenticated():
         sys.exit(1)
 
 
+def _token_scopes() -> list[str]:
+    data = _load_token_payload()
+    raw = data.get("scopes") or data.get("scope") or []
+    if isinstance(raw, str):
+        return raw.split()
+    if isinstance(raw, list):
+        return [scope for scope in raw if isinstance(scope, str) and scope]
+    return []
+
+
 def _stored_token_scopes() -> list[str]:
-    try:
-        data = json.loads(TOKEN_PATH.read_text(encoding="utf-8-sig"))
-    except Exception:
-        return list(SCOPES)
-    scopes = data.get("scopes")
-    if isinstance(scopes, list) and scopes:
-        return scopes
-    return list(SCOPES)
+    return _token_scopes() or list(SCOPES)
+
+
+def _token_mode() -> str:
+    data = _load_token_payload()
+    scopes = set(_token_scopes())
+    # A narrow token is drafts-only even if an older token file lacks the new
+    # mode field or carries stale metadata.
+    if DRAFT_CREATE_SCOPE in scopes and not (scopes - DRAFTS_ALLOWED_SCOPES):
+        return "drafts"
+    mode = data.get("mode")
+    return mode if mode in {"full", "read-only", "drafts"} else "full"
+
+
+def _require_gmail_mode(allowed: set[str]) -> None:
+    """Refuse a Gmail operation before either API backend can be called."""
+    mode = _token_mode()
+    if mode not in allowed:
+        print(
+            f"ERROR: this account is authorized for {mode} mode; "
+            "the requested Gmail operation was not performed.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if mode in {"read-only", "drafts"}:
+        allowed_scopes = (
+            READ_ONLY_ALLOWED_SCOPES if mode == "read-only" else DRAFTS_ALLOWED_SCOPES
+        )
+        broader = set(_token_scopes()) - allowed_scopes
+        if broader:
+            print(
+                "ERROR: the token contains scopes outside this mode; "
+                "revoke and reauthorize with a clean grant. The operation was not performed.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
 
 def _gws_binary() -> str | None:
@@ -94,6 +168,15 @@ def _gws_env() -> dict[str, str]:
 
 
 def _run_gws(parts: list[str], *, params: dict | None = None, body: dict | None = None):
+    if tuple(parts[:4]) in {
+        ("gmail", "users", "messages", "send"),
+        ("gmail", "users", "messages", "modify"),
+        ("gmail", "users", "drafts", "send"),
+        ("gmail", "users", "drafts", "update"),
+        ("gmail", "users", "drafts", "delete"),
+    }:
+        _require_gmail_mode({"full"})
+
     binary = _gws_binary()
     if not binary:
         raise RuntimeError("gws not installed")
@@ -269,12 +352,14 @@ def get_credentials():
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
 
+    existing_payload = _load_token_payload()
     creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), _stored_token_scopes())
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
+        refreshed_payload = _normalize_authorized_user_payload(json.loads(creds.to_json()))
         write_private_json(
             TOKEN_PATH,
-            _normalize_authorized_user_payload(json.loads(creds.to_json())),
+            _preserve_token_metadata(existing_payload, refreshed_payload),
         )
     if not creds.valid:
         print("Token is invalid. Re-run setup.", file=sys.stderr)
@@ -395,6 +480,7 @@ def gmail_get(args):
 
 
 def gmail_send(args):
+    _require_gmail_mode({"full"})
     if _gws_binary():
         message = MIMEText(args.body, "html" if args.html else "plain")
         message["To"] = args.to
@@ -438,6 +524,7 @@ def gmail_send(args):
 
 
 def gmail_reply(args):
+    _require_gmail_mode({"full"})
     if _gws_binary():
         original = _run_gws(
             ["gmail", "users", "messages", "get"],
@@ -500,6 +587,87 @@ def gmail_reply(args):
 
 
 
+def gmail_draft(args):
+    _require_gmail_mode({"full", "drafts"})
+    service = None
+    original = None
+    thread_id = args.thread_id
+    to = args.to
+    subject = args.subject
+
+    if args.reply_to:
+        metadata_headers = ["From", "Subject", "Message-ID", "References"]
+        if _gws_binary():
+            original = _run_gws(
+                ["gmail", "users", "messages", "get"],
+                params={
+                    "userId": "me",
+                    "id": args.reply_to,
+                    "format": "metadata",
+                    "metadataHeaders": metadata_headers,
+                },
+            )
+        else:
+            service = build_service("gmail", "v1")
+            original = service.users().messages().get(
+                userId="me",
+                id=args.reply_to,
+                format="metadata",
+                metadataHeaders=metadata_headers,
+            ).execute()
+        headers = _headers_dict(original)
+        to = headers.get("from", "")
+        subject = headers.get("subject", "")
+        if not subject.lower().startswith("re:"):
+            subject = f"Re: {subject}"
+        thread_id = original.get("threadId", "")
+        if not to or not thread_id:
+            print("ERROR: could not determine the reply recipient or thread; draft was not created.", file=sys.stderr)
+            sys.exit(1)
+    elif not args.to or not args.subject:
+        print("ERROR: gmail draft requires --to and --subject unless --reply-to is used.", file=sys.stderr)
+        sys.exit(2)
+
+    message = MIMEText(args.body, "html" if args.html else "plain")
+    message["To"] = to
+    message["Subject"] = subject
+    if args.cc:
+        message["Cc"] = args.cc
+    if args.from_header:
+        message["From"] = args.from_header
+    if args.reply_to:
+        message_id = headers.get("message-id", "")
+        if message_id:
+            message["In-Reply-To"] = message_id
+            references = " ".join(
+                part for part in (headers.get("references", ""), message_id) if part
+            )
+            message["References"] = references
+
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
+    draft_message = {"raw": raw}
+    if thread_id:
+        draft_message["threadId"] = thread_id
+    body = {"message": draft_message}
+
+    if _gws_binary():
+        result = _run_gws(
+            ["gmail", "users", "drafts", "create"],
+            params={"userId": "me"},
+            body=body,
+        )
+    else:
+        if service is None:
+            service = build_service("gmail", "v1")
+        result = service.users().drafts().create(userId="me", body=body).execute()
+
+    print(json.dumps({
+        "status": "draft_created",
+        "id": result.get("id", ""),
+        "threadId": result.get("message", {}).get("threadId", thread_id),
+    }, indent=2))
+
+
 def gmail_labels(args):
     if _gws_binary():
         results = _run_gws(["gmail", "users", "labels", "list"], params={"userId": "me"})
@@ -515,6 +683,7 @@ def gmail_labels(args):
 
 
 def gmail_modify(args):
+    _require_gmail_mode({"full"})
     body = {}
     if args.add_labels:
         body["addLabelIds"] = args.add_labels.split(",")
@@ -1194,6 +1363,18 @@ def main():
     p.add_argument("--body", required=True)
     p.add_argument("--from", dest="from_header", default="", help="Custom From header (e.g. '\"Agent Name\" <user@example.com>')")
     p.set_defaults(func=gmail_reply)
+
+    p = gmail_sub.add_parser("draft")
+    p.add_argument("--to", default="")
+    p.add_argument("--subject", default="")
+    p.add_argument("--body", required=True)
+    p.add_argument("--cc", default="")
+    p.add_argument("--from", dest="from_header", default="", help="Custom From header")
+    p.add_argument("--html", action="store_true", help="Create body as HTML")
+    p.add_argument("--thread-id", default="", help="Thread ID for a new draft")
+    p.add_argument("--reply-to", dest="reply_to", default="", metavar="MESSAGE_ID",
+                   help="Create a reply draft in the original thread")
+    p.set_defaults(func=gmail_draft)
 
     p = gmail_sub.add_parser("labels")
     p.set_defaults(func=gmail_labels)

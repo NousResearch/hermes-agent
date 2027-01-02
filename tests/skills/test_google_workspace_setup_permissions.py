@@ -151,11 +151,23 @@ def test_setup_refresh_repairs_existing_token_permissions(
     monkeypatch.setitem(sys.modules, "google.auth.transport", transport_module)
     monkeypatch.setitem(sys.modules, "google.auth.transport.requests", requests_module)
 
-    setup_module.TOKEN_PATH.write_text('{"token": "old"}', encoding="utf-8")
+    setup_module.TOKEN_PATH.write_text(
+        json.dumps({
+            "token": "old",
+            "mode": "read-only",
+            "services": "email",
+            "requested_scopes": ["https://www.googleapis.com/auth/gmail.readonly"],
+        }),
+        encoding="utf-8",
+    )
     setup_module.TOKEN_PATH.chmod(0o644)
 
     assert setup_module.check_auth() is True
     assert setup_module.TOKEN_PATH.stat().st_mode & 0o777 == 0o600
+    saved = json.loads(setup_module.TOKEN_PATH.read_text(encoding="utf-8"))
+    assert saved["mode"] == "read-only"
+    assert saved["services"] == "email"
+    assert saved["requested_scopes"] == ["https://www.googleapis.com/auth/gmail.readonly"]
 
 
 def test_client_secret_is_stored_owner_only(setup_module, tmp_path):

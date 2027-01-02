@@ -61,7 +61,6 @@ def _declared_item_id(item: dict) -> Any:
 
 def _entry_models_discovered(entry: Any) -> bool:
     """True when the entry's ``models`` mapping was auto-discovered by Hermes.
-
     Current shape: entry-level ``models_discovered: true``. Older versions wrote an in-mapping
     ``__discovered_model_catalog__: true`` sentinel — accepted on read (the next save migrates it)."""
     if not isinstance(entry, dict):
@@ -1927,7 +1926,6 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
     planned_from = (raw_cfg := read_user_config_raw(path)).get("model")
     alias_credential=alias_credential_on_disk(raw_cfg, result)
     updates = model_selection_config_updates(result, planned_from, alias_credential)
-
     # Check which keys are managed before writing
     managed_keys: set[str] = set()
     for key in updates:
@@ -1974,7 +1972,6 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
     except (OSError, NotImplementedError):
         pass
     return managed_keys
-
 
 def _scoped_key_env(name: str) -> str:
     """Read a provider key env var the way the chat path does, honouring the per-profile scope.

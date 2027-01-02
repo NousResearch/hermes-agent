@@ -1,0 +1,27 @@
+name: counterparts-memory
+title: Counterparts
+repo: https://github.com/counterparts-ai/counterparts-hermes
+sha: 556d903c396bd24cb398c8452e9524992266cc86
+subdir: counterparts-memory
+version: "0.1.0"
+description: Counterparts memory provider — long-term memory the AI writes itself, in its own words,
+  kept on your own computer. It wakes the memory with your first message (who it is with you, what is
+  open, what is due), looks up matches on each message, and the model saves with remember and hands
+  back with session_end; unused memories fade. No account, no key, no sign-in. Disclosure — the
+  provider starts the local Counterparts MCP server as a subprocess (npm package counterparts, pinned
+  to 0.4.18; an installed copy on PATH of 0.4.17 or later is used instead); if it is not
+  installed, the first session downloads that one version with npx or bun x; memory is stored in
+  ~/.counterparts (or the folder chosen in `hermes memory setup`) and is shared with other local
+  Counterparts clients on the machine, such as Claude Code; nothing is sent to a hosted service and
+  the transcript is not stored. Needs Bun 1.3+ or Node 22.15+. The Counterparts software is
+  source-available (Business Source License 1.1), not an OSI licence; the provider code is MIT.
+maintainer: Resonant Ventures LLC
+tier: community
+category: memory
+docs_url: https://github.com/counterparts-ai/counterparts-hermes#readme
+requires_hermes: ">=1.1.0"
+capabilities:
+  provides_tools: [chapter, delete_memory, dream, meet, recall, reflect, remember, self_page, session_end, status]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

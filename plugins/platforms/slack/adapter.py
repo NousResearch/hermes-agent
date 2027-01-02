@@ -1828,6 +1828,10 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
                 except Exception:  # pragma: no cover - defensive logging
                     logger.debug("[Slack] Cleanup after failed start raised", exc_info=True)
                 raise
+            # Clears a fatal stamp left by an earlier failed connect and publishes the
+            # connected record; without it the dashboard's platform card stays on
+            # "Restart to apply" (#161175).
+            self._mark_connected()
             logger.info("[Slack] Socket Mode connected (%d workspace(s))", len(self._team_clients))
             self._hint_allow_bots()
             return True
@@ -1896,6 +1900,9 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
     async def disconnect(self) -> None:
         """Disconnect from Slack."""
         self._running = False
+        # Publish the disconnect before teardown so the dashboard stops reporting the
+        # adapter as connected while its listeners are being closed.
+        self._mark_disconnected()
         # Seal dangling native streams so no live-typing indicator survives a restart.
         for key, stream in list(self._active_streams.items()):
             await self._seal_stream(key, stream)

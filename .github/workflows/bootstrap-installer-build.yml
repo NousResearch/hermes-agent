@@ -5,6 +5,9 @@ name: Bootstrap installer build
 # Azure Trusted Signing, macOS arm64 dmg signed with the Developer ID cert and
 # notarized. Uploaded as run artifacts only; nothing is published.
 #
+# `ref`, `pin_commit` and `pin_branch` must be on a branch or tag of this
+# repository; the `admit` job refuses anything else before the build jobs start.
+#
 # No caches of any kind: no actions/cache, no setup-pm cache, and fresh
 # pnpm/cargo/electron-builder cache dirs under RUNNER_TEMP (setup-pm keeps
 # pnpm's store there too).
@@ -13,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit, branch or tag to build
+        description: Commit (SHA), branch or tag of this repository to build
         required: true
         default: main
       pin_branch:
@@ -21,7 +24,7 @@ on:
         required: true
         default: main
       pin_commit:
-        description: Optional commit pin baked in instead (HERMES_BUILD_PIN_COMMIT)
+        description: Optional commit pin baked in instead, as a SHA, branch or tag name (HERMES_BUILD_PIN_COMMIT)
         required: false
         default: ''
 
@@ -35,20 +38,81 @@ concurrency:
 
 env:
   HERMES_BUILD_PIN_BRANCH: ${{ inputs.pin_branch }}
-  HERMES_BUILD_PIN_COMMIT: ${{ inputs.pin_commit }}
   CARGO_INCREMENTAL: '0'
   SCCACHE_DISABLE: '1'
 
 jobs:
+  admit:
+    name: Admit the revisions to build and pin
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.revisions.outputs.sha }}
+      pin-commit: ${{ steps.revisions.outputs.pin-commit }}
+    steps:
+      # The dispatched workflow revision, never inputs.ref: nothing an input selects runs here.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          fetch-depth: 0
+
+      - name: Require revisions on a branch or tag of this repository
+        id: revisions
+        env:
+          BUILD_REF: ${{ inputs.ref }}
+          PIN_BRANCH: ${{ inputs.pin_branch }}
+          PIN_COMMIT: ${{ inputs.pin_commit }}
+        run: |
+          # release-signing limits which workflow revision may sign, not the code that revision
+          # checks out, and GitHub serves a commit that exists only in a fork's pull request by
+          # SHA from this repository too. Same rule as the desktop commit builds (require_pushed
+          # in scripts/releases/commit_build.py): an unmerged branch here is still buildable.
+          git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+          pushed_commit() {
+            local name
+            case "$2" in
+              refs/heads/*) set -- "$1" "$2" "refs/remotes/origin/${2#refs/heads/}" ;;
+              refs/tags/*) set -- "$1" "$2" "$2" ;;
+              *) set -- "$1" "$2" "refs/remotes/origin/$2" "refs/tags/$2" ;;
+            esac
+            [[ "$2" =~ ^[a-fA-F0-9]{7,40}$ ]] && set -- "$@" "$2"
+            for name in "${@:3}"; do
+              # stderr repeats the input; keep it out of the log, where a line may be a command.
+              sha="$(git rev-parse --quiet --verify "$name^{commit}" 2>/dev/null)" && break
+              sha=''
+            done
+            if [ -z "$sha" ] || [ -z "$(git for-each-ref --count=1 --contains="$sha" refs/remotes/origin/ refs/tags/)" ]; then
+              echo "::error::$1 is not a commit on a branch or tag of $GITHUB_REPOSITORY"
+              exit 1
+            fi
+          }
+          pushed_commit ref "$BUILD_REF"
+          build="$sha"
+          pin=''
+          if [ -n "$PIN_COMMIT" ]; then
+            pushed_commit pin_commit "$PIN_COMMIT"
+            pin="$sha"
+          fi
+          if [ -n "$PIN_BRANCH" ] && ! git show-ref --verify --quiet "refs/remotes/origin/$PIN_BRANCH" \
+              && ! git show-ref --verify --quiet "refs/tags/$PIN_BRANCH"; then
+            echo "::error::pin_branch is not a branch or tag of $GITHUB_REPOSITORY"
+            exit 1
+          fi
+          printf 'sha=%s\npin-commit=%s\n' "$build" "$pin" >> "$GITHUB_OUTPUT"
+
   windows-x64:
     name: Hermes-Setup.exe (windows x64, signed)
     runs-on: blacksmith-2vcpu-windows-2025
+    needs: admit
     environment: release-signing
     timeout-minutes: 90
+    env:
+      HERMES_BUILD_PIN_COMMIT: ${{ needs.admit.outputs.pin-commit }}
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.admit.outputs.sha }}
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-pm
@@ -155,12 +219,15 @@ jobs:
   macos-arm64:
     name: Hermes-Setup.dmg (macos arm64, signed + notarized)
     runs-on: blacksmith-12vcpu-macos-latest
+    needs: admit
     environment: release-signing
     timeout-minutes: 90
+    env:
+      HERMES_BUILD_PIN_COMMIT: ${{ needs.admit.outputs.pin-commit }}
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.admit.outputs.sha }}
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-pm

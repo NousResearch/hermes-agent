@@ -2066,7 +2066,7 @@ def _read_codex_singleton_token() -> Optional[str]:
         return None
 
 
-def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
+def _resolve_api_key_provider(api_mode: Optional[str] = None, raw_codex: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
     """Try each API-key provider in PROVIDER_REGISTRY order; (client, model) or (None, None)."""
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY, is_provider_explicitly_configured, resolve_api_key_provider_credentials
@@ -2137,7 +2137,8 @@ def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
         if merged:
             extra["default_headers"] = merged
         client = _create_openai_client(api_key=api_key, base_url=base_url, **extra)
-        return _tag_backend(_maybe_wrap_anthropic(client, model, api_key, raw_base_url), provider_id), model
+        req = _ResolveRequest(provider_id, provider_id, model, False, raw_codex, None, None, api_mode, None, False, None)
+        return _tag_backend(_wrap_transport(_with_declared_wire(req, model), client, model, raw_base_url, api_key), provider_id), model
     return None, None
 
 
@@ -4652,6 +4653,13 @@ def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
     return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route)
 
 
+def _with_declared_wire(req: _ResolveRequest, model: Optional[str]) -> _ResolveRequest:
+    """*req* for a provider's OWN endpoint: with no explicit api_mode, the Responses wire its profile declares.
+    Not for named custom entries: one called ``grok`` shares the profile's alias, not its wire."""
+    from agent.provider_route_hooks import declared_responses_wire
+    return req._replace(api_mode=req.api_mode or declared_responses_wire(req.provider, model or ""))
+
+
 def _profile_declared_messages_wire(provider: str) -> Optional[str]:
     """``"anthropic_messages"`` when the registered profile declares that api_mode, else None."""
     from providers import get_provider_profile
@@ -4679,6 +4687,10 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     client, resolved, effective_provider = _resolve_auto_route(main_runtime=req.main_runtime, task=req.task)
     if client is None:
         return None, None
+    # The main agent (``raw_codex``) copies the raw client's headers; an explicit chat wire beats a discovered one.
+    chat_discovery = req.api_mode == "chat_completions" and effective_provider == "api-key"
+    if (req.raw_codex or chat_discovery) and isinstance(client, CodexAuxiliaryClient):
+        client = _tag_backend(client._real_client, getattr(client, "_hermes_aux_backend_provider", ""))
     model = req.model
     # An OpenRouter-format model override won't work on a non-OpenRouter provider (e.g. local
     # server); drop it for the provider's default.
@@ -4822,7 +4834,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         return _route_client(req, client, final_model)
     # Try custom first, then API-key providers (Codex excluded here:
     # falling through to Codex with no model is a stale-constant trap).
-    for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
+    for try_fn in (_try_custom_endpoint, functools.partial(_resolve_api_key_provider, req.api_mode, req.raw_codex)):
         client, default = try_fn()
         if client is not None:
             final_model = _normalize_resolved_model(model or default, provider, str(getattr(client, "base_url", "") or ""))
@@ -5021,7 +5033,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
         client = CodexAuxiliaryClient(client, final_model)
     # api_mode handling for any API-key provider (direct OpenAI + codex model) and Anthropic-wire
     # endpoints (api.kimi.com/coding, /anthropic gateways) without per-provider branches.
-    client = _wrap_transport(req, client, final_model, raw_base_url, api_key)
+    client = _wrap_transport(_with_declared_wire(req, final_model), client, final_model, raw_base_url, api_key)
     logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
     return _route_client(req, client, final_model)
 

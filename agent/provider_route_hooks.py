@@ -158,6 +158,17 @@ def model_api_mode(profile: Any, model: str, *, api_key: str | None = None) -> s
 _API_MODE_WARNED: set[str] = set()
 
 
+def declared_responses_wire(provider: str, model: str) -> str | None:
+    """``"codex_responses"`` when *provider*'s profile serves *model* on it (per-model answer, else the static
+    ``api_mode``). None otherwise: the ``chat_completions`` default is no declaration and must not mask
+    URL auto-detection."""
+    from providers import get_provider_profile
+    profile = get_provider_profile(provider)
+    if profile is None:
+        return None
+    return "codex_responses" if (model_api_mode(profile, model) or profile.api_mode) == "codex_responses" else None
+
+
 def route_answer(hook: str, *, provider: str = "", scope: Any = None, **kwargs: Any) -> Any:
     """First truthy answer of *hook* across ``route_profiles``; None when no profile claims the endpoint.
     Failures follow ``ask_profile``'s policy (*scope* = the agent, when there is one)."""

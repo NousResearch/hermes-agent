@@ -1311,6 +1311,15 @@ def _category_active_names() -> set:
     return {n for n in (_get_current_memory_provider(),) if n}
 
 
+def _is_selected_provider_dir(dir_path, active: frozenset | set) -> bool:
+    """True when *dir_path* is the directory a category's config selects. Memory discovery knows a provider by
+    its directory, which need not match the manifest ``name:`` a row is listed under."""
+    if not active or dir_path is None or Path(dir_path).name not in active:
+        return False
+    from plugins.memory import find_provider_dir
+    return find_provider_dir(Path(dir_path).name) == Path(dir_path)
+
+
 def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, source: str = "",
                    dir_path=None, active: frozenset | set = frozenset(), keys=None) -> str:
     """User-facing activation state for a plugin name or key. Mirrors ``gate_manifest``: an explicit
@@ -1325,7 +1334,7 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
     names = keyed_identity(key or name, name, keys)
     if plugin_listed(names, disabled):
         return "disabled"
-    if plugin_listed(names, enabled) or names & active:
+    if plugin_listed(names, enabled) or names & active or _is_selected_provider_dir(dir_path, active):
         return "enabled"
     if dir_path is not None and _default_on(dir_path, source):
         return "enabled"

@@ -147,48 +147,68 @@ def _wire_inbound_runner(gateway):
     return runner
 
 
+def _setup_pending_reply(_gateway, _monkeypatch, runner):
+    runner._hm_pending_reply_intercepts = AsyncMock(return_value="clarified")
+    return "clarified"
+
+
+def _setup_mute_approval(_gateway, monkeypatch, runner):
+    from gateway import slash_commands
+    monkeypatch.setattr(slash_commands, "any_mutes", lambda: True)
+    monkeypatch.setattr(slash_commands, "event_muted", lambda _e, _k: True)
+    runner._voice_key_for_source = lambda _s: "telegram:a"
+    runner._is_session_running = lambda _k: True
+    runner._route_plaintext_approval_while_busy = AsyncMock(return_value=True)
+
+
+def _setup_fifo_busy_approval(_gateway, monkeypatch, runner):
+    monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
+    runner._is_session_running = lambda _k: True
+    runner._route_plaintext_approval_while_busy = AsyncMock(return_value=True)
+
+
+def _setup_busy_steer(_gateway, monkeypatch, runner):
+    monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
+    runner._is_session_running = lambda _k: True
+    runner._route_plaintext_approval_while_busy = AsyncMock(return_value=False)
+    runner._draining = False
+    runner._peek_session_state = lambda _k: SimpleNamespace(
+        turn=SimpleNamespace(agent=object()), persistent=SimpleNamespace(update_prompt_pending=False))
+    runner._effective_busy_input_mode = lambda _s: "steer"
+    runner._effective_busy_text_mode = lambda _s: "steer"
+    runner._resolve_busy_steer_or_redirect = AsyncMock(
+        return_value=SimpleNamespace(steered=True, redirected=False))
+    runner._busy_interrupt_and_ack = AsyncMock()
+
+
+def _setup_post_admission_consume(_gateway, monkeypatch, runner):
+    monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
+    runner._is_session_running = lambda _k: False
+    runner._hm_post_admission_consume = AsyncMock(return_value=(True, "plugin handled"))
+    return "plugin handled"
+
+
+_HELD_BRANCH_SETUP = {
+    "pending_reply": _setup_pending_reply,
+    "mute_approval": _setup_mute_approval,
+    "fifo_busy_approval": _setup_fifo_busy_approval,
+    "busy_steer": _setup_busy_steer,
+    "post_admission_consume": _setup_post_admission_consume,
+}
+
+
 async def _held_then_branch(gateway, monkeypatch, path):
-    """Hold one reply, then run *path*'s admitted inbound message; return ``(runner, result)``."""
+    """Hold one reply, then run *path*'s admitted inbound message; return ``(runner, result, expected)``."""
     gateway.refusal = RAW_REFUSED
     runner = _wire_inbound_runner(gateway)
     source = gateway.build_source(chat_id="a", chat_type="dm")
     held = MessageEvent(text="hi", source=source, message_id="m0")
     await gateway.send_final_ledgered(held, "s:a", ANSWER_A, {}, reply_to=None, is_ephemeral_response=False)
     assert gateway.shown == [] and gateway.tries == 1
-    expected = None
-    if path == "pending_reply":
-        runner._hm_pending_reply_intercepts = AsyncMock(return_value="clarified")
-        expected = "clarified"
-    elif path == "mute_approval":
-        from gateway import slash_commands
-        monkeypatch.setattr(slash_commands, "any_mutes", lambda: True)
-        monkeypatch.setattr(slash_commands, "event_muted", lambda _e, _k: True)
-        runner._voice_key_for_source = lambda _s: "telegram:a"
-        runner._is_session_running = lambda _k: True
-        runner._route_plaintext_approval_while_busy = AsyncMock(return_value=True)
-    elif path == "fifo_busy_approval":
-        monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
-        runner._is_session_running = lambda _k: True
-        runner._route_plaintext_approval_while_busy = AsyncMock(return_value=True)
-    elif path == "busy_steer":
-        monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
-        runner._is_session_running = lambda _k: True
-        runner._route_plaintext_approval_while_busy = AsyncMock(return_value=False)
-        runner._draining = False
-        runner._peek_session_state = lambda _k: SimpleNamespace(
-            turn=SimpleNamespace(agent=object()), persistent=SimpleNamespace(update_prompt_pending=False))
-        runner._effective_busy_input_mode = lambda _s: "steer"
-        runner._effective_busy_text_mode = lambda _s: "steer"
-        runner._resolve_busy_steer_or_redirect = AsyncMock(
-            return_value=SimpleNamespace(steered=True, redirected=False))
-        runner._busy_interrupt_and_ack = AsyncMock()
-    elif path == "post_admission_consume":
-        monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: SimpleNamespace())
-        runner._is_session_running = lambda _k: False
-        runner._hm_post_admission_consume = AsyncMock(return_value=(True, "plugin handled"))
-        expected = "plugin handled"
-    else:  # pragma: no cover - guards the parameter list
+    setup = _HELD_BRANCH_SETUP.get(path)
+    if setup is None:  # pragma: no cover - guards the parameter list
         raise AssertionError(path)
+    expected = setup(gateway, monkeypatch, runner)
     gateway.open.add("a")
     result = await runner._handle_message(MessageEvent(text="yes", source=source, message_id="m1"))
     for _ in range(100):

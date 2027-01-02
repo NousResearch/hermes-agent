@@ -292,8 +292,9 @@ def clamp_effort(
 def _normalize_declared_efforts(raw: Any) -> tuple[str, ...]:
     """Declared levels normalized onto the canonical ladder: lowercase, deduped, order kept.
 
-    Entries outside the wire vocabulary (:data:`OPENAI_COMPAT_WIRE_EFFORTS`) are ignored: a typo, or
-    Hermes-internal ``ultra``, must never become a wire level.
+    Entries outside the wire vocabulary (:data:`OPENAI_COMPAT_WIRE_EFFORTS`, plus the local-template
+    spelling ``off`` for a thinking-off switch some local servers accept instead of ``none``) are
+    ignored: a typo, or Hermes-internal ``ultra``, must never become a wire level.
     """
     if not isinstance(raw, (list, tuple)):
         return ()
@@ -303,7 +304,7 @@ def _normalize_declared_efforts(raw: Any) -> tuple[str, ...]:
         if not isinstance(item, str):
             continue
         level = item.strip().lower()
-        if level in OPENAI_COMPAT_WIRE_EFFORTS and level not in seen:
+        if (level in OPENAI_COMPAT_WIRE_EFFORTS or level == "off") and level not in seen:
             seen.add(level)
             levels.append(level)
     return tuple(levels)

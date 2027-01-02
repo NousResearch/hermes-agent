@@ -14,6 +14,20 @@ def _always_thinks(model: str | None) -> bool:
     return str(model or "").strip().lower().rsplit("/", 1)[-1] in {"minimax-m4", "minimax-m3.1-flash"}
 
 
+def _declared_route_efforts(ctx: dict[str, Any]) -> tuple[str, ...]:
+    """Per-model ``reasoning_efforts`` declared for this endpoint/model in config.yaml, or ``()``.
+
+    Matched by the request's base_url first (so a ``providers.<name>.models.<model>`` declaration
+    reaches both the main transport and auxiliary calls), then by nothing — unknown routes keep the
+    generic OpenAI-compatible vocabulary.
+    """
+    try:
+        from agent.reasoning_effort import declared_reasoning_efforts
+        return declared_reasoning_efforts("custom", ctx.get("model"), ctx.get("base_url"))
+    except Exception:  # a config read must never break a request
+        return ()
+
+
 class CustomProfile(ProviderProfile):
     """Custom/Ollama local provider — think=false and num_ctx support."""
 
@@ -57,18 +71,27 @@ class CustomProfile(ProviderProfile):
         # think=True (Ollama-only flag).
         if reasoning_config and isinstance(reasoning_config, dict):
             effort = (reasoning_config.get("effort") or "").strip().lower()
+            declared = _declared_route_efforts(ctx)
             if effort == "none" or reasoning_config.get("enabled", True) is False:
                 # See #14820. MiniMax-M4 / M3.1-Flash always think and 400 on "none", so they get the lowest level.
-                top_level["reasoning_effort"] = "low" if _always_thinks(ctx.get("model")) else "none"
+                # A route declaring ``off`` (tabbyAPI/EXL3 chat templates) rejects "none" with a
+                # TemplateError; its declared spelling is the thinking-off value on the wire.
+                if "off" in declared:
+                    top_level["reasoning_effort"] = "off"
+                else:
+                    top_level["reasoning_effort"] = "low" if _always_thinks(ctx.get("model")) else "none"
                 # ``think`` is Ollama-native; strict hosts (Mistral, Groq) 422 on it.
                 if is_ollama_endpoint(ctx.get("base_url")):
                     extra_body["think"] = False
             elif effort and base_url_host_matches(str(ctx.get("base_url") or ""), "api.groq.com"):
                 # Groq's OpenAI-compatible wire accepts top-level reasoning_effort only as
-                # "none" / "default"; any graded level ("medium", "high") 400s (#75089).
+                # "none" / "default"; any graded level (medium, high) 400s (#75089).
                 top_level["reasoning_effort"] = "default"
             elif effort:
-                top_level["reasoning_effort"] = clamp_effort(effort, OPENAI_COMPAT_WIRE_EFFORTS)
+                # A user-declared per-model vocabulary wins over the generic OpenAI-compat set so
+                # e.g. a tabbyAPI template that accepts only off/low/high/xhigh receives a level
+                # it names instead of a 400 on an unsupported one.
+                top_level["reasoning_effort"] = clamp_effort(effort, declared or OPENAI_COMPAT_WIRE_EFFORTS)
         return extra_body, top_level
 
     def fetch_models(

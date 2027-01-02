@@ -263,18 +263,26 @@ def acquire_tts_lease(lease: str, tts_config: Optional[dict[str, Any]] = None) -
         _cancel_keep_warm_locked()
         _tts_leases.add(lease)
         _tts_owners[home] = owner
-        _tts_owner_generations[home] = _keep_warm_generation
+        owner_generation = _keep_warm_generation
+        _tts_owner_generations[home] = owner_generation
         holders = len(_tts_leases)
     with _tts_teardown_lock:  # another thread's running unload finishes before this warm
         pass
     result = warm_tts_provider(tts_config)
+    inline = None
     with _tts_lease_lock:
-        # An unload during the load claimed this owner, but the load left the resource up again.
-        if home not in _tts_owners:
-            _tts_owners[home] = owner
-            _tts_owner_generations[home] = _keep_warm_generation
-        # Every holder released while the load ran: the window starts now that the model is resident.
-        inline = _schedule_release_locked() if not _tts_leases else None
+        # An unload may have claimed this owner mid-warm. Only the latest acquisition for this
+        # home can restore it or restart its window, even if a newer owner was already released.
+        if _tts_owner_generations.get(home) == owner_generation:
+            _tts_owners.setdefault(home, owner)
+            if not _tts_leases:
+                inline = _schedule_release_locked()
+        elif not _tts_leases and _keep_warm_timer is None and not _tts_owners:
+            # A superseded local load can populate its cache after the last unload. Clear it
+            # without running a provider hook in the stale context.
+            name = result.get("provider")
+            if name in _LOCAL_TTS_MODEL_CACHES:
+                _drop_local_models(name)
     if inline is not None:
         _release_after_keep_warm(inline)
     return {**result, "leases": holders}

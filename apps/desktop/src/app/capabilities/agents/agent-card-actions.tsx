@@ -14,18 +14,21 @@ interface AgentCardActionsProps {
   copies: readonly string[]
   /** The catalog removed every copy's agent: its sheet says why, and Market offers no chat. */
   removed: boolean
+  /** Listed in a format this app cannot read: its sheet says so. */
+  newerFormat?: boolean
   market: Pick<ReturnType<typeof useMarketAgents>, 'chat' | 'loading' | 'error'>
   onOpen: () => void
 }
 
-export function AgentCardActions({ title, copies, removed, market, onOpen }: AgentCardActionsProps) {
+export function AgentCardActions({ title, copies, removed, newerFormat, market, onOpen }: AgentCardActionsProps) {
   const { t } = useI18n()
   const copy = useMarketCopy()
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState<string>()
   const direct = copies.length === 1 && !removed
-  const label = removed ? t.notifications.details : direct ? copy.chat : copies.length ? t.common.choose : copy.add
-  const Icon = removed ? Info : copies.length ? MessageSquareText : Plus
+  const details = removed || (Boolean(newerFormat) && !copies.length)
+  const label = details ? t.notifications.details : direct ? copy.chat : copies.length ? t.common.choose : copy.add
+  const Icon = details ? Info : copies.length ? MessageSquareText : Plus
 
   async function startChat() {
     setOpening(true)

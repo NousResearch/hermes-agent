@@ -695,7 +695,7 @@ def _review_market_update(name: str, home: Path) -> None:
 
 def _profile_market_update(args, name: str, home: Path) -> None:
     from hermes_cli.marketplace.lifecycle import RecoveryRequired, StalePreview
-    from hermes_cli.profile_distribution import DistributionError
+    from hermes_cli.profile_distribution import DistributionError, NewerHermesRequired
     from tools.skill_revocation import SkillRevoked
 
     if getattr(args, "force_config", False):
@@ -710,6 +710,8 @@ def _profile_market_update(args, name: str, home: Path) -> None:
         _die("This release contains a revoked skill or source. The update was refused.")
     except RecoveryRequired:
         _die("An earlier update may be incomplete. Review recovery in Agents Marketplace before retrying.")
+    except NewerHermesRequired as exc:
+        _die(str(exc))
     except (DistributionError, ValueError, OSError):
         _die("Cannot verify or update this copy. Check the installation and release in Agents Marketplace.")
 

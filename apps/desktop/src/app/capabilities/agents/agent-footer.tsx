@@ -37,7 +37,7 @@ interface AddFooterProps {
   community: boolean
   notes: ReactNode
   /** Why the agent cannot be added now. */
-  problem?: { message: string; retry?: () => void; retrying?: boolean }
+  problem?: { message: string; retry?: () => void; retrying?: boolean; noAdd?: boolean }
   loading: boolean
   busy: boolean
   primary: RefObject<HTMLButtonElement | null>
@@ -69,7 +69,7 @@ export function AddFooter({ market, community, notes, problem, loading, busy, pr
               {copy.caution}
             </p>
           )}
-          <p className="market-touch-note">{copy.addNote}</p>
+          {!problem?.noAdd && <p className="market-touch-note">{copy.addNote}</p>}
         </>
       }
     >
@@ -80,12 +80,14 @@ export function AddFooter({ market, community, notes, problem, loading, busy, pr
           {t.common.loading}
         </span>
       )}
-      <Tip align="end" className="max-w-[18.75rem]" label={copy.addNote} side="top">
-        <Button disabled={busy || loading || Boolean(problem?.message)} loading={busy} onClick={onAdd} ref={primary}>
-          <Plus aria-hidden />
-          {copy.add}
-        </Button>
-      </Tip>
+      {!problem?.noAdd && (
+        <Tip align="end" className="max-w-[18.75rem]" label={copy.addNote} side="top">
+          <Button disabled={busy || loading || Boolean(problem?.message)} loading={busy} onClick={onAdd} ref={primary}>
+            <Plus aria-hidden />
+            {copy.add}
+          </Button>
+        </Tip>
+      )}
     </Footer>
   )
 }
@@ -98,6 +100,8 @@ interface CopyFooterProps {
   notes: ReactNode
   problem?: ReactNode
   busy: boolean
+  /** False when a further copy would be in a format this app cannot read. */
+  canAdd?: boolean
   /** False while something the agent requires is known not to be set up. */
   canChat: boolean
   primary: RefObject<HTMLButtonElement | null>
@@ -116,6 +120,7 @@ export function CopyFooter({
   notes,
   problem,
   busy,
+  canAdd = true,
   canChat,
   primary,
   another,
@@ -148,7 +153,7 @@ export function CopyFooter({
         </>
       }
     >
-      {!installed.recalled && (
+      {!installed.recalled && canAdd && (
         <Button className="market-another" disabled={busy} onClick={onAnother} ref={another} variant="ghost">
           <Copy aria-hidden />
           {copy.another}

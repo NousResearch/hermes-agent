@@ -20,6 +20,7 @@ const plugin: AppPackDependency = {
 
 it.each([
   ['not_found', 'blocked'],
+  ['incompatible', 'blocked'],
   ['unverified', 'unknown']
 ])('shows a %s plugin that has no ref as %s', (status, shown) => {
   const report = {

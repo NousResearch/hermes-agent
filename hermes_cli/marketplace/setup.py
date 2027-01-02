@@ -20,7 +20,7 @@ from hermes_cli.marketplace.dependencies import (
     Attempt,
     Dependency,
     ReviewChanged,
-    inspect_dependencies,
+    inspect_declared,
     prepare_dependency,
     verify_dependency,
 )
@@ -261,15 +261,15 @@ def setup_agent_plugins(profile: str) -> list[Dependency]:
     try:
         with bind_profile_scope(home, hydrate_secrets=False):
             target = _Target.load(profile, home)
-            rows = inspect_dependencies(
-                [p.model_dump() for p in target.manifest.plugins], profile=profile
-            )
+            rows = inspect_declared(target.manifest.plugins, profile=profile)
             print(
                 f"Marketplace plugins for {profile} (agent only; readiness is not a live connection test)."
             )
             if not rows:
                 print("No plugin dependencies.")
             results = [_review(target, row) for row in rows]
+    except distribution.NewerHermesRequired as exc:
+        raise SetupError(str(exc)) from None
     except (distribution.DistributionError, PackError, ValueError, OSError):
         raise SetupError(_MISMATCH) from None
     if any(not row.ready for row in results):

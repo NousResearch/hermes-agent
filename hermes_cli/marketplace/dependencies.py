@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Collection, Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -114,7 +115,15 @@ class Dependency:
         return {**asdict(self), "ready": self.ready, "action": self.action}
 
 
-def _declarations(plugins: list[dict], profile: str) -> list[Dependency]:
+def is_unsupported(row: dict) -> bool:
+    """Whether a reported row is one :func:`inspect_dependencies` left unresolved on purpose.
+    A plugin the catalog refuses always has a commit."""
+    return row.get("status") == "incompatible" and not row.get("ref")
+
+
+def _declarations(
+    plugins: list[dict], profile: str, unsupported: Collection[str] = ()
+) -> list[Dependency]:
     if not isinstance(plugins, list):
         raise plugin_packs.PackError("Agent plugins must be a list.")
     rows = []
@@ -137,7 +146,12 @@ def _declarations(plugins: list[dict], profile: str) -> list[Dependency]:
             )
         if not isinstance(required, bool):
             raise plugin_packs.PackError(f"Invalid required flag for {label}.")
-        rows.append(Dependency(profile, name, "", required))
+        if name in unsupported:
+            rows.append(
+                Dependency(profile, name, "", required, "incompatible", title=name)
+            )
+        else:
+            rows.append(Dependency(profile, name, "", required))
         seen.add(name)
     return rows
 
@@ -387,6 +401,9 @@ def _inspect_rows(
         trees = installed_trees(root)
     result = []
     for original in rows:
+        if original.status == "incompatible":
+            result.append(original)  # Unsupported: neither resolved nor observed.
+            continue
         try:
             row = _admit(original, entries, removed)
             refused = row.status == "incompatible"
@@ -415,17 +432,22 @@ def _inspect_rows(
 
 
 def inspect_dependencies(
-    plugins: list[dict], *, profile: str, catalog_only: bool = False
+    plugins: list[dict],
+    *,
+    profile: str,
+    catalog_only: bool = False,
+    unsupported: Collection[str] = (),
 ) -> list[Dependency]:
     """Inspect one live local agent, in declaration order. Call off the event loop.
 
     Before Add, use catalog_only=True with the browsing profile for public catalog
     metadata only. Never present that profile's setup or installs as the new agent's.
     As in Plugins, reads may refresh the public catalog cache. No plugin import,
-    secret-source execution or connection test.
+    secret-source execution or connection test. Names in ``unsupported`` are reported
+    as incompatible and never looked up.
     """
     profile = normalize_profile_name(profile)
-    rows = _declarations(plugins, profile)
+    rows = _declarations(plugins, profile, unsupported)
     if not rows:
         return []
     home = get_profile_dir(profile)
@@ -448,6 +470,16 @@ def inspect_dependencies(
         return rows  # Corrupt or unavailable state is never an invitation to install.
 
 
+def inspect_declared(plugins: Iterable[Any], *, profile: str) -> list[Dependency]:
+    """:func:`inspect_dependencies` for the plugins a parsed manifest declares."""
+    plugins = list(plugins)
+    return inspect_dependencies(
+        [p.model_dump(include={"name", "ref", "required"}) for p in plugins],
+        profile=profile,
+        unsupported={p.name for p in plugins if p.unsupported},
+    )
+
+
 def _reread(reviewed: Dependency, profile: str) -> Dependency:
     if (
         normalize_profile_name(profile) != reviewed.profile
@@ -456,6 +488,8 @@ def _reread(reviewed: Dependency, profile: str) -> Dependency:
         raise ReviewChanged(
             "Inspect the target agent before reviewing its dependencies."
         )
+    if is_unsupported(asdict(reviewed)):
+        return replace(reviewed, attempt=None)
     declaration = {"name": reviewed.name, "required": reviewed.required}
     return inspect_dependencies([declaration], profile=profile)[0]
 

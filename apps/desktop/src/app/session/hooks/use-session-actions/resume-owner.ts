@@ -1,7 +1,9 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { NEW_CHAT_ROUTE, sessionRoute } from '@/app/routes'
 import type { SessionInfo } from '@/hermes'
 import { sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
-import { isActivePrimary, openGatewayForAgent, openGatewayForProfile } from '@/store/gateway'
+import { activeGatewayConnectionId, isActivePrimary, openGatewayForAgent, openGatewayForProfile } from '@/store/gateway'
 import { $showAllProfiles, ensureGatewayAgent, ensureGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection, setSessionOwnerHint } from '@/store/session'
 import {
@@ -36,9 +38,24 @@ export function ambientResumeConnectionId(): string {
   // Keep the legacy primary-local profile door: main may resolve a named
   // profile to its own remote override (#94166). A registry secondary is
   // already an explicit source, even when it is This device under Home.
-  return ambientConnection?.mode === 'remote' || (ambientConnection?.registryScoped && !isActivePrimary())
-    ? ambientConnection.connectionId?.trim() || ''
-    : ''
+  const described =
+    ambientConnection?.mode === 'remote' || (ambientConnection?.registryScoped && !isActivePrimary())
+      ? ambientConnection.connectionId?.trim() || ''
+      : ''
+
+  if (described || isActivePrimary()) {
+    return described
+  }
+
+  // The descriptor is published after the socket in front, and a failed lookup
+  // keeps the previous one, so it can still name this device while a saved
+  // machine's socket is in front. That socket's own connection is then the
+  // source of the list: the dial, the session owner, the transcript scope and
+  // every later request must name it, or the chat is dialed there and asked
+  // for here.
+  const front = activeGatewayConnectionId()
+
+  return front && front !== LOCAL_CONNECTION_ID ? front : ''
 }
 
 /**
@@ -116,7 +133,23 @@ export async function openResumeGateway(
   } else if (resolvedConnectionId) {
     await ensureGatewayAgent(resolvedConnectionId, ownerRoute?.profile || sessionProfile || 'default')
   } else {
-    await ensureGatewayProfile(sessionProfile)
+    // An ownerless row — no captured route, no `connection_id`, nothing
+    // remembered — cannot prove it belongs to this machine. The bare profile
+    // door resolves the name against the PRIMARY route, and every source
+    // exposes `default`, so reaching it while a registry connection is in front
+    // re-homes the window onto the local gateway: the pick that put it there is
+    // undone and the sidebar follows it back to this machine's sessions. An
+    // ownerless row resumed on the source the window is already looking at
+    // keeps that source; the local pool (and an unpublished source) keeps the
+    // profile door unchanged.
+    const profile = ownerRoute?.profile || sessionProfile || 'default'
+    const activeConnection = activeGatewayConnectionId()
+
+    if (activeConnection && activeConnection !== LOCAL_CONNECTION_ID) {
+      await ensureGatewayAgent(activeConnection, profile)
+    } else {
+      await ensureGatewayProfile(sessionProfile)
+    }
   }
 }
 

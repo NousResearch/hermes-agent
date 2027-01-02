@@ -346,6 +346,12 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "busybox sed -i s/\\)/x/ ~/.hermes/config.yaml",
     # A `)` spelled as a test's value is that value, not a closer.
     "find ~/.hermes -name \\) -o -type f -exec sed -i s/a/b/ {} +",
+    # An enclosing substitution's `)` ends the command, even where a word runs on past it.
+    'echo "$(cd ~/.hermes && sed -i s/a/b/ config.yaml)"',
+    "echo $(sed -i s/a/b/ ~/.hermes/config.yaml)x",
+    # A `)` or `(` spelled as a test's value is that value, and a two-word test takes two.
+    "find ~/.hermes \\( -name ')' -o -type f \\) -exec sed -i s/a/b/ {} +",
+    "find ~/.hermes -fprintf /tmp/out \\) -o -type f -exec sed -i s/a/b/ {} +",
     # An action only ends at `{} +`, and a quoted operator is still that operator.
     "find ~/.hermes -exec echo + {} \\; -exec sed -i s/a/b/ {} +",
     "find ~/.hermes '-exec' true \\; -exec sed -i 's/a/b/' {} +",
@@ -399,6 +405,13 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "diff <(find ~/.hermes -exec echo \\( \\;) <(find /tmp -exec sed -i s/a/b/ {} +)",
     # A comma spelled as a test's value is a file name, not the list operator.
     "find ~/.hermes -name , -exec sed -i s/a/b/ {} +",
+    # A test's value is not a group, a negation or an operator, however it is spelled.
+    "diff <(find ~/.hermes -name '(') <(find /tmp -exec sed -i s/a/b/ {} +)",
+    "find ~/.hermes -name '*.md' -fprintf /tmp/out , -exec sed -i s/a/b/ {} +",
+    "find ~/.hermes -printf ! -name '*.md' -exec sed -i s/a/b/ {} +",
+    # The enclosing substitution ends the editor's command, so what follows is another command's.
+    'echo "$(sed -i s/a/b/ README.md)" && cat ~/.hermes/config.yaml',
+    "cp $(sed -i s/a/b/ README.md).bak /tmp/notes.bak",
     # The protected path belongs to a later command, and a substitution's closer ends this one.
     "echo $(xargs sed -i s/a/b/ README.md) && cat ~/.hermes/config.yaml",
     "diff <(xargs sed -i s/a/b/ README.md) <(cat ~/.hermes/config.yaml)",
@@ -440,6 +453,13 @@ def test_benign_ssh_payloads_stay_clean(command):
 def test_the_text_fallback_reads_the_long_in_place_flag():
     """An unreadable payload is read as text, where `--in-place` counts as much as `-i`."""
     assert _hit("ssh 2>/dev/null box 'sed --in-place s/a/b/ ~/.hermes/config.yaml'") == DESCRIPTION
+
+
+def test_a_cp_around_an_edit_does_not_become_its_operand():
+    """The `)` closes the substitution, so the copied path is the `cp`'s, not the editor's."""
+    _dangerous, _key, description = detect_dangerous_command(
+        "cp $(sed -i s/a/b/ README.md).bak ~/.hermes/config.yaml")
+    assert description != DESCRIPTION
 
 
 def test_the_folded_rows_keep_their_approval_keys():

@@ -347,7 +347,17 @@ _FIND_VALUE_TESTS = frozenset({
     "-iregex", "-printf", "-fprintf", "-maxdepth", "-mindepth", "-type", "-xtype", "-perm", "-user",
     "-group", "-uid", "-gid", "-inum", "-links", "-size", "-mtime", "-mmin", "-ctime", "-cmin",
     "-atime", "-amin", "-newer", "-anewer", "-cnewer", "-used", "-samefile", "-fstype",
+    "-fprint", "-fprint0", "-fls",
 })
+# The few tests whose own words are more than one: `-fprintf FILE FORMAT` takes two.
+_FIND_VALUE_ARITY = {"-fprintf": 2}
+
+
+def _find_value_arity(token: str) -> int:
+    """How many words a `find` test takes as its argument (`0` when it takes none)."""
+    if token in _FIND_VALUE_ARITY:
+        return _FIND_VALUE_ARITY[token]
+    return 1 if token in _FIND_VALUE_TESTS else 0
 
 
 def _find_paths(args: list[str], cwd: str | None) -> list[str]:
@@ -366,12 +376,12 @@ def _find_paths(args: list[str], cwd: str | None) -> list[str]:
 
 
 def _find_tokens(expression: list[str]):
-    """Yield ``(token, is_value)`` for a `find` expression: the word after a value-taking test is that
-    test's own value, so a `)` or `,` spelled there is an argument and not an operator."""
-    value_next = False
+    """Yield ``(token, is_value)`` for a `find` expression: the words a value-taking test takes are its
+    own arguments, so a `)` or `,` spelled there is a value and neither a closer nor an operator."""
+    values_left = 0
     for token in expression:
-        is_value = value_next
-        value_next = not is_value and token in _FIND_VALUE_TESTS
+        is_value = values_left > 0
+        values_left = values_left - 1 if is_value else _find_value_arity(token)
         yield token, is_value
 
 
@@ -389,7 +399,7 @@ def _find_name_filters(expression: list[str]) -> list[tuple[str, bool]]:
     for index, (token, is_value) in enumerate(tokens):
         if is_value or token not in ("-name", "-iname"):
             continue
-        if index > 0 and tokens[index - 1][0] in ("!", "-not"):
+        if index > 0 and not tokens[index - 1][1] and tokens[index - 1][0] in ("!", "-not"):
             continue  # a negated name only narrows: the branch is taken to reach anything else
         if index + 1 < len(tokens):
             filters.append((tokens[index + 1][0], token == "-iname"))
@@ -451,16 +461,56 @@ def _find_target(expression: list[str], paths: list[str]) -> str | None:
     return None
 
 
-def _segment(text: str, start: int) -> str:
+def _scope_closer(text: str, opener: int) -> int | None:
+    """Index of the `)` (or backtick) that closes the scope opened at *opener*, else ``None``.
+
+    The scan does not take a nested `$(` as one span: a raw-character depth count is what finds the
+    closer of the outer scope (`$( (a) && b )`), which a span-based reader cuts short."""
+    depth, backtick = 0, False
+    for kind, index, _next_index, quote in _scan_shell(text, opener, comments=True):
+        if kind != "char" or quote is not None:
+            continue
+        char = text[index]
+        if backtick:
+            if char == "`":
+                return index
+        elif char == "`" and index == opener:
+            backtick = True
+        elif char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+            if depth == 0 and index > opener:
+                return index
+    return None
+
+
+def _scope_cap(
+    text: str, scope: tuple[int, ...], closers: dict[int, int | None], word_start: int,
+) -> int | None:
+    """The closer of the scope a word sits in, when it can bound that word's command."""
+    if not scope:
+        return None
+    opener = scope[-1]
+    if opener not in closers:
+        closers[opener] = _scope_closer(text, opener)
+    cap = closers[opener]
+    return cap if cap is not None and cap > word_start else None
+
+
+def _segment(text: str, start: int, cap: int | None = None) -> str:
     r"""The command segment at *start*, keeping a `)` that is part of a word.
 
     `_shell_command_segment` ends the segment at every unquoted `)`, which reads a substitution's
     closer (`echo $(xargs sed -i …)`) but also splits the one normalization un-escaped inside an
     argument: `sed -i s/\)/x/ ~/.hermes/config.yaml` reaches the walk as `s/)/x/`, where that `)` is a
     character of its word. A `)` a non-blank word character continues past is kept; every other one
-    ends the command, as do `;`, `&&`, `||`, a pipe, a newline, a comment and a backtick."""
-    end, redirect_end = len(text), -1
-    for kind, index, next_index, quote in _scan_shell(text, start, subst="uq", brace=True, comments=True):
+    ends the command, as do `;`, `&&`, `||`, a pipe, a newline, a comment and a backtick. *cap* is the
+    closer of the scope *start* sits in, which ends the segment even when a word runs on past it
+    (`cp $(sed -i s/a/b/ README.md).bak ~/.hermes/config.yaml`)."""
+    end, redirect_end = min(len(text), cap) if cap is not None else len(text), -1
+    for kind, index, next_index, quote in _scan_shell(
+            text, start, cap, subst="uq", brace=True, comments=True):
         if kind == "subst" or quote is not None:
             continue
         char = text[index]
@@ -470,7 +520,7 @@ def _segment(text: str, start: int) -> str:
         if char in ")`":
             if char == ")" and index > start and not text[index - 1].isspace() \
                     and text[index - 1] not in ";|&(<" and next_index < len(text) \
-                    and not text[next_index].isspace() and text[next_index] not in ";|&)>":
+                    and not text[next_index].isspace() and text[next_index] not in ";|&)>'\"":
                 continue  # a word continues past it: this `)` is the word's own character
             end = index
             break
@@ -498,7 +548,7 @@ def _find_words(text: str, start: int) -> list[str]:
     from approval.detection.wrappers import _skip_redirects
 
     words: list[str] = []
-    pos, in_action, parens, value_next = start, False, 0, False
+    pos, in_action, parens, values_left = start, False, 0, 0
     while pos < len(text):
         if (after := _skip_redirects(text, pos)) != pos:
             pos = after
@@ -509,9 +559,9 @@ def _find_words(text: str, start: int) -> list[str]:
             continue
         if char == "#" and _is_shell_comment_start(text, pos):
             break  # a comment runs to the end of its line: it is not one of find's words
-        if value_next and not in_action and char in "(),":
-            words.append(char)  # the value of the test before it (`-name )`), not an operator
-            value_next = False
+        if values_left > 0 and not in_action and char in "(),":
+            words.append(char)  # a value of the test before it (`-name )`), not an operator
+            values_left -= 1
             pos += 1
             continue
         if char in "()":
@@ -538,14 +588,16 @@ def _find_words(text: str, start: int) -> list[str]:
             pos += 1
             continue
         token = unquoted(word)
+        is_value = values_left > 0  # a word a test before it takes: its value, whatever it spells
+        values_left = values_left - 1 if is_value else _find_value_arity(token)
         words.append(token)
-        if not in_action and token in ("(", ")"):  # a quoted group is still a group of the expression
-            parens = max(0, parens + (1 if token == "(" else -1))
-        value_next = not value_next and not in_action and token in _FIND_VALUE_TESTS
-        if token in ("-exec", "-execdir"):
-            in_action = True
-        elif in_action and (token == ";" or (token == "+" and words[-2:-1] == ["{}"])):
-            in_action = False  # `+` ends an action only right after `{}` (`-exec echo + {} ;` does not)
+        if not is_value:
+            if not in_action and token in ("(", ")"):  # a quoted group is still a group of the expression
+                parens = max(0, parens + (1 if token == "(" else -1))
+            if token in ("-exec", "-execdir"):
+                in_action = True
+            elif in_action and (token == ";" or (token == "+" and words[-2:-1] == ["{}"])):
+                in_action = False  # `+` ends an action only right after `{}` (`-exec echo + {} ;` does not)
         pos = word_end
     return words
 
@@ -725,13 +777,15 @@ class InPlaceHermesEditMatcher:
         # Each word's own enclosing `(`/`$(`/backtick: an assignment or an option value before it
         # (`FOO=$(true) cd X`, `sudo -u $(whoami) cd X`) opened and closed its own scope.
         scopes = _scope_keys(text, [word_start for word_start, _end, _word in spans])
+        closers: dict[int, int | None] = {}  # the closer of each scope an opener here belongs to
         directories: dict[tuple[int, ...], str | None] = {(): None}  # what each shell scope reached
         pending: dict[tuple[int, ...], str | None] = {}  # the `cd` its next command will see
         last_end: dict[tuple[int, ...], int] = {}  # end of the last command read in that scope
         for word_start, word_end, word in spans:
             scope = scopes[word_start]
             chain = [scope[:depth_] for depth_ in range(len(scope), -1, -1)]
-            segment = _segment(text, word_start)
+            cap = _scope_cap(text, scope, closers, word_start)
+            segment = _segment(text, word_start, cap)
             deobfuscated = _deobfuscate_shell_word_for_detection(word)
             # A wrapper's segment runs on into the program after it, so only a program word ends a
             # command; the end is what tells a later word it is inside this one.
@@ -778,7 +832,7 @@ class InPlaceHermesEditMatcher:
                 if (hit := self._launcher_hit(name, tokens[1:], directory)) is not None:
                     return hit
             elif name == "ssh":
-                if (hit := self._remote_hit(_segment(text, word_end), depth)) is not None:
+                if (hit := self._remote_hit(_segment(text, word_end, cap), depth)) is not None:
                     return hit
             elif (hit := _editor_hit(name, tokens[1:], directory)) is not None:
                 return hit

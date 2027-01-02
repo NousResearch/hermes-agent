@@ -287,6 +287,28 @@ it('does not report a later non-scan failure as a scan block', async () => {
   expect(screen.getAllByText(/could not reach github\.com/).length).toBeGreaterThan(0)
 })
 
+it('shows the latest symlink refusal, not scan provenance or a previous block', async () => {
+  const logLine = vi.fn()
+  vi.stubGlobal('hermesDesktop', { api, logLine })
+  const refusal = 'Unsafe install path: research/demo-skill (research is a symlink to ../shared/research)'
+  log = [
+    ...NINE_FINDINGS,
+    'Installation blocked: Unsafe install path: old-category/old-skill',
+    ...started('10:05:00'),
+    'Scan provenance: cached; scanner skills-guard-v10',
+    'Source: official/research/demo-skill; rules: unpinned_pip_install',
+    `Installation blocked: ${refusal}`
+  ]
+  const error = await failInstall()
+
+  expect(error).not.toBeInstanceOf(HubInstallBlockedError)
+  expect((error as Error).message).toBe(refusal)
+  expect(screen.queryByRole('button', { name: 'View scan' })).toBeNull()
+  expect(screen.getAllByText(/research is a symlink/).length).toBeGreaterThan(0)
+  expect(screen.queryAllByText(/unpinned_pip_install|old-category/)).toHaveLength(0)
+  expect(logLine).toHaveBeenCalledWith(expect.stringContaining(refusal))
+})
+
 it('reads the newest attempt of a real retried log', async () => {
   ;({ action, log } = RETRIED)
   await failInstall()

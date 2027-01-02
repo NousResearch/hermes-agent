@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
+from tools.skills_tool import _collect_skill_candidates
 
 import logging
 import hashlib
@@ -43,7 +44,89 @@ def _is_path_redirect(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
-def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
+def _redirect_reason(path: Path, part: str, *, suggest_category_workaround: bool = False) -> str:
+    """Why ``path`` cannot sit on an install path. Names the component and target."""
+    try:
+        dest = str(path.readlink())
+    except OSError:
+        dest = "unknown"
+    if len(dest) > 80:
+        dest = dest[:77] + "..."
+    base = (
+        f"{part} is a symlink to {dest}; refusing to install through it "
+        "so a later uninstall cannot delete files outside the skills directory"
+    )
+    if suggest_category_workaround:
+        return (
+            f"{base}. Omit --category to install the skill directly under skills/, "
+            "or pass --category with a real directory that is not a symlink."
+        )
+    return base
+
+
+def _first_redirect(rel_path: str, skills_dir: Path) -> Optional[Path]:
+    """Return the first existing redirect under ``skills_dir`` without resolving it.
+
+    Stops at the first missing component — the rest would be created as real
+    directories, which is safe.
+    """
+    target = skills_dir
+    for part in rel_path.split("/"):
+        if not part or part in {".", ".."}:
+            continue
+        target = target / part
+        if _is_path_redirect(target):
+            return target
+        if not target.exists():
+            return None
+    return None
+
+
+def avoid_symlinked_category(
+    category: str, *, explicit: bool, skills_dir: Path, skill_name: str = ""
+) -> tuple[str, Optional[str]]:
+    """Drop an auto-derived category whose path is a symlink.
+
+    Official installs (and the Desktop Install button, which cannot pass
+    ``--category``) derive the category from the identifier. A user-created
+    category symlink — ``skills/research`` -> ``~/.agents/skills/research`` —
+    then fails every install into that category. Installing flat under
+    ``skills/<name>`` keeps the skill inside the skills directory.
+
+    Two cases stay unchanged so the path check still refuses cleanly:
+    - An explicit ``--category`` (never silently ignore the user's flag).
+    - A skill discoverable through the redirected category (including nested
+      directories and frontmatter aliases). A flat copy would make lookup ambiguous.
+    """
+    if not category or explicit:
+        return category, None
+    redirect = _first_redirect(_validate_install_parent_path(category), skills_dir)
+    if redirect is None:
+        return category, None
+    # A sibling of the requested subcategory can also provide this name.
+    if skill_name and _collect_skill_candidates(_validate_skill_name(skill_name), None, [redirect]):
+        return category, None
+    return "", _redirect_reason(redirect, redirect.name)
+
+
+def install_category(bundle: SkillBundle, category: str, *, derive: bool, force: bool,
+                     lock: HubLockFile, skills_dir: Path) -> tuple[str, str]:
+    """``(category, notice)``: ``notice`` says why a derived category was dropped, else empty.
+    An implicit reinstall prefers the recorded directory, including the empty (flat) parent."""
+    if category:
+        return category, ""
+    if force and (existing := lock.get_installed(_validate_skill_name(bundle.name))) is not None:
+        recorded = _normalize_lock_install_path(existing.get("install_path", ""), bundle.name)
+        return recorded.rpartition("/")[0], ""
+    derived = "/".join(bundle.identifier.split("/")[1:-1]) if derive else ""
+    selected, reason = avoid_symlinked_category(derived, explicit=False, skills_dir=skills_dir, skill_name=bundle.name)
+    notice = f"not installing into '{derived}' because {reason}. Installing at '{bundle.name}' instead." if reason else ""
+    return selected, notice
+
+
+def _resolve_lock_install_path(
+    install_path: str, skill_name: str, *, explicit_category: bool = False
+) -> Path:
     """Resolve a lock-file install path without allowing escapes from ``SKILLS_DIR``.
 
     Walks component-by-component refusing symlink/junction redirects (which
@@ -58,7 +141,8 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
     for part in normalized.split("/"):
         target = target / part
         if _is_path_redirect(target):
-            raise ValueError(f"Unsafe install path: {install_path}")
+            reason = _redirect_reason(target, part, suggest_category_workaround=explicit_category)
+            raise ValueError(f"Unsafe install path: {install_path} ({reason})")
     target = target.resolve()
     if target == skills_root or not target.is_relative_to(skills_root):
         raise ValueError(f"Unsafe install path: {install_path}")
@@ -198,7 +282,7 @@ def _check_install_target(install_dir: Path) -> None:
                              f"Use a different --name or install into a subcategory.")
 
 
-def _replace_install_dir(quarantine_path: Path, install_dir: Path) -> None:
+def _replace_install_dir(quarantine_path: Path, install_dir: Path, *, require_empty: bool = False) -> None:
     """Replace the target under the shared catalog gate: a live provider claim or reservation on
     the target, an ancestor or a descendant refuses (ValueError, the caller's invalid-path branch)
     before the old tree is removed. The target is rechecked inside the hold."""
@@ -206,7 +290,17 @@ def _replace_install_dir(quarantine_path: Path, install_dir: Path) -> None:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(install_dir)
             _check_install_target(install_dir)
-            if install_dir.exists():
+            if require_empty:
+                # An automatic fallback must never recursively delete unrelated files,
+                # even if they appeared after the initial destination check.
+                try:
+                    install_dir.rmdir()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise ValueError(f"Refusing to install: the fallback directory '{install_dir.name}' "
+                                     "must be empty. Move it or choose a different category.") from exc
+            elif install_dir.exists():
                 shutil.rmtree(install_dir)
             install_dir.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(quarantine_path), str(install_dir))
@@ -214,19 +308,19 @@ def _replace_install_dir(quarantine_path: Path, install_dir: Path) -> None:
         raise ValueError(str(exc)) from None
 
 
-def resolve_install_dir(skill_name: str, category: str) -> Path:
+def resolve_install_dir(skill_name: str, category: str, *, explicit_category: bool = False) -> Path:
     """The directory an install of ``skill_name`` into ``category`` replaces."""
     safe_skill_name = _validate_skill_name(skill_name)
     safe_category = _validate_install_parent_path(category) if category else ""
     install_rel_path = f"{safe_category}/{safe_skill_name}" if safe_category else safe_skill_name
     # Same validator the uninstaller uses, so a lock entry can never point at a
     # symlink-redirected target.
-    return _resolve_lock_install_path(install_rel_path, safe_skill_name)
+    return _resolve_lock_install_path(install_rel_path, safe_skill_name, explicit_category=explicit_category)
 
 
 def install_from_quarantine(
     quarantine_path: Path, skill_name: str, category: str, bundle: SkillBundle, scan_result: ScanResult,
-    scan_provenance: Optional[dict[str, Any]] = None,
+    scan_provenance: Optional[dict[str, Any]] = None, *, require_empty: bool = False,
 ) -> Path:
     """Move a scanned skill from quarantine into the skills directory."""
     from tools.skills_hub import HubLockFile, _quarantine_dir, _skills_dir, append_audit_log
@@ -264,7 +358,7 @@ def install_from_quarantine(
 
     if damage := HubLockFile().damage():  # before the move: the install could not be recorded
         raise ValueError(damage)
-    _replace_install_dir(quarantine_path, install_dir)
+    _replace_install_dir(quarantine_path, install_dir, require_empty=require_empty)
     if quarantine_path.parent.resolve() != _quarantine_dir().resolve():
         with suppress(OSError):
             quarantine_path.parent.rmdir()
@@ -384,8 +478,8 @@ def check_for_skill_updates(
             install_dir = _resolve_lock_install_path(
                 entry.get("install_path", ""), entry.get("name", "skill"))
             orphaned = not install_dir.is_dir()
-        except (ValueError, OSError, RuntimeError):
-            results.append({**row, "status": "invalid_install"})
+        except (ValueError, OSError, RuntimeError) as exc:
+            results.append({**row, "status": "invalid_install", "reason": f"'{row['name']}' was not updated: {exc}"})
             continue
         if orphaned:
             # The lock-file entry points at a directory that is gone: the fetched

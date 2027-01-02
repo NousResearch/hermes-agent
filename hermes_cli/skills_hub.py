@@ -650,7 +650,7 @@ def inspect_skill(identifier: str) -> Optional[dict]:
 def _install_blocked(c: Console, bundle, message: str, verdict: str, detail: str,
                      q_path: Optional[Path] = None, lead: str = "", label: str = "Installation blocked:") -> None:
     """Print the blocked-install line, drop the quarantine copy, append the audit row."""
-    c.print(f"{lead}[bold red]{label}[/] {message}")
+    c.print(f"{lead}[bold red]{label}[/] {message}", emoji=False, soft_wrap=verdict == "invalid_path")
     if q_path is not None:
         from tools.skills_hub_install import discard_quarantine
         discard_quarantine(q_path)
@@ -1010,31 +1010,38 @@ def do_install(identifier: str, category: str = "", force: bool = False,
 
 
 def _install_target_refusal(c: Console, bundle, category: str, force: bool, reinstall_existing: bool,
-                            attempt: dict) -> tuple:
-    """Return the lock entry and any early result for this destination."""
+                            attempt: dict, *, official: bool) -> tuple:
+    """Select one destination for the preflight, confirmation and final replacement."""
     from tools.skills_hub import HubLockFile, _skills_dir
-    from tools.skills_hub_install import resolve_install_dir
+    from tools.skills_hub_install import install_category, resolve_install_dir
 
+    # An update passes the recorded category, so its user has no --category flag to change.
+    explicit = bool(category) and not reinstall_existing
+    lock = HubLockFile()
     try:
-        install_dir = resolve_install_dir(bundle.name, category)
+        category, notice = install_category(bundle, category, derive=official and not reinstall_existing,
+                                            force=force, lock=lock, skills_dir=_skills_dir())
+        if notice:
+            c.print(f"Warning: {_display_value(notice)}\n", emoji=False)
+        install_dir = resolve_install_dir(bundle.name, category, explicit_category=explicit)
     except ValueError as exc:
         _invalid_path(c, bundle, exc)
         attempt["failure_class"] = "invalid_bundle"
-        return None, (bundle, "failed", False)
-    existing = HubLockFile().get_installed(install_dir.name)
+        return None, category, False, (bundle, "failed", False)
+    existing = lock.get_installed(install_dir.name)
     target = install_dir.relative_to(_skills_dir().resolve()).as_posix()
     tracked = existing and existing.get("install_path") == target
     if not force and not tracked and (install_dir / "SKILL.md").is_file():
         c.print(f"Error: Hub does not manage the skill at {target!r}. Move it first or use --force "
                 "to replace it and all its files.", markup=False, emoji=False, soft_wrap=True)
         attempt["failure_class"] = "other"
-        return existing, (bundle, None if existing else "failed", False)
+        return existing, category, False, (bundle, None if existing else "failed", False)
     if existing:
         c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing.get('install_path', '?'))}", emoji=False)
         if not (force or reinstall_existing):
             c.print("Use --force to reinstall.\n")
-            return existing, (bundle, None, None)
-    return existing, None
+            return existing, category, False, (bundle, None, None)
+    return existing, category, bool(notice) and not tracked, None
 
 
 def _install_skill(identifier: str, category: str, force: bool, c: Console, skip_confirm: bool,
@@ -1047,9 +1054,8 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     attempt = attempt if attempt is not None else {}
     attempt["registry"] = "none"
     from tools.skill_revocation import refuse_install
-    from tools.skills_hub_install import bundle_content_hash
     from tools.skills_hub import ensure_hub_dirs, skills_hub_http_session
-    from tools.skills_hub_install import discard_quarantine, install_from_quarantine, quarantine_bundle
+    from tools.skills_hub_install import bundle_content_hash, discard_quarantine, install_from_quarantine, quarantine_bundle
     from tools.skills_hub_search import registry_from_identifier
     from tools.skills_guard import should_allow_install
     ensure_hub_dirs()
@@ -1089,20 +1095,15 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         attempt["failure_class"] = "invalid_name"
         return bundle, "failed", False
 
-    # URL-sourced skills: pick a category interactively when none was given (TTY only;
-    # non-interactive installs fall through to flat install like every other source).
     if bundle.source == "url" and not category and not skip_confirm:
         category = _prompt_for_category(c, _existing_categories())
-    # Official skills can be nested ("official/mlops/training/trl-fine-tuning"): keep every
-    # identifier segment between "official" and the final slug as the category path.
     official = _is_official_adapter(_matched_source)
-    if official and not category:
-        category = "/".join(bundle.identifier.split("/")[1:-1])
-
-    existing, refusal = _install_target_refusal(c, bundle, category, force, reinstall_existing, attempt)
+    existing, category, require_empty, refusal = _install_target_refusal(
+        c, bundle, category, force, reinstall_existing, attempt, official=official)
     if refusal is not None:
         return refusal
     failed = None if existing else "failed"
+    install_options: dict[str, Any] = {"require_empty": True} if require_empty else {}
 
     extra_metadata = {**(getattr(meta, "extra", {}) or {}), **bundle.metadata}
 
@@ -1136,7 +1137,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
             return bundle, None, None
 
         try:
-            install_dir = install_from_quarantine(q_path, bundle.name, category, bundle, result)
+            install_dir = install_from_quarantine(q_path, bundle.name, category, bundle, result, **install_options)
         except ValueError as exc:
             _invalid_path(c, bundle, exc, q_path)
             attempt["failure_class"] = "invalid_bundle"
@@ -1243,12 +1244,14 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
         c.print("[yellow]Not listed (same name as another skill):[/]\n" + escape("\n".join(hidden)) + "\n")
 
 
-def _print_revoked(c: Console, rows: list[dict]) -> bool:
-    """Print why each ``revoked`` update-check row is refused; whether there was one."""
-    reasons = [row["reason"] for row in rows if row.get("status") == "revoked"]
-    for reason in reasons:
-        c.print(reason, style="red", markup=False, emoji=False, soft_wrap=True)
-    return bool(reasons)
+def _print_update_refusals(c: Console, rows: list[dict]) -> bool:
+    """Surface refusals caught before an update reaches the installer."""
+    refused = [row for row in rows if row.get("status") in {"revoked", "invalid_install"}]
+    for row in refused:
+        path_error = row["status"] == "invalid_install"
+        reason = _display_value(row["reason"]) if path_error else row["reason"]
+        c.print(reason, style="red", markup=path_error, emoji=False, soft_wrap=True)
+    return bool(refused)
 
 
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
@@ -1265,7 +1268,7 @@ def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> N
     c.print(table)
     update_count = sum(1 for entry in results if entry.get("status") == "update_available")
     c.print(f"[dim]{update_count} update(s) available across {len(results)} checked skill(s)[/]\n")
-    _print_revoked(c, results)
+    _print_update_refusals(c, results)
     for entry in results:
         if entry.get("status") == "source_unsearched":
             c.print(f"[yellow]Not checked:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
@@ -1291,16 +1294,10 @@ def _has_local_edits(installed: dict) -> bool:
 
 def do_update(name: Optional[str] = None, console: Optional[Console] = None,
               force: bool = False) -> Optional[bool]:
-    """Update hub-installed skills. Locally edited ones are skipped unless ``force`` — the
-    update rmtree-replaces the user's work, so that must be an explicit choice. Returns False
-    when any update failed (e.g. the new version is refused by the scan gate), else None.
+    """Update hub-installed skills; return False if any update failed, else None.
 
-    Skills whose on-disk content no longer matches the hash recorded at install time have been edited
-    locally; updating them would silently destroy the user's work (the reinstall
-    rmtree-replaces the directory). Those are skipped by default and only overwritten when ``force=True``.
-    Mirrors the user-modified protection bundled skills already get from ``hermes update`` (ported from
-    paperclipai/paperclip#10978's explicit-merge-mode rule: destructive replacement must be an explicit
-    caller choice, never a rerun default).
+    Reinstall replaces the directory, so skip local edits unless explicitly forced.
+    ``force`` permits overwriting edits, never bypassing the scan or path guards.
     """
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_install import check_for_skill_updates
@@ -1312,9 +1309,11 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
             c.print(f"[yellow]Not updated:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
     updates = [entry for entry in checked if entry.get("status") == "update_available"]
     if not updates:
+        if _print_update_refusals(c, checked):
+            return False
         if not any(entry.get("status") == "source_unsearched" for entry in checked):
             c.print("[dim]No updates available.[/]\n")
-        return False if _print_revoked(c, checked) else None
+        return None
 
     skipped_local: list[str] = []
     failed: list[str] = []
@@ -1350,7 +1349,7 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         c.print("[dim]Overwrite with: hermes skills update <name> --force[/]\n")
     if failed:
         c.print(f"[bold red]Not updated:[/] {', '.join(sorted(failed))} (see the messages above).\n")
-    return False if _print_revoked(c, checked) or failed else None
+    return False if _print_update_refusals(c, checked) or failed else None
 
 
 def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
@@ -1397,7 +1396,8 @@ def do_uninstall(name: str, console: Optional[Console] = None, skip_confirm: boo
     # skip_confirm bypasses the prompt (TUI mode, where input() hangs)
     if not skip_confirm and not _confirm_or_cancel(c, f"\n[bold]Uninstall '{name}'?[/]"):
         return None
-    if not _report_pair(c, *uninstall_skill(name)):
+    success, message = uninstall_skill(name)
+    if not _report_pair(_literal_console(c), success, _display_value(message, before_tag=success)):
         return False
     _finish_change(c, invalidate_cache)
     return True

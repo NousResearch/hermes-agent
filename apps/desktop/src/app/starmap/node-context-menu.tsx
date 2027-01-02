@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog, fireOptimistic } from '@/app/learning/archive-skill-confirm-dialog'
-import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
 import { useDiscardQuestion } from '@/components/chat/discard-changes'
+import { type CodeEditorApi, LazyCodeEditor as CodeEditor } from '@/components/chat/lazy-code-editor'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'

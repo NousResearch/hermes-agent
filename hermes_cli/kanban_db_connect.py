@@ -59,13 +59,20 @@ def _resolve_busy_timeout_ms() -> int:
     return _kb._env_int("HERMES_KANBAN_BUSY_TIMEOUT_MS", DEFAULT_BUSY_TIMEOUT_MS, minimum=1)
 
 
-def _sqlite_connect(path: Path) -> sqlite3.Connection:
+def _sqlite_connect(path: Path, *, busy_timeout_ms: Optional[int] = None) -> sqlite3.Connection:
     """Open a Kanban SQLite connection via ``connect_tracked``: while registered,
     byte-level probes of the file are refused because an ``open()``/``close()``
-    would cancel this process's POSIX advisory locks (see ``sqlite_safe_read``)."""
+    would cancel this process's POSIX advisory locks (see ``sqlite_safe_read``).
+
+    ``busy_timeout_ms`` overrides the default patience (t_3b7938c5): a bounded
+    caller — ``dispatch --dry-run`` — must not ride the 120 s default through
+    the connect-time init/migration pass, which runs BEFORE the caller can
+    lower the timeout on the returned connection (the incident consumer was a
+    fresh CLI process that stalled inside that pass with zero output)."""
     from hermes_cli.sqlite_safe_read import connect_tracked
 
-    busy_timeout_ms = _resolve_busy_timeout_ms()
+    if busy_timeout_ms is None:
+        busy_timeout_ms = _resolve_busy_timeout_ms()
     conn = connect_tracked(
         path,
         connect_fn=sqlite3.connect,
@@ -651,13 +658,16 @@ def _is_initialized_file(path: Path, resolved: str, conn: sqlite3.Connection) ->
     return identity is not None and identity == _file_identity(path, conn) and _schema_is_present(conn)
 
 
-def _open_configured(path: Path, under_lock) -> tuple[sqlite3.Connection, Any]:
+def _open_configured(
+    path: Path, under_lock, *, busy_timeout_ms: Optional[int] = None
+) -> tuple[sqlite3.Connection, Any]:
     """Open ``path`` with the kanban PRAGMA set, then run ``under_lock(conn)``.
     WAL activation and ``under_lock`` share the ``_INIT_LOCK`` critical section:
     WAL setup can take an exclusive lock while SQLite creates sidecars for a
     fresh DB, and concurrent gateway startup threads must not race before
-    ``_INITIALIZED_PATHS`` is populated. Closed if anything raises."""
-    conn = _sqlite_connect(path)
+    ``_INITIALIZED_PATHS`` is populated. Closed if anything raises.
+    ``busy_timeout_ms`` bounds the whole open INCLUDING the init pass (t_3b7938c5)."""
+    conn = _sqlite_connect(path, busy_timeout_ms=busy_timeout_ms)
     try:
         conn.row_factory = sqlite3.Row
         conn.text_factory = _kb._lossy_text
@@ -734,13 +744,22 @@ def _refuse_dead_board_resurrection(path: Path, board: Optional[str]) -> None:
         raise ValueError(f"kanban board {slug!r} does not exist; create it with `hermes kanban boards create {slug}`")
 
 
-def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> sqlite3.Connection:
+def connect(
+    db_path: Optional[Path] = None,
+    *,
+    board: Optional[str] = None,
+    busy_timeout_ms: Optional[int] = None,
+) -> sqlite3.Connection:
     """Open (and initialize if needed) the kanban DB. WAL is (re)enabled on
     every connection so a re-created file stays robust; the first connection
     per path auto-runs :func:`init_db`, later ones skip via
     ``_INITIALIZED_PATHS``. Path: explicit ``db_path``, else ``board``, else
     :func:`kanban_db_path` (``HERMES_KANBAN_DB`` -> ``HERMES_KANBAN_BOARD`` ->
-    ``<root>/kanban/current`` -> ``default``)."""
+    ``<root>/kanban/current`` -> ``default``).
+
+    ``busy_timeout_ms`` caps the patience of the whole open, including the
+    first-process init/migration pass (t_3b7938c5); ``None`` keeps the
+    dispatcher default."""
     path = db_path if db_path is not None else _kb.kanban_db_path(board=board)
     from agent.delegation_context import kanban_path_is_fenced
     if kanban_path_is_fenced(path):
@@ -763,7 +782,10 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
     # nothing for it to protect (no schema/migration writes).
     resolved = str(path.resolve())
     if resolved in _INITIALIZED_PATHS:
-        conn, same_file = _open_configured(path, lambda c: _is_initialized_file(path, resolved, c))
+        conn, same_file = _open_configured(
+            path, lambda c: _is_initialized_file(path, resolved, c),
+            busy_timeout_ms=busy_timeout_ms,
+        )
         if same_file:
             return conn
         # Cache says "initialized", but the file is not the one this process initialized: it was
@@ -804,20 +826,26 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
                     _INITIALIZED_FILES[resolved] = identity
                 _INITIALIZED_PATHS.add(resolved)
 
-        conn, _ = _open_configured(path, _init_if_needed)
+        conn, _ = _open_configured(path, _init_if_needed, busy_timeout_ms=busy_timeout_ms)
     return conn
 
 
 @contextlib.contextmanager
-def connect_closing(db_path: Optional[Path] = None, *, board: Optional[str] = None):
+def connect_closing(
+    db_path: Optional[Path] = None,
+    *,
+    board: Optional[str] = None,
+    busy_timeout_ms: Optional[int] = None,
+):
     """Open a kanban DB connection and guarantee it is closed on exit. Use
     instead of ``with kb.connect() as conn:`` — sqlite3's context manager only
     commits/rolls back, it does NOT close the fd, so long-lived processes
     (gateway, dashboard) leak FDs until ``[Errno 24] Too many open files``.
 
-    See #33159 for the production incident.
+    See #33159 for the production incident. ``busy_timeout_ms`` bounds the
+    open including the init pass (t_3b7938c5); see :func:`connect`.
     """
-    conn = connect(db_path=db_path, board=board)
+    conn = connect(db_path=db_path, board=board, busy_timeout_ms=busy_timeout_ms)
     try:
         yield conn
     finally:
@@ -1016,12 +1044,24 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
 
     # One-shot event-kind rename: old names still worked but were awkward on
     # the wire. Fires once per DB — after the UPDATE no rows match.
-    for old, new in (
-        ("ready", "promoted"),
-        ("priority", "reprioritized"),
-        ("spawn_auto_blocked", "gave_up"),
-    ):
-        conn.execute("UPDATE task_events SET kind = ? WHERE kind = ?", (new, old))
+    # Probe-gated (t_3b7938c5 fix 2): in WAL a zero-match autocommit UPDATE
+    # STILL takes the write lock at statement start, so running this loop
+    # unconditionally made every fresh-process connect queue behind any long
+    # board writer for up to the full busy_timeout — the incident dry-run
+    # stalled 74.5 s HERE (stack-dump pinned) with zero output, inside
+    # connect(), before the CLI could apply its dry-run bound. One indexed
+    # read probe per connect; boards without legacy kinds never touch the
+    # write lock and keep identical semantics (nothing left to rename).
+    if conn.execute(
+        "SELECT 1 FROM task_events "
+        "WHERE kind IN ('ready', 'priority', 'spawn_auto_blocked') LIMIT 1"
+    ).fetchone() is not None:
+        for old, new in (
+            ("ready", "promoted"),
+            ("priority", "reprioritized"),
+            ("spawn_auto_blocked", "gave_up"),
+        ):
+            conn.execute("UPDATE task_events SET kind = ? WHERE kind = ?", (new, old))
 
     _rebuild_drifted_tables(conn)
     # Build after the legacy event-table rebuild so upgrades keep this index too.
@@ -1035,7 +1075,18 @@ def _backfill_legacy_inflight_runs(conn: sqlite3.Connection) -> None:
     matching task_runs row so end-run / heartbeat have something to write.
     write_txn serializes against concurrent dispatchers, and the per-row
     UPDATE uses ``current_run_id IS NULL`` as a CAS guard so a racing claim
-    can't produce an orphaned row."""
+    can't produce an orphaned row.
+
+    The write txn is opened only when legacy rows actually exist (t_3b7938c5):
+    an unconditional ``BEGIN IMMEDIATE`` here made EVERY connect queue behind
+    any long board writer for up to the full 120 s busy_timeout — a
+    ``dispatch --dry-run`` diagnostic stalled 50+ s with zero output on a busy
+    board before dispatch logic even started. The read-only probe costs one
+    indexed scan on modern boards and never touches the write lock."""
+    if conn.execute(
+        "SELECT 1 FROM tasks WHERE status = 'running' AND current_run_id IS NULL LIMIT 1"
+    ).fetchone() is None:
+        return
     with write_txn(conn):
         inflight = conn.execute(
             "SELECT id, assignee, claim_lock, claim_expires, worker_pid, "
@@ -1258,6 +1309,27 @@ _BUSY_MAX_RETRIES = 5
 _BUSY_RETRY_MIN_S = 0.020  # 20ms
 _BUSY_RETRY_MAX_S = 0.150  # 150ms
 
+# A BEGIN/COMMIT that waits at least this long is no longer ordinary
+# serialization — it is a stall an operator should see (t_3b7938c5: the
+# incident dry-run waited 50+ s inside the 120 s busy_timeout with ZERO output
+# and no log line anywhere; nothing named the boundary or the wait).
+DEFAULT_SLOW_TXN_WARN_MS = 2_000
+# Write-lock patience granted to ``dispatch --dry-run`` only: a diagnostic must
+# fail visibly within its bound instead of queueing like a real dispatcher.
+DEFAULT_DRY_RUN_BUSY_WAIT_MS = 15_000
+
+
+def _resolve_slow_txn_warn_ms() -> int:
+    return _kb._env_int("HERMES_KANBAN_SLOW_TXN_WARN_MS", DEFAULT_SLOW_TXN_WARN_MS, minimum=1)
+
+
+def resolve_dry_run_busy_wait_ms() -> int:
+    """Total write-lock wait budget for a dry-run dispatch tick, split across
+    the boundary retries so the whole boundary stays inside the bound."""
+    return _kb._env_int(
+        "HERMES_KANBAN_DRY_RUN_BUSY_WAIT_MS", DEFAULT_DRY_RUN_BUSY_WAIT_MS, minimum=1
+    )
+
 
 def _is_busy_error(exc: BaseException) -> bool:
     return isinstance(exc, sqlite3.OperationalError) and (
@@ -1267,14 +1339,33 @@ def _is_busy_error(exc: BaseException) -> bool:
 
 
 def _execute_boundary_with_retry(conn: sqlite3.Connection, sql: str) -> None:
+    t0 = time.perf_counter()
+    busy_exc: sqlite3.OperationalError | None = None
     for attempt in range(_BUSY_MAX_RETRIES + 1):
         try:
             conn.execute(sql)
-            return
+            busy_exc = None
+            break
         except sqlite3.OperationalError as exc:
-            if not _is_busy_error(exc) or attempt == _BUSY_MAX_RETRIES:
+            if not _is_busy_error(exc):
                 raise
-            time.sleep(random.uniform(_BUSY_RETRY_MIN_S, _BUSY_RETRY_MAX_S))
+            busy_exc = exc
+            if attempt < _BUSY_MAX_RETRIES:
+                time.sleep(random.uniform(_BUSY_RETRY_MIN_S, _BUSY_RETRY_MAX_S))
+    waited_s = time.perf_counter() - t0
+    if waited_s * 1000.0 >= _resolve_slow_txn_warn_ms():
+        # Names the boundary, the wait and the board so a stall is diagnosable
+        # from the log alone (t_3b7938c5). Fires at most once per boundary,
+        # including the retries-exhausted failure path.
+        _kb._log.warning(
+            "kanban: txn boundary %r waited %.1fs for the board write lock on %s — "
+            "another writer held it (busy_timeout %dms, %d boundary retries). "
+            "HERMES_KANBAN_SLOW_TXN_WARN_MS adjusts this notice.",
+            sql, waited_s, _main_db_file(conn) or "<unknown>",
+            _resolve_busy_timeout_ms(), _BUSY_MAX_RETRIES,
+        )
+    if busy_exc is not None:
+        raise busy_exc
 
 
 def _main_db_file(conn: sqlite3.Connection) -> Optional[str]:

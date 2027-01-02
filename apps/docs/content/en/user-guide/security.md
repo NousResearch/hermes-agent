@@ -317,6 +317,7 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `sed -i` / `sed --in-place` on `/etc/` | In-place edit of system config |
 | `pkill`/`killall` hermes/gateway | Self-termination prevention |
 | `gateway run` with `&`/`disown`/`nohup`/`setsid` | Prevents starting gateway outside service manager |
+| `bw get`/`list`/`export`/`move`/`serve`, `bw edit item-collections`, `bw create attachment`, `bws secret get`/`list`, `bws secret edit` without `--value` | Shows, saves or serves secrets from a Bitwarden vault (`bws run -- <command>` passes them to the command and stays ungated) |
 | `docker stop/kill/restart`, `docker compose down/stop/kill/restart` | Container lifecycle (also catches global flags and `docker-compose`) |
 | `docker`/`podman` `rm`, `container rm/remove`, `volume rm/remove/prune`, `container/system prune`; `podman system reset`; `docker compose rm` / `docker-compose rm` | Container and volume destruction (`image rm`/`rmi`/`network rm` stay ungated: a pull or recreate restores them) |
 | `docker -H`/`--host`/`--context`, `DOCKER_HOST=`/`DOCKER_CONTEXT=` | Docker daemon redirect — the command targets a different (often remote) daemon |

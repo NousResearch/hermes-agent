@@ -109,3 +109,43 @@ def test_sequential_tool_poll_surfaces_worker_timeout_instead_of_looping():
         elapsed = time.monotonic() - started
 
     assert elapsed < 0.5, f"sequential poll hung {elapsed:.2f}s on a dead worker"
+
+
+def _observe_after_deadline(future):
+    """Poll ``future`` 60 ms past its deadline, modelling an observer the scheduler delayed.
+
+    The worker settled inside the budget; only the caller arrived late, so the deadline
+    arithmetic already reads "expired" when the loop first looks (#181601).
+    """
+    agent = SimpleNamespace(_interrupt_requested=False, _touch_activity=lambda msg: None)
+    gate = SimpleNamespace(excluded_seconds=lambda: 0.0)
+    started = time.monotonic()
+    return _poll_sequential_future(
+        agent, future, "write_file", deadline=started - 0.06, started=started, authorization_gate=gate
+    )
+
+
+def test_sequential_poll_keeps_result_settled_before_a_late_observation():
+    """A finished call is a result even when the poller looks after the deadline; on base this
+    returned ("timeout", None) and the tool row lost its output."""
+    future = concurrent.futures.Future()
+    future.set_result("receipt-ok")
+
+    assert _observe_after_deadline(future) == ("done", "receipt-ok")
+
+
+def test_sequential_poll_propagates_failure_settled_before_a_late_observation():
+    future = concurrent.futures.Future()
+    future.set_exception(RuntimeError("write failed"))
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        _observe_after_deadline(future)
+
+
+def test_sequential_poll_still_times_out_a_future_running_past_the_deadline():
+    future = concurrent.futures.Future()
+    started = time.monotonic()
+
+    assert _observe_after_deadline(future) == ("timeout", None)
+    assert time.monotonic() - started < 2.0
+    assert not future.done()

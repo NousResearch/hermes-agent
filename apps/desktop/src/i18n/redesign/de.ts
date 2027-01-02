@@ -315,6 +315,11 @@ export const deRedesign: RedesignOverlay = {
       webappHostTitle: 'Hermes-Rechner',
       envOverrideTitle: 'Diese Verbindung wurde durch den Start von Hermes festgelegt.'
     },
+    providers: {
+      openDefaultProfile: 'Konten des Standardagenten öffnen',
+      removeInherited: (provider, command) =>
+        `${provider} ist über den Standardagenten angemeldet – trennen Sie die Verbindung dort. \`${command}\` gibt diesem Agenten einen eigenen Login.`
+    },
     profileScope: {
       editsProfile: profile => `Änderungen auf dieser Seite gelten für den Agenten „${profile}“.`
     },
@@ -507,6 +512,11 @@ export const deRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Erreichbar unter',
     hintGatewayStopped: 'Starten Sie Hermes über die Statusleiste, um die Verbindung herzustellen.',
     gatewayStopped: 'Messaging gestoppt',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Dieses Plugin benötigt das Python-Paket ${module}, das nicht installiert ist. Aktualisieren oder installieren Sie das Plugin neu und starten Sie dann Hermes neu.`,
+      pluginNotLoaded: 'Dieses Plugin konnte nicht geladen werden. Die Ursache steht in den Hermes-Logs.'
+    },
     restartToApply: 'Diese Änderung wird nach einem Hermes-Neustart wirksam.',
     restartToReconnect: 'Neue Zugangsdaten werden nach einem Hermes-Neustart wirksam.',
     appliedLive: 'Ohne Neustart von Hermes angewendet.',
@@ -723,7 +733,7 @@ export const deRedesign: RedesignOverlay = {
       '/export': 'Einen Agenten (Einstellungen, Skills, Theme) als teilbares Archiv exportieren',
       '/import': 'Ein geteiltes Agentenarchiv als neuen Agenten importieren',
       '/profile': 'Aktiven Agenten wechseln',
-      '/suggestions': 'Vorgeschlagene Routinen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Routinen prüfen',
       '/blueprint': 'Eine Routine aus einer Blueprint-Vorlage einrichten',
       '/platform': 'Eine fehlerhafte Messaging-Plattform pausieren, fortsetzen oder auflisten',
       '/clear': 'neuen Chat starten',
@@ -880,6 +890,9 @@ export const deRedesign: RedesignOverlay = {
       timedOutSystemLine:
         'Die Freigabe ist abgelaufen — der Befehl wurde nicht ausgeführt. Bitten Sie den Agenten, es erneut zu versuchen, oder erhöhen Sie das Limit unter Einstellungen → Sicherheit → Freigabe-Timeout.',
       allowSession: 'Für diesen Chat erlauben',
+      spoken: {
+        allowedSession: target => `Für diesen Chat erlaubt: ${target}`
+      },
       alwaysDescription: pattern =>
         `Dies fügt das Muster „${pattern}“ Ihrer dauerhaften Zulassungsliste hinzu (~/.hermes/config.yaml). Der Agent fragt bei solchen Befehlen nicht mehr nach – weder in diesem noch in zukünftigen Chats.`
     },

@@ -235,6 +235,17 @@ def _no_models(name: str) -> dict:
     return {"name": name, "has_models": False, "models": [], "current": None, "default": None}
 
 
+def _scoped_model_key(ts_key: str, plugin: str) -> Optional[str]:
+    """The ``<section>.<plugin>`` subsection a backend reads its model from first, or ``None`` when
+    its model lives in the shared ``<section>.model``: the in-tree FAL / managed image rows and
+    every video backend resolve the shared key."""
+    if ts_key != "image_gen":
+        return None
+    from hermes_cli.tools_config import IMAGEGEN_BACKENDS
+
+    return None if plugin in IMAGEGEN_BACKENDS else plugin
+
+
 @router.get("/api/tools/toolsets")
 async def get_toolsets(profile: Optional[str] = None):
     from hermes_cli.tools_config import (
@@ -432,10 +443,10 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                 "active_provider": active_provider}
             if name == "stt":
                 # The provider an unset stt.provider actually runs (the transcriber's resolver, in
-                # this profile's scope), so the picker names it instead of assuming Local Whisper.
+                # this profile's scope), so the picker names it instead of assuming Local transcription.
                 # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
-                from speech.transcription.transcriber import auto_stt_provider
-                payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})
+                from speech.transcription.transcriber import auto_stt_provider, runtime_stt_config
+                payload["stt_auto_provider"] = auto_stt_provider(runtime_stt_config(config.get("stt") or {}))
             if cat is not None:
                 # The keys a pick writes through PUT .../provider: the page never saves them through
                 # the plain config save, so a queued or rolled-back draft cannot write a pick back.
@@ -491,13 +502,20 @@ async def get_toolset_models(
             current = None
             if _is_provider_active(row, config, force_fresh=True):
                 section_cfg = config.get(section)
-                if isinstance(section_cfg, dict):
-                    raw = section_cfg.get("model")
-                    if isinstance(raw, str) and raw.strip():
-                        current = raw.strip()
-                        if section == "image_gen":
-                            current = picker_model_id(current, plugin, catalog)
-                if current not in catalog:
+                section_cfg = section_cfg if isinstance(section_cfg, dict) else {}
+                scoped_key = _scoped_model_key(name, plugin)
+                scoped = section_cfg.get(scoped_key) if scoped_key else None
+                for raw in (scoped.get("model") if isinstance(scoped, dict) else None,
+                            section_cfg.get("model")):
+                    if not (isinstance(raw, str) and raw.strip()):
+                        continue
+                    candidate = raw.strip()
+                    if section == "image_gen":
+                        candidate = picker_model_id(candidate, plugin, catalog)
+                    if candidate in catalog:
+                        current = candidate
+                        break
+                if current is None:
                     current = default_model if default_model in catalog else None
         models = [
             {
@@ -537,7 +555,13 @@ async def select_toolset_model(
             if model_id not in catalog:
                 raise _bad_request(f"Unknown model {model_id!r} for backend {plugin!r}")
 
-            _dict_section(config, section)["model"] = model_id
+            section_cfg = _dict_section(config, section)
+            section_cfg["model"] = model_id
+            # A plugin backend reads its provider-scoped pin first, so a stale one there would keep
+            # serving the old model. Update it in place; never create one that was not opted into.
+            scoped = section_cfg.get(plugin)
+            if isinstance(scoped, dict) and "model" in scoped:
+                scoped["model"] = model_id
             save_config(config)
         return plugin
 
@@ -558,6 +582,7 @@ async def select_toolset_provider(
     login, so an unentitled selection would write config and never activate.
     """
     from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities, _write_web_tier
+    from hermes_cli.config_version_stamp import shown_config
     from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
@@ -579,7 +604,7 @@ async def select_toolset_provider(
             _require_known_toolset(name)
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
-                before = copy.deepcopy(config)
+                before = shown_config(copy.deepcopy(config))
                 preserve_keys = None
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
@@ -618,7 +643,9 @@ async def select_toolset_provider(
                 # shows these keys from the backend's answer, never from its own draft.
                 response: dict[str, Any] = {
                     "ok": True, "name": name, "provider": body.provider,
-                    "written": config_changes(before, config)}
+                    "written": {
+                        key: value for key, value in config_changes(before, shown_config(copy.deepcopy(config))).items()
+                        if not key.startswith("_")}}
                 if body.capability is not None:
                     response["capability"] = body.capability
 

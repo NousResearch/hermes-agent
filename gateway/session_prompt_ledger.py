@@ -9,8 +9,9 @@ delivered (``live`` to the waiter, or ``restored`` as queued input) and, when re
 and whether they skipped it.
 
 - An answer is accepted once. An answer naming another execution generation is ``stale_generation``.
-  An answer after ``deadline_at`` is refused (``stale_generation``, ``field='deadline_at'``), and no
-  writer moves a deadline.
+  An answer after ``deadline_at`` is refused (``stale_generation``, ``field='deadline_at'``). Only
+  :func:`renew` moves a deadline: a live clarify wait that started over because someone is filling in
+  its card.
 - An approval never outlives the owner that asked. Answering an approval opened under an earlier epoch
   is ``stale_epoch`` and invalidates it; :func:`reconcile_at_boot` invalidates the rest.
 - A clarify question from an earlier epoch can be restored while the turn that asked is still an
@@ -115,6 +116,17 @@ def settle(state_meta, session_id, prompt_id, *, state=SETTLED) -> bool:
         found['state'] = state
         return records, True
     return _update(state_meta, session_id, change)
+
+
+def renew(state_meta, session_id, prompt_id, *, deadline_at) -> None:
+    """The live wait for an open clarify question now ends at *deadline_at*."""
+    def change(records):
+        found = _find(records, prompt_id)
+        if found is None or found['state'] != OPEN or found.get('deadline_at') is None:
+            return None, None
+        found['deadline_at'] = max(found['deadline_at'], deadline_at)
+        return records, None
+    _update(state_meta, session_id, change)
 
 
 def _late(found, now):

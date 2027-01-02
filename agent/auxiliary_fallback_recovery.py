@@ -11,6 +11,7 @@ import logging
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from agent import auxiliary_error_policy as aux_errors
+from agent.backend_identity import client_credential
 
 logger = logging.getLogger("agent.auxiliary_client")
 
@@ -80,11 +81,12 @@ def _spare_login_pool(route: Any, failure: aux_errors.Failure) -> tuple[str, str
         pool = aux.pool_for_aux_provider(
             provider, aux._normalize_aux_provider(provider), aux.load_pool, str(getattr(sender, "base_url", "") or ""))
         logins = {entry.runtime_api_key for entry in pool.entries()} if pool else set()
+        spare = {entry.runtime_api_key for entry in pool.candidates()} if pool else set()
     except Exception as exc:  # health: allow BLE001 -- an unreadable pool: the refusal itself stays the error handled
         logger.debug("Auxiliary client: could not load pool for %s fallback recovery: %s", provider, exc)
         return "", ""
     login = client_login(sender)
-    return (provider, login) if len(logins) > 1 and isinstance(login, str) and login in logins else ("", "")
+    return (provider, login) if isinstance(login, str) and login in logins and spare - {login} else ("", "")
 
 
 def entry_pins(entry: Optional[dict[str, Any]]) -> tuple[str, bool]:
@@ -189,5 +191,5 @@ def candidate_ladder(
         raise failure.error
     aux._quarantine_fallback_candidate(
         task, fb_label, fb_provider, failure.error, base_url=destination.base_url, tag=tag, reason=reason,
-        model=failure.verdict.model or destination.model)
+        model=failure.verdict.model or destination.model, credential=client_credential(client))
     return None

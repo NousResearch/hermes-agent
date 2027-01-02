@@ -12,7 +12,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { asText } from '@/lib/text'
-import type { LiveAuthMode } from '@/lib/voice-live'
+import type { LiveAuthMode, LiveCredentialKind } from '@/lib/voice-live'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import {
@@ -49,6 +49,7 @@ import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
   newConfigDraft,
+  rebaseOnFile,
   saveDraftSnapshot,
   withOwnedFrom
 } from './config-draft'
@@ -68,6 +69,7 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
+import { GPT_LIVE_VOICE_KEY, gptLiveVoiceIgnoredOn, gptLiveVoices } from './helpers/gpt-live-voices'
 import { HostGatedConfigField } from './host-gated-config-field'
 import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
@@ -97,7 +99,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
-import { SttProviderField } from './stt-provider-field'
+import { SttProviderField, useSttAutoProvider } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -316,13 +318,13 @@ function ConfigSubpageTabs({
     return null
   }
 
-  const pages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0]).filter(
-    page => !emptyPages.has(page.id)
-  )
+  const subpages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0])
 
-  if (pages.length < 2) {
+  if (subpages.length < 2) {
     return null
   }
+
+  const pages = subpages.filter(page => !emptyPages.has(page.id))
 
   return (
     <SettingsSubviewTabs
@@ -350,9 +352,11 @@ function filterConfigVisibleFields(
   fields: [string, ConfigFieldSchema][],
   config: HermesConfigRecord,
   agentModel: boolean | undefined,
-  unifiedGlobalModel: boolean
+  unifiedGlobalModel: boolean,
+  voice: Parameters<typeof voiceFieldVisible>[2]
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered =
+    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config, voice)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -686,8 +690,8 @@ function ConfigSettingsInner({
       return
     }
 
-    const v = pending.version
-    const snapshot = pending.config
+    let v = pending.version
+    let snapshot = pending.config
 
     // Chained onto the queue (not fired directly) so an older save that's
     // still awaiting its response can't land after this one and undo its
@@ -701,6 +705,16 @@ function ConfigSettingsInner({
       }
 
       try {
+        if (pending.imported) {
+          await rebaseOnFile(pending)
+          v = pending.version
+          snapshot = pending.config
+
+          if (draft.current === pending) {
+            setConfig(snapshot)
+          }
+        }
+
         const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
         // A background GET that started before this PUT can resolve afterwards
@@ -722,6 +736,11 @@ function ConfigSettingsInner({
 
         afterPlainSave(patch)
 
+        // A newer edit stays: the save only adds list entries it found in the file.
+        if (pending.version === v || draft.current === pending) {
+          setConfig(pending.config)
+        }
+
         if (pending.version === v) {
           // The repo-discovery scan reads the ACTIVE agent's workspace
           // policy; skip it when this page is editing another one.
@@ -742,10 +761,12 @@ function ConfigSettingsInner({
         }
       } catch (err) {
         if (pending.version === v) {
-          notifyError(err, c.autosaveFailed)
+          notifyError(err, c.autosaveFailed, { durationMs: 0 })
         }
       }
     })
+
+    return pending.queue
   }
 
   // Leaving before the debounce below fires still saves the edit.
@@ -787,18 +808,18 @@ function ConfigSettingsInner({
     // Auto-save is debounced with no undo, so confirm a non-empty → empty
     // transition before applying it. Every other edit passes through untouched.
     if (config && clearsEnabledToolsets(config, next)) {
-      void confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
+      return confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
         if (ok) {
           applyConfig(next)
 
           // Answered after the page closed: no autosave effect is left to pick this up.
           if (!mounted.current) {
-            saveDraft()
+            void saveDraft()
           }
         }
-      })
 
-      return
+        return ok
+      })
     }
 
     applyConfig(next, removed)
@@ -806,10 +827,15 @@ function ConfigSettingsInner({
 
   const { afterPlainSave, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave } = ownedConfigWrites({
     applyConfig,
-    config,
     draft,
     failedMessage: c.autosaveFailed,
     queryClient,
+    // The debounced autosave would only repeat this save.
+    saveDraft: () => {
+      setSaveVersion(0)
+
+      return saveDraft()
+    },
     setConfig,
     wipeConfirmTitle: c.toolsetsWipeConfirm
   })
@@ -841,6 +867,9 @@ function ConfigSettingsInner({
   })
 
   const fields = rare.visible
+  // The agent whose backend answers what a row can do (host probes, removals).
+  const hostScope = () => writeScope ?? requestScope
+  const sttAuto = useSttAutoProvider(hostScope(), config, fields)
 
   // Deep-link target from the command palette (?field=<key>): the row can be
   // inside a folded disclosure, on another sub-page the route is switching to,
@@ -886,7 +915,7 @@ function ConfigSettingsInner({
   )
 
   const handleImport = (e: ChangeEvent<HTMLInputElement>) =>
-    importFile(e, { imported: c.imported, invalidJson: c.invalidJson, saving: t.common.saving })
+    importFile(e, { imported: c.imported, invalidJson: c.invalidJson })
 
   const unifiedGlobalModel = isUnifiedGlobalModel(redesign, activeSectionId, agentModel, subpage)
   const { modelBadgeForProfile, openModelSubpage } = useModelSectionCallbacks({
@@ -965,7 +994,9 @@ function ConfigSettingsInner({
     )
   }
 
-  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel)
+  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel, {
+    sttAuto
+  })
   if (portalSafety) {
     return renderPage(
       <PortalSafetySettings
@@ -983,16 +1014,35 @@ function ConfigSettingsInner({
       ? activeSectionId !== 'chat'
       : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
 
-  // The agent whose backend answers what a row can do (host probes, removals).
-  const hostScope = () => writeScope ?? requestScope
-
   // An agent page names its primary rows the way its design draws them.
   const agentRowCopy = (key: string) =>
     compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
 
   const { engineFields, pageFields } = splitLiveVoiceFields(visibleFields, redesign, activeSectionId)
 
-  const renderControl = ([key, field]: [string, ConfigFieldSchema], summary?: string) => (
+  // Choices known only at run time: the account's ElevenLabs voices, the voices of the next call's sign-in.
+  const liveOptions = (key: string, route?: LiveCredentialKind | null): string[] | undefined => {
+    if (key === 'tts.elevenlabs.voice_id') {
+      return elevenLabsVoiceOptions ?? undefined
+    }
+
+    return key === GPT_LIVE_VOICE_KEY && route ? gptLiveVoices(route) : undefined
+  }
+
+  const ignoredVoiceNote = (key: string, route?: LiveCredentialKind | null): ReactNode => {
+    const ignoredOn = gptLiveVoiceIgnoredOn(key, getNested(config, key), route)
+    const { voiceAccessVoiceChatGptOnly, voiceAccessVoiceIgnored } = t.composer
+
+    return ignoredOn ? (
+      <span>{ignoredOn === 'subscription' ? voiceAccessVoiceIgnored : voiceAccessVoiceChatGptOnly}</span>
+    ) : undefined
+  }
+
+  const renderControl = (
+    [key, field]: [string, ConfigFieldSchema],
+    summary?: string,
+    route?: LiveCredentialKind | null
+  ) => (
     <>
       {key === 'delegation.model' ? (
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
@@ -1003,7 +1053,7 @@ function ConfigSettingsInner({
           config={config}
           {...agentRowCopy(key)}
           onCommandProvider={value =>
-            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed))
+            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed, { durationMs: 0 }))
           }
           onOwnedKeys={registerOwnedKeys}
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
@@ -1026,7 +1076,9 @@ function ConfigSettingsInner({
           descriptionExtra={
             key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
               <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
-            ) : undefined
+            ) : (
+              ignoredVoiceNote(key, route)
+            )
           }
           descriptionOverride={
             summary ??
@@ -1035,9 +1087,7 @@ function ConfigSettingsInner({
               : agentRowCopy(key).descriptionOverride)
           }
           enumOptions={
-            key === 'tts.elevenlabs.voice_id'
-              ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
-              : enumOptionsFor(key, getNested(config, key), config, undefined, field.options)
+            enumOptionsFor(key, getNested(config, key), config, liveOptions(key, route), field.options)
           }
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}
@@ -1047,7 +1097,9 @@ function ConfigSettingsInner({
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
                 ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
-                : undefined
+                : key === 'stt.local.model'
+                  ? { tinyasr: 'TinyASR' }
+                  : undefined
           }
           profile={hostScope()}
           schema={field}
@@ -1069,14 +1121,17 @@ function ConfigSettingsInner({
 
   const onAuthChange = (authKey: string, value: LiveAuthMode) => updateConfig(setConfigField(config, authKey, value))
 
-  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => (
+  /** `route`: what the engine's next call runs on, for a field whose choices depend on it. */
+  const renderEngineField = (entry: [string, ConfigFieldSchema], route?: LiveCredentialKind | null): ReactNode => (
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${entry[0]}`} key={entry[0]}>
-      {renderControl(entry)}
+      {renderControl(entry, undefined, route)}
       {entry[0] === 'voice.voice_chat_mode' && (
         <LiveVoiceAccess authFor={authFor} onAuthChange={onAuthChange} profile={scopeProfile} />
       )}
     </div>
   )
+
+  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => renderEngineField(entry)
 
   // The redesign files a page's rows on one card (856:3439); classic keeps the plain list. Live
   // voice engines are disclosures of their own beside the Call Type card, never cards inside it.
@@ -1089,6 +1144,7 @@ function ConfigSettingsInner({
         fields={list}
         onAuthChange={onAuthChange}
         profile={scopeProfile}
+        renderEngineField={renderEngineField}
         renderField={renderField}
         renderPicker={renderControl}
         saved={loadedConfig?.voice}
@@ -1282,6 +1338,7 @@ function DesktopDeviceSettings() {
         <ToggleRow
           checked={alwaysExternalLinks}
           description={c.alwaysExternalLinksDesc}
+          id={settingElementId(SETTING_IDS.advanced.alwaysExternalLinks)}
           label={c.alwaysExternalLinksTitle}
           onChange={setAlwaysExternalLinks}
         />

@@ -517,7 +517,7 @@ class PluginHost:
             return ModelSecrets(loaded(), get_secret).get(name)
 
         def require_host() -> ModelHost:
-            return ProfileModelHost(loaded())
+            return ProfileModelHost(loaded(), Path(plugin_dir))
 
         entries = [] if manifest is None else [*manifest.requires_env, *manifest.optional_env]
         env_names = [entry.get("name") if isinstance(entry, dict) else entry for entry in entries]
@@ -581,8 +581,11 @@ class PluginHost:
         if ctx is not None and load is not None:
             self._retiring[plugin_key, load] = self._held[plugin_key, load] = ctx
         reply: dict[str, Any] = {}
+        # A forced reload delivers this load's hooks and middleware until it ends: the host keeps them callable,
+        # and the load's services usable, until the ``drop_stopped`` queued here.
+        keep = self._manager._after_kept_callbacks(functools.partial(self.drop_stopped, kept=True))
         try:
-            reply = channel.call("unload", {"plugin_key": plugin_key}) or {}
+            reply = channel.call("unload", {"plugin_key": plugin_key, "keep": keep}) or {}
         finally:
             self._retiring.pop((plugin_key, load), None)
             for handle_id, handle in list(self._handles.items()):
@@ -597,11 +600,12 @@ class PluginHost:
         for error in reply.get("errors") or []:
             logger.warning("Plugin '%s' on_unload callback failed in the plugin host: %s", plugin_key, error)
 
-    def drop_stopped(self) -> None:
-        """After a sweep, or the unload of one plugin: the plugins that are not loaded now were stopped."""
+    def drop_stopped(self, kept: bool = False) -> None:
+        """After a sweep, or the unload of one plugin: the plugins that are not loaded now were stopped. *kept*:
+        the sweep has ended, and with it the delivery of the callbacks it kept."""
         channel = self._channel
         if self._held and channel is not None and channel.closed_reason is None:
-            for plugin_key, load in channel.call("drop_stopped", {}) or ():
+            for plugin_key, load in channel.call("drop_stopped", {"kept": kept}) or ():
                 self._held.pop((plugin_key, load), None)
 
     def _send_releases(self, channel: Channel, wake: queue.SimpleQueue) -> None:
@@ -1051,9 +1055,16 @@ def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Call
     """A fresh ref for each fact a hosted model package reads from this process, resolved when asked."""
     facts: dict[str, Callable[..., object]] = {
         "login_dir": lambda: host().login_dir(),
+        "inherited_login_dir": lambda: host().inherited_login_dir(),
         "cli_prefix": lambda: host().cli_prefix(),
         "owner_setting": lambda key: host().owner_setting(key),
+        "plugin_setting": lambda key: host().plugin_setting(key),
         "process_env": lambda keep: host().process_env(tuple(keep)),
+        "env_present": lambda names: host().env_present(tuple(names)),
+        "logins": lambda provider, operation, arguments: host().logins(provider, operation, arguments),
+        "serves_other_profile": lambda: host().serves_other_profile(),
+        "owner_secret": lambda name: host().owner_secret(name),
+        "is_owner_path": lambda name, path: host().is_owner_path(name, path),
     }
     return {name: (-1 - secrets.randbits(128), fn) for name, fn in facts.items()}
 

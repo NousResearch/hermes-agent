@@ -43,6 +43,7 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Hashable
 from typing import Any, Callable
 
 from approval.clarify_batch import settle_batch
@@ -164,6 +165,10 @@ def forget(transport: Any) -> None:
 
 
 def answers_requests(transport: Any) -> bool:
+    """Whether *transport*'s client advertised handling server→client requests. An unhashable
+    transport (a test double) was never added to the identity set, so it answers ``False``."""
+    if not isinstance(transport, Hashable):
+        return False
     with _lock:
         return transport in _answering_clients
 

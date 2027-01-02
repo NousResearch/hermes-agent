@@ -31,6 +31,11 @@ def _agent_build_wait_cap() -> float:
     return 600.0
 
 
+def _agent_init_timeout_message(waited: float) -> str:
+    """The retryable error a prompt gets when the deferred build outlived its wait."""
+    return f"agent initialization timed out after {int(waited)}s — your message was not sent; retry once the session is ready"
+
+
 def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
     """Patient ``_wait_agent`` for deferred prompt.submit: the client already got ``streaming`` and the
     first message IS the turn, while a cold build routinely outlives the flat 30s ceiling (timing out
@@ -56,8 +61,7 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
             return None
         waited = time.monotonic() - start
         if waited >= cap:
-            return _err(rid, 5032, f"agent initialization timed out after {int(waited)}s — "
-                        "your message was not sent; retry once the session is ready")
+            return _err(rid, 5032, _agent_init_timeout_message(waited))
         build_thread = session.get("_agent_build_thread")
         if build_thread is not None and not build_thread.is_alive() and not ready.is_set():
             # _build's finally guarantees ready.set(); dead thread + unset ready = died hard.
@@ -105,11 +109,14 @@ def _deferred_build_agent_kwargs(current: dict, session_db) -> dict:
           "platform_override": _session_source(current), "cwd_override": _session_cwd(current)}
     if resume_sid := current.get("resume_session_id"):
         kw["session_id"] = resume_sid
-    resume_overrides = current.get("resume_runtime_overrides")
+    resume_overrides, override = current.get("resume_runtime_overrides"), current.get("model_override")
+    if isinstance(resume_overrides, dict) and isinstance(override, dict) and override is not resume_overrides.get("model_override"):
+        # Picked after the resume and before this build: the pick replaces the stored route.
+        resume_overrides = {**resume_overrides, "model_override": override, "provider_override": override.get("provider")}
     if isinstance(resume_overrides, dict) and resume_overrides and _overrides_have_routable_provider(resume_overrides):
         kw.update(resume_overrides)
     else:
-        if override := current.get("model_override"):
+        if override:
             kw["model_override"] = override
         kw.update({k: v for k, v in (("reasoning_config_override", current.get("create_reasoning_override")),
                                      ("service_tier_override", current.get("create_service_tier_override")))

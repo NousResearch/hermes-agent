@@ -15,6 +15,12 @@ def drop_expired(values: dict, stamps: dict, ttl: float, now: float) -> None:
         stamps.pop(key, None)
 
 
+def drop_expired_pairs(cache: dict, ttl: float, now: float) -> None:
+    """Pop every ``key -> (value, stamp)`` entry whose stamp is ``ttl`` old (snapshot first)."""
+    for key in [k for k, entry in list(cache.items()) if now - entry[1] >= ttl]:
+        cache.pop(key, None)
+
+
 def evict_oldest(cache: dict, key: Any, stamp_of: Callable[[Any], float], limit: int, *siblings: dict) -> None:
     """Make room for a NEW ``key``: past ``limit``, drop the oldest-stamped key from ``cache`` and every sibling."""
     if key in cache or len(cache) < limit:

@@ -20,6 +20,7 @@ export function fakeSharedMic(overrides: Partial<SharedMic> = {}) {
     onPcm: (listener: (chunk: ArrayBuffer) => void) => (pcm.add(listener), () => void pcm.delete(listener)),
     onFailure: (listener: () => void) => (failures.add(listener), () => void failures.delete(listener)),
     onTalk: (listener: (talk: TalkFrame) => void) => (talks.add(listener), () => void talks.delete(listener)),
+    onSwitch: () => () => undefined,
     preRoll: () => [] as ArrayBuffer[],
     release: vi.fn(),
     ...overrides

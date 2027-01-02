@@ -16,16 +16,17 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.dsml_markup import strip_dsml_markup
-from agent.error_classifier import FailoverReason
+from agent.error_classifier import CONTEXT_PRESSURE_REASONS, ClassifiedError, FailoverReason
 from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
+from agent.process_transport import is_local_server
 from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.repetition_guard import is_repetition_dominated
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
-from agent.route_verdicts import count_failed_route_attempt
+from agent.route_verdicts import count_failed_route_attempt, route_endpoint
 from agent.stream_ending import responses_stream_ending
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_surface_tools import request_tool_names
@@ -341,17 +342,62 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
     return None
 
 
-def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -> TruncationVerdict:
-    """Text truncation (no tool calls): append the fragment + a continuation nudge (up to
-    4), then the ceiling exit that drops the fragment trail and keeps the stitched partial.
-    Never appends an interim assistant row with NO visible content — strict providers
-    reject it with 400 — only the nudge."""
-    from agent.conversation_loop import _get_continuation_prompt, _join_truncated_parts
+def _prefill_route(agent: Any) -> tuple[str, str]:
+    return (agent.provider or "").strip().lower(), route_endpoint(agent)
 
+
+def supports_open_length_continuation(agent: Any) -> bool:
+    if agent.api_mode != "chat_completions":
+        return False
+    provider, url = _prefill_route(agent)
+    if (provider, url) in getattr(agent, "_rejected_prefills", ()):
+        return False
+    return (
+        is_local_server(url, provider)
+        or provider in {"vllm", "sglang", "llamacpp", "llama.cpp", "llama-cpp", "lmstudio", "lm-studio", "lm_studio"}
+    )
+
+
+def has_open_fragment(messages: list[dict]) -> bool:
+    return bool(messages and messages[-1].get("role") == "assistant"
+                and messages[-1].get("_length_continuation_fragment") == "open")
+
+
+def append_continuation_nudge(messages: list[dict], stub: bool = False, dropped: Any = None) -> dict:
+    from agent.conversation_loop import _get_continuation_prompt
+
+    nudge = {"role": "user", "content": _get_continuation_prompt(stub, dropped)}
+    append_message(messages, {**nudge, "_length_continuation_nudge": True})
+    return nudge
+
+
+def retry_without_prefill(agent: Any, error: ClassifiedError, messages: list[dict], kwargs: Any) -> bool:
+    if (error.status_code not in (400, 422) or error.should_compress or error.reason in CONTEXT_PRESSURE_REASONS
+            or not has_open_fragment(messages) or agent.api_mode != "chat_completions"
+            or (kwargs.get("extra_body") or {}).get("continue_final_message") is not True):
+        return False
+    agent._rejected_prefills = getattr(agent, "_rejected_prefills", set()) | {_prefill_route(agent)}
+    # The rejected build consumed the continuation's one-shot output boost.
+    agent._ephemeral_max_output_tokens = agent._requested_output_cap_from_api_kwargs(kwargs)
+    return True
+
+
+def merge_open_fragment(messages: list[dict], parts: list[tuple[str, bool]], assistant_message: Any) -> str:
+    """An open cut is inside one message. Keep one row and one part even across repeated cuts."""
+    if parts and has_open_fragment(messages):
+        messages.pop()
+        assistant_message.content = parts.pop()[0] + assistant_message.content
+    return assistant_message.content
+
+
+def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -> TruncationVerdict:
+    """Resume a cut inside the assistant message when possible, otherwise ask for a continuation."""
     agent = st.agent
     messages = st.messages
     st.length_continue_retries += 1
     n = st.length_continue_retries
+    _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
+    prefill = False
     _interim_content = assistant_message.content
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
@@ -360,21 +406,28 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         # Cut inside a leaked call: joined raw, its open tag would swallow the next piece.
         _interim_content = strip_dsml_markup(_interim_content)
     if _interim_content:
+        visible = agent._strip_think_blocks(_interim_content).strip()
+        _interim_content = merge_open_fragment(messages, st.truncated_response_parts, assistant_message)
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
         # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it
         # too, for a turn that ends on an error and rebuilds the reply from the rows.
         loose_seam = st.is_stub or getattr(st.response, "_stop_read_as_length", False) is True
         interim_msg["_length_continuation_fragment"] = "loose" if loose_seam else True  # ceiling exit drops these
+        if visible and not loose_seam and not _dropped_tools and supports_open_length_continuation(agent):
+            # Restore the whitespace trimmed for storage without undoing redaction.
+            text = agent._strip_think_blocks(_interim_content)
+            interim_msg["content"] = text.replace(text.strip(), interim_msg["content"], 1)
+            interim_msg["_length_continuation_fragment"] = "open"
+            prefill = True
         append_message(messages, interim_msg)
         st.truncated_response_parts.append((_interim_content, loose_seam))
-        if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
+        if not st.is_stub and visible:
             # This path skips the response intake: a real partial reply is the response boundary for
             # every correction its request carried, even if the continuation then stalls (EDGE-031).
             note_model_response(agent)
 
     filled = st.window_filled
     if n < 4 and filled is None:
-        _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
         if st.is_stub and _dropped_tools:
             agent._vprint(
                 f"{agent.log_prefix}↻ Stream interrupted mid "
@@ -384,10 +437,8 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
             agent._vprint(f"{agent.log_prefix}↻ Stream interrupted — requesting continuation ({n}/4)...", diagnostic=True)
         else:
             agent._vprint(f"{agent.log_prefix}↻ Requesting continuation ({n}/4)...", diagnostic=True)
-        append_message(messages, {
-            "role": "user", "content": _get_continuation_prompt(st.is_stub, _dropped_tools),
-            "_length_continuation_nudge": True,
-        })
+        if not prefill:
+            append_continuation_nudge(messages, st.is_stub, _dropped_tools)
         agent._session_messages = messages
         _retry.restart_with_length_continuation = True
         return st.done("break")

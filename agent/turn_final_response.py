@@ -21,7 +21,7 @@ from agent.turn_empty_response import (
     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
 )
 from agent.turn_stop_gates import apply_stop_gates
-from agent.turn_truncation import partial_result, repetition_copy
+from agent.turn_truncation import merge_open_fragment, partial_result, repetition_copy
 from agent.compaction.context_accounting import release_discarded_reply
 from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
 
@@ -163,13 +163,14 @@ def _handoff_echo_action(agent: Any, final_response: Any) -> Literal["keep", "re
     return "retry"
 
 
-def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: Any) -> tuple[Any, bool]:
-    """Stitch length-continuation fragments in front of the closing piece; True when there were
-    any. The continuation recovered, so the fragment rows stay in the transcript, unflagged."""
+def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: Any, assistant_message: Any) -> tuple[Any, bool]:
+    """Fold the open cut into the closing row. Earlier nudged fragments stay unflagged."""
     if not parts:
         return final_response, False
     from agent.conversation_loop import _join_truncated_parts
 
+    if assistant_message.content == final_response:  # Keep promoted reasoning in its replay sidecar.
+        final_response = merge_open_fragment(messages, parts, assistant_message)
     for frag in messages:
         if isinstance(frag, dict):
             frag.pop("_length_continuation_fragment", None)
@@ -341,7 +342,9 @@ def finish_text_response(
 
     codex_ack_continuations = 0
 
-    final_response, _joined = _absorb_continuation_fragments(final_response, truncated_response_parts, messages)
+    final_response, _joined = _absorb_continuation_fragments(
+        final_response, truncated_response_parts, messages, assistant_message
+    )
     if _joined:
         truncated_response_parts, length_continue_retries = [], 0
 

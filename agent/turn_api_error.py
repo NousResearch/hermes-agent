@@ -24,6 +24,7 @@ from agent.post_fallback_transition import FallbackResume, activate_fallback_tra
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.stream_single_writer import carry_shown_text
 from agent.turn_retry_state import RouteAttemptTally
+from agent.turn_truncation import retry_without_prefill
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
 from agent.turn_interrupt_exit import end_turn_on_interrupt, interruptible_backoff_sleep, is_interrupt_requested
@@ -177,6 +178,9 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
+
+    if retry_without_prefill(agent, classified, messages, api_kwargs):
+        return _verdict("continue")
 
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,

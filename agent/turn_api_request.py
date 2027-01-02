@@ -19,6 +19,7 @@ from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_ma
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from agent.turn_surface_tools import request_tools
+from agent.turn_truncation import append_continuation_nudge, has_open_fragment, supports_open_length_continuation
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
 from utils import env_var_enabled
 
@@ -135,7 +136,7 @@ class RequestDeferred(Exception):
 def build_request_payload(
     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
     system_message: Any, api_call_count: Any, api_request_id: Any, effective_task_id: Any,
-    turn_id: Any, deferred_pressure: int | None = None,
+    turn_id: Any, deferred_pressure: int | None = None, prefill: bool = False,
 ) -> ApiRequestBuild:
     """The provider payload through the LLM request middleware, with no turn hook fired: the
     turn loop's :func:`build_api_request` and off-turn side requests (``ctx.side_question``,
@@ -163,6 +164,12 @@ def build_request_payload(
     observe_request_tools(agent, tools_for_api)
     one_shot_cap = agent._ephemeral_max_output_tokens is not None  # the build consumes it
     api_kwargs = build_planned_kwargs(agent, api_messages, tools_for_api)
+    if prefill:
+        api_kwargs["extra_body"] = {
+            **(api_kwargs.get("extra_body") or {}),
+            "continue_final_message": True,
+            "add_generation_prompt": False,
+        }
     if agent.api_mode == "codex_responses":
         from agent.codex_responses_adapter import drops_replay_item_ids
 
@@ -216,11 +223,17 @@ def build_api_request(
     middleware/hooks/debug dumps observe the payload)."""
     from agent.conversation_loop import _moa_client_consumes_prepared_request
 
+    # A retry can revisit the same projection after a rejection or a route change.
+    prefill = has_open_fragment(messages) and bool(api_messages) and api_messages[-1].get("role") == "assistant"
+    if prefill and not supports_open_length_continuation(agent):
+        messages[-1]["_length_continuation_fragment"] = True
+        api_messages = [*api_messages, append_continuation_nudge(messages)]
+        prefill = False
     built = build_request_payload(
         agent, api_messages=api_messages, _moa_prepared_request=_moa_prepared_request,
         tools_for_api=tools_for_api, system_message=system_message, api_call_count=api_call_count,
         api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
-        deferred_pressure=request_pressure_tokens or 0,
+        deferred_pressure=request_pressure_tokens or 0, prefill=prefill,
     )
     note_main_request(agent, built.api_kwargs, len(messages))
     # The request about to go out keeps its own prefix warm while its reply generates.

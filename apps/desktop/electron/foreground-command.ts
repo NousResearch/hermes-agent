@@ -9,44 +9,61 @@ const MAX_NAME = 40
 // argv can hold passwords and tokens, so an argument is shown only where this file
 // knows what it is: a script, a subcommand, a file to view, a host. Any other
 // program shows its name alone, and the first option we don't know ends the search,
-// because the word after it may be that option's value.
-const INTERPRETERS = /^(?:python[\d.]*|pypy3?|node|nodejs|tsx|ruby|perl|php|lua|bash|zsh|sh|dash|fish)$/
-const INTERPRETER_FLAGS = /^(?:-[uBlx]|--(?:inspect|inspect-brk|watch|enable-source-maps|no-warnings))$/
+// because the word after it may be that option's value. An option is skipped only if
+// no program it is skipped for gives it a value.
+const INTERPRETERS = new Set('python pypy node nodejs tsx ruby perl php lua bash zsh sh dash fish'.split(' '))
+const INTERPRETER_FLAGS = /^(?:-u|--(?:inspect|inspect-brk|watch|enable-source-maps|no-warnings))$/
 const RUNNERS = new Set(['npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'bun', 'bunx', 'uv', 'uvx', 'poetry'])
 
+// Not `hermes`: its first word can be a chat prompt.
 const SUBCOMMANDS = new Set(
-  'apt brew cargo deno docker gh git go hermes just kubectl make pip pip3 podman systemctl terraform'.split(' ')
+  'apt brew cargo deno docker gh git go just kubectl make pip podman systemctl terraform'.split(' ')
 )
 
 const FILE_VIEWERS = new Set('bat emacs less man more nano nvim tail vi view vim'.split(' '))
-const VIEWER_FLAGS = /^(?:-[fFqvRNX]+|-nw|-n\d*|-\d+|\+\d*|\d+|--follow|--retry)$/
+// A manual section, and how much of a log to follow. Other viewers show a file only when it comes first.
+const SECTION = /^\d$/
+const TAIL_FLAGS = /^(?:-[fFqv]+|-n?\d*|\+?\d+|--follow|--retry)$/
 
 /** A plain word, by its basename. Assignments, URLs and options answer ''. */
-function word(arg = '', allowed = /^[\p{L}\p{N}_.+~ -]+$/u): string {
+function word(arg = '', allowed = /^[\p{L}\p{N}_.+~-]+$/u): string {
   const name = path.posix.basename(arg)
 
-  return !/^-|=|:\/\//.test(arg) && allowed.test(name) ? name : ''
+  return !/^[-+]|=|:\/\//.test(arg) && allowed.test(name) ? name : ''
 }
 
 const scriptName = (arg?: string) => word(arg, /^[\w.:-]+$/)
 
-function describe([head = '', ...rest]: string[]): string {
-  const program = path.posix.basename(head.replace(/^-/, '')).replace(/\p{C}/gu, '')
+/** `python3.12`, `pip3` and `ruby3.2` are python, pip and ruby. */
+const unversioned = (name: string) => name.replace(/\d[\d.]*t?$/, '')
+
+function describe([title = '', ...args]: string[]): string {
+  // A program that set its own title (npm does) leaves one string instead of an argv,
+  // so nothing after the first space is ever part of the program's name.
+  const [head, ...rest] = [...title.trim().split(/\s+/), ...args]
+
+  const program = path.posix
+    .basename(head.replace(/^-/, ''))
+    .replace(/\p{C}/gu, '')
+    // What python3 becomes when it is a macOS framework build.
+    .replace(/^Python$/, 'python3')
+
+  const family = unversioned(program)
   const join = (...words: string[]) => [program, ...words].filter(Boolean).join(' ')
 
-  if (INTERPRETERS.test(program)) {
-    const args = rest.slice(rest.findIndex(arg => !INTERPRETER_FLAGS.test(arg)))
+  if (INTERPRETERS.has(family)) {
+    const [target, ...targetArgs] = rest.slice(rest.findIndex(arg => !INTERPRETER_FLAGS.test(arg)))
 
-    if (program.startsWith('py') && args[0] === '-m') {
-      return word(args[1]) ? join('-m', word(args[1])) : program
+    if (family.startsWith('py') && target === '-m') {
+      return word(targetArgs[0]) ? join('-m', word(targetArgs[0])) : program
     }
 
-    const script = word(args[0])
+    const script = word(target)
     // `npm` is really `node …/npm-cli.js`, and an extensionless script is an installed command.
     const launcher = script.replace(/(?:-cli)?\.[cm]?js$/, '')
 
-    return script && (RUNNERS.has(launcher) || !script.includes('.'))
-      ? describe([launcher, ...args.slice(1)])
+    return script && (RUNNERS.has(launcher) || !unversioned(script).includes('.'))
+      ? describe([launcher, ...targetArgs])
       : join(script)
   }
 
@@ -56,18 +73,20 @@ function describe([head = '', ...rest]: string[]): string {
     return join(first, first === 'run' ? scriptName(rest[1]) : '')
   }
 
-  if (SUBCOMMANDS.has(program)) {
+  if (SUBCOMMANDS.has(family)) {
     const first = word(rest[0])
 
-    return join(first, first === 'compose' ? word(rest[1]) : '')
+    return join(first, first === 'compose' && ['docker', 'podman'].includes(program) ? word(rest[1]) : '')
   }
 
   if (FILE_VIEWERS.has(program)) {
-    return join(word(rest.find(arg => !VIEWER_FLAGS.test(arg))))
+    const skipped = program === 'tail' ? TAIL_FLAGS : program === 'man' ? SECTION : null
+
+    return join(word(rest.find(arg => !skipped?.test(arg)), /^[\p{L}\p{N}_.+~ -]+$/u))
   }
 
   if (program === 'ssh') {
-    return join(word(rest[0]?.replace(/^[^@]*@/, '')))
+    return join(word(rest[0], /^[\w.@-]+$/).replace(/^.*@/, ''))
   }
 
   return program === 'sudo' && word(rest[0]) ? join(describe(rest)) : program
@@ -75,8 +94,7 @@ function describe([head = '', ...rest]: string[]): string {
 
 /** What a tab calls the process with this argv: `npm run dev`, `vim notes.md`, `mysql`. */
 export function commandName(argv: string[]): null | string {
-  // A program that set its own title (npm does) leaves one string instead of an argv.
-  const name = describe(argv.length === 1 && !argv[0].startsWith('/') ? argv[0].trim().split(/\s+/) : argv)
+  const name = describe(argv)
   const chars = [...name]
 
   return (chars.length > MAX_NAME ? `${chars.slice(0, MAX_NAME - 1).join('')}…` : name) || null
@@ -108,33 +126,12 @@ async function foregroundArgv(pid: number): Promise<null | string[]> {
   return tpgid > 0 && tpgid !== pid ? (await ps('args', tpgid)).split(/\s+/) : null
 }
 
-// Each macOS answer costs two `ps` forks, so one is reused for this long.
-const PS_REUSE_MS = 2000
-const psAnswers = new WeakMap<object, { at: number; name: null | string; process: string }>()
-
 /** The command in front of a local pty's shell, or null when that is the shell itself
  *  or it cannot be known. Windows has no foreground process group to ask for. */
-export async function readForegroundCommand(pty: { pid: number; process: string }): Promise<null | string> {
+export async function readForegroundCommand(pty: { pid: number }): Promise<null | string> {
   if (process.platform !== 'linux' && process.platform !== 'darwin') {
     return null
   }
 
-  const read = () => foregroundArgv(pty.pid).then(argv => argv && commandName(argv), () => null)
-
-  if (process.platform === 'linux') {
-    return read()
-  }
-
-  // node-pty reads the foreground process' name without a fork: the same program needs no new `ps`.
-  const current = pty.process
-  const last = psAnswers.get(pty)
-
-  if (last && last.process === current && Date.now() - last.at < PS_REUSE_MS) {
-    return last.name
-  }
-
-  const name = await read()
-  psAnswers.set(pty, { at: Date.now(), name, process: current })
-
-  return name
+  return foregroundArgv(pty.pid).then(argv => argv && commandName(argv), () => null)
 }

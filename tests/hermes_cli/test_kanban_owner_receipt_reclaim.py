@@ -49,6 +49,11 @@ HOST = kb._claimer_id().split(":", 1)[0]
 FINGERPRINT = "6a232414-2dbf-40ab-a534-d9b71db05658:116|4162240"
 
 
+def _current_epoch_fingerprint() -> str:
+    from gateway.drain_control import current_instantiation_epoch
+    return f"{current_instantiation_epoch()}|4162240"
+
+
 def _absent_pid(base: int = 3_500_000) -> int:
     """A pid that provably does not exist on this host, so a fixture can never hit a process."""
     pid = base
@@ -187,7 +192,7 @@ def test_dead_attempt_behind_an_unresolved_receipt_is_named_and_reclaimed(board)
     # that may still be executing: its admission is still ``started``.
     dict(heartbeat_age=300, admission=("started", None)),                                    # fresh heartbeat
     dict(expires_age_seconds=-3600, admission=("started", None)),                            # live claim
-    dict(lock_host="some-other-host"),                                                       # foreign host
+    dict(lock_host="some-other-host", worker_fingerprint=_current_epoch_fingerprint()),      # foreign host, current epoch
     dict(owner_pid=os.getpid(), owner_birth=None, admission=("started", None)),               # live owner in flight
     dict(record_worker_pid=False, admission=("started", None)),                              # no pid recorded
     dict(record_worker_pid=False, expires_age_seconds=-3600),                                # no pid yet, settled
@@ -223,6 +228,33 @@ def test_a_settled_admission_is_proof_even_while_the_owner_gateway_is_alive(boar
     # Booked against the breaker like any other non-completing attempt (A3).
     assert board.state("t_gateway")["consecutive_failures"] == 1
     assert board.state("t_bound")["status"] == "running"
+
+
+def test_a_previous_instantiation_card_is_reaped_after_hostname_rotation(board):
+    """Regression for #169750: a container recreate rotates the hostname, so the claim lock
+    stops looking host-local and every host-prefix gate skipped the row forever. The
+    fingerprint epoch changed on the same recreate, which proves that instantiation is gone."""
+    board.dead_attempt("t_prev", lock_host="previous-container-host")
+    assert owner_attempt_provably_over(board.conn, "t_prev") is True
+    assert kbd.detect_crashed_workers(board.conn) == ["t_prev"]
+    row = board.state("t_prev")
+    assert (row["status"], row["claim_lock"], row["worker_pid"]) == ("ready", None, None)
+
+
+@pytest.mark.parametrize("shape", [
+    dict(lock_host="previous-container-host", worker_fingerprint=None),                       # legacy row
+    dict(lock_host="previous-container-host", worker_fingerprint="unverified"),               # unverified spawn
+    dict(lock_host="previous-container-host", worker_fingerprint="4162240"),                  # bare start time
+    dict(lock_host="previous-container-host", expires_age_seconds=-3600,
+         admission=("started", None)),                                                        # claim still live
+], ids=["legacy", "unverified", "bare-start", "live-claim"])
+def test_a_rotated_hostname_alone_is_not_proof_without_the_epoch(board, shape):
+    """Only an epoch mismatch proves the previous instantiation is gone; anything weaker
+    keeps the host-local gate, so a foreign host's live attempt is never reclaimed here."""
+    board.dead_attempt("t_prev", **shape)
+    assert owner_attempt_provably_over(board.conn, "t_prev") is False
+    assert kbd.detect_crashed_workers(board.conn) == []
+    assert board.state("t_prev")["status"] == "running"
 
 
 # --- the gate is decided under the same write lock as the release ---------------------------

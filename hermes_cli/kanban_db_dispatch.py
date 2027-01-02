@@ -369,6 +369,26 @@ def _pid_recycled(pid: Optional[int], started_at) -> bool:
         return True
 
 
+def _previous_instantiation_fingerprint(started_at) -> bool:
+    """True when ``started_at`` proves the worker was spawned by a previous instantiation.
+
+    A container recreate rotates the hostname, so the claim lock no longer looks host-local
+    and the host-prefix gates skip the row forever. The fingerprint's epoch half
+    (``boot_id`` + PID-1 start) changes on the same recreate, so an epoch that differs from
+    the current one is proof that instantiation, and its worker, are gone. Legacy rows (no
+    fingerprint, or a bare start time), UNVERIFIED spawns and an unreadable current epoch
+    prove nothing and keep the host-local gate.
+    """
+    if not isinstance(started_at, str) or "|" not in started_at:
+        return False
+    epoch = started_at.split("|", 1)[0]
+    if not epoch:
+        return False
+    from gateway.drain_control import current_instantiation_epoch
+    current = current_instantiation_epoch()
+    return bool(current) and epoch != current
+
+
 def _kill_fn(signal_fn) -> Optional[Callable[[int, int], None]]:
     """``signal_fn`` test hook, else ``os.kill`` when the platform has one."""
     if signal_fn is not None:
@@ -1122,11 +1142,16 @@ class _CrashSweep:
 
 
 def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None) -> _CrashSweep:
-    """Release every host-local ``running`` task whose worker PID is dead."""
+    """Release every host-local ``running`` task whose worker PID is dead.
+
+    A row from a previous instantiation (its fingerprint epoch differs from the current
+    one) joins the sweep once its claim has expired: a container recreate rotates the
+    hostname, so its lock never looks host-local again (#169750).
+    """
     sweep = _CrashSweep()
     with _kb.write_txn(conn):
         rows = conn.execute(
-            "SELECT id, worker_pid, worker_started_at, claim_lock, started_at, assignee "
+            "SELECT id, worker_pid, worker_started_at, claim_lock, claim_expires, started_at, assignee "
             "FROM tasks "
             "WHERE status = 'running' AND worker_pid IS NOT NULL"
         ).fetchall()
@@ -1135,7 +1160,11 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
         for row in rows:
             lock = row["claim_lock"] or ""
             if not lock.startswith(host_prefix):
-                continue
+                expires = _kb._to_epoch(_kb._row_get(row, "claim_expires"))
+                if expires is None or expires >= time.time():
+                    continue
+                if not _previous_instantiation_fingerprint(_kb._row_get(row, "worker_started_at")):
+                    continue
             # Launch-window grace so a freshly-spawned worker isn't reclaimed
             # before its PID is visible on /proc.
             started_at = _kb._to_epoch(_kb._row_get(row, "started_at"))

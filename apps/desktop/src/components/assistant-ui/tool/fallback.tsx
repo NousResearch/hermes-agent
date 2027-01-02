@@ -84,6 +84,7 @@ import {
   cleanVisibleText,
   CONNECTION_CARD_KEY,
   countDiffLineStats,
+  failedCallNeedsUser,
   fileEditDiskPath,
   inlineDiffFromResult,
   isCardTool,
@@ -307,7 +308,7 @@ function ToolGlyph({
 
   return node ? (
     <span
-      className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}
+      className={cn('tool-glyph', TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}
       data-slot="tool-glyph"
     >
       {node}
@@ -719,7 +720,10 @@ function ToolEntry({ part }: ToolEntryProps) {
   // so they paint statically without a settle cascade. The wrapping group
   // handles its own enter animation, so embedded children skip it.
   const enterRef = useEnterAnimation(messageRunning && !embedded, `tool-entry:${disclosureId}`)
-  const elapsed = useElapsedSeconds(isPending, `tool:${disclosureId}`)
+  // The call's own start, so a chat reopened mid-call goes on counting. A start still ahead of this
+  // computer's clock (another machine's stamp) counts from the row's first sight instead.
+  const startedAt = useMemo(() => (timestamp && timestamp * 1000 <= Date.now() ? timestamp * 1000 : undefined), [timestamp])
+  const elapsed = useElapsedSeconds(isPending, `tool:${disclosureId}`, startedAt)
 
   // A stopped turn is not evidence that an unobserved tool succeeded. Use a
   // presentation-only completion marker, never manufacture a result.
@@ -1483,6 +1487,7 @@ interface ToolRunState {
   count: number
   /** Disclosure id of each row in the run, so the run can tell when one is open. */
   entryIds: readonly string[]
+  hasError: boolean
   hasHiddenRunning: boolean
   inlineDiffIds: readonly string[]
   key: string
@@ -1510,13 +1515,14 @@ function toolRunTrailMeta(tools: readonly ToolPart[], entryIds: readonly string[
     visibleCount += 1
   }
 
-  const cutoff = Math.max(0, visibleCount - 2)
+  const cutoff = Math.max(0, visibleCount - 1)
+  const hasError = tools.some(failedCallNeedsUser)
   const hasHiddenRunning = visibleRunningIndices.some(visibleIndex => visibleIndex < cutoff)
   const inlineDiffIds = tools.flatMap((tool, index) =>
     inlineDiffFromResult(toolResultRecord(tool)) ? [entryIds[index]] : []
   )
 
-  return { hasHiddenRunning, inlineDiffIds, silentFlags }
+  return { hasError, hasHiddenRunning, inlineDiffIds, silentFlags }
 }
 
 // assistant-ui compares selector results with `Object.is` and calls the
@@ -1567,7 +1573,7 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
 
     if (cache.current?.signature !== signature || !sameInputs) {
       const entryIds = tools.map(tool => toolEntryDisclosureId(state.message.id, tool))
-      const { hasHiddenRunning, inlineDiffIds, silentFlags } = toolRunTrailMeta(timelineTools, entryIds)
+      const { hasError, hasHiddenRunning, inlineDiffIds, silentFlags } = toolRunTrailMeta(timelineTools, entryIds)
 
       cache.current = {
         signature,
@@ -1585,6 +1591,7 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
           count: tools.length,
           approvalActivity: tools.length > 0 && tools.every(isApprovalActivity),
           entryIds,
+          hasError,
           hasHiddenRunning,
           inlineDiffIds,
           key: `${state.message.id}:${tools[0]?.toolCallId ?? ''}`,
@@ -1658,6 +1665,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
     completedAt,
     count,
     entryIds,
+    hasError,
     hasHiddenRunning,
     inlineDiffIds,
     key,
@@ -1687,11 +1695,12 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const summarized = recordView
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
-  // Keep the trail active across the whole running turn (including when text,
-  // reasoning, or a subsequent assistant bubble follows) until TurnWorkFold can
-  // take over. Disable whenever a row is open (explicitly or via an auto-opened
-  // inline diff) or an earlier parallel call is still running outside the window.
-  const trailActive = turnRunning && !summarized && count > 1 && !rowOpen && !representedByApproval && !hasHiddenRunning
+  // Keep the scrolling-row reel eligible across the whole running turn until
+  // TurnWorkFold takes over. Separate eligibility from user expansion so the
+  // disclosure button stays mounted (preserving focus) and can toggle both ways.
+  const reelEligible =
+    turnRunning && !summarized && count > 1 && !rowOpen && !representedByApproval && !hasHiddenRunning && !hasError
+  const trailExpanded = Boolean(persistedOpen)
   const reduced = useReducedMotion()
 
   // The original runtime stays mounted while its summary owns the activity.
@@ -1707,14 +1716,16 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         expanded={expanded}
         live={live}
         onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
+        onToggleTrail={() => setToolDisclosureOpen(disclosureId, !trailExpanded)}
         reduced={Boolean(reduced)}
+        reelEligible={reelEligible}
         representedByApproval={Boolean(representedByApproval)}
         shouldAnimateIn={Boolean(currentTurn && approvalActivity && messageRunning && !reduced)}
         silentFlags={silentFlags}
         startedAt={startedAt}
         summarized={summarized}
         summary={summary}
-        trailActive={trailActive}
+        trailExpanded={trailExpanded}
         userDevice={userDevice}
       >
         {children}
@@ -1732,14 +1743,16 @@ function ToolRunFrame({
   expanded,
   live,
   onToggle,
+  onToggleTrail,
   reduced,
+  reelEligible,
   representedByApproval,
   shouldAnimateIn,
   silentFlags,
   startedAt,
   summarized,
   summary,
-  trailActive,
+  trailExpanded,
   userDevice
 }: PropsWithChildren<{
   collapsed: boolean
@@ -1749,14 +1762,16 @@ function ToolRunFrame({
   expanded: boolean
   live: boolean
   onToggle: () => void
+  onToggleTrail: () => void
   reduced: boolean
+  reelEligible: boolean
   representedByApproval: boolean
   shouldAnimateIn: boolean
   silentFlags: readonly boolean[]
   startedAt?: number
   summarized: boolean
   summary: string
-  trailActive: boolean
+  trailExpanded: boolean
   userDevice: boolean
 }>) {
   const instant = useDrawerMotionInstant()
@@ -1793,7 +1808,14 @@ function ToolRunFrame({
         />
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
-        <ToolRunTrail active={trailActive} instant={instant} silentFlags={silentFlags} summarized={summarized}>
+        <ToolRunTrail
+          active={reelEligible}
+          expanded={trailExpanded}
+          instant={instant}
+          onToggleExpand={onToggleTrail}
+          silentFlags={silentFlags}
+          summarized={summarized}
+        >
           {children}
         </ToolRunTrail>
       </ToolDrawerBody>

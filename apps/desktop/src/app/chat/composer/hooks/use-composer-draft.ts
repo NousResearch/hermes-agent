@@ -60,11 +60,12 @@ import {
   onComposerFocusRequest,
   onComposerInsertRefsRequest,
   onComposerInsertRequest,
+  onComposerReplaceDraftRequest,
   releaseActiveComposer,
   takeUnclaimedTypedChars
 } from '../focus'
 import { type InlineRefInput, insertInlineRefsIntoEditor } from '../inline-refs'
-import { forgetLandedWords } from '../land-dictation'
+import { forgetLandedWords, noteInsertedWords } from '../land-dictation'
 import {
   caretOffsetInEditor,
   composerPlainText,
@@ -123,6 +124,57 @@ function noteAttachmentsNotRestored(retry: ComposerDraftRetry | undefined) {
       persistent: true
     })
   }
+}
+
+interface ComposerReplaceDraftArgs {
+  draftScopeRef: RefObject<string | null>
+  editorRef: RefObject<HTMLDivElement | null>
+  inputDisabled: boolean
+  paintDraft: (next: string) => void
+  syncDraftFromEditor: (typing?: boolean, editor?: HTMLDivElement | null) => string
+  target: ComposerTarget
+}
+
+/** Guarded starter-draft replacement: fills this composer only while its live text allows it. */
+function useComposerReplaceDraft({
+  draftScopeRef,
+  editorRef,
+  inputDisabled,
+  paintDraft,
+  syncDraftFromEditor,
+  target
+}: ComposerReplaceDraftArgs) {
+  useEffect(() => {
+    if (inputDisabled) {
+      return undefined
+    }
+
+    return onComposerReplaceDraftRequest(detail => {
+      if (detail.claimed || detail.target !== target) {
+        return
+      }
+
+      const editor = editorRef.current
+
+      if (!editor || !editor.isConnected || isElementInHiddenPane(editor)) {
+        return
+      }
+
+      detail.claimed = true
+      const current = sanitizeComposerInput(composerPlainText(editor)).trim()
+
+      if (detail.allowedCurrent && current && !detail.allowedCurrent.has(current)) {
+        detail.ok = false
+        syncDraftFromEditor(false, editor)
+
+        return
+      }
+
+      noteInsertedWords(draftScopeRef.current, detail.text)
+      paintDraft(detail.text)
+      detail.ok = true
+    })
+  }, [draftScopeRef, editorRef, inputDisabled, paintDraft, syncDraftFromEditor, target])
 }
 
 /**
@@ -334,6 +386,8 @@ export function useComposerDraft({
       if (!value) {
         return false
       }
+
+      noteInsertedWords(draftScopeRef.current, value)
 
       // 'prefix' puts the value at the START of the draft — slash commands
       // only route when they lead the message.
@@ -563,6 +617,7 @@ export function useComposerDraft({
           if (held) {
             landLate(() => paintDraft(text))
           } else {
+            noteInsertedWords(draftScopeRef.current, text)
             paintDraft(text)
           }
 
@@ -713,6 +768,8 @@ export function useComposerDraft({
     },
     [storeWriter]
   )
+
+  useComposerReplaceDraft({ draftScopeRef, editorRef, inputDisabled, paintDraft, syncDraftFromEditor, target })
 
   // Imperative draft sync — the spine of the "work only when work is to be
   // performed" model. Subscribing to the composer runtime directly (not

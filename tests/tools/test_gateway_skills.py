@@ -128,6 +128,12 @@ def test_turn_start_the_index_and_skills_list_make_no_request(gateway, platform,
     assert gateway.server.requests == []
 
 
+@pytest.mark.parametrize("flags, listed", [(["connector-events"], True), (GATE, False)])
+def test_the_triggers_guide_is_listed_only_for_a_login_with_its_flag(gateway, flags, listed):
+    _sign_in(gateway.home, flags=flags)
+    assert ("gateway:triggers" in {row["name"] for row in json.loads(skills_list())["skills"]}) is listed
+
+
 def test_a_refreshed_token_with_the_gate_adds_the_row_as_a_turn_note(gateway):
     _sign_in(gateway.home, flags=[])
     agent, history = _session(), []

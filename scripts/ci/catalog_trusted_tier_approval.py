@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block a PR that grants or retires trust in a plugin-catalog entry until a named maintainer approves.
+"""Block a PR that grants or retires trust in a plugin or agent catalog entry until a named maintainer approves.
 
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
@@ -8,7 +8,7 @@ adds an entry at a trusted tier, moves an entry onto, off or between them, delet
 renames its file (installs follow an entry by name, and either frees the name), changes the ``name``,
 ``repo`` or ``subdir`` of a trusted entry, sets or changes ``default`` (``true`` or a version spec like
 ``">=0.24.0"``), changes ``platforms``, ``requires_hermes`` or ``category`` on an entry with ``default``
-on (they decide which homes install it, and when), takes a plugin off ``removed.yaml``,
+on (they decide which homes install it, and when), takes a plugin or agent off ``removed.yaml``,
 or touches a catalog YAML file whose path is not all lower case (a checkout that ignores letter case writes
 ``Plugin-Catalog/removed.yaml`` over the real list). The same holds
 for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
@@ -19,6 +19,10 @@ entry already at its tier, dropping a ``default``, and deleting, renaming or oth
 ``community`` entry do not, nor does adding a ``removed.yaml`` row or spelling a listed repo another way.
 A rename counts as a deleted entry and a new one, whatever its content. An entry or a ``removed.yaml``
 that cannot be read, before or after the change, or a PR file list GitHub truncated, is gated (fail closed).
+
+``agent-catalog/`` entries follow the same rules. A bundled agent's package lives in this repository
+(``agent-catalog/bundled/``) rather than behind a pin, so at any tier a change to a file there is gated too,
+and so is a listing that starts or stops using a bundled package or is deleted.
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
 into the default branch with that head, and is judged across all of them (``verdict``). It is posted by
@@ -184,10 +188,14 @@ def _grant(old: dict | str | None, new: dict | str | None) -> str | None:
     old_tier = str(before.get("tier") or "community")
     # Installs follow an entry by name, so one that had a trusted tier does not give its name up freely.
     if new is None:
-        return f"{old_tier} entry deleted or renamed away" if old_tier in TRUSTED_TIERS else None
+        held = old_tier if old_tier in TRUSTED_TIERS else "bundled" if before.get("bundled") is True else None
+        return f"{held} entry deleted or renamed away" if held else None
     tier = str(new.get("tier") or "community")
     if tier != old_tier and (tier in TRUSTED_TIERS or old_tier in TRUSTED_TIERS):
         return f"{old_tier if before else 'new entry'} -> {tier}"
+    hosted = new.get("bundled") is True
+    if hosted != (before.get("bundled") is True):
+        return f"{tier} agent {'now uses a' if hosted else 'no longer uses its'} bundled package"
     if old_tier in TRUSTED_TIERS and _changed(before, new, "name", "repo", "subdir"):
         return f"{old_tier} entry points at another name, repo or subdir"
     default = new.get("default")
@@ -216,13 +224,13 @@ def _beyond_display(before: dict, new: dict) -> bool:
     return any(before.get(key) != new.get(key) for key in (set(before) | set(new)) - DISPLAY_ONLY_KEYS)
 
 
-_REMOVED_LIST = "plugin-catalog/removed.yaml"
+_REMOVED_LISTS = ("plugin-catalog/removed.yaml", "agent-catalog/removed.yaml")
 
 
 def _is_entry(path: str) -> bool:
     lowered = path.lower()  # Windows loads ``x.YAML`` too
-    return (lowered.startswith("plugin-catalog/") and path.count("/") == 1
-            and lowered.endswith((".yaml", ".yml")) and path != _REMOVED_LIST)
+    return (lowered.startswith(("plugin-catalog/", "agent-catalog/")) and path.count("/") == 1
+            and lowered.endswith((".yaml", ".yml")) and path not in _REMOVED_LISTS)
 
 
 _SCP_URL_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")  # git@host:owner/repo
@@ -246,13 +254,25 @@ def _normalize_repo(url: str) -> str:
     return f"{host}/{path}" if host else path
 
 
-def _blocked(removed_list: dict | str | None) -> set[str]:
-    """What ``removed.yaml`` refuses, as Hermes matches it: names exactly, repos in any spelling. A missing
-    or broken list refuses nothing."""
+def _blocked(path: str, removed_list: dict | str | None) -> set[str]:
+    """What the ``removed.yaml`` at ``path`` refuses, as Hermes matches it: names exactly, repos in any
+    spelling. A plugin row counts only with a name, an agent row also with just a repo. A missing or broken
+    list refuses nothing."""
     listed = removed_list.get("removed") if isinstance(removed_list, dict) else None
-    rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict) and row.get("name")]
-    return ({f"name {row['name']}" for row in rows}
+    rows = [row for row in (listed if isinstance(listed, list) else [])
+            if isinstance(row, dict) and (row.get("name") or path.startswith("agent-catalog/"))]
+    return ({f"name {row['name']}" for row in rows if row.get("name")}
             | {f"repo {_normalize_repo(str(row['repo']))}" for row in rows if row.get("repo")})
+
+
+_BUNDLED = "agent-catalog/bundled/"
+
+
+def _bundled_agents(files: list[dict]) -> list[str]:
+    """The agents whose shipped files the PR adds, edits, deletes or renames."""
+    paths = [c.get(key) or "" for c in files for key in ("filename", "previous_filename")]
+    # Without letter case: Windows and macOS merge ``agent-catalog/Bundled/`` into the real directory.
+    return sorted({path[len(_BUNDLED):].split("/")[0] for path in paths if path.lower().startswith(_BUNDLED)})
 
 
 MAX_ENTRIES_READ = 300
@@ -269,16 +289,20 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     # read as ungated, so an incomplete list is gated as a whole (fail closed).
     gated = [] if len(files) >= pr["changed_files"] else [
         f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
+    gated += [f"{_BUNDLED}{name}: bundled agent package changed" for name in _bundled_agents(files)]
     touched = dict.fromkeys(path for c in files for path in (c["filename"], c.get("previous_filename")) if path)
     # A checkout that ignores letter case writes another spelling over the real file, whatever it says.
     gated += [f"{path}: catalog file paths are lower case" for path in sorted(touched)
               if _is_entry(path) and path != path.lower()]
-    if _REMOVED_LIST in touched:
-        listed = _entry(fetch, repo, _REMOVED_LIST, base)
+    for path in (path for path in _REMOVED_LISTS if path in touched):
+        listed = _entry(fetch, repo, path, base)
         if listed == _UNREADABLE:
-            gated.append(f"{_REMOVED_LIST}: {_UNREADABLE} before the change")
-        lifted = _blocked(listed) - _blocked(_entry(fetch, repo, _REMOVED_LIST, head))
-        gated += [f"{_REMOVED_LIST}: no longer blocks {item}" for item in sorted(lifted)]
+            gated.append(f"{path}: {_UNREADABLE} before the change")
+        kept = _entry(fetch, repo, path, head)
+        lifted = _blocked(path, listed) - _blocked(path, kept)
+        if kept == _UNREADABLE and not lifted:
+            gated.append(f"{path}: {_UNREADABLE} after the change")
+        gated += [f"{path}: no longer blocks {item}" for item in sorted(lifted)]
     entries = [path for path in touched if _is_entry(path)]  # a rename is read at both of its paths
     # Each entry costs two API reads from the repository's shared hourly budget; a PR changing
     # more is gated as a whole rather than read (fail closed, bounded cost).

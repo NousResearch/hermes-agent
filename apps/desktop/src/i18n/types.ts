@@ -3113,6 +3113,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     results: string
     pinned: string
     resizePinned: string
+    resizeGroupChats: string
     hidePinnedDetails: string
     showPinnedDetails: string
     sessions: string
@@ -5014,6 +5015,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attachImages: string
     clipboard: string
     noClipboardImage: string
+    clipboardFileElsewhere: string
     clipboardPasteFailed: string
     dropFiles: string
     dropFilesMore: (count: number) => string

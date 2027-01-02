@@ -1,4 +1,4 @@
-import type { BrowserWindow, WebContents } from 'electron'
+import type { BrowserWindow, webContents, WebContents } from 'electron'
 
 import { isAskingIn } from './app-question'
 import { browserNavOwner } from './browser-nav-gesture'
@@ -60,6 +60,24 @@ function requestPreviewNav(window: BrowserWindow, command: PendingPreviewNav['co
   return requestId
 }
 
+/** Reload from scratch, but not behind the question whether to quit: that would take away the question, or the
+ *  page that it is about. */
+function reloadUnlessAsking(contents: WebContents): void {
+  if (!isAskingIn(contents) && !isAskingIn(contents.hostWebContents)) {
+    contents.reloadIgnoringCache()
+  }
+}
+
+/** View > Force Reload, for whatever has the focus: the app, a page, or what the focused DevTools inspect.
+ *  Electron's `forceReload` menu role does the same, but nothing can hold a role back. */
+export function forceReload(source: Pick<typeof webContents, 'getAllWebContents' | 'getFocusedWebContents'>): void {
+  const focused = source.getFocusedWebContents()
+
+  if (focused) {
+    reloadUnlessAsking(source.getAllWebContents().find(one => one.devToolsWebContents === focused) ?? focused)
+  }
+}
+
 /** A window that hangs answers nothing, and reloading it is what the key is for then. */
 const HARD_RELOAD_ANSWER_MS = 1_000
 
@@ -102,7 +120,7 @@ export function notePreviewNavClaim(sender: WebContents, requestId: number, clai
   }
 
   if (pending.command === 'hard-reload') {
-    sender.reloadIgnoringCache()
+    reloadUnlessAsking(sender)
   } else {
     navigateHostHistory(pending.window, pending.command)
   }

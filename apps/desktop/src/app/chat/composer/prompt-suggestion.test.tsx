@@ -280,4 +280,38 @@ describe('composer next-prompt suggestion', () => {
 
     expect(editor.textContent).toBe('')
   })
+
+  it('match-as-you-type shows the remaining inline suffix via HistoryGhost and accepts without a newline', async () => {
+    const { container, editor } = openComposer()
+    const rectSpy = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{ top: 0 }] as unknown as DOMRectList)
+
+    try {
+      finishTurn('turn-1')
+      editor.focus()
+      type(editor, 'NOW ')
+      const range = window.document.createRange()
+
+      range.selectNodeContents(editor)
+      range.collapse(false)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+      window.document.dispatchEvent(new Event('selectionchange'))
+
+      await waitFor(() =>
+        expect(container.querySelector('[data-slot="composer-history-ghost"]')?.textContent).toContain(
+          SUGGESTION.slice(4)
+        )
+      )
+      expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+
+      act(() => {
+        editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' }))
+      })
+
+      expect(editor.querySelector('br')).toBeNull()
+      expect(editor.textContent).toBe(`NOW ${SUGGESTION.slice(4)}`)
+    } finally {
+      rectSpy.mockRestore()
+    }
+  })
 })

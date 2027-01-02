@@ -77,9 +77,16 @@ class CLIBacktrackMixin:
 
     def _backtrack_handle_escape(self, event) -> None:
         """A lone Esc (no Alt-sequence followed within the escape timeout). On an idle, empty
-        composer the first one primes and the second acts like Esc Esc; with a draft it does
-        nothing, as before."""
-        if not self._backtrack_composer_empty(event) or self._backtrack_blocked():
+        composer the first one primes and the second acts like Esc Esc; with a draft it dismisses
+        an active inline next-prompt suggestion (or does nothing otherwise)."""
+        if not self._backtrack_composer_empty(event):
+            self._backtrack_unprime()
+            if not self._backtrack_blocked():
+                from hermes_cli import prompt_suggestion
+                if prompt_suggestion.dismiss(self):
+                    self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
+            return
+        if self._backtrack_blocked():
             self._backtrack_unprime()
             return
         if self._backtrack_primed:
@@ -361,8 +368,10 @@ class CLIBacktrackMixin:
         picker = Condition(lambda: bool(self._backtrack_state))
         primable = Condition(lambda: not self._backtrack_state and not modal_prompt_active(self)
                              and not self._prompt_stash.panel_open) & ~vi_insert_mode
+        from hermes_cli import prompt_suggestion
         idle_empty = Condition(lambda: self._backtrack_composer_empty(get_app()) and not self._backtrack_blocked())
-        lone_esc = idle_empty & Condition(lambda: not get_app().key_processor.input_queue)
+        inline_offer = Condition(lambda: not self._backtrack_blocked() and prompt_suggestion.inline_suffix_at_end(self) is not None)
+        lone_esc = (idle_empty | inline_offer) & Condition(lambda: not get_app().key_processor.input_queue)
         kb.add("escape", filter=primable, eager=lone_esc)(self._backtrack_handle_escape)
         # A browse key typed within the escape timeout of the second Esc reaches us as an Alt chord
         # (the parser holds a lone Esc for 0.5 s). While primed on an empty composer that chord is

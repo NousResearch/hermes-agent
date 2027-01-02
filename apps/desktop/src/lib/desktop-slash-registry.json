@@ -72,7 +72,7 @@
   "/refine": null,
   "/reload": "advanced",
   "/reset": null,
-  "/restart": "messaging",
+  "/restart": "hidden",
   "/resume": null,
   "/retry": null,
   "/review": null,

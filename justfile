@@ -102,6 +102,11 @@ check-plugin-catalog:
 check-quarantine *args:
     scripts/hermes-python scripts/ci/check_quarantine_manifest.py "$@"
 
+# Validate every agent-catalog entry's structure (no clone, no install)
+[group('check')]
+check-agent-catalog:
+    scripts/hermes-python scripts/validate_agent_catalog.py agent-catalog/
+
 # Run the flake's checks (needs nix with flakes)
 [group('check')]
 check-nix:

@@ -2903,6 +2903,7 @@ export const ruOverrides = {
     results: 'Результаты',
     pinned: 'Закреплённые',
     resizePinned: 'Изменить размер закреплённых (двойной щелчок — сброс)',
+    resizeGroupChats: 'Изменить размер групповых чатов (двойной щелчок — сброс)',
     hidePinnedDetails: 'Скрыть профиль и шлюз',
     showPinnedDetails: 'Показать профиль и шлюз',
     sessions: 'Сеансы',
@@ -4676,6 +4677,8 @@ export const ruOverrides = {
     attachImages: 'Прикрепить изображения',
     clipboard: 'Буфер обмена',
     noClipboardImage: 'Изображение в буфере обмена не найдено',
+    clipboardFileElsewhere:
+      'Скопированный файл не сохранён на этом компьютере (возможно, он скопирован через удалённый рабочий стол), поэтому вставить его сюда нельзя. Сначала вставьте его в папку на этом компьютере, затем прикрепите оттуда.',
     clipboardPasteFailed: 'Вставка из буфера обмена не удалась',
     dropFiles: 'Перетащите файлы',
     dropFilesMore: (count: number) => `и ещё ${count}`,

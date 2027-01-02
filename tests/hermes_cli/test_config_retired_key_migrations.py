@@ -159,6 +159,7 @@ _NOT_TRIGGERED_HERE = {
     61: "matches voice.gpt_live.model gpt-live-1.1; v59's trigger is gpt-live-1",
     66: "records homes that ran a Labs platform leaving core",
     68: "as 66, for IRC",
+    69: "needs stt on Nous and a machine that can run TinyASR (test_config_migration_69_nous_stt.py)",
 }
 
 

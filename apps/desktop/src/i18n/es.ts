@@ -4070,6 +4070,7 @@ export const esOverrides = {
     results: 'Resultados',
     pinned: 'Fijadas',
     resizePinned: 'Redimensionar Fijadas (doble clic para restablecer)',
+    resizeGroupChats: 'Redimensionar Chats de grupo (doble clic para restablecer)',
     hidePinnedDetails: 'Ocultar perfil y gateway',
     showPinnedDetails: 'Mostrar perfil y gateway',
     sessions: 'Sesiones',
@@ -6283,6 +6284,8 @@ export const esOverrides = {
     attachImages: 'Adjuntar imágenes',
     clipboard: 'Portapapeles',
     noClipboardImage: 'No se encontró ninguna imagen en el portapapeles',
+    clipboardFileElsewhere:
+      'El archivo copiado no está guardado en este equipo (puede venir de Escritorio remoto), así que no se puede pegar aquí. Pégalo primero en una carpeta de este equipo y adjúntalo desde ahí.',
     clipboardPasteFailed: 'No se pudo pegar desde el portapapeles',
     dropFiles: 'Soltar archivos',
     dropFilesMore: (count: number) => `y ${count} más`,

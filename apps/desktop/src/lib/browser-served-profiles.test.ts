@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest } from '@/global'
+import type { ProfilesResponse } from '@/types/hermes'
 
-import { createServedProfiles } from './browser-served-profiles'
+import { createServedProfiles, rosterProfiles } from './browser-served-profiles'
 
 type Status = { gateway_shared_with?: null | string[] }
 
@@ -125,5 +126,58 @@ describe('a signed-out status read', () => {
     await served.refresh(['default', 'solo'])
     await served.refresh(['default', 'solo', 'fresh'])
     expect(served.serves('solo')).toBe(true)
+  })
+})
+
+describe('rosterProfiles metadata projection', () => {
+  it('retains ui_meta, description, has_avatar, trimmed titles, and drops machine-synthesized display names', () => {
+    const response = {
+      profiles: [
+        {
+          bot_title: '  Ops Lead  ',
+          description: '  Handles triage  ',
+          display_name: '  Primary Bot  ',
+          display_name_from_machine: false,
+          has_avatar: true,
+          name: 'ops',
+          ui_meta: {
+            'hermes-bots': { pinned: true, sectionId: 'sec-ops', sectionName: 'Operations', title: 'Ops Lead' }
+          }
+        },
+        {
+          bot_title: '',
+          description: '',
+          display_name: 'Mini Box',
+          display_name_from_machine: true,
+          has_avatar: false,
+          name: 'default',
+          ui_meta: { 'hermes-bots': { color: '#3b82f6' } }
+        },
+        {
+          description: null,
+          display_name: '   ',
+          name: 'legacy',
+          ui_meta: ['not-an-object']
+        }
+      ]
+    } as unknown as ProfilesResponse
+
+    const projected = rosterProfiles(response)
+
+    expect(projected.names).toEqual(['ops', 'default', 'legacy'])
+    expect(projected.metadata.get('ops')).toEqual({
+      description: 'Handles triage',
+      display_name: 'Primary Bot',
+      has_avatar: true,
+      title: 'Ops Lead',
+      ui_meta: { 'hermes-bots': { pinned: true, sectionId: 'sec-ops', sectionName: 'Operations', title: 'Ops Lead' } }
+    })
+    expect(projected.metadata.get('default')).toEqual({
+      description: '',
+      has_avatar: false,
+      title: '',
+      ui_meta: { 'hermes-bots': { color: '#3b82f6' } }
+    })
+    expect(projected.metadata.get('legacy')).toEqual({})
   })
 })

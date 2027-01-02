@@ -227,6 +227,7 @@ export const arChrome = {
     results: 'النتائج',
     pinned: 'المثبتة',
     resizePinned: 'تغيير حجم المثبتة (انقر نقرًا مزدوجًا لإعادة الضبط)',
+    resizeGroupChats: 'تغيير حجم محادثات المجموعات (انقر نقرًا مزدوجًا لإعادة الضبط)',
     hidePinnedDetails: 'إخفاء الملف الشخصي والبوابة',
     showPinnedDetails: 'إظهار الملف الشخصي والبوابة',
     sessions: 'الجلسات',

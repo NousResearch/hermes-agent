@@ -1551,8 +1551,7 @@ def _oversized_message_content_rejection(body: Any) -> bool:
 def _classify_400(c: _Ctx) -> Verdict:
     """400 Bad Request — image/tool shapes, request-shape rejections, overflow, or generic."""
     msg, code = c.msg, c.code
-    # A size cap reported *through* a message content field must beat the keyword
-    # multimodal rule, which would otherwise claim "input should be a valid string".
+    # A size cap reported *through* a message content field must beat the multimodal rule's "input should be a valid string".
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE
     verdict = _first_match(msg, _IMAGE_TOOL_RULES)
@@ -1562,8 +1561,7 @@ def _classify_400(c: _Ctx) -> Verdict:
     # rotate. Before request-validation, whose "not supported" wording would abort as format_error (#71970).
     if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg:
         return _V_MODEL_ENTITLEMENT
-    # Invalid encrypted reasoning replay blob (OpenAI Responses); before
-    # overflow because "encrypted content … could not be verified" trips it.
+    # Invalid encrypted reasoning replay blob (OpenAI Responses); before overflow, which "content … could not be verified" trips.
     if code == "invalid_encrypted_content" or "invalid_encrypted_content" in msg or (
         "encrypted content for item" in msg and "could not be verified" in msg
     ) or "could not decrypt the provided encrypted_content" in msg or (
@@ -1581,16 +1579,14 @@ def _classify_400(c: _Ctx) -> Verdict:
     # OpenRouter), a chat-only relay that does not accept ``reasoning_effort: none`` at all
     # (#114460), or an endpoint whose closed level set starts above the disable ("must be one of:
     # 'minimal', …" — Alibaba token-plan). Deterministic for the request shape, but the only bad
-    # value is the disable — the loop drops it (or, when the disable is refused rather than the
-    # field, steps the effort up to the floor) and retries once. Must precede request-validation,
-    # which would abort as format_error.
+    # value is the disable — the loop drops it (or, when the disable is refused rather than the field,
+    # steps the effort up to the floor) and retries once, before request-validation aborts as format_error.
     if is_workspace_reasoning_rejection(c.code) or is_workspace_reasoning_rejection(msg):
         return _V_REASONING_CONFIGURATION
     if (_REASONING_MANDATORY_PATTERN in msg or is_reasoning_field_rejection(msg)
             or is_reasoning_level_rejection(msg)):
         return _V_REASONING_MANDATORY
-    # 400 blaming a field this route never sent (Codex OAuth injects then rejects
-    # prompt_cache_retention ~20% of the time): transient, retry identical request.
+    # 400 blaming a field this route never sent (Codex OAuth injects then rejects prompt_cache_retention ~20% of the time).
     if _is_server_injected_param_rejection(msg, c.provider_slug):
         return _V_SERVER_ERROR
     if any(p in msg for p in _MALFORMED_TOOL_ARGS_PATTERNS):
@@ -1602,8 +1598,7 @@ def _classify_400(c: _Ctx) -> Verdict:
     literal = any(p in size_text for p in _PAYLOAD_TOO_LARGE_PATTERNS)
     if (literal and not _TOKEN_COUNT.search(msg) and not _NON_BYTE_MAX_SIZE.search(msg)) or _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
-    # A 400 can mean invalid credentials (xAI, Google). Rotate before validation, except for
-    # an upstream key rejection in OpenRouter metadata.raw: the OpenRouter key is healthy.
+    # A 400 can mean invalid credentials (xAI, Google): rotate before validation, unless it is an OpenRouter key rejection in metadata.raw.
     if (any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c) & _400_AUTH_ERROR_INFO_REASONS) \
             and not _is_openrouter_upstream_error(c.body, c.provider_slug):
         return _V_AUTH_ROTATE
@@ -1628,17 +1623,22 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
-    verdict = _first_match(size_text, _400_TAIL_RULES)
-    if verdict is not None:
+    return _tail_400(c, size_text)
+
+
+def _tail_400(c: _Ctx, size_text: str) -> Verdict:
+    """The 400 tail: provider rules, the usage-limit quota split (#181661), probable overflow, else format_error."""
+    if (verdict := _first_match(size_text, _400_TAIL_RULES)) is not None:
         return verdict
-    # Generic 400 + large session → probable overflow (Anthropic can return a
-    # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
-    body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
-    is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
-    if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
-        return _V_CONTEXT_OVERFLOW
-    return _V_FORMAT_ERROR
+    # A usage-limit wall in a 400 ("Subscription Sharing usage limit … try again after the limit resets") takes
+    # the 402/429 split: wording plus a reset/retry signal is a periodic quota (#181661); reset-less stays format_error.
+    if any(p in c.msg for p in _USAGE_LIMIT_PATTERNS) and _has_usage_limit_transient_signal(c.msg, c.body, c.headers):
+        return _V_RATE_LIMIT
+    # Proxy shapes are read so a descriptive rejection is not a "bare" one.
+    bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
+    generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (
+        size_text == c.msg or not (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg))
+    return _V_CONTEXT_OVERFLOW if generic else _V_FORMAT_ERROR
 
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:

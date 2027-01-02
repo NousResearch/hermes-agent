@@ -956,7 +956,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         else:
             chunks = [head, ""]  # the held tail is what overflows: seal the settled text whole
         reply_to = self._initial_reply_to_id
-        heads_delivered = len(chunks) > 1
+        delivered = 0
         for index, chunk in enumerate(chunks[:-1]):
             if index and self._turn_reset():
                 return False  # /stop or /new landed during the previous head's send: run() exits
@@ -967,17 +967,18 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     await self._send_fallback_final(self._accumulated)
                 return tick.got_done
             if new_id is None or new_id == reply_to:
-                heads_delivered = False  # keep the full text intact for the gateway fallback
                 break
+            delivered += 1
             # An ack-lost head has no id to thread against; it is still shown.
             reply_to = None if new_id == "__no_edit__" else new_id
 
-        if heads_delivered:
+        if delivered:
+            # Only what is not on screen stays: normally the tail, after a refused head also that head (#177668).
             # truncate_message suffixes multi-chunk output with " (n/n)"; the tail is the LIVE
             # preview later deltas extend, so a kept indicator ends up embedded mid-reply.
-            tail = chunks[-1]
-            indicator = f" ({len(chunks)}/{len(chunks)})"
-            self._accumulated = tail.removesuffix(indicator) + held
+            self._accumulated = "\n".join(
+                chunk.removesuffix(f" ({number}/{len(chunks)})")
+                for number, chunk in enumerate(chunks[delivered:], delivered + 1)) + held
             # Flag BEFORE the tail send: fresh-final replaces every tracked preview
             # with one message, which is only valid while the active message holds
             # the whole answer — deleting sealed heads drops delivered text.
@@ -991,15 +992,15 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if len(chunks) > 1 and self._turn_reset():
             return False  # a head was sent: run() abandons the dead turn instead of the tail
         if tick.got_done:
-            tail_delivered = (not self._accumulated
-                              or await self._send_or_edit(self._accumulated, finalize=True))
-            if not tail_delivered and self._fallback_final_send:
-                await self._send_fallback_final(self._accumulated)  # only the tail's start landed
+            refused = 0 < delivered < len(chunks) - 1  # skip the plain send: the fallback waits out a rate limit
+            rest_delivered = not refused and (not self._accumulated
+                                              or await self._send_or_edit(self._accumulated, finalize=True))
+            if not rest_delivered and (self._fallback_final_send or self._turn_split_delivery):
+                await self._send_fallback_final(self._accumulated)  # earlier text landed: send only the rest
                 return True
-            # ``_already_sent`` may be True from prior state — only heads + tail count.
-            self._final_response_sent = heads_delivered and tail_delivered
-            if self._final_response_sent:
-                self._turn_split_delivery = True
+            # ``_already_sent`` may be True from prior state — only the text still held here counts.
+            self._final_response_sent = rest_delivered
+            if rest_delivered:
                 self._mark_final_delivered(record=self._accumulated)
             return True
         if tick.got_segment_break:
@@ -1144,6 +1145,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # The edit may exhaust flood strikes → fallback mode: send the unsent tail.
             if not await self._finalize_edit(self._accumulated) and self._fallback_final_send:
                 await self._send_fallback_final(self._accumulated)
+        elif self._turn_split_delivery:
+            # The text after a sealed head was refused: send that, or the gateway repeats the whole reply.
+            await self._send_fallback_final(self._accumulated)
         elif not self._already_sent:
             # Retry after the finalize tick failed.  finalize=True keeps stream-is-the-
             # message adapters out of the draft-frame branch, whose dedupe against the

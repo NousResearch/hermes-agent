@@ -32,7 +32,7 @@ class StreamFallbackMixin:
 
     async def _send_new_chunk(self, text: str, reply_to_id: Optional[str], *,
                               final: bool = False, first: bool = False) -> Optional[str]:
-        """Send a sealed head. ``__no_edit__`` means it may have landed without an id;
+        """Send a sealed head. ``__no_edit__`` means it landed, or may have, without an id;
         ``__partial__`` that the *first* head landed in part (see :meth:`_adopt_partial_head`)."""
         text = self._clean_for_display(text)
         if not text.strip():
@@ -49,9 +49,10 @@ class StreamFallbackMixin:
                 self._last_sent_text = text
                 return "__no_edit__"
             return reply_to_id
-        if not result.success and await self._uncertain_send_fully_shown(result, final=final):
+        if (result.success and not result.message_id and not _edit_skipped(result)) or (
+                not result.success and await self._uncertain_send_fully_shown(result, final=final)):
             self._ceiling_note_unknown()
-            # The head may be visible without a message id. Do not send it again
+            # The head is, or may be, visible without a message id. Do not send it again
             # inside the whole answer; the split loop must send only its unseen tail.
             self._already_sent = True
             self._last_sent_text = text
@@ -502,6 +503,8 @@ class StreamFallbackMixin:
         raw = getattr(result, "raw_response", None)
         if isinstance(raw, dict) and raw.get("permanent"):
             return False  # the adapter's own verdict beats its error text
+        if getattr(result, "retry_after", None):
+            return True
         err_lower = (getattr(result, "error", "") or "").lower()
         return "flood" in err_lower or "retry after" in err_lower or "rate" in err_lower
 

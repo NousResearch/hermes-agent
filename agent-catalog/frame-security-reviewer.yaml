@@ -1,11 +1,11 @@
 name: frame-security-reviewer
-version: 1.0.1
+version: 1.0.2
 description: Scan a repository or a change with Frame and read each finding against the code.
 maintainer: Sandeep85Das
 tier: community
 repo: https://github.com/Sandeep85Das/hermes-agents
 subdir: agents/frame-security-reviewer
-sha: 36cbe79badd4c2bd8bdb0072e213978ba0e4e82c
+sha: 4f1d1d3b9c6d84a56e8153f3e1805e04a72f30ae
 title: Frame Security Reviewer
 category: engineering
 tags:
@@ -18,7 +18,7 @@ toolsets:
 - terminal
 - clarify
 - cronjob
-job: I scan your code with Frame 1.6.2 on your computer and say which findings hold up.
+job: I scan your code with Frame 1.6.4 on your computer and say which findings hold up.
 not_my_job: I don't run your code, attack live targets, send code anywhere or change files unasked.
 instructions: Give me the path of a repository. I ask before installing Frame (free, from PyPI).
 starters:

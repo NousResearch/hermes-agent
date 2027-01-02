@@ -447,6 +447,29 @@ class TestClassifyApiError:
         assert result.retryable is True
         assert result.should_rotate_credential is False
 
+    @pytest.mark.parametrize("status,structured", [(None, False), (200, False), (200, True), (None, True), (429, True)])
+    def test_glm_overload_message(self, status, structured):
+        message = "[1305][该模型当前访问量过大，请您稍后再试]"
+        error = MockAPIError(
+            "Provider returned error" if structured else message,
+            status_code=status,
+            body={"error": {"message": message}} if structured else None,
+        )
+        result = classify_api_error(error, provider="zai", model="glm-4.5")
+        assert result.reason == FailoverReason.overloaded
+        assert result.retryable and not result.should_rotate_credential
+
+    def test_glm_key_traffic_limit_remains_a_rate_limit(self):
+        error = MockAPIError("当前 API Key 访问量过大，请稍后再试", status_code=429)
+        result = classify_api_error(error, provider="zai", model="glm-4.5")
+        assert result.reason == FailoverReason.rate_limit
+        assert result.should_rotate_credential
+
+    def test_glm_retry_advice_alone_is_not_an_overload(self):
+        error = MockAPIError("请求失败，请您稍后再试")
+        result = classify_api_error(error, provider="zai", model="glm-4.5")
+        assert result.reason == FailoverReason.unknown
+
     def test_429_with_overloaded_body_is_overloaded_not_rate_limit(self):
         """Z.AI / Zhipu reuse HTTP 429 for server-wide overload. The credential
         is valid — the server is just busy — so it must classify as overloaded

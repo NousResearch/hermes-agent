@@ -257,7 +257,10 @@ def _read_json_stdin() -> dict[str, Any]:
     raw = sys.stdin.buffer.read(_MAX_JSON + 1)
     if len(raw) > _MAX_JSON:
         raise ValueError("runtime payload is too large")
-    parsed = json.loads(raw)
+    try:
+        parsed = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("runtime payload is not valid JSON") from exc
     if not isinstance(parsed, dict):
         raise ValueError("runtime payload must be an object")
     return parsed

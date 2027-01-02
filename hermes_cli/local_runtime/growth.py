@@ -72,7 +72,7 @@ def maybe_grow_window(model_id: str, *, base_url: str, session_tokens: int,
     """
     from hermes_cli.local_runtime.bootstrap import (
         _launch_budget, get_supervisor, refresh_local_runtime, staged_models)
-    from hermes_cli.local_runtime.catalog import entry_for_model
+    from hermes_cli.local_runtime.catalog import measured_entry_for_model
     from hermes_cli.local_runtime.context_policy import growth_decision
     from hermes_cli.local_runtime.estimator import as_loaded, profile_from_gguf
     from hermes_cli.local_runtime.gguf import model_id_from_stem, read_gguf_header
@@ -100,7 +100,7 @@ def maybe_grow_window(model_id: str, *, base_url: str, session_tokens: int,
         server_idle = False
 
     budget = probe_budget(planning=True)
-    entry = entry_for_model(model_id)
+    entry = measured_entry_for_model(model_id, profile)
     if entry is not None:
         profile = entry.as_measured(profile)
     decision = growth_decision(
@@ -126,12 +126,23 @@ def maybe_grow_window(model_id: str, *, base_url: str, session_tokens: int,
     # which errs toward a smaller window.
     running = read_preset_decisions().get(model_id)
     drafting = running is not None and (running.keys or {}).get("spec-type") == "draft-dflash"
+    mtp_set = {model_id} if (running is not None and (running.keys or {}).get("spec-type") == "draft-mtp") else set()
     own_bytes = resident_footprint(gguf, budget, current_window, drafting=drafting) or 0
     live = _launch_budget(budget, own_bytes=own_bytes)
-    plan = preset_for_model(gguf, budget, set(), requested_window=decision.next_window, live=live)
-    if plan is None or plan.refusal or plan.window < decision.next_window:
-        logger.debug("growth %s: the next rung does not fit beside other programs' GPU memory",
-                     model_id)
+    plan = preset_for_model(gguf, budget, mtp_set, requested_window=decision.next_window, live=live)
+    if running is not None:
+        currently_spilled = bool(running.spilled)
+    else:
+        current_plan = preset_for_model(gguf, budget, mtp_set, requested_window=current_window, live=live)
+        currently_spilled = bool(current_plan is not None and current_plan.spilled)
+    if (plan is None or plan.refusal or plan.window < decision.next_window
+            or (plan.spilled and not currently_spilled)):
+        logger.debug(
+            "growth %s: %s", model_id,
+            "the next rung would spill weights to system RAM"
+            if (plan is not None and plan.spilled and not currently_spilled)
+            else "the next rung does not fit beside other programs' GPU memory",
+        )
         return None
 
     logger.info("context growth %s: %s", model_id, decision.reason)
@@ -142,7 +153,8 @@ def maybe_grow_window(model_id: str, *, base_url: str, session_tokens: int,
         logger.warning("growth %s: server refresh failed; compression proceeds", model_id)
         return None
     materialized = read_preset_decisions().get(model_id)
-    if materialized is None or materialized.window < decision.next_window:
-        logger.warning("growth %s: refreshed preset did not grant the requested window", model_id)
+    if (materialized is None or materialized.window < decision.next_window
+            or (materialized.spilled and not currently_spilled)):
+        logger.warning("growth %s: refreshed preset did not grant a resident requested window", model_id)
         return None
     return materialized.window

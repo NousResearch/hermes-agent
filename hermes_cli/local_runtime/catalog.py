@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import urllib.request
@@ -456,6 +457,58 @@ def find_entry_for_model(model_id: str) -> tuple[CatalogEntry, QuantVariant] | N
     return None
 
 
+_FAMILY_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _family_tokens(text: str) -> tuple[str, ...]:
+    return tuple(_FAMILY_TOKEN_RE.findall((text or "").lower()))
+
+
+def _has_token_subsequence(haystack: tuple[str, ...], needle: tuple[str, ...]) -> bool:
+    span = len(needle)
+    return span > 0 and any(haystack[i:i + span] == needle for i in range(len(haystack) - span + 1))
+
+
+def _matches_measured_layout(entry: CatalogEntry, profile: ModelProfile) -> bool:
+    if not (entry.window_compute_bytes or entry.runtime_overhead_bytes):
+        return False
+    if not entry.architecture or profile.architecture.lower() != entry.architecture.lower():
+        return False
+    if profile.moe != entry.moe:
+        return False
+    full = sum(1 for kind, _ in profile.layers if kind == LayerKind.FULL)
+    swa = sum(1 for kind, _ in profile.layers if kind == LayerKind.SWA)
+    rec = sum(1 for kind, _ in profile.layers if kind == LayerKind.RECURRENT)
+    return (full, swa, rec) == (entry.full_layers, entry.swa_layers, entry.recurrent_layers)
+
+
 def entry_for_model(model_id: str) -> CatalogEntry | None:
     hit = find_entry_for_model(model_id)
     return hit[0] if hit is not None else None
+
+
+def measured_entry_for_model(model_id: str, profile: ModelProfile) -> CatalogEntry | None:
+    """Catalog entry carrying measured engine pricing for *model_id*, or None.
+
+    Exact catalog hits win. Unlisted sibling GGUFs (e.g. abliterated or alternate-quant builds)
+    inherit measured compute/cache pricing only when their normalized id contains the catalog
+    family's tokens AND their GGUF architecture, MoE flag, and layer layout match (#172262).
+    Companions, drafts, and sampling stay bound to exact ``entry_for_model`` hits.
+    """
+    exact = entry_for_model(model_id)
+    if exact is not None:
+        return exact
+    model_tokens = _family_tokens(model_id)
+    if len(model_tokens) < 2:
+        return None
+    best: tuple[int, int, CatalogEntry] | None = None
+    for entry in CATALOG:
+        if not _matches_measured_layout(entry, profile):
+            continue
+        fam_tokens = _family_tokens(entry.id)
+        if len(fam_tokens) < 2 or not _has_token_subsequence(model_tokens, fam_tokens):
+            continue
+        score = (len(fam_tokens), sum(len(t) for t in fam_tokens))
+        if best is None or score > (best[0], best[1]):
+            best = (score[0], score[1], entry)
+    return best[2] if best is not None else None

@@ -113,3 +113,38 @@ def test_a_downloaded_catalog_model_keeps_the_per_layer_cache_its_entry_measured
 
     assert measured.per_layer_f16 > 2048
     assert abs(extra - expected) <= 2
+
+
+def test_unlisted_sibling_inherits_measured_pricing_without_claiming_catalog_assets(tmp_path, monkeypatch):
+    """#172262: unlisted abliterated / alternate-quant siblings (e.g. Qwen4-35B-A3B-abliterated.IQ4_XS)
+    inherit measured compute/cache pricing when family tokens + GGUF architecture + layer layout
+    match, while exact entry_for_model stays None so they don't steal catalog sampling/drafts."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    q4 = catalog.catalog_by_id()["qwen4-35b-a3b"]
+    unlisted_profile = replace(q4.profile(q4.variants[0]), name="Qwen4-35B-A3B-abliterated.IQ4_XS",
+                               measured_window_compute=0, kv_scale=1.0)
+    assert unlisted_profile.window_compute_bytes == 46  # architecture fallback before sibling pricing
+
+    # End-to-end preset_for_model: gets the full 216K zero-spill window on 32 GB (144K without sibling
+    # pricing), without inheriting catalog sampling or drafts.
+    gguf = tmp_path / "Qwen4-35B-A3B-abliterated.IQ4_XS.gguf"
+    gguf.write_bytes(b"GGUF" + b"\x00" * 64)
+    monkeypatch.setattr(presets, "read_gguf_header", lambda p: SimpleNamespace(sampling_defaults={}))
+    monkeypatch.setattr(presets, "profile_from_gguf", lambda h: unlisted_profile)
+    preset = presets.preset_for_model(gguf, CARD_32GB, {"Qwen4-35B-A3B-abliterated.IQ4_XS"})
+    assert preset is not None and not preset.spilled
+    assert preset.window >= 221184
+    assert "override-tensor" not in (preset.keys or {})
+    assert "temp" not in (preset.keys or {})  # no unrequested catalog sampling inherited
+
+    for sibling_id in ("Qwen4-35B-A3B-abliterated.IQ4_XS", "bartowski_Qwen4-35B-A3B-Q4_K_M"):
+        assert catalog.entry_for_model(sibling_id) is None
+        matched = catalog.measured_entry_for_model(sibling_id, unlisted_profile)
+        assert matched is not None and matched.id == "qwen4-35b-a3b"
+
+    # Mismatched family name or mismatched layer layout must NOT inherit qwen4-35b-a3b's price.
+    assert catalog.measured_entry_for_model("Qwen4-122B-A10B-IQ4_XS", unlisted_profile) is None
+    wrong_layers = replace(unlisted_profile, layers=unlisted_profile.layers[:-2])
+    assert catalog.measured_entry_for_model("Qwen4-35B-A3B-abliterated.IQ4_XS", wrong_layers) is None

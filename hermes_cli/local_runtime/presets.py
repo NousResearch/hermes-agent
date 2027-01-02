@@ -201,7 +201,7 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     ``engine_tag`` is the installed llama.cpp release; without it no draft that needs a minimum
     release runs.
     """
-    from hermes_cli.local_runtime.catalog import entry_for_model
+    from hermes_cli.local_runtime.catalog import entry_for_model, measured_entry_for_model
     from hermes_cli.local_runtime.growth import load_window_overrides
 
     model_id = model_id_from_stem(gguf.stem)
@@ -212,12 +212,13 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
         logger.warning("preset skip %s: %s", gguf.name, exc)
         return None
     entry = entry_for_model(model_id)
-    if entry is not None:
-        profile = entry.as_measured(profile)
+    measured = entry if entry is not None else measured_entry_for_model(model_id, profile)
+    if measured is not None:
+        profile = measured.as_measured(profile)
     companions = _companions(entry, gguf)
     is_mtp = _runs_mtp(entry, companions) or (entry is None and model_id in mtp_capable)
 
-    fixed_overhead = _fixed_overhead(entry, companions)
+    fixed_overhead = _fixed_overhead(measured, companions)
     requested = load_window_overrides().get(model_id) if requested_window is None else requested_window
     plan = plan_launch(profile, budget, mtp_capable=is_mtp, fixed_overhead=fixed_overhead,
                        requested_window=requested)
@@ -299,7 +300,7 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
 def resident_footprint(gguf: Path, budget: HardwareBudget, window: int, *, drafting: bool = False) -> int | None:
     """Estimated bytes one staged model holds while loaded at ``window``, or None when unreadable.
     ``drafting`` prices the one-slot DFlash launch its preset runs instead of MTP."""
-    from hermes_cli.local_runtime.catalog import entry_for_model
+    from hermes_cli.local_runtime.catalog import entry_for_model, measured_entry_for_model
 
     model_id = model_id_from_stem(gguf.stem)
     try:
@@ -308,10 +309,11 @@ def resident_footprint(gguf: Path, budget: HardwareBudget, window: int, *, draft
         logger.debug("footprint skip %s: %s", gguf.name, exc)
         return None
     entry = entry_for_model(model_id)
-    if entry is not None:
-        profile = entry.as_measured(profile)
+    measured = entry if entry is not None else measured_entry_for_model(model_id, profile)
+    if measured is not None:
+        profile = measured.as_measured(profile)
     companions = _companions(entry, gguf)
-    fixed_overhead = _fixed_overhead(entry, companions)
+    fixed_overhead = _fixed_overhead(measured, companions)
     if drafting and _runs_dflash(entry) is not None:
         lean = replace(profile, kv_scale=1.0)
         plan = plan_launch(lean, budget, fixed_overhead=fixed_overhead + _dflash_extra_bytes(entry, lean),
@@ -326,7 +328,7 @@ def _launch_footprint(gguf: Path, budget: HardwareBudget, engine_tag: str | None
     """Estimated resident bytes for one staged model at the window this policy grants it, or None
     when it cannot be priced: an unreadable header, or a model the physics check refuses outright
     (it never loads, so it must not shrink the residency cap)."""
-    from hermes_cli.local_runtime.catalog import entry_for_model
+    from hermes_cli.local_runtime.catalog import entry_for_model, measured_entry_for_model
     from hermes_cli.local_runtime.growth import load_window_overrides
 
     model_id = model_id_from_stem(gguf.stem)
@@ -336,10 +338,11 @@ def _launch_footprint(gguf: Path, budget: HardwareBudget, engine_tag: str | None
         logger.debug("footprint skip %s: %s", gguf.name, exc)
         return None
     entry = entry_for_model(model_id)
-    if entry is not None:
-        profile = entry.as_measured(profile)
+    measured = entry if entry is not None else measured_entry_for_model(model_id, profile)
+    if measured is not None:
+        profile = measured.as_measured(profile)
     companions = _companions(entry, gguf)
-    fixed_overhead = _fixed_overhead(entry, companions)
+    fixed_overhead = _fixed_overhead(measured, companions)
     requested = load_window_overrides().get(model_id)
     plan = plan_launch(profile, budget, mtp_capable=_runs_mtp(entry, companions),
                        fixed_overhead=fixed_overhead, requested_window=requested)

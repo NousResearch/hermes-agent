@@ -393,3 +393,73 @@ def test_sampling_ladder_file_beats_catalog_beats_nothing(hermes_home, tmp_path,
     off = ini["off-catalog-model"]
     assert "temp" not in off and "top-p" not in off, (
         "no file keys + no catalog entry = llama.cpp defaults, not ours")
+
+
+def test_maybe_grow_window_refuses_spill_for_zero_spill_moe_on_32gb(hermes_home, tmp_path, monkeypatch):
+    """#172262: a zero-spill MoE model at its VRAM ceiling (both exact catalog Qwen4-35B-A3B and
+    its unlisted abliterated sibling) must NOT auto-grow into CPU RAM spill or persist a spilled
+    window_overrides.json entry, while an already-spilled model can still step up."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from hermes_cli.local_runtime import bootstrap, catalog, estimator, gguf, growth, hardware, presets
+    from hermes_cli.local_runtime.binaries import runtimes_root
+    from hermes_cli.local_runtime.estimator import HardwareBudget
+
+    gib = 1 << 30
+    q4 = catalog.catalog_by_id()["qwen4-35b-a3b"]
+    budget_32gb = HardwareBudget(usable_vram_bytes=int(30.5 * gib), total_device_bytes=32 * gib,
+                                 ram_available_bytes=64 * gib, uma=False, lazy_reads=True)
+
+    for model_id, mtp_set in (
+        (q4.variants[0].model_id, set()),
+        ("Qwen4-35B-A3B-abliterated.IQ4_XS", {"Qwen4-35B-A3B-abliterated.IQ4_XS"}),
+    ):
+        mdir = tmp_path / f"models_{model_id}"
+        _stage_fake_gguf(mdir, model_id)
+        profile = replace(q4.profile(q4.variants[0]), name=model_id, measured_window_compute=0, kv_scale=1.0)
+        monkeypatch.setattr(bootstrap, "staged_models", lambda m=mdir: list(m.glob("*.gguf")))
+        monkeypatch.setattr(bootstrap, "get_supervisor", lambda: SimpleNamespace(is_idle=lambda m: True))
+        monkeypatch.setattr(bootstrap, "_launch_budget", lambda b, own_bytes=0: b)
+        monkeypatch.setattr(growth, "is_managed_endpoint", lambda url: True)
+        monkeypatch.setattr(hardware, "probe_budget", lambda **kw: budget_32gb)
+        monkeypatch.setattr(gguf, "read_gguf_header", lambda p: _header_stub())
+        monkeypatch.setattr(estimator, "profile_from_gguf", lambda h, p=profile: p)
+        monkeypatch.setattr(presets, "read_gguf_header", lambda p: _header_stub())
+        monkeypatch.setattr(presets, "profile_from_gguf", lambda h, p=profile: p)
+
+        preset_path = runtimes_root() / "presets.ini"
+        initial = presets.generate_presets(mdir, budget_32gb, preset_path, mtp_capable=mtp_set)[0]
+        assert not initial.spilled and initial.window == 221184  # 216K zero-spill
+
+        monkeypatch.setattr(bootstrap, "refresh_local_runtime",
+                            lambda: pytest.fail(f"{model_id}: must not bounce into a spilled rung"))
+        grown = growth.maybe_grow_window(
+            model_id, base_url="http://127.0.0.1:1/v1",
+            session_tokens=200_000, current_window=initial.window,
+            measured_decode_tok_s=310.0,
+        )
+        assert grown is None
+        assert model_id not in growth.load_window_overrides()
+
+    # Already-spilled card: growing from a spilled 64K preset to 96K remains permitted above speed floor.
+    small_card = HardwareBudget(usable_vram_bytes=12 * gib, total_device_bytes=12 * gib,
+                                ram_available_bytes=64 * gib, uma=False, lazy_reads=True)
+    spilled_id = q4.variants[0].model_id
+    mdir_s = tmp_path / "models_spilled"
+    _stage_fake_gguf(mdir_s, spilled_id)
+    profile_s = replace(q4.profile(q4.variants[0]), name=spilled_id, kv_scale=1.0)
+    monkeypatch.setattr(bootstrap, "staged_models", lambda: list(mdir_s.glob("*.gguf")))
+    monkeypatch.setattr(hardware, "probe_budget", lambda **kw: small_card)
+    monkeypatch.setattr(estimator, "profile_from_gguf", lambda h: profile_s)
+    monkeypatch.setattr(presets, "profile_from_gguf", lambda h: profile_s)
+    preset_path = runtimes_root() / "presets.ini"
+    initial_s = presets.generate_presets(mdir_s, small_card, preset_path)[0]
+    assert initial_s.spilled and initial_s.window == 65536
+    monkeypatch.setattr(bootstrap, "refresh_local_runtime",
+                        lambda: bool(presets.generate_presets(mdir_s, small_card, preset_path)))
+    grown_s = growth.maybe_grow_window(
+        spilled_id, base_url="http://127.0.0.1:1/v1",
+        session_tokens=60_000, current_window=65536, measured_decode_tok_s=20.0,
+    )
+    assert grown_s == 98304

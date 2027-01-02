@@ -14,9 +14,9 @@ def _count_computes(monkeypatch) -> list[int]:
     computed = [0]
     real = mm._estimate_message_tokens_without_images
 
-    def counting(msg):
+    def counting(msg, unpriced):
         computed[0] += 1
-        return real(msg)
+        return real(msg, unpriced)
 
     monkeypatch.setattr(mm, "_estimate_message_tokens_without_images", counting)
     return computed

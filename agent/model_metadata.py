@@ -2294,11 +2294,11 @@ def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_sta
 
 
 def message_token_weights(messages: list[dict[str, Any]]):
-    """Price each row with one image cost and provider registry scope per walk."""
+    """Price each row with one image cost, provider registry scope and set of unpriced fields per walk."""
     from agent.compaction.context_accounting import current_image_token_cost
     from providers import bound_registry_key
-    image_cost, scope = current_image_token_cost(), bound_registry_key()
-    return (_estimate_message_tokens_cached(msg, image_cost, scope) for msg in messages)
+    image_cost, scope, unpriced = current_image_token_cost(), bound_registry_key(), unpriced_replay_fields()
+    return (_estimate_message_tokens_cached(msg, image_cost, scope, unpriced) for msg in messages)
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
@@ -2338,11 +2338,11 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
     ]
 
 
-def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str, int]) -> int:
+def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str, int], unpriced: frozenset[str]) -> int:
     """Text tokens + images x ``image_cost``; the memo holds text and image COUNT so a recalibrated
     per-image price re-prices cached rows without invalidating them."""
     def _compute() -> tuple[int, int]:
-        return _estimate_message_tokens_without_images(msg), _count_image_tokens(msg, 1)
+        return _estimate_message_tokens_without_images(msg, unpriced), _count_image_tokens(msg, 1)
     replay = codex_reasoning_replay_tokens(msg)  # stamp lives in display_metadata, outside the memo key
     try:
         pins = MemoPins()
@@ -2381,7 +2381,7 @@ def _count_image_tokens(msg: dict[str, Any], cost_per_image: int) -> int:
     return count * cost_per_image
 
 
-def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
+def _wire_message_shadow(msg: dict[str, Any], unpriced: frozenset[str] | None = None) -> dict[str, Any]:
     """Shadow of a message holding only what the provider actually receives.
     * ``api_content`` SUBSTITUTES ``content`` (mirrors ``turn_context.substitute_api_content`` exactly):
       only a non-empty STRING sidecar on a user/assistant row without parts displaces content; any
@@ -2396,7 +2396,7 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     sidecar = msg.get("api_content") if isinstance(msg.get("api_content"), str) else ""
     sidecar_wins = bool(sidecar) and msg.get("role") in ("user", "assistant") and not isinstance(msg.get("content"), list)
     drop_reasoning_dup = isinstance(_rc := msg.get("reasoning_content"), str) and bool(_rc.strip())
-    unpriced = unpriced_replay_fields()
+    unpriced = unpriced_replay_fields() if unpriced is None else unpriced
     shadow: dict[str, Any] = {}
     for k, v in msg.items():
         if k in unpriced or k in PERSISTENCE_ONLY_MESSAGE_FIELDS or (k == "reasoning" and drop_reasoning_dup):
@@ -2430,9 +2430,9 @@ def _strip_media_payloads(parts: list) -> list:
     return [strip(part) for part in parts]
 
 
-def _estimate_message_tokens_without_images(msg: dict[str, Any]) -> int:
+def _estimate_message_tokens_without_images(msg: dict[str, Any], unpriced: frozenset[str] | None = None) -> int:
     """Token estimate for a message shadow with image payloads stripped; audio priced by duration."""
-    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg)) + audio_context_tokens(msg)
+    return estimate_tokens_rough(str(_wire_message_shadow(msg, unpriced) if isinstance(msg, dict) else msg)) + audio_context_tokens(msg)
 
 
 def estimate_request_tokens_rough(

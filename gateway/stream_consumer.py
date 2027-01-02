@@ -168,13 +168,14 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._max_fallback_flood_retry_seconds = 5.0
 
         self._queue: queue.Queue = queue.Queue()
-        # finish() wakes the run loop's tick sleep: the turn's cleanup awaits this task, so the
-        # reply's terminal frame must not wait out a whole poll interval.
-        self._done_wake = asyncio.Event()
+        # finish() and flush_pending_sync() wake the run loop's tick sleep: the turn's cleanup or the
+        # agent thread waits on them, so neither may wait out a whole poll interval.
+        self._barrier_wake = asyncio.Event()
         self._run_loop_ref: asyncio.AbstractEventLoop | None = None
-        # _DONE is queued and not drained yet: a drain that stopped at an earlier control item
-        # (segment break, commentary, flush, approval boundary) must not sleep before reaching it.
-        self._done_queued = False
+        # _DONE and _FLUSH items queued and not drained yet: a drain that stopped at an earlier control
+        # item (segment break, commentary, approval boundary) must not sleep before reaching them.
+        self._barriers_queued = 0
+        self._barrier_lock = threading.Lock()
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -503,7 +504,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         segment, sets the event.  False on timeout (consumer task may not be running)."""
         evt = threading.Event()
         try:
-            self._queue.put((_FLUSH, evt))
+            self._queue_barrier((_FLUSH, evt))
         except Exception:
             return False
         return evt.wait(timeout=max(0.0, float(timeout)))
@@ -637,26 +638,32 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare."""
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
-        self._done_queued = True  # before the put: the drain that takes _DONE clears it
-        self._queue.put(_DONE)
+        self._queue_barrier(_DONE)
+
+    def _queue_barrier(self, item: object) -> None:
+        """Queue a ``_DONE`` or ``_FLUSH`` item and wake the run loop for it. The count moves with the
+        put: the drain that takes the item counts it down again."""
+        with self._barrier_lock:
+            self._barriers_queued += 1
+            self._queue.put(item)
         if (loop := self._run_loop_ref) is not None:
             with contextlib.suppress(RuntimeError):  # the loop already closed: nothing waits on the tick
-                loop.call_soon_threadsafe(self._done_wake.set)
+                loop.call_soon_threadsafe(self._barrier_wake.set)
 
     async def _tick(self) -> None:
-        """The poll interval between drains; ``finish()`` cuts one short. The wake is consumed, so a
+        """The poll interval between drains; a queued barrier cuts one short. The wake is consumed, so a
         loop that keeps polling after it (a drain that could not finish) sleeps again, never spins.
-        No sleep while ``_DONE`` is still queued behind a control item the last drain stopped at."""
-        if self._done_queued and not self._queue.empty():
-            # Only with something left to drain, and always yielding: a flag that outlived its _DONE
-            # falls through to the wake wait (finish() sets the wake after its put), never a spin.
-            self._done_wake.clear()
+        No sleep while a barrier is still queued behind a control item the last drain stopped at."""
+        if self._barriers_queued and not self._queue.empty():
+            # Only with something left to drain, and always yielding: a count that outlived its barrier
+            # falls through to the wake wait (a barrier sets the wake after its put), never a spin.
+            self._barrier_wake.clear()
             await asyncio.sleep(0)
             return
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(0.05):
-                await self._done_wake.wait()
-        self._done_wake.clear()
+                await self._barrier_wake.wait()
+        self._barrier_wake.clear()
 
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of
@@ -804,7 +811,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             except queue.Empty:
                 return tick
             if item is _DONE:
-                self._done_queued = False
+                with self._barrier_lock:
+                    self._barriers_queued -= 1
                 tick.got_done = True
                 return tick
             if item is _NEW_SEGMENT:
@@ -830,6 +838,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 return tick
             elif kind is _FLUSH:
                 # Barrier: finalize like a tool boundary, signal at the end of the tick.
+                with self._barrier_lock:
+                    self._barriers_queued -= 1
                 tick.got_flush = tick.got_segment_break = True
                 tick.flush_event = item[1]
                 return tick

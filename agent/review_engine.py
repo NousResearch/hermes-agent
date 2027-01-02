@@ -161,6 +161,20 @@ def _load_review_credentials_cfg() -> Optional[dict[str, Any]]:
     return cfg
 
 
+def _review_reasoning_effort() -> Any:
+    """``auxiliary.review.reasoning_effort``, or None to inherit (empty, or a level Hermes does not know)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import parse_reasoning_effort
+    review = (load_config_readonly().get("auxiliary") or {}).get("review")
+    effort = review.get("reasoning_effort") if isinstance(review, dict) else None
+    if effort in (None, ""):
+        return None
+    if parse_reasoning_effort(effort) is None:
+        logger.warning("Unknown auxiliary.review.reasoning_effort '%s', using the subagent level", effort)
+        return None
+    return effort
+
+
 def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str = "",
                  images: Optional[list[str]] = None, sender_id: Optional[str] = None) -> dict[str, Any]:
     """Dispatch the reviewer subagent; returns the parsed ``delegate_task`` dict (``status: "dispatched"`` +
@@ -178,7 +192,8 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
 
     from agent.subagents.spawn import delegate_task
     raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg,
-                        images=list(images) if images else None, sender_id=sender_id)
+                        images=list(images) if images else None, sender_id=sender_id,
+                        reasoning_effort=_review_reasoning_effort())
     try:
         result = json.loads(raw)
     except Exception:

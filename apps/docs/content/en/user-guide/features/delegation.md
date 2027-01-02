@@ -403,7 +403,10 @@ auxiliary:
   review:
     provider: openrouter               # or nous, anthropic, a direct base_url, ...
     model: anthropic/claude-opus-4.6   # a strong reviewer model
+    reasoning_effort: medium           # optional: thinking level for /review only
 ```
+
+`reasoning_effort` works with or without a pinned model. Left empty (or set to a level Hermes does not know), the reviewer thinks at `delegation.reasoning_effort`, then at the chat's own level, like any other subagent.
 
 Credentials resolve exactly like a `delegation.provider` pin (full runtime-provider bundle: base_url, api key, api_mode). `provider: auto` with an empty `model` means "inherit the main agent's model" — the default.
 

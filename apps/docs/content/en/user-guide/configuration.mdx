@@ -1972,6 +1972,8 @@ Some models cannot turn thinking off at all (`400 Reasoning is mandatory for thi
 
 ```yaml
 auxiliary:
+  review:
+    reasoning_effort: "medium" # the /review subagent only; empty = like any other subagent
   compression:
     reasoning_effort: "low"    # summaries don't need deep thinking
   vision:

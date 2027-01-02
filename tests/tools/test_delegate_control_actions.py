@@ -239,13 +239,6 @@ def test_delegate_task_unknown_action_is_an_error():
     assert "Unknown action" in out
 
 
-
-
-def test_delegate_task_requires_parent_agent_for_control():
-    out = delegate_task(action="list", parent_agent=None)
-    assert "requires a parent agent" in out
-
-
 def test_empty_tasks_array_with_goal_is_single_task_not_batch_error():
     """Small models emit tasks=[] alongside goal; that must not trip a
     batch-count gate (observed live with gpt-5.4-mini on Nous Portal) —

@@ -228,3 +228,33 @@ async def test_an_admitted_carrier_retry_keeps_the_scaffold_and_resends_the_ask(
     active = runner.session_store.load_transcript(sid)
     assert len(active) == 1 and active[0]['display_kind'] == 'hidden' and 'REAL ASK' not in active[0]['content']
     task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_retried_failed_turn_carries_what_already_ran(served, monkeypatch):
+    """The re-sent turn hands the agent the failed attempt's tool calls as a model-only note."""
+    import asyncio
+    from session_rules.turns import FAILED_TURN_DISPLAY_KIND
+    call = {'id': 'c1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{"command": "post it"}'}}
+    runner, root = served
+    source, sid, authority = await _admitting_exchange(runner, root, rows=(
+        {'role': 'user', 'content': 'first'}, {'role': 'assistant', 'content': 'kept'},
+        {'role': 'user', 'content': 'retry me'}, {'role': 'assistant', 'content': '', 'tool_calls': [call]},
+        {'role': 'tool', 'tool_call_id': 'c1', 'content': '{"output": "", "exit_code": 0}'},
+        {'role': 'assistant', 'content': 'did not complete', 'display_kind': FAILED_TURN_DISPLAY_KIND}))
+    del authority._schedule  # this turn runs
+    prepared = asyncio.get_running_loop().create_future()
+
+    def staged(_key, notes):
+        prepared.set_result(list(notes))
+        raise RuntimeError('the turn is not needed past its notes')
+    monkeypatch.setattr(runner, '_set_pending_turn_sidecar_notes', staged)
+
+    async def quiet(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(runner, '_deliver_platform_notice', quiet)
+    task = asyncio.ensure_future(_retry(runner, root, source))
+    notes = await asyncio.wait_for(prepared, 30)
+    assert any('"post it"}: finished' in note for note in notes)
+    assert _contents(runner, sid)[-1] != 'did not complete'
+    task.cancel()

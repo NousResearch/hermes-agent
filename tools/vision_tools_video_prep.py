@@ -267,11 +267,13 @@ def _hosted_read(video_path: Path, prompt: str, model: Optional[str]) -> Optiona
     # health: allow PLC0415 -- the provider client stack loads on a video call, not with the tool registry
     from agent.aux_accounting import ServingCredential, record_aux_usage
     from agent.auxiliary_client import resolve_vision_provider_client  # health: allow PLC0415 -- as above
+    from agent.model_metadata import strip_codex_context_variant_suffix  # health: allow PLC0415 -- as above
     from agent.transports.codex import _is_openai_api_origin  # health: allow PLC0415 -- as above
     from agent.transports.video_read import model_reads_video  # health: allow PLC0415 -- as above
     from openai import OpenAIError  # health: allow PLC0415 -- as above
 
     provider, wrapper, wire_model = resolve_vision_provider_client(model=model)
+    wire_model = strip_codex_context_variant_suffix(wire_model)
     client = getattr(wrapper, "_real_client", wrapper)
     if client is None or not _is_openai_api_origin(str(client.base_url)) or not model_reads_video(wire_model):
         return None

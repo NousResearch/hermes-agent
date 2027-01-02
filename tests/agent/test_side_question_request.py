@@ -19,8 +19,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent import side_question_lease
+from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS
 from agent.side_question_lease import redeem_side_question
 from run_agent import AIAgent
+from tests.agent.transports.test_video_read_client import _turn as _video_turn
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -226,6 +228,51 @@ def test_tool_call_only_side_reply_is_none(provider, issued, dispatch_spy):
     assert dispatch_spy == []
 
 
+@pytest.mark.parametrize("reply_type", ["message", "video_metadata_call", "video_read_call"])
+def test_video_side_question_keeps_client_tools_without_reading_the_clip(
+    provider, issued, tmp_path, monkeypatch, reply_type,
+):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"clip")
+    monkeypatch.setattr("agent.image_routing._lookup_supports_vision", lambda *a, **kw: True)
+    parent = _make_parent(
+        api_mode="codex_responses", base_url="https://api.openai.com/v1",
+        provider="openai-api", model="gpt-6.3-astra-900k",
+    )
+    provider.client.responses.create.side_effect = provider._create
+
+    def completed(item):
+        yield SimpleNamespace(type="response.output_item.done", output_index=0, item=item)
+        yield SimpleNamespace(type="response.completed", response=SimpleNamespace(status="completed"))
+
+    def message(text):
+        return SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text=text)])
+
+    provider.replies.append(completed(message("A blue car.")))
+    result = parent.run_conversation(_video_turn(str(clip))[0]["content"])
+    assert result["final_response"] == "A blue car."
+    request = provider.requests[-1]
+    assert request["model"] == "gpt-6.3-astra"
+    body = request["extra_body"]
+    user = next(item for item in body["input"] if item.get("role") == "user")
+    assert {"type": "video_read", "execution": "client"} in body["tools"]
+    ref = next(part for part in user["content"] if part["type"] == "input_video_reference")
+
+    expected = "Which car?" if reply_type == "message" else None
+    reply = message(expected) if expected else SimpleNamespace(
+        type=reply_type, id="vrc_1", call_id="call_v1", execution="client", status="completed", video_id=ref["video_id"],
+    )
+    provider.replies.append(completed(reply))
+    serve = MagicMock()
+    monkeypatch.setitem(INLINE_TOOL_EXECUTORS, "video_read", serve)
+    with patch("agent.transports.video_read._run") as ffmpeg:
+        assert redeem_side_question(issued[-1], SIDE_PROMPT, plugin_id="next-prompt") == expected
+    assert len(provider.requests) == 2
+    assert json.dumps(provider.requests[-1]["extra_body"]["tools"]) == json.dumps(body["tools"])
+    serve.assert_not_called()
+    ffmpeg.assert_not_called()
+
+
 def test_side_call_never_reaches_the_parents_ui_callbacks(provider, issued):
     """A side call is invisible in the live chat: no stream, status, progress or thinking events."""
     parent = _make_parent()
@@ -424,6 +471,15 @@ def test_server_side_tool_in_final_request_is_refused(provider, issued, monkeypa
     ({"tools": [{"type": "function", "function": {"name": "x"}}]}, False),
     ({"tools": [{"name": "x", "input_schema": {}}]}, False),  # Anthropic client tool: no type
     ({"tools": [{"type": "custom", "name": "x"}]}, False),
+    ({"tools": [{"type": "video_read", "execution": "client"}]}, False),
+    ({"extra_body": {"tools": [{"type": "video_read", "execution": "client"}]}}, False),
+    ({"tools": [{"type": "video_read", "execution": "server"}]}, True),
+    ({"tools": [{"type": "video_read"}]}, True),
+    ({"tools": [{"type": "video_read", "execution": "CLIENT"}]}, True),
+    ({"tools": [{"type": "video_read", "execution": True}]}, True),
+    ({"extra_body": {"tools": [{"type": "video_read", "execution": "other"}]}}, True),
+    ({"tools": [{"type": "clock"}]}, True),
+    ({"tools": [{"type": "video_read", "execution": "client"}, {"type": "web_search"}]}, True),
     ({"tools": [{"type": "web_search"}]}, True),
     ({"tools": [{"type": "web_search_20250305", "name": "web_search"}]}, True),
     ({"extra_body": {"plugins": [{"id": "pareto-router", "min_coding_score": 0.5}]}}, False),

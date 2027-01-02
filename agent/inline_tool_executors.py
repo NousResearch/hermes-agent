@@ -427,11 +427,17 @@ def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
 def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
     """Serve only this agent's own client video_read route, resolving the id against this
     conversation's messages (a foreign or forged id is unknown)."""
+    from agent.model_metadata import strip_codex_context_variant_suffix
     from agent.transports.codex import _is_openai_api_origin
     from agent.transports.video_read import model_reads_video, serve
+
+    cache = getattr(agent, "_transport_cache", None)
+    transport = cache.get("codex_responses") if isinstance(cache, dict) else None
+    issuer_model = getattr(transport, "_last_issuer_model", None)
+    wire_model = issuer_model or strip_codex_context_variant_suffix(getattr(agent, "model", None))
     if not (getattr(agent, "api_mode", None) == "codex_responses"
             and _is_openai_api_origin(getattr(agent, "base_url", None))
-            and model_reads_video(getattr(agent, "model", None))):
+            and model_reads_video(wire_model)):
         return "Unknown video_id."
     # A turn rebuilt from the session DB holds its video as text; the request carried these parts instead.
     clips: dict = getattr(agent, "_clip_replay", None) or {}

@@ -1,6 +1,9 @@
 """Client ``video_read`` safety: who may read which file, how big a read may get, tool-free requests."""
 
+import json
 from types import SimpleNamespace
+
+import pytest
 
 from agent.chat_completion_helpers import _codex_summary_attempt
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
@@ -15,8 +18,8 @@ def _label(clip) -> dict:
     return {"type": "text", "text": f"[Video frames from {clip} | 2 frames in order, one every 2s from t=0s to t=2.0s]"}
 
 
-def _agent() -> SimpleNamespace:
-    return SimpleNamespace(api_mode="codex_responses", base_url="https://api.openai.com/v1", model="gpt-6.3-astra")
+def _agent(model="gpt-6.3-astra", api_mode="codex_responses", base_url="https://api.openai.com/v1") -> SimpleNamespace:
+    return SimpleNamespace(api_mode=api_mode, base_url=base_url, model=model)
 
 
 def test_only_a_real_group_in_the_callers_own_conversation_is_readable(tmp_path, monkeypatch):
@@ -40,12 +43,51 @@ def test_only_a_real_group_in_the_callers_own_conversation_is_readable(tmp_path,
     remember_video_frames(clip, [_IMG, _IMG])
     own = [{"role": "user", "content": [_label(clip), _IMG, _IMG]}]
     assert video_read.replace_video_groups(own[0]["content"])[1] == 1
-    assert str(clip) in serve(_agent(), args, InlineToolContext(effective_task_id="t", messages=own))
+    ctx = InlineToolContext(effective_task_id="t", messages=own)
+    assert json.loads(serve(_agent(), args, ctx))["path"] == str(clip)
+    assert serve(_agent(), {**args, "video_id": "v-forged"}, ctx) == "Unknown video_id."
     other = InlineToolContext(effective_task_id="other", messages=[{"role": "user", "content": "hi"}])
     assert serve(_agent(), args, other) == "Unknown video_id."
     # A route that never declares the tool serves nothing, even for the caller's own clip.
-    codex = SimpleNamespace(_agent().__dict__ | {"base_url": "https://chatgpt.com/backend-api/codex"})
-    assert serve(codex, args, InlineToolContext(effective_task_id="t", messages=own)) == "Unknown video_id."
+    assert serve(_agent(base_url="https://chatgpt.com/backend-api/codex"), args, ctx) == "Unknown video_id."
+    assert serve(_agent(base_url="https://api.openai.com.example.org/v1"), args, ctx) == "Unknown video_id."
+    assert serve(_agent(api_mode="chat_completions"), args, ctx) == "Unknown video_id."
+
+
+@pytest.mark.parametrize("model, override, allowed", [
+    ("gpt-6.3-astra-900k", None, True),
+    ("openai/gpt-6.3-astra-900k", None, True),
+    ("gpt-6.2-astra", "gpt-6.3-astra", True),
+    ("gpt-6.3-astra", "gpt-6.2-astra", False),
+])
+def test_video_read_follows_the_model_that_received_the_request(tmp_path, monkeypatch, model, override, allowed):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"clip")
+    remember_video_frames(clip, [_IMG, _IMG])
+    messages = [{"role": "user", "content": [_label(clip), _IMG, _IMG]}]
+    agent = _agent(model=model)
+    if override:
+        transport = ResponsesApiTransport()
+        agent._transport_cache = {"codex_responses": transport}
+        request = transport.build_kwargs(
+            model, messages, tools=None, base_url=agent.base_url, provider="openai-api",
+            request_overrides={"model": override},
+        )
+        assert request["model"] == override
+        assert (video_read.WIRE_TOOL in request.get("tools", [])) is allowed
+
+    monkeypatch.setattr(video_read, "_metadata", lambda path: {"duration_seconds": 4.0})
+    args = {"type": "video_metadata_call", "video_id": video_read.video_id_for(str(clip))}
+    answer = INLINE_TOOL_EXECUTORS["video_read"](agent, args, InlineToolContext(effective_task_id="t", messages=messages))
+    if allowed:
+        assert answer != "Unknown video_id."
+        assert json.loads(answer) == {"duration_seconds": 4.0}
+    else:
+        assert answer == "Unknown video_id."
+
+
+def test_video_capability_requires_a_wire_slug():
+    assert not video_read.model_reads_video("gpt-6.3-astra-900k")
 
 
 def test_an_over_cap_read_is_refused_before_ffmpeg_runs(tmp_path, monkeypatch):

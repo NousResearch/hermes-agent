@@ -21,6 +21,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
+from persistence.sqlite.conversation._store.superseded_bodies import has_text_sql, with_released_bodies
 from persistence.sqlite.conversation._store.uid_projection import recall_visible_sql, search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.uid_rows import uid_source
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
@@ -93,7 +94,7 @@ _FTS_ORDER_BY = {"newest": "ORDER BY m.timestamp DESC, rank", "oldest": "ORDER B
 _CONTEXT_WINDOW_SQL = """WITH target AS (
     SELECT session_id, timestamp, id FROM messages WHERE id IN ({ids})
 )
-SELECT t.id AS match_id, m.role, m.content
+SELECT t.id AS match_id, m.*
 FROM target t JOIN messages m ON m.id IN (
     t.id,
     (SELECT p.id FROM messages p
@@ -244,7 +245,8 @@ def _displayed(where: list[str]) -> bool:
 SUPERSEDED_ORIGINAL_SQL = (
     "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
     "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
-    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")
+    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content) "
+    "AND m.content IS NOT NULL)")
 
 
 def _search_filter_clauses(
@@ -412,18 +414,21 @@ def get_anchored_view(
         role_params = [] if keep_roles is None else list(keep_roles)
         with holder._read_ctx() as conn:
             visible = f" AND {recall_visible_sql(conn)}" if exclude_rewound else ""
+            has_text = has_text_sql(conn)
 
             def _bookend(op: str, boundary_id: int, order: str):
                 return conn.execute(
                     f"SELECT m.* FROM messages m "
                     f"WHERE session_id = ? AND id {op} ?{role_clause}{visible} "
-                    f"AND length(content) > 0 "
+                    f"AND {has_text} "
                     f"ORDER BY id {order} LIMIT ?",
                     (session_id, boundary_id, *role_params, bookend),
                 ).fetchall()
             bookend_start_rows = _bookend("<", window_rows[0]["id"], "ASC")
             # End rows come back DESC for the LIMIT cap; flip to ASC.
             bookend_end_rows = list(reversed(_bookend(">", window_rows[-1]["id"], "DESC")))
+        bookend_start_rows = with_released_bodies(holder, bookend_start_rows, [session_id])
+        bookend_end_rows = with_released_bodies(holder, bookend_end_rows, [session_id])
 
     def _hydrate(row) -> dict[str, Any]:
         return _row_to_message_dict(holder, row, warn_context="get_anchored_view", summary_flag=False)
@@ -752,6 +757,7 @@ def _finalize_search_matches(
                 sql = _CONTEXT_WINDOW_SQL.format(ids=",".join("?" for _ in contexts))
                 with holder._read_ctx() as conn:
                     rows = conn.execute(sql, list(contexts)).fetchall()
+                rows = with_released_bodies(holder, rows, sorted({row["session_id"] for row in rows}))
                 for row in rows:
                     contexts[row["match_id"]].append(row)
             except Exception:  # health: allow BLE001 -- context is optional; a failed read drops it

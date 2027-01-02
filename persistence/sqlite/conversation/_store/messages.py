@@ -36,6 +36,7 @@ from persistence.sqlite.conversation._store.uid_carry import (
     _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies,
     link_legacy_display_copies, snapshot_display_links)
 from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
+from persistence.sqlite.conversation._store.superseded_bodies import release_superseded_bodies, with_released_bodies
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
     _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
@@ -839,6 +840,7 @@ def _archive_named_rows(
         tool_calls_total += unseen_tool_calls
     reconcile_display_orders(holder, conn, session_id, display_check)
     link_legacy_display_copies(conn, session_id, legacy)
+    release_superseded_bodies(conn, session_id, rewind_ids)
     conn.execute(
         f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
@@ -985,6 +987,7 @@ def _archive_and_compact_on_conn(
         tool_calls_total += tail_tool_calls
     reconcile_display_orders(holder, conn, session_id, display_check)
     link_legacy_display_copies(conn, session_id, legacy)
+    release_superseded_bodies(conn, session_id, rewind_ids)
     conn.execute(f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
     return inserted
@@ -1044,11 +1047,13 @@ def resolve_active_row_id(holder: StoreHolder, session_id: str, row_id: int) -> 
         return None
     if origin[0]:
         return row_id
+    # An older copy may have given up its body to a later one (``release_superseded_bodies``).
+    origin = with_released_bodies(
+        holder, holder._read_all("SELECT * FROM messages WHERE id = ?", (row_id,)), [session_id])[0]
     clones = holder._read_all(
-        "SELECT c.id FROM messages c JOIN messages o ON o.id = ? "
-        "WHERE c.session_id = ? AND c.active = 1 AND c.id > o.id AND c.role = o.role "
-        "AND c.content IS o.content AND c.timestamp = o.timestamp",
-        (row_id, session_id))
+        "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND id > ? AND role = ? "
+        "AND content IS ? AND timestamp = ?",
+        (session_id, row_id, origin["role"], origin["content"], origin["timestamp"]))
     return int(clones[0][0]) if len(clones) == 1 else None
 
 
@@ -1419,8 +1424,9 @@ def get_messages_around(holder: StoreHolder, session_id: str, around_message_id:
         after_rows = conn.execute(
             f"SELECT m.* FROM messages m WHERE session_id = ? AND id > ?{visible} ORDER BY id ASC LIMIT ?",
             (session_id, around_message_id, window)).fetchall()
+    window_rows = with_released_bodies(holder, (*reversed(before_rows), anchor, *after_rows), [session_id])
     window_msgs = [_row_to_message_dict(holder, r, warn_context="get_messages_around", summary_flag=False)
-                   for r in (*reversed(before_rows), anchor, *after_rows)]
+                   for r in window_rows]
     return {"window": window_msgs, "messages_before": len(before_rows), "messages_after": len(after_rows)}
 
 
@@ -1491,7 +1497,9 @@ def _fetch_conversation_rows(holder: StoreHolder, session_ids: list[str], active
     columns = (f"{'session_id, ' if with_session_id or with_compacted else ''}{'compacted, display_order, ' if with_compacted else ''}"
                f"{_CONVERSATION_ROW_COLUMNS}")
     sql = _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE if with_compacted else active_clause)
-    return _display_set(holder, sql, session_ids) if with_compacted else holder._read_all(sql, tuple(session_ids))
+    if with_compacted:
+        return _display_set(holder, sql, session_ids)
+    return with_released_bodies(holder, holder._read_all(sql, tuple(session_ids)), session_ids)
 
 
 _REMOVED_IDENTITY_COLUMNS = (

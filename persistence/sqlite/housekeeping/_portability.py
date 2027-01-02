@@ -36,6 +36,7 @@ from ..conversation._store.portability import _SQLITE_INT_MAX, _SQLITE_INT_MIN, 
 from ..conversation._store.retirement import retired_in
 from ..conversation._store.rules import coerce_epoch
 from ..conversation._store.sessions import get_session, search_sessions
+from ..conversation._store.superseded_bodies import with_released_bodies
 from ..conversation.messages import _transcript_row
 
 _IMPORT_SESSION_TEXT_FIELDS = (
@@ -505,7 +506,7 @@ class SessionPortability:
                 f"{active_clause} ORDER BY session_id, id",
                 chunk,
             )
-            for row in rows:
+            for row in with_released_bodies(holder, rows, chunk):
                 messages_by_session[row["session_id"]].append(
                     _row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True)
                 )

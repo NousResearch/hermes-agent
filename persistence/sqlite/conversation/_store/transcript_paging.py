@@ -30,6 +30,7 @@ from persistence.sqlite.conversation._store.stored_reads import (
     _transcript_cursor_slot,
     _transcript_durable_firsts,
 )
+from persistence.sqlite.conversation._store.superseded_bodies import with_released_bodies
 from persistence.sqlite.conversation._store.tool_preview import (
     NOT_PLAIN_TOOL_OUTPUT_SQL,
     fetch_rows_by_ids_with_preview,
@@ -303,6 +304,9 @@ def get_messages_page(
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
             omit_tool_outputs=omit_tool_outputs,
         )
+    if include_inactive:
+        # A released copy's body comes back whole, also on a preview page: the slicing is SQL-side.
+        rows = with_released_bodies(holder, rows, session_ids)
     return (
         [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows],
         has_more,

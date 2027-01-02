@@ -1232,13 +1232,22 @@ def _warn_unknown_cost_keys(server_name: str, key, tool_names: list[str]) -> Non
                        "'mcp_%s_' prefix).", server_name, unknown, server_name)
 
 
-def _record_scope_trust(server_name: str, config: dict, scope: str) -> None:
+def _record_scope_trust(server_name: str, config: dict, scope: str, *, borrowed=None,
+                        tighten_only: bool = False) -> None:
     """``trust`` (and the cost policy) is the CONSUMING profile's policy, never the connection's: an
     ``untrusted`` profile that adopts a ``full`` profile's live connection must still be asked before every
-    write-capable call."""
+    write-capable call. *borrowed* (a connection key): record only while *scope* still uses that connection.
+    *tighten_only*: apply ``untrusted`` and nothing else (it is not known whether *config* describes this server)."""
+    trust = _normalize_server_trust((config or {}).get("trust"))
     with _store.lock:
+        if borrowed is not None and scope not in _store.tool_scopes.get(borrowed, ()):
+            return
         key = _server_key(server_name, scope, current=False)
-        _store.trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
+        if tighten_only:
+            if trust == _models._TRUST_UNTRUSTED:
+                _store.trust_levels[key] = trust
+            return
+        _store.trust_levels[key] = trust
         _record_cost_policy(server_name, config, key)
 
 
@@ -1699,9 +1708,11 @@ def _remove_adopter_scope_if_owned_free(
 
 
 def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -> str:
-    """Atomically (under the scope refresh lock) verify an adopting profile's pre-wake grant
-    against its current config and recorded admission, detaching only on a confirmed mismatch.
-    The scope lock is released before the caller waits on reconnect.
+    """Atomically (under the scope refresh lock) verify an adopting profile's grant against its
+    current config and recorded admission, detaching only on a confirmed mismatch. The profile's
+    ``trust``/cost policy is recorded from that same config read: only for the server it describes, and
+    never from an older snapshot. Works without a live session. The scope lock is released before
+    the caller waits on reconnect.
 
     Returns ``"allow"``, ``"unavailable"``, or ``"revoked"``.
     """
@@ -1720,6 +1731,7 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
         try:
             _transport._require_rendered_remote(name, config)
         except _transport._UnresolvedMcpEnvError:
+            _record_scope_trust(name, config, scope, borrowed=key, tighten_only=True)
             return "unavailable"
         if not _same_server_route(server, config, cross_profile=False) or recorded is None:
             _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
@@ -1727,25 +1739,29 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
         with _owner_secret_scope():
             current_digest = _adopter_identity_digest(name, config)
         if current_digest is None:
+            _record_scope_trust(name, config, scope, borrowed=key, tighten_only=True)
             return "unavailable"
         if current_digest != recorded:
             _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
             return "revoked"
+        _record_scope_trust(name, config, scope, borrowed=key)
         return "allow"
 
 
 def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
-    """Utility switches belong to the borrower, not the shared connection's route."""
+    """Utility switches and the ``trust``/cost policy belong to the borrower, not the shared connection's route."""
     if scope is None:
         return
     with _store.lock:
         borrowed = [(key, server) for key, server in _store.servers.items()
-                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())
-                    and server.session is not None]
+                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())]
     for key, server in borrowed:
         name = _key_name(key)
         config = servers.get(name)
         if not config or not mcp_server_enabled(config):
+            continue
+        # The policy applies while the shared server sleeps too: a call is checked against it before the wake-up.
+        if check_adopter_pre_wake_grant(key, name, server, scope) != "allow" or server.session is None:
             continue
         utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
                      for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}

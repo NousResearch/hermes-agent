@@ -29,8 +29,11 @@ DEFAULT_FAILURE_LIMIT = 2
 VALID_SORT_ORDERS: dict[str, str] = {
     "created": "created_at ASC, id ASC",
     "created-desc": "created_at DESC, id DESC",
-    "priority": "priority DESC, created_at ASC",
-    "priority-desc": "priority ASC, created_at ASC",
+    # Lower priority number = higher urgency (P0 > P1 > P2 > P3), FIFO
+    # within a band. ``priority`` (the default) sorts ascending so the most
+    # urgent cards surface first; ``priority-desc`` reverses it.
+    "priority": "priority ASC, created_at ASC",
+    "priority-desc": "priority DESC, created_at ASC",
     "status": "status ASC, created_at ASC",
     "assignee": "assignee ASC, created_at ASC",
     "title": "title ASC, id ASC",

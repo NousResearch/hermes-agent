@@ -1387,13 +1387,12 @@ def list_tasks(
             params.append(val)
     if not include_archived and status != "archived":
         query += " AND status != 'archived'"
-    if order_by is not None:
-        order_by = order_by.strip().lower()
-        if order_by not in VALID_SORT_ORDERS:
-            raise ValueError(f"order_by must be one of {sorted(VALID_SORT_ORDERS.keys())}")
-        query += f" ORDER BY {VALID_SORT_ORDERS[order_by]}"
-    else:
-        query += " ORDER BY priority DESC, created_at ASC"
+    if order_by is None:
+        order_by = "priority"
+    order_by = order_by.strip().lower()
+    if order_by not in VALID_SORT_ORDERS:
+        raise ValueError(f"order_by must be one of {sorted(VALID_SORT_ORDERS.keys())}")
+    query += f" ORDER BY {VALID_SORT_ORDERS[order_by]}"
     if limit:
         query += f" LIMIT {int(limit)}"
     rows = conn.execute(query, params).fetchall()

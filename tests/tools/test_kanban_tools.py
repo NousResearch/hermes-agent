@@ -161,9 +161,9 @@ def test_list_filters_tasks(monkeypatch, worker_env):
     out = kt._handle_list({"assignee": "factory", "status": "ready", "limit": 10})
     d = json.loads(out)
     ids = [t["id"] for t in d["tasks"]]
-    assert ids == [a, c]
+    assert ids == [c, a]
     assert d["count"] == 2
-    assert d["tasks"][0]["title"] == "alpha"
+    assert d["tasks"][0]["title"] == "gamma"
     assert d["tasks"][0]["parent_count"] == 0
     assert b not in ids
 

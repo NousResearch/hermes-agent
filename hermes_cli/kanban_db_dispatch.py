@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
 
 
-from hermes_cli.kanban_constants import DEFAULT_FAILURE_LIMIT
+from hermes_cli.kanban_constants import DEFAULT_FAILURE_LIMIT, VALID_SORT_ORDERS
 
 DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 300  # 5 minutes (shared with kanban_db_respawn_guard)
 
@@ -2084,7 +2084,7 @@ def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT id, assignee FROM tasks "
         f"WHERE status = '{status}' AND claim_lock IS NULL "
-        "ORDER BY priority DESC, created_at ASC"
+        f"ORDER BY {VALID_SORT_ORDERS['priority']}"
     ).fetchall()
 
 

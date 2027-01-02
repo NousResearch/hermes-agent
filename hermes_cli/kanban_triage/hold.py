@@ -9,6 +9,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
+from hermes_cli.kanban_constants import VALID_SORT_ORDERS
+
 HELD_REASON = "held for a person after repeated blocks; a person can specify, decompose or unblock it on its own"
 
 # Automatic specified/decomposed/promoted events are NOT release decisions.
@@ -92,6 +94,6 @@ def list_automatic_triage_ids(
     """Filter before ordering/limiting so parked cards cannot starve fresh intake."""
     rows = conn.execute(
         f"SELECT id FROM tasks WHERE status = 'triage' AND NOT {_LOOP_PARKED_SQL} AND (? IS NULL OR tenant = ?) "
-        "ORDER BY priority DESC, created_at ASC LIMIT ?", (tenant, tenant, limit),
+        f"ORDER BY {VALID_SORT_ORDERS['priority']} LIMIT ?", (tenant, tenant, limit),
     )
     return [row["id"] for row in rows]

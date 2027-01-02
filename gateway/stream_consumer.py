@@ -195,6 +195,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._in_think_block = False  # think-tag filter state (mirrors CLI _stream_delta)
         self._think_buffer = ""
         self._before_finalize_notified = False
+        # A __no_edit__ segment break happened, and the offset into _accumulated where the
+        # latest segment began: lets _send_fallback_final deliver only the last segment
+        # to adapters that opt in (GUEST_MODE_DROPS_PRIOR_SEGMENTS).
+        self._had_no_edit_segment_break = False
+        self._no_edit_segment_text_start = 0
         self._reset_message_state()
 
         # Transports, resolved in run().  Draft: animated frames via adapter.send_draft;
@@ -542,6 +547,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # no-edit sentinel keeps the rest of the segment state.
         self._delivery_uncertain = self._delivery_refused = False
         if preserve_no_edit and self._message_id == "__no_edit__":
+            # Track where this segment begins so adapters that deliver only the final
+            # segment (Telegram guest mode) can drop earlier inter-tool narration.
+            self._had_no_edit_segment_break = True
+            self._no_edit_segment_text_start = len(self._accumulated)
             return
         # Retain the segment's visible text so has_delivered_text still matches.
         finalized = self._clean_for_display(self._last_sent_text).strip()
@@ -874,7 +883,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if not self._turn_split_delivery:
             final_payload = self._clean_for_display(final_raw)
             if final_payload and final_payload != self._clean_for_display(self._accumulated):
-                self._accumulated = self._stream_ledger = self._extend_shown_text(final_raw)
+                shown = self._extend_shown_text(final_raw)
+                self._accumulated = self._stream_ledger = shown
+                if shown == final_raw:
+                    # The final replaced the text, so the segment offset indexed text that is gone.
+                    self._no_edit_segment_text_start = 0
             elif final_payload and self._grow_only:
                 self._native_final = final_raw
             return

@@ -458,7 +458,7 @@ def test_a_soft_failure_that_queues_again_leaves_the_only_key_usable():
 
     judged, retry = [], TurnRetryState()
     agent = _agent(api_mode="codex_responses", _invoke_api_request_error_hook=lambda **_: None,
-                   _extract_api_error_context=lambda _error: {},
+                   _extract_api_error_context=lambda _error: {}, thinking_callback=None,
                    _recover_with_credential_pool=lambda **kw: judged.append(kw) or (False, True))
     pacing._enqueue(_ticket(pacing._lane_for(agent, "m"), 1))  # another agent on the key is being served
     refused = SimpleNamespace(status="failed", output=[], error=dict(_LIMIT))

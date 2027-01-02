@@ -299,7 +299,10 @@ def test_a_refresh_that_fails_before_its_fallback_keeps_the_cache(install, monke
     PermissionError(13, "Permission denied"),
     RuntimeError("venv: uv sync exited 2: error: Failed to read directory `/opt/data/cache/uv/archive-v0/x/sub`\n"
                  "  Caused by: Permission denied (os error 13)"),
-], ids=["os-error", "uv-report"])
+    RuntimeError("venv: uv sync exited 2: error: Failed to install: pkg-1.0-py3-none-any.whl (pkg==1.0)\n"
+                 "  Caused by: failed to hardlink file from /opt/data/cache/uv/archive-v0/x/pkg/__init__.py\n"
+                 "  Caused by: Operation not permitted (os error 1)"),
+], ids=["os-error", "uv-report", "uv-link-report"])
 def test_a_rebuild_that_cannot_read_the_cache_is_handed_back_once_for_a_repair(install, monkeypatch, failure):
     """A rebuild that merges nothing is not held for the full check, so the first sign is the build failing."""
     import pm.client

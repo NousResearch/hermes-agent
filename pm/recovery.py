@@ -220,9 +220,12 @@ def _record_fallback(root: Path, missing: list[str]) -> None:
     facts.record_state("venv", "stale", recorded + [extra for extra in missing if extra not in recorded])
 
 
+_UV_PERMISSION_REPORTS = ("permission denied (os error 13)", "operation not permitted (os error 1)")
+
+
 def _stopped_at_an_unreadable_file(exc: Exception) -> bool:
-    """Whether a build failed on a file the service user may not read: the OS error, or uv's report of it."""
-    return isinstance(exc, PermissionError) or "permission denied (os error 13)" in str(exc).lower()
+    """Whether a build failed on a file the service user may not read or link: the OS error, or uv's report."""
+    return isinstance(exc, PermissionError) or any(report in str(exc).lower() for report in _UV_PERMISSION_REPORTS)
 
 
 def refresh_dependencies(project_root: Path, *, retry_unreadable: bool = False) -> str:

@@ -7,12 +7,17 @@ launch and removes that copy only on a normal exit: a SIGTERM teardown leaves on
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
+import time
+from pathlib import Path
 
 import pytest
+from websockets.sync.client import connect
 from websockets.sync.server import serve
 
+from agent.proxy_bypass import loopback_connect_kwargs
 from browser import launcher
 
 
@@ -118,3 +123,48 @@ def test_stop_browser_signals_a_browser_that_ignored_browser_close(monkeypatch):
     monkeypatch.setitem(launcher._procs, "k", proc)
     launcher.stop_browser("k")
     assert signalled == [4242]
+
+
+def _installed_browser() -> str | None:
+    """A Chrome or Edge installed on this Windows host; None when there is neither."""
+    roots = [os.environ.get(name) for name in ("ProgramFiles", "ProgramFiles(x86)")]
+    for root in filter(None, roots):
+        for relative in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"):
+            if (exe := Path(root, relative)).is_file():
+                return str(exe)
+    return None
+
+
+def _cdp(browser: launcher.LaunchedBrowser, method: str, **params) -> dict:
+    with connect(browser.cdp_url, open_timeout=10, **loopback_connect_kwargs(browser.cdp_url)) as ws:
+        ws.send(json.dumps({"id": 1, "method": method, "params": params}))
+        while (reply := json.loads(ws.recv(timeout=10))).get("id") != 1:
+            pass
+    assert "error" not in reply, reply
+    return reply["result"]
+
+
+@pytest.mark.platforms("windows")
+def test_a_cookie_set_just_before_the_stop_survives_a_relaunch(tmp_path):
+    """A real browser on a persistent profile (``browser.user_data_dir``). The Windows signal teardown is
+    ``taskkill /F``, which drops cookies Chromium has not written out yet; a browser that quits on
+    ``Browser.close`` writes them first."""
+    executable = _installed_browser()
+    if executable is None:
+        pytest.skip("neither Chrome nor Edge is installed")
+
+    def launch() -> launcher.LaunchedBrowser:
+        browser, err = launcher.launch_chromium(
+            "cookie", executable=executable, user_data_dir=str(tmp_path / "profile"), ephemeral=False,
+            headed=False, env=dict(os.environ), timeout=60)
+        assert err is None
+        return browser
+
+    try:
+        _cdp(launch(), "Storage.setCookies", cookies=[{
+            "name": "mark", "value": "1", "domain": "example.test", "path": "/", "expires": time.time() + 3600}])
+        launcher.stop_browser("cookie")
+        cookies = _cdp(launch(), "Storage.getCookies")["cookies"]
+    finally:
+        launcher.stop_browser("cookie")
+    assert [c["value"] for c in cookies if c["name"] == "mark"] == ["1"]

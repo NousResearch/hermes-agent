@@ -1,0 +1,17 @@
+name: stocklake
+title: Stocklake
+repo: https://github.com/stocklake-dev/stocklake-plugin
+sha: "b4cc8142362167f9248a606785d885f8357892ff"
+version: "1.2.0"
+description: "Stock market data in Hermes through Stocklake's hosted MCP server: prices (delayed about 15 minutes), fundamentals, technical indicators, daily history, earnings dates, insider filings (US, Germany, Netherlands, Spain) and financial statements for 3,500+ US, European and Asian stocks and ETFs. Bundles 12 skills that pick the right tool and keep calls low. Configuration only, no code. Disclosure: every tool call goes to api.stocklake.dev; the tool list is served at run time, so the pinned commit does not cover it. Works without an account (25 calls a day); a free account gives 100 calls a day; AI research and signals need a paid plan. On a paid plan one tool can add and remove symbols on the user's own Stocklake watchlist; all others only read. Informational only, not financial advice."
+maintainer: mweber89
+tier: community
+category: tools
+docs_url: https://www.stocklake.dev/docs
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

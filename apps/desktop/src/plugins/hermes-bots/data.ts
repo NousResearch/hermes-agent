@@ -1491,27 +1491,71 @@ export function claimDefaultHandles<T extends Partial<RosterRow>>(rows: T[]): T[
   )
 }
 
+// Letters with no NFD decomposition that still have a plain ASCII spelling.
+const NON_DECOMPOSING_LETTERS: Record<string, string> = {
+  æ: 'ae',
+  ß: 'ss',
+  ð: 'd',
+  đ: 'd',
+  ł: 'l',
+  ø: 'o',
+  œ: 'oe',
+  þ: 'th',
+  ı: 'i'
+}
+
+/** Fold diacritics to their ASCII base letters ("Gözcü" → "gozcu",
+ *  "Café" → "cafe") so a friendly name's mention form keeps its letters
+ *  instead of turning each accented one into a dash. */
+function foldMentionName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[æßðđłøœþı]/g, letter => NON_DECOMPOSING_LETTERS[letter] || letter)
+}
+
 /** Taggable @-forms derived from a bot's friendly names — the core profile
  *  display name (`hermes profile rename`) and the Bot Mode title. Free text
  *  reduces to the mention charset two ways: slugified ("Research Buddy" →
  *  research-buddy, the form autocomplete inserts) and collapsed
  *  (researchbuddy). Reserved tokens are dropped so a bot renamed "Hermes"
  *  can never hijack the primary profile's @hermes alias. */
-export function mentionNameForms(value: null | string | undefined): string[] {
+export function mentionNameFormGroups(value: null | string | undefined): { folded: string[]; unfolded: string[] } {
   const name = String(value || '')
     .trim()
     .toLowerCase()
 
   if (!name) {
-    return []
+    return { folded: [], unfolded: [] }
   }
 
-  const slug = name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
-  const collapsed = name.replace(/[^a-z0-9_-]+/g, '')
+  const foldedName = foldMentionName(name)
+  const slug = foldedName.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  const collapsed = foldedName.replace(/[^a-z0-9_-]+/g, '')
+  // Mentions typed before folding existed ("@g-zc", "@gzc" for "Gözcü")
+  // keep resolving; these pre-fold forms are the name's own (unfolded) forms.
+  const legacySlug = name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  const legacyCollapsed = name.replace(/[^a-z0-9_-]+/g, '')
 
-  return [...new Set([slug, collapsed])].filter(
-    form => /^[a-z0-9][a-z0-9_-]*$/.test(form) && !['all', 'everyone', 'user', 'default', 'hermes'].includes(form)
-  )
+  const reserved = ['all', 'everyone', 'user', 'default', 'hermes']
+
+  // A name that folds to a reserved token ("Hermès" → "hermes") gets no
+  // forms at all — its legacy dashed/collapsed forms must not survive either.
+  if (reserved.includes(slug) || reserved.includes(collapsed)) {
+    return { folded: [], unfolded: [] }
+  }
+
+  const clean = (forms: string[]) =>
+    [...new Set(forms)].filter(form => /^[a-z0-9][a-z0-9_-]*$/.test(form) && !reserved.includes(form))
+
+  return { folded: clean([slug, collapsed]), unfolded: clean([legacySlug, legacyCollapsed]) }
+}
+
+export function mentionNameForms(value: null | string | undefined): string[] {
+  const { folded, unfolded } = mentionNameFormGroups(value)
+
+  // The picker inserts the folded slug, which comes first.
+  return [...new Set([...folded, ...unfolded])]
 }
 
 /** Every friendly (renameable) name a roster row carries: the Bot Mode title
@@ -1662,6 +1706,7 @@ export function resolveRosterMentions(
 
   const byForm = new Map<string, RosterRow | null>()
   const formsByBot = new Map<RosterRow, Set<string>>()
+  const foldedFormsByBot = new Map<RosterRow, Set<string>>()
 
   for (const bot of members) {
     if (!bot?.name || isActiveRosterBot(bot, active)) {
@@ -1680,14 +1725,26 @@ export function resolveRosterMentions(
 
     // Renamed bots are taggable by their friendly names too — the core
     // profile display_name and the Bot Mode title (issue: renaming a bot
-    // didn't change what you @-tag it with).
+    // didn't change what you @-tag it with). Only the unfolded forms claim
+    // a form in this pass: with bots titled "Jose" and "José", `jose` is
+    // Jose's own form, and José's folded `jose` must not null it out.
+    const foldedForms = new Set<string>()
+
     for (const friendly of botFriendlyNames(bot)) {
-      for (const form of mentionNameForms(friendly)) {
+      const groups = mentionNameFormGroups(friendly)
+
+      for (const form of groups.unfolded) {
         forms.add(form)
+      }
+
+      for (const form of groups.folded) {
+        foldedForms.add(form)
       }
     }
 
-    formsByBot.set(bot, forms)
+    // Qualified `@tag@connection` lookup still sees every form.
+    formsByBot.set(bot, new Set([...forms, ...foldedForms]))
+    foldedFormsByBot.set(bot, foldedForms)
 
     for (const form of forms) {
       if (!form) {
@@ -1704,6 +1761,22 @@ export function resolveRosterMentions(
 
       if (!existing) {
         byForm.set(form, bot)
+      }
+    }
+  }
+
+  // Folded forms fill gaps only, like previous_names below: a lone "Gözcü"
+  // answers to @gozcu, but folding never steals a form another bot owns
+  // unfolded, and several folded-only claimants stay ambiguous.
+  const foldedClaimed = new Set<string>()
+
+  for (const [bot, foldedForms] of foldedFormsByBot) {
+    for (const form of foldedForms) {
+      if (!byForm.has(form)) {
+        byForm.set(form, bot)
+        foldedClaimed.add(form)
+      } else if (foldedClaimed.has(form) && byForm.get(form) !== bot) {
+        byForm.set(form, null)
       }
     }
   }

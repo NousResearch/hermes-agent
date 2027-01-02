@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from agent.compaction.transcript_anchors import _ensure_compressed_keeps_last_assistant_reply
@@ -89,12 +89,17 @@ def test_replay_never_spends_more_than_half_the_engine_savings(rounds, mid_turn)
 
 
 @settings(max_examples=150, deadline=None)
+@example(rounds=[(False, 796)], mid_turn=False)  # frees less than the closing answer costs
 @given(rounds=_rounds, mid_turn=st.booleans())
 def test_closing_answer_stays_live_and_wire_stays_valid(rounds, mid_turn):
-    """The previous closing answer is always live, once, and the replay keeps every tool group whole."""
+    """The previous closing answer stays live, once, and the replay keeps every tool group whole.
+
+    The one exception is the shrink guard: a compaction that frees less than the answer costs leaves it out."""
     messages, engine = _transcript(rounds, mid_turn=mid_turn)
+    saved = estimate_messages_tokens_rough(messages) - estimate_messages_tokens_rough(engine)
+    closer_cost = estimate_messages_tokens_rough([{"role": "assistant", "content": CLOSER}])
     compressed, _ = _guard(messages, engine)
-    assert [m.get("content") for m in compressed].count(CLOSER) == 1
+    assert [m.get("content") for m in compressed].count(CLOSER) == (0 if 0 < saved < closer_cost else 1)
     assert [m.get("content") for m in compressed].count(FOLLOW_UP) == 1
     _assert_wire_valid(compressed)
 

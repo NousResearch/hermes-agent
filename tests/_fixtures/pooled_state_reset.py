@@ -726,6 +726,19 @@ def _reset_speech_interrupt_latch() -> None:
         streaming._interrupted_at = None
 
 
+def _reset_httpx_error_map() -> None:
+    """Let httpx rebuild its httpcore-to-httpx error table from the httpcore loaded now.
+
+    httpx imports httpcore only when its first client is built. When a test does that inside a
+    ``patch.dict(sys.modules)`` window, httpcore is dropped as the window closes and the next client
+    loads a second copy, but the table still names the first copy's classes: from then on a refused
+    connection slips past every ``except httpx.HTTPError``.
+    """
+    transports = loaded_module("httpx._transports.default")
+    if transports is not None:
+        transports.HTTPCORE_EXC_MAP = {}
+
+
 def _is_test_double(value: object) -> bool:
     if isinstance(value, NonCallableMock):
         return True
@@ -770,6 +783,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     _reset_i18n()
     _reset_update_attempt()
     _reset_speech_interrupt_latch()
+    _reset_httpx_error_map()
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)

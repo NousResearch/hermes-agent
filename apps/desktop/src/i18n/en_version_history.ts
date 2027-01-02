@@ -32,5 +32,8 @@ export const enVersionHistory: VersionHistoryTranslations = {
   restored: when => `Restored the version from ${when}.`,
   conflict: 'Nothing was restored, because the file changed after you opened this comparison. The comparison is up to date now: check it, then restore again.',
   restoreFailed: reason => `The file was not restored. ${reason}`,
-  unsaved: 'This file has unsaved edits in its preview. Save or cancel them before you restore a version.'
+  unsaved: 'This file has unsaved edits in its preview. Save or cancel them before you restore a version.',
+  saveCopy: 'Save a copy',
+  copySaved: when => `Saved a copy of the version from ${when}.`,
+  copyFailed: reason => `The copy was not saved. ${reason}`
 }

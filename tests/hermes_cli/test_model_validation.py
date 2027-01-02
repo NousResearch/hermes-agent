@@ -1,9 +1,12 @@
 """Tests for provider-aware `/model` validation in hermes_cli.models."""
 
+import base64
+import json
+
 import pytest
 from unittest.mock import MagicMock, patch
 
-from hermes_cli.models import azure_foundry_model_api_mode, curated_models_for_provider, fetch_api_models, opencode_model_api_mode, parse_model_input, probe_api_models, provider_model_ids
+from hermes_cli.models import azure_foundry_model_api_mode, cached_provider_model_ids, curated_models_for_provider, fetch_api_models, opencode_model_api_mode, parse_model_input, probe_api_models, provider_model_ids
 from hermes_cli.models_local import fetch_lmstudio_models
 from hermes_cli.models_validate import validate_requested_model
 
@@ -299,6 +302,29 @@ class TestValidateFormatChecks:
 
 
 # -- validate — API found ----------------------------------------------------
+
+
+# -- validate — a name Hermes already holds, while the live list lacks it -----
+
+def test_a_name_the_picker_saved_is_known_for_that_key_only(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-mine")
+    with patch("hermes_cli.models.provider_model_ids", return_value=["new-model"]):
+        cached_provider_model_ids("deepseek")
+
+    def known(key):
+        return _validate("new-model", "deepseek", ["other"], api_key=key, base_url="https://api.deepseek.com/v1")["recognized"]
+
+    assert known("sk-mine")
+    assert not known("sk-someone-else")
+
+
+@pytest.mark.parametrize("org_has_policy", [False, True])
+def test_the_users_config_does_not_outrank_an_org_model_policy(org_has_policy):
+    claims = base64.urlsafe_b64encode(json.dumps({"policy_present": org_has_policy}).encode()).decode().rstrip("=")
+    with patch("hermes_cli.models.fetch_nous_recommended_models", return_value={}):
+        verdict = _validate("vendor/mine", "nous", ["other"], declared=True,
+                            api_key=f"e30.{claims}.sig", base_url="https://inference-api.nousresearch.com/v1")
+    assert verdict["accepted"] is not org_has_policy
 
 
 # -- validate — API not found ------------------------------------------------

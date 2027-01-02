@@ -50,7 +50,7 @@ export interface UserDeviceBridge {
   tools?: (action: LightToolsAction) => Promise<LightToolsState>
   ripgrep?: (action: LightRipgrepAction) => Promise<LightRipgrepState>
   state: () => Promise<UserDeviceState>
-  /** Light opt-in requires the digest of the gateway shown alongside the switch. */
+  /** Light saves On only with the digest of the gateway the switch or card was shown for. */
   setMode: (agent: UserDeviceAgent, mode: UserDeviceMode, displayedTarget?: string) => Promise<UserDeviceState>
   /** The agent was deleted (its setting goes) or renamed to *renamedTo* (its setting follows it). */
   forgetAgent: (agent: UserDeviceAgent, renamedTo?: string) => Promise<UserDeviceState>

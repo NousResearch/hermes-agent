@@ -352,7 +352,7 @@ async def _start_gateway_start_control_socket(runner):
         # gateway without it can serve no local session. See #92091.
         from gateway.control_socket import GatewayControlServer, build_identify_payload
         from gateway.run_profile_reconcile import (
-            migrate_profile_identity_verb, purge_profile_identity_verb,
+            migrate_group_seats_verb, migrate_profile_identity_verb, purge_profile_identity_verb,
             unserve_profile_verb, serve_profile_verb,
         )
         from gateway.run_plugin_rewire import reload_plugins_verb
@@ -362,7 +362,9 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.listener.control import listener_identity, replace_listener_verb
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
+        from gateway.delivery_record import RECORD_VERB, record_delivery_verb
         from gateway.drain_control import RESTART_WAIT_REASON
+        from gateway.early_attach import is_open as early_attach_open
         descriptor = runner.session_runtime_descriptor
 
         def _identify_runtime():
@@ -371,6 +373,8 @@ async def _start_gateway_start_control_socket(runner):
             payload.update({key: descriptor[key] for key in (
                 "instance_id", "runtime_protocol", "authority_epoch", "state", "api_origin",
                 "served_profiles", "parked_profiles", "capabilities") if key in descriptor})
+            if early_attach_open(runner):
+                payload['early_attach'] = descriptor['early_attach']
             if getattr(runner, '_draining', False):
                 payload.update(state='draining')
                 # The restart's after-turn wait still owns its turns: clients reach it to answer a
@@ -492,6 +496,7 @@ async def _start_gateway_start_control_socket(runner):
                            "identify": _identify_runtime,
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),
+                           "migrate-group-seats": migrate_group_seats_verb(runner),
                            "unserve-profile": unserve_profile_verb(runner),
                            "serve-profile": serve_profile_verb(runner),
                            "purge-profile-identity": purge_profile_identity_verb(runner),
@@ -511,7 +516,9 @@ async def _start_gateway_start_control_socket(runner):
                            # scheduled jobs never depend on the API server channel.
                            FIRE_VERB: cron_fire_verb(runner, _main_loop),
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
-                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
+                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop),
+                           # A notification channel's delivery with no session behind it, from any process.
+                           RECORD_VERB: record_delivery_verb(runner)})
         _control_server.ticket_store = runner.session_ticket_store
         _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         from gateway.room_link_listener import TARGET_VERB, target_verb
@@ -704,6 +711,8 @@ async def _start_gateway_shutdown_tail(
     # leaving every MCP connection and the shared loop up while the gateway reported a clean exit).
     try:
         await _shutdown_mcp_servers_nonblocking(config=getattr(runner, "config", None))
+        from tools.mcp.docker_containers import stop_now  # health: allow PLC0415 -- shutdown only
+        await asyncio.to_thread(stop_now)  # the exit that follows waits for no thread
     except Exception:
         logger.warning("MCP shutdown failed; connections may be left open", exc_info=True)
 

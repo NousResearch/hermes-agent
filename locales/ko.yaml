@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ 명령이 승인되었습니다 (패턴 영구 승인됨) ({count}개). 에이전트가 재개됩니다..."
   background:
     usage: "사용법: /bg <prompt>\n예시: /bg 오늘 HN 인기 글을 요약해줘\n\n프롬프트를 별도 세션에서 실행합니다. 계속 대화할 수 있으며, 완료되면 결과가 여기에 표시됩니다."
+    voice_prompt: "🎙️ 음성 메시지"
     started: "🔄 백그라운드 작업이 시작되었습니다: \"{preview}\"\n작업 ID: {task_id}\n계속 대화하실 수 있습니다 — 완료되면 결과가 여기에 표시됩니다."
     task_finished: "✅ 백그라운드 작업이 끝났어요"
     task_failed: "❌ 백그라운드 작업이 실패했어요"
@@ -806,6 +807,7 @@ gateway:
     stopped_before_finishing: "⚠️ 끝내기 전에 중단해야 했어요{reason}. /retry로 다시 시도하거나, 대화가 아주 길어졌다면 /compress를 사용하세요."
     no_response: "⚠️ 처리는 완료됐지만 응답이 생성되지 않았어요. 일시적인 오류일 수 있으니 메시지를 다시 보내 보세요."
     previous_turn_cleanup: "⚠️ 메시지가 처리되지 않았어요 (이전 턴이 아직 정리 중이었어요). 다시 보내 주세요."
+    public_run_failed: "⚠️ 이 자동 실행은 완료되기 전에 실패했어요. 이 봇을 운영하는 사람이 게이트웨이 로그에서 원인을 확인할 수 있어요."
     unexpected_silence: "⚠️ 답변이 필요한 메시지에 모델이 무응답 표시만 반환했어요. 다시 시도하거나 다르게 표현해 보세요."
     empty_response_model_label: "모델"
     empty_response_final: "{model}이(가) 다시 시도했지만 최종 답변을 만들지 못했어요. `continue`를 보내 다시 시도하거나 /model로 모델을 바꿔 보세요."
@@ -820,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ 이 세션의 기록을 일시적으로 사용할 수 없어서 이 메시지는 처리되지 않았어요. 운영자에게 state.db를 점검해 달라고 요청한 뒤, 정상화되면 다시 보내 주세요. 의도적으로 새 대화를 시작하려는 경우에만 /reset을 사용하세요."
     no_credentials: "⚠️ AI 모델 서비스에 연결할 수 없어서 이 메시지는 처리되지 않았어요. /login으로 다시 로그인하거나, /model로 다른 모델을 선택하세요. 계속 실패하면 호스트에서 `hermes doctor`를 실행하세요."
     cron_session_read_only: "⚠️ 이 채팅은 예약된 작업 전용이며 그 작업만 실행하므로 메시지가 실행되지 않았습니다. 보내려면 새 채팅을 시작하세요."
+    cron_session_continued: "↪️ 이 작업의 출력을 그대로 가져와 새 채팅에서 이어갑니다. 메시지는 거기에서 실행 중입니다."
     workspace_unavailable: "⚠️ 이 채팅의 작업 폴더가 더 이상 없습니다({path}). 그래서 메시지가 실행되지 않았습니다. 폴더를 다시 만들거나 채팅을 다른 폴더로 옮긴 뒤(CLI에서는 `/worktree new`, 데스크톱 앱에서는 'Move to project') 메시지를 다시 보내세요."
     workspace_recreated: "⚠️ 이 채팅의 worktree가 사라져서 Hermes가 {path}에 새로 만들었습니다. 이전 worktree의 커밋되지 않은 변경 사항은 포함되지 않습니다."
     launch_credentials_unavailable: "⚠️ 이 채팅은 시작할 때 사용한 API 키를 더 이상 사용할 수 없어서{detail} 이 채팅에서는 아무것도 실행할 수 없습니다. 열려 있는 채팅은 스스로 다른 키로 바뀌지 않으므로 /retry도 같은 이유로 실패합니다. /new로 현재 키를 사용하는 새 채팅을 시작하세요."
@@ -866,6 +869,9 @@ gateway:
     compressing_history: "⏳ 대화 기록을 압축하는 중입니다. 이 메시지는 처리되지 않았습니다. 잠시 후 다시 보내 주세요."
     another_turn_running: "⏳ 이 세션에서 다른 턴이 아직 실행 중이에요. 대화 기록을 보호하기 위해 이 메시지는 처리하지 않았어요. 활성 턴이 끝난 뒤 다시 보내 주세요."
     setup_timeout: "⏳ 에이전트 활동 없이 턴 준비가 멈춰 취소되었습니다. 메시지를 다시 보내 주세요."
+    still_starting: "⏳ Hermes가 아직 시작 중입니다. 메시지는 대기 중이며 준비되는 대로 자동으로 실행됩니다."
+    still_starting_retry: "Hermes가 아직 시작 중입니다. 잠시 후 다시 시도하세요."
+    result_late: "⏳ 백그라운드 결과가 아직 도착하지 않았습니다. 메시지를 지금 실행합니다."
     setup_waiting: "⏳ 이 턴은 아직 시작 중입니다({minutes}분, 아직 에이전트 활동 없음). 메시지는 대기열에 있습니다. /stop을 사용하면 이 턴과 대기열의 모든 메시지가 취소됩니다."
     behavior_queue_short: "다음 턴 대기열에 추가"
     behavior_queue_long: "Hermes가 바쁠 때 받은 메시지는 다음 턴 대기열에 추가돼요."
@@ -1052,6 +1058,7 @@ gateway:
     none_to_clear: "지울 하위 목표가 없어요."
     added: "✓ 하위 목표 {index} 추가됨: {text}"
   loop:
+    paused_chat_too_long: "⏸ 루프 일시 중지됨 — 이 채팅이 현재 모델에 비해 너무 깁니다. 컨텍스트 창이 더 큰 모델로 전환하거나 /compress를 시도한 다음, /loop resume으로 계속하거나 /loop stop으로 종료하세요."
     unavailable: "루프를 사용할 수 없어요."
     no_session: "루프를 사용할 수 없어요 (활성 세션 없음)."
     goal_defers_note: "\n참고: 활성 /goal이 이 세션을 이끌고 있어요 — 루프 깨우기는 목표가 끝나거나, 일시 중지되거나, 보류될 때까지 미뤄져요."
@@ -1589,9 +1596,6 @@ platform:
   email:
     image_line: "이미지: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent를 종료하는 중"
-    standalone_quit: "전송됨"
   relay:
     confirm_approve_once: "한 번 승인"
     confirm_always_approve: "항상 승인"
@@ -2195,8 +2199,9 @@ cli:
     approval_view: "전체 명령 보기"
     approval_title: "⚠️  위험한 명령"
     approval_choose_full: "… ({label} 선택)"
-    approval_command_truncated: "… (명령이 잘렸어요 — 전체 내용은 /logs 또는 /debug로 확인하세요)"
+    approval_command_truncated: "… (명령이 잘렸어요 — 전체 내용은 위에 출력했어요)"
     approval_description_truncated: "… (설명이 잘렸어요)"
+    approval_description_printed_above: "… (설명이 잘렸어요 — 전체 내용은 위에 출력했어요)"
     approval_schedule_truncated: "… (전체 작업이 위에 출력됨)"
     approval_title_schedule: "⏰  이 작업을 예약할까요?"
     approval_title_schedule_batch: "⏰  이 작업들을 예약할까요?"
@@ -2761,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v 대화를 저장했어요: {path} ({label})"
     save_resume_hint: "라이브 세션 재개: hermes --resume {session_id}"
+    save_kept_existing: "{name} 파일이 이미 있어 그대로 두었습니다 (바꾸려면 `overwrite`를 추가하세요)."
     save_failed: "(x_x) 저장에 실패했어요: {error}"
     retry_no_messages: "(._.) 다시 시도할 메시지가 없어요."
     retry_no_user_message: "(._.) 다시 시도할 사용자 메시지를 찾을 수 없어요."
@@ -2991,6 +2997,7 @@ cli:
     import:
       usage: "사용법: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 프로필 '{name}'을(를) {path}에 가져왔어요"
+      left_out: "공유된 config.yaml에서 복사하지 않은 설정(필요하면 직접 설정하세요): {settings}"
       wrapper_created: "래퍼 생성됨: {path}"
       use_it: "사용하기: hermes -p {name}"
     stop:
@@ -3048,6 +3055,7 @@ cli:
       already_in_flight: "세션이 이미 핸드오프 진행 중이에요. 정리될 때까지 기다린 뒤 다시 시도하세요."
       queued: "'{title}' 핸드오프를 {platform}(으)로 대기열에 넣었어요 (홈: {home})."
       waiting: "게이트웨이가 가져가기를 기다리는 중..."
+      waiting_login: "{platform} 로그인을 기다리는 중..."
       config_load_failed: "게이트웨이 설정을 불러올 수 없어요: {error}"
       unknown_platform: "알 수 없는 플랫폼 '{platform}'."
       platform_not_enabled: "플랫폼 '{platform}'이(가) 게이트웨이에 설정/활성화되어 있지 않아요."
@@ -3893,7 +3901,7 @@ tips:
   t149: "크론 응답이 [SILENT]로 시작하면 전달이 억제돼요 — 모니터링 전용 작업에 유용해요."
   t150: "크론은 상대 지연(30m), 간격(every 2h), 크론 표현식, ISO 타임스탬프를 지원해요."
   t151: "크론 작업은 완전히 새로운 에이전트 세션에서 실행돼요 — 프롬프트는 그 자체로 완결되어야 해요."
-  t152: "faster-whisper가 설치되어 있으면 API 키 없이도 음성 모드를 쓸 수 있어요 (무료 로컬 음성 인식)."
+  t152: "API 키 없이도 음성 모드를 쓸 수 있어요. 음성 인식은 이 컴퓨터에서 무료로 실행돼요."
   t153: "음성 합성 제공자는 다섯 가지예요: Edge TTS (무료), ElevenLabs, OpenAI, NeuTTS (무료 로컬), MiniMax."
   t154: "/voice on으로 CLI에서 음성 모드를 켤 수 있어요. Ctrl+B로 푸시 투 토크 녹음을 전환해요."
   t155: "스트리밍 음성 합성은 문장이 생성되는 대로 바로 재생해요 — 전체 응답을 기다릴 필요가 없어요."
@@ -4167,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
   backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"
   reload_usage: "사용법: /reload <mcp|skills>\n/reload mcp — 설정에서 MCP 서버 다시 불러오기\n/reload skills — ~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"
+local_models:
+  engine_in_use: "이 컴퓨터의 다른 Hermes가 로컬 모델을 실행 중이라 지금은 엔진을 업데이트할 수 없습니다. 해당 Hermes(예: 터미널)를 닫고 다시 시도하세요."
+  restart_failed: "로컬 서버를 다시 시작하지 못했습니다. 로컬 모델에서 서버를 켜세요."
+  stop_failed: "로컬 서버를 중지하지 못했습니다. llama-server 프로세스를 종료하고 다시 시도하세요."

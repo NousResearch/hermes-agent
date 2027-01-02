@@ -30,8 +30,9 @@ A record stamped while the host clock ran fast lies in the future once the clock
 read it through :func:`_rebased`: a later charge or close stamp in the future is clamped to now, and only an opening
 that is itself in the future moves the window back (keeping the time already spent), so a valid opening and deadline
 stay put and no deadline or refusal is more than one budget window away. A refusal saves the moved record: bounded in
-memory only, it would restart its window at every read. Since the opening can move, ``outage_id`` (set when the outage
-opens, never rewritten) is what tells the after-wait re-read that the stored record is still the charged outage.
+memory only, it would restart its window at every read. A save that fails still refuses, unless a re-read finds
+another writer's newer record. Since the opening can move, ``outage_id`` (set when the outage opens, never rewritten)
+is what tells the after-wait re-read that the stored record is still the charged outage.
 
 The wait cap and the after-wait check share one measure of the time a charge left: the deadline it read minus the time
 elapsed since, counted on both the wall clock and :func:`hermes_time.deadline_clock` (whichever is further along), so a
@@ -244,8 +245,16 @@ def charge(meta: Any, route: OutageRoute, *, total: int, now: Optional[float] = 
         if record is not None and record.closed_reason in _GAVE_UP and now < _gave_up_until(record):
             # Gave up without the route ever answering: no boot refills it until the route recovers or a
             # whole budget window has passed since the give-up.
-            if record is not stored and not _write(meta, route.key, raw, record.encode(route)):
-                continue
+            if record is not stored:
+                try:
+                    saved = _write(meta, route.key, raw, record.encode(route))
+                except Exception:
+                    logger.debug("Could not save a corrected provider-outage give-up", exc_info=True)
+                    saved = False
+                # Only another writer's newer record (an answer, a fresh outage) overrides the known refusal; a
+                # failed save alone does not, or the in-memory ladder would retry a route the store gave up.
+                if not saved and _read(meta, route.key) != raw:
+                    continue
             return OutageCharge("expired" if record.closed_reason == "expired" else "exhausted", record, route)
         if record is None or record.closed_reason is not None or _is_past_outage(record, now):
             record = OutageRecord(first_outage_at=now, deadline_at=now + OUTAGE_DEADLINE_S,

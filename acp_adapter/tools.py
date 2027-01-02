@@ -10,6 +10,7 @@ import acp
 from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKind
 
 from agent.display import build_tool_preview, diff_file_header_rows
+from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from utils.text import strip_ansi
 
@@ -415,6 +416,8 @@ def _format_delegate_result(tool_name: str, data: Args, args: Args) -> Optional[
         for key, prefix, limit in (("summary", "", 1200), ("error", "Error: ", 800)):
             if value := str(item.get(key) or "").strip():
                 lines.append(prefix + _truncate_text(value, limit=limit))
+        if steer := missed_steer_of(item):  # typed field only; never inside the (exact) summary
+            lines.append(missed_steer_note(steer))
         trace = item.get("tool_trace") if isinstance(item.get("tool_trace"), list) else []
         if names := [str(t.get("tool") or "?") for t in trace if isinstance(t, dict)]:
             lines.append("Tools: " + ", ".join(names[:12]) + (f" (+{len(names)-12})" if len(names) > 12 else ""))

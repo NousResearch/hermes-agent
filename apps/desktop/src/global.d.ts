@@ -2,20 +2,29 @@ import type { GatewayWsUrlResult } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
 
+import type { AppQuestionEvent, AppQuestionReply } from '../electron/app-question'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
 import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
+import type { LocalAgentBridge } from '../electron/local-agent/types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { PageKeyEvent } from '../electron/preview-guest-keys'
+import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave-question'
+import type { PreviewPermissionEvent } from '../electron/preview-guest-permissions'
+import type { PreviewPrintNotice, PrintAsker } from '../electron/preview-guest-print'
+import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
+import type { PageIconEvent } from '../electron/preview-page-icon'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
+import type { DialedGateway } from '../electron/user-device/target'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
 import type { DesktopSyncReceipt } from './lib/sync-receipt'
@@ -106,6 +115,8 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
+      /** Let the next connect to this saved SSH machine start its stopped gateway. Absent in the Webapp. */
+      startSshGateway?: (connectionId: string) => Promise<void>
       revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
@@ -311,8 +322,10 @@ declare global {
         // secondary gateways scoped to it. Optional: older Electron mains
         // don't emit it.
         onChanged?: (
-          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) => void
+          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'signed-in' | 'updated' }) => void
         ) => () => void
+        // After 'signed-in': this window dials that machine on the confirmed login from now on.
+        adoptSignIn?: (id: string) => Promise<void>
       }
       sshConfigHosts: () => Promise<DesktopSshHostsResult>
       sshResolveHost: (host: string) => Promise<DesktopSshResolveResult>
@@ -368,9 +381,13 @@ declare global {
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
+      /** The chat of this runtime session is on screen: close its OS notifications. Missing on older shells. */
+      notifySeen?: (sessionId: string) => Promise<void>
       /** Whether main can show an OS notification at all (`hermes:notify` answers false when not). Missing
        *  on an older preload and in a browser. */
       notifySupported?: () => Promise<boolean>
+      /** Whether the desktop is in Do Not Disturb. Linux app only. */
+      doNotDisturb?: () => Promise<boolean>
       /** Launch -> ready ms for the first caller per app launch, null afterwards. Absent on older shells. */
       claimStartupLatency?: () => Promise<null | number>
       gatewayConnected?: () => void
@@ -474,6 +491,9 @@ declare global {
       }) => Promise<string>
       savePastedText: (text: string) => Promise<string>
       saveClipboardImage: () => Promise<string>
+      /** The clipboard holds a copied file that is not on this computer (Remote Desktop). Native
+       *  app only: a browser cannot tell. */
+      clipboardHoldsPathlessFile?: () => Promise<boolean>
       getPathForFile: (file: File) => string
       /** Browser-hosted drag/drop stages File bytes in authenticated,
        *  profile-scoped host storage. Native shells already expose real paths. */
@@ -498,6 +518,9 @@ declare global {
       watchDirectory?: (dir: string) => Promise<HermesPreviewWatch>
       stopPreviewFileWatch: (id: string) => Promise<boolean>
       setActiveWork?: (payload: HermesActiveWork) => void
+      /** Quitting, closing or updating would lose something (electron/app-question.ts). */
+      onAppQuestion?: (callback: (question: AppQuestionEvent) => void) => () => void
+      replyToAppQuestion?: (id: number, reply: AppQuestionReply) => void
       /** Bounded functional stream deadlines; does not enable hidden-window painting. */
       scheduleStreamWorkWake?: (token: string, delayMs: number | null) => void
       onStreamWorkWake?: (callback: (token: string) => void) => () => void
@@ -533,6 +556,7 @@ declare global {
         onChanged: (callback: (status: { enabled: boolean; available: boolean }) => void) => () => void
       }
       gatewayService?: GatewayServiceBridge
+      localAgent?: LocalAgentBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
       /** Tell main whether this window's plain F11 belongs to a renderer handler
@@ -572,10 +596,50 @@ declare global {
       setPreviewShortcutActive?: (active: boolean) => void
       /** Tell main a preview guest is off screen, so focused-guest gestures skip it. */
       setPreviewGuestHidden?: (webContentsId: number, hidden: boolean) => void
+      /** The machine of the agent this guest's tab belongs to; undefined while that is not known. */
+      setPreviewGuestMachine?: (webContentsId: number, machine: string | undefined, tabId: string) => void
       /** Wake only this window's preview guest while an automation script is pending. */
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
+      /** A page in this window's in-app Browser asks for an HTTP password (or stopped asking). */
+      onPreviewSignIn?: (callback: (event: PreviewSignInEvent) => void) => () => void
+      /** Null is the user's Cancel, `unseen` a hidden tab's own answer. The password goes to the site's server and nowhere else. */
+      answerPreviewSignIn?: (
+        webContentsId: number,
+        id: number,
+        reply: PreviewSignInAnswer
+      ) => Promise<void>
+      /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
+      onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void
+      /** Before a page of this window's in-app Browser is saved as a PDF: false while another save of it is open. */
+      startPreviewPrint?: (webContentsId: number, by: PrintAsker) => Promise<boolean>
+      /** How that save goes on (electron/preview-guest-print.ts). */
+      notePreviewPrint?: (webContentsId: number, notice: PreviewPrintNotice) => void
+      /** The user pressed a shortcut in a page of this window's in-app Browser, and the page left it alone. */
+      onPreviewPageKey?: (callback: (event: PageKeyEvent) => void) => () => void
+      /** The site icon of a page in this window's in-app Browser. */
+      onPreviewPageIcon?: (callback: (event: PageIconEvent) => void) => () => void
+      /** This window is about to send a page somewhere; naming a question the user answered lets it go. */
+      announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
+      /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */
+      repeatPreviewStep?: (webContentsId: number, question: number) => Promise<boolean>
+      /** Whether one of these Browser pages would ask to stay. Asking does not send them anywhere. */
+      previewPagesUnsaved?: (webContentsIds: number[], poppedTabIds: string[]) => Promise<boolean>
+      /** A page in this window's in-app Browser asks for the camera or microphone, was given it, or is done. */
+      onPreviewPermission?: (callback: (event: PreviewPermissionEvent) => void) => () => void
+      /** The user's own answer; null when the prompt could not be shown. */
+      answerPreviewPermission?: (webContentsId: number, id: number, allow: boolean | null) => Promise<void>
+      /** Take camera and microphone back from this guest's page, which reloads. */
+      stopPreviewCapture?: (webContentsId: number) => Promise<void>
+      /** "Open anyway": trust the certificate this guest's page just failed on, until the app quits. */
+      acceptPreviewCertificate?: (webContentsId: number) => Promise<boolean>
+      /** Run the page reader in one embedded frame of this window's preview guest. */
+      readPreviewGuestFrame?: (
+        webContentsId: number,
+        steps: { at: number; of: number }[],
+        code: string
+      ) => Promise<null | { parts: unknown; site: string }>
       openExternal: (url: string) => Promise<void>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load
@@ -629,6 +693,12 @@ declare global {
         factor?: () => number
         setPercent: (percent: number) => void
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
+      }
+      /** Zoom of one Browser page (`webContentsId` of its `<webview>`), separate from the window's. */
+      pageZoom?: {
+        get: (webContentsId: number) => Promise<number>
+        change: (webContentsId: number, action: 'zoom-in' | 'zoom-out' | 'zoom-reset') => void
+        onChanged: (callback: (payload: { percent: number; webContentsId: number }) => void) => () => void
       }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
       /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
@@ -783,7 +853,7 @@ declare global {
         }) => Promise<HermesTerminalSession>
         write: (id: string, data: string) => Promise<boolean>
       }
-      reachPreviewUrl?: (url: string) => Promise<string>
+      reachPreviewUrl?: (url: string, owner?: { connectionId: string; profile?: string }) => Promise<string>
       // Real-profile sign-ins for the in-app browser: main reads them from the backend host's real-profile
       // browser and sets them on the preview partition. Counts only, never a cookie.
       syncPreviewSignins?: (request: {
@@ -808,7 +878,11 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
-      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
+      /** A page in the in-app Browser opened a new tab (electron/preview-guest-popups.ts). */
+      onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void
+      /** A page opened a popup; answering true brings it to the front. */
+      onPreviewGuestPopup?: (inFront: (guestId: number) => boolean) => () => void
+      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'hard-reload' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
       onDeepLink?: (
@@ -889,7 +963,10 @@ declare global {
       // Soft gateway-mode apply: primary backend was torn down without a window
       // reload. Wipe session lists (skeletons) and re-dial.
       // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
-      onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
+      // `detail.renamed`: another window renamed this agent; nothing else moved.
+      onConnectionApplied?: (
+        callback: (detail?: { profile?: string; renamed?: { connectionId: string; from: string; to: string } }) => void
+      ) => () => void
       onPowerResume?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void
@@ -1017,9 +1094,10 @@ export interface HermesTerminalSession {
   id: string
   shell: string
   /** No shell was started: the tab's gateway was removed (`missing`), has no
-   *  shell transport (`no-shell`), or runs a Hermes that predates remote host
-   *  terminals (`too-old`). */
-  unavailable?: 'missing' | 'no-shell' | 'too-old' | 'unresolved'
+   *  shell transport (`no-shell`), runs a Hermes that predates remote host
+   *  terminals (`too-old`), uses a surface that disables them
+   *  (`unsupported-surface`), or refused without saying which (`no-terminal`). */
+  unavailable?: 'missing' | 'no-shell' | 'no-terminal' | 'too-old' | 'unresolved' | 'unsupported-surface'
   /** Server-owned process and replay; do not restore renderer scrollback. */
   persistent?: boolean
 }
@@ -1215,12 +1293,16 @@ export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
   /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
   confirmActiveWork?: boolean
+  /** The user chose to stop that work instead of waiting for it. */
+  stopActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
-  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  /** With error `active-work`: what this machine is running, which would keep Hermes closed. */
   activeWork?: UpdateActiveWorkUnit[]
+  /** macOS/Linux source installs: whether the update can stop that work instead of waiting for it. */
+  canStopActiveWork?: boolean
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string
@@ -1325,7 +1407,7 @@ export interface HermesConnection {
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   // 'profile': the profile's own saved override, which wins over the window's saved connection.
-  source?: 'env' | 'local' | 'profile' | 'settings'
+  source?: 'env' | 'local' | 'profile' | 'registry' | 'settings'
   token: string
   wsUrl: string
   logs: string[]
@@ -1336,6 +1418,7 @@ export interface HermesConnection {
   // secondaries carry it directly; legacy primary remotes preserve it from
   // their selected stored route before dialing.
   connectionId?: string
+  deviceTarget?: DialedGateway // Light only
   // A desktop plugin runs this profile's backend on this computer
   // (host.setProfileBackend). It lists this host's profiles, not its own.
   launcher?: { plugin: string }
@@ -1600,12 +1683,16 @@ export interface DesktopRosterAgent {
   profile: string
   targetProfile?: string
   handle: string
-  /** Credential-free `/api/profiles` fields Electron enumerates for this row.
-   *  The only source of another machine's title/display name — the renderer's
-   *  own profile list answers for the active gateway alone. */
+  /** Credential-free `/api/profiles` fields Electron and Webapp enumerate for this row.
+   *  The only source of another machine's title, display name, description, avatar flag,
+   *  and Bot Mode ui_meta before a direct socket read — the renderer's own profile list
+   *  answers for the active gateway alone. */
   profileMetadata?: {
+    description?: string
     display_name?: string
+    has_avatar?: boolean
     title?: string
+    ui_meta?: Record<string, unknown>
   }
   // False when this source lists the profile but does not serve it.
   // Absent means the source's own reachable flag.
@@ -1641,6 +1728,7 @@ export interface DesktopConnectionUpdateResult {
   error?: string
   /** With reason `active-work`: what this device is running. */
   activeWork?: UpdateActiveWorkUnit[]
+  canStopActiveWork?: boolean
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS
@@ -2029,6 +2117,8 @@ export interface HermesWorktreeAddOptions {
   existingBranch?: string
   /** Skip the free-disk-space check: the user chose "Create anyway". */
   ignoreDiskSpace?: boolean
+  /** Make a non-Git folder that already holds files a repo: the user agreed. */
+  initGit?: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

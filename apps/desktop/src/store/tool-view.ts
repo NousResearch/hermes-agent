@@ -53,9 +53,10 @@ export function toolDrawerMessageId(id: string): string | null {
 
 // Simple mode rests on product summaries, diffs folded, without touching either
 // preference.
-const $toolViewModePref = atom<ToolViewMode>(
+const storedToolViewMode = (): ToolViewMode =>
   storedBoolean(TOOL_VIEW_TECHNICAL_STORAGE_KEY, false) ? 'technical' : 'product'
-)
+
+const $toolViewModePref = atom<ToolViewMode>(storedToolViewMode())
 
 const $hideCodeDiffsPref = atom(storedBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, false))
 
@@ -68,12 +69,14 @@ const anyDisclosureOpenCache = new Map<string, ReadableAtom<boolean>>()
 persistStore(
   $toolViewModePref,
   (mode, options) => persistBoolean(TOOL_VIEW_TECHNICAL_STORAGE_KEY, mode === 'technical', options),
-  'product'
+  'product',
+  { key: TOOL_VIEW_TECHNICAL_STORAGE_KEY, read: storedToolViewMode }
 )
 persistStore(
   $hideCodeDiffsPref,
   (hidden, options) => persistBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, hidden, options),
-  false
+  false,
+  { key: HIDE_CODE_DIFFS_STORAGE_KEY, read: () => storedBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, false) }
 )
 $toolDisclosureStates.subscribe(persistToolDisclosureStates)
 
@@ -107,12 +110,23 @@ export function $toolDisclosureOpen(id: string): ReadableAtom<boolean | undefine
  * Computed rather than reading the whole map so a toggle anywhere in the
  * transcript only re-renders the runs whose own answer changed.
  */
-export function $anyToolDisclosureOpen(ids: readonly string[]): ReadableAtom<boolean> {
-  const key = ids.join('|')
+export function $anyToolDisclosureOpen(
+  ids: readonly string[],
+  defaultOpenIds: readonly string[] = []
+): ReadableAtom<boolean> {
+  const key = defaultOpenIds.length ? `${ids.join('|')}::${defaultOpenIds.join('|')}` : ids.join('|')
   let cached = anyDisclosureOpenCache.get(key)
 
   if (!cached) {
-    cached = computed($toolDisclosureStates, states => ids.some(id => Boolean(states[id])))
+    const defaults = defaultOpenIds.length ? new Set(defaultOpenIds) : null
+
+    cached = computed($toolDisclosureStates, states =>
+      ids.some(id => {
+        const stored = states[id]
+
+        return stored === undefined ? Boolean(defaults?.has(id)) : stored
+      })
+    )
     onStop(cached, () => {
       if (anyDisclosureOpenCache.get(key) === cached) {
         anyDisclosureOpenCache.delete(key)

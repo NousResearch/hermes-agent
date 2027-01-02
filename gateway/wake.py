@@ -96,6 +96,20 @@ def session_owned_by_profile(config: Any, profile: Optional[str], session_id: An
     return row is not None and (row.profile_name or profile) == profile
 
 
+def profile_that_started(config: Any, evt: dict) -> Optional[str]:
+    """The served profile that started the background process *evt* (a queued event or a watcher) is about; None
+    when that is not recorded (an older release's process, no process at all) or the profile is not served."""
+    from gateway.run import _multiplex_profile_homes
+    from hermes_constants import hermes_home_key
+    from terminal_backends.process_owner import record_directory
+    from terminal_backends.process_registry import process_registry
+    process = process_registry.get(str(evt.get("session_id") or ""))
+    owner = str(evt.get("owner_home") or getattr(process, "owner_home", "") or "")
+    home = record_directory(owner) if owner else None
+    return next((name for name, served in _multiplex_profile_homes(config)
+                 if home is not None and hermes_home_key(served) == hermes_home_key(home)), None)
+
+
 async def admit_internal_event(adapter: Any, event: Any) -> None:
     """Require a concrete adapter admission, not merely a handler returning None.
 

@@ -35,6 +35,7 @@ def _make_runner():
 
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
+    runner._resolve_profile_home_for_source = lambda source: None  # the active one
     runner._background_tasks = set()
     runner._session_key_for_source = lambda source: "agent:main:test:dm:1"
     return runner

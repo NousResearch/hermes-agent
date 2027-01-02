@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from types import SimpleNamespace
 import pytest
 
@@ -371,6 +372,66 @@ class _CountingMeta:
 def _agent(meta, *, session_id=ROUTE.session_id, model="m"):
     return SimpleNamespace(session_id=session_id, provider="custom", base_url="http://p/v1", model=model,
                            persistence=SimpleNamespace(state_meta=meta))
+
+
+def _corrected_give_up(meta, monkeypatch):
+    """A one-attempt route charged at T0 and given up at T0 + 1; the clock then steps back to T0 - 2."""
+    _charge(meta, total=1, now=T0)
+    assert _charge(meta, total=1, now=T0 + 1).verdict == "exhausted"
+    monkeypatch.setattr(budget, "_now", lambda: T0 - 2)
+
+
+class _LockedReplace(_CountingMeta):
+    def replace(self, key, expected, value):
+        raise sqlite3.OperationalError("database is locked")
+
+
+class _LosingReplace(_CountingMeta):
+    def replace(self, key, expected, value):
+        return False
+
+
+@pytest.mark.parametrize("failing", [_LockedReplace, _LosingReplace], ids=["locked", "lost-every-race"])
+def test_a_refusal_whose_corrected_stamp_cannot_be_saved_still_refuses(store, monkeypatch, failing):
+    """A failed save of the corrected give-up is no refill: the in-memory ladder must not retry the route."""
+    meta = store().state_meta
+    _corrected_give_up(meta, monkeypatch)
+    before = meta.get(ROUTE.key)
+    refused = budget.charge_for_agent(_agent(failing(meta)), 1)
+    assert refused is not None and refused.verdict == "exhausted"
+    assert meta.get(ROUTE.key) == before
+
+
+def test_a_refusal_whose_corrected_stamp_cannot_be_saved_reads_a_newer_outage(store, monkeypatch):
+    """Another writer opened a fresh outage meanwhile: the charge spends that one, not the stale refusal."""
+    meta = store().state_meta
+    _corrected_give_up(meta, monkeypatch)
+
+    class _ReplacedFirst(_CountingMeta):
+        def replace(self, key, expected, value):
+            if self.reads == 1:
+                assert budget.close(self.inner, ROUTE, "recovered", now=T0 - 2)
+                _charge(self.inner, total=3, now=T0 - 2)
+                raise sqlite3.OperationalError("database is locked")
+            return self.inner.replace(key, expected, value)
+
+    charged = budget.charge_for_agent(_agent(_ReplacedFirst(meta)), 1)
+    stored = json.loads(meta.get(ROUTE.key))
+    assert charged is not None and charged.allowed
+    assert charged.record.outage_id == stored["outage_id"] and stored["remaining_attempts"] == 1
+
+
+def test_an_unreadable_store_after_a_failed_corrected_save_keeps_the_in_memory_fallback(store, monkeypatch):
+    meta = store().state_meta
+    _corrected_give_up(meta, monkeypatch)
+
+    class _LockedThenUnreadable(_LockedReplace):
+        def get(self, key):
+            if self.reads:
+                raise OSError("store unavailable")
+            return super().get(key)
+
+    assert budget.charge_for_agent(_agent(_LockedThenUnreadable(meta)), 1) is None
 
 
 def test_the_next_process_closes_an_outage_its_predecessor_left_open(store):

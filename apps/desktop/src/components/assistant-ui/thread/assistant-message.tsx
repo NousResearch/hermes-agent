@@ -14,6 +14,7 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, use, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
+import { getApiRequestProfile } from '@/api/client'
 import {
   type ComposerTarget,
   requestComposerInsert,
@@ -24,6 +25,8 @@ import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useBillingApi } from '@/app/settings/billing/api'
+import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
+import { providerSettingsRoute } from '@/app/settings/provider-settings-route'
 import { dispatchedTo } from '@/components/assistant-ui/thread/agent-delivery'
 import { useBranchTip } from '@/components/assistant-ui/thread/branch-tip'
 import { ChangedFilesCard } from '@/components/assistant-ui/thread/changed-files-card'
@@ -96,7 +99,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
-import { $billingBlock, requestBillingSettings, runBillingRecovery } from '@/store/billing-block'
+import { requestBillingSettings, runBillingRecovery, sessionBillingBlock } from '@/store/billing-block'
 import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
@@ -109,7 +112,6 @@ import { replyExcerpt } from '@/store/reply-target'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
-import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { $voicePlayback } from '@/store/voice-playback'
 import { isWatchWindow } from '@/store/windows'
@@ -593,7 +595,7 @@ const AssistantPreviewEmbeds: FC = () => {
  * stack a wall of stale cards down the transcript. Sending the next message
  * retires it — the working tree it describes is already history by then.
  */
-/** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
+/** Each job this reply saved, with its link and Undo, under its text: the tool rows fold away. */
 const ReplyCronUndo: FC = () => {
   // Keep `EMPTY_PARTS` referentially stable while text streams so replies
   // without cron tool calls do not re-render `CronUndoOnReply` on every flush.
@@ -704,23 +706,29 @@ const useErrorFailedAt = () =>
 // Isolated because useNavigate() THROWS outside a <Router> (bare test
 // harnesses, embedded panes render threads router-free). The parent gates
 // these children's mount on useInRouterContext(), which is safe anywhere.
-// `scopeProfile` is the chat's owning profile: Settings then edits THAT profile, not whichever one the
-// settings scope last pointed at, so a key or account added here unblocks this chat.
-const SettingsLinkAction: FC<{ className: string; label: string; scopeProfile?: null | string; to: string }> = ({
-  className,
-  label,
-  scopeProfile,
-  to
-}) => {
+// `owner` is the agent and machine the chat runs on: a key or account added there unblocks this chat, whatever
+// the window or the settings scope last pointed at.
+const ProviderSettingsAction: FC<{
+  className: string
+  keyName?: string
+  label: string
+  owner: Pick<ErrorActionContext, 'namedProfile' | 'ownerConnectionId' | 'ownerProfile'>
+  view?: 'keys'
+}> = ({ className, keyName, label, owner, view }) => {
   const navigate = useNavigate()
 
-  const open = () => {
-    if (scopeProfile) {
-      setSettingsScope(scopeProfile)
-    }
-
-    void navigate(to)
-  }
+  const open = () =>
+    void navigate(
+      owner.ownerProfile
+        ? providerSettingsRoute(
+            {
+              connectionId: owner.ownerConnectionId,
+              profile: owner.ownerConnectionId ? owner.namedProfile : owner.ownerProfile
+            },
+            { key: keyName, view }
+          )
+        : `${SETTINGS_ROUTE}?tab=providers${view ? `&pview=${view}` : ''}`
+    )
 
   return (
     <button className={className} onClick={open} type="button">
@@ -753,20 +761,6 @@ const SwitchProviderAction: FC<{ className: string; label: string }> = ({ classN
       {label}
     </button>
   )
-}
-
-// Settings → Providers → API keys deep link for a rejected API key, plus
-// `&key=<ENV>` when the descriptor names the env var (providers-settings.tsx
-// scrolls to and expands that provider). Older backends omit `api_key_env`;
-// the API-keys list alone is still the right place.
-const updateApiKeyRoute = (surface: ErrorSurface | undefined) => {
-  const params = new URLSearchParams({ tab: 'providers', pview: 'keys' })
-
-  if (surface?.apiKeyEnv) {
-    params.set('key', surface.apiKeyEnv)
-  }
-
-  return `${SETTINGS_ROUTE}?${params.toString()}`
 }
 
 // "Edit message" for a safety refusal: opens the preceding user message in
@@ -1138,13 +1132,22 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
   const detailsId = useId()
   const { body, title } = errorCardText(copy, effectiveSurface)
   const severity = errorCardSeverity(effectiveSurface)
-  // A plan limit is not a fault: no diagnostics to bury the actions that fix it.
+  const deferred = effectiveSurface?.code === 'compression_deferred'
   const diagnostics = errorCardShowsDiagnostics(effectiveSurface)
 
   return (
-    <ErrorPrimitive.Root className="aui-error-card" data-severity={severity} data-slot="aui_error-card" role="alert">
+    <ErrorPrimitive.Root
+      className="aui-error-card"
+      data-severity={severity}
+      data-slot="aui_error-card"
+      role={deferred ? 'status' : 'alert'}
+    >
       <div className="aui-error-card-head">
-        <SquareAlertIcon className="aui-error-card-icon" />
+        {deferred ? (
+          <Codicon aria-hidden className="aui-error-card-icon" name="info" />
+        ) : (
+          <SquareAlertIcon className="aui-error-card-icon" />
+        )}
         <div className="aui-error-card-text">
           <div className="aui-error-card-title">{title}</div>
           <div className="aui-error-card-body">{body}</div>
@@ -1304,13 +1307,13 @@ const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorS
   surface
 }) => {
   const runtimeId = useStore(useSessionView().$runtimeId)
-  const wall = useStore($billingBlock)
+  const wall = useStore(useMemo(() => sessionBillingBlock(runtimeId), [runtimeId]))
 
   // This chat's wall, and only for the provider this card failed on: a later wall from another
   // provider in the same chat must not retarget an older card.
   const block =
     surface?.code !== 'usage_window' &&
-    wall?.sessionId === runtimeId &&
+    wall &&
     sameProvider(wall.block.provider, surface?.provider)
       ? wall.block
       : null
@@ -1330,15 +1333,31 @@ function chatOwnerScope({
   ownerConnectionId: connectionId,
   ownerProfile
 }: Pick<ErrorActionContext, 'namedProfile' | 'ownerConnectionId' | 'ownerProfile'>) {
+  // A chat that names no agent runs on the one its backend was started for, which may not be `default`.
+  if (connectionId !== undefined) {
+    return { connectionId, profile: namedProfile ? normalizeProfileKey(namedProfile) : null }
+  }
+
   const key = normalizeProfileKey(ownerProfile)
   const profile = key === 'default' ? undefined : key
 
-  if (connectionId !== undefined) {
-    return { connectionId, profile: profile ?? null }
-  }
-
   // With no machine known, `undefined` means "the agent this window is on", which may not be the default one.
   return profile ?? (namedProfile ? key : undefined)
+}
+
+/** The free sign-in dialog runs for the window's agent; any other chat's signs in through provider setup. */
+function signInFreeTier(owner: Parameters<typeof chatOwnerScope>[0]) {
+  const { namedProfile, ownerConnectionId } = owner
+
+  const elsewhere =
+    (ownerConnectionId && settingsOwnerElsewhere({ connectionId: ownerConnectionId, profile: namedProfile ?? '' })) ||
+    (namedProfile && normalizeProfileKey(namedProfile) !== normalizeProfileKey(getApiRequestProfile()))
+
+  if (elsewhere) {
+    startManualProviderOAuth('nous', chatOwnerScope(owner))
+  } else {
+    openFreeTierSignIn()
+  }
 }
 
 // One renderer per action (Error System Overhaul action table → the app's existing handlers).
@@ -1377,13 +1396,15 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   ),
   retry_at_reset: ({ className, surface }) =>
     surface?.resetsAt !== undefined ? <ScheduledRetryAction className={className} resetsAt={surface.resetsAt} /> : null,
-  update_api_key: ({ className, copy, inRouter, ownerProfile, surface }) =>
+  // Older backends omit `api_key_env`; the API-keys list alone is still the right place.
+  update_api_key: ({ className, copy, inRouter, surface, ...owner }) =>
     inRouter ? (
-      <SettingsLinkAction
+      <ProviderSettingsAction
         className={className}
+        keyName={surface?.apiKeyEnv}
         label={copy.errorUpdateApiKey}
-        scopeProfile={ownerProfile}
-        to={updateApiKeyRoute(surface)}
+        owner={owner}
+        view="keys"
       />
     ) : null,
   set_up_provider: ({ className, copy, ...owner }) =>
@@ -1400,16 +1421,10 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
           copy.errorSignInAgain(surface.providerLabel || surface.provider)
         )
       : null,
-  sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
-  connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
-    inRouter ? (
-      <SettingsLinkAction
-        className={className}
-        label={copy.errorConnectProvider}
-        scopeProfile={ownerProfile}
-        to={`${SETTINGS_ROUTE}?tab=providers`}
-      />
-    ) : null,
+  sign_in_free_tier: ({ className, copy, ...owner }) =>
+    textButton(className, () => signInFreeTier(owner), copy.errorSignInFreeTier),
+  connect_provider: ({ className, copy, inRouter, ...owner }) =>
+    inRouter ? <ProviderSettingsAction className={className} label={copy.errorConnectProvider} owner={owner} /> : null,
   switch_provider: ({ className, copy, inRouter }) =>
     inRouter ? <SwitchProviderAction className={className} label={copy.errorSwitchProvider} /> : null,
   open_model_settings: ({ className, copy, inRouter }) =>
@@ -1527,8 +1542,8 @@ function useReadAloudAction({
   const isSpeaking = readAloudStatus === 'speaking'
   const anyPlaybackActive = voicePlayback.status !== 'idle'
 
-  // Default reads the current reply only; Shift-click reads the whole response
-  // group — the read-aloud mirror of the two copy scopes (#118864).
+  // Default reads the current reply's answer only; Shift-click reads the whole response
+  // group, notes included (#118864, #178467).
   const read = useCallback(
     async (full: boolean) => {
       const text = full ? getFullText() : getText()
@@ -1608,10 +1623,22 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
 
+  // Read aloud says the answer: the notes a "Worked for" line holds are left to Shift-click, whether
+  // or not the reader opened that line. A reply that is nothing but notes is read as it is.
+  const messageRuntime = useMessageRuntime()
+  const notes = use(TurnWorkFoldContext)?.notes?.[messageId]
+
+  const getSpokenText = useCallback(
+    () =>
+      messageContentText(messageRuntime.getState().content.filter((_, index) => !notes?.includes(index))) ||
+      getMessageText(),
+    [getMessageText, messageRuntime, notes]
+  )
+
   const readAloud = useReadAloudAction({
-    fullResponseAvailable,
+    fullResponseAvailable: fullResponseAvailable || Boolean(notes?.length),
     getFullText: getFullResponseText,
-    getText: getMessageText,
+    getText: getSpokenText,
     messageId
   })
 

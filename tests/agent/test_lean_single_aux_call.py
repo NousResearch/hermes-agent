@@ -11,6 +11,7 @@ and pushed compactions to 7-11 minutes on slow aux routes):
     still appended.
 """
 
+import json
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -166,16 +167,17 @@ class TestSampledSummaryInput:
     def test_sampling_is_bounded_ordered_and_marked(self):
         # Distinct decade markers let us verify oldest-to-newest order and
         # uniform coverage across the whole region.
-        records = [f"<seg{i:02d}>" + ("x" * 50_000) for i in range(10)]
+        # Too many records to keep each above the fair floor, so whole records are sampled.
+        records = [f"<seg{i:02d}>" + ("x" * 50_000) for i in range(40)]
         out, _coverage = ContextCompressor._sample_summary_records(records)
         assert len(out) <= ContextCompressor._SUMMARY_INPUT_MAX_CHARS
         assert "chars elided" in out
-        seen = [i for i in range(10) if f"<seg{i:02d}>" in out]
+        seen = [i for i in range(40) if f"<seg{i:02d}>" in out]
         # Coverage reaches past the head AND includes the newest end.
         assert seen == sorted(seen)
-        assert any(i >= 5 for i in seen)
+        assert any(i >= 20 for i in seen)
         # The newest record anchors the last slice, so its token must be present outright.
-        assert "<seg09>" in out
+        assert "<seg39>" in out
 
     def test_legacy_mode_keeps_head_tail_bound(self):
         c = _mk_compressor(tail_mode="legacy")
@@ -187,7 +189,54 @@ class TestSampledSummaryInput:
             c._generate_summary(turns)
         assert mock_call.call_count == 1
         prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
-        assert "summary input truncated" in prompt
+        assert len(prompt) <= c._SUMMARY_INPUT_MAX_CHARS + 20_000
+        # One elided run, in the middle: the oldest and the newest records are kept.
+        assert prompt.count("...[records ") == 1
+        assert "round 0 output" in prompt and "round 119 output" in prompt and "round 60 output" not in prompt
+
+    @pytest.mark.parametrize("previous_summary", ["", "Earlier work. " * 4_000])
+    def test_legacy_mode_input_cap_covers_rebuilt_tool_arguments(self, previous_summary):
+        """Arguments cut by the serializer are wrapped as a JSON string again, which escapes their quotes."""
+        c = _mk_compressor(tail_mode="legacy")
+        c._previous_summary = previous_summary or None
+        arguments = json.dumps({"path": "a.json", "content": json.dumps([{"id": n, "name": "item"} for n in range(100)])})
+        turns = [{"role": "user", "content": "Write the fixtures."}]
+        for i in range(140):
+            turns += [
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"c{i}", "type": "function", "function": {"name": "write_file", "arguments": arguments}}]},
+                {"role": "tool", "tool_call_id": f"c{i}", "content": "Saved"},
+            ]
+        cap = c._turns_input_cap()
+        with patch(
+            "agent.compaction.context_compressor.call_llm",
+            return_value=_llm_response("## Historical Task Snapshot\nNone."),
+        ) as mock_call:
+            c._generate_summary(turns)
+        _system, *sent, _pointer = mock_call.call_args.kwargs["messages"]
+        calls = [call["function"]["arguments"] for m in sent for call in m.get("tool_calls", ())]
+        assert calls and all("a.json" in json.loads(a)["arguments"] for a in calls)
+        assert sum(map(len, calls)) + sum(len(m["content"]) for m in sent) <= cap
+
+    def test_legacy_mode_keeps_arguments_that_fit_and_marks_cut_ones(self):
+        c = _mk_compressor(tail_mode="legacy")
+        short = ["[1, 2]", "null", "", "echo " + "b" * 55, '{"path": "a.py"}']
+        turns = [{"role": "user", "content": "Run them."}]
+        for i, arguments in enumerate([*short, json.dumps({"path": "a.txt", "content": "abc " * 1_000})]):
+            turns += [
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"c{i}", "type": "function", "function": {"name": "run", "arguments": arguments}}]},
+                {"role": "tool", "tool_call_id": f"c{i}", "content": "ok"},
+            ]
+        with patch(
+            "agent.compaction.context_compressor.call_llm",
+            return_value=_llm_response("## Historical Task Snapshot\nNone."),
+        ) as mock_call:
+            c._generate_summary(turns)
+        sent = [json.loads(call["function"]["arguments"])
+                for m in mock_call.call_args.kwargs["messages"] for call in m.get("tool_calls", ())]
+        assert sent[:-1] == [*({"arguments": raw} for raw in short[:-1]), {"path": "a.py"}]
+        assert sent[-1]["arguments"].startswith('{"path": "a.txt"') and sent[-1]["arguments"].endswith("...")
 
 
 if __name__ == "__main__":

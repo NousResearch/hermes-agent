@@ -312,6 +312,31 @@ describe('steer mid-turn keeps arrival order (user bubble never above prior outp
     ])
   })
 
+  it.each([false, true])('messages redirected while a tool runs leave that tool running (tile=%s)', async tile => {
+    await mountHarness(tile)
+
+    emit({ payload: {}, session_id: SID, type: 'message.start' })
+    emit({ payload: { args: { goal: 'audit' }, name: 'delegate_task', tool_id: 't1' }, session_id: SID, type: 'tool.start' })
+
+    await steer('use euros')
+    await steer('sort by supplier')
+
+    // The gateway answers 'redirected' here too, though no tool is stopped for it.
+    const waitedOn = states.get(SID)!.messages[0]
+    expect(waitedOn.pending).toBe(true)
+    expect(waitedOn.parts[0]).not.toHaveProperty('completedAt')
+    expect(waitedOn.parts[0]).not.toHaveProperty('interrupted')
+
+    emit({ payload: { name: 'delegate_task', result: 'ok', tool_id: 't1' }, session_id: SID, type: 'tool.complete' })
+    expect(states.get(SID)!.messages[0].pending).toBe(false)
+
+    emit({ payload: { text: 'in euros, sorted' }, session_id: SID, type: 'message.delta' })
+    await flushDeltas()
+    emit({ payload: { text: 'in euros, sorted' }, session_id: SID, type: 'message.complete' })
+
+    expect(transcript()).toEqual(['assistant:', 'user:use euros', 'user:sort by supplier', 'assistant:in euros, sorted'])
+  })
+
   it.each([false, true])('an accepted steer paints text still buffered above it, and a lost tool.complete cannot outlive the turn (tile=%s)', async tile => {
     await mountHarness(tile)
 

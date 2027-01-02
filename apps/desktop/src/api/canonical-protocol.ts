@@ -3,7 +3,8 @@
 // existing protocol; wire negotiation never changes the transport's auth credentials.
 // Unsupported explicit semantics fail before network admission.
 
-import { randomUuid } from '@hermes/shared'
+import { randomUuid, type ServerRequest } from '@hermes/shared'
+import { isOptionWord, typedModelWords } from '@hermes/shared/slash-input'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 
@@ -61,6 +62,27 @@ export const canonicalOwnerProfile = (value: object): string | undefined => cano
 
 export const recordCanonicalOwner = (value: object, profile: string): void => { canonicalOwners.set(value, profile) }
 
+/** Stamp a `plugin.request` with the agent whose copy of the chat asks. The gateway names none and asks only
+ *  sockets attached to the chat: attached to one agent's copy, it is that one. Attached to several with the
+ *  same id nobody can tell, and the socket's own tag stays. */
+export function ownPluginRequest(
+  request: ServerRequest,
+  attachedAs: (sessionId: string) => Set<string>,
+  displayNames: ReadonlyMap<string, string>
+): ServerRequest {
+  const sessionId = request.method === 'plugin.request' ? request.params.session_id : undefined
+
+  if (typeof sessionId === 'string') {
+    const [profile, another] = attachedAs(sessionId)
+
+    if (profile && !another) {
+      recordCanonicalOwner(request, displayNames.get(canonicalSessionKey(sessionId, profile)) ?? profile)
+    }
+  }
+
+  return request
+}
+
 // Mirrors hermes_cli/gateway_mutations.slash_mutation: the typed directives
 // that are canonical mutations, not gateway-executed slash commands. `--provider`
 // (and `--session`) map onto the model mutation like the picker's value; other
@@ -71,16 +93,9 @@ export function slashMutation(command: string): { operation: string; payload: Re
   const arg = rest.join(' ').trim()
 
   if (name === 'model') {
-    // The server parses flags in any order, and `--session` is a no-op on the always
-    // session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
-    const [model, ...flags] = rest.filter((token, i) => token !== '--session' || rest[i - 1] === '--provider')
+    const payload = typedModel(rest.join(' '))
 
-    if (!model || model.startsWith('-')) { return null }
-
-    if (!flags.length) { return { operation: 'model', payload: { model } } }
-    const pick = pickerModelMutation([model, ...flags].join(' '))
-
-    return pick ? { operation: 'model', payload: pick } : null
+    return payload ? { operation: 'model', payload } : null
   }
 
   const field = ({ branch: 'title', compress: 'focus' } as Record<string, string>)[name]
@@ -90,20 +105,31 @@ export function slashMutation(command: string): { operation: string; payload: Re
   return { operation: name, payload: arg ? { [field]: arg } : {} }
 }
 
+// `<model> [--provider <id>]`, where the id may contain spaces (`kimi-k3/Trae CN`). `--session` is a no-op
+// on the always session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
+// Any other option refuses the command, so it can never end up inside the model id.
+function typedModel(arg: string): { model: string; provider?: string } | null {
+  const words = typedModelWords(arg).filter((word, i, all) => word !== '--session' || all[i - 1] === '--provider')
+  const optionAt = words.findIndex(isOptionWord)
+  const model = words.slice(0, optionAt < 0 ? undefined : optionAt).join(' ')
+
+  if (!model) { return null }
+
+  if (optionAt < 0) { return { model } }
+  const [option, provider, ...extra] = words.slice(optionAt)
+
+  return option === '--provider' && provider && !isOptionWord(provider) && !extra.length ? { model, provider } : null
+}
+
 // The composer picker's `config.set key=model` value: `<model> --provider <id> [--session]`. The
 // canonical model mutation is always session-scoped policy (the authority never rewrites
-// config.yaml from it), so `--session` carries no extra meaning; any other flag has no canonical
-// field and stays on config.set for the authority to refuse explicitly.
+// config.yaml from it), so `--session` carries no extra meaning; any other ending has no canonical
+// field and stays on config.set for the authority to refuse explicitly. The id is a listed one,
+// not something typed: it is sent exactly as it is.
 export function pickerModelMutation(value: unknown): { model: string; provider: string } | null {
-  const [model, ...flags] = String(value ?? '').trim().split(/\s+/)
-  const sessionOnly = flags.at(-1) === '--session'
-  const rest = sessionOnly ? flags.slice(0, -1) : flags
+  const pick = /^(.+) --provider ([^\s-]\S*)(?: --session)?$/s.exec(String(value ?? '').trim())
 
-  if (!model || model.startsWith('-') || rest.length !== 2 || rest[0] !== '--provider' || !rest[1] || rest[1].startsWith('-')) {
-    return null
-  }
-
-  return { model, provider: rest[1] }
+  return pick ? { model: pick[1], provider: pick[2] } : null
 }
 
 function mutationSummary(operation: string, value: Record<string, unknown>): string {
@@ -185,9 +211,24 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
   return { rewind: null, submit }
 }
 
+// A scheduled run's first message shows only the job's own prompt. Resent or edited, it goes back inside everything
+// the run was given (session_rules/typed_ask.py::job_prompt_replay does the same for the legacy submit).
+export function withJobFrame(submit: Record<string, unknown>, receipt: unknown): Record<string, unknown> {
+  const target = (receipt as { target_message?: { content?: unknown; display_metadata?: { job_prompt?: unknown } | null } } | null)
+    ?.target_message
+
+  const [content, prompt] = [target?.content, target?.display_metadata?.job_prompt]
+
+  if (typeof content !== 'string' || typeof prompt !== 'string' || !prompt || typeof submit.text !== 'string') { return submit }
+  const at = content.lastIndexOf(prompt)
+
+  return at < 0 ? submit : { ...submit, text: content.slice(0, at) + submit.text + content.slice(at + prompt.length) }
+}
+
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
 const OWNER_CONNECTION_VERBS = new Set([
   'connection.respond',
+  'connection.sign_in',
   'connectors.operation.status',
   'connectors.operation.wake',
   'connectors.connect'
@@ -356,7 +397,12 @@ export class CanonicalDesktopProtocol {
     // A confirmed fence refusal did not mutate. Ambiguous transport failures keep
     // the original revision/id so a retry cannot overwrite another user's edit.
     this.forgetMutation(params)
-    // The owner names its current fences on the refusal: adopt them so the next attempt presents them.
+
+    // The owner names its CURRENT fences on a mutation's refusal: adopt them so the next attempt
+    // presents them. A refused turn control (Stop, steer, redirect, prompt answer) names its own
+    // fence too, but adopting that one would move a cache no turn announcement backs, so the very
+    // next control would present a generation the client never saw.
+    if (typeof params.operation !== 'string') { return }
     const { revision, execution_generation } = refusalData(error)
     const owner = canonicalSessionKey(params.session_id, params.profile)
 

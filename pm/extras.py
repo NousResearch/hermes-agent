@@ -9,7 +9,7 @@ true; pm owns HOW (uv sync inside the venv package).
 from __future__ import annotations
 
 import importlib.util
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import Callable
 
@@ -31,8 +31,8 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "kittentts": ("kittentts", "soundfile"),
     "piper": "piper",
     "tts-premium": "elevenlabs",
-    "voice": "faster_whisper",
-    "stt-whisper": "faster_whisper",
+    "voice": ("sounddevice", "numpy"),
+    "whisper": "faster_whisper",
     "audio-io": ("sounddevice", "numpy"),
     "silk": "pilk",
     "wake": "pyopen_wakeword",
@@ -72,6 +72,14 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     # still resolve an anchor so availability checks work).
     "vision": "PIL",
 }
+
+
+_RENAMED = {"stt-whisper": "whisper"}
+
+
+def current_name(extra: str) -> str:
+    """*extra* under its present name: plugins and older instructions still say ``stt-whisper``."""
+    return _RENAMED.get(extra, extra)
 
 
 def _anchors(extra: str) -> tuple[str, ...]:
@@ -230,6 +238,7 @@ def ensure_import(extra: str) -> None:
     """Make an extra available: no-op when the anchor imports, otherwise
     sync the venv with the extra enabled. Raises InstallError on failure
     — including when a platform gate excludes this machine."""
+    extra = current_name(extra)
     if available(extra):
         return
     if not extra_supported(extra):
@@ -353,7 +362,7 @@ def declined_extras(project_root: Path | None = None) -> frozenset[str]:
 
         raise InstallError("venv", f"cannot read {path}: {exc}", "fix or delete the file, then retry") from exc
     names = data.get("declined") if isinstance(data, dict) else None
-    return frozenset(_canonical(name) for name in names or () if isinstance(name, str))
+    return frozenset(current_name(_canonical(name)) for name in names or () if isinstance(name, str))
 
 
 def record_declined_extras(*, add=(), remove=(), reasons: dict[str, str] | None = None,
@@ -368,7 +377,8 @@ def record_declined_extras(*, add=(), remove=(), reasons: dict[str, str] | None 
     from pm.filesystem import durable_write_bytes
 
     current = declined_extras(project_root)
-    updated = (current | {_canonical(name) for name in add}) - {_canonical(name) for name in remove}
+    updated = ((current | {current_name(_canonical(name)) for name in add})
+               - {current_name(_canonical(name)) for name in remove})
     known = declined_reasons(project_root)
     noted = {name: text for name, text in {**known, **{_canonical(name): " ".join(text.split())[:300]
                                                           for name, text in (reasons or {}).items()}}.items()
@@ -479,6 +489,42 @@ _NEVER_CARRIED = frozenset({"messaging", "voice", "wake", "matrix-libolm"})
 _FORMER_ANCHORS = {"matrix-e2ee": ANCHORS["matrix-libolm"]}
 
 
+def _whisper_used() -> bool:
+    """Does some home run Whisper, by its config or through an installed plugin's code?
+
+    Every voice user's old environment holds faster-whisper, the default engine until TinyASR replaced it,
+    so finding it there says nothing about who wants it. Plugins import it without declaring it. An
+    unreadable config or plugin counts as use.
+    """
+    from pm.plugins_state import dependency_homes, read_home_selection
+    from speech.transcription.languages import needs_whisper
+
+    try:
+        return any(needs_whisper(read_home_selection(home) or {})
+                   or any(b"faster_whisper" in path.read_bytes() for path in _plugin_sources(home))
+                   for home in dependency_homes())
+    except (ValueError, OSError):
+        return True
+
+
+def _plugin_sources(home: Path) -> Iterator[Path]:
+    """The Python files of the plugins installed in *home*, without the environments they built."""
+    import os
+
+    try:
+        plugins = list((home / "plugins").iterdir())
+    except FileNotFoundError:
+        return
+    for plugin in plugins:  # a linked plugin is read; links inside one are not followed
+        for folder, names, files in os.walk(plugin):
+            names[:] = [name for name in names if name not in ("node_modules", "site-packages", "__pycache__", ".git")]
+            yield from (Path(folder, name) for name in files if name.endswith(".py"))
+
+
+def _without_unused_whisper(extras: list[str]) -> list[str]:
+    return [extra for extra in extras if extra != "whisper" or _whisper_used()]
+
+
 def _held_in(tree: Path, extra: str, recorded: Collection[str] = ()) -> bool:
     """Does this site-packages hold *extra*, under its current packages or its former ones?
 
@@ -503,7 +549,7 @@ def legacy_selection(project_root: Path) -> list[str]:
     trees = _pre_pm_site_packages(root)
     # The old venv is never deleted, so this scan repeats for any data root without facts.
     refused = declined_extras(root)
-    carried = sorted(
+    carried = _without_unused_whisper(sorted(
         # An umbrella extra shares its anchor with one member; carrying it
         # would install every sibling the user never chose.
         extra for extra in ANCHORS if extra not in _NEVER_CARRIED and extra not in refused
@@ -511,7 +557,7 @@ def legacy_selection(project_root: Path) -> list[str]:
         # Installed first: judging a gate may cost a PM-runtime subprocess.
         if any(_held_in(tree, extra) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False)
-    )
+    ))
     return ["all", *carried]
 
 
@@ -602,11 +648,11 @@ def committed_generation_extras(project_root: Path) -> list[str]:
     trees = [tree for tree in (site_packages(venv), *venv.glob("lib/python*/site-packages")) if tree.is_dir()]
     held = _covered_extras(root, fact["extras"])
     refused = declined_extras(root)
-    return sorted(
+    return _without_unused_whisper(sorted(
         extra for extra in ANCHORS if extra not in _NEVER_CARRIED and _canonical(extra) not in held
         and extra not in refused
         and any(_held_in(tree, extra, held) for tree in trees)
-        and extra_supported(extra, importable=lambda _anchor: False))
+        and extra_supported(extra, importable=lambda _anchor: False)))
 
 
 def pre_pm_baseline(project_root: Path) -> list[str]:

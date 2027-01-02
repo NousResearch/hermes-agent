@@ -15,6 +15,7 @@ from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import AuthorityRefusal
+from terminal_backends.process_owner import profile_record, started_in_profile
 
 
 _SUBAGENT_FIELDS = (
@@ -409,8 +410,9 @@ async def _owned_targets(connection, ref, params, *, select):
             return None, []
         registry = module.process_registry
         keys, owners = _ownership(authority, ref, agent, records, lineage)
+        home = profile_record(authority.profile_id)
         with registry._lock:
-            return registry, [p.id for p in _owned_locked(registry, keys, owners) if select(p)]
+            return registry, [p.id for p in _owned_locked(registry, keys, owners, home) if select(p)]
 
     def lookup():
         return _while_live(
@@ -576,23 +578,25 @@ async def stop_processes(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     registry, targets = await _owned_targets(connection, ref, params,
                                        select=lambda p: not p.exited or p._scope_stop_pending)
+    withdrawn = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'withdraw_waiting')
 
     def kill():
         results = [registry.kill_process(pid, source='process.stop', consume_output=False) for pid in targets]
         return sum(r.get('status') in {'killed', 'already_exited'} and 'scope_stop_failed' not in r
                    for r in results)
     killed = await asyncio.to_thread(kill) if targets else 0
-    return {'killed': killed, 'delegations': await asyncio.to_thread(_interrupt_delegations, connection.authority, ref)}
+    interrupted = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'interrupt_for_session')
+    return {'killed': killed, 'delegations': withdrawn + interrupted}
 
 
-def _interrupt_delegations(authority, ref):
+def _stop_delegations(authority, ref, step):
     """Main's ``/stop`` also interrupted the background (async) delegations; here only the ones this
     session dispatched (its route or its durable id), never another chat's."""
     module = sys.modules.get('agent.subagents.background')
     if module is None:
         return 0
-    return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
-                                        parent_session_id=physical_target(authority, ref), reason='/stop')
+    return getattr(module, step)(session_key=authority.sessions[ref.session_id].route,
+                                 parent_session_id=physical_target(authority, ref), reason='/stop')
 
 
 def _finished_delegations(target, lineage=frozenset()):
@@ -832,11 +836,12 @@ def _ownership(authority, ref, agent, records, lineage):
     return keys, owners
 
 
-def _owned_locked(registry, keys, owners):
-    """Matching process objects; the caller holds ``registry._lock``. Read directly:
-    ``list_sessions`` refreshes recovered processes and writes checkpoints."""
+def _owned_locked(registry, keys, owners, home):
+    """Matching process objects started in the profile *home* records (a handed-over job is keyed by the
+    parent's bare session id, which an API client can have used in two profiles); the caller holds
+    ``registry._lock``. Read directly: ``list_sessions`` refreshes recovered processes and writes checkpoints."""
     return [p for p in (*registry._running.values(), *registry._finished.values())
-            if p.session_key in keys and (p.owner_task_id or p.task_id) in owners]
+            if p.session_key in keys and (p.owner_task_id or p.task_id) in owners and started_in_profile(p, home)]
 
 
 def process_snapshot(authority, ref, agent, records, lineage):
@@ -845,6 +850,7 @@ def process_snapshot(authority, ref, agent, records, lineage):
         return []
     registry = module.process_registry
     keys, owners = _ownership(authority, ref, agent, records, lineage)
+    home = profile_record(authority.profile_id)
     # Keep ownership and output together.
     with registry._lock:
         return [{'session_id': p.id, 'command': p.command[:200],
@@ -852,4 +858,4 @@ def process_snapshot(authority, ref, agent, records, lineage):
                  # The classic CLI dock's elapsed / exit-age / verdict and its 32k tail view.
                  'started_epoch': p.started_at, 'exited_at': p.exited_at or None,
                  'completion_reason': p.completion_reason if p.exited else None,
-                 'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners)]
+                 'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners, home)]

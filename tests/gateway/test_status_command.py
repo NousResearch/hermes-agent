@@ -2,6 +2,7 @@ from persistence_assembly import open_persistence, profile_scope
 """Tests for gateway /status behavior and token persistence."""
 
 from datetime import datetime
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -594,6 +595,188 @@ async def test_profile_command_reports_source_stamped_profile(monkeypatch, tmp_p
     with _profile_runtime_scope(profile_home):
         expected_home = display_hermes_home()
     assert f"**Home:** `{expected_home}`" in result
+
+
+_CUSTOM_RELAY = "http://127.0.0.1:9/v1"
+_CUSTOM_CONFIG = {"providers": {"wolverine": {"api": _CUSTOM_RELAY, "key_env": "WOLVERINE_KEY"}}}
+
+
+def _custom_session_entry() -> SessionEntry:
+    return SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-custom",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_provider_a_live_agent_runs():
+    """#179686: ``custom`` is the billing class every named entry reports; /status names the
+    ``custom:<name>`` entry the live agent actually runs on, as /model does."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="wolverine-30b", provider="custom", requested_provider="custom:wolverine",
+        base_url=_CUSTOM_RELAY, context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config",
+        return_value={"model": {"default": "wolverine-30b", "provider": "custom:wolverine"}},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_entry_a_cold_row_records():
+    """No resident agent and no resolvable next turn: the SessionDB row's billing endpoint names
+    the entry its bare ``custom`` billing provider came from."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="wolverine-30b", billing_provider="custom", billing_base_url=_CUSTOM_RELAY,
+    )
+    runner._status_next_turn_route = MagicMock(return_value=("", "", ""))
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_entry_beyond_the_recorded_route():
+    """A recorded route from an older default is replaced by the route the next turn resolves — and
+    that route names its own entry, not the shared ``custom`` class."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="old-model", billing_provider="openrouter", billing_base_url="https://old.example/v1",
+    )
+    runner._session_model_override = MagicMock(return_value=None)
+    runtime = {"provider": "custom", "requested_provider": "custom:wolverine", "base_url": _CUSTOM_RELAY}
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config",
+        return_value={"model": {"default": "wolverine-30b", "provider": "custom", "base_url": _CUSTOM_RELAY}},
+    ), patch("gateway.run._resolve_runtime_agent_kwargs", return_value=runtime):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_inherit_the_endpoint_of_an_entry_the_next_turn_left():
+    """Two unnamed custom endpoints share the bare provider string: switching from the named entry to
+    another bare ``custom`` endpoint must drop the recorded route, not relabel the old endpoint."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="wolverine-30b", billing_provider="custom", billing_base_url=_CUSTOM_RELAY,
+    )
+    other_relay = "http://127.0.0.1:9/other/v1"
+    runner._session_model_override = MagicMock(return_value=None)
+    runner._status_next_turn_route = MagicMock(return_value=("wolverine-30b", "custom", other_relay))
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_falls_back_to_the_bare_provider_when_config_is_unavailable():
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: it must not abort /status."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="wolverine-30b", provider="custom", base_url=_CUSTOM_RELAY,
+        context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider_custom.session_provider_identity",
+               side_effect=ConfigBackendUnavailable("config backend down")), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_a_secondary_profiles_own_custom_entry(tmp_path, monkeypatch):
+    """A multiplexed secondary profile's ``custom:<name>`` comes from ITS config, not the default
+    profile's entry on the same relay URL."""
+    from gateway import run
+    home = tmp_path / ".hermes"
+    secondary = home / "profiles" / "secondary"
+    secondary.mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"providers": {"other": {"api": _CUSTOM_RELAY}}}))
+    (secondary / "config.yaml").write_text(json.dumps({
+        "model": {"default": "wolverine-30b", "provider": "custom", "base_url": _CUSTOM_RELAY},
+        **_CUSTOM_CONFIG,
+    }))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(run, "_hermes_home", home)
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.config.multiplex_profiles = True
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    runner._session_model_override = MagicMock(return_value=None)
+    runner._profile_scope_for_source = lambda _source: run._profile_runtime_scope(secondary)
+    runner._status_session_db_facts = AsyncMock(return_value=(None, {}, 0, {}))
+    runtime = {"provider": "custom", "requested_provider": "custom:wolverine", "base_url": _CUSTOM_RELAY}
+    event = _make_event("/status")
+    event.source.profile = "secondary"
+    with patch("gateway.run._resolve_runtime_agent_kwargs", return_value=runtime):
+        result = await runner._handle_status_command(event)
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_route_lookup_uses_the_source_profiles_custom_entries(tmp_path, monkeypatch):
+    """``_status_model_route_scoped`` names the entry from the SOURCE profile's config, while the
+    route it returns keeps the raw ``custom`` the context-window lookup compares against config."""
+    from gateway import run
+    home = tmp_path / ".hermes"
+    secondary = home / "profiles" / "secondary"
+    secondary.mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"providers": {"other": {"api": _CUSTOM_RELAY}}}))
+    (secondary / "config.yaml").write_text(json.dumps(_CUSTOM_CONFIG))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(run, "_hermes_home", home)
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.config.multiplex_profiles = True
+    runner._profile_scope_for_source = lambda _source: run._profile_runtime_scope(secondary)
+    agent = SimpleNamespace(model="wolverine-30b", provider="custom", base_url=_CUSTOM_RELAY)
+    model, provider, _used, _total, route = runner._status_model_route_scoped(
+        _make_source(), agent, {}, {}, {}, session_entry, None)
+    assert (model, provider) == ("wolverine-30b", "custom:wolverine")
+    assert route["provider"] == "custom"
+
+
+_SHARED_RELAY = "http://127.0.0.1:9/shared/v1"
+_SHARED_CONFIG = {"providers": {
+    "glm": {"api": _SHARED_RELAY, "default_model": "glm-5.3"},
+    "deepseek": {"api": _SHARED_RELAY, "default_model": "deepseek-v4.1-flash"},
+}}
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_entry_serving_the_model_on_a_shared_relay_url():
+    """Two named entries can share one relay URL: the model names the one that serves it."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="deepseek-v4.1-flash", provider="custom", base_url=_SHARED_RELAY,
+        context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_SHARED_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `deepseek-v4.1-flash` (custom:deepseek)" in result
 
 
 # ── /context command tests ────────────────────────────────────────────────

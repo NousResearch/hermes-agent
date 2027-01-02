@@ -461,7 +461,6 @@ class TestAgentCacheIdleResume:
         release_clients() (soft — session may resume).
         """
         from run_agent import AIAgent
-        import run_agent as _ra
 
         # Agent A: evicted from cache (soft) — terminal survives.
         # Agent B: session expired (hard) — terminal torn down.
@@ -481,16 +480,11 @@ class TestAgentCacheIdleResume:
         )
 
         vm_calls: list = []
-        # AIAgent.close() calls the ``cleanup_vm`` name bound into
-        # ``run_agent`` at import time, not ``terminal_backends.lifecycle.cleanup_vm``
-        # directly — so patch the ``run_agent`` reference.
-        original_vm = _ra.cleanup_vm
-        _ra.cleanup_vm = lambda tid: vm_calls.append(tid)
         try:
-            agent_a.release_clients()   # cache eviction
-            agent_b.close()              # session expiry
+            with patch("agent.client_lifecycle.cleanup_vm", side_effect=vm_calls.append):
+                agent_a.release_clients()   # cache eviction
+                agent_b.close()              # session expiry
         finally:
-            _ra.cleanup_vm = original_vm
             try:
                 agent_a.close()
             except Exception:

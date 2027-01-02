@@ -2,8 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { DesktopUninstallSummary } from '@/global'
-import { I18nProvider, TRANSLATIONS, useI18n } from '@/i18n'
-import type { I18nContextValue } from '@/i18n'
+import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { UninstallSection } from './uninstall-section'
@@ -104,14 +104,16 @@ it.each(['gui', 'lite', 'full'] as const)(
         <Surface />
       </I18nProvider>
     )
-    const zh: (typeof TRANSLATIONS)['zh']['settings']['uninstallSection'] = TRANSLATIONS.zh.settings.uninstallSection
+    const zh: (typeof TEST_CATALOGS)['zh']['settings']['uninstallSection'] = TEST_CATALOGS.zh.settings.uninstallSection
     await screen.findByText(zh.uninstallHermes)
     fireEvent.click(screen.getByRole('button', { name: new RegExp(zh.options[mode].title) }))
     expect(screen.getByText(zh.confirmBody(zh.options[mode].consequence))).toBeTruthy()
     expect(run).not.toHaveBeenCalled()
     await act((): Promise<void> => i18n.setLocale('ja'))
-    const ja: (typeof TRANSLATIONS)['ja']['settings']['uninstallSection'] = TRANSLATIONS.ja.settings.uninstallSection
-    expect(screen.getByText(ja.confirmBody(ja.options[mode].consequence))).toBeTruthy()
+    const ja: (typeof TEST_CATALOGS)['ja']['settings']['uninstallSection'] = TEST_CATALOGS.ja.settings.uninstallSection
+    // ja also arrives from its chunk: wait for the text, then click it.
+    const jaBody = await screen.findByText(ja.confirmBody(ja.options[mode].consequence))
+    expect(jaBody).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: ja.yesUninstall }))
     expect(run).toHaveBeenCalledWith(mode)
   }

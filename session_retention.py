@@ -110,12 +110,14 @@ def collect_retired_media(store, store_home) -> None:
 
 def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, reason: str, primary: Optional[str] = None,
                            sessions_dir: Optional[Path] = None) -> None:
-    """The work a delete or prune runs after its write commits, in order: the plugin hook over *removed_ids*, retired-media collection (also when nothing was removed), then the transcript files of every removed id under *sessions_dir*."""
+    """The work a delete or prune runs after its write commits, in order: the plugin hook over *removed_ids*, retired-media collection (also when nothing was removed), then the Library items kept for every removed id and its transcript files under *sessions_dir*."""
     try:
         emit_session_deleted(store_home, removed_ids, reason=reason, primary=primary, sessions_dir=sessions_dir)
         collect_retired_media(store, store_home)
     finally:
         if removed_ids:
+            from hermes_cli.library_items_cache import remove_entries
+            remove_entries(Path(store_home), removed_ids)
             remove_session_files(sessions_dir, removed_ids)
 
 
@@ -235,7 +237,8 @@ def run_auto_prune_and_vacuum(
         report_startup_progress(900.0, phase="state_db_auto_prune")
         try:
             outcome = prune_with_cleanup(store, store_home, sessions_dir, older_than_days=retention_days,
-                                         exclude_active_write_guards=True, media_root=media_root)
+                                         exclude_active_write_guards=True, keep_linked_subagents=True,
+                                         media_root=media_root)
         except Exception as exc:
             result["pruned"] = len(getattr(exc, "committed_ids", ()))
             raise

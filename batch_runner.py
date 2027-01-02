@@ -262,7 +262,7 @@ def _process_single_prompt(
             # No persistent memory in batch runs, unless compression.checkpoint_required needs the
             # provider to checkpoint with (scoped as a fork: no recall, no turn writes).
             skip_memory=not checkpoint_required_from_config(), memory_agent_context="subagent",
-            **{key: config.get(key) for key in _AGENT_PASSTHROUGH if key != "platform"},
+            **{key: config.get(key) for key in _AGENT_PASSTHROUGH if key != "platform"},  # ty: ignore[invalid-argument-type] -- a mixed-value dict
             # Batch is a first-class execution surface. Defaulting here (rather than
             # relying on the caller's config dict) keeps task-run telemetry attributable
             # even for callers that build a config without it.

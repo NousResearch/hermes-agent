@@ -8,8 +8,10 @@ import logging
 import threading
 import time
 from contextlib import suppress
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
@@ -108,6 +110,85 @@ def credential_refresh_lock(agent: Any) -> threading.RLock:
     return vars(agent).setdefault("_credential_lock", threading.RLock())
 
 
+def _borrowed_clients(agent: Any) -> dict[int, list[Any]]:
+    """The agent's in-flight borrows of its wire clients: ``id(client) -> [client, count]``. Created on
+    first use, so an agent built without ``__init__`` (a test double) gets one too."""
+    return vars(agent).setdefault("_client_borrow_counts", {})
+
+
+def _retired_clients(agent: Any) -> dict[int, Callable[[], None]]:
+    """Clients a credential rotation replaced while borrowed, each with the close its last release runs."""
+    return vars(agent).setdefault("_client_retirees", {})
+
+
+def borrow_client(agent: Any, client: Any) -> None:
+    """Borrow a client for one keep-alive request: it stays open until the matching ``release_client``.
+
+    A credential rotation replaces the agent's wire client, and closing a replaced client closes the
+    transport a send that borrowed it is still using (#180014). Taken under the credential-refresh lock,
+    the borrow lets that rotation retire the client instead (``retire_client``); the last release closes it.
+    """
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        held = _borrowed_clients(agent).setdefault(id(client), [client, 0])
+        held[1] += 1
+
+
+def release_client(agent: Any, client: Any) -> None:
+    """Return one borrow; the last one closes ``client`` if a rotation retired it meanwhile."""
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        borrows = _borrowed_clients(agent)
+        held = borrows.get(id(client))
+        if held is None:
+            return
+        if held[1] > 1:
+            held[1] -= 1
+            return
+        del borrows[id(client)]
+        close = _retired_clients(agent).pop(id(client), None)
+    if close is not None:
+        _close_quietly(close)
+
+
+def retire_client(agent: Any, client: Any, close: Callable[[], None]) -> None:
+    """Close a client a rotation replaced now, or hold it for its last borrower to close (``borrow_client``)."""
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        if _borrowed_clients(agent).get(id(client)):
+            _retired_clients(agent)[id(client)] = close
+            return
+    _close_quietly(close)
+
+
+def close_retired_clients(agent: Any, shutdown: Optional[Callable[[Any], Any]] = None) -> None:
+    """Agent teardown's sweep: close the clients a credential rotation retired.
+
+    One an in-flight send still holds is only handed to ``shutdown`` (its sockets, never ``close``):
+    closing it from the teardown thread would free FDs under that thread's live SSL BIO (#29507, #70773).
+    It stays retired, so the send's own ``release_client`` closes it as it unwinds."""
+    if not vars(agent).get("_client_retirees"):
+        return  # nothing retired: close must not queue behind a credential renewal holding the lock
+    with credential_refresh_lock(agent):
+        borrows, retirees = _borrowed_clients(agent), _retired_clients(agent)
+        unheld = [cid for cid in retirees if cid not in borrows]
+        closing = [retirees.pop(cid) for cid in unheld]
+        held = [borrows[cid][0] for cid in retirees]
+    for close in closing:
+        _close_quietly(close)
+    if shutdown is not None:
+        for client in held:
+            _close_quietly(lambda c=client: shutdown(c))
+
+
+def _close_quietly(close: Callable[[], None]) -> None:
+    with suppress(Exception):
+        close()
+
+
 def _credential_locked(method):
     """Run a credential-refresh method under :func:`credential_refresh_lock`."""
     @functools.wraps(method)
@@ -179,19 +260,23 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 class ClientLifecycleMixin:
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
-        from run_agent import _quietly, cleanup_browser, cleanup_vm
+        from run_agent import _quietly
 
         def kill_processes() -> None:
+            from terminal_backends.process_owner import started_in_profile
             from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
-            owners = getattr(self, "_process_owner_task_ids", ())
+            owners, home = getattr(self, "_process_owner_task_ids", ()), getattr(self, "_process_owner_home", "")
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). The
                     # user can still stop it on purpose via process_manage kill.
                     if process.get("persist_on_release"):
+                        continue
+                    # An API client names its session, so another profile can have the same task ID.
+                    if home and not started_in_profile(process_registry.get(process["session_id"]), home):
                         continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,
@@ -386,7 +471,10 @@ class ClientLifecycleMixin:
         # run on the turn thread while stale-killed workers unwind; the codex-direct path streams on the
         # shared client itself). Retire it instead: sockets are shut down (FD-safe), FD release deferred to
         # GC.
-        self._retire_shared_openai_client(old_client, reason=f"replace:{reason}")
+        retire_client(
+            self, old_client,
+            lambda: self._retire_shared_openai_client(old_client, reason=f"replace:{reason}"),
+        )
         return True
 
     def _ensure_primary_openai_client(self, *, reason: str) -> Any:
@@ -648,6 +736,11 @@ class ClientLifecycleMixin:
 
     def _abort_request_anthropic_client(self, client: Any, *, reason: str) -> None:
         self._abort_request_slot_client(_ANTHROPIC_SLOT, client, reason=reason)
+
+    def _close_retired_wire_clients(self) -> None:
+        """Teardown hook: close the wire clients a credential rotation retired; one a keep-alive still holds
+        is only socket-shut and left to that thread's ``release_client`` (see ``close_retired_clients``)."""
+        close_retired_clients(self, self._force_close_tcp_sockets)
 
     # ------------------------------------------------------------------ credential refresh
     def _sync_client_kwargs_credentials(self) -> None:
@@ -1082,18 +1175,20 @@ class ClientLifecycleMixin:
         """Rebuild the Anthropic client on ``new_token`` and move every holder of the old one."""
         if not new_token or new_token == self._anthropic_api_key:
             return False
-        with suppress(Exception):
-            self._anthropic_client.close()
         try:
             base_url = getattr(self, "_anthropic_base_url", None)
-            self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
+            client = self._build_direct_anthropic_client(new_token, base_url)
         except Exception as exc:
             logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc, exc_info=True)
             return False
-        old_token = self._anthropic_api_key
-        self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
-        if self.api_key == old_token:
-            self.api_key = new_token
+        with credential_refresh_lock(self):
+            old_token, old_client = self._anthropic_api_key, getattr(self, "_anthropic_client", None)
+            self._anthropic_client = client
+            self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
+            if self.api_key == old_token:
+                self.api_key = new_token
+        if old_client is not None:  # a failed rebuild above left the live client untouched
+            retire_client(self, old_client, lambda c=old_client: c.close())
         self._move_anthropic_token_holders(old_token, new_token)
         return True
 
@@ -1253,16 +1348,20 @@ class ClientLifecycleMixin:
             self.api_mode = "chat_completions"
             if hasattr(self, "_transport_cache"):
                 self._transport_cache.clear()
-        self._credential_pool_entry_id = getattr(entry, "id", None)
+        entry_id = getattr(entry, "id", None)
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
-        old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":
-            with suppress(Exception):
-                self._anthropic_client.close()
-            self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
-            self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
-            self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
-            self.api_key, self.base_url = runtime_key, stripped_base
+            # Built before anything is published: a slow build must leave the identity a keep-alive's 401 is
+            # attributed to (the key and row that sent it) untouched until its client is in place.
+            client = self._build_direct_anthropic_client(runtime_key, stripped_base)
+            with credential_refresh_lock(self):
+                old_key, old_client = getattr(self, "api_key", None), getattr(self, "_anthropic_client", None)
+                self._anthropic_client = client
+                self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
+                self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
+                self.api_key, self.base_url, self._credential_pool_entry_id = runtime_key, stripped_base, entry_id
+            if old_client is not None:
+                retire_client(self, old_client, lambda c=old_client: c.close())
             # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
             if route_changed:
                 from agent.route_verdicts import reset_route_verdicts
@@ -1270,7 +1369,9 @@ class ClientLifecycleMixin:
             else:
                 _follow_swap(self, old_key, runtime_key)
             return True
-        self.api_key, self.base_url = runtime_key, stripped_base
+        with credential_refresh_lock(self):
+            old_key = getattr(self, "api_key", None)
+            self.api_key, self.base_url, self._credential_pool_entry_id = runtime_key, stripped_base, entry_id
         if not route_changed:
             _follow_swap(self, old_key, runtime_key)
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.

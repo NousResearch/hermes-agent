@@ -14,6 +14,7 @@ import {
 } from './composer-reasoning-effort'
 import { composerSpeed } from './composer-speed'
 import { notify, notifyError } from './notifications'
+import { openChatPickScope } from './open-chat-pick-scope'
 import {
   $activeSessionId,
   $currentFastMode,
@@ -180,7 +181,7 @@ async function writeOption(
     return
   }
 
-  const pick = primary ? option.pick.propose(picked) : undefined
+  const pick = primary ? option.pick.propose(picked, openChatPickScope(owner)) : undefined
   const edit = unanswered.add(`${ctx.scope ?? ''}::${sessionId}::${dimension}`, before, value)
 
   try {

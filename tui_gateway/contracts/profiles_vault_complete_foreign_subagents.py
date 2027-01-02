@@ -153,6 +153,9 @@ class ProfileCanonicalSession(Result):
     message_count: int = 0
     live_message_count: int | None = None
     earlier_ids: list[str] = []
+    # The tip's shared read state (absent on older gateways): its watermark and the listing's unread rule.
+    unread: bool = False
+    last_read_at: float | None = None
 
 
 class ProfileRow(Result):

@@ -8,8 +8,9 @@ order the runtime guard (``check_all_command_guards``) applies them:
 that bind-mounts host paths is not isolated), 2. hardline blocklist (never
 bypassable, fires before yolo/off), 3. sudo-stdin guard (unconditional), 4. user ``approvals.deny``
 rules (fire before yolo/off), 5. yolo / ``approvals.mode: off`` bypass (which refuses a command
-the hardline scan could not read to the end: only a human may approve that), 6. permanent
-``command_allowlist`` (not for such a command), 7. dangerous-pattern detection (would prompt).
+the hardline scan could not read to the end: only a human may approve that; a command that erases,
+formats or overwrites a disk still asks), 6. permanent ``command_allowlist`` (not for either),
+7. dangerous-pattern detection (would prompt).
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     from approval import gate as approval
     from approval import context as approval_context, floors as approval_floors
     from approval.detection import patterns as approval_detection
+    from approval.detection.git_discard import CHECKOUT_DESCRIPTION, MIRROR_DESCRIPTION, SWITCH_DESCRIPTION
     # Sync config-persisted "always" patterns so the allowlist check below sees what the runtime
     # would see (load is read-only).
     try:
@@ -134,9 +136,15 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
             detail="the hardline scan could not read the whole command, so only a human may approve "
                    "it; --yolo / approvals.mode: off (like cron/-q/unattended contexts) refuse it",
         )
-    if (approval._YOLO_MODE_FROZEN
-            or approval.is_current_session_yolo_enabled()
-            or approval_context._get_approval_mode() == "off"):
+    wiped = approval.disk_wipe(command)
+    if wiped:
+        return result(
+            "ask-approval", rule=": ".join(wiped),
+            detail="erases a disk: the runtime asks a person every time, also under --yolo / approvals.mode: off "
+                   "(no saved approval or command_allowlist entry covers it), and refuses it where nobody can "
+                   "answer (cron, -q, unattended platforms)",
+        )
+    if bypass:
         return result(
             "allow",
             detail="approval bypass active (--yolo or approvals.mode: off); "
@@ -156,6 +164,11 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
                    "once (no session/always scope; smart approval does not decide it) and refuses it "
                    "where no human can answer (cron, -q, unattended platforms)",
         )
+    if is_dangerous and pattern_key in (MIRROR_DESCRIPTION, CHECKOUT_DESCRIPTION, SWITCH_DESCRIPTION):  # refusals name their entry
+        pending = approval._unapproved_findings(command, approval._is_permanently_approved)
+        if pending is None:
+            return result("allow", detail="a rule key in command_allowlist covers it (permanently approved)")
+        pattern_key, description = pending[0][0], pending[1]
     if is_dangerous:
         return result(
             "ask-approval", rule=description,

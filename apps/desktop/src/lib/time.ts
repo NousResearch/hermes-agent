@@ -118,11 +118,12 @@ export function relativeTime(targetMs: number, nowMs = Date.now(), locale?: stri
   const abs = Math.abs(diff)
   const sign = diff < 0 ? -1 : 1
 
-  if (abs < MINUTE) {
+  // Pick the unit from the value as displayed: 59.6 min is "1 hr", never "60 min".
+  if (Math.round(abs / SECOND) < 60) {
     return rtf.format(sign * Math.round(abs / SECOND), 'second')
   }
 
-  if (abs < HOUR) {
+  if (Math.round(abs / MINUTE) < 60) {
     return rtf.format(sign * Math.round(abs / MINUTE), 'minute')
   }
 

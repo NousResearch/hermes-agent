@@ -10,7 +10,7 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,8 @@ class _ClarifyEntry:
     # Wall-clock (start, deadline or None) of the running wait: a send acknowledged after the wait
     # began must not give viewers or the prompt ledger a fresh window.
     wait_window: Optional[tuple[float, Optional[float]]] = None
+    timeout: Optional[float] = None  # the running wait's seconds (None: unlimited, or not waiting yet)
+    renewed_at: Optional[float] = None  # monotonic time a card for it was last touched (``renew``)
 
 
 _lock = threading.RLock()
@@ -81,9 +83,12 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     from tools.context import is_interrupted
     started_at = time.time()
     deadline = None if timeout is None or float(timeout) <= 0.0 else time.monotonic() + float(timeout)
+    entry.timeout = None if deadline is None else float(timeout)
     entry.wait_window = (started_at, None if deadline is None else started_at + float(timeout))
     activity_state = {"last_touch": time.monotonic(), "start": time.monotonic()}
     while True:
+        if deadline is not None and entry.renewed_at is not None:
+            deadline = max(deadline, entry.renewed_at + float(timeout))
         remaining = 1.0 if deadline is None else deadline - time.monotonic()
         if remaining <= 0 or entry.event.wait(timeout=min(1.0, remaining)):
             break
@@ -108,6 +113,17 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
             if not ids:
                 _session_index.pop(entry.session_key, None)
     return entry.response
+
+
+def renew(entry: _ClarifyEntry) -> Optional[float]:
+    """Someone is filling in a card for *entry*: its running wait gets its whole timeout again from now.
+    Returns the new wall-clock deadline; None when the wait has none, has not begun or is over."""
+    with _lock:
+        if entry.event.is_set() or entry.wait_window is None or entry.timeout is None:
+            return None
+        entry.renewed_at = time.monotonic()
+        entry.wait_window = (entry.wait_window[0], time.time() + entry.timeout)
+        return entry.wait_window[1]
 
 
 def resolve_gateway_clarify(clarify_id: str, response: str) -> bool:
@@ -214,6 +230,16 @@ def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple
     if entry.awaiting_text:
         return text, None
     return None, "invalid_selection" if selection_shaped else "prose"
+
+
+def is_selection(entry: _ClarifyEntry, response: str, *, with_file: bool) -> bool:
+    """True when *response* picks an offered choice (or skips), even on a numbered-text prompt that also
+    takes free text: it is then the whole answer. Sent with a file, "skip" and anything typed after an
+    "Other" tap are words about the file, not a pick."""
+    if with_file and entry.literal_text:
+        return False
+    value, _reason = _coerce_text_response_detailed(replace(entry, awaiting_text=False), response)
+    return not with_file if value == SKIPPED else bool(entry.choices and value is not None)
 
 
 def _coerce_multi_select_text(entry: _ClarifyEntry, text: str) -> Optional[str]:

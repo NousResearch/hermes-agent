@@ -46,6 +46,7 @@ import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
+import { enterPane } from '@/store/fronted-chat'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -104,10 +105,10 @@ import { PaneBody } from './pane-body'
 import { usePanelTitlebar } from './panel-titlebar'
 import { StripTab } from './strip-tab'
 import { useStripTabHandlers } from './strip-tab-handlers'
-import { resolveDisplayedGroupPanes } from './strip-visibility'
+import { resolveDisplayedGroupPanes, tabStripPinnedForZone } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
-import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
+import { useZoneFrameAttrs, useZoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
 
@@ -128,6 +129,7 @@ function ZoneMenu({
   nodeId,
   onMinimize,
   onStripGap,
+  stripPinned = false,
   stripVisible,
   tabMenuPrefix,
   stripless = false,
@@ -156,6 +158,8 @@ function ZoneMenu({
    *  panel serves its ⋮ menu here). When set, a gap press opens exactly these
    *  rows — the header outside the strip opens them too (see TreeGroup). */
   gapMenu?: (kit: MenuKit) => ReactNode
+  /** The strip is this zone's last handle and always shows, so there is no Hide row to offer. */
+  stripPinned?: boolean
   /** Whether the strip is on screen — the Hide/Show row toggles against what
    *  the user can see, not against the stored mode (a zone on auto has none). */
   stripVisible?: boolean
@@ -176,6 +180,7 @@ function ZoneMenu({
   // last place to say how to get it back — the status bar's hide row does the
   // same for the same reason.
   const toggleHint = useKeybindHint('view.toggleTabStrip')
+  const stripRow = !stripless && !stripPinned
 
   // Resolved at render: the menu mounts on open, after the right-click set
   // menuPane — so an uncloseable target hides Close instead of offering a
@@ -202,7 +207,7 @@ function ZoneMenu({
   const hasRows = () => {
     const { closeRows, gap, hideOnly } = plan()
 
-    return !gap || Boolean(gapMenu) || closeRows || hideOnly.length > 0 || !stripless || minimizable || includeAppActions
+    return !gap || Boolean(gapMenu) || closeRows || hideOnly.length > 0 || stripRow || minimizable || includeAppActions
   }
 
   const items = (kit: MenuKit) => {
@@ -271,8 +276,8 @@ function ZoneMenu({
             </>
           )
         })()}
-        {!stripless && <kit.Separator />}
-        {!stripless &&
+        {(stripRow || (minimizable && !stripless)) && <kit.Separator />}
+        {stripRow &&
           renderActionItem(kit, {
             icon: stripVisible ? 'eye-closed' : 'eye',
             key: 'zone-tabstrip',
@@ -419,6 +424,7 @@ function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, por
           }
 
           activateTreePane(node.id, paneId)
+          enterPane(node.id, paneId)
         }}
         portal={concise}
         tabActions={tabActions}
@@ -893,7 +899,7 @@ export function TreeGroup({
   // panes drop out of the header; the active pane falls back to the first
   // shown one (render-side — the tree keeps `active`).
   // Edit mode (in Advanced) forces toggle-hidden panes visible so they can be
-  // rearranged (mirrors tree-split's paneGone) — restores itself on exit.
+  // rearranged (mirrors tree-split's paneGone); such a pane is not remembered as the tab in front.
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
   const { activeId, shown } = resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, revealsHidden })
 
@@ -933,10 +939,10 @@ export function TreeGroup({
     null
 
   useEffect(() => {
-    if (activeId) {
+    if (activeId && !hiddenPanes.has(activeId)) {
       rememberActivePane(memoryKey, activeId)
     }
-  }, [activeId, memoryKey])
+  }, [activeId, hiddenPanes, memoryKey])
 
   // BOUNDED KEEP-ALIVE: the active pane is visible, a small per-zone LRU stays
   // hot-hidden, and older panes park (unmount). This preserves fast tab
@@ -984,8 +990,7 @@ export function TreeGroup({
   // multi-tab strip cannot fit in the collapsed 28px track.
   const verticalCollapse = Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
 
-  // A minimized group IS its header, so it shows one regardless. A conversation bar (Engineer mode's
-  // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
+  // A minimized group IS its header; the Engineer-mode chat bar stays even with the tab strip hidden.
   const stripShown = zoneStripShown({ conversationBar, minimized: node.minimized, stripVisible })
   const headerVisible = isZoneHeaderVisible({ headerLeading, isEmpty, pageHeader, stripShown, verticalCollapse })
   const headerDrag = zoneDragSlot(topEdge, portal, conversationBar, headerVisible, pageHeader, stripShown, compactTabs)
@@ -1023,7 +1028,6 @@ export function TreeGroup({
   const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
 
   const activateTab = (paneId: string) => {
-    noteActiveTreeGroup(node.id)
     clearTabSelection()
 
     if (node.minimized) {
@@ -1031,6 +1035,7 @@ export function TreeGroup({
     }
 
     activateTreePane(node.id, paneId)
+    enterPane(node.id, paneId)
   }
 
   // A pane whose store owns Close keeps the gesture even when the pane itself
@@ -1091,6 +1096,7 @@ export function TreeGroup({
     onMinimize: minimizeZone,
     onStripGap: () => menuHitRef.current.stripGap,
     stripless: zoneStripless(portal, zoneHeader.stripless, paneChrome(active).headerVeto),
+    stripPinned: tabStripPinnedForZone({ active: activeId, isCollapsePane, paneFor, shown }),
     stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
     targetPane
@@ -1100,7 +1106,7 @@ export function TreeGroup({
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
       data-tree-group={node.id}
-      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, minimized: Boolean(node.minimized), portal })}
+      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, minimized: Boolean(node.minimized), portal, shown })}
       // The zone menu opens from the strip, the rail, the edit veil and the
       // body. Only the strip can name a chip, so resolve the target HERE for
       // every one of them — otherwise a right-click off the strip reused the
@@ -1109,7 +1115,7 @@ export function TreeGroup({
       onContextMenuCapture={e => noteMenuHit(e.target)}
       onPointerDownCapture={e => e.pointerType !== 'mouse' && noteMenuHit(e.target)}
       ref={ref}
-      style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
+      style={useZoneFrameStyle({ activeId, minimized: node.minimized, portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
       <WindowControlsDragSpacer overlap={wcOverlap} />
 

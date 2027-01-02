@@ -36,9 +36,15 @@ def _history_file(connection, params) -> Path:
 def _carries_credential(text: str) -> bool:
     """A suggestion is painted beside the caret in every chat of the profile, on whatever screen is
     shared, so a prompt with a credential shape is never one. The shapes are the redactor's: no vault
-    value and no redaction setting decides, and a prompt that only looks like one is left out too."""
+    value and no redaction setting decides. A field that plainly holds none (``password: str``, ``API_KEY=``)
+    does not count; any other prompt that only looks like one is left out too."""
     from agent.redact import redact_credential_shapes
-    return redact_credential_shapes(text, force=True, redact_url_credentials=True, keep_phone_numbers=True) != text
+    from agent.redaction.plain_values import drop_plain_fields
+
+    def masked(value: str) -> bool:
+        return redact_credential_shapes(
+            value, force=True, redact_url_credentials=True, keep_phone_numbers=True) != value
+    return masked(text) and masked(drop_plain_fields(text))
 
 
 def _read(path: Path) -> list[str]:
@@ -56,8 +62,14 @@ def _read(path: Path) -> list[str]:
 
 
 def _ensure_owner_only(path: Path) -> None:
-    """Create the history file owner-only (0600) and tighten an existing broader one (POSIX)."""
+    """Create the history file owner-only (0600) and tighten an existing broader one (POSIX). A home its
+    group shares and closes to everyone else (setgid, the NixOS module's 2770) keeps its modes: other
+    members use this file too. In a 2755 home anyone could read it, so there it is tightened."""
     try:
+        if os.name == 'posix':
+            home = os.stat(path.parent).st_mode
+            if home & stat.S_ISGID and not home & stat.S_IRWXO:
+                return
         os.close(os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
         if os.name == 'posix' and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
             os.chmod(path, 0o600)

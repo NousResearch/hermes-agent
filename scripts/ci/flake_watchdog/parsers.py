@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Sequence
@@ -284,6 +285,8 @@ def parse_artifact_zip_result(
                 if info.is_dir():
                     continue
                 if info.file_size > _MAX_MEMBER_BYTES:
+                    print(f"::warning::run {run_id}: skipping {info.filename}, {info.file_size} bytes unpacked",
+                          file=sys.stderr)
                     failures += 1
                     continue
                 lower = info.filename.lower()
@@ -376,13 +379,17 @@ def load_reports_from_paths(
     for path, run_id in pw_targets:
         try:
             payload = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             failures += 1
             continue
-        if isinstance(payload, dict) and isinstance(payload.get("suites"), list):
-            failures += _playwright_errors(payload)
-            reports_parsed += 1
-            observations.extend(parse_playwright_json(payload, run_id=run_id))
+        if not isinstance(payload, dict) or not isinstance(payload.get("suites"), list):
+            # Every JSON given here is a Playwright report; one without `suites` (even next to a
+            # valid one) is missing telemetry, not a clean shard.
+            failures += 1
+            continue
+        failures += _playwright_errors(payload)
+        reports_parsed += 1
+        observations.extend(parse_playwright_json(payload, run_id=run_id))
 
     for path, run_id in junit_targets:
         try:

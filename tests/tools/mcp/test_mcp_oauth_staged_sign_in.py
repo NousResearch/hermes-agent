@@ -197,6 +197,43 @@ def test_reauth_all_asks_nothing_and_lists_the_servers_still_on_the_previous_sig
     assert HermesTokenStorage("srv", hermes_home=hermes_home.path).has_cached_tokens()
 
 
+@pytest.mark.parametrize("action", ["login", "reauth", "reauth_all"])
+@pytest.mark.parametrize("device", [True, False], ids=["device_file", "browser_file"])
+def test_failed_sign_in_does_not_call_a_declined_one_in_use(hermes_home, servers, monkeypatch, capsys, action, device) -> None:
+    """Its saved server details have to be confirmed first; the text names the login that replaces it."""
+    from hermes_cli.mcp_config import mcp_command
+    from tools.mcp.auth import flows
+
+    assert _cli_sign_in(hermes_home.path, servers[0].url, _open, monkeypatch)
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+    meta = json.loads(storage._meta_path().read_text(encoding="utf-8"))
+    meta.update(hermes_server=None, hermes_served_from=None, token_endpoint="https://api.third.example/token")
+    if device:
+        meta["device_authorization_endpoint"] = "https://api.third.example/device"
+    storage._meta_path().write_text(json.dumps(meta), encoding="utf-8")
+    monkeypatch.setattr(flows, "_announce_authorization_url",
+                        lambda url, *_a, **_k: threading.Thread(target=_refuse, args=(url,)).start())
+    capsys.readouterr()
+    every = action == "reauth_all"
+    assert mcp_command(argparse.Namespace(mcp_action=action.partition("_")[0], name=None if every else "srv",
+                                          flow=None, all=every)) == 1
+    printed = capsys.readouterr().out
+    assert "OAuth authorization failed: access_denied" in printed  # the refusal arrived
+    assert "Your previous sign-in to srv is still saved." in printed
+    assert "still in use" not in printed and "Still using" not in printed
+    assert ("hermes mcp login srv --flow device`" if device else "hermes mcp login srv`") in printed
+    assert storage.has_cached_tokens()
+
+    servers[1].config.serve_metadata, servers[1].config.dcr_status = False, 404  # now Hermes cannot register
+    client = json.loads(storage._client_info_path().read_text(encoding="utf-8"))
+    storage._client_info_path().write_text(json.dumps({**client, "issuer": "https://elsewhere.example"}), encoding="utf-8")
+    assert mcp_command(argparse.Namespace(mcp_action=action.partition("_")[0], name=None if every else "srv",
+                                          flow=None, all=every)) == 1
+    printed = capsys.readouterr().out
+    assert "client registration" in printed and "The next use refreshes it if its server confirms its details." in printed
+    assert ("To replace it, run" in printed) is device  # the same browser login would fail again
+
+
 def test_a_changed_client_id_leaves_no_previous_sign_in_to_offer(hermes_home, servers, monkeypatch, capsys) -> None:
     """The next connection discards tokens of a client the config no longer names, so none is offered."""
     assert _cli_sign_in(hermes_home.path, servers[0].url, _open, monkeypatch)

@@ -26,10 +26,10 @@ class HumanInputRequest:
     outcome: str = ""
 
 
-def _redacted(text: str) -> str:
+def _redacted(text: str, *, is_command: bool = False) -> str:
     try:
         from agent.redact import redact_approval_display
-        return redact_approval_display(text, force=True)
+        return redact_approval_display(text, force=True, is_command=is_command)
     except Exception:
         logger.debug("human-input hook prompt redaction failed", exc_info=True)
         return ""  # never fall back to the raw text
@@ -76,7 +76,7 @@ def human_input_request(kind: str, *, prompt: str = "", session_key: str | None 
                         questions: tuple[ClarifyQuestion, ...] = (), **extra):
     """Fire the request hook, run the block (the human wait), then fire the resolved hook.
     An exception escaping the block, or a block that never sets ``outcome``, resolves as ``error``."""
-    payload = {"kind": kind, "request_id": uuid.uuid4().hex, **_identity(), "prompt": _redacted(prompt), **extra}
+    payload = {"kind": kind, "request_id": uuid.uuid4().hex, **_identity(), "prompt": _redacted(prompt, is_command=kind == "sudo"), **extra}
     if questions:
         payload["questions"] = [question.view() for question in questions]
     if session_key is not None:

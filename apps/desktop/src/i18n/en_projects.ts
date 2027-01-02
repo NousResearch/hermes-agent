@@ -66,6 +66,11 @@ export const enProjects: Translations['sidebar']['projects'] = {
   lowDiskRepo: 'Repository',
   lowDiskCreateAnyway: 'Create anyway',
   lowDiskCreating: 'Creating…',
+  gitInitTitle: 'Initialize Git in this folder?',
+  gitInitBody:
+    'This folder isn\'t a Git repository yet. Hermes can initialize one here with an empty first commit so it can create the worktree. Your files stay as they are and are not committed. The new worktree will start empty: it will not contain the files that are in this folder now.',
+  gitInitFolder: 'Folder',
+  gitInitConfirm: 'Initialize Git',
   worktreeProjectLabel: 'Project',
   worktreeProjectPlaceholder: 'Search projects…',
   worktreeProjectNone: 'No projects with a folder',

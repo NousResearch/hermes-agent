@@ -825,7 +825,13 @@ def test_sequential_keyboard_interrupt_emits_results_for_all_calls():
     turn is left without matching tool results (a message-role alternation
     violation that malforms the next provider request). Mirrors the
     cooperative-interrupt and concurrent paths, which already do this.
+
+    The interrupted call had already dispatched, so its result must record an
+    unknown effect (it may have changed something, as its cancelled hook's
+    in-flight phase says) instead of the never-ran skip a later repeat trusts.
     """
+    from session_rules.tool_outcomes import is_unfinished_tool_result
+
     agent = _make_agent()
     tool_calls = [
         _mock_tool_call(name="web_search", call_id="c1"),
@@ -854,8 +860,68 @@ def test_sequential_keyboard_interrupt_emits_results_for_all_calls():
     # Every call_id has a matching tool result — alternation preserved.
     tool_results = [m for m in messages if m.get("role") == "tool"]
     assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2", "c3"]
-    # The results are marked as cancelled, not fabricated successes.
-    assert all("cancelled" in m["content"].lower() for m in tool_results)
+    # c1 was already running when the interrupt landed: its side effect is unknown, so it is stored as
+    # unfinished (never as a skip the model may safely repeat). c2/c3 never started.
+    assert [m["effect_disposition"] for m in tool_results] == ["unknown", "none", "none"]
+    assert "already running, so its effects are unknown" in tool_results[0]["content"]
+    assert is_unfinished_tool_result(tool_results[0])
+    for not_started in tool_results[1:]:
+        assert "was skipped" in not_started["content"]
+        assert "effects are unknown" not in not_started["content"]
+    # The batch's rows went durable in one write before the interrupt propagated out of it.
+    agent._flush_messages_to_session_db.assert_called_once_with(messages)
+
+
+@pytest.mark.parametrize("writes", [1, 2], ids=["next-approval-run", "next-segment"])
+def test_keyboard_interrupt_records_unstarted_writes_across_batch_boundaries(writes):
+    """A hard interrupt in one call block must still account for the blocks it never reaches.
+
+    ``terminal`` runs alone — its own approval run, and its own sequential segment — so the
+    ``write_file`` calls queued behind it are dispatched by a frame the KeyboardInterrupt never
+    returns to. Each still needs its own "never started" result, or the assistant tool-call turn
+    is left without matching tool results (role-alternation violation on the next request).
+    """
+    agent = _make_agent()
+    tool_calls = [
+        _mock_tool_call(name="terminal", arguments=json.dumps({"command": "echo hi"}), call_id="t1"),
+        *[
+            _mock_tool_call(
+                name="write_file", arguments=json.dumps({"path": f"/tmp/w{i}.txt", "content": "x"}),
+                call_id=f"w{i}",
+            )
+            for i in range(writes)
+        ],
+    ]
+    messages: list = []
+    assistant_message = SimpleNamespace(content="", tool_calls=tool_calls)
+
+    def _interrupt_dispatch(function_name, function_args, effective_task_id, **kwargs):
+        raise KeyboardInterrupt()
+
+    agent._flush_messages_to_session_db = MagicMock()
+
+    with (
+        patch("tools.calls.handle_function_call", side_effect=_interrupt_dispatch),
+        patch(
+            "agent.tool_executor.maybe_persist_tool_result",
+            side_effect=lambda **kwargs: kwargs["content"],
+        ),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        if writes == 1:  # terminal_approval_runs puts the write after the terminal's own run
+            agent._execute_tool_calls_sequential(assistant_message, messages, "task-1")
+        else:  # the writes are a later segment, which the raising segment never hands over to
+            execute_tool_calls_segmented(
+                agent, assistant_message, messages, "task-1",
+                segments=[("sequential", tool_calls[:1]), ("sequential", tool_calls[1:])],
+            )
+
+    tool_results = [m for m in messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_results] == ["t1"] + [f"w{i}" for i in range(writes)]
+    assert [m["effect_disposition"] for m in tool_results] == ["unknown"] + ["none"] * writes
+    assert "already running, so its effects are unknown" in tool_results[0]["content"]
+    assert all("was skipped" in m["content"] for m in tool_results[1:])
+    agent._flush_messages_to_session_db.assert_called_once_with(messages)
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
@@ -1544,8 +1610,26 @@ def test_lost_ack_on_a_supplied_turn_uid_still_owns_the_prompt(tmp_path, monkeyp
     assert rows[0]["message_uid"] == "wire-turn-1"
 
 
+def test_a_restaged_withdrawn_cli_prompt_keeps_its_issued_uid():
+    """A prompt whose row was withdrawn is staged again from the same dict: the turn still owns the uid its
+    first staging issued, so the retry does not write the prompt a second time."""
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    _attach_real_session_db(agent, Path(tempfile.mkdtemp(prefix="hermes-restage-")) / "state.db", "restaged-prompt")
+    agent._pending_cli_user_message = {"role": "user", "content": "read"}
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    assert agent._issued_turn_user_uid == (agent.session_id, user["message_uid"])
+    # The refused-input withdrawal deactivates the row and hands the same staged dict back.
+    agent._pending_cli_user_message = user
+    again, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    assert again is user
+    assert agent._issued_turn_user_uid == (agent.session_id, user["message_uid"])
+
+
 @pytest.mark.parametrize("extend_retry", [False, True])
-def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypatch, extend_retry):
+@pytest.mark.parametrize("supplied_request_uid", [False, True])
+def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypatch, extend_retry, supplied_request_uid):
     agent = _make_agent()
     sid = "late-result"
     db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
@@ -1557,6 +1641,8 @@ def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypa
 
     call = {"id": "a", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
     request: dict = {"role": "assistant", "content": None, "tool_calls": [call, dict(call, id="b")]}
+    if supplied_request_uid:
+        request["message_uid"] = "req" * 11
     messages = [request, make_tool_result_message("read_file", "first", "a")]
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
@@ -1740,18 +1826,29 @@ def test_restore_that_moves_a_checkpoint_appends_both_edits(tmp_path, writer):
     assert _saved_checkpoints(tmp_path / "state.db", sid) == ["A"]
 
 
-def test_tool_batch_does_not_reserve_only_part_of_a_caller_identified_exchange(tmp_path, monkeypatch):
+def test_tool_batch_keeps_a_caller_identified_exchange_single_on_retry(tmp_path, monkeypatch):
+    """A batch whose user row carries a caller-supplied uid still reserves what it writes: a retry after a
+    committed-but-unacknowledged write keeps one copy of the exchange, never a second request."""
     from agent.turn_context import _stage_turn_user_message
 
     agent = _make_agent()
     db = _attach_real_session_db(agent, tmp_path / "state.db", "caller-id")
     agent._pending_cli_user_message = {"role": "user", "content": "read", "message_uid": "external"}
     user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
-    result = make_tool_result_message("read_file", "ok", "call")
-    monkeypatch.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
-    assert agent._flush_messages_to_session_db([user, result]) is False
+    messages = [user, make_tool_result_message("read_file", "ok", "call")]
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
     assert user["message_uid"] == "external"
-    assert "message_uid" not in result
+    assert agent._flush_messages_to_session_db(messages)
+    assert [(row["role"], row["content"]) for row in transcript_rows(db, "caller-id")] == [
+        ("user", "read"), ("tool", "ok")]
 
 
 def test_flush_atomic_mixed_repair_and_append_rollback_on_failure(tmp_path, monkeypatch):

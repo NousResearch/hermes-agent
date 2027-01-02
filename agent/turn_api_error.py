@@ -20,16 +20,18 @@ from agent.codex_persistent_turn import (
     PERSISTENT_REJECTED, leave_refused_persistent, refused_persistent_result, refused_request_status,
 )
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.route_verdicts import count_failed_route_attempt, route_visit
+from agent.stream_single_writer import carry_shown_text
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
 from agent.turn_interrupt_exit import end_turn_on_interrupt, interruptible_backoff_sleep, is_interrupt_requested
 from agent.turn_recovery import (
-    compute_error_backoff, free_tier_cooldown_ends_turn,
+    _pool_error_context, compute_error_backoff, free_tier_cooldown_ends_turn,
     log_api_error_attempt,
-    max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
-    recover_before_classification, route_classified_error, settle_delivered_partial,
+    max_retries_exhausted_result, nonretryable_client_error_result, record_answer_text,
+    recover_after_classification, recover_before_classification, route_classified_error, settle_delivered_partial,
 )
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -63,12 +65,14 @@ def handle_api_error(
     compression_attempts: Any, max_compression_attempts: Any, api_call_count: Any,
     api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
+    turn_compaction_guard: Any = None,
 ) -> ApiErrorVerdict:
     """Recover from ``api_error`` in the original order. Every fallback activation must leave
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
     preflight re-runs against the fallback's context window (#84733)."""
     _provider_overflow_recovery_pending = False
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
+    carry_shown_text(agent)  # the retry starts the reply over
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ApiErrorVerdict:
         if action == "return" and isinstance(result, dict) and result.get("failed"):
@@ -160,6 +164,8 @@ def handle_api_error(
         classified.retryable, classified.should_compress,
         classified.should_rotate_credential, classified.should_fallback,
     )
+    if (classified.error_context or {}).get("model_credits"):
+        error_context = _pool_error_context(agent, classified, error_context)  # its reset also times the fallback
     # The provider's own words for the switch notice, should this error end in a fallback.
     summarize = getattr(agent, "_summarize_api_error", None)
     from agent.fallback_notice import record_fallback_trigger
@@ -202,6 +208,17 @@ def handle_api_error(
         )
         return _verdict("break") if stopped is None else _verdict("return", stopped)
 
+    # Every fallback on a connection failure starts here or later (the eager one after two attempts):
+    # a machine that is itself offline cannot reach the backup either, so wait for the network first.
+    if retry_count >= min(2, max_retries) and agent._has_pending_fallback():
+        from agent.turn_recovery_autorecover import wait_for_network
+        held = wait_for_network(
+            agent, api_error, classified, _retry, messages=messages,
+            conversation_history=conversation_history, api_call_count=api_call_count, before_fallback=True)
+        if held is not None:
+            retry_count = 0 if held["action"] == "continue" else retry_count
+            return _verdict(held["action"], held.get("result"))
+
     _ce = route_classified_error(
         agent, api_error, classified, _retry, error_msg=error_msg, error_context=error_context,
         recovered_with_pool=recovered_with_pool, base_url=_base, model=_model, messages=messages,
@@ -233,7 +250,7 @@ def handle_api_error(
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         approx_tokens=approx_tokens, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts, api_call_count=api_call_count,
-        effective_task_id=effective_task_id,
+        effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,
     )
     messages = _ov.messages
     active_system_prompt = _ov.active_system_prompt
@@ -334,7 +351,7 @@ def settle_unrecovered_error(
     terminal result), max-retries exhaustion (primary transport recovery -> fallback -> terminal
     result), else the interruptible error backoff. ``FailoverReason.billing`` (402) is deliberately
     treated as non-retryable (#31273)."""
-    from agent.conversation_loop import _arm_fallback_restart, _credential_refresh_profile
+    from agent.conversation_loop import _credential_refresh_profile
     from agent.provider_route_hooks import ask_on_error_path
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> UnrecoveredErrorVerdict:
@@ -363,7 +380,8 @@ def settle_unrecovered_error(
         classified.reason == FailoverReason.reasoning_mandatory
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
-    _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    _err_ctx = getattr(classified, "error_context", None) or {}
+    _hook_declines_fallback = bool(_err_ctx.get("hook_declines_fallback"))
     is_client_error = (
         is_local_validation_error
         or shrink_spent
@@ -371,7 +389,7 @@ def settle_unrecovered_error(
         or (
             not classified.retryable
             and not classified.should_compress
-            and (classified.reason not in RETRYABLE_CLIENT_REASONS or _hook_declines_fallback)
+            and (classified.reason not in RETRYABLE_CLIENT_REASONS or _hook_declines_fallback or _err_ctx.get("model_credits"))
         )
     ) and not is_context_length_error
 
@@ -413,20 +431,22 @@ def settle_unrecovered_error(
                 _label = _NONRETRYABLE_LABELS.get(classified.reason, f"Non-retryable error (HTTP {status_code})")
                 agent._buffer_diagnostic_status(f"⚠️ {_label} — trying fallback...")
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            if (_switched := activate_fallback_transition(
+                    agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+                    reason=classified.reason, reset_at=reset_at)) is not None:
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                _arm_fallback_restart(agent, _retry)
-                retry_count = compression_attempts = 0
+                retry_count, compression_attempts = _switched.restart_counters
                 return _verdict("break")
         # Terminal from here: collapse the continuation trail once, before the persist.
+        carry_shown_text(agent, restore=True)
         _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
-        return _verdict("return", nonretryable_client_error_result(
+        return _verdict("return", record_answer_text(agent, nonretryable_client_error_result(
             agent, api_error, classified, status_code=status_code, api_kwargs=api_kwargs,
             api_messages=api_messages, messages=messages, conversation_history=conversation_history,
             api_call_count=api_call_count, approx_tokens=approx_tokens, provider=_provider,
             base_url=_base, model=_model, delivered=_delivered, current_turn_user_idx=current_turn_user_idx,
-        ))
+        ), _delivered))
 
     # An attended session on the free model does not sit through a long cooldown: end the attempt
     # cycle now (fallback, else the reset time and the ways forward); the copy counts attempts made.
@@ -447,11 +467,12 @@ def settle_unrecovered_error(
             if agent._has_pending_fallback():
                 agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...")
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            if (_switched := activate_fallback_transition(
+                    agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+                    reason=classified.reason, reset_at=reset_at)) is not None:
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                _arm_fallback_restart(agent, _retry)
-                retry_count = compression_attempts = 0
+                retry_count, compression_attempts = _switched.restart_counters
                 return _verdict("break")
         if defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):
             retry_count = 0
@@ -467,14 +488,15 @@ def settle_unrecovered_error(
             if _ladder["action"] == "continue":
                 retry_count = 0
             return _verdict(_ladder["action"], _ladder.get("result"))
+        carry_shown_text(agent, restore=True)
         _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
-        return _verdict("return", max_retries_exhausted_result(
+        return _verdict("return", record_answer_text(agent, max_retries_exhausted_result(
             agent, api_error, classified, attempts=attempts_made, is_rate_limited=is_rate_limited,
             error_msg=error_msg, api_kwargs=api_kwargs, api_messages=api_messages,
             messages=messages, conversation_history=conversation_history,
             api_call_count=api_call_count, approx_tokens=approx_tokens, provider=_provider,
             base_url=_base, model=_model, delivered=_delivered,
-        ))
+        ), _delivered))
 
     wait_time = compute_error_backoff(
         agent, api_error, retry_count=retry_count, max_retries=max_retries,

@@ -76,6 +76,31 @@ describe('MarkdownPreview', () => {
     vi.unstubAllGlobals()
   })
 
+  it('shows leading YAML frontmatter as metadata rows, not a rule and a paragraph', () => {
+    const { container } = render(
+      <MarkdownPreview text={'---\ntitle: Trip notes\ntags:\n  - travel\n  - food\n---\n\n# Day one\n\nBody.'} />
+    )
+
+    const block = container.querySelector('[data-preview-frontmatter]')
+    expect(block?.textContent).toContain('Trip notes')
+    expect(block?.textContent).toContain('- travel\n- food')
+    expect(container.querySelector('hr')).toBeNull()
+    // Its line in the file, block included: Edit opens there.
+    expect(screen.getByRole('heading', { name: 'Day one' }).dataset.sourceLine).toBe('8')
+    expect(screen.queryByText(/title: Trip notes/)).toBeNull()
+  })
+
+  it.each([
+    ['a line that is no field', '---\nJust a thought\nstatus: draft\n---\n\n# Note', 'Just a thought'],
+    ['a longer rule instead of a closing fence', '---\nstatus: draft\n----\n\n# Note', 'status: draft']
+  ])('leaves the note as written when the block has %s', (_name, text, kept) => {
+    const { container } = render(<MarkdownPreview text={text} />)
+
+    expect(container.querySelector('[data-preview-frontmatter]')).toBeNull()
+    expect(container.textContent).toContain(kept)
+    expect(screen.getByRole('heading', { name: 'Note' })).toBeTruthy()
+  })
+
   it('renders block and inline math through KaTeX', () => {
     // Nothing to wait for: every equation counts as in view.
     vi.stubGlobal('IntersectionObserver', undefined)

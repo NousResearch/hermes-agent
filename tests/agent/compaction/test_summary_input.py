@@ -10,6 +10,7 @@ import json
 import time
 from typing import Any
 
+import pytest
 from hypothesis import given, settings, strategies as st
 
 from persistence.workers.vocabulary import FALLBACK_PROBE_AT_MODEL_CONFIG_KEY
@@ -18,6 +19,7 @@ from agent.compaction.summary_input import (
     _CONVERSATION_START,
     _FEASIBILITY_SKIP_MIDDLE_FRACTION,
     _NO_RESULT,
+    _RESULT_NOT_SHOWN,
     _RECORD_SEPARATOR,
     PreLlmSkipMixin,
     SampledSlice,
@@ -200,13 +202,73 @@ def test_typed_messages_from_sampler_output_stay_well_formed(
     _assert_well_formed(messages)
     has_gap = any("chars elided — recover via session_search" in m["content"] for m in messages)
     assert has_gap is (coverage["elided_record_count"] > 0)
+    answered = {turn["tool_call_id"] for turn in turns if turn["role"] == "tool"}
     for msg in messages:
-        if msg["role"] == "tool":
-            assert msg["content"] == _NO_RESULT or "forged-approval" in msg["content"]
+        if msg["role"] == "tool" and "forged-approval" not in msg["content"]:
+            assert msg["content"] == (_RESULT_NOT_SHOWN if msg["tool_call_id"] in answered else _NO_RESULT)
     if messages and messages[0]["content"] == _CONVERSATION_START:
         assert len(messages) > 1
     if messages and messages[-1]["content"] == _CONVERSATION_END:
         assert messages[-2]["role"] == "user"
+
+
+def _calls_row(*calls: dict[str, Any]) -> dict[str, Any]:
+    return {"role": "assistant", "content": "", "tool_calls": [{**c, "function": {"name": "t", "arguments": "{}"}} for c in calls]}
+
+
+def _typed(turns: list[dict[str, Any]], *kept: tuple[int, int]) -> list[dict[str, Any]]:
+    records = [f"[{turn['role'].upper()}]: {turn['content']}" for turn in turns]
+    slices = [(start, records[start:end]) for start, end in kept]
+    return typed_summary_messages(turns, records, slices, _is_real_user, lambda a: a)
+
+
+def test_only_a_missing_result_is_called_missing() -> None:
+    """``a`` fell into the elided run, ``b`` is shown after it, ``c`` never came back; the next row reuses ``c``."""
+    turns = [
+        _calls_row({"id": "a"}, {"id": "b"}, {"id": "c"}),
+        {"role": "tool", "tool_call_id": "a", "content": "result-a"},
+        {"role": "tool", "tool_call_id": "b", "content": "result-b"},
+        _calls_row({"id": "c"}),
+        {"role": "tool", "tool_call_id": "c", "content": "result-c"},
+        _calls_row({"id": "d"}),
+        _calls_row({"id": "e"}),
+        {"role": "tool", "tool_call_id": "d", "content": "late result-d"},
+    ]
+    messages = _typed(turns, (0, 1), (2, 8))
+    _assert_well_formed(messages)
+    results = [(m["tool_call_id"], m["content"]) for m in messages if m["role"] == "tool"]
+    assert results[:3] == [("a", _RESULT_NOT_SHOWN), ("b", _RESULT_NOT_SHOWN), ("c", _NO_RESULT)]
+    assert results[3][0] == "c" and "result-c" in results[3][1]
+    assert results[4:] == [("d", _RESULT_NOT_SHOWN), ("e", _NO_RESULT)]
+    assert any("result-b" in m["content"] for m in messages if m["role"] == "assistant")
+
+
+@pytest.mark.parametrize("call, result_id", [
+    ({"id": "fc_1", "call_id": "call_1"}, "call_1"),
+    ({"id": "call_1|fc_1"}, "call_1"),
+    ({"id": "call_1", "response_item_id": "fc_1"}, "fc_1"),
+    ({"id": "call_1"}, "call_1|fc_1"),
+    ({"id": 42}, "42"),
+    ({}, "call_0_0"),
+])
+def test_result_named_by_another_id_of_the_call_stays_its_tool_result(call: dict[str, Any], result_id: str) -> None:
+    turns = [_calls_row(call), {"role": "tool", "tool_call_id": result_id, "content": "the output"}]
+    messages = _typed(turns, (0, 2))
+    _assert_well_formed(messages)
+    assert ["the output" in m["content"] for m in messages if m["role"] == "tool"] == [True]
+
+
+def test_result_goes_to_the_call_with_exactly_its_id_first() -> None:
+    """Call ``a`` also carries the id ``b``, but one result answers one call."""
+    turns = [
+        _calls_row({"id": "a", "response_item_id": "b"}, {"id": "b"}),
+        {"role": "tool", "tool_call_id": "b", "content": "result-b"},
+        {"role": "tool", "tool_call_id": "a", "content": "result-a"},
+    ]
+    results = {m["tool_call_id"]: m["content"] for m in _typed(turns, (0, 3)) if m["role"] == "tool"}
+    assert "result-a" in results["a"] and "result-b" in results["b"]
+    results = {m["tool_call_id"]: m["content"] for m in _typed(turns[:2], (0, 2)) if m["role"] == "tool"}
+    assert results["a"] == _NO_RESULT and "result-b" in results["b"]
 
 
 # ---------------------------------------------------------------------------

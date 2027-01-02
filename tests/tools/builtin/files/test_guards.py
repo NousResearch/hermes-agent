@@ -420,6 +420,44 @@ def test_write_file_on_a_directory_names_it_and_leaves_it_untouched(tmp_path, mo
     assert list(adir.iterdir()) == []
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_a_read_only_file_is_refused_and_a_hard_link_is_still_replaced(tmp_path, monkeypatch, native):
+    """The rename needs only the directory's permission, so it replaced files the user had locked."""
+    if os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    locked, name, other = tmp_path / "locked.txt", tmp_path / "name.txt", tmp_path / "other.txt"
+    for path in (locked, name):
+        path.write_text("old\n", encoding="utf-8")
+    locked.chmod(0o444)
+    os.link(name, other)
+    assert "Permission denied" in (ops.write_file(str(locked), "new\n").error or "")
+    assert locked.read_text(encoding="utf-8") == "old\n"
+    assert ops.write_file(str(name), "new\n").error is None  # only this name: the other keeps its text
+    assert (name.read_text(encoding="utf-8"), other.read_text(encoding="utf-8")) == ("new\n", "old\n")
+    assert sorted(p.name for p in tmp_path.iterdir() if ".hermes-tmp" in p.name) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("move", ["", "*** Move File: locked.txt -> moved.txt\n"], ids=["update", "move-then-update"])
+def test_a_patch_reaching_a_read_only_file_changes_nothing(tmp_path, monkeypatch, move):
+    if os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    for name in ("open.txt", "locked.txt"):
+        (tmp_path / name).write_text("old\n", encoding="utf-8")
+    (tmp_path / "locked.txt").chmod(0o444)
+    last = "moved.txt" if move else "locked.txt"
+    result = ops.patch_v4a(f"*** Begin Patch\n*** Update File: open.txt\n@@\n-old\n+new\n{move}"
+                           f"*** Update File: {last}\n@@\n-old\n+new\n*** End Patch")
+    assert "no files were modified" in result.error and "read-only" in result.error
+    assert {p.name: p.read_text(encoding="utf-8") for p in tmp_path.glob("*.txt")} == {
+        "open.txt": "old\n", "locked.txt": "old\n"}
+
+
 def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))

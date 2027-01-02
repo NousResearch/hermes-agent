@@ -74,7 +74,7 @@ import { hydrateDurableGroupChatRoom } from './group-chat-record'
 import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES, botsText } from './i18n'
-import { displayName } from './labels'
+import { displayName, heldOrRowTitle } from './labels'
 import { buildOfferMentionTags, isRemoteMention, ownMentionForms } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
@@ -955,9 +955,7 @@ export default {
           const lines = mentionedBots.map(bot => {
             const handle = botHandle(bot.name, bot)
 
-            const title = String(
-              botRosterMeta(bot, $botMeta.get())?.title || bot.ui_meta?.['hermes-bots']?.title || bot.title || ''
-            ).trim()
+            const title = heldOrRowTitle(bot, botRosterMeta(bot, $botMeta.get()))
 
             // message_agent only resolves canonical identities: the relay
             // matches a roster row's handle/profile (± @connection-id), the

@@ -323,9 +323,8 @@ class TestContinuousLoopSimulation:
         monkeypatch.setattr(
             voice,
             "transcribe_recording",
-            lambda _p: {"success": True, "transcript": "hello world"},
+            lambda _p, **_kw: {"success": True, "transcript": "hello world"},
         )
-        monkeypatch.setattr(voice, "is_whisper_hallucination", lambda _t: False)
 
         transcripts = []
         statuses = []
@@ -362,9 +361,8 @@ class TestContinuousLoopSimulation:
         monkeypatch.setattr(
             voice,
             "transcribe_recording",
-            lambda _p: {"success": True, "transcript": ""},
+            lambda _p, **_kw: {"success": True, "transcript": ""},
         )
-        monkeypatch.setattr(voice, "is_whisper_hallucination", lambda _t: False)
 
         transcripts = []
         silent_limit_fired = []
@@ -391,9 +389,8 @@ class TestContinuousLoopSimulation:
         monkeypatch.setattr(
             voice,
             "transcribe_recording",
-            lambda _p: {"success": True, "transcript": ""},
+            lambda _p, **_kw: {"success": True, "transcript": ""},
         )
-        monkeypatch.setattr(voice, "is_whisper_hallucination", lambda _t: False)
         # Keep the TTS-wait re-arm path from blocking: _tts_playing cleared
         # means "playing"; use a tiny wait timeout via a fake event-like shim.
         monkeypatch.setattr(voice, "_voice_busy_probe", None)

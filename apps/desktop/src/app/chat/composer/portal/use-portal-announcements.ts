@@ -4,7 +4,7 @@ import { useI18n } from '@/i18n'
 import { pathLeaf } from '@/lib/display-path'
 import type { ComposerAttachment } from '@/store/composer'
 
-import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import type { ConversationStatus } from '../hooks/voice-conversation-status'
 import type { VoiceStatus } from '../types'
 
 interface PortalAnnouncementsOptions {
@@ -98,7 +98,7 @@ export function usePortalAnnouncements({
 
     if (conversationActive && wasActive) {
       if (conversationMuted && !wasMuted) {
-        announce(c.hermesMuted(agentName))
+        announce(c.micMuted)
       }
 
       if (!conversationMuted && wasMuted) {

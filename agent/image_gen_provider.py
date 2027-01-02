@@ -84,9 +84,14 @@ _GENERATED_IMAGE_KIND = f"{provider_media.GENERATED_SUBDIR}/images"
 _MAX_INLINE_IMAGE_BYTES = 100 * 1024 * 1024
 
 
-def save_b64_image(b64_data: str, *, prefix: str = "image", extension: str = "png") -> Path:
-    """Decode base64 image data into ``$HERMES_HOME/cache/generated/images/``; return the path.
+def save_b64_image(b64_data: str, *, prefix: str = "image", extension: Optional[str] = None) -> Path:
+    """Decode base64 image data into ``$HERMES_HOME/cache/generated/images/``; return the path. Without an
+    *extension* the file is named by what its bytes are (xAI answers in JPEG), ``png`` when unrecognised.
     Raises ``ValueError`` when the data is empty or decodes to more than 100 MB."""
+    if extension is None:
+        from agent.image_routing import _sniff_mime_from_base64
+        fits = len(b64_data) * 3 // 4 <= _MAX_INLINE_IMAGE_BYTES + 2  # an oversize body is refused below, undecoded
+        extension = _URL_IMAGE_CONTENT_TYPES.get((_sniff_mime_from_base64(b64_data) if fits else None) or "", "png")
     return provider_media.save_b64(_GENERATED_IMAGE_KIND, b64_data, prefix=prefix, extension=extension,
                                    max_bytes=_MAX_INLINE_IMAGE_BYTES, label="Image")
 

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
@@ -9,6 +10,7 @@ import { setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessions } from '@/store/session'
 import { makeCwdSession } from '@/test/session-info'
+import type { SessionInfo } from '@/types/hermes'
 
 import { SimplifiedSessionList } from './simplified-session-list'
 
@@ -16,8 +18,16 @@ import { SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
 
-function mountTrigger(dir: 'ltr' | 'rtl' = 'ltr') {
-  const session = makeCwdSession('/www/app', { connection_id: 'local', id: 'beside', profile: 'default', title: 'Beside' })
+type OnUpdate = ComponentProps<typeof SimplifiedSessionList>['onUpdate']
+
+function mountTrigger(dir: 'ltr' | 'rtl' = 'ltr', extra: Partial<SessionInfo> = {}, onUpdate: OnUpdate = noop) {
+  const session = makeCwdSession('/www/app', {
+    connection_id: 'local',
+    id: 'beside',
+    profile: 'default',
+    title: 'Beside',
+    ...extra
+  })
 
   $sessions.set([session])
 
@@ -33,7 +43,7 @@ function mountTrigger(dir: 'ltr' | 'rtl' = 'ltr') {
               onBranchSession={noop}
               onDeleteSession={noop}
               onResumeSession={noop}
-              onUpdate={noop}
+              onUpdate={onUpdate}
               pinnedIds={new Set()}
               sessions={[session]}
             />
@@ -71,6 +81,16 @@ afterEach(() => {
 })
 
 describe("a chat's … menu", () => {
+  // Pinned never lists archived chats, so the pinned set the row is handed cannot name this one (#169899).
+  it('offers Unpin on a chat that is both archived and pinned', () => {
+    const onUpdate = vi.fn<OnUpdate>()
+
+    openRowMenu(mountTrigger('ltr', { archived: true, pinned: true }, onUpdate), 'pointer')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
+
+    expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ id: 'beside' }), 'pinned', false)
+  })
+
   it.each(['pointer', 'keyboard'] as const)('opens to the right, top-aligned, from the %s', by => {
     expect(openRowMenu(mountTrigger(), by)).toEqual(['right', 'start'])
   })

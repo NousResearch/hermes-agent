@@ -1,3 +1,4 @@
+import { inPinnedOrder } from '@/store/pinned-order'
 import type { SessionInfo } from '@/types/hermes'
 
 /**
@@ -61,7 +62,8 @@ export function resolvePinnedSessions(
   pinnedSessionIds: readonly string[],
   sessionByAnyId: Map<string, SessionInfo>,
   allSessions: readonly SessionInfo[],
-  unconfirmedPinWrites: ReadonlySet<string>
+  unconfirmedPinWrites: ReadonlySet<string>,
+  order: readonly string[] = []
 ): SessionInfo[] {
   const seen = new Set<string>()
   const out: SessionInfo[] = []
@@ -93,5 +95,5 @@ export function resolvePinnedSessions(
     out.push(session)
   }
 
-  return out
+  return inPinnedOrder(out, order)
 }

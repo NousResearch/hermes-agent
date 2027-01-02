@@ -19,6 +19,9 @@ export interface FindVirtualSource {
   /** Scroll `row` into view and commit the window synchronously, so the row's
    *  DOM exists when this returns. */
   revealRow: (row: number) => void
+  /** Row showing `line` of the file (or the last one before it, else -1), for views where rows are not lines:
+   *  a diff also has removed ones. */
+  rowOfLine?: (line: number) => number
 }
 
 export interface FoundVirtualSource {

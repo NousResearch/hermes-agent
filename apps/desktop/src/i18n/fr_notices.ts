@@ -10,7 +10,7 @@ export const frNotices = {
   },
   previewDraft: {
     discardTitle: 'Abandonner les modifications non enregistrées ?',
-    discardBody: label => `${label} contient des modifications non enregistrées. Fermer l'onglet les supprime.`,
+    discardBody: label => `${label} contient des modifications non enregistrées. Si vous les abandonnez, elles seront perdues.`,
     discardConfirm: 'Abandonner les modifications'
   },
   butterbar: {

@@ -8,14 +8,17 @@ export const BOTS_TILE_BUCKET = '__bots_workspace__'
  *  cannot, so a tab with no recorded owner carries that scope as `openedIn`. */
 export const WINDOW_TILE_BUCKET = '__window__'
 
-type TileBuckets = Record<string, StoredTile[]>
+export type TileBuckets = Record<string, StoredTile[]>
+
+/** What storage keeps for a tab set: nothing at all when no tab is open. */
+export const savedTiles = (buckets: TileBuckets) => (Object.keys(buckets).length === 0 ? null : buckets)
 
 /** Note where an ownerless tab was opened, before it leaves the bucket whose key said so. */
 export const stampOpenedIn = <T extends StoredTile>(tile: T, scope: string): T =>
   tile.ownerRoute || tile.openedIn ? tile : { ...tile, openedIn: scope }
 
 /** The per-backend bucket a tab belongs to: its exact owner's, else the one it was opened in. */
-export function tileHome(tile: SessionTile): string | undefined {
+export function tileHome(tile: StoredTile): string | undefined {
   return tile.ownerRoute
     ? backendScopeKey(tile.ownerRoute.connectionId, normalizeProfileKey(tile.ownerRoute.profile))
     : tile.openedIn

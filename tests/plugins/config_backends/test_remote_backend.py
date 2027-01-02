@@ -1852,7 +1852,7 @@ def test_custom_endpoint_make_default_refuses_when_its_provider_entry_is_locked(
     if schedule == "locked":
         plane.upper_locks = lock
     monkeypatch.setattr(config_env, "_record_custom_endpoint_setup", lambda home: None)
-    monkeypatch.setattr(config_env, "_validated_main_model_selection", lambda cfg, provider, model, base_url: ModelSwitchResult(
+    monkeypatch.setattr(config_env, "_validated_main_model_selection", lambda cfg, provider, model, base_url, **_kw: ModelSwitchResult(
         success=True, new_model=model, target_provider=provider, provider_changed=True, base_url=base_url,
         api_mode="chat_completions", is_global=True))
     if schedule != "locked":

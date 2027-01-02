@@ -399,7 +399,7 @@ over SSH and calls its HTTP API through a forwarded port. `--probe` prints
 one JSON line (`protocol`, the ticket `purposes` it mints, `windows_service_session`) and touches
 no gateway. `--serve` prints a hello line with the running gateway's endpoint, then answers each
 stdin line `{"id": ..., "purpose": "native-http"}` with one stdout line holding a single-use
-ticket, until stdin closes. A line may add `"profile": "<name>"` for another agent the same
+ticket, until stdin closes or no request came for 10 minutes. A line may add `"profile": "<name>"` for another agent the same
 gateway serves. `{"id": ..., "purpose": "interactive"}` gets the WebSocket's ticket for a socket
 that reaches every agent the gateway serves. It never starts a gateway, and tickets go to stdout only, never to a log. The line
 protocol and the client rules:
@@ -1395,7 +1395,7 @@ View, tail, and filter Hermes log files. All logs are stored in `~/.hermes/logs/
 | `gateway` | `gateway.log` | Messaging gateway activity — platform connections, message dispatch, webhook events |
 | `gui` | `gui.log` | Dashboard / TUI-gateway / PTY-bridge / websocket events |
 | `desktop` | `desktop.log` | Electron desktop app — boot, backend spawn output, and recent Python tracebacks |
-| `mcp` | `mcp-stderr.log` | stderr of every stdio MCP server, one `starting MCP server` banner per launch |
+| `mcp` | `mcp-stderr.log` | stderr of every stdio MCP server, credentials masked as in `agent.log`, one `starting MCP server` banner per launch |
 | `update` | `update.log` | Full stdout/stderr mirror of `hermes update` runs (append-only) — the root cause of update/dependency failures |
 | `handoff` | `desktop-update-handoff.log` | Desktop-driven update hand-off stages, including the Desktop rebuild retry output |
 
@@ -1862,7 +1862,7 @@ Unified plugin management — general plugins, memory providers, and context eng
 | `disable <name> [--force]` | Disable a plugin without removing it. Refused while the plugin [runs an agent elsewhere](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere), unless `--force` is passed. |
 | `config <name>` (aliases: `configure`, `settings`) | Interactive editor for the settings a plugin declares: every `config_schema` key (saved to `plugins.entries.<id>.settings`, checked against the schema) and every `requires_env` variable (saved to the agent's `.env`). Secret values are typed masked and never displayed or written to `config.yaml`. Without a terminal it prints each setting, its current value and where it is stored. `install` run from a terminal ends by listing the new plugin's settings and asking `Edit these now?` (default No; default Yes, with the missing ones named, when a `required` setting is still empty); scripts and `HERMES_NONINTERACTIVE` get a one-line pointer instead. |
 | `list` (alias: `ls`) | List installed plugins with enabled/disabled status. |
-| `idle-tasks [name] [--pause TASK \| --resume TASK]` | List the idle tasks plugins registered with `ctx.register_idle_task` in this agent (status, run count, last and next run, last summary or error), or pause/resume one task of the named plugin. |
+| `idle-tasks [name] [--pause TASK \| --resume TASK]` | List the idle tasks plugins declared with [`@plugin.idle_task`](../developer-guide/plugins/sdk/plugin.md#plugin-idle-task) (or the legacy `ctx.register_idle_task`) in this agent (status, run count, last and next run, last summary or error), or pause/resume one task of the named plugin. |
 | `doctor [path-or-id] [--ci]` | Validate a native plugin through the real manifest parser, loader, and registration path. `--ci` exits 1 on errors. |
 | `pack install <path-or-url> [--force]` | Install a plugin pack (`hermes-pack.yaml`) — a declarative set of plugins each pinned to an exact 40-character commit SHA. Shows a mandatory review screen (every plugin, source, pinned ref, declared capabilities), asks one confirmation for the pack contents, then runs ordinary pinned installs. Each plugin's declared capabilities still go through the standard per-plugin consent — a pack never bulk-grants. Partial failures are reported per plugin; exits non-zero when any plugin failed. Interactive only (no `--yes`). |
 | `pack export [--enabled-only] [--name NAME]` | Emit a pack YAML on stdout from the current install: repo + exact SHA of each git-installed plugin plus sanitized non-secret `plugins.entries` config. Local-only plugins (no git provenance) are listed as warning comments, never as installable entries. Secrets, capability grants, and `allow_*` gates are always stripped. |
@@ -1877,7 +1877,7 @@ Git installs also record only their canonical source, exact installed revision, 
 pin status in the agent-local `plugins/.install-metadata.json` sidecar. It does
 not contain plugin config, environment values, secrets, or capability grants.
 
-See [Plugins](../user-guide/features/plugins.md) and [Build a Hermes Plugin](../developer-guide/plugins/index.md).
+See [Plugins](../user-guide/features/plugins.md) and [Write a Python plugin](../developer-guide/plugins/sdk-guide.md).
 
 ## `hermes tools`
 
@@ -2322,6 +2322,7 @@ Manage agents — multiple isolated Hermes instances, each with its own config, 
 | `import <archive> [--name NAME]` | Import an agent from a `.tar.gz` archive (local restore). |
 | `install <source> [--name N] [--alias] [--force] [-y]` | Install an agent distribution from a git URL or local directory. |
 | `update <name> [--force-config] [-y]` | Re-pull a distribution; preserves user data (memories, sessions, auth). |
+| `validate <path> [--catalog-entry FILE] [--json]` | Check an agent package before submitting it to the Marketplace. |
 | `info <name>` | Show an agent's distribution manifest (version, requirements, source). |
 
 Examples:

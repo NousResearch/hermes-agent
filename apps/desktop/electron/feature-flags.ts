@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 
-import { isLightVariant } from './install-stamp'
+import { isLightVariant, isRemoteOnly, localAgentSupported } from './install-stamp'
 
 const featureFlags = {
   /** Local-models GUI surfaces (settings pane, pickers, statusbar, tips). */
@@ -83,6 +83,8 @@ export interface LaunchFacts extends FeatureFlags {
   /** The profile this machine serves the window's first connection as; null when that is elsewhere. */
   localProfile: null | string
   remoteOnlyBackend: boolean
+  /** This Light build can add a local agent (local-agent/). */
+  localAgent: boolean
   remoteLaunch: null | RemoteLaunchTarget
 }
 
@@ -95,10 +97,11 @@ export function resolveLaunchFacts(
   return {
     ...resolveFeatureFlags(input),
     remoteOnlyBackend,
+    localAgent: localAgentSupported(),
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh install.
     assumeFreshInstall: !input.packaged && input.argv.includes('--fresh-install'),
     launchId: LAUNCH_ID,
-    localProfile: remoteOnlyBackend ? null : (input.localProfile ?? null),
+    localProfile: isRemoteOnly() ? null : (input.localProfile ?? null),
     remoteLaunch: input.remoteLaunch ?? null
   }
 }

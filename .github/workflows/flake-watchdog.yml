@@ -38,7 +38,8 @@ jobs:
     name: Aggregate flake telemetry and quarantine SLA
     if: github.repository == 'NousResearch/hermes-agent' || github.event_name == 'workflow_dispatch'
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 15
+    # GitHub needs about 15 s to list the jobs of one release run, and 14 days hold about 30 of those.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:

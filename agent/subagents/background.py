@@ -37,6 +37,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
 from utils import file_signature, mtime_is_racy
+from agent.subagents import slot_queue
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
@@ -58,8 +59,16 @@ _submitted_lock = threading.Lock()
 _submitted = 0
 
 _records_lock = threading.Lock()
+_queue_closed = False  # this process is stopping: no call may wait for a slot anymore (``withdraw_waiting``)
 # delegation_id -> record dict; kept for the run plus a short completed tail.
 _records: dict[str, dict[str, Any]] = {}
+# delegation_id -> None for every completion this process published, pruned records included: a wait
+# must not hold on a durable row whose result already reached the queue (oldest dropped first).
+_MAX_PUBLISHED_IDS = 2048
+_published_ids: dict[str, None] = {}
+# Published in memory while the durable completion write failed: never evicted, because the row that
+# write left behind keeps reading running and would otherwise block the goal again after the cap.
+_unpersisted_published_ids: set[str] = set()
 # A closed session's token -> the (field, value) selectors a new dispatch is refused for (``refuse_for_session``),
 # and each selector -> the tokens refusing it, so a dispatch checks its own selectors, not every fence.
 _refused: dict[Any, frozenset] = {}
@@ -136,8 +145,10 @@ _monitor_lock = threading.Lock()
 _monitor_thread: Optional[threading.Thread] = None
 _monitor_stop = threading.Event()
 
-_LIVE_STATES = {"running", "stalling", "finalizing"}
-_ACTIVE_STATES = ("running", "stalling")
+_STOPPED_WAITING = "Stopped while it waited for a free background slot; it never started ({})."
+_ACTIVE_STATES = slot_queue.RUNNING_STATES
+_UNFINISHED_STATES = (slot_queue.QUEUED, *_ACTIVE_STATES)
+_LIVE_STATES = {*_UNFINISHED_STATES, "finalizing"}
 # Routing origin persisted at dispatch so a restart-recovered completion can
 # reconstruct a full SessionSource (scope_id drives relay tenant egress).
 _ROUTING_KEYS = ("scope_id", "user_id", "user_name", "private_to", "borrowed_sender")
@@ -1003,7 +1014,7 @@ def active_task_count() -> int:
             for r in _records.values() if r.get("status") in {"running", "finalizing"})
 
 
-def _session_records(statuses, session_key: str, origin_ui_session_id: str, parent_session_id: str) -> list:
+def _session_records(statuses, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> list:
     """Records in ``statuses`` owned by a session: any non-empty selector claims the
     record — ``origin_ui_session_id`` (TUI tab), ``session_key`` (routing key at
     dispatch), or ``parent_session_id`` (spawner's durable id — the right one for
@@ -1084,6 +1095,8 @@ def _drop_unsubmitted(record: dict[str, Any], *, confirmed: bool) -> bool:
         if _records.get(delegation_id) is not record:
             return True
         del _records[delegation_id]
+        freed = slot_queue.start_waiting(_records)
+    slot_queue.launch_all(freed)
     try:
         if registration_id := record.get("_registration_id"):
             with _DB_LOCK, _ledger() as store:
@@ -1097,12 +1110,41 @@ def _drop_unsubmitted(record: dict[str, Any], *, confirmed: bool) -> bool:
     return True
 
 
+def release_stopped_waiting(child: Any) -> None:
+    """Stop by id reached *child*: settle its unit now if it waits for a slot and every child of it is stopped."""
+    with _records_lock:
+        launches = slot_queue.withdraw(slot_queue.waiting_only_on_stopped(_records, child),
+                                       "Stopped while it waited for a free background slot; it never started.")
+    slot_queue.launch_all(launches)
+
+
+def withdraw_waiting(reason: str, *, shutdown: bool = False, **session: str) -> int:
+    """First step of every stop: end ONE session's calls still waiting for a slot (selectors: ``_session_records``), so
+    none starts on a slot that frees while the stop waits for something else. *shutdown*: every session's, and no later
+    call may wait. Running units are untouched. Returns how many."""
+    global _queue_closed
+    mine = [] if shutdown else _session_records((slot_queue.QUEUED,), **session)
+    with _records_lock:
+        _queue_closed = _queue_closed or shutdown
+        waiting = [r for r in (_records.values() if shutdown else mine)
+                   if r.get("status") == slot_queue.QUEUED and not r.get("_withdrawn")]
+        launches = slot_queue.withdraw(waiting, _STOPPED_WAITING.format(reason))
+    slot_queue.launch_all(launches)
+    return len(waiting)
+
+
+def is_waiting(delegation_id: str) -> bool:
+    """Whether a dispatched unit still waits for a pool slot."""
+    with _records_lock:
+        return (_records.get(delegation_id) or {}).get("status") == slot_queue.QUEUED
+
+
 @contextmanager
-def registered_dispatches(units, *, max_async_children, capacity_error, unwithdrawn=None):
+def registered_dispatches(units, *, max_async_children, capacity_error, unwithdrawn=None, may_wait=False):
     """Register every unit passed in, in ONE durable write before any of them starts, then yield
-    ``submit(delegation_id, runner)``. A refused registration yields a ``submit`` that answers that refusal;
-    on exit every registered unit that was not submitted is withdrawn, and the ID of each withdrawal that
-    failed is appended to ``unwithdrawn``: its row may remain, so registering it again would be refused."""
+    ``submit(delegation_id, runner)``. With *may_wait* a full pool registers them as waiting for a slot instead of
+    refusing. A refused registration yields a ``submit`` that answers that refusal; on exit every registered unit that
+    was not submitted is withdrawn, and the ID of each withdrawal that failed is appended to ``unwithdrawn``: its row may remain, so registering it again would be refused."""
     with backend_retirement.retirement.work() as admitted:
         if not admitted:
             retiring = {"status": "rejected", "reason": RETIRING, "error": "backend is retiring; reconnect to continue"}
@@ -1110,7 +1152,7 @@ def registered_dispatches(units, *, max_async_children, capacity_error, unwithdr
             return
         now = time.time()
         records = [_dispatch_record(dispatched_at=now, **fields) for fields in units]
-        live_units, refusal = _register_dispatch(records, max_async_children, capacity_error)
+        live_units, refusal = _register_dispatch(records, max_async_children, capacity_error, may_wait)
         if refusal is not None:
             yield lambda _delegation_id, _runner: refusal
             return
@@ -1140,8 +1182,8 @@ def _log_dispatched(record: dict[str, Any]) -> None:
     delegation_id, session_key = record["delegation_id"], record["session_key"] or "<cli>"
     if record.get("is_batch"):
         tasks = record.get("task_indexes") or record["goals"]
-        logger.info("Dispatched async delegation batch %s (%d task(s), session_key=%s)",
-                    delegation_id, len(tasks), session_key)
+        logger.info("Dispatched async delegation batch %s (%d task(s), session_key=%s%s)",
+                    delegation_id, len(tasks), session_key, ", waiting for a slot" if is_waiting(delegation_id) else "")
     else:
         logger.info("Dispatched async delegation %s (session_key=%s): %s",
                     delegation_id, session_key, (record["goal"] or "")[:80])
@@ -1153,13 +1195,13 @@ def _dispatch(*, runner, max_async_children, capacity_error, **kwargs) -> dict[s
 
 
 def _register_dispatch(
-    records: list[dict[str, Any]], max_async_children: int, capacity_error: str,
+    records: list[dict[str, Any]], max_async_children: int, capacity_error: str, may_wait: bool = False,
 ) -> tuple[int, Optional[dict[str, str]]]:
     """Capacity check + insert of every record happen under ONE lock hold so concurrent dispatches can't both
-    pass the check and exceed the cap. At capacity the call is REJECTED (never queued) so a runaway model can't
-    pile up unbounded background work. The first record's ``slot_key`` names the pool slot the call occupies;
-    the units of one delegate_task call share it, so splitting a call takes no extra slot while that slot is
-    held. A later registration round of the call (after an inline fallback) needs a slot of its own once the
+    pass the check and exceed the cap. At capacity a *may_wait* call waits for a slot (``slot_queue``), a
+    bounded number of them so a runaway model can't pile up work; any other is REJECTED. The first record's
+    ``slot_key`` names the pool slot the call occupies; the units of one delegate_task call share it, so splitting a
+    call takes no extra slot while that slot is held. A later registration round of the call (after an inline fallback) needs a slot of its own once the
     slot's first unit finished. One durable write then records them all."""
     record = records[0]
     additions = {r["delegation_id"]: r for r in records}
@@ -1173,12 +1215,15 @@ def _register_dispatch(
             if len(additions) != len(records) or any(did in _records for did in additions):
                 logger.warning("Async delegation %s refused: an ID of the call is repeated or already in use in this process", delegation_id)
                 return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
-            active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
-                            if r.get("status") in _ACTIVE_STATES}
-            if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
-                return 0, {"status": "rejected", "error": capacity_error}
-            _records.update(additions)
+            closed = _queue_closed
+            launches, admitted = slot_queue.admit(
+                _records, records, max_async_children, may_wait=may_wait and not closed)
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
+        slot_queue.launch_all(launches)
+        if not admitted:
+            if not may_wait:
+                return 0, {"status": "rejected", "error": capacity_error}
+            return 0, slot_queue.stopping_refusal() if closed else slot_queue.queue_full_refusal(max_async_children)
         _persist_dispatch(*records)
     except BaseException as exc:
         # A full disk (or any storage failure) after the capacity insert must release the slot:
@@ -1220,7 +1265,7 @@ def _dispatch_record(
         "session_key": session_key, "origin_ui_session_id": origin_ui_session_id,
         "origin_session_id": origin_session_id, "parent_session_id": parent_session_id,
         **_capture_routing_origin(),
-        "status": "running", "dispatched_at": dispatched_at, "completed_at": None,
+        "status": slot_queue.QUEUED, "dispatched_at": dispatched_at, "completed_at": None,  # until ``slot_queue.admit``
         "interrupt_fn": interrupt_fn, **({"is_batch": True} if is_batch else {}), "progress_fn": progress_fn,
         "slot_key": slot_key or delegation_id,
         # Recovery may run under a different terminal policy from dispatch.
@@ -1240,7 +1285,7 @@ def _dispatch_record(
 
 
 def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]], pool_size: int) -> dict[str, Any]:
-    delegation_id, dispatched_at = record["delegation_id"], record["dispatched_at"]
+    delegation_id = record["delegation_id"]
     is_batch = record.get("is_batch")
     label = " batch" if is_batch else ""
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")
@@ -1256,20 +1301,29 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     with _records_lock:
         record["_approval_lease"] = lease
 
+    from terminal_backends.process_owner import conversation_home, pin_conversation_home  # health: allow PLC0415 -- as the terminal_backends imports below: the package loads the tool environments
+    home = conversation_home()  # now: the profile's name can go to another directory before the worker starts
+
     def _worker() -> None:
         result: dict[str, Any] = {}
         status = "error"
+        started, withdrawn = time.time(), None
+        pin_conversation_home(home)  # this thread's own context: the unit may outlive a rename of its profile
         with _records_lock:
             rec = _records.get(delegation_id)
             if rec is not None:
                 # The stall clock starts when the runner starts; a unit queued behind a full pool is not stalled.
-                rec.update(_started=True, _progress_ts=time.time())
+                withdrawn = rec.get("_withdrawn")
+                rec.update(_started=True, _started_at=started, _progress_ts=started)
         try:
-            result = notify_lease.run(lease, runner) or {}
-            status = classify(result)
+            if withdrawn:
+                result, status = never_ran(withdrawn), "interrupted"
+            else:
+                result = notify_lease.run(lease, runner) or {}
+                status = classify(result)
         except Exception as exc:
             logger.exception(f"Async delegation{label} %s crashed", delegation_id)
-            result = crash_result(f"{error_type_name(exc)}: {exc}", round(time.time() - dispatched_at, 2))
+            result = crash_result(f"{error_type_name(exc)}: {exc}", round(time.time() - started, 2))
         finally:
             _finalize(delegation_id, result, status)
 
@@ -1300,21 +1354,32 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
             _uncount()
             retirement.release()
 
-    try:
-        # Units of one call share a slot, so units can exceed slots: the pool is sized by outstanding submissions
-        # (never below the registered units) or a unit queues behind a full pool and the stale monitor kills it
-        # before its child ever starts.
-        future = _submit_counted(job, pool_size)
-    except Exception as exc:
-        logger.exception("Executor refused delegation %s", delegation_id)
-        retirement.release()
-        lease.release()
-        _drop_unsubmitted(record, confirmed=True)
-        return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
-    future.add_done_callback(worker_done)
-    if record["progress_fn"] is not None:
-        _ensure_stale_monitor()
-    return {"status": "dispatched", "delegation_id": delegation_id}
+    def launch(waited: bool = False) -> dict[str, Any]:
+        try:
+            # Units of one call share a slot, so units can exceed slots: the pool is sized by outstanding submissions
+            # (never below the registered units) or a unit queues behind a full pool and the stale monitor kills it
+            # before its child ever starts.
+            future = _submit_counted(job, pool_size)
+        except Exception as exc:
+            logger.exception("Executor refused delegation %s", delegation_id)
+            retirement.release()
+            lease.release()
+            error = f"Failed to schedule async delegation{label}: {exc}"
+            if waited:  # its handle was returned long ago: the failure is its one result
+                dispatch_context.copy().run(lambda: _finalize(delegation_id, never_ran(error), "error"))
+            else:
+                _drop_unsubmitted(record, confirmed=True)
+            return {"status": "rejected", "error": error}
+        future.add_done_callback(worker_done)
+        if record["progress_fn"] is not None:
+            _ensure_stale_monitor()
+        return {"status": "dispatched", "delegation_id": delegation_id}
+
+    with _records_lock:
+        if record["status"] == slot_queue.QUEUED and not record.get("_withdrawn"):
+            record["_launch"] = partial(launch, True)
+            return {"status": "dispatched", "delegation_id": delegation_id}
+    return launch()
 
 
 def dispatch_async_delegation(
@@ -1347,12 +1412,12 @@ def _batch_goal(goals, task_indexes):
 
 
 def registered_batch(units, *, goals, context, role, max_async_children, toolsets=None, slot_key=None,
-                     unwithdrawn=None, **routing):
+                     unwithdrawn=None, may_wait=False, **routing):
     slot_key = slot_key or units[0]["delegation_id"]
     fields = [dict(**unit, goal=_batch_goal(goals, unit["task_indexes"]), goals=goals, context=context,
                    role=role, toolsets=toolsets, slot_key=slot_key, **routing) for unit in units]
     return registered_dispatches(
-        fields, max_async_children=max_async_children, unwithdrawn=unwithdrawn,
+        fields, max_async_children=max_async_children, unwithdrawn=unwithdrawn, may_wait=may_wait,
         capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
@@ -1368,7 +1433,7 @@ def dispatch_async_delegation_batch(
     task_indexes: Optional[list[int]] = None, call_task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
-    registration: Optional[Callable] = None, children: tuple = (),
+    registration: Optional[Callable] = None, children: tuple = (), may_wait: bool = False,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1386,7 +1451,7 @@ def dispatch_async_delegation_batch(
     with registered_batch(
         [unit], goals=goals, context=context, toolsets=toolsets, role=role, session_key=session_key,
         parent_session_id=parent_session_id, origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
-        max_async_children=max_async_children, slot_key=slot_key,
+        max_async_children=max_async_children, slot_key=slot_key, may_wait=may_wait,
     ) as submit:
         return submit(delegation_id, runner)
 
@@ -1436,7 +1501,7 @@ def _finalize(delegation_id: str, result: Any, status: str) -> bool:
     A second call for the same id (late runner return after a forced stall) is a no-op (False)."""
     with _records_lock:
         record = _records.get(delegation_id)
-        if record is None or record.get("status") not in _ACTIVE_STATES:
+        if record is None or record.get("status") not in _UNFINISHED_STATES:
             return False
         # Read before the status flips: the stall monitor stopped this unit (``_push_completion_event``).
         record["_stall_stopped"] = record.get("status") == "stalling"
@@ -1445,6 +1510,8 @@ def _finalize(delegation_id: str, result: Any, status: str) -> bool:
         record["interrupt_fn"] = None  # drop the closure; child is done
         record["progress_fn"] = None  # stop stale-monitor sampling
         snapshot = dict(record)
+        freed = slot_queue.start_waiting(_records)
+    slot_queue.launch_all(freed)
     lease = snapshot.get("_approval_lease")
     if lease is not None:
         lease.release()
@@ -1516,6 +1583,20 @@ def _mark_result_published(delegation_id: Optional[str]) -> None:
     with _records_lock:
         if delegation_id in _records:
             _records[delegation_id]["_result_published"] = True
+        if delegation_id:
+            # Kept outside the record: a pruned record must not resurrect a goal's wait on a row the
+            # completion write left behind (bounded, oldest dropped first).
+            _published_ids[delegation_id] = None
+            while len(_published_ids) > _MAX_PUBLISHED_IDS:
+                _published_ids.pop(next(iter(_published_ids)))
+
+
+def published_delegation_ids() -> frozenset[str]:
+    """Ids whose completion THIS process already delivered, records pruned or not. A durable row that
+    still reads running (a failed completion write) must not hold its parent's goal wait; the ids whose
+    write failed are kept forever, so retention can never turn one of them back into a blocker."""
+    with _records_lock:
+        return frozenset(_published_ids) | frozenset(_unpersisted_published_ids)
 
 
 def _push_completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> None:
@@ -1534,8 +1615,10 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
                      "result lost: %s", record.get("delegation_id"), exc)
         return
     evt, result, silent = completion_event(record, result, status)
+    persisted = None
     try:
-        if _persist_completion(evt, result, delivery="delivered" if silent else "pending") == "dropped":
+        persisted = _persist_completion(evt, result, delivery="delivered" if silent else "pending")
+        if persisted == "dropped":
             return
     except Exception as exc:
         logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
@@ -1544,6 +1627,9 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         logger.info("Async delegation %s: every child waits on an automatic resume; no completion delivered",
                     record.get("delegation_id"))
         return
+    if not persisted and (unit_id := str(record.get("delegation_id") or "")):
+        with _records_lock:  # the row stayed running: this id must never age out of the published set
+            _unpersisted_published_ids.add(unit_id)
     _mark_result_published(record.get("delegation_id"))  # before the put: a consumer must never see it owed
     try:
         process_registry.completion_queue.put(evt)
@@ -1692,7 +1778,8 @@ def _stall_meta(event_record: dict[str, Any]) -> dict[str, Any]:
 def _stalled_result(delegation_id: str, event_record: dict[str, Any]) -> dict[str, Any]:
     """Synthetic terminal result for a stalling delegation whose runner never returned."""
     completed_at = event_record.get("completed_at") or time.time()
-    duration = round(completed_at - (event_record.get("dispatched_at") or completed_at), 2)
+    ran_from = event_record.get("_started_at") or event_record.get("dispatched_at") or completed_at
+    duration = round(completed_at - ran_from, 2)
     error = stalled_error_text(event_record)
     logger.error("Async delegation %s force-finalized as stalled after %.0fs", delegation_id, duration)
     stall_meta = _stall_meta(event_record)
@@ -1768,7 +1855,10 @@ def list_async_delegations() -> list[dict[str, Any]]:
 
 
 def _interrupt_records(targets: list[dict[str, Any]], caller: str, reason: str, msg: str) -> int:
-    """Call ``interrupt_fn`` on each record; log ``msg`` once; returns how many succeeded."""
+    """Call ``interrupt_fn`` on each record; log ``msg`` once; returns how many succeeded. Units waiting for a slot
+    are withdrawn first, so none starts on a slot these stops free."""
+    with _records_lock:
+        withdrawn = slot_queue.withdraw(targets, _STOPPED_WAITING.format(reason))
     for record in targets:
         lease = record.get("_approval_lease")
         if lease is not None:
@@ -1776,13 +1866,14 @@ def _interrupt_records(targets: list[dict[str, Any]], caller: str, reason: str, 
     count = sum(
         _call_interrupt(r.get("interrupt_fn"), "%s: %s interrupt failed: %s", caller, r.get("delegation_id"))
         for r in targets)
+    slot_queue.launch_all(withdrawn)
     if count:
         logger.info(msg, count, reason)
     return count
 
 
 def interrupt_all(reason: str = "shutdown", *, resumable: bool = False) -> int:
-    """Signal every running async delegation to stop (``/stop``, shutdown). Returns how
+    """Signal every running or waiting async delegation to stop (``/stop``, shutdown). Returns how
     many. The child still emits a completion event (status='interrupted') via the
     normal finalize path. ``resumable`` (gateway shutdown): a restart, not a person, stops
     them, so each child keeps a resumable record (``resumable``)."""
@@ -1790,25 +1881,26 @@ def interrupt_all(reason: str = "shutdown", *, resumable: bool = False) -> int:
         from agent.subagents.resumable import note_gateway_shutdown
         note_gateway_shutdown()
     with _records_lock:
-        targets = [r for r in _records.values() if r.get("status") in _ACTIVE_STATES]
+        targets = [r for r in _records.values() if r.get("status") in _UNFINISHED_STATES]
     return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
 
 
 def interrupt_for_session(
     session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", reason: str = "session_end",
 ) -> int:
-    """Signal running async delegations owned by ONE ending session to stop (any
+    """Signal running or waiting async delegations owned by ONE ending session to stop (any
     selector matches, see ``_session_records``). Returns how many."""
+    session = dict(session_key=session_key, origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id)
+    withdrawn = withdraw_waiting(reason, shutdown=False, **session)
     # Cancel pending resumes before reading the live runs. A child that starts during cancellation
     # is already registered, so the interrupt can still reach it.
     from agent.subagents.auto_resume import supersede_for_session
     try:
-        supersede_for_session(session_key=session_key, origin_ui_session_id=origin_ui_session_id,
-                              parent_session_id=parent_session_id, reason=reason)
+        supersede_for_session(**session, reason=reason)
     except Exception:  # health: allow BLE001 -- the interrupt itself must still run
         logger.warning("could not cancel automatic resumes for an ending session", exc_info=True)
-    targets = _session_records(_ACTIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
-    return _interrupt_records(
+    targets = [r for r in _session_records(_UNFINISHED_STATES, **session) if not r.get("_withdrawn")]
+    return withdrawn + _interrupt_records(
         targets, "interrupt_for_session", reason, "Interrupted %d async delegation(s) for ending session (%s)")
 
 
@@ -1847,7 +1939,7 @@ def _unfence(token: Any) -> None:
 
 def _reset_for_tests() -> None:
     """Test-only: clear all state and tear down the executor + monitor."""
-    global _executor, _executor_max_workers, _monitor_thread, _submitted
+    global _executor, _executor_max_workers, _monitor_thread, _submitted, _queue_closed
     with _executor_lock:
         if _executor is not None:
             _executor.shutdown(wait=False)
@@ -1861,7 +1953,10 @@ def _reset_for_tests() -> None:
     if thread is not None and thread.is_alive():
         thread.join(timeout=2)
     with _records_lock:
+        _queue_closed = False
         _records.clear()
+        _published_ids.clear()
+        _unpersisted_published_ids.clear()
         _refused.clear()
         _refused_by.clear()
     with _orphan_lock:

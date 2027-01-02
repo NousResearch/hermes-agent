@@ -100,7 +100,7 @@ class _StubAgent(StatusOutputMixin):
     def _safe_print(self, *a, **k):
         pass
 
-    def _handle_max_iterations(self, messages, n):
+    def _handle_max_iterations(self, messages, n, **_turn):
         return "PARTIAL SUMMARY FROM MODEL"
 
 

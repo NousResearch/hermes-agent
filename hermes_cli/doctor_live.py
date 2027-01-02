@@ -188,7 +188,8 @@ def _run_one(name: str, fn: Callable[[], ProbeResult], issues: list[str]) -> Pro
         result = ProbeResult(name, "fail", f"(timed out: {exc})")
     except Exception as exc:
         msg = str(exc) or exc.__class__.__name__
-        result = ProbeResult(name, "fail", f"(timed out: {msg})" if "time" in msg.lower() else f"({msg})")
+        reason = msg.partition("\nThe server wrote:\n")[0]  # an MCP server's own output says nothing about a timeout
+        result = ProbeResult(name, "fail", f"(timed out: {msg})" if "time" in reason.lower() else f"({msg})")
     _report(result, issues)
     return result
 
@@ -197,6 +198,7 @@ def run_live_checks(issues: list[str]) -> list[ProbeResult]:
     """Run one bounded, read-only probe per configured tool backend — sequential by design (predictable output
     ordering). Appends a remediation line to ``issues`` per failed probe; skipped backends never append."""
     from hermes_cli.config import load_config_readonly
+    from tools.mcp.models import mcp_server_enabled
     config = load_config_readonly()
     try:
         timeout = float((config.get("doctor") or {}).get("live_probe_timeout", DEFAULT_PROBE_TIMEOUT))
@@ -215,6 +217,8 @@ def run_live_checks(issues: list[str]) -> list[ProbeResult]:
             def _probe(n=name, e=servers[name]) -> ProbeResult:
                 if not isinstance(e, dict):
                     return ProbeResult(f"MCP: {n}", "skip", "(malformed config entry)")
+                if not mcp_server_enabled(e):
+                    return ProbeResult(f"MCP: {n}", "skip", "(turned off)")
                 return ProbeResult(f"MCP: {n}", "pass", f"({len(_probe_mcp_server(n, e, timeout))} tool(s))")
             results.append(_run_one(f"MCP: {name}", _probe, issues))
     else:

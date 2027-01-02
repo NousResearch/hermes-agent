@@ -33,7 +33,9 @@ STORE_TOKEN = "{{store}}"
 
 def _read(path: Path, *, strict: bool = False) -> dict:
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        with path.open(encoding="utf-8-sig") as stream:
+            text = stream.read()
+            opened = os.fstat(stream.fileno())
     except FileNotFoundError:
         return {"schema": SCHEMA, "packages": {}}
     except OSError:
@@ -53,7 +55,7 @@ def _read(path: Path, *, strict: bool = False) -> dict:
         # the next _write would silently discard every installed-state
         # record. Keep the bytes for post-mortem.
         try:
-            from pm.filesystem import long_root
+            from pm.filesystem import keep_side_copy, long_root
             from pm.paths import store_root
             # A Store-built facts path carries the store's long spelling; compare like with like.
             if (long_root(path.parent) == long_root(store_root())
@@ -61,7 +63,7 @@ def _read(path: Path, *, strict: bool = False) -> dict:
                 import logging
                 logging.getLogger(__name__).warning("invalid shipped state file: %s", path)
             else:
-                path.with_suffix(".corrupt").write_text(text, encoding="utf-8")
+                keep_side_copy(path, opened, text, suffix=".corrupt")
         except OSError:
             pass
     return {"schema": SCHEMA, "packages": {}}

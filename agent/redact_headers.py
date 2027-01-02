@@ -8,6 +8,7 @@ mid-line log text and JSON-serialized request dumps.
 import re
 
 from agent.redaction.gates import COOKIE_LITERALS, CURL_HEADER_LITERALS, SECRET_HEADER_LITERALS, FoldedText
+from agent.redaction.quoted_authorization import redact_quoted_authorization
 
 # A header value that only names where the credential lives (a shell or env reference, a
 # template expression, a docs placeholder) holds no secret bytes. Masking it corrupts the
@@ -44,13 +45,16 @@ _READER_ARGS = (rf"(?:[ \t]+(?:-{_READER_ARG_CHAR}*+(?:={_READER_ARG_CHAR}*+)?|(
 # ``{{ 'ab-cd-ef' }}`` is the value. A quoted key only counts as a lookup on a name.
 _TEMPLATE_PATH = rf"\.?{_NAME_PATH}(?:\[\s*(?:'[\w.-]+'|\"[\w.-]+\"|\d+)\s*\])*"
 _TEMPLATE_BODY = rf"\s*{_TEMPLATE_PATH}(?:\s*\|\s*{_NAME_PATH})*\s*"
+# A CI expression reads contexts by name (``${{ secrets.KEY }}``, ``${{ steps.app-token.outputs.token || github.token }}``).
+_CI_CONTEXT = r"[a-z]{2,12}(?:\.[A-Za-z_][\w-]*|\[\s*'[\w.-]+'\s*\])+"
 _REFERENCE_VALUE_RE = re.compile(
     rf"(?:(?P<name>\\?\$\{{(?:env:)?{_NAME_PATH}\}}"  # ${VAR}, ${env:VAR}, ${opts.key}, n8n ${$env.KEY}
     r"|\$[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"  # $API_KEY, PowerShell $env:KEY
+    rf"|\$\{{\{{\s*{_CI_CONTEXT}(?:\s*\|\|\s*{_CI_CONTEXT})*\s*\}}\}}"
     r"|\{[A-Za-z_][\w.]*\}|%(?:\([A-Za-z_]\w*\))?s|%[A-Z_][A-Z0-9_]*%"  # f-string {token}, %s, %API_KEY%
     r"|(?:\$env|process\.env|import\.meta\.env)\.[A-Za-z_]\w*)"
     rf"|\$\({_SECRET_READER}{_READER_ARGS}\)"  # $(cat key.txt), $(op read op://…)
-    rf"|\{{\{{(?:{_TEMPLATE_BODY}\}}\}}|\.?(?:{_NAME_PATH})?)|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
+    rf"|\$?\{{\{{(?:{_TEMPLATE_BODY}\}}\}}|\.?(?:{_NAME_PATH})?)|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
     r")[`)\]},;]*"
 )
 _ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{8,}")
@@ -95,7 +99,7 @@ _AUTH_HEADER_RE = re.compile(
 _AUTH_GATE_RE = re.compile(r"uthorization", re.IGNORECASE)
 
 
-def redact_authorization_headers(text: str, mask) -> str:
+def redact_authorization_headers(text: str, mask, is_opaque) -> str:
     """Mask Authorization credentials with ``mask``; references and placeholders stay."""
     if not _AUTH_GATE_RE.search(text):  # cheapest gate over every casing
         return text
@@ -106,7 +110,7 @@ def redact_authorization_headers(text: str, mask) -> str:
             return m.group(0)
         return m.group(1) + (m.group(2) or "") + mask(m.group(3))
 
-    return _AUTH_HEADER_RE.sub(sub, text)
+    return redact_quoted_authorization(_AUTH_HEADER_RE.sub(sub, text), mask, is_reference_value, is_opaque)
 
 
 # NOTE(perf): value loops here and in agent/redact.py are possessive where what follows cannot start inside a

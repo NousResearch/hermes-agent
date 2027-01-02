@@ -312,6 +312,25 @@ def test_later_pages_and_context_rows_never_feed_the_claim(tmp_path, monkeypatch
     assert [m["content"] for m in ctx["matches"]] == ["before", "hit", "after"]
 
 
+@pytest.mark.parametrize("engine", ["rg", "grep", "pruned"])
+@pytest.mark.parametrize("name", ["app.log", "app-12-24.log", "run-12:30:45.log"])
+def test_context_rows_quoting_dates_and_times_keep_their_own_path_and_line(tmp_path, engine, name):
+    tool = "rg" if engine == "rg" else "grep"
+    if shutil.which(tool) is None:
+        pytest.skip(f"{tool} not installed")
+    root = tmp_path / (".logs" if engine == "pruned" else "logs")
+    root.mkdir()
+    text = ["2026-12-24 10:32:11 start", "10:32:12 hit", "at db-1:5432: retry 7-8-9", "", "10:32:13 hit", "x-5-y:6:z"]
+    (root / name).write_text("\n".join(text) + "\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    ops.shell.has_command = lambda cmd, cwd=None: cmd in {tool, "find"}
+
+    rows = ops.search("hit", path=str(root), target="content", context=1).matches
+    assert [(m.path, m.line_number, m.content) for m in rows] == [
+        (str(root / name), n, line) for n, line in enumerate(text, 1)]
+    assert [m.is_context for m in rows] == [True, False, True, True, False, True]
+
+
 def _rg_files_env(version: str = "ripgrep 14.1.1\n", rg_path: str = "/usr/bin/rg", files_reply=None):
     """A remote backend with rg at *rg_path*; *files_reply(command)* answers ``--files`` / find listings."""
     def resp(cmd, _kw):
@@ -418,6 +437,55 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"] and "first" not in previews["cjk.txt"]
     assert all(len(c) <= 500 for c in previews.values())
     assert env.max_stdout < _STDOUT_CEILING
+
+
+def test_context_search_previews_each_match_and_scans_the_file_once(tmp_path):
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    note = "n" * 900 + "\n"
+    (tmp_path / "archive.log").write_text(
+        note + "".join("q" * 3000 + f"needle {i}" + "z" * 900 + "\n" + note for i in range(12)), encoding="utf-8")
+    env = _BashRecordingEnv(str(tmp_path))
+    commands = []
+    execute = env.execute
+    env.execute = lambda command, **kw: commands.append(command) or execute(command, **kw)
+    ops = ShellFileOperations(env)
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == "rg"
+
+    rows = ops.search("needle", path=str(tmp_path), target="content", context=1).matches
+    assert [f"needle {i}z" in m.content for i, m in enumerate(rows[1::2])] == [True] * 12
+    assert all(m.content == "n" * 497 + "..." for m in rows[::2])  # a cut neighbour says so
+    assert sum(cmd.count(" -E none ") for cmd in commands) == 1
+
+
+def test_grep_fallback_previews_a_literal_match_deep_in_a_long_line(tmp_path):
+    probe = subprocess.run(["grep", "-nobF", "needle"], input=b"xneedle\n", capture_output=True, check=False)
+    if probe.stdout.strip() != b"1:1:needle":
+        pytest.skip("grep lacks match byte offsets")
+    (tmp_path / "events.log").write_text(
+        "".join("q" * 3000 + f"needle {i}" + " needle" * 50 + "z" * 900 + "\n" for i in range(3)), encoding="utf-8")
+    ops = ShellFileOperations(_BashRecordingEnv(str(tmp_path)))
+    ops.shell.has_command = lambda cmd, cwd=None: cmd in {"grep", "find"}
+    for pattern in ("needle", "(?i)NEEDLE"):
+        rows = ops.search(pattern, path=str(tmp_path), target="content").matches
+        assert [f"needle {i} " in m.content for i, m in enumerate(rows)] == [True] * 3
+
+
+@pytest.mark.parametrize("context", [0, 1])
+def test_a_preview_cut_through_a_secret_hides_the_rest_of_it(tmp_path, monkeypatch, context):
+    """The key starts before the preview or ends after it, so neither cut may leave a readable part."""
+    monkeypatch.delenv("HERMES_REDACT_SECRETS", raising=False)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    _bind_local(monkeypatch, tmp_path)
+    key = "ghp_" + "Q7wErTyUiOpAsDfGhJkLzXcVbNm123456789"
+    for gap in range(215, 255, 3):  # 247 characters are shown either side of the match
+        for side, line in (("before", f"{'x ' * 900}{key} {'y' * (gap - 1)} needle {'z ' * 900}"),
+                           ("after", f"{'x ' * 900}needle {'y' * (gap - 1)} {key} {'z ' * 900}")):
+            (tmp_path / "dump.json").write_text(f"top\n{line}\nend\n", encoding="utf-8")
+            raw = search_tool("needle", path=str(tmp_path), context=context, task_id=f"cut-{context}-{gap}-{side}")
+            assert "needle" in raw
+            assert not any(key[i:i + 8] in raw for i in range(4, len(key) - 8)), (gap, side)
 
 
 def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_path, monkeypatch):

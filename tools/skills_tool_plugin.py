@@ -8,6 +8,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, List
 
+from tools.skill_manager_guards import background_review_digest
 from tools.skills_tool_setup import SkillReadinessStatus
 from utils.files import read_regular_text
 from utils.path_safety import has_traversal_component, validate_within_dir
@@ -100,6 +101,7 @@ def _serve_skill_file(
             "available_files": _available_skill_files(skill_root),
             "hint": "Use one of the available file paths listed above"}
         return _fail(f"File '{file_path}' not found in skill '{label}'.", **listing)
+    seen = background_review_digest(source) if mark_read else None
     try:
         content = _read_skill_text(source)
     except UnicodeDecodeError:
@@ -113,7 +115,7 @@ def _serve_skill_file(
             raise
         return _fail(f"Failed to read '{file_path}': {exc}")
     if mark_read:
-        _mark_background_review_read(target)
+        _mark_background_review_read(target, seen)
     result = _LinkedFileResult(_json({
         "success": True, "name": label, "file": file_path, "content": content,
         "file_type": target.suffix}))
@@ -121,10 +123,10 @@ def _serve_skill_file(
     return result
 
 
-def _mark_background_review_read(path: Path) -> None:
+def _mark_background_review_read(path: Path, digest: str | None = None) -> None:
     try:
         from tools.skill_manager_guards import mark_background_review_skill_read
-        mark_background_review_skill_read(path)
+        mark_background_review_skill_read(path, digest)
     except Exception:
         logger.debug("Could not record background-review skill read for %s", path, exc_info=True)
 

@@ -506,7 +506,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
                            pattern_keys=["protected_instruction_file"], session_key=session_key, surface="cli")
         _fire_approval_hook("pre_approval_request", **hook_kwargs)
         choice = prompt_dangerous_approval(
-            display, description, allow_permanent=False, allow_session=False, approval_callback=callback)
+            display, description, allow_permanent=False, allow_session=False, approval_callback=callback,
+            is_command=False)
         _fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
         if choice == "cancelled":
             return blocked.format(why="approval prompt could not be delivered or was not answered "

@@ -62,9 +62,7 @@ def _settle(reason: FailoverReason, *, declines: bool):
         restart_with_redirected_messages=False,
     )
     terminal = {"final_response": None, "terminal": True}
-    with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch(
-        "agent.conversation_loop._arm_fallback_restart", lambda agent, retry: None
-    ), patch("agent.turn_api_error.settle_delivered_partial", lambda *a, **k: False), patch(
+    with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch("agent.turn_api_error.settle_delivered_partial", lambda *a, **k: False), patch(
         "agent.turn_api_error.nonretryable_client_error_result", lambda *a, **k: terminal
     ), patch("agent.fallback_cooldown._mark_entitlement_rejected_model", lambda *a, **k: None):
         verdict = settle_unrecovered_error(

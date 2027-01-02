@@ -96,7 +96,8 @@ it('uses a valid live cwd over the selected workspace and shares its Windows cac
   startedChat('D:\\Projects\\other-repo', 'd:\\Projects\\ActualRepo')
   pressNewWorktree()
   await waitFor(() => expect($worktreeDialog.get()?.repoPath).toBe('d:\\Projects\\ActualRepo'))
-  expect(probe.mock.calls).toEqual([['D:/Projects/ActualRepo']])
+  // Only the live folder: the selected workspace gets its own check shortly after it changes.
+  expect(probe.mock.calls.filter(([cwd]) => /actualrepo$/i.test(cwd))).toEqual([['D:/Projects/ActualRepo']])
 })
 
 it('falls back to the entered project from a non-Git chat', async () => {

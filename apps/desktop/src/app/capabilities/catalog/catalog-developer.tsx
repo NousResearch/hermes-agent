@@ -4,12 +4,23 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
-import { PLUGIN_CATALOG_DOCS_URL, SKILLS_DOCS_URL, SUBMIT_MOD_URL } from '@/lib/plugin-catalog'
+import {
+  AGENT_CATALOG_DOCS_URL,
+  PLUGIN_CATALOG_DOCS_URL,
+  SKILLS_DOCS_URL,
+  SUBMIT_MOD_URL
+} from '@/lib/plugin-catalog'
 
-import type { CatalogKind } from './catalog-data'
+import type { CatalogViewKind } from './catalog-data'
+
+const DOCS_URL: Record<CatalogViewKind, string> = {
+  agents: AGENT_CATALOG_DOCS_URL,
+  plugins: PLUGIN_CATALOG_DOCS_URL,
+  skills: SKILLS_DOCS_URL
+}
 
 /** One banner for every catalog. The wing, copy and docs links are shared; the page supplies its own management actions. */
-export function CatalogDeveloper({ kind, actions }: { kind: CatalogKind; actions?: ReactNode }) {
+export function CatalogDeveloper({ kind, actions }: { kind: CatalogViewKind; actions?: ReactNode }) {
   const { t } = useI18n()
   const d = t.catalog.developer
 
@@ -26,7 +37,7 @@ export function CatalogDeveloper({ kind, actions }: { kind: CatalogKind; actions
             <Button onClick={() => void openExternalLink(SUBMIT_MOD_URL)} size="sm" variant="default">
               {d.submit}<Codicon name="arrow-up-right" />
             </Button>
-            <Button onClick={() => void openExternalLink(kind === 'plugins' ? PLUGIN_CATALOG_DOCS_URL : SKILLS_DOCS_URL)} size="sm" variant="secondary">
+            <Button onClick={() => void openExternalLink(DOCS_URL[kind])} size="sm" variant="secondary">
               {d.docs}<Codicon name="arrow-up-right" />
             </Button>
           </div>

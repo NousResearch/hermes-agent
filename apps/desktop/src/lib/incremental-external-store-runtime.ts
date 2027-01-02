@@ -125,6 +125,13 @@ export function syncRepositoryIncrementally(
   return repository.getMessages()
 }
 
+const submissionOf = (message: ThreadMessage | undefined) => message?.metadata.custom?.submissionId
+
+interface OpenEdit {
+  setText: (value: string) => void
+  text: string
+}
+
 class IncrementalExternalStoreThreadRuntimeCore extends ExternalStoreThreadRuntimeCore {
   override __internal_setAdapter(store: ExternalStoreAdapter): void {
     if (!store.messageRepository) {
@@ -235,8 +242,38 @@ class IncrementalExternalStoreThreadRuntimeCore extends ExternalStoreThreadRunti
     }
 
     this.repository.resetHead(self._assistantOptimisticId ?? messages.at(-1)?.id ?? null)
+    const previous = self._messages
     self._messages = this.repository.getMessages()
+    carryOpenEdits(this, previous, self._messages)
     self._notifySubscribers()
+  }
+}
+
+/**
+ * A sent prompt changes its id when its stored copy replaces the live one (its reply ended). Open
+ * edits are kept by message id, so without this the text being typed vanished at that moment.
+ */
+function carryOpenEdits(
+  thread: ExternalStoreThreadRuntimeCore,
+  previous: readonly ThreadMessage[],
+  current: readonly ThreadMessage[]
+): void {
+  const edits = (thread as unknown as { _editComposers: Map<string, OpenEdit> })._editComposers
+
+  for (const [id, edit] of [...edits]) {
+    const sent = current.some(message => message.id === id)
+      ? undefined
+      : submissionOf(previous.find(message => message.id === id))
+
+    const stored = sent
+      ? current.find(message => message.role === 'user' && submissionOf(message) === sent)
+      : undefined
+
+    if (stored && !edits.has(stored.id)) {
+      edits.delete(id)
+      thread.beginEdit(stored.id)
+      edits.get(stored.id)?.setText(edit.text)
+    }
   }
 }
 

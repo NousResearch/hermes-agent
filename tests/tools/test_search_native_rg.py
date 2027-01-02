@@ -128,6 +128,24 @@ def test_limit_hit_keeps_drained_matches_when_group_kill_is_refused(tree, ops_fa
     assert not result.error and len(result.matches) == 2, result.to_dict()
 
 
+@pytest.mark.parametrize("native", ["1", "0"])
+def test_a_personal_ripgreprc_picks_the_files_but_not_the_output(tree, ops_factory, monkeypatch, native):
+    """--color=always made every hit unparseable (0 matches); the user's own exclusions must keep working."""
+    rc = tree.parent / f"ripgreprc-{native}"
+    rc.write_text("--color=always\n--column\n--smart-case\n--glob=!private.txt\n", encoding="utf-8")
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(rc))
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    (tree / "d.txt").write_text("Needle five\n", encoding="utf-8")  # --smart-case would match it
+    (tree / "private.txt").write_text("needle six\n", encoding="utf-8")
+    ops = ops_factory(tree, [])
+    rows = ops.search(pattern="needle", path=str(tree)).matches
+    assert sorted((m.path, m.content) for m in rows) == [
+        (str(tree / "a.py"), "needle one"), (str(tree / "a.py"), "needle two"),
+        (str(tree / "b.txt"), "needle three"), (str(tree / "sub" / "c.py"), "needle four")]
+    files = ops.search(pattern="*.txt", path=str(tree), target="files").files
+    assert sorted(files) == [str(tree / "b.txt"), str(tree / "d.txt")]
+
+
 def test_local_search_runs_the_pinned_ripgrep_not_the_first_on_path(_local_env, tmp_path, monkeypatch):
     """The terminal PATH puts the user's tools first; Hermes's own search still runs PM's rg."""
     import pm

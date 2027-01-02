@@ -106,6 +106,15 @@ const PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES = new Set([
   'turn.finishing'
 ])
 
+/** The turn went on: it produced something, or its agent reported a newer state. A wait's own status line comes before
+ * its wait frame, so a `lifecycle` status after one ("Network back …") means that wait is over. */
+function endsProviderWait(event: GatewayEvent, payload: GatewayEventPayload | undefined): boolean {
+  return (
+    PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES.has(event.type) ||
+    (event.type === 'status.update' && payload?.kind === 'lifecycle')
+  )
+}
+
 // Ordered family handlers; each consumes its own event types and reports
 // whether it did, so dispatch stops at the first taker.
 const HANDLERS: GatewayEventHandler[] = [
@@ -311,7 +320,7 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         retireDraft(sessionId, event, payload)
       }
 
-      if (sessionId && PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES.has(event.type)) {
+      if (sessionId && endsProviderWait(event, payload)) {
         clearSessionProviderWait(sessionId)
       }
 

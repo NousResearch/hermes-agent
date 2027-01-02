@@ -546,7 +546,31 @@ def _register_child(
     })
     return _subagent_id
 
-def _create_isolated_worktree(parent_agent: Any, parent_task_id: Any, subagent_id: Optional[str]):
+@dataclass(frozen=True)
+class ParentWorkspace:
+    """What a child's start takes from its parent's workspace. A background call captures it when it is made: the
+    parent may have moved on by the time a slot frees."""
+
+    task_id: Optional[str]
+    cwd: Optional[str]  # where the parent's own terminal is
+    hint: Optional[str]
+    head: Optional[str] = None  # with worktree isolation, the commit the child's tree starts from
+
+    @classmethod
+    def of(cls, parent_agent: Any, *, pin_head: bool = False) -> ParentWorkspace:
+        task_id, cwd, head = getattr(parent_agent, "_current_task_id", None), None, None
+        with _quiet(None):
+            from tools.terminal_tool import tool_session_cwd
+            cwd = tool_session_cwd(task_id)
+        hint = _resolve_workspace_hint(parent_agent)
+        if pin_head and _get_worktree_isolation():
+            with _quiet("could not read the parent's commit: %s"):
+                from agent.subagents import worktree
+                head = worktree.head_commit(cwd or hint) if worktree.local_backend_active() else None
+        return cls(task_id, cwd, hint, head)
+
+
+def _create_isolated_worktree(parent: ParentWorkspace, subagent_id: Optional[str]):
     """Opt-in worktree isolation: own git worktree off the parent's HEAD (the
     child's terminal starts there). Git-only, local-backend-only; failures
     degrade silently to the shared workspace. Returns the worktree info or None."""
@@ -557,13 +581,8 @@ def _create_isolated_worktree(parent_agent: Any, parent_task_id: Any, subagent_i
         if not subagent_worktree.local_backend_active():
             logger.debug("worktree isolation skipped: non-local terminal backend")
             return None
-        _parent_cwd = None
-        with _quiet(None):
-            from tools.terminal_tool import tool_session_cwd
-            _parent_cwd = tool_session_cwd(parent_task_id)
         return subagent_worktree.create_subagent_worktree(
-            _parent_cwd or _resolve_workspace_hint(parent_agent), subagent_id=subagent_id,
-        )
+            parent.cwd or parent.hint, subagent_id=subagent_id, base_commit=parent.head)
     return None
 
 def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = None) -> None:
@@ -620,7 +639,7 @@ def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
                 if not _entry_serves_endpoint(leased_entry, base_url):
                     child_pool.release_lease(leased_cred_id)
                     leased_entry = next(
-                        (e for e in child_pool.entries() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
+                        (e for e in child_pool.candidates() if e.last_status != "dead" and _entry_serves_endpoint(e, base_url)),
                         None,
                     )
                     leased_cred_id = child_pool.acquire_lease(leased_entry.id) if leased_entry is not None else None
@@ -989,6 +1008,7 @@ def _build_child_goal_message(goal: str, images: list[str], child) -> Any:
         mode = decide_image_input_mode(
             str(getattr(child, "provider", "") or ""), str(getattr(child, "model", "") or ""), cfg,
             requested_provider=str(getattr(child, "requested_provider", "") or ""),
+            base_url=(getattr(child, "base_url", "") or "").strip() or None,
         )
         if mode == "native":
             parts, skipped = build_native_content_parts(goal, paths, urls)
@@ -1092,7 +1112,10 @@ class _ChildRun:
         ``goal`` is extended with the worktree contract note when isolation engaged."""
         import uuid as _uuid
         self.child_task_id = self.subagent_id or f"subagent-{self.task_index}-{_uuid.uuid4().hex[:8]}"
-        self.parent_task_id = getattr(self.parent_agent, "_current_task_id", None)
+        parent = getattr(self.child, "_delegate_parent_workspace", None)
+        if not isinstance(parent, ParentWorkspace):  # a joined call starts while its parent waits
+            parent = ParentWorkspace.of(self.parent_agent)
+        self.parent_task_id = parent.task_id
         # Seed the child's cwd record from the parent's: same starting directory,
         # but the child's later `cd`s stay in its own record. Per-session container
         # isolation keys containers by task_id; the child must share the PARENT's.
@@ -1103,16 +1126,15 @@ class _ChildRun:
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
         resumed = resumed if isinstance(resumed, dict) else None
         with _quiet("Child cwd seed failed: %s"):
-            from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
-            parent_cwd = tool_session_cwd(self.parent_task_id)  # where the parent's own terminal is
+            from tools.terminal_tool import record_session_cwd, register_container_alias
             with child_profile_scope(self.child):
-                record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent_cwd)
+                record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent.cwd)
             register_container_alias(self.child_task_id, self.parent_task_id)
 
         if resumed is not None:
             self.worktree_info = resumed.get("worktree")
         else:
-            self.worktree_info = _create_isolated_worktree(self.parent_agent, self.parent_task_id, self.subagent_id)
+            self.worktree_info = _create_isolated_worktree(parent, self.subagent_id)
         if self.worktree_info is not None and resumed is None:
             with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child):
                 from tools.terminal_tool import record_session_cwd as _rsc
@@ -1140,6 +1162,8 @@ class _ChildRun:
             self.child_progress_cb, "subagent.complete", preview=with_missed_steer_note(redact_child_text(preview, force=False), steer),
             status=status or entry["status"], duration_seconds=entry["duration_seconds"],
             summary=with_missed_steer_note(redact_child_text(summary, force=False), steer) if summary is not None else None,
+            # Typed beside the note-carrying text so line renderers show the reason and the note from the field.
+            **({"missed_steer": steer} if steer else {}),
         )
         _append_missed_steer(entry, late_steer)
         return self.attach_worktree(entry)
@@ -1414,6 +1438,8 @@ class _ChildRun:
             "files_written": sorted({p for tid, paths in _files_written_map.items() if tid == self.child_task_id for p in paths})[:40],
             "output_tail": _extract_output_tail(result, max_entries=8, max_chars=600),
         }
+        if steer:  # typed beside the note-carrying text (see ``finish_failed``)
+            complete_kwargs["missed_steer"] = steer
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]

@@ -43,6 +43,10 @@ import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000
 const DEFAULT_FORWARD_TIMEOUT_MS = 15_000
+// Bounded channel check against an already-established ControlMaster (#178393).
+// A live mux answers `exit 0` in tens of milliseconds; a half-open master after
+// sleep/wake must fail fast instead of stalling for connect/exec timeouts.
+const DEFAULT_MUX_VERIFY_TIMEOUT_MS = 4_000
 // Ceiling for configured budgets, matching backend-probes.ts: a typo can't
 // hang boot for minutes, and 120s absorbs even lossy cold links.
 const MAX_SSH_BUDGET_TIMEOUT_MS = 120_000
@@ -183,6 +187,8 @@ const _REDACTIONS: Array<[RegExp, string]> = [
   [/(X-Hermes-Session-Token["']?\s*[:=]\s*["']?)([^\s"'&]+)/gi, '$1<redacted>'],
   [/(Authorization["']?\s*:\s*Bearer\s+)(\S+)/gi, '$1<redacted>'],
   [/([?&](?:token|ticket)=)([^\s&"']+)/gi, '$1<redacted>'],
+  // Tailscale's browser check: the link signs in whoever opens it first.
+  [/(https:\/\/login\.tailscale\.com\/)[^\s"']+/gi, '$1<redacted>'],
   // SSH target with a non-numeric segment where a port belongs
   // (user@host:SECRET or user@host:SECRET:22). A mistyped password in the
   // host field must never reach logs / debug shares verbatim.
@@ -385,6 +391,81 @@ function buildControlArgs(conn, op, extra: string[] = [], connectTimeoutMs?) {
   ]
 }
 
+// Opens in flight per ControlPath. Opening is check-then-dial: two connections
+// that hash to one ControlPath and open together each find no live master and
+// each run `ssh -M -N -f`. OpenSSH gives the socket to one; the other prints
+// "ControlSocket already exists, disabling multiplexing" and stays connected as
+// a plain `-N` session — no socket to attach to, no ControlPersist timer to
+// expire it, so it holds an sshd session on the remote until this machine
+// reboots. Enough of them hit the remote's connection limit and every login
+// fails with "Connection closed" (#181416). Queued behind the first dial, the
+// second opener's liveness check finds that master and attaches to it.
+const controlPathOpens = new Map<string, Promise<void>>()
+
+function cancelledOpen(): Error & { kind: string } {
+  return Object.assign(new Error('SSH operation was cancelled.'), { kind: 'superseded' })
+}
+
+// Wait for `turn`, but stop waiting the moment the caller is cancelled instead
+// of holding it behind another dial's connect timeout.
+function untilTurn<T>(turn: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return turn
+  }
+
+  if (signal.aborted) {
+    return Promise.reject(cancelledOpen())
+  }
+
+  const wait = Promise.withResolvers<T>()
+  const onAbort = () => wait.reject(cancelledOpen())
+  const settle = (fn: (value: T) => void) => (value: T) => {
+    signal.removeEventListener('abort', onAbort)
+    fn(value)
+  }
+
+  signal.addEventListener('abort', onAbort, { once: true })
+  turn.then(settle(wait.resolve), settle(wait.reject))
+
+  return wait.promise
+}
+
+// One open at a time per ControlPath. A waiter that was cancelled never dials,
+// and a failed turn releases the path, so the next opener dials cleanly.
+async function serializeOpenPerControlPath<T>(
+  controlPath: string,
+  { signal }: { signal?: AbortSignal },
+  open: () => Promise<T>
+): Promise<T> {
+  if (signal?.aborted) {
+    throw cancelledOpen()
+  }
+
+  const ahead = controlPathOpens.get(controlPath) || Promise.resolve()
+  const turn = ahead.then(() => {
+    if (signal?.aborted) {
+      throw cancelledOpen()
+    }
+
+    return open()
+  })
+  const settled = turn.then(
+    () => undefined,
+    () => undefined
+  )
+  controlPathOpens.set(controlPath, settled)
+  // Release the path when this *turn* settles, not when a cancelled caller
+  // stops waiting: openers queued behind a cancelled waiter must still wait for
+  // the dial it was queued behind, or they would race it for the socket.
+  void settled.then(() => {
+    if (controlPathOpens.get(controlPath) === settled) {
+      controlPathOpens.delete(controlPath)
+    }
+  })
+
+  return untilTurn(turn, signal)
+}
+
 // Open the master explicitly: `-M -N -f` backgrounds ssh once the master is up,
 // so the spawn resolves when the connection is established (or fails fast under
 // BatchMode if auth is non-interactive-only).
@@ -540,8 +621,9 @@ function classifySshError(stderr) {
   return SSH_ERROR.UNKNOWN
 }
 
-function sshErrorMessage(kind, conn, stderr?) {
+function sshErrorMessage(kind, conn, rawStderr?) {
   const host = target(conn.user, conn.host)
+  const stderr = redactSecrets(rawStderr)
 
   switch (kind) {
     case SSH_ERROR.HOST_KEY_CHANGED:
@@ -755,6 +837,18 @@ function stopTunnelChild(child, timeoutMs = 5_000) {
   })
 }
 
+function resolveMuxTimeouts(connectTimeoutMs: number, opts: any): { controlSocketTimeoutMs: number; muxVerifyTimeoutMs: number } {
+  const muxVerifyTimeoutMs =
+    opts.muxVerifyTimeoutMs ??
+    (opts.connectTimeoutMs !== undefined && opts.connectTimeoutMs > DEFAULT_CONNECT_TIMEOUT_MS
+      ? opts.connectTimeoutMs
+      : DEFAULT_MUX_VERIFY_TIMEOUT_MS)
+  return {
+    controlSocketTimeoutMs: Math.min(connectTimeoutMs, opts.muxVerifyTimeoutMs ?? DEFAULT_MUX_VERIFY_TIMEOUT_MS),
+    muxVerifyTimeoutMs
+  }
+}
+
 // SshConnection — the public manager
 
 class SshConnection {
@@ -771,6 +865,8 @@ class SshConnection {
   _connectTimeoutMs: number
   _execTimeoutMs: number
   _forwardTimeoutMs: number
+  _muxVerifyTimeoutMs: number
+  _controlSocketTimeoutMs: number
   _tunnelRestartLimit: number
   _tunnelRestartDelayMs: number
   _opened: boolean
@@ -824,6 +920,8 @@ class SshConnection {
     this._connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     this._execTimeoutMs = opts.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS
     this._forwardTimeoutMs = opts.forwardTimeoutMs ?? DEFAULT_FORWARD_TIMEOUT_MS
+    ;({ controlSocketTimeoutMs: this._controlSocketTimeoutMs, muxVerifyTimeoutMs: this._muxVerifyTimeoutMs } =
+      resolveMuxTimeouts(this._connectTimeoutMs, opts))
     this._tunnelRestartLimit = opts.tunnelRestartLimit ?? DEFAULT_TUNNEL_RESTART_LIMIT
     this._tunnelRestartDelayMs = opts.tunnelRestartDelayMs ?? DEFAULT_TUNNEL_RESTART_DELAY_MS
     this._controlKeepaliveTimer = null
@@ -885,7 +983,10 @@ class SshConnection {
 
     if (err?.kind !== 'superseded') {
       const code = raw && typeof raw === 'object' && 'code' in raw ? String(raw.code) : '?'
-      const stderr = String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
+      // A browser challenge can include a one-time URL even when ssh exits immediately.
+      const stderr = err.kind === SSH_ERROR.INTERACTIVE_AUTH
+        ? '(interactive check required)'
+        : String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
 
       this._logLine(
         `connect to ${target(this.user, this.host)}:${this.port} failed ` +
@@ -911,7 +1012,7 @@ class SshConnection {
     this._controlMasters.acquire(this.controlPath, this)
 
     try {
-      await this._open({ signal })
+      await serializeOpenPerControlPath(this.controlPath, { signal }, () => this._open({ signal }))
     } catch (error) {
       this._controlMasters.release(this.controlPath, this)
       throw error
@@ -941,12 +1042,13 @@ class SshConnection {
       }
     }
 
-    if (await this.isAlive({ signal })) {
+    // Without a master, isAlive() would repeat the one-shot exec below and discard its error.
+    if (this._mux && (await this.isAlive({ signal }))) {
       // -O check passing is not proof the master works: a ControlPersist master
       // can survive a failed teardown with wedged channels (observed on macOS
       // after a mode switch — check succeeds, every exec times out). Verify with
       // a real exec before trusting it; on failure, evict and dial fresh.
-      if (!this._mux || (await this._verifyMuxChannel({ signal }))) {
+      if (await this._verifyMuxChannel({ signal })) {
         this._opened = true
 
         return
@@ -1004,9 +1106,12 @@ class SshConnection {
     this._logLine('control master established')
   }
 
-  // Liveness. Mux: `-O check` against the master socket. No-mux: a cheap
-  // one-shot exec — "alive" means "we can still authenticate and run".
-  async isAlive({ signal }: any = {}) {
+  // Liveness. Mux: `-O check` against the master socket; pass `verifyMux: true`
+  // before reusing a cached master (e.g. after sleep/wake) so a half-open
+  // ControlMaster that still answers `-O check` locally is caught by a bounded
+  // remote exec instead of stalling the caller's first real command (#178393).
+  // No-mux: a cheap one-shot exec — "alive" means "we can still authenticate and run".
+  async isAlive({ signal, verifyMux = false }: any = {}) {
     if ([...this._tunnels.values()].some(tunnel => tunnel.alive === false)) {
       return false
     }
@@ -1023,7 +1128,11 @@ class SshConnection {
         signal
       })
 
-      return sshCloseOk(result)
+      if (!sshCloseOk(result)) {
+        return false
+      }
+
+      return verifyMux && this._mux ? this._verifyMuxChannel({ signal }) : true
     } catch (error: any) {
       if (error?.kind === 'superseded') {
         throw error
@@ -1060,11 +1169,11 @@ class SshConnection {
   }
 
   // A real exec through the master (`exit 0` works under POSIX shells and
-  // cmd.exe); a wedged mux hangs to the timeout.
+  // cmd.exe); a wedged or half-open mux hangs to the bounded verify timeout.
   async _verifyMuxChannel({ signal }: any = {}) {
     try {
       const result: any = await runSsh(buildExecArgs(this, 'exit 0', this._connectTimeoutMs), {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: Math.min(this._connectTimeoutMs, this._muxVerifyTimeoutMs),
         spawnFn: this._spawnFn,
         command: this.sshBinary,
         signal
@@ -1087,7 +1196,7 @@ class SshConnection {
   async _evictStaleMaster() {
     try {
       await runSsh(buildControlArgs(this, 'exit', [], this._connectTimeoutMs), {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: this._controlSocketTimeoutMs,
         spawnFn: this._spawnFn,
         command: this.sshBinary
       })
@@ -1169,7 +1278,10 @@ class SshConnection {
       stdio: ['pipe', 'pipe', 'pipe']
     })
 
-    const stream = createChildLineStream(child, posix ? { startMarker: EXEC_OUT_BEGIN } : {})
+    const stream = createChildLineStream(child, {
+      redact: redactSecrets,
+      startMarker: posix ? EXEC_OUT_BEGIN : undefined
+    })
     this._lineStreams.add(stream)
     stream.onClose(() => this._lineStreams.delete(stream))
 
@@ -1465,7 +1577,7 @@ class SshConnection {
 
     try {
       const result: any = await runSsh(args, {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: this._controlSocketTimeoutMs,
         spawnFn: this._spawnFn,
         command: this.sshBinary
       })
@@ -1538,6 +1650,7 @@ export {
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_EXEC_TIMEOUT_MS,
   DEFAULT_FORWARD_TIMEOUT_MS,
+  DEFAULT_MUX_VERIFY_TIMEOUT_MS,
   EXEC_OUT_BEGIN,
   forwardSpec,
   hostArgs,

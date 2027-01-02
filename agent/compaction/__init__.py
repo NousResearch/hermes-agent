@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from agent.compaction.cut_plan import (
-        CutWindow,
         align_boundary_backward,
         align_boundary_forward,
         find_last_assistant_idx,
@@ -40,6 +39,7 @@ if TYPE_CHECKING:
         compute_threshold,
         stated_window,
     )
+    from agent.compaction._cut_planner import CutPlanFact, plan_compaction_cut
     from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message, is_summary_carrier
     from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession
 
@@ -48,7 +48,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "CompactionPolicy": ("agent.compaction.policy", "CompactionPolicy"),
     "CompactionReport": ("agent.compaction.session", "CompactionReport"),
     "CompactionSession": ("agent.compaction.session", "CompactionSession"),
-    "CutWindow": ("agent.compaction.cut_plan", "CutWindow"),
+    "CutPlanFact": ("agent.compaction._cut_planner", "CutPlanFact"),
     "DEFAULT_IMAGE_COST": ("agent.compaction.policy", "DEFAULT_IMAGE_COST"),
     "FALLBACK_CONTEXT_LENGTH": ("agent.compaction.policy", "FALLBACK_CONTEXT_LENGTH"),
     "GuardDecision": ("agent.compaction.guard", "GuardDecision"),
@@ -69,6 +69,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "is_real_user_turn": ("agent.compaction.cut_plan", "is_real_user_turn"),
     "is_summary_carrier": ("agent.compaction.row_kinds", "is_summary_carrier"),
     "is_tripped": ("agent.compaction.guard", "is_tripped"),
+    "plan_compaction_cut": ("agent.compaction._cut_planner", "plan_compaction_cut"),
     "real_user_indices_desc": ("agent.compaction.cut_plan", "real_user_indices_desc"),
     "sanitize_tool_pairs": ("agent.compaction.cut_plan", "sanitize_tool_pairs"),
     "stated_window": ("agent.compaction.policy", "stated_window"),

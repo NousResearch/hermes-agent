@@ -55,12 +55,29 @@ export const enApproval: ApprovalCopy = {
     undoUnknown: 'Hermes can’t tell whether this can be undone.',
     unread: 'Not read by Hermes'
   },
+  spoken: {
+    asksCommand: who => `${who} asks to run a command`,
+    asksAccess: who => `${who} asks for folder access`,
+    asksNetwork: who => `${who} asks for website access`,
+    position: (index, total) => `${index} of ${total}`,
+    needed: card => `Approval needed: ${card}`,
+    runLasts: run => `${run} allows it this time only.`,
+    allowLasts: (allow, until) => `${allow}: ${until}.`,
+    approvedOnce: target => `Approved once: ${target}`,
+    allowed: target => `Allowed: ${target}`,
+    allowedSession: target => `Allowed for this session: ${target}`,
+    alwaysAllowed: target => `Always allowed: ${target}`,
+    rejected: target => `Rejected: ${target}`,
+    denied: target => `Denied: ${target}`
+  },
   device: {
     badge: 'Your computer',
     badgeHint: 'This ran on your computer, not where the agent runs.',
     askTitle: (agent, machine) => `Let ${agent} on ${machine} use this computer?`,
     askBody:
       'It can run commands, edit files and use apps here, through your usual command approvals. Don’t allow turns this off for that agent; you can turn it back on from its page.',
+    askBodyUnsaved:
+      'It can run commands, edit files and use apps here, through your usual command approvals. Your answer isn’t saved: Allow covers this chat, Don’t allow covers this request only.',
     allow: 'Allow',
     deny: 'Don’t allow',
     askFailed: 'Could not save your answer'

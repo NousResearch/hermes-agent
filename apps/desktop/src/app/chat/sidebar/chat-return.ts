@@ -114,12 +114,35 @@ export function restoreChat(chat: ChatReturn | null): ChatReturnTarget {
   return { route: restoreMainRoute(chat), tile: restoreTile(chat) }
 }
 
-/** Validate the remembered tab against the live set, then front it.
+/** The rail's remembered chat, for actions that write to the chat Chats will bring back. */
+let shared: { current: ChatReturn | null } | null = null
+
+/** Publish the rail's tracker while it is mounted. */
+export function shareChatReturn(tracker: { current: ChatReturn | null }): () => void {
+  shared = tracker
+
+  return () => {
+    if (shared === tracker) {
+      shared = null
+    }
+  }
+}
+
+/** The tab Chats would front now, or null when it would show the main chat. Changes no focus. */
+export const chatReturnTile = (): SessionTile | null => (shared?.current ? returnTile(shared.current) : null)
+
+function restoreTile(chat: ChatReturn): SessionTile | null {
+  const live = returnTile(chat)
+
+  return live && focusOpenSession(live.storedSessionId, tileScope(live)) === 'tile' ? live : null
+}
+
+/** Validate the remembered tab against the live set.
  *
  *  Deliberately independent of the foreground gateway and profile: a tab with its own exact owner
  *  stays restorable when the window's ambient connection changes. Only an explicit user open
  *  (`$userSessionOpenRevision`) or a pending removal supersedes it. */
-function restoreTile(chat: ChatReturn): SessionTile | null {
+function returnTile(chat: ChatReturn): SessionTile | null {
   const remembered = chat.tile
 
   if (!remembered) {
@@ -137,7 +160,7 @@ function restoreTile(chat: ChatReturn): SessionTile | null {
     return null
   }
 
-  return focusOpenSession(live.storedSessionId, tileScope(live)) === 'tile' ? live : null
+  return live
 }
 
 /** Find the remembered tab in the live set: exact stored id first, then a runtime that survived a

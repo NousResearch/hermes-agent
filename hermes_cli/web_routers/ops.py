@@ -25,6 +25,7 @@ from hermes_cli.config import redact_key
 from hermes_cli.config_backend import ConfigBackendUnavailable, require_file_tooling
 from hermes_cli.profile_env import is_process_home
 from hermes_cli.web_deps import late
+from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache
 from hermes_cli.web_server_files import _path_is_under
 from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
@@ -556,7 +557,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
     provider = _normalize_memory_provider_name(body.provider)
 
     def _run():
-        # Readiness resolves through load_config()/_discover_memory_provider_statuses(), so it
+        # Readiness resolves through load_config()/_named_memory_provider_status(), so it
         # MUST run inside the scope: outside it a provider configured only in the target profile
         # reads as "not ready" (refused) and one configured only in the launch profile reads as
         # ready and gets written into the target as a broken setting.
@@ -568,6 +569,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
                 cfg["memory"] = {}
             cfg["memory"]["provider"] = provider
             save_config(cfg)
+        _invalidate_plugins_hub_cache()
         return {"ok": True, "active": provider}
 
     return await asyncio.to_thread(_run)
@@ -581,13 +583,15 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
     profile = destructive_profile(profile, "POST /api/memory/reset")
 
     def _run():
+        from tools.memory_tool_store import store_file_lock
         mem_dir = get_hermes_home() / "memories"
         deleted = []
         for fname, key in _MEMORY_FILES:
             path = mem_dir / fname
             if target in {"all", key} and path.exists():
                 try:
-                    path.unlink()
+                    with store_file_lock(path):
+                        path.unlink(missing_ok=True)
                     deleted.append(fname)
                 except OSError as exc:
                     raise HTTPException(status_code=500, detail=f"Could not delete {fname}: {exc}")

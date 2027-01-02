@@ -1,12 +1,11 @@
 import type { SessionInfo } from '@/hermes'
-import { isMessagingSource } from '@/lib/session-source'
+import { filedSource, isMessagingSource } from '@/lib/session-source'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
 import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
 
-import { orderAgentChats, type TurnActivity } from './agent-chat-order'
+import { chatActivity, orderAgentChats, type TurnActivity } from './agent-chat-order'
 
-const activityOf = (row: SessionInfo): number => row.last_active ?? row.started_at ?? 0
 /** Classic's `manual` ordering tracks Classic's flat-list drag ids; Redesign treats it as `updated`. */
 export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrdering {
   return ordering === 'manual' ? 'updated' : ordering
@@ -67,7 +66,7 @@ export function filterPortalSessions(
   }
 
   return rows.filter(row => {
-    if (hideMessaging && isMessagingSource(row.source)) {
+    if (hideMessaging && isMessagingSource(filedSource(row))) {
       return false
     }
 
@@ -111,7 +110,7 @@ export function sortPortalSessions(
   const chats = rows.filter(row => !row.provisional)
   const rank = sortKeyOf(ordering, dotStates)
   const sorted = rank
-    ? chats.sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))
+    ? chats.sort((a, b) => rank(a) - rank(b) || chatActivity(b) - chatActivity(a))
     : orderAgentChats(chats, manualOrder, turnActivity)
 
   return [...drafts, ...sorted.filter(row => !row.archived), ...sorted.filter(row => row.archived)]

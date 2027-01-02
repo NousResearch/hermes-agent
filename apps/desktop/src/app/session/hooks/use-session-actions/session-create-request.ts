@@ -3,6 +3,7 @@ import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/share
 import { getComposerReasoningEffort, getOwnerReasoningEffort } from '@/store/composer-reasoning-effort'
 import { composerSpeed } from '@/store/composer-speed'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
+import { pickedProviderRemoved } from '@/store/picked-provider-removed'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -18,7 +19,8 @@ import {
   createFolderParams,
   getComposerModelSelection,
   getComposerSelectionScope,
-  getNewChatModelSelection
+  getNewChatModelSelection,
+  releaseComposerModelSelection
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -150,7 +152,12 @@ export async function createGatewaySession(
 // gateway activation (or when a multiplexed profile rides the primary socket).
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return { ...getNewChatModelSelection(), effort: getComposerReasoningEffort(), serviceTier: composerSpeed.get() }
+    return {
+      ...getNewChatModelSelection(),
+      effort: getComposerReasoningEffort(),
+      scope: getComposerSelectionScope(),
+      serviceTier: composerSpeed.get()
+    }
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -164,6 +171,7 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   return {
     ...(activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)),
     effort: getOwnerReasoningEffort(targetScope),
+    scope: activeMatchesTarget ? activeScope : targetScope,
     serviceTier: composerSpeed.getForOwner(targetScope)
   }
 }
@@ -197,7 +205,14 @@ export async function desktopSessionCreateParams(
   // Shipping that stale value as an override pins every new chat to the old
   // model. Omit model/provider unless the source is 'manual'.
   const picked = composerPickForCreate(capturedRoute)
-  const isManualSelection = picked.source === 'manual'
+  // The composer checks only its own agent's pick; a chat for another agent gets here unchecked.
+  const removed = includeComposerSelection && capturedRoute !== null && (await pickedProviderRemoved(capturedRoute, picked))
+
+  if (removed) {
+    releaseComposerModelSelection(picked, picked.scope)
+  }
+
+  const isManualSelection = picked.source === 'manual' && !removed
 
   const selection = {
     effort: picked.effort.trim(),

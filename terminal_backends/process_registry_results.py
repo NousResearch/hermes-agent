@@ -15,12 +15,13 @@ from hermes_dir_acl import make_user_dir
 from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, Hide, seal
 from gateway.session_detached import detached_key
-from hermes_constants import assert_named_profile_home_live, get_hermes_home
+from hermes_constants import assert_named_profile_home_live
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from persistence import STORE_FAILURES
 from gateway.session_context import get_session_env
 from utils import atomic_json_write
 from persistence_assembly import open_persistence_reader, profile_scope
+from terminal_backends.process_owner import conversation_home, record_directory
 from session_rules.automation import admits_identity, encode_completion_identity, process_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
@@ -124,9 +125,17 @@ def completion_handoff(session) -> dict:
     return result
 
 
-def _result_paths():
+def _result_directory(record: str):
+    """Where the profile *record* names keeps its receipts; None once it is gone."""
+    home = record_directory(record)
+    return home and home / "logs" / "process-results"
+
+
+def _result_paths(directory=None):
     """Prune by completion time, not start time (jobs can take days)."""
-    directory = get_hermes_home() / "logs" / "process-results"
+    directory = directory or _result_directory(conversation_home())
+    if directory is None:
+        return []
     cutoff = time.time() - RESULT_RETENTION_SECONDS
     retained = []
     for path in directory.glob("proc_*.json"):
@@ -145,8 +154,10 @@ def _result_paths():
 
 
 def save_completed_result(session) -> None:
-    """Retain *session*'s completion receipt under this profile's logs. A hosted agent's process
-    has none on this host: its command and output are the tenant's, kept in the live registry only."""
+    """Retain *session*'s completion receipt under the logs of the profile that started it, also when
+    another profile's caller ended it (a shutdown sweep) or ran it (a routed subagent). Where it lies says
+    whose it is: a recorded directory id would lose it when the home is copied or moved. A hosted agent's
+    process has none on this host: its command and output are the tenant's, kept in the live registry only."""
     if session.sandbox_key:
         return
     from terminal_backends.process_registry import MAX_OUTPUT_CHARS
@@ -159,12 +170,15 @@ def save_completed_result(session) -> None:
         from agent.redact import redact_sensitive_text, redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
-        directory = get_hermes_home() / "logs" / "process-results"
+        directory = _result_directory(getattr(session, "owner_home", ""))
+        if directory is None:  # never into another profile's logs
+            logger.warning("Completed process result %s not retained: its profile is gone", session.id)
+            return
         try:
             assert_named_profile_home_live(directory)
             make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
             atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
-            _result_paths()
+            _result_paths(directory)
         except OSError:
             # Preserve live delivery on disk failure, but never silently claim durability.
             logger.warning("Could not retain completed process result %s", session.id, exc_info=True)

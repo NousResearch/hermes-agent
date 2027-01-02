@@ -40,6 +40,7 @@ from fastapi import HTTPException
 from agent.memory_provider import spawn_context_thread
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers._common import sign_in_error
 from hermes_cli.web_server_oauth import _new_oauth_session, _oauth_sessions_lock, _start_poller
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -232,7 +233,7 @@ def poll_fields(sess: dict[str, Any]) -> dict[str, Any]:
     # A failed CLI's pages are dead, and its outcome may still wait for its last output: offer none meanwhile.
     urls = {} if sess["_proc"].returncode else sess
     return {"account": sess.get("account"), "auth_url": urls.get("auth_url"), "callback_url": urls.get("callback_url"),
-            "cli_message": _last_line(sess.get("_reply") or "") or None}
+            "cli_message": sign_in_error(_last_line(sess.get("_reply") or "")) or None}
 
 
 def submit(sess: dict[str, Any], code: str) -> dict[str, Any]:

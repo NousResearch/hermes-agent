@@ -199,7 +199,8 @@ Auxiliary-model deep links reveal enclosing Advanced disclosures before
 focusing the target or consuming the link. Activating a settings owner preserves
 the requested page rather than redirecting to a new chat.
 Navigation and editor bodies scroll independently; changing section/subpage resets
-only the editor scroll. Instructions use a 322px card including the Save footer.
+only the editor scroll. The Instructions card, Save footer included, fills the height left on its
+page and never drops below 322px; long text scrolls inside it.
 Classic dispatch preserves the same semantic destination and owner. Retained
 instruction revisions and config draft/baseline/save queues live above the
 presentation branch, not in duplicate hidden editors; a pending save cannot erase
@@ -399,9 +400,9 @@ Below New chat the sidebar follows the same panel (Centre 16292:15509): sections
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
 Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot slot
-(empty for a read chat, open or not, unless the user picked a session color; brand for unread news;
-the status tones while a turn runs or waits), their tags, ages and statuses in the mono font, 10px
-uppercase. The open chat, pinned or under an agent, takes the pages' brand-selection fill inside a
+(empty for a read chat, open or not; brand for unread news; the status tones while a turn runs or
+waits), their tags, ages and statuses in the mono font, 10px uppercase. A color the user gave a chat is
+a 3x16px bar before that slot in every state, never a dot, so it cannot read as unread. The open chat, pinned or under an agent, takes the pages' brand-selection fill inside a
 1px inset brand rule (HADESK-834), so it outranks the agent card that contains it. A machine is one radius-12
 card at 2% ink (set 16292:15581) under a 52px header, its dot in the machine's status tone and the status
 label at the end. Closing it folds the card down to that header at the same width and height; open, the
@@ -580,6 +581,11 @@ the stage (white on light), with no shadow, and its resting prompt is the card's
 tertiary ink, not Figma's full ink: a hint in the ink of typed text reads as already typed; Figma's dim second line ("Prompt suggestions or processing...") is template
 copy and is not built, with model/effort as quiet right-aligned text above the input and attachment, microphone, and labeled Send
 controls below. Browser touch targets keep their larger accessibility sizing.
+A new chat's project tab and the card are one outline, like the status tray and the card: the card's
+fill and its hairline in each state, no line between them. The dock paints nothing
+that shows on the page: on a plain page its floor is the page's own layers, on a page with a picture or
+texture (artwork, Backdrop, Glass, another theme's CSS) the transcript fades out behind it instead, and
+an empty chat has neither (`app/chat/stage.css`).
 Gateway menus distinguish connection from inference
 readiness. Simple mode keeps reconnect and lazy recent activity; Advanced adds
 system/restart/logs, with 28px icon controls and destructive restart styling at rest.
@@ -1025,10 +1031,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
-| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
-| `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans)` | ″ | Every other line of UI. |
+| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--portal-font-cjk,) var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
+| `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--portal-font-cjk,) var(--dt-font-sans)` | ″ | Every other line of UI. |
 | `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
-| `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
+| `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--portal-font-cjk,) var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
 | `--portal-type-loading-headline-size` | `clamp(30px, 3.2vw, 34px)` | ″ | The loading screen's headline (HADESK-464): Oswald Regular, 34px at a wide window, down to 30 at a narrow one, on the display tracking step. |
 | `--portal-tracking-loading-headline` | `-1px` | ″ |  |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
@@ -1590,7 +1596,8 @@ language in the redesign only while it pitches or installs an update (E2 18677:2
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
 installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
 app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
-same notice a backend update uses, in both looks. Every other view of the dialog is classic's.
+same notice a backend update uses, in both looks. In a window too short for the pitch the body scrolls
+under the pinned actions, and that notice is scrolled into view, since the next press confirms. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is
 the second splash, for a new install (the verdict the rename splash records as `not_applicable`). It
@@ -1810,7 +1817,7 @@ Settings → Appearance → Window layout offers **Minimize to tray**, off by de
 local to this desktop installation. When enabled, minimizing ordinary windows
 hides them without stopping their work. Close, Alt+F4, and Cmd+Q keep their
 normal behavior. The tray's **Show Hermes** restores hidden windows;
-**Quit Hermes** keeps the ordinary active-work confirmation and teardown.
+**Quit Hermes** asks and tears down like any other quit (see **Leaving the app**).
 On macOS the tray lives in the menu bar; the Dock icon hides only when no normal
 window remains visible and returns on restore. If the tray is unavailable,
 ordinary minimize/close behavior is retained rather than hiding an unreachable app.
@@ -1892,7 +1899,7 @@ Exit fades over 100ms and moves 0.125rem toward the anchor; reduced motion
 disables the exit animation. `OverflowTip` stays on its own longer delay
 (list titles must not trail while scanning). Bubbles use a 0.25rem radius.
 
-**Tooltip placement.** Choose intent through `placement`: `control` above (default), `toolbar` below, `row` to the right, and `left-rail` / `right-rail` inward. Explicit `side` and `align` override the preference. Radix flips and shifts for collisions, keeps the arrow attached, and hides detached triggers. Controls and toolbars use their owning pane as a boundary; row descriptions and rails may extend into the window. Use `boundary="viewport"` for an intentional escape. Short labels size to content; descriptions wrap within 24rem and the available space, in one rounded bubble.
+**Tooltip placement.** Choose intent through `placement`: `control` above (default), `toolbar` below, `row` to the right, and `left-rail` / `right-rail` inward. Explicit `side` and `align` override the preference. Radix flips and shifts for collisions, keeps the arrow attached, and hides detached triggers. Controls and toolbars use their owning pane as a boundary; row descriptions and rails may extend into the window. Use `boundary="viewport"` for an intentional escape. For clipped text inside a row, pass `rowSelector` to `OverflowTip` so the tooltip opens beside the whole row and leaves the row's own buttons uncovered. Short labels size to content; descriptions wrap within 24rem and the available space, in one rounded bubble.
 
 **Slash descriptions.** Keep autocomplete rows single-line and ellipsized, but reveal the complete catalog description to the right of the hovered row. Use the shared bounded tooltip, collision padding, and word wrapping; it must not intercept row selection. Catalog and completion producers preserve the full author-supplied description.
 
@@ -2054,6 +2061,14 @@ so glass and message-bubble transparency do not reveal scrolling text.
   that wants the answer inline instead of a mounted dialog calls `confirm()`
   from `src/store/confirm.ts`, which renders this same primitive through the
   single `ConfirmHost` at the shell — the way `notify()` backs notifications.
+- **Leaving the app:** quitting or closing a window asks when it would lose
+  something: unsaved file edits, unsaved text in a Browser page, or, when the app
+  owns a server that stops with it (some SSH connections), a running chat. A
+  chat that keeps running on its gateway is not a reason to ask. The question is
+  the same `ConfirmDialog`, opened on the safe answer (`electron/app-question.ts`).
+  Restarting to update asks about file edits the same way. The native box stays for
+  a window that cannot show it, for a reload, and for prompts raised before any
+  window exists.
 
 ## Chat typography
 
@@ -2113,13 +2128,15 @@ ink beside the brand pixel.
   persists per conversation and owner, not globally. Hidden sections stay
   mounted but inert so their disclosure choices survive; reduced motion is instant.
 - Popping out a composer makes it the window's only visible composer. It keeps
-  its viewport placement while hover or keyboard focus selects a chat pane;
-  moving back into the editor retains that recipient. Drafts, attachments and
+  its viewport placement while a click or keyboard focus selects a chat pane;
+  moving the pointer never does. Drafts, attachments and
   queues stay session-owned. Docking restores the individual pane composers.
-  In either placement, moving into a chat pane gives its editor typing focus
-  immediately and preserves its caret. Layout-only hover events and delayed
-  focus callbacks cannot replace that choice, and a live transcript selection
-  is never cleared by focus-follow. Movement within the same pane
+  In either placement, the pointer over another chat leaves typing focus where it
+  is: a held key, Enter above all, must never reach a chat the pointer merely
+  crossed. Moving within the chat already in use hands typing focus back to its
+  editor with its caret, unless a key is held down. Delayed focus callbacks
+  cannot replace the chosen chat, and a live transcript selection is never
+  cleared. Movement within the same pane
   must not flush React; deliberate Tab navigation and clicked controls still work.
   An inline message edit is a typing target of its own: opening one keeps focus
   in the edit editor, and neither its mount-time focus nor mouse movement while
@@ -2174,8 +2191,8 @@ ink beside the brand pixel.
   `--z-modal-backdrop` / `--z-modal` / `--z-modal-popover`, `--z-over-modal`
   (toasts, tooltips, command surfaces) and `--z-over-modal-content`,
   `--z-switcher-backdrop` / `--z-switcher`, then the boot chain
-  `--z-connecting` → `--z-onboarding` → `--z-setup` → `--z-crash`. Plain
-  `z-10`/`z-20` are still right for stacking _within_ one component.
+  `--z-connecting` → `--z-onboarding` → `--z-setup` → `--z-crash`, then
+  `--z-app-question` (whether to quit). Plain `z-10`/`z-20` are still right for stacking _within_ one component.
 
 ## Iconography & brand
 

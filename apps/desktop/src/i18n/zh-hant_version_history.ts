@@ -32,5 +32,8 @@ export const zhHantVersionHistory: VersionHistoryTranslations = {
   restored: when => `已還原 ${when} 的版本。`,
   conflict: '未還原任何內容，因為開啟此比較後檔案已變更。比較現已更新：請檢查後再次還原。',
   restoreFailed: reason => `檔案未還原。${reason}`,
-  unsaved: '此檔案的預覽中有未儲存的編輯。請先儲存或取消，再還原版本。'
+  unsaved: '此檔案的預覽中有未儲存的編輯。請先儲存或取消，再還原版本。',
+  saveCopy: '儲存副本',
+  copySaved: when => `已儲存 ${when} 版本的副本。`,
+  copyFailed: reason => `副本未儲存。${reason}`
 }

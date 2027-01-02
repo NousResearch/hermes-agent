@@ -451,6 +451,18 @@ class TestSpillover:
         assert list(get_spillover_dir().glob("tc_local_1_*.txt"))
         env.execute.assert_not_called()
 
+    @pytest.mark.parametrize("backend, home", [("ssh", "~/.hermes"), ("docker", "/root/.hermes"), ("local", None)])
+    def test_before_the_sandbox_starts_the_path_is_the_sandboxes_own(self, monkeypatch, backend, home):
+        """A big first result (MCP, web) is saved before any sandbox runs; ``read_file`` then starts one, where
+        the host's path does not exist (#154749)."""
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
+        result = maybe_persist_tool_result(
+            content="z" * 60_000, tool_name="mcp__big__dump", tool_use_id="tc_first", env=None, threshold=30_000)
+        saved, = get_spillover_dir().glob("tc_first_*.txt")
+        expected = f"{home}/cache/spillover/{saved.name}" if home else str(saved)
+        assert extract_persisted_path(result) == expected
+
     def test_remote_env_probe_success_references_mounted_path(self):
         """Remote env: host-side write is canonical; when the sandbox can read
         the mounted/synced spillover path, the reference uses it and no

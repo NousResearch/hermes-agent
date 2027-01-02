@@ -24,7 +24,7 @@
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
   ) {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil));
 }
 
 :root[data-shell='portal'] [data-tree-group][data-zone-pane='sessions'] {
@@ -205,6 +205,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
     --corner-stroke-in: calc(var(--corner-r) - 0.75px);
     --corner-stroke-out: calc(var(--corner-r) - 0.25px);
     --corner-outer: calc(var(--corner-r) + 0.25px);
+    --corner-outside: var(--portal-surface-canvas);
 
     content: '';
     position: absolute;
@@ -221,14 +222,14 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           circle at 100% 100%,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         0 0 / var(--corner-r) var(--corner-r) no-repeat,
       radial-gradient(
           circle at 0 100%,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         100% 0 / var(--corner-r) var(--corner-r) no-repeat;
   }
@@ -240,16 +241,40 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           circle at 100% 0,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         0 100% / var(--corner-r) var(--corner-r) no-repeat,
       radial-gradient(
           circle at 0 0,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         100% 100% / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  /* Whole-window Glass has no opaque canvas around the frame: a filled corner is a solid patch over
+     the material. Keep the rounded stroke and leave what is outside it clear. */
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-slot='layout-tree']::before,
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-slot='layout-tree']::after {
+    --corner-outside: transparent;
+  }
+
+  /* A minimized zone's strip is solid and reaches the frame's bottom corner: it rounds itself. */
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-tree-group][data-window-bottom][data-window-start]
+    > [data-slot='context-menu-trigger'] {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    border-end-start-radius: var(--frame-inner-radius);
+  }
+
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-tree-group][data-window-bottom][data-window-end]
+    > [data-slot='context-menu-trigger'] {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    border-end-end-radius: var(--frame-inner-radius);
   }
 
   /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round only the outer
@@ -1392,7 +1417,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   & [data-slot='pane-tab'] {
     flex: 0 0 auto;
   }
-  & [data-slot='pane-tab'][data-closeable] > .pane-tab-content {
+  & [data-slot='pane-tab'][data-closeable][data-tree-tab^='preview-tile:'] > .pane-tab-content {
     mask-image: none;
   }
 
@@ -1401,22 +1426,30 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     pointer-events: auto;
   }
 
-  /* Swap leading tool icon for × on hover/focus without changing tab width (Figma N1).
-     A preview tab keeps its × permanently in the TRAILING lane instead (below), so the
-     lead-swap must never spell its close over the page/tool icon. */
-  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:']) [data-slot='pane-tab-close'] {
+  /* Zone minimize chevron stays hidden at rest and reveals on header hover/focus. */
+  & [data-slot='zone-minimize']:not(:hover) {
+    color: var(--portal-text-secondary);
+  }
+}
+
+/* Swap a tool or plugin tab's leading icon for × on hover/focus without changing its width (Figma N1).
+   Keyed on the tab, never on the pane in front: the × must not change sides when another tab is
+   picked, or the second press of a double-click closes the tab. */
+:root[data-shell='portal']
+  [data-tree-group]
+  > [data-panel-header]
+  [data-slot='pane-tab'][data-closeable][data-icon-lane] {
+  & > .pane-tab-content {
+    mask-image: none;
+  }
+
+  & [data-slot='pane-tab-close'] {
     inset-inline: 0.375rem auto;
     width: 1.125rem;
   }
 
-  /* The icon is the first of TWO children; a tab without one has only its label. */
-  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:'], [data-clipped]):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
+  &:not([data-clipped]):is(:hover, :focus-visible) > .pane-tab-content > span:first-child {
     opacity: 0;
-  }
-
-  /* Zone minimize chevron stays hidden at rest and reveals on header hover/focus. */
-  & [data-slot='zone-minimize']:not(:hover) {
-    color: var(--portal-text-secondary);
   }
 }
 
@@ -1455,11 +1488,15 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: 1;
 }
 
-/* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
-:root[data-shell='portal'] [data-tree-group][data-zone-pane='workspace'] > [data-panel-header] [role='tab'] {
+/* Chat tabs in the zone of the main chat: one width, whichever tab is in front. They shrink only to
+   10rem, room for eight wide characters beside a status mark and the close button; then the row
+   scrolls. Tool and plugin tabs stay as wide as their name. */
+:root[data-shell='portal']
+  [data-tree-group][data-workspace-tabs]
+  > [data-panel-header]
+  [role='tab']:is([data-tree-tab='workspace'], [data-tree-tab^='session-tile:']) {
   flex: 0 1 11rem;
-  min-inline-size: 5rem;
-  max-inline-size: 11rem;
+  min-inline-size: 10rem;
 }
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
@@ -1526,6 +1563,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+  }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+    > .portal-simple-panel-toggle-wrap {
+    padding-right: max(0.75rem, var(--zone-controls-reach));
   }
 }
 
@@ -1819,7 +1862,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   width: min(24rem, calc(100vw - var(--workspace-left, 0px) - var(--workspace-right, 0px) - 2rem));
 }
 
-@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) {
+/* Not Firefox: it measures this anchor (a size container) as 0px wide, which made every toast
+   there invisible. It keeps the edges above. */
+@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) and (not (-moz-appearance: none)) {
   :where(:root[data-shell='portal']) .hermes-toast-region {
     right: calc(anchor(--portal-workspace right, var(--workspace-right, 0px)) + 1rem + var(--portal-safe-end));
     width: min(24rem, calc(anchor-size(--portal-workspace width, 100vw) - 2rem));
@@ -1940,9 +1985,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 @media (min-width: 640px) {
-  /* The card's 6px inset + the 48px chat bar = 54px (3.375rem) under the - □ × cluster. */
+  /* The card's 6px inset, its 1px frame and the 48px chat bar: 55px, the bottom of the - □ × cluster. */
   :root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
-    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+    padding-block-start: calc(var(--portal-workspace-inset-top) + 1px + var(--portal-chat-bar-height));
   }
 }
 
@@ -2046,6 +2091,23 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 @media (min-width: 640px) {
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
     padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+  }
+
+  /* A zone the buttons reach past a narrower one at the edge (a minimized rail) clears the part it
+     has under them, and a zone with no room for a header beside them starts below them
+     (pane-shell/window-controls-reserve.ts measures both). */
+  :root[data-shell='portal']
+    [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+    > [data-panel-header] {
+    padding-right: var(--zone-controls-reach);
+  }
+
+  :root[data-shell='portal'] [data-tree-group][data-window-controls-reach='whole'] {
+    padding-block-start: var(--zone-controls-reach);
+  }
+
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-controls-reach='whole'] > [data-panel-header] {
+    padding-inline-end: 0.5rem;
   }
 }
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────

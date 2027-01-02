@@ -60,6 +60,8 @@ def inline_item_text(event: Any, injection: str) -> None:
     if is_forwarded(getattr(event, "raw_message", None)):
         injection = inert_references(injection)
     event.__dict__[CAPTION_TEXT_ATTR] = event.text or ""
+    if event.typed_text is None:
+        event.typed_text = event.text or ""
     event.text = f"{injection}\n\n{event.text}" if event.text else injection
     event.media_text_inlined = [True]
 

@@ -19,6 +19,7 @@ import copy
 import json
 from typing import Any
 
+import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
 from agent.anthropic_message_convert import convert_messages_to_anthropic
@@ -26,8 +27,11 @@ from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
 from agent.compaction.conversation_compression import _fold_todo_snapshot
 from agent.compaction.context_compressor import ContextCompressor
+from agent.memory_context import build_memory_context_block, drop_visible_recall, stamp_recall_origin
+from agent.message_metadata import stamp_typed_ask
 from agent.prompt_builder import steer_user_row
 from agent.transports.chat_completions import ChatCompletionsTransport
+from agent.turn_context import compose_user_api_content
 from session_rules.turns import (
     _INFLIGHT_TASK_REPLAY_HEADER,
     _MERGED_PRIOR_CONTEXT_HEADER,
@@ -141,6 +145,57 @@ def test_todo_fold_keeps_requests_across_back_to_back_compactions(before, betwee
     assert all(request in after for request in _REQUESTS), after
     model_view = "\n".join(_model_text(row) for row in rows if row["role"] == "user")
     assert model_view.count(TODO_INJECTION_HEADER) == 1  # the fold refreshes the list, never stacks it
+
+
+@pytest.mark.parametrize("words, parts", [
+    (f"{_REQUESTS[0]}\n<memory-context>\npasted\n</memory-context>", False),
+    (f"{_REQUESTS[0]} What does a literal <memory-context> tag do?", True),
+    ("", True),  # an image sent without a caption
+])
+def test_recalled_memory_of_a_restated_ask_is_not_taken_for_user_text(words, parts):
+    """A steered turn's ask is restated from what the model read. Hermes' own recall stays in the model-facing text:
+    ``content`` counts as text that came in with the message, where a block is marked quoted. Everything else the
+    model read (an expanded skill, plugin context) survives a second compaction, which restates from ``content``."""
+    recalled, plugin = build_memory_context_block("likes tea"), "PLUGIN-CTX"
+    ask: dict[str, Any] = {"role": "user", "content": words}
+    if parts:
+        ask["content"] = [
+            {"type": "text", "text": words}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+            {"type": "text", "text": f"{plugin}\n\n{recalled}"}]
+        stamp_typed_ask(ask, words)
+    else:
+        ask["api_content"] = compose_user_api_content(f"{words}\nSKILL-BODY", "likes tea", plugin)
+    stamp_recall_origin(ask, "likes tea")
+    ask["message_uid"] = "ask"
+    rounds = _Rounds()
+    rows = [{"role": "system", "content": "sys"}, {"role": "user", "content": "old"},
+            {"role": "assistant", "content": "done"}, ask, *rounds(2), steer_user_row(_REQUESTS[1])]
+    kept = [plugin, *filter(None, [words.partition("<")[0].strip()]), *([] if parts else ["SKILL-BODY", "pasted"])]
+
+    out, _ = _compress(rows, first=1, last=2)
+
+    def row_of(window: list[dict[str, Any]]) -> dict[str, Any]:
+        return next(r for r in window if r.get("message_uid") == "ask")
+
+    row = row_of(out)
+    assert "likes tea" not in row["content"]
+    assert recalled in row["api_content"] and all(text in row["api_content"] for text in kept)
+    # The row says whose recall it carries, so the turn's next request does not add it again.
+    assert drop_visible_recall("likes tea", [row]) == drop_visible_recall("likes tea", [ask]) == ""
+
+    again, _ = _compress([*out[:out.index(row) + 1], *rounds(3)], first=1, last=2)
+    row = row_of(again)
+    sent = row.get("api_content") or compose_user_api_content(row["content"], "likes tea", "")
+    sent = sent.rpartition(_SUMMARY_END_MARKER)[2]  # the summary may quote the ask as history
+    assert recalled in sent and sent.count("likes tea") == 1
+    assert all(sent.count(text) == 1 for text in kept)
+
+    # Steered again and compacted: the ask is still stated once, its recall not in ``content``.
+    steered, _ = _compress([*out[:out.index(row_of(out)) + 1], *rounds(3), steer_user_row(_REQUESTS[2]), *rounds(1)],
+                           first=1, last=2)
+    row = next(r for r in steered if r["role"] == "user" and plugin in _model_text(r))
+    assert "likes tea" not in row["content"].rpartition(_SUMMARY_END_MARKER)[2]
+    assert all(_model_text(row).rpartition(_SUMMARY_END_MARKER)[2].count(text) == 1 for text in kept)
 
 
 def _snapshot(task: str) -> str:

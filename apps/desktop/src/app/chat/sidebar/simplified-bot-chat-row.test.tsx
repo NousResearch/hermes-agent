@@ -35,6 +35,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   vi.clearAllMocks()
   $lastRoster.set([])
@@ -43,6 +44,22 @@ afterEach(() => {
   $pendingBotOpen.set(null)
   $selectedStoredSessionId.set(null)
   $pluginRecords.set({})
+})
+
+it('shows a truncated name in full beside the row, not over the row above', () => {
+  vi.useFakeTimers()
+  render(<SimplifiedBotChatRow agent={agent} />)
+  const name = screen.getByText(agent.label)
+  Object.defineProperties(name, { scrollWidth: { value: 240 }, clientWidth: { value: 120 } })
+
+  act(() => {
+    fireEvent.pointerEnter(name)
+    vi.advanceTimersByTime(400)
+  })
+
+  const tip = screen.getByRole('tooltip')
+  expect(tip.textContent).toContain(agent.label)
+  expect(tip.closest('[data-slot="tooltip-content"]')!.getAttribute('data-side')).toBe('right')
 })
 
 it('only opens on click and preserves the exact gateway and target profile', () => {
@@ -85,6 +102,8 @@ it('shows progress and selection only on the matching owner and focused canonica
   const [row, other] = screen.getAllByRole('button', { name: 'Alpha' })
   act(() => $pendingBotOpen.set({ generation: 1, key: 'remote::alpha' }))
   expect(row.getAttribute('aria-busy')).toBe('true')
+  // The spinner is smaller than the avatar it stands in for: its slot has to centre it.
+  expect(row.querySelector('.codicon')?.parentElement?.className).toContain('place-items-center')
   expect(other.hasAttribute('disabled')).toBe(false)
   fireEvent.click(row)
   expect(openRosterBot).not.toHaveBeenCalled()

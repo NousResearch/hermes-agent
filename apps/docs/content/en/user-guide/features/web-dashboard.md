@@ -430,8 +430,8 @@ onboards Telegram/Discord/etc. users to a paired gateway. Full parity with
 Connect Hermes to any messaging platform from the browser — full parity with
 `hermes setup gateway`. The page lists every supported channel (Telegram,
 Discord, Slack, Matrix, Mattermost, WhatsApp, Signal, BlueBubbles/iMessage,
-Email, SMS/Twilio, Feishu/Lark, plus
-the API server and webhook endpoints) with its live connection status; platforms from installed plugins (WeChat, QQ Bot, Yuanbao, DingTalk, WeCom, Home Assistant, ...) appear too.
+Email, Feishu/Lark, plus
+the API server and webhook endpoints) with its live connection status; platforms from installed plugins (WeChat, QQ Bot, Yuanbao, DingTalk, WeCom, SMS, Home Assistant, ...) appear too.
 
 - **Configure** — open a per-platform form with exactly the fields that channel needs (bot token, app token, server URL, allowlist, etc.). Secrets render as password inputs and are stored redacted; leaving a field blank keeps the existing value. Required fields are marked and validated. A "Setup guide" link points to the platform's credential docs.
 - **Enable / disable** — toggle a channel on or off. The credential stays on disk; only the active state changes.
@@ -854,7 +854,7 @@ Directories a fresh Chat-tab session may start in: the agent's projects (with fo
 
 ### GET /api/sessions
 
-Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview).
+Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview). One-shot runs (except those you pinned, titled or continued), kanban and tool runs are left out unless `source`/`sources` names one, `archived=only` is set or `include_internal=1` asks for every source. A request that sends its own `exclude_sources` keeps kanban runs unless it lists them.
 
 ### GET /api/config
 
@@ -898,7 +898,7 @@ Full-text search across message content. Query parameter: `q`. Returns matching 
 
 ### GET /api/profiles/sessions
 
-The paged session list across agents (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`.
+The paged session list across agents (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`. One-shot, kanban and tool runs are left out by the same rule as `/api/sessions`, and a `search` finds them.
 
 ### DELETE /api/sessions/\{session_id\}
 
@@ -945,7 +945,9 @@ Returns token usage, cost, and session analytics. Query parameter: `days` (defau
 
 ### GET /api/cron/jobs
 
-Returns all configured cron jobs with their state, schedule, and run history.
+Returns all configured cron jobs with their state, schedule, and run history. A job id held by two profiles is listed once; with `include_errors=true` the answer is `{"jobs": [...], "errors": [...]}`, lists it once per profile and names the profiles that could not be read.
+
+The calls below that change one job take `profile`, which is a hint: a job found only in another profile is still changed there. Add `exact_profile=true` to get a 404 instead.
 
 ### POST /api/cron/jobs
 
@@ -1006,7 +1008,7 @@ same auth gate as the rest of `/api/`.
 | `GET /api/credentials/pool` | List pooled rotation keys (redacted) |
 | `POST /api/credentials/pool` | Add a key. Body: `{provider, api_key, label?}` |
 | `DELETE /api/credentials/pool/{provider}/{index}` | Remove a key (1-based index) |
-| `GET /api/memory` | Active provider + available providers + built-in file sizes |
+| `GET /api/memory` | Active provider + installed providers + built-in file sizes. A provider that is not turned on has `not_loaded: true`: its readiness was not looked up |
 | `PUT /api/memory/provider` | Select a provider (empty = built-in only) |
 | `POST /api/memory/reset` | Reset built-in memory. Body: `{target: all\|memory\|user}` |
 | `POST /api/gateway/start` · `/stop` · `/restart` | Gateway lifecycle (backgrounded) |

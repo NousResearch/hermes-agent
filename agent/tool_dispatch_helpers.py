@@ -26,9 +26,11 @@ from typing import Any, Dict, List, NamedTuple, Optional
 from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
+from agent.redaction.tool_results import mask_key_shapes
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.registry import registry
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -598,15 +600,34 @@ def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
-def _redact_secret_source_content(content: Any) -> Any:
+def _redact_secret_source_content(content: Any, *, key_shapes: bool = False) -> Any:
     """Scrub applied secret-source values from a result's text before it becomes provider context:
-    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools)."""
+    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools).
+    ``key_shapes`` also masks known key formats there (``agent/redaction/tool_results.py``)."""
+    def scrub(text: str) -> str:
+        text = redact_secret_source_values(text)
+        return mask_key_shapes(text) if key_shapes else text
+
     if isinstance(content, str):
-        return redact_secret_source_values(content)
+        return scrub(content)
     if isinstance(content, list):
-        return [{**item, "text": redact_secret_source_values(item["text"])} if _is_text_item(item) else item
-                for item in content]
+        return [{**item, "text": scrub(item["text"])} if _is_text_item(item) else item for item in content]
     return content
+
+
+# Tools Hermes ships that hand back text from outside (chat messages, a terminal pane, a page in the preview, a
+# window's controls, what an image shows) without running the redactor. Its other tools mask their output themselves,
+# or return the agent's own words and skills, which it edits by quoting them and so has to see unchanged.
+_UNMASKED_SHIPPED_TOOLS = frozenset({
+    "computer_use", "desktop_preview", "discord", "discord_admin", "drive_preview", "read_terminal", "read_window_below",
+    "video_analyze", "vision_analyze"})
+
+
+def _needs_key_masking(name: str) -> bool:
+    """Whether a result of *name* is text no redactor has seen: from an MCP server's tool, a plugin's, a name the
+    registry does not know (a ``tool_call`` batch, a memory provider's tool) or ``_UNMASKED_SHIPPED_TOOLS``."""
+    entry = registry.get_entry(name) if name else None
+    return entry is None or name in _UNMASKED_SHIPPED_TOOLS or not registry.is_builtin(entry)
 
 
 def _normalize_tool_call_id(tool_call_id: Any) -> Any:
@@ -636,7 +657,7 @@ def make_tool_result_message(
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
-    content = _redact_secret_source_content(content)
+    content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",

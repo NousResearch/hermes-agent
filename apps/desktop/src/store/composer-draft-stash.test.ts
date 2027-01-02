@@ -140,3 +140,17 @@ it('an unreadable legacy list leaves the stash drafts alone', async () => {
 
   expect((await reopen()).takeSessionDraft(ALPHA).text).toBe('kept')
 })
+
+it("the unsent new chat of a second app window outlives that window", async () => {
+  window.history.replaceState(null, '', '/?peer=1')
+
+  try {
+    ;(await reopen()).stashSessionDraft(null, 'typed in the second window', [])
+    // Closing a window takes its session storage with it.
+    window.sessionStorage.clear()
+
+    expect((await reopen()).takeSessionDraft(null).text).toBe('typed in the second window')
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})

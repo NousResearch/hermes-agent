@@ -192,6 +192,7 @@ export function CatalogPlatformDetail({
       const warning = result.warnings?.join('\n')
       notify({
         kind: warning ? 'warning' : 'success',
+        durationMs: warning ? 0 : undefined,
         title: c.installed(target.title),
         message: warning || c.installedDetail
       })

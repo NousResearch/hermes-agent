@@ -233,6 +233,11 @@ class CLIInitMixin:
         self._explicit_model_override = bool(model)
         self.model = model or _config_model or ""
         _cfg_provider = _model_config.get("provider") or os.getenv("HERMES_INFERENCE_PROVIDER")
+        # The pin is config-side only: a stale HERMES_INFERENCE_PROVIDER is ambient and must
+        # not turn into an "explicit pin" — resolve_requested_provider puts config before that
+        # env var for exactly the same reason.
+        _config_pin = (_model_config.get("provider")
+                       if isinstance(_model_config.get("provider"), str) else "")
         _startup_provider_override = _startup_base_url_override = _startup_api_key_override = ""
         if self.model:
             from hermes_cli.model_switch import resolve_startup_model_route
@@ -241,6 +246,9 @@ class CLIInitMixin:
                 self.model,
                 explicit_provider=provider or "",
                 current_provider=(provider or _nested_provider or _cfg_provider or ""),
+                # Only a config-sourced model carries its provider as a pin; an explicit -m
+                # keeps the prefix as a deliberate provider switch. See #125578.
+                pinned_provider=("" if model else str(_nested_provider or _config_pin or "")),
                 user_providers=CLI_CONFIG.get("providers"),
                 custom_providers=CLI_CONFIG.get("custom_providers"),
             )
@@ -291,6 +299,9 @@ class CLIInitMixin:
             _moa_provider_override or provider or _startup_provider_override or _typed_provider
             or _nested_provider or _cfg_provider or "auto"
         )
+        if base_url:
+            from hermes_cli.runtime_provider_custom import typed_address_provider
+            self.requested_provider = typed_address_provider(self.requested_provider, base_url)
         # The gateway decides for the chat; this process's own lookups must not find a key for that URL either.
         self._keyless_url = base_url if _typed_mark == "keyless" else None
         # Only a provider the command line chose is gateway launch policy: the config default is the
@@ -316,6 +327,7 @@ class CLIInitMixin:
                 self.model = _provider_default
                 self._model_is_default = False
         self._provider_source: Optional[str] = None
+        self._credential_source: Optional[str] = None
         self.provider = self.requested_provider
         self.api_mode = "chat_completions"
         self.acp_command: Optional[str] = None

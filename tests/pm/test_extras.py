@@ -142,8 +142,7 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
     An extra whose anchor can never import there must be refused up front: without the gate,
     ensure_import rebuilt the whole dependency environment and still failed the anchor — on every
     status probe, forever. ``voice`` is deliberately NOT gated (its sounddevice/numpy are
-    installable on those targets; see the selection test above), so the lazy STT path asks for
-    ``stt-whisper``, the extra that carries only faster-whisper.
+    installable on those targets; see the selection test above); Whisper has its own extra.
     """
     monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
     targets = {
@@ -155,11 +154,69 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
                       "platform_machine": "x86_64", "os_name": "posix"},
     }
     supported = {
-        target: extras.extra_supported("stt-whisper", environment=environment,
+        target: extras.extra_supported("whisper", environment=environment,
                                        importable=lambda _: False)
         for target, environment in targets.items()
     }
     assert supported == {"win32-arm64": False, "darwin-x64": False, "linux-x64": True}
+
+
+def test_an_update_keeps_whisper_only_for_a_home_that_uses_it(tmp_path, monkeypatch):
+    """Every voice user's environment holds faster-whisper, the old default engine. TinyASR replaced it, so the
+    update carries it over for a chosen Whisper model or a plugin that imports it, and drops it for the rest."""
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "captions"
+    plugin.mkdir(parents=True)
+    monkeypatch.setattr("pm.plugins_state.dependency_homes", lambda: [home])
+    config, code = home / "config.yaml", plugin / "tools.py"
+    held = ["edge-tts", "whisper"]
+
+    config.write_text("_config_version: 66\nstt:\n  local:\n    model: base\n", encoding="utf-8")
+    code.write_text("import json\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == ["edge-tts"]
+
+    code.write_text("def run():\n    from faster_whisper import WhisperModel\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == held
+
+    code.unlink()
+    config.write_text("_config_version: 66\nstt:\n  local:\n    model: small\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == held
+
+
+def test_plugins_can_still_ask_for_whisper_by_its_former_name(monkeypatch):
+    asked = []
+    monkeypatch.setattr(extras, "available", lambda extra: asked.append(extra) or True)
+    extras.ensure_import("stt-whisper")
+    assert asked == ["whisper"]
+
+    # `pm.sync_venv(['stt-whisper'], explicit=True)` was the documented install command; `hermes pm install
+    # --extra stt-whisper` reaches the same function.
+    import pm.install
+
+    class Reached(Exception):
+        pass
+
+    def policy(names, *, repair):
+        raise Reached(names)
+
+    monkeypatch.setattr("pm.environments.refuse_dependency_change", lambda: None)
+    monkeypatch.setattr(pm.install, "_feature_policy", policy)
+    with pytest.raises(Reached) as sent:
+        pm.install.sync_venv(["stt-whisper"], explicit=True)
+    assert sent.value.args == (["whisper"],)
+
+    # Side environments (`hermes pm environment NAME --extra ...`) and the test environment take it too.
+    from pathlib import Path
+
+    from pm import cli, testenv
+
+    root = Path(__file__).resolve().parents[2]
+
+    assert cli._extra_requirements(root, ["stt-whisper"]) == cli._extra_requirements(root, ["whisper"])
+    built = []
+    monkeypatch.setattr("pm.ensure_project_environment", lambda *_a, extras, **_kw: built.append(extras))
+    testenv.ensure_testenv(root, ["stt-whisper"])
+    assert built == [["whisper"]]
 
 
 def test_faster_whisper_carriers_pin_av_below_pyav19():

@@ -192,3 +192,21 @@ class TestPatchEndToEnd:
         assert r["success"] is True
         assert r.get("note") is None
         assert f.read_text() == content.replace(old, new)
+
+
+def test_codes_in_place_of_real_text_are_refused_and_real_codes_stay_editable(workdir):
+    target = workdir / "labels.txt"
+
+    def edit(content, old, new):
+        target.write_text(content, encoding="utf-8")
+        result = _patch_tool(mode="replace", path=str(target), old_string=old, new_string=new)
+        return result.get("error"), target.read_text(encoding="utf-8")
+
+    line = 'greeting_label_for_the_main_page = "你"\n'
+    error, after = edit(line, r'greeting_label_for_the_main_page = "\u4f60"', r'greeting_label_for_the_main_page = "\u518d"')
+    assert after == line
+    assert "你" in error and "characters themselves" in error
+    # The file really holds codes, also beside the same text spelled out, and the edit needs a loose match.
+    for content in ('  "greeting_label": "\\u4f60",  "x": 1\n', '  "greeting_label": "\\u4f60",  # 你\n'):
+        error, after = edit(content, content.replace(",  ", ", ").strip(), '"greeting_label": "\\u518d",')
+        assert error is None and "\\u518d" in after

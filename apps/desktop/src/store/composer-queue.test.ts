@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $composerAttachments, addComposerAttachment, type ComposerAttachment, mainComposerScope } from './composer'
+import { $composerAttachments, addComposerAttachment, type ComposerAttachment, mainComposerScope, NEW_SESSION_DRAFT_KEY } from './composer'
 import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
@@ -9,6 +9,7 @@ import {
   enqueueQueuedPrompt,
   getFrozenQueuedTransport,
   getQueuedPrompts,
+  holdUnconfirmedQueuedPrompts,
   isQueueParked,
   isSteerableEntry,
   migrateQueuedPrompts,
@@ -55,6 +56,19 @@ describe('composer queue store', () => {
     enqueue('late')
     removeSentQueuedPrompt(SESSION_KEY, sent)
     expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['edited', 'late'])
+  })
+
+  it('holds a possibly delivered first message in the chat its queue moved to, not words edited since', () => {
+    const draft = `${NEW_SESSION_DRAFT_KEY}1`
+    const enqueue = (text: string) => enqueueQueuedPrompt(draft, { attachments: [], text })!
+    const sent = [enqueue('one'), enqueue('two')]
+    updateQueuedPrompt(draft, sent[1]!.id, { text: 'edited' })
+    migrateQueuedPrompts(draft, SESSION_KEY)
+    holdUnconfirmedQueuedPrompts(draft, sent)
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => [entry.text, entry.deliveryUnknown])).toEqual([
+      ['one', true],
+      ['edited', undefined]
+    ])
   })
 
   beforeEach(() => {

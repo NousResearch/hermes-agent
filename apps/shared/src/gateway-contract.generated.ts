@@ -357,16 +357,18 @@ export interface HandoffRequestResult {
   platform: string
   home_name: string
 }
-/** Any method addressed at one live session. */
-export interface SessionParams {
+/** ``wait``: sent only after a reply said ``waiting``; the client goes on waiting for the login. */
+export interface HandoffStateParams {
   session_id: string
   profile?: string | null
+  wait?: boolean | null
 }
-/** ``state`` is pending | running | completed | failed, or '' when nothing was requested. */
+/** ``state`` is pending | running | completed | failed, or '' when nothing was requested. ``waiting``: pending until the platform's bot has logged in. */
 export interface HandoffStateResult {
   state: string
   platform: string
   error: string
+  waiting?: boolean | null
 }
 export interface HandoffFailParams {
   session_id: string
@@ -492,9 +494,10 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write here would be refused (an administrator pin, or a package-managed install). */
 export interface ConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -683,6 +686,8 @@ export interface SetupRuntimeCheckResult {
   source?: string | null
   error?: string | null
   error_code?: string | null
+  other_provider?: string | null
+  other_provider_label?: string | null
   free_tier_route?: boolean | null
   profile?: string | null
 }
@@ -962,6 +967,7 @@ export interface ModelOptionProvider {
   usage_basis?: string | null
   usage_basis_name?: string | null
   usage_free_models?: string[] | null
+  unreachable?: boolean | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
   selection_warnings?: Record<string, string> | null
@@ -977,6 +983,7 @@ export interface ModelCapabilities {
   can_disable_reasoning?: boolean | null
   persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
+  configured_effort?: string | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
 export interface ModelPricing {
@@ -1329,6 +1336,18 @@ export interface CatalogServerError {
 }
 export interface ConnectionWakeResult {
   status: 'ok'
+}
+/** ``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and relays the redirect through ``mcp.servers.oauth.callback``; without it the redirect returns to the address the server is open at in the asking browser, as for the Connections page. */
+export interface ConnectionSignInParams {
+  profile?: string | null
+  owner: SessionOwner | AccountOwner
+  op_id: string
+  name: string
+  client_redirect_uri?: string | null
+}
+export interface ConnectionSignInResult {
+  connect_url?: string | null
+  flow_id?: string | null
 }
 export interface ConnectionRespondParams {
   profile?: string | null
@@ -2220,6 +2239,25 @@ export interface BotDeliveryRow {
   error?: string | null
 }
 export type BotDeliveryState = 'queued' | 'claimed' | 'working' | 'waiting_on_you' | 'failed'
+/** Fetch the current Hermes Mail workspace view for the signed-in user. */
+export interface HermesMailStatusParams {
+  profile?: string | null
+}
+/** Response from ``hermes_mail.status`` or ``hermes_mail.control``. */
+export interface HermesMailControlResult {
+  available: boolean
+  view?: Record<string, unknown> | null
+  links?: Record<string, unknown> | null
+  expires_at?: string | null
+  sync_state?: Record<string, unknown> | null
+  error_code?: string | null
+  error_message?: string | null
+}
+/** Dispatch a typed Hermes Mail control action on behalf of the signed-in user. */
+export interface HermesMailControlParams {
+  profile?: string | null
+  action: Record<string, unknown>
+}
 export interface I18nLanguagesResult {
   languages: LanguageOption[]
 }
@@ -2256,6 +2294,7 @@ export interface ClientCapabilitiesParams {
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
+  control_refusal_generation?: boolean
 }
 /** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``, ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
@@ -2309,6 +2348,7 @@ export interface ClientCapabilitiesResult {
   device_bridge_connections?: boolean
   device_bridge_allowlist?: boolean
   device_bridge_hardware?: boolean
+  control_refusal_generation?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -2453,6 +2493,8 @@ export interface ProfileCanonicalSession {
   message_count?: number
   live_message_count?: number | null
   earlier_ids?: string[]
+  unread?: boolean
+  last_read_at?: number | null
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -2800,6 +2842,11 @@ export interface SessionForeignImportResult {
   session_id: string
   already_imported?: boolean
 }
+/** Any method addressed at one live session. */
+export interface SessionParams {
+  session_id: string
+  profile?: string | null
+}
 /** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card settles after a process reload; absent from older backends. */
 export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
@@ -3042,6 +3089,8 @@ export interface ProjectTreeNode {
   icon?: string | null
   isAuto?: boolean
   isNoProject?: boolean
+  inArchivedProject?: boolean | null
+  linkedCwds?: string[] | null
   folders?: string[] | null
   sessionCount?: number
   lastActive?: number
@@ -4479,6 +4528,7 @@ export interface CommandDispatchParams {
 export interface CommandDispatchResult {
   type: DispatchType
   output?: string | null
+  segments?: ReplySegment[] | null
   target?: string | null
   message?: string | null
   notice?: string | null
@@ -4489,6 +4539,13 @@ export interface CommandDispatchResult {
 }
 /** ``apps/shared/src/slash.ts::parseCommandDispatch`` branches on this. */
 export type DispatchType = 'exec' | 'alias' | 'plugin' | 'send' | 'skill' | 'prefill'
+/** One run of a command's answer without its Markdown marks; no ``style`` is plain text. Text a person or a plugin wrote (a chat title, a personality name) arrives verbatim, whatever marks it holds. */
+export interface ReplySegment {
+  text: string
+  style?: ReplyStyle | null
+}
+/** How a run of a command's answer is set. ``link``: the text is an address of Hermes' own. */
+export type ReplyStyle = 'strong' | 'em' | 'code' | 'link'
 export interface SlashExecParams {
   session_id: string
   command: string
@@ -4499,6 +4556,7 @@ export interface SlashExecParams {
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
   output?: string | null
+  segments?: ReplySegment[] | null
   warning?: string | null
   type?: DispatchType | null
   target?: string | null
@@ -4751,12 +4809,13 @@ export interface SkillsManageParams {
   page_size?: number | null
 }
 export type SkillsAction = 'list' | 'search' | 'install' | 'browse' | 'inspect'
-/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
+/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name`` + ``log`` (the scan report and source, as text); ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
 export interface SkillsManageResult {
   skills?: Record<string, string[]> | null
   results?: SkillHubHit[] | null
   installed?: boolean | null
   name?: string | null
+  log?: string | null
   items?: SkillBrowseItem[] | null
   page?: number | null
   total_pages?: number | null
@@ -5717,6 +5776,14 @@ export interface PromptResponseResult {
   status: 'resolved' | 'already_resolved'
   prompt_id: string
 }
+export interface ClarifyActivityParams {
+  session_id: string
+  request_id: string
+  profile?: string | null
+}
+export interface ClarifyActivityResult {
+  status: ClarifyLockStatus
+}
 export interface CronRunParams {
   job_id: string
   request_id: string
@@ -5746,9 +5813,11 @@ export interface InboxListParams {
   profile?: string | null
   limit?: number
 }
+/** ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
+  archive?: boolean
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {
@@ -5759,6 +5828,7 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  failed?: boolean | null
 }
 export interface InboxReadParams {
   profile?: string | null
@@ -5930,6 +6000,7 @@ export interface CanonicalSnapshot {
   message_count: number
   running: boolean
   turn_started_at?: number | null
+  wait_notice?: string | null
   authority_epoch: number
   replay_epoch: string
   last_sequence: number
@@ -5976,9 +6047,11 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  title?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
+  edit_changes?: ((string | null)[])[] | null
   jobs?: ApprovalJob[] | null
   question?: string | null
   multi_select?: boolean | null
@@ -6283,6 +6356,7 @@ export interface SessionReplaySnapshot {
 }
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -6595,7 +6669,7 @@ export interface ReadRangeRequestParams {
   room_id?: string | null
   profile?: string | null
 }
-/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. With an empty ``room_id`` it is an ordinary chat's (``gateway/local_desktop_ui.py``). */
 export interface PreviewTabRequestParams {
   session_id: string
   action: 'open' | 'close' | 'claim'
@@ -6945,9 +7019,11 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  continued_session_id?: string | null
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
+  stop_reason?: 'max_tokens' | 'max_turn_requests' | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -7137,11 +7213,12 @@ export interface BillingStepUpVerificationPayload {
   verification_url: string
   user_code: string
 }
-/** ``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``. */
+/** ``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``. ``silent``: a ``/bg`` task tagged its answer as not for the chat (its own session keeps it). */
 export interface SideAgentCompletePayload {
   task_id: string
   text: string
   question?: string | null
+  silent?: boolean | null
 }
 /** ``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it. */
 export interface PromptSuggestionPayload {
@@ -7321,7 +7398,7 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
-export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
+export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN' | 'NO_PUBLIC_ADDRESS'
 
 // ── Client→server methods ──
 export interface RpcMethods {
@@ -7387,6 +7464,8 @@ export interface RpcMethods {
   'config.show': { params: ConfigShowParams; result: ConfigShowResult }
   /** Per-target outcomes from the card, and an optional Continue. */
   'connection.respond': { params: ConnectionRespondParams; result: ConnectionRespondResult }
+  /** Re-mint an open MCP row's sign-in link so its redirect reaches the asking client. */
+  'connection.sign_in': { params: ConnectionSignInParams; result: ConnectionSignInResult }
   /** The scoped member's hosted connector accounts, optionally filtered by connector slug. */
   'connectors.accounts': { params: ConnectorAccountsParams; result: ConnectorAccountsResult }
   /** Remove one hosted connector account owned by the scoped member. */
@@ -7510,7 +7589,11 @@ export interface RpcMethods {
   /** Queue a handoff to a messaging platform's home channel; the gateway watcher claims it. */
   'handoff.request': { params: HandoffRequestParams; result: HandoffRequestResult }
   /** Poll the handoff row for this session. */
-  'handoff.state': { params: SessionParams; result: HandoffStateResult }
+  'handoff.state': { params: HandoffStateParams; result: HandoffStateResult }
+  /** Run a human-initiated Hermes Mail action (claim, settings, approve/discard, release/block, compose, calendar, trust codes). */
+  'hermes_mail.control': { params: HermesMailControlParams; result: HermesMailControlResult }
+  /** Read the signed-in user's Hermes Mail status, inboxes, approvals, held mail, and claimability. */
+  'hermes_mail.status': { params: HermesMailStatusParams; result: HermesMailControlResult }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
   /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */
@@ -7915,6 +7998,7 @@ export const RPC_METHODS = [
   'config.set',
   'config.show',
   'connection.respond',
+  'connection.sign_in',
   'connectors.accounts',
   'connectors.accounts.remove',
   'connectors.accounts.rename',
@@ -7977,6 +8061,8 @@ export const RPC_METHODS = [
   'handoff.fail',
   'handoff.request',
   'handoff.state',
+  'hermes_mail.control',
+  'hermes_mail.status',
   'i18n.catalog',
   'i18n.languages',
   'image.attach',
@@ -8172,6 +8258,8 @@ export interface CanonicalRpcMethods {
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
+  /** Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal. */
+  'clarify.activity': { params: ClarifyActivityParams; result: ClarifyActivityResult }
   /** Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock. */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Generation-fenced answer to a pending clarify prompt (empty answer = skipped). */
@@ -8292,6 +8380,7 @@ export const CANONICAL_RPC_METHODS = [
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
+  'clarify.activity',
   'clarify.lock',
   'clarify.respond',
   'client.hello',
@@ -8520,6 +8609,8 @@ export interface BackendGatewayEventMap {
   'platforms.changed': ChangeSignalPayload
   /** A plugin posted a card into the session (a note, no model turn). */
   'plugin.card': PluginCardPayload
+  /** An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy. */
+  'plugins.changed': ChangeSignalPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -8653,6 +8744,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.hatch.progress',
   'platforms.changed',
   'plugin.card',
+  'plugins.changed',
   'preview.close',
   'preview.open',
   'preview.restart.complete',

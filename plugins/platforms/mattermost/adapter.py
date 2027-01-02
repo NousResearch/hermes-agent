@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
 from gateway.platforms.helpers import cancel_task, authorization_ready
-from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
+from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult, safe_url_for_log
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
@@ -119,7 +119,8 @@ class MattermostAdapter(BasePlatformAdapter):
         self._base_url, self._token = _url_and_token(config)
         self._base_url = self._base_url.rstrip("/")
         self._bot_user_id = self._bot_username = ""
-        self._session: Any = None  # aiohttp.ClientSession
+        self._session: Any = None  # aiohttp.ClientSession for the configured server, wherever it redirects
+        self._media_session: Any = None  # links from messages: checks every address it dials; opened with _session
         self._ws: Any = None  # aiohttp.ClientWebSocketResponse
         self._ws_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
@@ -269,12 +270,16 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._base_url or not self._token:
             logger.error("Mattermost: URL or token not configured")
             return False
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), trust_env=gateway_trust_env())
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
+        options = {"timeout": aiohttp.ClientTimeout(total=30), "trust_env": gateway_trust_env()}
+        self._session = aiohttp.ClientSession(**options)
+        self._media_session = create_ssrf_safe_aiohttp_session(**options)
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:
             logger.error("Mattermost: failed to authenticate — check MATTERMOST_TOKEN and MATTERMOST_URL")
             await self._session.close()
+            await self._media_session.close()
             return False
         self._bot_user_id, self._bot_username = me["id"], me.get("username", "")
         logger.info(
@@ -292,8 +297,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if self._ws:
             await self._ws.close()
             self._ws = None
-        if self._session and not self._session.closed:
-            await self._session.close()
+        for session in (self._session, self._media_session):
+            if session and not session.closed:
+                await session.close()
         logger.info("Mattermost: disconnected")
 
     async def _resolve_root_id(self, post_id: str) -> str:
@@ -379,10 +385,10 @@ class MattermostAdapter(BasePlatformAdapter):
         import aiohttp
         for attempt in range(3):  # retry 5xx/429 and network errors twice with linear backoff
             try:
-                async with ssrf_checked_aiohttp_get(self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with ssrf_checked_aiohttp_get(self._media_session or self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if (resp.status >= 500 or resp.status == 429) and attempt < 2:
                         logger.debug("Mattermost download retry %d/2 for %s (status %d)",
-                                     attempt + 1, url[:80], resp.status)
+                                     attempt + 1, safe_url_for_log(url), resp.status)
                     elif resp.status >= 400:
                         file_data = None  # fall back outside the download's timeout scope
                         break
@@ -392,11 +398,14 @@ class MattermostAdapter(BasePlatformAdapter):
                         ct = resp.content_type or "application/octet-stream"
                         break
             except ValueError as exc:  # over the media cap or an SSRF-blocked redirect hop; a retry would repeat it
-                logger.warning("Mattermost: refusing %s: %s", url[:80], exc)
+                # Class name only, here and below: these error texts can repeat the link, and a presigned link is a credential.
+                logger.warning("Mattermost: refusing %s: file too large, or a link or redirect that is not allowed (%s)",
+                               safe_url_for_log(url), type(exc).__name__)
                 return await fallback()
             except (TimeoutError, aiohttp.ClientError) as exc:
                 if attempt == 2:
-                    logger.warning("Mattermost: failed to download %s after %d attempts: %s", url, attempt + 1, exc)
+                    logger.warning("Mattermost: failed to download %s after %d attempts: %s",
+                                   safe_url_for_log(url), attempt + 1, type(exc).__name__)
                     return await fallback()
             await asyncio.sleep(1.5 * (attempt + 1))
         if file_data is None:
@@ -436,15 +445,17 @@ class MattermostAdapter(BasePlatformAdapter):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:
-            async with ssrf_checked_aiohttp_get(self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            async with ssrf_checked_aiohttp_get(self._media_session or self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status >= 400:
-                    logger.warning("Mattermost: failed to download image (HTTP %d): %s", resp.status, image_url[:80])
+                    logger.warning("Mattermost: failed to download image (HTTP %d): %s", resp.status,
+                                   safe_url_for_log(image_url))
                     return None
                 file_data = await read_httpx_body_with_limit(
                     resp, media_type="image", body=resp.content.iter_chunked(65536))
                 ct = resp.content_type or "image/png"
         except Exception as dl_err:
-            logger.warning("Mattermost: download failed for %s: %s", image_url[:80], dl_err)
+            logger.warning("Mattermost: download failed for %s: %s", safe_url_for_log(image_url),
+                           type(dl_err).__name__)
             return None
         return file_data, _url_filename(image_url, f"image_{index}.png"), ct
 

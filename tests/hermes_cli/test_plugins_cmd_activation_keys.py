@@ -314,7 +314,7 @@ def test_a_pinned_enabled_list_leaves_the_switches_that_still_work(home, pinned)
     _write_plugin(home / "plugins", "zzlisted", "zzlisted")
     pinned({"enabled": ["zzlisted"]})
     # The disabled list is the user's own and wins at load; a bundled platform needs no enabled entry.
-    for key in ("zzlisted", "platforms/simplex"):
+    for key in ("zzlisted", "platforms/signal"):
         assert plugins_cmd.dashboard_set_agent_plugin_enabled(key, enabled=False)["ok"] is True
         assert key in _lists()[1]
         assert plugins_cmd._activate_key(key, enable=True) is True

@@ -257,9 +257,15 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
   }
 }
 
-/** Whether a REST request reads a chat's history (the renderer's `getSessionMessages`). */
+/** Whether a REST request reads a single chat or its history (`getSession`, `getSessionMessages`). */
 export function isTranscriptRead(request: { method?: string; path?: string } | null | undefined): boolean {
-  return (request?.method || 'GET') === 'GET' && /^\/api\/sessions\/[^/?]+\/messages(\?|$)/.test(request?.path || '')
+  if ((request?.method || 'GET') !== 'GET') {
+    return false
+  }
+
+  const match = /^\/api\/sessions\/([^/?]+)(?:\/messages)?(?:\?|$)/.exec(request?.path || '')
+
+  return Boolean(match && match[1] !== 'search')
 }
 
 /** A boot failure only a new sign-in ends: the gateway's own re-auth (*isReauth*), or a Cloud

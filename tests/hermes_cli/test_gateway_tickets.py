@@ -219,6 +219,33 @@ def test_a_gateway_that_refuses_the_ticket_is_an_error_reply_not_a_crash(home):
     assert "Traceback" not in done["stderr"]
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_a_channel_whose_client_went_silent_ends_by_itself(home):
+    """A dropped SSH link never closes stdin here (#178469). Each request restarts the wait; then it exits 0,
+    with stdin still open and nothing on stderr from the reader it leaves behind."""
+    stop = _serve(home, TicketStore("owner", frozenset({str(home)})))
+    _argv, env = _command(home, "--serve")
+    code = ("import sys; from hermes_cli import gateway_runtime_tickets as t, main; t.IDLE_EXIT_SECONDS = 3; "
+            "sys.argv = ['hermes', 'gateway', 'tickets', '--serve', '--json']; main.main()")
+    try:
+        with subprocess.Popen([sys.executable, "-c", code], cwd=REPO, env=env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                assert json.loads(process.stdout.readline())["type"] == "hello"
+                for number in range(3):
+                    time.sleep(1.5)  # health: allow HX013 -- the pause between requests is what must not end the channel
+                    process.stdin.write(json.dumps({"id": number, "purpose": "native-http"}) + "\n")
+                    process.stdin.flush()
+                    assert json.loads(process.stdout.readline())["ok"] is True
+                assert process.wait(timeout=60) == 0
+                assert process.stdout.read() == "" and "Fatal" not in process.stderr.read()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        stop()
+
+
 @pytest.mark.platforms("linux")
 def test_the_gateways_http_auth_accepts_a_served_ticket_exactly_once(tmp_path):
     with daemon(tmp_path) as (home, descriptor), _channel(home) as (hello, ask, _done):

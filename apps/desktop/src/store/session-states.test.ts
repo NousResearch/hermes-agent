@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { $layoutTree, noteActiveTreeGroup, removeTreePane } from '@/components/pane-shell/tree/store'
 import {
   $workspaceMode,
   forgetActivePane,
@@ -765,6 +765,7 @@ describe('dropTilesForProfile', () => {
   let activeGatewayProfile: { set: (name: string) => void }
   beforeEach(async () => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
     // Re-import the module graph so the private tile buckets start empty; the
     // profile atom session-states subscribes to is the freshly loaded one too.
@@ -776,6 +777,7 @@ describe('dropTilesForProfile', () => {
   })
   afterEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     $activeGatewayProfile.set('default')
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
@@ -1011,6 +1013,7 @@ describe('dropTilesForProfile', () => {
   // workspace anchor (the same surface an anchorless tile re-docks against)
   // while a REAL cross-tile anchor survives the round-trip.
   it('rewrites a self-anchored tile record to the workspace anchor at load', async () => {
+    window.sessionStorage.clear()
     window.localStorage.setItem(
       TILES_KEY,
       JSON.stringify({
@@ -1440,6 +1443,7 @@ describe('blankDraftTile', () => {
 describe('reopenLastClosedTile focuses the restored tab', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 
@@ -1818,6 +1822,45 @@ describe('rekeySessionTile (#98622 — pane identity across compression tip rota
 
     expect($sessionTiles.get()).toEqual([{ ...previous, storedSessionId: 'tip-new' }])
     expect(findGroupOfPane($layoutTree.get()!, paneId)).toMatchObject({ active: paneId, id: 'tile-group' })
+  })
+
+  it('keeps the tab in its slot and in front when the id changes under it (#170378)', () => {
+    const [before, chat, after] = ['other', 'tip-old', 'last'].map(tilePane)
+
+    $layoutTree.set(group(['workspace', before, chat, after], { active: chat, id: 'main' }))
+    $sessionTiles.set(['other', 'tip-old', 'last'].map(storedSessionId => ({ storedSessionId })))
+
+    rekeySessionTile('tip-old', 'tip-new')
+    // What the pane mirror does next: the old contribution goes, and its pane with it.
+    removeTreePane(chat)
+
+    expect($layoutTree.get()).toMatchObject({
+      active: tilePane('tip-new'),
+      panes: ['workspace', before, tilePane('tip-new'), after]
+    })
+  })
+
+  it('a background id change leaves the chat read in another split in front', () => {
+    const [old, tip, read] = ['tip-old', 'tip-new', 'reading'].map(tilePane)
+
+    const layout = split('row', [
+      group([old, 'workspace'], { active: old, id: 'left' }),
+      group([tip, read], { active: read, id: 'right' })
+    ])
+
+    const rekeyWhileIn = (zone: string) => {
+      $layoutTree.set(layout)
+      $sessionTiles.set(['tip-old', 'tip-new', 'reading'].map(storedSessionId => ({ storedSessionId })))
+      noteActiveTreeGroup(zone)
+      rekeySessionTile('tip-old', 'tip-new')
+
+      return findGroupOfPane($layoutTree.get()!, tip)?.active
+    }
+
+    expect(rekeyWhileIn('right')).toBe(read)
+    // The user was in the chat whose id changed: its other tab takes over.
+    expect(rekeyWhileIn('left')).toBe(tip)
+    noteActiveTreeGroup(null)
   })
 
   it('drops the stale tile when the new tip already has a tile (one pane per conversation)', () => {

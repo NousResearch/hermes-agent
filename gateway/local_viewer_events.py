@@ -135,13 +135,19 @@ def _publish_subagent(turn, event_type, payload) -> None:
 
 
 def publish_progress(turn, event_type, name, preview, kwargs) -> None:
-    """``subagent.*``, ``reasoning.available`` and the MoA facade events from the agent's progress callback; a classic CLI renders MoA references whatever its reasoning display (main's ``_on_tool_progress``), while other viewers get them only with reasoning shown."""
+    """``subagent.*``, ``tool.output_risk``, ``tool.progress``, ``reasoning.available`` and the MoA facade events from the agent's progress callback; a classic CLI renders MoA references whatever its reasoning display (main's ``_on_tool_progress``), while other viewers get them only with reasoning shown. Tool chrome (a risk badge, MCP progress) is not reasoning content, so it is published regardless."""
     if isinstance(event_type, str) and event_type.startswith("subagent."):
         if event_type == "subagent.text":
             return
         from tui_gateway.tool_progress import _subagent_payload
         _publish_subagent(turn, event_type, _subagent_payload(
             event_type, name, preview, kwargs, show_reasoning=show_reasoning(turn)))
+        return
+    if event_type == "tool.output_risk":
+        from tui_gateway.tool_progress import _output_risk_payload
+        payload = _output_risk_payload(name, kwargs)
+        if payload is not None:
+            turn._publish_execution(event_type, payload)
         return
     if event_type == "tool.progress":
         from tools.context import tool_progress_payload

@@ -37,6 +37,8 @@ logger = logging.getLogger("tools.mcp.client")
 from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
+from tools.mcp.saved_tools import saved_list_changes, saved_tools_lock, stand_ins
+from tools.mcp.unsent_calls import wake_unattended
 
 _stdio_pids: dict[int, str] = {}
 _orphan_stdio_pids: set[int] = set()
@@ -153,11 +155,15 @@ def _signal_reconnect(server: Any) -> bool:
     event = getattr(server, "_reconnect_event", None)
     if event is None:
         return False
+    def _wake() -> None:
+        server._reconnect_unattended = False
+        event.set()
+
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
-        loop.call_soon_threadsafe(event.set)
+        loop.call_soon_threadsafe(_wake)
     else:
-        event.set()
+        _wake()
     return True
 
 
@@ -185,7 +191,8 @@ def _wake_if_disconnected(server: Any) -> bool:
             return
         if not _can_proactively_wake(server):
             return
-        event.set()
+        server._woken_by_call = True
+        wake_unattended(server)
 
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
@@ -289,9 +296,8 @@ def _wake_if_disconnected_and_wait(
         if not _can_proactively_wake(srv):
             blocked.set()
             return
-        reconnect_event = getattr(srv, "_reconnect_event", None)
-        if hasattr(reconnect_event, "set"):
-            reconnect_event.set()
+        if hasattr(getattr(srv, "_reconnect_event", None), "set"):
+            wake_unattended(srv)
 
     logger.info("MCP server '%s': %s requesting conditional wake", server_name, op_description)
     loop.call_soon_threadsafe(_wake)
@@ -311,7 +317,9 @@ def _signal_reconnect_and_wait(
     op_description: str,
     timeout: float = 15.0,
     stop_on_failure: bool = False,
+    survive_failures: int = 0,
 ) -> bool:
+    """*stop_on_failure* ends the wait at the first failed attempt after *survive_failures* others."""
     loop = _store.loop
     if loop is None or not loop.is_running():
         return False
@@ -324,6 +332,8 @@ def _signal_reconnect_and_wait(
     start_failure_seq = _failure_seq(srv) if stop_on_failure else None
 
     def _request_reconnect() -> None:
+        if survive_failures and start_failure_seq is not None and _failure_seq(srv) > start_failure_seq:
+            return  # an attempt has just failed: its pause gives the next one a chance
         if getattr(srv, "_in_connect_attempt", False) is True:
             return
         cur_session = getattr(srv, "session", None)
@@ -334,6 +344,7 @@ def _signal_reconnect_and_wait(
             ready.clear()
         reconnect_event = getattr(srv, "_reconnect_event", None)
         if hasattr(reconnect_event, "set"):
+            srv._reconnect_unattended = False
             reconnect_event.set()
 
     logger.info("MCP server '%s': %s requesting transport reconnect", server_name, op_description)
@@ -342,7 +353,7 @@ def _signal_reconnect_and_wait(
         srv,
         old_session=old_session,
         timeout=timeout,
-        stop_on_failure_after=start_failure_seq,
+        stop_on_failure_after=None if start_failure_seq is None else start_failure_seq + survive_failures,
     )
 
 
@@ -617,6 +628,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 except BaseException as exc:
                     logger.debug("Error during MCP shutdown: %s", exc)
 
+    _forget_saved_tools(None if wildcard else scope, names, every_scope=wildcard)
     with _store.lock:
         if not servers_snapshot:
             clear_selected_status()
@@ -626,6 +638,17 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         from tools.mcp.transport import _close_mcp_stderr_logs
 
         _close_mcp_stderr_logs(scope=scope)
+
+
+def _forget_saved_tools(scope: Optional[str], names: Optional[set], *, every_scope: bool) -> None:
+    """Drop the tools that stand in for servers which have not answered: their server may be gone from the config."""
+    from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
+    with saved_tools_lock:
+        for key in [key for key in {*stand_ins, *saved_list_changes}
+                    if (every_scope or _key_scope(key) == scope) and (names is None or _key_name(key) in names)]:
+            saved_list_changes.pop(key, None)
+            if key in stand_ins:
+                _discovery._forget_lazy_server(key)
 
 
 def _take_reapable_pids(include_active: bool, server_name: Optional[str]) -> tuple[dict[int, str], dict[int, int], dict[int, int]]:

@@ -4959,7 +4959,7 @@
   "messages": [
    {
     "content": "stable",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",
@@ -5028,7 +5028,7 @@
   "messages": [
    {
     "content": "stable",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",
@@ -5097,7 +5097,7 @@
   "messages": [
    {
     "content": "stable",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",
@@ -5443,7 +5443,7 @@
   "messages": [
    {
     "content": "prepared",
-    "role": "developer"
+    "role": "system"
    },
    {
     "content": "hello",

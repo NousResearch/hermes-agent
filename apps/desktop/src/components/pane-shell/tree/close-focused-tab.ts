@@ -65,7 +65,7 @@ function focusedGuestGroup(): GroupNode | null {
  *  A focused `<webview>` guest's zone wins first (see `focusedGuestGroup`).
  *  Otherwise reuses `tabTargetGroup` (hovered → focused → workspace) so ⌘W
  *  follows the exact same ladder as ⌘1…⌘9 and ⌃Tab. Both `'workspace'` and
- *  closeable panes are eligible targets: a hovered workspace claims ⌘W for
+ *  closeable panes are eligible targets: a workspace claims ⌘W for
  *  `closeWorkspaceTab` instead of falling through to close a previously-focused
  *  split pane. Standing left chrome (`hideOnly`: sessions / Bots) and hidden,
  *  collapsed, or minimized zones are skipped. */

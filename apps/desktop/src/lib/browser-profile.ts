@@ -36,7 +36,7 @@ function parseDispositionFilename(header: null | string, fallback: string): stri
     return fallback
   }
 
-  const extended = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/)
+  const extended = header.match(/filename\*\s*=\s*UTF-8'[a-z0-9-]*'([^;\r\n]+)/i)
   const quoted = header.match(/filename\s*=\s*"([^"\r\n]+)"/)
   const bare = header.match(/filename\s*=\s*([^;\r\n]+)/)
   let raw = quoted?.[1] || bare?.[1]?.trim() || ''

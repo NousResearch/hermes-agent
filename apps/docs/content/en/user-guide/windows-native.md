@@ -144,8 +144,8 @@ unavailable; WSL is an alternative, not a requirement of the current design.
 - Native Windows ARM64 excludes the `google-chat` SDK extra and
   the openWakeWord engine. Sherpa supports native Windows ARM64 and is the
   automatic wake-word default on that target.
-- Local Faster-Whisper STT is excluded on native Windows ARM64. Use a cloud
-  or command-based STT provider. Porcupine remains a wake-engine alternative.
+- Local speech-to-text (TinyASR) runs natively on Windows ARM64. Of the optional Whisper
+  models only `base` is available there. Porcupine remains a wake-engine alternative.
 
 The platform markers in `pyproject.toml` define the packaged dependency set.
 A general gateway or voice feature claim does not override those markers.
@@ -188,6 +188,8 @@ Windows looks for a bare program name (`git`, `rg`, `node`, `powershell`) in the
 Hermes's entry points (the CLI, gateway, TUI and desktop backend) import `hermes_bootstrap` first, which defines `NoDefaultCurrentDirectoryInExePath` in the process environment; the standalone update check sets the same variable (the OS checks only that the variable exists, not its value). That removes only the **implicit** current-directory lookup: an explicit path (`.\tools\foo.exe`) and a relative entry you put on `PATH` yourself (`.`) still work. On Python 3.11, in processes started through those entry points, `shutil.which()` skips the implicit entry for a bare program name looked up as an executable, as Python 3.12+ does when the variable is set; the standalone update check sets only the variable.
 
 Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder for its own lookups, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`, if its folder is not already on `PATH`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
+
+Most Windows tools Hermes runs for its own work (PowerShell for the clipboard, `taskkill`, `icacls` and similar) are started by their full path in the Windows system folder, so a same-named program elsewhere on `PATH` is not picked up. A few are still looked up by name, including the ones the gateway uses to list its processes and manage its Scheduled Task.
 
 ## The editor (`Ctrl-X Ctrl-E`, `/edit`)
 
@@ -322,13 +324,20 @@ Windows package removal instead of deleting that root to repair an app.
 ## Browser tool
 
 The browser tool (`browser_exec`) is part of Hermes's Python environment, and
-the self-contained MSIX ships its driver (`browser-harness`) and the pinned
-Chromium in its payload. The MSIX signs that Chromium with the app's
-certificate, so Smart App Control allows it. Without the MSIX, Hermes launches
-the pinned Chromium that PM installs (`hermes pm install chromium`). That build
-is unsigned, and Smart App Control can block it. Set `browser.executable_path`
-to use another Chromium-family binary. Cloud browsers are selected in
-`hermes tools`.
+the self-contained MSIX ships its driver (`browser-harness`) in its payload.
+For local browsing, Hermes launches the pinned Chromium that PM installs into
+`%LOCALAPPDATA%\hermes\tools`. The source installer downloads it up front. With
+the MSIX, the first browser use downloads it (gated by
+`security.allow_lazy_installs`), or you can pre-install it with
+`hermes pm install chromium`. That Chromium is signed with the app's certificate,
+so Smart App Control allows it.
+
+When a release has no signed download for its Chromium version yet, the MSIX
+ships Chromium in its payload instead, signed with the app. Without the MSIX,
+PM then installs an unsigned build that Smart App Control can block.
+
+Set `browser.executable_path` to use another Chromium-family binary. Cloud
+browsers are selected in `hermes tools`.
 
 On Windows ARM64, the pinned Chromium is the x64 build and runs under
 Windows' x64 emulation. This differs from the native ARM64 Python runtime.

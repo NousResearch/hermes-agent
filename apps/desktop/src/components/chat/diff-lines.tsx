@@ -323,6 +323,7 @@ function PreviewDiffRows({
               <span
                 className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])}
                 data-find-row={index}
+                data-source-line={line.newNo}
                 key={`${index}-${line.text}`}
               >
                 {rowTokens.length > 0
@@ -582,9 +583,15 @@ export function FileDiffPanel({
     [lines, showLineNumbers]
   )
 
+  const rowOfLine = React.useCallback(
+    (line: number) => lines.findLastIndex(({ newNo }) => newNo !== undefined && newNo <= line),
+    [lines]
+  )
+
   const { afterRows, beforeRows, endChunk, onScroll, scrollerRef, startChunk } = useFixedRowWindow({
     findRows,
     overscanRows: PREVIEW_OVERSCAN_LINES,
+    rowOfLine,
     rowPx: PREVIEW_LINE_PX,
     rowsPerChunk: PREVIEW_CHUNK_LINES,
     totalRows: lines.length
@@ -649,9 +656,11 @@ export function FileDiffPanel({
         ref={scrollerRef}
       >
         {showLineNumbers ? (
-          <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)]">
+          // The space below lets the last line scroll clear of a scrollbar drawn over it.
+          <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)] pb-3">
             <div
-              className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) py-3 text-muted-foreground/55"
+              // No vertical padding: the code column has none, so any here moves every number off its row.
+              className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) text-muted-foreground/55"
               // Masks the code scrolling horizontally beneath it, so it has to
               // stay opaque when window glass thins the field. See
               // `[data-glass-opaque]` in styles.css.

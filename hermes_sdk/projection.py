@@ -2,13 +2,15 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import MISSING, dataclass, field, fields
+from decimal import Decimal
 from enum import Enum
 from functools import cache
 from inspect import get_annotations
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from math import isfinite
+from numbers import Integral, Real
 from types import MappingProxyType, UnionType
-from typing import Final, Literal, NewType, TypeAlias, TypeGuard, Union, get_args, get_origin, is_typeddict
+from typing import ClassVar, Final, Literal, NewType, TypeAlias, TypeGuard, Union, get_args, get_origin, is_typeddict
 from urllib.parse import urlsplit
 
 Json: TypeAlias = (
@@ -44,6 +46,9 @@ class Event:
     present: frozenset[str] = frozenset()
     empty_ids: frozenset[str] = frozenset()
 
+    # Set only where nothing is written back: a value that is not JSON is replaced, not refused.
+    _replaces_values: ClassVar[bool] = False
+
     def __post_init__(self) -> None:
         _detach_event(self)
 
@@ -66,9 +71,28 @@ MAX_DEPTH: Final = 64
 """Levels of nesting one field may hold. Also stops a value that contains itself."""
 
 
+def _stand_in(value: object) -> Json:
+    """What an observer sees in place of a value JSON has no form for. Never the value's own text: it may be a
+    live object."""
+    if isinstance(value, (bytes, bytearray)):
+        return f"<{len(value)} bytes>"
+    if isinstance(value, memoryview):
+        return f"<{value.nbytes} bytes>"
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, (Real, Decimal)):
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):  # a huge fraction, a signaling NaN
+            return None
+        return number if isfinite(number) else None
+    return f"<{type(value).__name__}>"
+
+
 @dataclass(slots=True)
 class _Copy:
     remaining: int = field(default_factory=lambda: MAX_VALUES)
+    replace: bool = False
 
     def detach(self, value: object, depth: int = 0) -> Json:
         self.remaining -= 1
@@ -81,16 +105,25 @@ class _Copy:
         if isinstance(value, Mapping):
             data: dict[str, Json] = {}
             for key, item in value.items():
-                if not isinstance(key, str):
+                if isinstance(key, str):
+                    plain = str.__str__(key)
+                elif self.replace:
+                    plain = str(_stand_in(key))
+                else:
                     raise TypeError("expected a JSON string key")
-                plain = str.__str__(key)
-                if plain in data:
+                if plain in data and not self.replace:
                     raise ValueError("duplicate JSON string key")
                 data[plain] = self.detach(item, depth + 1)
             return data
         if _sequence(value):
             return [self.detach(item, depth + 1) for item in value]
-        raise TypeError("not finite JSON data")
+        if not self.replace:
+            raise TypeError("not finite JSON data")
+        if isinstance(value, Enum):
+            return self.detach(value.value, depth + 1)
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [self.detach(item, depth + 1) for item in value]
+        return _stand_in(value)
 
 
 def thaw(value: object) -> Json:
@@ -170,6 +203,9 @@ def _assistant(value: object) -> dict[str, object]:
     message = _select(value, "role content name id")
     if not message:
         raise TypeError("unrecognized assistant message")
+    # Text only: signatures and sealed reasoning items stay with Hermes.
+    reasoning = _get(value, "reasoning", None)
+    message["reasoning"] = reasoning if isinstance(reasoning, str) else None
     calls = _get(value, "tool_calls")
     if calls is not MISSING:
         if calls is not None and not isinstance(calls, Iterable):
@@ -246,7 +282,7 @@ def _detach_event(event: Event) -> None:
         if not all(type(k) is str for k in keys):
             raise TypeError("expected field names")
         object.__setattr__(event, key, keys)
-    copier = _Copy()
+    copier = _Copy(replace=event._replaces_values)
     for name, _, annotation in _schema(type(event)):
         value = copier.detach(getattr(event, name))
         if not _matches(annotation, value):
@@ -373,6 +409,8 @@ def project(event: type[Event], data: Mapping[str, object]) -> Event:
                 raise TypeError(f"{kind}: missing {key}")
             continue
         raw = _project_field(kind, key, data[src])
+        if key == "assistant_message" and isinstance(raw, dict) and "assistant_reasoning" in data:
+            raw = {**raw, "reasoning": data["assistant_reasoning"]}
         if (
             (key.endswith("_id") or key == "session_key")
             and isinstance(raw, str)

@@ -30,27 +30,43 @@ def _defined(root, path):
     return value
 
 
+def route_entry_path(config):
+    """The config path of the ``providers:`` / ``custom_providers:`` entry *config*'s ``model:`` route uses, else None."""
+    from hermes_cli.runtime_provider_custom import (custom_provider_config_path_for_url,
+                                                    named_custom_provider_config_path)
+    model = config.get('model') if isinstance(config.get('model'), dict) else {}
+    provider = str(model.get('provider') or '')
+    if provider.strip().lower() == 'custom':
+        # A bare custom route authenticates with the entry owning its base_url (the pool's owner).
+        return custom_provider_config_path_for_url(model.get('base_url'), config)
+    return named_custom_provider_config_path(provider, config)
+
+
 def _route_paths(policy):
     """Secret paths the session's own route authenticates with: its ``model:`` block, a direct alias's
     key (``api_key_from``) and the one ``providers:`` / ``custom_providers:`` entry the runtime's own
     named-provider selection routes its provider through."""
-    from hermes_cli.runtime_provider_custom import (custom_provider_config_path_for_url,
-                                                    named_custom_provider_config_path)
     config = json.loads(policy.config_json)
     model = config.get('model') if isinstance(config.get('model'), dict) else {}
     paths = {('model', key) for key in model}
     if isinstance(model.get('api_key_from'), list):
         paths.add(tuple(model['api_key_from']))
-    provider = str(model.get('provider') or '')
-    if provider.strip().lower() == 'custom':
-        # A bare custom route authenticates with the entry owning its base_url (the pool's owner).
-        selected = custom_provider_config_path_for_url(model.get('base_url'), config)
-    else:
-        selected = named_custom_provider_config_path(provider, config)
+    selected = route_entry_path(config)
     entry = _defined(config, selected) if selected else _ABSENT
     if selected and isinstance(entry, dict):
         paths |= {selected + (field,) for field in entry}
     return paths
+
+
+def _on_default_alias(policy):
+    """*policy* on the route of the alias its unpicked default names, so that alias's key counts as its route's own."""
+    from dataclasses import replace
+    from gateway.session_policy import picks_own_route
+    from hermes_cli.model_switch_providers import expand_default_alias
+    config = json.loads(policy.config_json)
+    if picks_own_route(policy, config, json.loads(policy.request_json)):
+        return policy
+    return replace(policy, config_json=json.dumps(expand_default_alias(config)))
 
 
 # Request-header blocks a route sends next to its key. One the profile REMOVED is simply no longer sent
@@ -66,6 +82,7 @@ class RecoveredSecrets(dict):
     """The frozen secrets still valid, plus ``dropped``: the paths whose value changed or was removed
     in config.yaml since the session started (never supplied; the policy disables what used them)."""
     dropped = ()
+    dead_route: tuple = ()  # the dropped paths of the chat's own route, for an explicit switch away from it
     session = None
     reported_as = None  # the _REPORTED_DROPS key of this reference
 
@@ -385,10 +402,11 @@ def _warn_once(reported_as, key, message, *args):
     logger.warning(message, *args)
 
 
-def recover_config_secrets(authority, policy, skip=None):
+def recover_config_secrets(authority, policy, skip=None, *, leaving=False):
     """The frozen config secrets; entries under a *skip* section are neither re-read nor checked. Every
     caller of a following session skips its followed sections: the live profile supplies them, so a key
-    rotation there is not a revoked launch credential."""
+    rotation there is not a revoked launch credential. *leaving*: the user picked another provider, so the
+    route's own dead secrets are dropped (``dead_route``) instead of refused; never for a turn on it."""
     if skip is None:
         skip = policy.followed_sections if policy.follows_profile else ()
     ref = policy.config_secret_ref
@@ -424,7 +442,11 @@ def recover_config_secrets(authority, policy, skip=None):
             actual = None if value is _ABSENT else _fingerprint(value)
             if actual is None or not hmac.compare_digest(actual, fingerprint):
                 if route is None:
-                    route = _route_paths(policy)
+                    route = _route_paths(_on_default_alias(policy))
+                if leaving and tuple(path) in route:
+                    dropped.append(tuple(path))
+                    values.dead_route += (tuple(path),)
+                    continue
                 _refuse_or_drop(path, value, route, source.get('session'), dropped, reported_as)
                 continue
             values[tuple(path)] = value
@@ -478,7 +500,22 @@ def _entry_owner_path(entry, config):
     return named_custom_provider_config_path(provider, config) if provider else None
 
 
-def disable_dropped_secrets(config, dropped, session=None, reported_as=None):
+def retire_dead_route(config, recovered):
+    """Remove from the new receipt what the chat leaves behind: the provider entry its dead key belonged to, and
+    every fallback that used it. Returns the secrets still in use. A list keeps its positions: they are the paths
+    into the profile that the next cold start reads."""
+    disable_dropped_secrets(config, recovered.dropped, recovered.session, recovered.reported_as, keep_slots=True)
+    for section, entry in {path[:2] for path in recovered.dead_route if path[0] in _ENTRY_SECTIONS}:
+        if section == 'providers':
+            del config[section][entry]
+        else:
+            config[section][entry] = {}
+    # A disabled fallback or auxiliary route must not regain its other private fields on rebind.
+    return {path: value for path, value in recovered.items()
+            if path[0] not in ('fallback_providers', 'fallback_model', 'auxiliary') or _defined(config, path) is not _ABSENT}
+
+
+def disable_dropped_secrets(config, dropped, session=None, reported_as=None, *, keep_slots=False):
     """Disable, in the session's effective *config*, whatever authenticated with a *dropped* frozen
     secret, instead of leaving it with a null key (null means 'resolve another credential' and would
     send another account's key). A fallback using it is removed from the chain; an ``auxiliary.<task>``
@@ -516,6 +553,8 @@ def disable_dropped_secrets(config, dropped, session=None, reported_as=None):
                            'credential changed in config.yaml since this session started', session,
                            (entry or {}).get('provider') if isinstance(entry, dict) else '?',
                            (entry or {}).get('model') if isinstance(entry, dict) else '?')
+                if keep_slots and not single:
+                    kept.append({})  # a blank fallback is ignored, later credentials keep their indices
                 continue
             kept.append(entry)
         if single:

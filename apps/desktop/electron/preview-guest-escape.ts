@@ -16,6 +16,128 @@
 
 import { f11FullscreenAction, FOCUS_GRACE_MS } from './window-accelerator'
 
+/** The parts of Electron's guest `WebContents` and its window used here. */
+export interface PreviewGuestContents {
+  executeJavaScript(code: string): Promise<unknown>
+  isDestroyed(): boolean
+  on(event: 'destroyed' | 'enter-html-full-screen' | 'leave-html-full-screen', listener: () => void): unknown
+}
+
+export interface PreviewGuestWindow {
+  isDestroyed(): boolean
+  isFullScreen(): boolean
+  on(event: 'enter-full-screen' | 'leave-full-screen' | 'will-leave-full-screen', listener: () => void): unknown
+  setFullScreen(flag: boolean): void
+}
+
+interface ScreenState {
+  /** The guest whose page or video fills the screen. */
+  holder: null | PreviewGuestContents
+  /** Counts the times a guest took the screen. */
+  entries: number
+  /** The window is fullscreen because the user made it so, not a guest. */
+  own: boolean
+}
+
+const screens = new WeakMap<PreviewGuestWindow, ScreenState>()
+
+// The page may have replaced `document.exitFullscreen` to keep the screen.
+const LEAVE_HTML_FULLSCREEN = 'void Document.prototype.exitFullscreen.call(document).catch(() => {})'
+
+// How long a page gets to give the screen back before the window takes it.
+const HAND_BACK_MS = 1000
+
+/** Whose fullscreen `win` is in. Electron takes and gives back the window in one
+ *  turn with the guest's own events, so each question is settled after it. */
+function screenOf(win: PreviewGuestWindow): ScreenState {
+  const known = screens.get(win)
+
+  if (known) {
+    return known
+  }
+
+  const state: ScreenState = { entries: 0, holder: null, own: win.isFullScreen() }
+
+  const settle = () =>
+    void setImmediate(() => {
+      // While a guest has the screen, only the user leaving can change whose it is.
+      state.own = !win.isDestroyed() && (state.holder ? state.own && win.isFullScreen() : win.isFullScreen())
+    })
+
+  screens.set(win, state)
+  win.on('enter-full-screen', settle)
+  win.on('leave-full-screen', settle)
+
+  // macOS says so before its animation, during which the window still reads fullscreen.
+  win.on('will-leave-full-screen', () => void setImmediate(() => (state.own = state.own && !state.holder)))
+
+  return state
+}
+
+/** Follow what `guest` does to its window's fullscreen, and undo one thing: when
+ *  a video ends, Electron also takes the window out of a fullscreen the user had
+ *  set before it, once any other page is open (#170453). */
+export function trackGuestFullscreen(guest: PreviewGuestContents, win: null | PreviewGuestWindow): void {
+  if (!win) {
+    return
+  }
+
+  const state = screenOf(win)
+
+  const release = () => {
+    if (state.holder !== guest) {
+      return
+    }
+
+    state.holder = null
+
+    if (state.own) {
+      setImmediate(() => win.isDestroyed() || win.setFullScreen(true))
+    }
+  }
+
+  guest.on('enter-html-full-screen', () => {
+    state.holder = guest
+    state.entries++
+  })
+  guest.on('leave-html-full-screen', release)
+  guest.on('destroyed', release)
+}
+
+/** Whether a guest has the screen, so that Escape must get it back. */
+export const guestHoldsScreen = (win: null | PreviewGuestWindow): boolean =>
+  Boolean(win && !win.isDestroyed() && screens.get(win)?.holder && win.isFullScreen())
+
+/** Take the screen back from the guest: all of it when the guest took the window
+ *  there, else only the guest's part. A page that will not let go loses both. */
+export function handBackScreen(win: null | PreviewGuestWindow): void {
+  const state = win && screens.get(win)
+  const holder = state?.holder
+
+  if (!win || win.isDestroyed() || !holder) {
+    return
+  }
+
+  if (!holder.isDestroyed()) {
+    void holder.executeJavaScript(LEAVE_HTML_FULLSCREEN).catch(() => {})
+  }
+
+  if (!state.own) {
+    win.setFullScreen(false)
+
+    return
+  }
+
+  const { entries } = state
+
+  setTimeout(() => {
+    if (state.holder === holder && state.entries === entries && !win.isDestroyed()) {
+      state.own = false
+      win.setFullScreen(false)
+    }
+  }, HAND_BACK_MS)
+}
+
 export type PreviewGuestInputAction =
   | 'close-preview'
   | 'exit-fullscreen'
@@ -39,9 +161,9 @@ export interface PreviewGuestInput {
 /**
  * Decide what a keypress inside a preview guest must trigger on the host.
  *
- * - Escape while the host window is fullscreen: exit fullscreen. Gated on
- *   the fullscreen state so a pane in normal mode keeps passing Esc through
- *   to the page (video players and web UIs use it for their own exits).
+ * - Escape while the guest holds the screen: take it back (`handBackScreen`).
+ *   Otherwise Esc goes through to the page (video players and web UIs use it
+ *   for their own exits), also in a window the user made fullscreen (#170453).
  * - ⌘W (macOS) / Ctrl+W (elsewhere): close the preview tab — the same
  *   `mod+w` close-tab chord the host window claims in window-accelerator.ts,
  *   so muscle memory works no matter who has focus (#163609). The modifier
@@ -70,7 +192,8 @@ export function previewGuestInputAction(
   hostIsFullscreen: boolean,
   isMac: boolean,
   msSinceFocus = Number.POSITIVE_INFINITY,
-  hostOwnsF11 = false
+  hostOwnsF11 = false,
+  guestHasScreen = hostIsFullscreen
 ): PreviewGuestInputAction | null {
   if (input.type !== 'keyDown') {
     return null
@@ -91,10 +214,10 @@ export function previewGuestInputAction(
   }
 
   if (input.key === 'Escape') {
-    return hostIsFullscreen ? 'exit-fullscreen' : null
+    return guestHasScreen ? 'exit-fullscreen' : null
   }
 
-  if (!isWKey(input)) {
+  if (!isLetterKey(input, 'w')) {
     return null
   }
 
@@ -112,20 +235,27 @@ export function previewGuestInputAction(
 }
 
 /**
- * Whether the key is W, with the same layout rule as the renderer's
+ * Whether the key is `letter`, with the same layout rule as the renderer's
  * `comboFromEvent` (src/lib/keybinds/combo.ts): a Latin letter in `key` is
  * the user's layout and wins (Dvorak / AZERTY follow the typed character);
  * anything else — a non-Latin script such as Russian `ц` — falls back to the
  * physical `code`. Keys typed in a guest never reach that renderer fallback,
  * so it has to be mirrored here. IME composition keystrokes are never chords.
  */
-function isWKey({ code, isComposing, key }: PreviewGuestInput): boolean {
+export function isLetterKey(
+  { code, isComposing, key }: Pick<PreviewGuestInput, 'code' | 'isComposing' | 'key'>,
+  letter: string
+): boolean {
   if (/^[a-z]$/i.test(key)) {
-    return key.toLowerCase() === 'w'
+    return key.toLowerCase() === letter
   }
 
-  return !isComposing && /^\p{L}$/u.test(key) && code === 'KeyW'
+  return !isComposing && /^\p{L}$/u.test(key) && code === `Key${letter.toUpperCase()}`
 }
+
+/** Exactly Cmd+Shift+R, the key of the macOS View menu's Force Reload. */
+export const isHardReloadChord = (input: PreviewGuestInput): boolean =>
+  Boolean(input.meta && input.shift && !input.alt && !input.control) && isLetterKey(input, 'r')
 
 /**
  * Recognize the `--close-preview` summon flag in an argv, accepting both

@@ -1,13 +1,19 @@
 // Desktop and Light may share userData, but never their device ids or consent.
-// Older per-agent Ask / Always settings are not answers to Desktop's first-use question.
+// Older per-agent Ask / Always settings are not answers to the first-use question.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { savedUserDeviceMode, type UserDeviceMode, type UserDevicePolicy } from '../../../shared/src/user-device'
-import type { RegistryConnection } from '../connection-registry'
+import { savedUserDeviceMode, type UserDeviceMode } from '../../../shared/src/user-device'
+import {
+  type ConnectionRegistry,
+  type RegistryConnection,
+  type ResolvedConnectionDescriptor,
+  resolvedConnectionId
+} from '../connection-registry'
+import { isLightVariant } from '../install-stamp'
 
-import { userDeviceTargetKey } from './target'
+import { type DialedGateway, userDeviceTargetKey } from './target'
 
 export interface UserDeviceSettings {
   agents: Record<string, UserDeviceMode>
@@ -18,6 +24,28 @@ export interface UserDeviceSettings {
 // Registry ids are recycled and the shared list can change while Desktop is closed.
 export function deviceTarget(row: RegistryConnection): string {
   return crypto.createHash('sha256').update(userDeviceTargetKey(row)).digest('hex')
+}
+
+const dialedGateway = (row: RegistryConnection): { deviceTarget?: DialedGateway } =>
+  isLightVariant() && row.kind !== 'local' ? { deviceTarget: { connectionId: row.id, target: deviceTarget(row) } } : {}
+
+/** What a connection descriptor says about the saved connection it was dialled for. */
+export const dialedSource = (row: RegistryConnection) => ({ connectionId: row.id, ...dialedGateway(row) })
+
+/** The same for a route that may name none: Light still records the saved gateway its address matched. */
+export function dialedRoute<C extends ResolvedConnectionDescriptor>(
+  registry: ConnectionRegistry,
+  route: { connectionId?: string },
+  connection: C
+): C & { connectionId?: string; deviceTarget?: DialedGateway } {
+  const id = route.connectionId ?? (isLightVariant() ? resolvedConnectionId(registry, connection) : null)
+  const row = registry.connections.find(entry => entry.id === id)
+
+  return {
+    ...connection,
+    ...(row ? dialedGateway(row) : {}),
+    ...(route.connectionId ? { connectionId: route.connectionId } : {})
+  }
 }
 
 export const USER_DEVICE_SETTINGS_FILE = 'user-device.json'
@@ -49,7 +77,7 @@ function isAgentKey(key: string): boolean {
   }
 }
 
-function readAgents(raw: unknown, defaultMode: UserDevicePolicy['defaultMode']): Record<string, UserDeviceMode> {
+function readAgents(raw: unknown): Record<string, UserDeviceMode> {
   if (!raw || typeof raw !== 'object') {
     return {}
   }
@@ -58,22 +86,22 @@ function readAgents(raw: unknown, defaultMode: UserDevicePolicy['defaultMode']):
     Object.entries(raw).flatMap(([key, value]) => {
       const mode = savedUserDeviceMode(value)
 
-      return isAgentKey(key) && mode && mode !== defaultMode ? [[key, mode]] : []
+      return isAgentKey(key) && mode ? [[key, mode]] : []
     })
   )
 }
 
 /** The saved settings; mints and saves a device id the first time one is missing. */
-export function readUserDeviceSettings(file: string, defaultMode: UserDevicePolicy['defaultMode']): UserDeviceSettings {
+export function readUserDeviceSettings(file: string, light: boolean): UserDeviceSettings {
   const raw = readRaw(file)
   const saved = typeof raw.deviceId === 'string' && /^[a-z0-9-]{8,64}$/.test(raw.deviceId) ? raw.deviceId : ''
 
-  const agents = !saved && defaultMode === 'off' ? {} : readAgents(raw.agents, defaultMode)
+  const agents = !saved && light ? {} : readAgents(raw.agents)
 
   if (saved) {
     const targets = raw.targets && typeof raw.targets === 'object' ? (raw.targets as Record<string, string>) : {}
 
-    return { agents, deviceId: saved, ...(defaultMode === 'off' ? { targets } : {}) }
+    return { agents, deviceId: saved, ...(light ? { targets } : {}) }
   }
 
   const settings = { agents, deviceId: crypto.randomUUID() }

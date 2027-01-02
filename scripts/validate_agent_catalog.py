@@ -126,6 +126,7 @@ REQUIRED_KEYS = (
 KNOWN_KEYS = {
     *REQUIRED_KEYS,
     *_RECORD_IDS,
+    "manifest_version",
     "job",
     "not_my_job",
     "repo",
@@ -141,6 +142,16 @@ KNOWN_KEYS = {
     "tags",
     "pack",
 }
+_MISPLACED_KEYS = (
+    "source",
+    "path",
+    "url",
+    "install",
+    "install_path",
+    "distribution_owned",
+    "marketplace",
+    "hermes_requires",
+)
 _COMPARATOR_RE = re.compile(r"^(>=|<=|==|!=|>|<)\s*\d+(\.\d+)*\Z")
 
 
@@ -383,6 +394,12 @@ def _check_metadata(data: dict, errors: list[str]) -> None:
     if not isinstance(tags, list) or not all(_is_nonempty_str(tag) for tag in tags):
         errors.append("tags must be a list of strings")
     starters = data.get("starters", [])
+    for index, starter in enumerate(starters if isinstance(starters, list) else ()):
+        if isinstance(starter, dict):
+            errors.extend(
+                f"starters[{index}]: unexpected field {extra!r}"
+                for extra in sorted(starter.keys() - {"label", "prompt"}, key=str)
+            )
     if not isinstance(starters, list) or not all(
         isinstance(s, dict)
         and set(s) == {"label", "prompt"}
@@ -501,20 +518,16 @@ def _check_listing(data: dict, path: Path | None, errors: list[str]) -> None:
     for key, choices in (("tier", CATALOG_TIERS), ("category", CATALOG_CATEGORIES)):
         if key in data and data[key] not in choices:
             errors.append(f"{key} must be one of {list(choices)}")
-    for key in (
-        "source",
-        "path",
-        "url",
-        "install",
-        "install_path",
-        "distribution_owned",
-        "marketplace",
-        "hermes_requires",
-    ):
+    for key in _MISPLACED_KEYS:
         if key in data:
             errors.append(
                 f"unexpected listing field {key}; use the reviewed catalog schema"
             )
+    # Installed clients ignore a key they do not know, so a typo has to fail here.
+    errors.extend(
+        f"unknown top-level key {key!r}"
+        for key in sorted(set(data) - KNOWN_KEYS - set(_MISPLACED_KEYS), key=str)
+    )
     _check_source(data, errors)
 
 
@@ -619,10 +632,11 @@ def resolve_entry(
     if not isinstance(data, dict):
         return {}, ["top-level document must be a YAML mapping"], []
     errors: list[str] = []
-    warnings = [
-        f"unknown top-level key {key!r} (ignored by this validator)"
-        for key in sorted(set(data) - KNOWN_KEYS, key=str)
-    ]
+    warnings: list[str] = []
+    try:
+        manifest.check_manifest_version(data, "")
+    except ValueError as exc:
+        return {}, [str(exc)], warnings
     _check_listing(data, path, errors)
     if errors:
         return {}, errors, warnings
@@ -640,6 +654,8 @@ def resolve_entry(
     if errors:
         return {}, errors, warnings
     preview = {k: v for k, v in data.items() if k in KNOWN_KEYS}
+    if preview.get("manifest_version") == 1:
+        del preview["manifest_version"]
     if "plugins" in preview:
         preview["plugins"] = [{"required": True, **dep} for dep in preview["plugins"]]
     return preview, errors, warnings

@@ -291,9 +291,9 @@ def _check_package(report: ValidationReport, root: Path) -> AgentPackage | None:
     from hermes_cli import agent_catalog, profile_distribution as distribution
 
     try:
-        if distribution.read_manifest(root, catalog=True) is None:
+        if distribution.read_manifest(root, catalog=True, strict=True) is None:
             raise ValueError(f"no {distribution.MANIFEST_FILENAME} at the package root")
-        package = agent_catalog._distribution_package(root)
+        package = agent_catalog._distribution_package(root, strict=True)
         if package.name.startswith(RESERVED_NAME_PREFIX):
             raise ValueError(f"name must not start with {RESERVED_NAME_PREFIX!r}; it is reserved")
         if package.category not in agent_catalog.CATALOG_CATEGORIES:
@@ -386,7 +386,7 @@ def _load_listing(path: Path, root: Path) -> AgentCatalogEntry | None:
         if root != (path.parent / "bundled" / path.stem).resolve():
             raise ValueError("bundled: true is only for packages under agent-catalog/bundled/, which Nous adds")
         return None  # No pin; scripts/validate_agent_catalog.py compares it with its package.
-    entry = agent_catalog.entry_from_mapping(data, path.name)
+    entry = agent_catalog.entry_from_mapping(data, path.name, strict=True)
     if entry is None:
         raise ValueError(
             f"invalid listing; `python3 scripts/validate_agent_catalog.py {path}` names the field"
@@ -410,7 +410,7 @@ def _check_listing(
         return
     try:
         # What an install runs on this commit. A plugin added beside the agent is not published yet.
-        agent_catalog.read_market_package(root, entry, live=False)
+        agent_catalog.read_market_package(root, entry, live=False, strict=True)
     except (OSError, ValueError) as exc:
         report.add("listing matches package", False, _reason(exc))
         return

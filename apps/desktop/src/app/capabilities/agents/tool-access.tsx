@@ -54,8 +54,8 @@ export function ToolAccess({ recipe, installed, loading, granted }: ToolAccessPr
       title={copy.toolAccess}
       value={
         <>
-          {/* A removed agent has no listing to count. */}
-          {!recipe.unlisted && <span>{copy.listed(recipe.tools.length)}</span>}
+          {/* A removed agent, or one in a newer format, has no listing to count. */}
+          {!recipe.unlisted && !recipe.newerFormat && <span>{copy.listed(recipe.tools.length)}</span>}
           <span>{allowed ? copy.allowed(allowed.length) : copy.accessUnknown}</span>
         </>
       }

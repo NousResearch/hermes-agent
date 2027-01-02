@@ -177,6 +177,23 @@ def project_wire_messages(
     if select is not None:
         api_messages = select(api_messages)
 
+    # Opt-in attribution prefix (agent/attribution_render.py): the request copy is stripped
+    # of persistence-only fields, so render the stored display_metadata as a compact
+    # per-row prefix here. Request-only; stored content stays clean. Fails open.
+    try:
+        from hermes_cli.config import load_config as _load_attribution_cfg
+        from agent.attribution_render import apply_attribution_prefixes, attribution_settings
+
+        _attribution_on, _attribution_fields = attribution_settings(_load_attribution_cfg())
+        if _attribution_on:
+            _attribution_prefixed = apply_attribution_prefixes(
+                api_messages, messages, fields=_attribution_fields
+            )
+            if _attribution_prefixed:
+                api_messages = _attribution_prefixed
+    except Exception:
+        logger.debug("attribution prefix render skipped", exc_info=True)
+
     # A selection hook may replace the request with a fresh clone of canonical history.
     # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
     apply_rejected_thinking_suppression(agent, api_messages)

@@ -858,6 +858,96 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
             scrubber.reset()
 
 
+# Stable core wrappers the gateway wraps around voice-derived content
+# (_enrich_message_with_transcription, gateway/run_inbound_transcription.py:156).
+# Origin is classified from these shapes per-row at ingest — no cross-message
+# state anywhere. Each entry cites the line that emits it.
+_VOICE_MARKERS = (
+    # STT unavailable: "[voice message could not be transcribed]" — :181
+    "[voice message could not be transcribed",
+    # STT off / clip left untranscribed: "[The user sent a voice message: …]" — :172
+    "[The user sent a voice message",
+    # Inaudible / empty transcript sentinel — :377
+    "[The user sent a voice message but it came through",
+)
+# Wrapper that follows the transcript, so it sits mid-body instead of leading:
+# audio_marker (gateway/run_inbound_media.py:42-44) emits
+# ``"<transcript>"\n[User sent audio: <path>]``, which _prepend_media_prefix
+# (gateway/run_inbound_transcription.py:337-340) then puts in front of the
+# user's text. Matched anywhere in the body, not only at the start.
+_VOICE_INLINE_MARKERS = (
+    "[User sent audio: ",
+)
+
+
+def _neutralize_untrusted(value):
+    """Cap untrusted display strings using the session module's sanitizer.
+
+    Falls back to a length-capped str() when the sanitizer is unavailable so
+    a missing import can never block attribution storage.
+    """
+    try:
+        from gateway.session import neutralize_untrusted_inline_text
+
+        return neutralize_untrusted_inline_text(value)
+    except Exception:
+        return str(value or "")[:200]
+
+
+def _classify_origin(content):
+    """Per-row origin: 'voice' when the body carries a voice wrapper, else 'text'."""
+    text = content if isinstance(content, str) else ""
+    stripped = text.lstrip()
+    is_voice = (
+        (text.startswith('"') and text.rstrip().endswith('"') and len(text) >= 2)
+        or any(stripped.startswith(m) for m in _VOICE_MARKERS)
+        or any(m in text for m in _VOICE_INLINE_MARKERS)
+    )
+    return "voice" if is_voice else "text"
+
+
+def _derive_source_annotation(agent, content=None):
+    """Build the default ``display_metadata`` from the agent's source attributes.
+
+    The agent resolves the session's source at init from the inbound SessionSource, so
+    no per-caller wiring is required. A connection that serves several people (one
+    session source, many senders) has only the per-turn author to tell them apart:
+    ``agent._turn_author`` — set by build_turn_context before the user message is
+    staged; every transport passes it (gateway/run_turn_runner.py) — is therefore
+    preferred for ``user_id`` / ``user_name``, and the session fields remain the
+    per-field fallback. ``is_bot`` is stored only when the author is a bot, so a
+    consumer can mark a message that was not typed by the person (#181591).
+    Returns ``None`` when there is nothing worth storing, keeping unannotated rows
+    byte-identical to stock. Untrusted display strings (user_name/chat_name) are
+    neutralized so stored metadata is safe to render anywhere.
+    """
+    try:
+        author = getattr(agent, "_turn_author", None)
+        author = author if isinstance(author, dict) else {}
+        raw = {
+            "platform": getattr(agent, "platform", None),
+            "chat_id": getattr(agent, "_chat_id", None) or "",
+            "chat_type": getattr(agent, "_chat_type", None) or "",
+            "user_id": author.get("id") or getattr(agent, "_user_id", None) or "",
+            "user_name": author.get("name") or getattr(agent, "_user_name", None) or "",
+            "chat_name": getattr(agent, "_chat_name", None) or "",
+        }
+        ann = {}
+        for field, value in raw.items():
+            if value in (None, ""):
+                continue
+            if field in ("user_name", "chat_name"):
+                ann[field] = _neutralize_untrusted(value)
+            else:
+                ann[field] = str(value)
+        if author.get("is_bot") is True:
+            ann["is_bot"] = True
+        ann["origin"] = _classify_origin(content)
+        return ann or None
+    except Exception:
+        return None
+
+
 def _stage_turn_user_message(
     agent: Any, user_message: Any, persist_user_message: Any,
     persist_user_timestamp: Optional[float], persist_user_platform_id: Optional[str],
@@ -913,6 +1003,18 @@ def _stage_turn_user_message(
     # row; the model still receives role/content unchanged (api_messages strips both).
     if persist_user_display_kind:
         user_msg["display_kind"] = persist_user_display_kind
+    # Attribution is derived from the agent's resolved source attributes and merged
+    # UNDER the caller's payload. Gateway turns always supply metadata of their own
+    # (gateway/run_turn.py:209-211: owner, reply_expected, diagnostics), so gating the
+    # derivation on "the caller sent nothing" left every Telegram/Discord row without
+    # attribution. Caller keys still win; a non-dict payload is left alone.
+    _derived = _derive_source_annotation(agent, user_message)
+    if _derived:
+        if isinstance(persist_user_display_metadata, dict):
+            _derived.update(persist_user_display_metadata)
+        elif persist_user_display_metadata is not None:
+            _derived = None
+        persist_user_display_metadata = _derived or persist_user_display_metadata
     if persist_user_display_metadata:
         user_msg["display_metadata"] = persist_user_display_metadata
     from session_rules.display_kinds import declare_user_presentation
@@ -1108,12 +1210,18 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
     messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
+    display_metadata: Optional[dict[str, Any]] = None,
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
     (never the system prompt). Oversized per-hook context is spilled to disk so a
     runaway plugin can't inflate every subsequent turn's prompt. Each
     ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
-    without a message is ignored, as for ``pre_tool_call``."""
+    without a message is ignored, as for ``pre_tool_call``.
+
+    A result dict may also carry a ``display_metadata`` mapping: the sanctioned
+    persist-time channel for plugin-contributed row metadata. When ``display_metadata``
+    is passed, those mappings are collected into it in hook order (later hooks win
+    among themselves) for the caller to merge into the turn's user row."""
     if getattr(agent, "_persist_disabled", False):
         return ""
     try:
@@ -1136,6 +1244,10 @@ def _collect_pre_llm_call_context(
             platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
             sender_id=hook_sender_id(agent, opener=True),
+            chat_id=getattr(agent, "_chat_id", None) or "",
+            chat_name=getattr(agent, "_chat_name", None) or "",
+            user_name=getattr(agent, "_user_name", None) or "",
+            chat_type=getattr(agent, "_chat_type", None) or "",
         )
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent
@@ -1151,6 +1263,10 @@ def _collect_pre_llm_call_context(
             _spill_config_cached = None
         _ctx_parts: list[str] = []
         for r in _pre_results:
+            if display_metadata is not None and isinstance(r, dict):
+                _md = r.get("display_metadata")
+                if isinstance(_md, dict) and _md:
+                    display_metadata.update(_md)
             if isinstance(r, dict) and r.get("action") == "block":
                 _msg = r.get("message")
                 if blocks is not None and isinstance(_msg, str) and _msg.strip():
@@ -1739,10 +1855,12 @@ def build_turn_context(
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
     _blocks: list[str] = []
+    _plugin_display_metadata: dict[str, Any] = {}
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
+        display_metadata=_plugin_display_metadata,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
@@ -1765,6 +1883,19 @@ def build_turn_context(
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history
     current_turn_user_idx = compaction.current_turn_user_idx
+    # Plugin-contributed display_metadata (pre_llm_call return) rides the same live row the
+    # flush writes. Merged UNDER what the row already carries: derived attribution and a
+    # caller-supplied payload win, so a plugin fills gaps but cannot overwrite what the
+    # platform resolved.
+    if _plugin_display_metadata and 0 <= current_turn_user_idx < len(messages):
+        _turn_user_row = messages[current_turn_user_idx]
+        if isinstance(_turn_user_row, dict) and _turn_user_row.get("role") == "user":
+            _existing_meta = _turn_user_row.get("display_metadata")
+            _turn_user_row["display_metadata"] = (
+                {**_plugin_display_metadata, **_existing_meta}
+                if isinstance(_existing_meta, dict)
+                else dict(_plugin_display_metadata)
+            )
     # Check what will actually reach the model: compaction may have dropped a notice
     # seen during restore, or retained it across a rotation that reset the flush history.
     stage_turn_reply_surface(agent, active_system_prompt, messages)

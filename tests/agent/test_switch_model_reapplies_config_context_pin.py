@@ -10,7 +10,7 @@ on disk and still shown by other surfaces.
 
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from run_agent import AIAgent
 
 PIN = 249_000

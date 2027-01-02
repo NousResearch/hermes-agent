@@ -2,7 +2,7 @@
 the session token (issue class: unauthenticated dashboard access, GHSA-ppp5-vxwm-4cf7 family).
 
 A relationship test, not a list: the route inventory is read at runtime from the SAME app the live
-server runs (``app.routes`` in a sandboxed interpreter, unioned with the live ``/openapi.json``), so a
+server runs (``app.routes`` in a sandboxed interpreter, unioned with the live ``/api/openapi.json``), so a
 route added tomorrow is covered the day it lands. The only exemptions are the ones the server itself
 declares public (``PUBLIC_API_PATHS`` and the MCP OAuth redirect target, which a browser reaches from
 the identity provider without our header). Because that allowlist comes from production, the
@@ -79,7 +79,7 @@ def inventory(dash: H.Dashboard) -> dict:
     r = H.run_py(dash.sb, _INVENTORY)
     assert r.returncode == 0, r.stderr[-3000:]
     inv = json.loads(r.stdout.strip().splitlines()[-1])
-    live = dash.http.get("/openapi.json").json().get("paths", {})
+    live = dash.request("GET", "/api/openapi.json").raise_for_status().json().get("paths", {})
     http = {tuple(x) for x in inv["http"]}
     http |= {(m.upper(), p) for p, ops in live.items() for m in ops if m.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}}
     inv["http"] = sorted(http)

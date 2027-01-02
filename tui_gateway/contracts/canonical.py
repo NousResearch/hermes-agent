@@ -17,10 +17,11 @@ from .base import JsonValue, Params, Result
 from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
-    GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
+    GroupsListParams, GroupsPeerInviteResult, GroupsPeerReachableParams, GroupsPeerReachableResult,
+    GroupsPeerRegisterResult, GroupsPeerRevokeResult, GroupsPeerSeatParams,
     Room, RoomParams, RoomTaskReceipt,
 )
-from .prompt_voice import ClarifyLockParams, ClarifyLockResult
+from .prompt_voice import ClarifyLockParams, ClarifyLockResult, ClarifyLockStatus
 from .registry import canonical_method, canonical_namespace, method
 
 # ── admissions ────────────────────────────────────────────────────────────────────────────────
@@ -389,6 +390,73 @@ canonical_method("rollback.session_diff", params=RollbackSessionDiffParams, resu
                      "retained checkpoint, as data for its terminal renderer.")
 
 
+class RollbackFileHistoryParams(Params):
+    """``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from
+    ``versions``, to also read that version."""
+
+    session_id: str
+    profile: str | None = None
+    path: str
+    hash: str | None = None
+
+
+class RollbackFileVersion(Result):
+    """One retained content of the file, named by the first checkpoint that holds it."""
+
+    hash: str
+    timestamp: float
+    reason: str
+
+
+class RollbackFilePreview(Result):
+    """The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or
+    ``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside
+    ``text``, why there is no ``diff``. Nothing is ever cut short."""
+
+    text: str | None = None
+    image: str | None = None
+    diff: str | None = None
+    unavailable: str | None = None
+
+
+class RollbackFileHistoryResult(Result):
+    """``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash``
+    is the sha256 of the file on disk (``""`` when checkpoints are off) and ``matches`` the newest
+    version with those bytes. A later checkpoint can rename every hash, so reload after a restore."""
+
+    enabled: bool
+    versions: list[RollbackFileVersion]
+    current_hash: str
+    matches: str | None = None
+    preview: RollbackFilePreview | None = None
+
+
+canonical_method("rollback.file_history", params=RollbackFileHistoryParams, result=RollbackFileHistoryResult,
+                 doc="One file's retained checkpoint versions, and with a hash that version's content and diff.")
+
+
+class RollbackFileRestoreParams(Params):
+    """``hash`` and ``current_hash`` as ``rollback.file_history`` returned them."""
+
+    session_id: str
+    profile: str | None = None
+    path: str
+    hash: str
+    current_hash: str
+
+
+class RollbackFileRestoreResult(Result):
+    """``ok: false`` carries the reason. The file is only replaced once its current content is proven to
+    be in a checkpoint."""
+
+    ok: bool
+    error: str | None = None
+
+
+canonical_method("rollback.file_restore", params=RollbackFileRestoreParams, result=RollbackFileRestoreResult,
+                 doc="Replace one file with a checkpoint version, unless it changed since current_hash was read.")
+
+
 class SessionExportParams(Params):
     """``format``: json (default) / md / markdown / html / snapshot (``normalize_save_format``)."""
 
@@ -514,6 +582,21 @@ canonical_method("clarify.lock", params=ClarifyLockParams, result=ClarifyLockRes
                      "locked); only a viewer attached to that session with session:respond may lock.")
 
 
+class ClarifyActivityParams(Params):
+    session_id: str
+    request_id: str  # the question set's ``srq-`` id, or a single question's prompt id
+    profile: str | None = None
+
+
+class ClarifyActivityResult(Result):
+    status: ClarifyLockStatus  # ``expired``: no wait was extended (it ended, or has no timeout to extend)
+
+
+canonical_method("clarify.activity", params=ClarifyActivityParams, result=ClarifyActivityResult,
+                 doc="Someone is filling in this question's card: its wait starts its timeout again. Same "
+                     "viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.")
+
+
 # ── cron / kanban / a2a producers ─────────────────────────────────────────────────────────────
 
 
@@ -581,11 +664,16 @@ class InboxItem(Result):
     preview: str
     unread: bool
     running: bool
+    failed: bool | None = None  # true only for a failed run the user has not replied in
 
 
 class InboxListResult(Result):
+    """``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A
+    gateway that does not say so keeps listing archived runs."""
+
     items: list[InboxItem]
     unread_count: int
+    archive: bool = False
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,
@@ -677,12 +765,14 @@ class WorkerAdoption(WorkerExecution):
     ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
     ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
     ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
-    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it."""
+    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means
+    it takes the ``compression.count`` receipt. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
     publish_excluded_tail_ids: bool = False
     compaction_prompt: bool = False
     turn_clock: bool = False
+    compression_count: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,
@@ -819,7 +909,9 @@ canonical_method("groups.peer.revoke", params=CanonicalGroupsPeerRevokeParams, r
 
 class CanonicalGroupsPeerRegisterParams(RoomParams):
     member_id: str
-    target_url: str
+    #: Exactly one of the two: a RoomLink address, or a machine in this home's saved gateway list.
+    target_url: str | None = None
+    connection_id: str | None = None
     target_profile: str
     grant: str
     catalog: dict[str, JsonValue]  # a RoomLinkCatalog mapping; ``GatewayRoomCatalog.from_mapping`` is exact
@@ -828,6 +920,10 @@ class CanonicalGroupsPeerRegisterParams(RoomParams):
 canonical_method("groups.peer.register", params=CanonicalGroupsPeerRegisterParams,
                  result=GroupsPeerRegisterResult,
                  doc="Bind a target grant to the room's pinned peer member after a live scoped probe.")
+canonical_method("groups.peer.seat", params=GroupsPeerSeatParams, result=GroupsPeerRegisterResult,
+                 doc="Operator only: seat a peer member over a machine in this home's saved gateway list.")
+canonical_method("groups.peer.reachable", params=GroupsPeerReachableParams, result=GroupsPeerReachableResult,
+                 doc="Operator only: which saved machines this home can seat a room member from.")
 
 
 # Shared-name overrides load after the authority-only value shapes above.

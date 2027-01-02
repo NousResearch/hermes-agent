@@ -492,6 +492,14 @@ class InMemoryLineageRepository:
         scope = self._backend.scope
         self._set_counter(scope, session_id, "compression_overload_streak", value)
 
+    def compression_count(self, session_id: SessionId) -> int:
+        scope = self._backend.scope
+        return _counter(self._row(scope, session_id), "compression_count")
+
+    def set_compression_count(self, session_id: SessionId, value: int) -> None:
+        scope = self._backend.scope
+        self._set_counter(scope, session_id, "compression_count", value)
+
     def increment_compression_overload_streak(self, session_id: SessionId) -> Optional[int]:
         scope = self._backend.scope
         row = self._row(scope, session_id)

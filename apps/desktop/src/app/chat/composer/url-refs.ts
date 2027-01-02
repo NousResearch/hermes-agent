@@ -98,7 +98,7 @@ function fencedCodeRanges(text: string) {
 /** Markdown inline code spans outside fences, including an unfinished span while
  *  the user is still composing one. Runs pair up by matching backtick length, so
  *  `` `a ` b` `` stays one span. */
-function inlineCodeRanges(text: string, fenced: TextRange[]) {
+function inlineCodeRanges(text: string, fenced: TextRange[], unfinished: boolean) {
   const ranges: TextRange[] = []
   const inFence = ascendingContains(fenced)
 
@@ -120,9 +120,15 @@ function inlineCodeRanges(text: string, fenced: TextRange[]) {
     }
 
     if (closingIndex === markers.length) {
-      ranges.push({ end: text.length, start: opening.index ?? 0 })
+      if (unfinished) {
+        ranges.push({ end: text.length, start: opening.index ?? 0 })
 
-      break
+        break
+      }
+
+      markerIndex += 1
+
+      continue
     }
 
     const closing = markers[closingIndex]
@@ -135,13 +141,22 @@ function inlineCodeRanges(text: string, fenced: TextRange[]) {
 }
 
 /** The spans of `text` Markdown renders as code — fenced blocks plus inline
- *  spans. A URL inside one is verbatim payload (a stack trace, a log line, a
- *  command), not prose to chip, so the recognizer must leave it alone. */
-function markdownCodeRanges(text: string) {
+ *  spans. A URL or path inside one is verbatim payload (a stack trace, a log
+ *  line, a command), not prose to chip, so a recognizer must leave it alone.
+ *  A span the user has yet to close counts, unless `unfinished` is false: in a
+ *  finished message a lone backtick is a literal character. */
+export function markdownCodeRanges(text: string, { unfinished = true } = {}) {
   const fenced = fencedCodeRanges(text)
 
-  return [...fenced, ...inlineCodeRanges(text, fenced)]
+  return [...fenced, ...inlineCodeRanges(text, fenced, unfinished)]
 }
+
+/** The code spans of `text` as it reads right after `before`, in `text`'s own offsets. */
+export const codeRangesAfter = (before: string, text: string): TextRange[] =>
+  markdownCodeRanges(before + text).map(({ end, start }) => ({
+    end: end - before.length,
+    start: start - before.length
+  }))
 
 /** True when a `[` that nothing has closed precedes the `]` at `index` on the
  *  same line, so the `](` there really ends a link label. Brackets pair by
@@ -222,8 +237,8 @@ export const hasHttpUrlHost = (url: string) => {
 
 /** Rewrite bare links in `text` as `@url:` directives, leaving links that are
  *  already part of a directive alone. Returns `text` unchanged when there are
- *  none. */
-export function linkifyUrls(text: string) {
+ *  none. `before` is the draft in front of `text`, which may have opened code. */
+export function linkifyUrls(text: string, before = '') {
   if (!text.includes('://')) {
     return text
   }
@@ -243,7 +258,7 @@ export function linkifyUrls(text: string) {
 
   const isProtected = ascendingContains([
     ...directives,
-    ...markdownCodeRanges(text),
+    ...codeRangesAfter(before, text),
     ...markdownLinkDestinationRanges(text)
   ])
 

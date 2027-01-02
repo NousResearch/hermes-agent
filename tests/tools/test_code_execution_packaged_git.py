@@ -130,6 +130,8 @@ def test_external_python_inherits_runnable_git_without_system_git(project_python
 
 @pytest.mark.platforms("any")
 def test_only_inherited_msix_git_dirs_move_in_place(packaged_git, monkeypatch, tmp_path):
+    from terminal_backends.local import _append_missing_sane_path_entries as completed  # unchanged on Windows
+
     shipped, copied = packaged_git
 
     def kernel_path(path):
@@ -138,23 +140,23 @@ def test_only_inherited_msix_git_dirs_move_in_place(packaged_git, monkeypatch, t
                                     child_python=sys.executable)["PATH"]
 
     client = str(tmp_path / "client" / "WindowsApps")
-    assert kernel_path(client) == client
+    assert kernel_path(client) == completed(client)
     assert not copied.exists()
     path = os.pathsep.join([client, str(shipped / "usr/bin"), "", client, str(shipped / "cmd")])
     with monkeypatch.context() as blocked:
         blocked.setattr(install, "lazy_installs_allowed", lambda: False)
-        assert kernel_path(path) == path
+        assert kernel_path(path) == completed(path)
     assert not copied.exists()
     with monkeypatch.context() as unpackaged:
         unpackaged.setenv("ProgramFiles", str(tmp_path / "elsewhere"))
-        assert kernel_path(path) == path
+        assert kernel_path(path) == completed(path)
     assert not copied.exists()
     extra = shipped / "unrecorded"
     extra.write_bytes(b"changed after staging")
-    assert kernel_path(path) == path
+    assert kernel_path(path) == completed(path)
     assert not copied.exists()
     extra.unlink()
-    assert kernel_path(path) == path.replace(str(shipped), str(copied))
+    assert kernel_path(path) == completed(path.replace(str(shipped), str(copied)))
 
 
 @pytest.mark.platforms("any")

@@ -26,6 +26,8 @@ import type { InstallStamp } from './install-stamp'
 import { readLinuxProcessInstallStamp } from './linux-appimage-guard'
 import { bundledPayload } from './payload-backend'
 
+vi.mock('electron', () => ({ ipcMain: { once: () => undefined } }))
+
 const tempDirs: string[] = []
 
 function makeTempDir(): string {

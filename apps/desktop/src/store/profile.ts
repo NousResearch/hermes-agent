@@ -20,8 +20,8 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
-import { registryConnectionKind } from '@/store/connection-registry-state'
-import { beginProfilePick } from '@/store/default-profile'
+import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
+import { $defaultProfileRoute, beginProfilePick } from '@/store/default-profile'
 import {
   $freshSessionServed,
   beginPendingDraftPick,
@@ -35,6 +35,7 @@ import {
   activeGatewayProfileKey,
   ensureGatewayForAgent,
   ensureGatewayForProfile,
+  isActivePrimary,
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
@@ -54,6 +55,12 @@ import {
 } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
+import {
+  isProfilePinnedWindow,
+  relayedWindowOwnerRoute,
+  secondaryWindowOwnerRoute,
+  windowConnectionOverride
+} from '@/store/windows'
 import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { $sessionListSpansProfiles } from './shell-policy'
@@ -77,17 +84,29 @@ export function defaultAgentDisplayName(name: string, machineName?: null | strin
   return agentDisplayName(name, machineName)
 }
 
+// New agent keeps ASCII ids, so a name like 小助手 becomes `u5c0f-u52a9-u624b` (slugifyProfileName).
+const ESCAPED_ID = /(?:^|-)u[0-9a-f]{2,6}(?:-|$)/
+
+/** The title standing in for an escaped id nobody can read, else ''. Any readable id shows as itself: a
+ *  rename changes the id and leaves the title behind, so a title in front would hide the new name. */
+export function escapedIdTitle(profile: Pick<ProfileInfo, 'bot_title' | 'name'>): string {
+  return ESCAPED_ID.test(profile.name) ? (profile.bot_title ?? '').trim() : ''
+}
+
 // Presentation-only label: the display_name from profile.yaml when set (e.g. a
-// renamed default profile), else the canonical name — with the untouched
+// renamed default profile), else the typed name behind an escaped id (#174558),
+// else the canonical name — with the untouched
 // default profile reading as the machine's real name, or "Hermes" on a
 // generic one (`"This device"`, an address). *machineName* is the label of the
 // gateway serving that profile. Never used for comparison or routing — canonical
 // `name` remains the identity everywhere.
 export function profileLabel(
-  profile: Pick<ProfileInfo, 'display_name' | 'name'>,
+  profile: Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>,
   machineName?: null | string
 ): string {
-  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
+  return (
+    (profile.display_name ?? '').trim() || escapedIdTitle(profile) || defaultAgentDisplayName(profile.name, machineName)
+  )
 }
 
 // The profile the running local backend is actually scoped to (mirrors
@@ -312,26 +331,29 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 // Source changes can keep the same profile name (default → default), including
 // direct agent activations that never run the connection-switch wipe. The
 // first published descriptor adopts whatever list is already loaded; a null
-// descriptor is a reconnect blip and keeps the current owner (setConnection).
-let profileListOwner: null | string = null
+// descriptor is a reconnect blip and keeps the current owner (setConnection), so
+// `$profiles` always describes this source, whatever `$connection` says.
+export const $profilesSource = atom<null | string>(null)
 
 $connection.subscribe(connection => {
   const source = profileListSource(connection)
 
-  if (source === null || source === profileListOwner) {
+  if (source === null || source === $profilesSource.get()) {
     return
   }
 
-  const adopting = profileListOwner === null
-  profileListOwner = source
+  if ($profilesSource.get() === null) {
+    $profilesSource.set(source)
 
-  if (adopting) {
     return
   }
 
   invalidateProfileListFetches()
-  $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
-  $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  batch(() => {
+    $profilesSource.set(source)
+    $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+    $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  })
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────
@@ -377,6 +399,42 @@ export function setProfileColor(name: string, color: null | string): void {
   }
 
   $profileColors.set(next)
+}
+
+// Carry the rail preferences keyed by profile name across a rename. The stored
+// order is what ⌘N resolves against, so a name that stops matching drops the
+// profile into the alphabetical tail and silently reassigns every slot below it
+// (#130397) — rewrite the entry in place so the position, and the shortcut, hold.
+// A new name that already holds a slot absorbs the old one instead of duplicating it.
+export function renameProfileInRailPrefs(from: string, to: string): void {
+  if (from === to) {
+    return
+  }
+
+  const order = $profileOrder.get()
+  const at = order.indexOf(from)
+
+  if (at >= 0) {
+    setProfileOrder(
+      order.includes(to) ? order.filter(name => name !== from) : [...order.slice(0, at), to, ...order.slice(at + 1)]
+    )
+  }
+
+  const colors = $profileColors.get()
+  const color = colors[normalizeProfileKey(from)]
+
+  if (color !== undefined) {
+    const next = { ...colors }
+
+    delete next[normalizeProfileKey(from)]
+
+    // The surviving name is the surviving identity, so a colour it already carries wins.
+    if (next[normalizeProfileKey(to)] === undefined) {
+      next[normalizeProfileKey(to)] = color
+    }
+
+    $profileColors.set(next)
+  }
 }
 
 interface ActiveProfileResponse {
@@ -527,7 +585,10 @@ export function isLegacyNewChatProfile(profile: string): boolean {
  * Keep Default on `local` so This-device home stays on This device.
  */
 function profilePickConnectionId(profile?: string): null | string {
-  const connectionId = activeGatewayConnectionId()
+  // An unsettled window is attached to the registry primary before its active
+  // route publishes. Falling through to the legacy profile door there creates
+  // the chat on THIS machine's pool (see unsettledPrimaryConnectionId).
+  const connectionId = activeGatewayConnectionId() ?? unsettledPrimaryConnectionId()
 
   if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
     return connectionId
@@ -542,13 +603,103 @@ function profilePickConnectionId(profile?: string): null | string {
   return null
 }
 
+// The owner a gateway switch in flight is moving to; null while none is.
+let switchingTo: null | { connectionId: null | string; profile: string } = null
+
+/** The profile a new chat nobody picked an owner for belongs to: the one the window is moving to
+ *  while a switch is in flight, else the active one. A clicked chat is painted before its gateway
+ *  switch lands, so the active profile can still be the previous chat's (#170832). */
+export function ambientNewChatProfile(): string {
+  return normalizeProfileKey(switchingTo?.profile ?? $activeGatewayProfile.get())
+}
+
+/**
+ * The registry source the window is attached to while its ACTIVE route has not
+ * settled yet (boot, an apply/primary swap, an SSH reconnect that reseeded the
+ * primary route). `activeGatewayConnectionId()` answers null in that window, and
+ * a null owner is the LEGACY profile door: the chat — and every prompt typed in
+ * it — is then created on this machine's own pool even though the window belongs
+ * to another machine (HADESK-1362). The registry primary is exactly the source
+ * the window is dialing, so pin that instead. Null keeps the legacy door for a
+ * This-device primary (nothing to pin) and while the registry is still loading
+ * (the boot restore publishes the route itself).
+ */
+function unsettledPrimaryRoute(): AgentProfileRoute | null {
+  // Only the window's OWN primary route may be pinned. A legacy local socket
+  // for another profile (e.g. 'work') is not the route to the registry's
+  // remote primary 'homelab'; pinning it there would move that profile's chat.
+  if (!isActivePrimary()) {
+    return null
+  }
+
+  // Node-side callers have no `window.location`; treat them as an ordinary
+  // native window rather than dereferencing it.
+  const search = typeof window === 'undefined' ? '' : (window.location?.search ?? '')
+
+  // The Webapp's serving origin is the tab's backend; only a relayed window
+  // names another machine. An un-relayed tab must keep its own source.
+  if (hostHas('servingOriginConnection') && !relayedWindowOwnerRoute(search)) {
+    return null
+  }
+
+  // Explicit launch overrides own the route: a secondary pop-out, a peer's
+  // connectionId, or a profile-pinned window must not inherit the primary.
+  if (secondaryWindowOwnerRoute(search) || windowConnectionOverride() || isProfilePinnedWindow(search)) {
+    return null
+  }
+
+  // restartOnConnection reloaded onto a target the window itself resolves; the
+  // saved startup preference has no say (and the registry primary is not the
+  // best guess either).
+  if (new URLSearchParams(search).get('restarted') === '1') {
+    return null
+  }
+
+  // An established backend with no registry id is a RESOLVED legacy route, not
+  // an unsettled startup: startup restore deliberately keeps it when an
+  // explicit default has no connectionId, or an existing remote backend has no
+  // registry match. A transient socket drop does not turn it into the registry
+  // primary; reconnecting returns to the same backend and must not strand a
+  // pending rail pick or draft on another machine.
+  const active = $connection.get()
+
+  if (active && !active.connectionId) {
+    return null
+  }
+
+  // The saved default is the window's own launch target until its first
+  // connection publishes. Use BOTH halves of that pair, and never reinterpret a
+  // legacy/local default as the registry's remote primary.
+  if (!active) {
+    const saved = $defaultProfileRoute.get()
+
+    if (saved) {
+      const connectionId = String(saved.connectionId ?? '').trim()
+
+      return connectionId && connectionId !== LOCAL_CONNECTION_ID
+        ? { connectionId, profile: normalizeProfileKey(saved.profile) }
+        : null
+    }
+  }
+
+  const primary = String($connectionsRegistry.get()?.primary ?? '').trim()
+
+  return primary && primary !== LOCAL_CONNECTION_ID
+    ? { connectionId: primary, profile: ambientNewChatProfile() }
+    : null
+}
+
+function unsettledPrimaryConnectionId(): null | string {
+  return unsettledPrimaryRoute()?.connectionId ?? null
+}
+
 /**
  * The EXACT owner route the next new chat is created on, or null for the
  * legacy ambient path. An explicit agent route ($newChatRoute) wins; else,
  * whenever a registry source is live, the (connection, profile) pair is
  * derived from the source captured with the profile intent — falling back to
- * the source a profile pick would dial (an uncaptured intent), or to the
- * active source when there is no profile intent at all — so session.create,
+ * the source a profile pick would dial (an uncaptured intent), or, with no
+ * profile intent at all, to the source the window is on or moving to — so session.create,
  * the owner hint, the optimistic row and every later session-scoped RPC name
  * the same registry entry. A legacy profile-only activation yields null.
  */
@@ -565,10 +716,18 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
     return null
   }
 
+  const ambientConnectionId = activeGatewayConnectionId()
+  // The unsettled window's saved default names BOTH halves of its startup
+  // route; pairing its connection with the ambient profile would create the
+  // chat on office::default instead of office::work.
+  const unsettled =
+    !intentProfile && !switchingTo && ambientConnectionId === null ? unsettledPrimaryRoute() : null
   const connectionId = (
     (intentProfile
       ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
-      : activeGatewayConnectionId()) ?? ''
+      : switchingTo
+        ? switchingTo.connectionId
+        : (ambientConnectionId ?? unsettled?.connectionId)) ?? ''
   ).trim()
 
   if (!connectionId) {
@@ -577,7 +736,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
 
   return {
     connectionId,
-    profile: normalizeProfileKey(intentProfile || $activeGatewayProfile.get())
+    profile: normalizeProfileKey(intentProfile || unsettled?.profile || ambientNewChatProfile())
   }
 }
 
@@ -600,9 +759,17 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
 export const $freshSessionRequest = atom(0)
-export const $freshSessionRequestOptions = atom<{ preserveRoute?: boolean }>({})
+export interface FreshSessionRequestOptions {
+  /** The user's own New chat, not a reset after a switch or a delete. */
+  byHand?: boolean
+  preserveRoute?: boolean
+  /** False keeps the unsent message of the new chat on screen. */
+  rotateFreshDraftKey?: boolean
+}
 
-export function requestFreshSession(options: { preserveRoute?: boolean } = {}): void {
+export const $freshSessionRequestOptions = atom<FreshSessionRequestOptions>({})
+
+export function requestFreshSession(options: FreshSessionRequestOptions = {}): void {
   invalidateNewChatIntent()
   $freshSessionRequestOptions.set(options)
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
@@ -814,6 +981,42 @@ async function resolveConnectionForProfile(profile: string): Promise<HermesConne
   }
 }
 
+/** Whether the socket in front already serves this profile. The renderer-side $activeGatewayProfile mirror alone is
+ *  not proof of the socket (#89206): see the fast path in `ensureGatewayProfile`. */
+function profileRouteAgrees(target: string, forceLegacyRoute = false): boolean {
+  // A saved legacy default names a door, not just a profile. A registry
+  // source can serve the SAME name without being that legacy backend.
+  if (forceLegacyRoute && activeGatewayConnectionId() !== null) {
+    return false
+  }
+
+  if (normalizeProfileKey($activeGatewayProfile.get()) !== target || $gateway.get()?.connectionState !== 'open') {
+    return false
+  }
+
+  if (normalizeProfileKey(activeGatewayProfileKey()) === target) {
+    return true
+  }
+
+  const descriptor = $connection.get()
+
+  return Boolean(descriptor && descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target)
+}
+
+/** Whether `ensureGatewayAgent(connectionId, profile)` would have nothing to do right now. */
+export function gatewayAgentReady(connectionId: null | string | undefined, profile: string): boolean {
+  const target = normalizeProfileKey(profile)
+  const connection = (connectionId ?? '').trim()
+
+  if (gatewaySwitch) {
+    return false
+  }
+
+  return connection
+    ? $gatewayActivationEpoch.get() === frontActivationEpoch && agentIsInFront(connection, target)
+    : profileRouteAgrees(target)
+}
+
 // Make `profile`'s backend the active gateway, lazily opening its socket if it
 // isn't live yet. Unlike the old single-socket swap, background profiles keep
 // their sockets — so their sessions keep streaming concurrently. A null/empty
@@ -851,29 +1054,7 @@ export async function ensureGatewayProfile(
   // registry route stays on the primary while the atom carries the request
   // scope — recognized via the active descriptor so global-remote keeps its
   // fast path instead of re-running the swap on every create.
-  const routeAgrees = (): boolean => {
-    // A saved legacy default names a door, not just a profile. A registry
-    // source can serve the SAME name without being that legacy backend.
-    if (forceLegacyRoute && activeGatewayConnectionId() !== null) {
-      return false
-    }
-
-    if (normalizeProfileKey($activeGatewayProfile.get()) !== target || $gateway.get()?.connectionState !== 'open') {
-      return false
-    }
-
-    const routeKey = normalizeProfileKey(activeGatewayProfileKey())
-
-    if (routeKey === target) {
-      return true
-    }
-
-    const descriptor = $connection.get()
-
-    return Boolean(
-      descriptor && descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target
-    )
-  }
+  const routeAgrees = () => profileRouteAgrees(target, forceLegacyRoute)
 
   if (!gatewaySwitch && routeAgrees()) {
     return
@@ -891,6 +1072,7 @@ export async function ensureGatewayProfile(
     return
   }
 
+  switchingTo = { connectionId: null, profile: target }
   $gatewaySwapTarget.set(target)
   gatewaySwitch = (async () => {
     // A Webapp tab routes on its cached served set, which predates a profile
@@ -953,6 +1135,7 @@ export async function ensureGatewayProfile(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }
@@ -1119,12 +1302,7 @@ export async function ensureGatewayAgent(
   // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
   // main for the same descriptor and republished $connection, which redrew every mounted chat.
   // A caller with a commit hook still gets its serialized section.
-  if (
-    !gatewaySwitch &&
-    !beforeActivate &&
-    $gatewayActivationEpoch.get() === frontActivationEpoch &&
-    agentIsInFront(connection, target)
-  ) {
+  if (!beforeActivate && gatewayAgentReady(connection, target)) {
     if (!preserveFailureRetry) {
       dismissProfileSwitchFailure()
     }
@@ -1147,6 +1325,7 @@ export async function ensureGatewayAgent(
   }
 
   suppressFailureDismissOnSwap = preserveFailureRetry === true
+  switchingTo = { connectionId: connection, profile: target }
 
   try {
     $gatewaySwapTarget.set(target)
@@ -1222,6 +1401,7 @@ export async function ensureGatewayAgent(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }
@@ -1422,7 +1602,16 @@ function remembersProfilePick(target: string): Promise<boolean> {
     return Promise.resolve(true)
   }
 
-  return activeGatewayConnectionId() == null ? isLocalDesktopProfile(target) : Promise.resolve(false)
+  // Decide on the source the pick actually dials, not on the window's current
+  // activation: during startup an un-settled remote registry primary (or the
+  // saved default's source) makes a rail pick a REMOTE pick even though no
+  // active connection exists yet. Remembering it would overwrite this Desktop's
+  // local startup profile with another machine's.
+  const connectionId = profilePickConnectionId(target)
+
+  return connectionId == null || connectionId === LOCAL_CONNECTION_ID
+    ? isLocalDesktopProfile(target)
+    : Promise.resolve(false)
 }
 
 // Resolve persistence from the saved per-profile Desktop route, rather than the
@@ -1489,13 +1678,13 @@ function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
   $newChatConnectionId.set(owner.connectionId)
 }
 
-export function newSessionInProfile(name: string): void {
+export function newSessionInProfile(name: string, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
-  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
   const pickConnectionId = profilePickConnectionId(target)
@@ -1553,13 +1742,13 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 /** Start a draft owned by a specific registry agent. Foreground activation is
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
-export function newSessionInAgent(route: AgentProfileRoute): void {
+export function newSessionInAgent(route: AgentProfileRoute, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
-  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
 

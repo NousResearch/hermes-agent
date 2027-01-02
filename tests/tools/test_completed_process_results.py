@@ -59,7 +59,6 @@ def test_retained_result_lookup_does_not_initialize_session_store(tmp_path, monk
 
     db_path = tmp_path / "state.db"
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(receipts, "get_hermes_home", lambda: tmp_path)
     directory = tmp_path / "logs" / "process-results"
     directory.mkdir(parents=True)
     (directory / "proc_owned.json").write_text(json.dumps({

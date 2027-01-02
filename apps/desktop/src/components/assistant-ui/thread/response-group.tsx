@@ -7,6 +7,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { ImageBubbleContext } from '@/hooks/use-media-image'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
+import { $turnWorkFold } from '@/store/turn-work-fold'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText } from './content'
@@ -54,7 +55,10 @@ export function responseMessageRole(message: GroupMessage): string {
  * re-run: a resend is stored as the user's own message (`planReload` plans nothing), so its re-run
  * controls are not offered. A legacy notice stored as a user row is still resent.
  */
-export function answersDeliveredResult(messages: readonly (GroupMessage & { id: string })[], messageId: string): boolean {
+export function answersDeliveredResult(
+  messages: readonly (GroupMessage & { id: string })[],
+  messageId: string
+): boolean {
   for (let index = threadMessageIndex(messages, messageId) - 1; index >= 0; index -= 1) {
     const message = messages[index]!
 
@@ -503,6 +507,7 @@ const BoundTurnWorkSummary = memo(function BoundTurnWorkSummary({
       durationS={run.durationS}
       onToggle={onToggle}
       open={open}
+      serviceToolNames={run.serviceToolNames}
       userDevice={run.userDevice}
     />
   )
@@ -511,7 +516,13 @@ const BoundTurnWorkSummary = memo(function BoundTurnWorkSummary({
 function useOpenDisclosures(ids: readonly string[]): string {
   const key = ids.join('\n')
   const $open = useMemo(
-    () => computed($toolDisclosureStates, states => key.split('\n').map(id => (states[id] ? '1' : '0')).join('')),
+    () =>
+      computed($toolDisclosureStates, states =>
+        key
+          .split('\n')
+          .map(id => (states[id] ? '1' : '0'))
+          .join('')
+      ),
     [key]
   )
 
@@ -534,8 +545,11 @@ function TurnWorkSection({
   // The work log is the tool feed: with `display.tool_progress` off there is no
   // log to fold, and the calls the user still has to see stay where they are.
   const showToolActivity = useStore($showToolActivity)
+  // Whether a settled turn folds at all is the reader's, not the transcript's: off leaves every
+  // turn's rows and the prose between them where the live turn put them (store/turn-work-fold.ts).
+  const foldFinishedTurns = useStore($turnWorkFold)
   const workFolds = useTurnWorkFolds(ids, promptId)
-  const folds = showToolActivity ? workFolds : NO_FOLDS
+  const folds = showToolActivity && foldFinishedTurns ? workFolds : NO_FOLDS
   // An opened fold stays open while the turn is re-read under other ids and
   // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
   // key is the response's lasting identity in the chat's stored session, plus
@@ -571,7 +585,8 @@ function TurnWorkSection({
     const opened = new Set(lines.filter((_, index) => open[index] === '1').map(line => line.run))
 
     for (const run of folds.flatMap(fold => fold.runs)) {
-      for (const [id, at] of Object.entries(run.notes)) {
+      // A run without calls has no line, so what was written in it is not a line's note.
+      for (const [id, at] of Object.entries(run.calls ? run.notes : {})) {
         ;(notes[id] ??= []).push(...at)
       }
 

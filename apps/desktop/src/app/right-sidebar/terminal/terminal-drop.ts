@@ -120,7 +120,7 @@ async function stageDroppedEntries(entries: DroppedEntry[]): Promise<string[]> {
       try {
         return (await stage?.(entry)) ?? ''
       } catch (error) {
-        notifyError(error, translateNow('rightSidebar.terminalDropUploadFailed', entry.name))
+        notifyError(error, translateNow('rightSidebar.terminalDropUploadFailed', entry.name), { durationMs: 0 })
 
         return ''
       }
@@ -130,6 +130,7 @@ async function stageDroppedEntries(entries: DroppedEntry[]): Promise<string[]> {
   if (tooLarge.length) {
     notify({
       kind: 'warning',
+      durationMs: 0,
       title: translateNow('rightSidebar.terminalDropTooLargeTitle'),
       message: translateNow(
         'rightSidebar.terminalDropTooLarge',
@@ -282,6 +283,7 @@ export function bindTerminalDrop(
       if (refused.length) {
         notify({
           kind: 'warning',
+          durationMs: 0,
           title: translateNow('rightSidebar.terminalDropControlTitle'),
           message: translateNow('rightSidebar.terminalDropControl', refused.map(printablePath).join(', '))
         })
@@ -290,6 +292,7 @@ export function bindTerminalDrop(
       if (unquotable.length) {
         notify({
           kind: 'warning',
+          durationMs: 0,
           title: translateNow('rightSidebar.terminalDropControlTitle'),
           message: translateNow('rightSidebar.terminalDropUnquotable', shellProgram(shellName), unquotable.join(', '))
         })

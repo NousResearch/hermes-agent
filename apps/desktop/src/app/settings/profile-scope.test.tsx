@@ -24,7 +24,7 @@ vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarma
 
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
-const { ActiveProfileNote, SettingsProfileScope } = await import('./profile-scope')
+const { SettingsProfileScope, SettingsTargetNote } = await import('./profile-scope')
 
 const profile = (name: string, isDefault = false, extra: Partial<ProfileInfo> = {}): ProfileInfo =>
   ({ has_env: false, is_default: isDefault, model: null, name, ...extra }) as ProfileInfo
@@ -185,18 +185,16 @@ describe('SettingsProfileScope', () => {
   })
 })
 
-// Local Models sends unscoped requests, so it always edits the ACTIVE profile;
-// the note must say which one — and stay silent for single-profile users, like
-// the selector.
-describe('ActiveProfileNote', () => {
-  it('names the active profile (by its chip label) only with two or more profiles', () => {
-    $activeGatewayProfile.set('setup')
+// A page pinned to one agent has no selector: the note must say which agent, and stay silent for
+// single-profile users, like the selector.
+describe('SettingsTargetNote', () => {
+  it('names the agent (by its chip label) only with two or more profiles', () => {
     $profiles.set([profile('default', true)])
-    const { container, rerender } = render(<ActiveProfileNote />)
+    const { container, rerender } = render(<SettingsTargetNote connectionId="local" profile="setup" />)
     expect(container.textContent).toBe('')
 
     $profiles.set([profile('default', true), profile('setup', false, { display_name: 'Setup box' })])
-    rerender(<ActiveProfileNote />)
+    rerender(<SettingsTargetNote connectionId="local" profile="setup" />)
     expect(screen.getByRole('status').textContent).toContain('Setup box')
     expect($settingsScopeOverride.get()).toBeNull()
   })

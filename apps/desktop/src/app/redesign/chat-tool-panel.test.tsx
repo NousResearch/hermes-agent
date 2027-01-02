@@ -7,15 +7,23 @@ import { SimplifiedNavigationSurface } from '@/app/contrib/simplified-navigation
 import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
 import {
   $activePresetId,
+  $collapsedTreeSides,
+  $dismissedPanes,
   $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
   applyTree,
-  noteActiveTreeGroup
+  bindTreeSideVisibility,
+  isPaneVisible,
+  noteActiveTreeGroup,
+  revealTreePane
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { registry } from '@/contrib/registry'
 import { $fileBrowserOpen } from '@/store/layout'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $previewTabs } from '@/store/preview'
 import { $rotatedSessionIds } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
 import { $selectedStoredSessionId } from '@/store/session'
@@ -49,6 +57,9 @@ function reset() {
     $rotatedSessionIds.set(new Map())
     $routeCollapsedPanes.set(new Set())
     $hiddenTreePanes.set(new Set())
+    $collapsedTreeSides.set(new Set())
+    $dismissedPanes.set(new Set())
+    $previewTabs.set([])
     $narrowViewport.set(false)
     $activePresetId.set('default')
     $layoutTree.set(null)
@@ -101,6 +112,43 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     expect(openTools()).toEqual(['files', 'terminal'])
     focus('chat-a')
     expect(openTools()).toEqual([])
+  })
+
+  // Closing Files folds the panel's side, as in the app (bindLayoutSides).
+  const PAGE = 'preview-tile:url:web'
+  const inPanel = group([OVERVIEW_PANE_ID, 'files', PAGE, 'notes:pane'])
+  const belowPanel = split('column', [group([OVERVIEW_PANE_ID, 'files', 'notes:pane']), group([PAGE])])
+
+  it.each([
+    { column: inPanel, notesHidden: false, pageShown: true, pinned: true, where: 'pinned in the panel' },
+    { column: belowPanel, notesHidden: true, pageShown: true, pinned: true, where: 'pinned below the panel' },
+    { column: inPanel, notesHidden: false, outer: true, pageShown: true, pinned: true, where: 'pinned, another to its right' },
+    { column: inPanel, notesHidden: true, pageShown: false, pinned: false, where: 'not pinned' }
+  ])('switching from Files to a chat with no tools open, Browser page $where', async ({ column, notesHidden, outer, pageShown, pinned }) => {
+    const target = { kind: 'url', label: 'Web', source: 'https://a.test', url: 'https://a.test' } as const
+    // Registered as the app registers a Browser tab (pane-mirror.ts).
+    for (const id of [PAGE, 'preview-tile:url:outer']) {
+      stops.push(registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null }))
+    }
+
+    stops.push(registry.register({ area: 'panes', data: { placement: 'right' }, id: 'closed:pane', render: () => null }))
+    act(() => {
+      bindTreeSideVisibility('right', $fileBrowserOpen, open => $fileBrowserOpen.set(open))
+      $previewTabs.set([{ id: 'url:web', pinned, target }])
+      $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), column, ...(outer ? [group(['preview-tile:url:outer'])] : [])]))
+      $fileBrowserOpen.set(true)
+      revealTreePane(PAGE)
+      $dismissedPanes.set(new Set(['closed:pane']))
+    })
+    expect(isPaneVisible(PAGE)).toBe(true)
+    $chatToolPanels.set({ ...$chatToolPanels.get(), 'chat-b': [] })
+    focus('chat-b')
+    await Promise.resolve()
+
+    expect($fileBrowserOpen.get()).toBe(false)
+    expect(isPaneVisible(PAGE)).toBe(pageShown)
+    expect($hiddenTreePanes.get().has('notes:pane')).toBe(notesHidden)
+    expect($dismissedPanes.get().has('closed:pane')).toBe(true)
   })
 
   it('keeps a borrowed layout with the chat, whatever another chat shows next', () => {

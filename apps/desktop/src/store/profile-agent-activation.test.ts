@@ -48,8 +48,13 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph }))
 
-const { $activeGatewayProfile, currentProfileSelectionRevision, ensureGatewayAgent, ensureGatewayProfile } =
-  await import('./profile')
+const {
+  $activeGatewayProfile,
+  currentProfileSelectionRevision,
+  ensureGatewayAgent,
+  ensureGatewayProfile,
+  resolveNewChatOwnerRoute
+} = await import('./profile')
 
 const {
   $connection,
@@ -522,5 +527,22 @@ describe('opening another chat of the agent already in front', () => {
 
     expect(beforeActivate).toHaveBeenCalledOnce()
     expect(ensureGatewayForAgent).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a new chat nobody picked an agent for, while a clicked chat is still switching (#170832)', () => {
+  it('belongs to the agent the window is moving to, and to the old one again if the switch fails', async () => {
+    frontConnectionId = 'local'
+    $activeGatewayProfile.set('default')
+    const gate = deferred<boolean>()
+    ensureGatewayForAgent.mockImplementationOnce(() => gate.promise)
+
+    const switching = ensureGatewayAgent('homelab', 'research')
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalled())
+    expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'homelab', profile: 'research' })
+
+    gate.reject(new Error('host is down'))
+    await expect(switching).rejects.toThrow('host is down')
+    expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'local', profile: 'default' })
   })
 })

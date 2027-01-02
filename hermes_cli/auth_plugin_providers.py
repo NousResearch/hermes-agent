@@ -22,6 +22,8 @@ import logging
 import threading
 from typing import Any, Callable, Optional
 
+from home_retirement import on_retire
+
 logger = logging.getLogger(__name__)
 
 # Providers handled outside the registry: kimi/zai have bespoke token refresh in auth.py;
@@ -139,6 +141,7 @@ def _builtin_ids() -> frozenset:
 # (id(stored row), id(home profile)) -> (stored row, home profile, that home's row). Holding both
 # keeps the ids from being reused; a re-imported plugin is a new profile object, so a new entry.
 _HOME_ROWS: dict[tuple[int, int], tuple[Any, Any, Any]] = {}
+on_retire(lambda _home_key: _HOME_ROWS.clear())  # a row keeps its plugin's whole module; the others are built again
 
 
 def _home_row(row: Any, pp: Any, *, from_profile: bool) -> Any:
@@ -425,9 +428,10 @@ def get_plugin_oauth_auth_status(provider_id: str) -> dict[str, Any]:
         return {"logged_in": False}
     from agent.credential_pool import STATUS_DEAD, load_pool
 
-    entries = [e for e in load_pool(provider_id).entries() if (e.access_token or e.agent_key or "").strip()]
-    live = [e for e in entries if not _pool_entry_expired(e)]
-    refreshable = ([e for e in entries if e.refresh_token and e.last_status != STATUS_DEAD]
+    entries = [e for e in load_pool(provider_id).candidates() if (e.access_token or e.agent_key or "").strip()]
+    usable = [e for e in entries if e.last_status != STATUS_DEAD]
+    live = [e for e in usable if not _pool_entry_expired(e)]
+    refreshable = ([e for e in usable if e.refresh_token]
                    if not live and plugin_refresh_hook(provider_id) else [])
     return {
         "configured": True, "provider": provider_id, "logged_in": bool(live),

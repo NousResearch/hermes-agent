@@ -64,6 +64,18 @@ def test_ordinary_log_text_is_untouched(line):
     assert redact_debug_support_text(line) == line
 
 
+@pytest.mark.parametrize("key", [
+    "api%5Bkey%5D", "client%5Bsecret%5D", "access%5Btoken%5D", "x-amz%5Bsignature%5D", "access_token%5B0%5D",
+])
+def test_encoded_nested_url_key_is_masked(key):
+    assert redact_debug_support_text(f"GET https://x.test/?{key}={V}&view=public") == f"GET https://x.test/?{key}=***&view=public"
+
+
+def test_encoded_nested_public_url_key_is_untouched():
+    text = "GET https://x.test/?token%5Bcount%5D=17&view=public"
+    assert redact_debug_support_text(text) == text
+
+
 def test_key_name_stays_readable():
     assert redact_debug_support_text(f"conn ok password={V} retries=3") == \
         "conn ok password=[REDACTED] retries=3"

@@ -2,7 +2,7 @@
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     COMPRESSION_REFUSED_WOULD_GROW_WARNING,
     CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE,
     ROUTINE_COMPRESSION_STATUS_SAMPLES,
@@ -158,7 +158,7 @@ def test_all_routine_compression_statuses_suppressed_from_source_constants(
     """Every ROUTINE compression status the agent actually emits is filtered.
 
     Iterates the sample-formatted status strings built from the SAME
-    constants the emission sites use (agent/conversation_compression.py's
+    constants the emission sites use (agent/compaction/conversation_compression.py's
     ROUTINE_COMPRESSION_STATUS_SAMPLES), so a reworded emit site that drifts
     past the noise regex fails here without anyone remembering to re-copy
     the literal into this file.

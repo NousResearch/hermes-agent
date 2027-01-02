@@ -24,8 +24,9 @@ _MAX_CLIENT_REQUEST_TIMEOUT_S = 600.0
 
 class PluginClientRequestError(Exception):
     """``ctx.request_client`` got no value. ``reason`` is ``"unanswered"`` (no window holding the chat
-    answered: none attached, every one declined or has the desktop half off, the turn was stopped, or the
-    deadline passed) or ``"failed"`` (the desktop half's handler threw: the message is its error)."""
+    answered: none attached, every one declined or has the desktop half off, the one that took it moved
+    to another agent, the turn was stopped, or the deadline passed) or ``"failed"`` (the desktop half's
+    handler threw: the message is its error)."""
 
     def __init__(self, message: str, reason: str = "failed"):
         super().__init__(message)
@@ -73,7 +74,8 @@ def request_client(self, session_id: str, name: str, payload: Any = None, *, tim
     if result is None:
         raise PluginClientRequestError(
             f"No Hermes window viewing this chat answered '{name}' (none attached or showing it, the "
-            "plugin's desktop half is off, the turn was stopped, or it timed out).", reason="unanswered")
+            "plugin's desktop half is off, it moved to another agent, the turn was stopped, or it timed out).",
+            reason="unanswered")
     if result.get("ok") is not True:
         raise PluginClientRequestError(str(result.get("error") or f"'{name}' failed in the desktop half"))
     return result.get("value")

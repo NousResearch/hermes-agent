@@ -94,7 +94,7 @@ const OUTCOME_OF: Record<string, (event: RoomLogEvent) => MemberOutcome | null> 
   },
   'turn.cancelled': () => ({ kind: 'cancelled' }),
   // The driver parks a member it cannot reach; the room-level `member.unavailable` names no member.
-  'turn.deferred': event => (event.payload.reason === 'member_unavailable' ? { kind: 'unavailable' } : null)
+  'turn.deferred': event => (['member_not_reached', 'member_unavailable'].includes(str(event.payload.reason)) ? { kind: 'unavailable' } : null)
 }
 
 /**

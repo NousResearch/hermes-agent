@@ -4,7 +4,8 @@ Quitting a clean, idle ``--tui -w`` session removes its tree and branch, but the
 froze that cwd, and the owner refuses every turn in a missing directory (``workspace_unavailable``).
 So the launcher records each tree it creates in the profile's ``tui_worktrees.json``, and a resume
 whose session cwd is such a missing tree recreates it at the same path before attaching: from its
-branch when that still exists, else a new branch of the same name from the repo's current HEAD.
+branch when that still exists, else a new branch of the same name from the current HEAD of the
+checkout it was made from (the repo's, or the linked worktree the launcher ran in).
 
 Only a recorded tree, directly under its repo's ``.worktrees/`` with the repo still present, is
 ever created: one this profile's launcher recorded, or one git itself still registers (its folder
@@ -59,7 +60,8 @@ def record_tui_worktree(wt_info: dict) -> None:
             trees = {k: v for k, v in _read().items()
                      if isinstance(v, dict) and (Path(str(v.get("repo_root") or "")) / ".git").exists()}
             trees[_key(wt_info["path"])] = {"path": str(wt_info["path"]), "branch": wt_info["branch"],
-                                            "repo_root": str(wt_info["repo_root"])}
+                                            "repo_root": str(wt_info["repo_root"]),
+                                            "start": str(wt_info.get("start") or wt_info["repo_root"])}
             atomic_json_write(path, {"version": 1, "trees": dict(list(trees.items())[-_MAX_RECORDS:])})
     except Exception:  # health: allow BLE001 -- a lost record only means no recreate on resume
         logger.debug("TUI worktree record failed for %s", wt_info.get("path"), exc_info=True)
@@ -108,7 +110,8 @@ def recorded_tree_for(cwd: str) -> Optional[dict]:
     for candidate in (probe, *probe.parents):
         entry = trees.get(_key(candidate))
         if isinstance(entry, dict):
-            return _hermes_tree(candidate, entry.get("path"), entry.get("repo_root"), entry.get("branch"))
+            tree = _hermes_tree(candidate, entry.get("path"), entry.get("repo_root"), entry.get("branch"))
+            return tree and {**tree, "start": str(entry.get("start") or tree["repo_root"])}
         repo = candidate.parent.parent
         if candidate.parent.name == ".worktrees" and (repo / ".git").exists():
             return _hermes_tree(candidate, candidate, repo, _registered_branch(repo, candidate))
@@ -136,8 +139,8 @@ def tree_rebuild_lock(tree):
 def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     """Recreate the recorded tree a session's missing *cwd* names -> its path, or None.
 
-    Reuses the branch when it survived (its commits come back), else makes it again from the repo's
-    current HEAD. Like a ``-w`` launch it first checks the disk has room (``resolve_shortfall``:
+    Reuses the branch when it survived (its commits come back), else makes it again from the current
+    HEAD of the checkout it was made from. Like a ``-w`` launch it first checks the disk has room (``resolve_shortfall``:
     asks on a terminal, else prints the refusal and the commands past it). The tree is locked for
     the session so the stale-tree prune keeps it. Never raises.
     """
@@ -150,6 +153,9 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     from hermes_cli.worktree_ops import _retain_worktree_for_session, _retention_store
 
     repo_root, tree, branch = entry["repo_root"], Path(entry["path"]), entry["branch"]
+    start = entry.get("start") or repo_root
+    if not (Path(start) / ".git").exists():  # that linked worktree is gone
+        start = repo_root
     if tree.exists():  # a file, or a dir that appeared since: never overwrite it
         return None
     guarded = workspace_git(repo_root, worktree_add=True)
@@ -160,7 +166,7 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
         with tree_rebuild_lock(tree):
             if tree.exists():  # rebuilt by whoever held the lock before us
                 return None
-            added = _rebuild(repo_root, tree, branch, git, env)
+            added = _rebuild(repo_root, tree, branch, git, env, start)
         if added is None:
             return None
         _retain_worktree_for_session(repo_root, str(tree), session_id, _retention_store())
@@ -168,7 +174,7 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
         logger.warning("could not recreate worktree %s: %s", tree, exc)
         return None
     # The branch the tree is on now, so a later recovery restores this branch's commits.
-    record_tui_worktree({"path": str(tree), "branch": added, "repo_root": repo_root})
+    record_tui_worktree({"path": str(tree), "branch": added, "repo_root": repo_root, "start": start})
     return str(tree)
 
 
@@ -186,16 +192,17 @@ def _clear_old_tree(repo_root: str, tree: Path, git: str, env) -> None:
     _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env, executable=git)
 
 
-def _rebuild(repo_root: str, tree: Path, branch: str, git: str, env) -> Optional[str]:
-    """Check *tree* out on *branch* (a fresh branch from HEAD when that one is checked out in
+def _rebuild(repo_root: str, tree: Path, branch: str, git: str, env, start: str) -> Optional[str]:
+    """Check *tree* out on *branch* (a fresh branch from *start*'s HEAD when that one is checked out in
     another tree) -> the branch used, or None. The checkout is made beside *tree* and moved into
     place, so another chat in the same folder never sees a half-written one."""
-    from hermes_cli.worktree_ops import _copy_worktree_includes, _git, _git_quiet
+    from hermes_cli.worktree_ops import _copy_worktree_includes, _git, _git_out, _git_quiet
     from hermes_cli.worktree_space import resolve_shortfall
+    head = (_git_out(["rev-parse", "HEAD"], start) if start != repo_root else None) or "HEAD"
     staging = tree.with_name(f".{tree.name}.recreate-{os.urandom(3).hex()}")
-    attempts = [(branch, [branch])] if _branch_exists(repo_root, branch) else [(branch, ["-b", branch, "HEAD"])]
+    attempts = [(branch, [branch])] if _branch_exists(repo_root, branch) else [(branch, ["-b", branch, head])]
     fresh = f"{branch}-{os.urandom(3).hex()}"
-    attempts.append((fresh, ["-b", fresh, "HEAD"]))
+    attempts.append((fresh, ["-b", fresh, head]))
     for index, (name, args) in enumerate(attempts):
         if not resolve_shortfall(repo_root, args[-1],
                                  anyway=f"recreate it yourself: git -C {repo_root} worktree add {tree} {' '.join(args)}"):
@@ -212,7 +219,7 @@ def _rebuild(repo_root: str, tree: Path, branch: str, git: str, env) -> Optional
         logger.warning("could not recreate worktree %s: %s", tree, result.stderr.strip())
         return None
     try:
-        _copy_worktree_includes(repo_root, staging)
+        _copy_worktree_includes(start, staging, repo_root)
         moved = _git(["worktree", "move", str(staging), str(tree)], repo_root, timeout=60,
                      stdin=subprocess.DEVNULL, env=env, executable=git)
         error = moved.stderr.strip() if moved.returncode != 0 else None

@@ -4,6 +4,7 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
+from gateway.session_worker_return import clear_worker_returned
 from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
@@ -66,6 +67,27 @@ def _local_viewer_streamed_final(response, captured_result):
     return None if is_intentional_silence_agent_result(captured_result, final) else final
 
 
+def _add_runtime_footer(complete, captured_result):
+    """Name the runtime footer the reply's stored row keeps. ``text`` ends with it too, streamed or not:
+    the CLI, the TUI and an app that predates the field show it from there."""
+    footer, text = captured_result.get('runtime_footer'), complete.get('text')
+    if not isinstance(footer, str) or not footer or not isinstance(text, str) or not text:
+        return
+    if not text.endswith(f'\n\n{footer}'):
+        complete['text'] = complete['content'] = f'{text}\n\n{footer}'
+    complete['runtime_footer'] = footer
+
+
+def _limit_stop_reason(outcome, captured_result):
+    """The limit that ended the turn short of an answer, in ACP's words, else None."""
+    from agent.turn_failure_copy import is_max_iteration_handoff
+    if outcome == 'interrupted':
+        return None
+    if captured_result.get('output_capped') is True:
+        return 'max_tokens'
+    return 'max_turn_requests' if is_max_iteration_handoff(captured_result) else None
+
+
 def completion_payload(row, settled, response, captured):
     # ``status`` is the message.complete contract's TurnStatus: the Desktop
     # extends a Stopped bubble to the persisted partial only on 'interrupted'.
@@ -79,8 +101,11 @@ def completion_payload(row, settled, response, captured):
     captured_result = (captured or {}).get('result') or {}
     if captured_result.get('silenced') is True:
         complete['text'] = complete['content'] = ''
+        complete['silent'] = True
     # A gateway-owned refusal brings its own descriptor (``session_cron.execute``); every other failed
     # turn gets the one the TUI path builds from the same result, so the viewer shows the right card.
+    if stop_reason := _limit_stop_reason(settled['outcome'], captured_result):
+        complete['stop_reason'] = stop_reason
     surface = captured_result.get('error_surface')
     if not isinstance(surface, dict) and complete['status'] == 'error':
         from agent.error_surface import build_error_surface_from_result
@@ -89,6 +114,9 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
+    # A reply typed into a scheduled job's chat runs in a new one (``session_cron_fork``): a viewer opens it.
+    if captured_result.get('continued_session_id'):
+        complete['continued_session_id'] = captured_result['continued_session_id']
     if captured_result.get('local_viewer'):
         if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
             complete['text'] = complete['content'] = final
@@ -106,13 +134,17 @@ def completion_payload(row, settled, response, captured):
             complete['failure_reason'] = captured_result['failure_reason']
         if isinstance(captured_result.get('last_reasoning'), str) and captured_result['last_reasoning'].strip():
             complete['reasoning'] = captured_result['last_reasoning'].strip()
+        _add_runtime_footer(complete, captured_result)
+    if complete.get('text') and complete['text'] == captured_result.get('stored_notice'):
+        # The chat already holds this line as its own row; as the turn's reply it would show twice.
+        complete['text'] = complete['content'] = ''
     if complete.get('text') and captured_result.get('response_reused'):
         complete['response_reused'] = True
     # The committed row addresses of the turn: a viewer binds the streamed reply to
     # its stored row, so a transcript read racing this frame never paints it twice.
     # ``submission_id`` names whose turn it is: the sending viewer binds its optimistic
     # prompt (``user-<submission_id>``), which the queued admission ack could not name.
-    # A local viewer's turn end recorded the session-cumulative stats (``session_usage.publish_usage``):
+    # The turn end recorded the session-cumulative stats (``session_usage.publish_usage``):
     # main's TUI read ``message.complete.usage`` for its status bar and ``/usage`` totals.
     if isinstance((captured or {}).get('session_usage'), dict):
         from gateway.session_usage import tui_usage
@@ -424,6 +456,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 live.event_stream.execution = {}
                 live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
+                clear_worker_returned(authority, ref.session_id, row['generation'])
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)
             authority.pending_steers.pop(ref.session_id, None)

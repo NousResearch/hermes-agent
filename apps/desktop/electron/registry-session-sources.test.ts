@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { hasPinnedRegistrySessionSource, mergeRegistrySessionRows } from './profile-session-routing'
+import { hasPinnedRegistrySessionSource } from './profile-session-routing'
+import { mergeRegistrySessionRows } from './registry-session-merge'
 import { collectRegistrySessionSources } from './registry-session-sources'
 import { resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 

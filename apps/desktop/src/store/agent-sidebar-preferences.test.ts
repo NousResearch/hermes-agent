@@ -66,12 +66,15 @@ it("carries an agent's Show more position through a rename and drops it with the
   const position = { extra: 20, window: 100 }
   prefs.setAgentChatExpansion(prefs.agentSidebarKey(owner), 20, 100)
   prefs.setAgentChatExpansion(remote, 20, 100)
+  prefs.$agentChatDepths.set({ [prefs.agentSidebarKey(owner)]: 105, [remote]: 55 })
 
   prefs.migrateAgentSidebarPreferences(owner, 'renamed')
   expect(prefs.$portalAgentChatExpansion.get()).toEqual({ [renamed]: position, [remote]: position })
+  expect(prefs.$agentChatDepths.get()).toEqual({ [renamed]: 105, [remote]: 55 })
 
   prefs.dropAgentSidebarPreferences({ connectionId: null, profile: 'renamed' })
   expect(prefs.$portalAgentChatExpansion.get()).toEqual({ [remote]: position })
+  expect(prefs.$agentChatDepths.get()).toEqual({ [remote]: 55 })
 })
 
 it('reopens an expanded list as deep as it was loaded after a relaunch or machine switch, until Show less', async () => {
@@ -92,4 +95,21 @@ it('reopens an expanded list as deep as it was loaded after a relaunch or machin
   prefs.setAgentChatExpansion(key, 0, 150)
   layout.resetSessionsLimit()
   expect(layout.$sessionsLimit.get()).toBe(layout.SIDEBAR_SESSIONS_PAGE_SIZE)
+})
+
+it("reopens an agent's own paged depth after a relaunch, until Show less", async () => {
+  let prefs = await import('./agent-sidebar-preferences')
+  const key = prefs.agentSidebarKey({ connectionId: null, profile: 'research' })
+  prefs.setAgentChatExpansion(key, 70, 50, 150)
+
+  vi.resetModules()
+  prefs = await import('./agent-sidebar-preferences')
+  const layout = await import('./layout')
+  const pages = await import('./agent-chat-pages')
+  expect(pages.$agentChatDepths.get()).toEqual({ [key]: 150 })
+  expect(layout.$sessionsLimit.get()).toBe(50)
+
+  prefs.setAgentChatExpansion(key, 0, 50, 150)
+  pages.resetAgentChatPages()
+  expect(pages.$agentChatDepths.get()).toEqual({})
 })

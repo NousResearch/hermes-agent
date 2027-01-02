@@ -18,6 +18,7 @@ from gateway.hosted_rooms_common import bounded_int, canonical_json, compact_jso
 from persistence.gateway.hosted_rooms import (
     SHOWN_TASK_STATUSES, TASK_STATUSES, DriverLease, DriverValidationError, HostedPlacement, HostedTaskIdentity,
     RoomChangeRows, TaskAttempt, TaskStatus, TerminalStatus)
+from session_rules import hosted_tasks
 
 Clock = Callable[[], float]
 
@@ -27,6 +28,8 @@ MAX_RESULT_JSON_BYTES = 256 * 1024
 TERMINAL_TASK_RETENTION_SECONDS = 30 * 24 * 60 * 60
 MAX_RETAINED_TERMINAL_TASKS = 2048
 MAX_TASK_PRUNE_BATCH = 1000
+
+NOT_REACHED_REASON = hosted_tasks.NOT_REACHED_REASON
 
 _TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
 _TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing"})

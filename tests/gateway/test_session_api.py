@@ -13,7 +13,7 @@ from gateway.config import PlatformConfig
 from gateway.platforms import api_server_store
 from gateway.platforms.api_server import APIServerAdapter
 from hermes_constants import get_hermes_home
-from persistence.conversation.messages import NewMessage, ReplaceMode
+from persistence.conversation.messages import NewMessage, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import RuntimeLock
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
@@ -177,6 +177,31 @@ async def test_forked_session_stays_listable_and_parent_survives_failed_fork(ada
 
 
 @pytest.mark.asyncio
+async def test_list_sessions_hides_internal_sources_unless_requested(adapter, session_db):
+    """#172287: oneshot, kanban and tool sessions stay off the default listing (the mobile app
+    showed them as Untitled rows). An explicit ``?source=`` and the exact-title
+    lookup still reach them."""
+    seed_session(session_db, "chat", "api_server")
+    seed_session(session_db, "local-oneshot", "oneshot")
+    seed_session(session_db, "internal-kanban", "kanban", pinned=True)
+    seed_session(session_db, "internal-tool", "tool", title="Worker A")
+    seed_session(session_db, "local-kept", "oneshot", title="my plan")
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        listed = await (await cli.get("/api/sessions")).json()
+        everything = await (await cli.get("/api/sessions?include_internal=1")).json()
+        by_source = {source: await (await cli.get(f"/api/sessions?source={source}")).json()
+                     for source in ("kanban", "tool")}
+        by_title = await (await cli.get("/api/sessions?title=Worker%20A")).json()
+    kept = {"chat", "local-kept"}
+    assert {row["id"] for row in listed["data"]} == kept
+    assert {row["id"] for row in everything["data"]} == {*kept, "local-oneshot", "internal-kanban", "internal-tool"}
+    for source, page in by_source.items():
+        assert [row["id"] for row in page["data"]] == [f"internal-{source}"]
+    assert [row["id"] for row in by_title["data"]] == ["internal-tool"]
+
+
+@pytest.mark.asyncio
 async def test_list_sessions_resurrects_bot_chat_off_the_event_loop(adapter, session_db, monkeypatch):
     """Canonical Bot Chat recovery must not run SQLite work in the HTTP loop."""
     session_id = seed_session(session_db, "archived-bot-chat", "gateway_botmode")
@@ -298,6 +323,20 @@ async def test_fork_session_writes_branched_from_marker(adapter, session_db):
     if isinstance(cfg, str):
         cfg = json.loads(cfg)
     assert cfg["_branched_from"] == source_id
+
+
+@pytest.mark.asyncio
+async def test_fork_shows_a_join_of_replies_whose_originals_stay_in_the_source(adapter, session_db):
+    """A compaction can leave two replies joined for the model, with the originals archived (#172286).
+    The fork copies the live rows alone, so the join is the only thing left to show there."""
+    source_id = seed_session(session_db, "joined-source", "api_server")
+    session_db.messages.append(source_id, NewMessage("user", "ping"))
+    session_db.messages.append(source_id, NewMessage("assistant", "alpha\nbravo", display_metadata={"model_only": True}))
+    async with TestClient(TestServer(_create_session_app(adapter))) as cli:
+        assert (await cli.post(f"/api/sessions/{source_id}/fork", json={"id": "joined-fork"})).status == 201
+    shown = session_db.messages.read_transcript("joined-fork", TranscriptRead(view=TranscriptView.DISPLAY))
+    assert [row.content for row in shown] == ["ping", "alpha\nbravo"]
+
 
 @pytest.mark.asyncio
 async def test_run_agent_binds_api_session_context_for_tool_env(adapter, monkeypatch):
@@ -1267,6 +1306,54 @@ async def test_patch_session_persists_pinned_and_archived(adapter, session_db):
         resp = await cli.patch(f"/api/sessions/{session_id}", json={"archived": True})
         assert (await resp.json())["session"]["archived"] is True
         assert bool(session_row(session_db, session_id)["archived"]) is True
+
+
+@pytest.mark.asyncio
+async def test_session_listing_carries_shared_read_state(adapter, session_db):
+    """Listing rows expose the derived ``unread`` and the ``last_read_at`` watermark.
+
+    PATCH already accepted ``unread`` (it writes the shared ``last_read_at`` watermark), but no
+    session object returned it, so an API client could mark a chat read and never see whether
+    another surface had. Semantics match the Dashboard REST listing and the RPC rows: NULL
+    watermark = never tracked = read, 0 = explicitly unread, activity after the watermark = unread.
+    """
+    session_id = seed_session(session_db, "read-state-session", "api_server")
+    app = _create_session_app(adapter)
+
+    async def listed(cli):
+        resp = await cli.get("/api/sessions")
+        assert resp.status == 200, await resp.text()
+        return next(s for s in (await resp.json())["data"] if s["id"] == session_id)
+
+    async with TestClient(TestServer(app)) as cli:
+        row = await listed(cli)
+        assert row["unread"] is False
+        assert row["last_read_at"] is None
+
+        resp = await cli.patch(f"/api/sessions/{session_id}", json={"unread": True})
+        assert resp.status == 200, await resp.text()
+        assert (await resp.json())["session"]["last_read_at"] == 0
+        row = await listed(cli)
+        assert row["unread"] is True
+        assert row["last_read_at"] == 0
+
+        resp = await cli.patch(f"/api/sessions/{session_id}", json={"unread": False})
+        read_at = (await resp.json())["session"]["last_read_at"]
+        assert read_at > 0
+        row = await listed(cli)
+        assert row["unread"] is False
+        assert row["last_read_at"] == read_at
+        resp = await cli.get(f"/api/sessions/{session_id}")
+        assert (await resp.json())["session"]["last_read_at"] == read_at
+
+        # A reply after the watermark makes it unread again, with no write on the message path
+        # (the watermark is backdated rather than waiting out the clock).
+        raw_holder(session_db)._execute_write(lambda conn: conn.execute(
+            "UPDATE sessions SET last_read_at = 1.0 WHERE id = ?", (session_id,)))
+        seed_messages(session_db, session_id, {"role": "assistant", "content": "new reply"})
+        row = await listed(cli)
+        assert row["unread"] is True
+        assert row["last_read_at"] == 1.0
 
 
 @pytest.mark.asyncio

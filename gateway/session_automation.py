@@ -16,6 +16,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway import session_queue_hold
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
+from gateway.session_private_reply import mark_private_result, result_asker
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor as _descriptor, encode_completion_identity
@@ -173,7 +174,8 @@ def _waiting_completion(authority, evt, event):
         return None
     descriptor = _descriptor(tail.payload)
     if (descriptor.get('notification_category', 'result') != event.metadata.get('notification_category', 'result')
-            or descriptor.get('display_kind') != event.metadata.get('display_kind')):
+            or descriptor.get('display_kind') != event.metadata.get('display_kind')
+            or result_asker(tail.payload) != event.metadata.get('private_to', '')):
         return None
     return {**admission_row(tail), '_skip': skip}
 
@@ -199,6 +201,12 @@ def _fold_completion(event, waiting, identity):
     event.text = _mark_internal_notification('\n\n'.join((
         _FOLD_HEADER.format(count=len(identities)), body(waiting['payload']['text']), body(event.text))))
     event.metadata['automation_identities'] = identities
+    requester = event.metadata.get('requester_user_id')
+    waiting_source = (waiting['payload'].get('native_text_v1') or {}).get('source') or {}
+    if descriptor.get('borrowed_sender') or (requester and str(waiting_source.get('user_id') or requester) != requester):
+        event.metadata['borrowed_sender'] = '1'  # one turn for two people's results: it names neither
+    if not descriptor.get('work_succeeded'):
+        event.metadata.pop('completion_succeeded', None)  # one failure in the batch: its answer is shown
     if 'display_text' in event.metadata:
         event.metadata['display_text'] = process_completion_display_text([{}] * len(identities))
 
@@ -436,7 +444,8 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'completion_succeeded', 'requester_user_id', 'plugin_card', 'presentation',
+    'private_to', 'borrowed_sender'})
 
 
 def admission_display(payload):
@@ -494,6 +503,18 @@ def _reset_predecessor(store, session_id, seen):
     return parent
 
 
+def _shared_route(authority, entry):
+    """Whether several people share *entry*'s conversation (its key names no user)."""
+    from gateway.session import is_shared_multi_user_session
+    config = getattr(getattr(authority.runner, 'session_store', None), 'config', None)
+    origin = getattr(entry, 'origin', None)
+    return bool(origin is not None and is_shared_multi_user_session(
+        origin,
+        group_sessions_per_user=getattr(config, 'group_sessions_per_user', True),
+        thread_sessions_per_user=getattr(config, 'thread_sessions_per_user', False),
+    ))
+
+
 def wake_route_envelope(authority, entry, requester_user_id=None):
     """The current conversation's committed envelope, or its predecessor's.
 
@@ -507,14 +528,7 @@ def wake_route_envelope(authority, entry, requester_user_id=None):
     its session key. There a predecessor's envelope is borrowed only for the producer's authenticated
     user, or a result could be addressed to the predecessor's last speaker.
     """
-    from gateway.session import is_shared_multi_user_session
-    config = getattr(getattr(authority.runner, 'session_store', None), 'config', None)
-    origin = getattr(entry, 'origin', None)
-    shared = bool(origin is not None and is_shared_multi_user_session(
-        origin,
-        group_sessions_per_user=getattr(config, 'group_sessions_per_user', True),
-        thread_sessions_per_user=getattr(config, 'thread_sessions_per_user', False),
-    ))
+    shared = _shared_route(authority, entry)
     requester = str(requester_user_id) if requester_user_id else None
     prefer_human = requester is not None
     envelope = committed_route_envelope(authority, entry, human_only=prefer_human, user_id=requester)
@@ -560,7 +574,9 @@ def snapshot_automation(authority, adapter, event, identity):
         return snapshot_local_automation(authority, adapter, event, identity, entry)
     from gateway.session_envelope import restore_native
     owner = authority.logical_owner(entry.session_id)
-    envelope = wake_route_envelope(authority, entry, event.metadata.get('requester_user_id'))
+    private_to = event.metadata.get('private_to')
+    requester = private_to or event.metadata.get('requester_user_id')
+    envelope = wake_route_envelope(authority, entry, requester)
     if envelope is None:
         raise AuthorityRefusal('not_found')
     # Persisted origins deliberately omit relay trust. Borrow only an exact
@@ -588,7 +604,12 @@ def snapshot_automation(authority, adapter, event, identity):
         'timestamp': datetime.fromtimestamp(0, UTC).isoformat(),
         'event': {'message_id': identity}, 'provenance': provenance,
         'automation': {'identity': identity, 'owner': owner}}
+    mark_private_result(envelope, private_to)
     envelope['automation'].update(notification)
+    if event.metadata.get('borrowed_sender') or (not requester and _shared_route(authority, entry)):
+        # The turn runs as the chat's last speaker (or answers work such a turn started), who did not ask for
+        # it: hooks must not name them.
+        envelope['automation']['borrowed_sender'] = True
     if getattr(event, '_heartbeat_session_id', None):
         envelope['automation']['heartbeat'] = event._heartbeat_session_id
     identities = event.metadata.get('automation_identities')
@@ -706,6 +727,12 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         if event.metadata['completion_resumes_parent'] is not True:
             raise AuthorityRefusal('invalid_params')
         descriptor['resumes_parent'] = True
+    if 'completion_succeeded' in event.metadata:
+        # Every result this turn reports succeeded, so a tagged answer may stay silent
+        # (``reply_delivery.local_silence_verdict``). Only ``True`` is stored: absent is unknown.
+        if event.metadata['completion_succeeded'] is not True:
+            raise AuthorityRefusal('invalid_params')
+        descriptor['work_succeeded'] = True
     if event.metadata.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author
         descriptor['turn_author'] = parse_turn_author(event.metadata['turn_author'])
@@ -749,6 +776,8 @@ def restore_local_automation(authority, ref, row):
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))
     event.metadata.update(automation_display_metadata(descriptor))
+    if descriptor.get('work_succeeded') is True:
+        event.metadata['completion_succeeded'] = True
     if descriptor.get('turn_author') is not None:
         event.metadata['turn_author'] = deepcopy(descriptor['turn_author'])
     if descriptor.get('heartbeat'):
@@ -1052,13 +1081,17 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
     that names its own ``request_id`` (a plugin card's id) gets the admission's replay dedupe and
     reads created-versus-existing from the ``AdmissionReplay`` it passes as ``replay``."""
     from gateway.session_authorities import active_authority
-    from gateway.session_local_recovery import restore_completion_route
+    from gateway.session_local_recovery import local_owner_source, restore_completion_route
     from gateway.session_detached import detached_live, detached_route_of, route_entry
     authority = active_authority(runner)
+    source = local_owner_source(authority, source)
     key = runner._session_key_for_source(source)
-    restore_completion_route(runner, key)  # a closed local session boot left unrestored has no store entry yet
+    # A closed local session boot left unrestored has no store entry yet; its refused receipt says why it won't.
+    refused = restore_completion_route(runner, key)
     entry = route_entry(authority, key) if authority is not None else None
     if authority is None or entry is None:
+        if refused is not None:
+            raise refused
         return False
     identity = route_wake_identity(runner, source, producer, request_id)
     if source.platform == Platform.LOCAL or detached_route_of(source):
@@ -1067,6 +1100,8 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
         # source object (``snapshot_local_automation`` checks identity).
         found = detached_live(authority, key)
         live = found[1] if found is not None else authority.sessions.get(source.chat_id)
+        if live is None and refused is not None:
+            raise refused
         if live is None or live.route != key:
             return False
         event = MessageEvent(text=text, message_type=MessageType.TEXT, source=live.source, internal=True,

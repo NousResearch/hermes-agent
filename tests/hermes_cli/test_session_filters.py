@@ -18,8 +18,8 @@ def _ns(**kwargs):
         source=None, title=None, end_reason=None, cwd=None,
         min_messages=None, max_messages=None,
         model=None, provider=None, user=None, chat_id=None, chat_type=None,
-        branch=None, min_tokens=None, max_tokens=None, min_cost=None,
-        max_cost=None, min_tool_calls=None, max_tool_calls=None,
+        branch=None, min_tokens=None, max_tokens=None,
+        min_tool_calls=None, max_tool_calls=None,
     )
     defaults.update(kwargs)
     return Namespace(**defaults)

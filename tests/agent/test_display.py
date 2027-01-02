@@ -1,5 +1,8 @@
 """Tests for agent/display.py — build_tool_preview() and inline diff previews."""
 
+import json
+import re
+
 import pytest
 from unittest.mock import MagicMock
 
@@ -285,6 +288,35 @@ class TestEditDiffPreview:
         assert printer.call_count == 0
 
 
+    def test_removed_double_dash_comment_is_content_not_a_file_header(self):
+        from difflib import unified_diff
+
+        from acp_adapter.tools import _parse_unified_diff_content
+        from agent.turn_summary import _extract_line_deltas
+
+        before = ["-- old note\n", "SELECT 1;\n", "-- keep\n"]
+        after = ["-- new note\n", "SELECT 1;\n", "++ plus\n"]
+        diff = "".join("".join(unified_diff(before, after, f"a/{n}.sql", f"b/{n}.sql")) for n in ("one", "two"))
+
+        shown = "\n".join(_summarize_rendered_diff_sections(diff))
+        assert shown.count("--- old note") == shown.count("+++ plus") == 2
+        assert shown.count("→") == 2  # one header per real file
+        assert _extract_line_deltas("patch", json.dumps({"diff": diff})) == (4, 4)
+        blocks = _parse_unified_diff_content(diff)
+        assert [(b.path, b.old_text, b.new_text) for b in blocks] == [
+            (f"{n}.sql", "".join(before).rstrip(), "".join(after).rstrip()) for n in ("one", "two")]
+
+    def test_file_after_one_without_a_final_newline_keeps_its_header(self):
+        from difflib import unified_diff
+
+        from acp_adapter.tools import _parse_unified_diff_content
+
+        files = {"a.json": (['{"v":1}'], ['{"v":2}']), "b.txt": (["old\n"], ["new\n"])}
+        diff = "\n".join("".join(unified_diff(b, a, f"a/{n}", f"b/{n}")) for n, (b, a) in files.items())
+
+        assert any("a/b.txt → b/b.txt" in line for line in _summarize_rendered_diff_sections(diff))
+        assert [block.path for block in _parse_unified_diff_content(diff)] == ["a.json", "b.txt"]
+
     def test_summarize_rendered_diff_sections_limits_file_count(self):
         diff = "".join(
             f"--- a/file{i}.py\n+++ b/file{i}.py\n+line{i}\n"
@@ -298,6 +330,20 @@ class TestEditDiffPreview:
         assert any("a/file2.py" in line for line in rendered)
         assert not any("a/file7.py" in line for line in rendered)
         assert "additional file" in rendered[-1]
+
+    def test_file_control_bytes_reach_the_terminal_only_as_visible_symbols(self):
+        """File text in a preview never drives the terminal (title, clear, bell, C1 CSI)."""
+        diff = ("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-t \x1b]0;PWNED\x07\n"
+                "+t\there \x1b[2J\x08\x9b31m\x7f\n")
+        rendered = _summarize_rendered_diff_sections(diff)
+        # Strip only the renderer's own colour codes; anything left must be printable or tab.
+        body = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in rendered]
+        assert all(ch == "\t" or ch.isprintable() for line in body for ch in line), body
+        assert "-t ␛]0;PWNED␇" in body and "+t\there ␛[2J␈\\x9b31m␡" in body
+        # Controls that ``splitlines`` treats as line ends are shown too; a CRLF line end is not one of them.
+        diff = "--- a/x\n+++ b/x\n@@ -1 +1,5 @@\n-old\r\n+a\x0b+b\x0c+c\x1c+d\x85+e\rf\n"
+        body = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in _summarize_rendered_diff_sections(diff)]
+        assert body[2:] == ["-old", "+a␋", "+b␌", "+c␜", "+d\\x85", "+e␍", "f"]
 
 
 class TestBuildToolLabel:

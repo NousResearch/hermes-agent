@@ -5,6 +5,7 @@ from typing import Any, Optional
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, caption_text, item_notes
+from plugins.platforms.telegram.telegram_media_fetch import sender_text
 
 
 def pad_inline_flags(event: MessageEvent) -> list[Optional[bool]]:
@@ -72,7 +73,10 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
         return key
     existing.absorb_reply_expected(event)
     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
+    typed = None if existing.typed_text is None and event.typed_text is None else merged_text(
+        sender_text(existing), event, sender_text(event), merge_caption)
     existing.extend_media(event)
+    existing.typed_text = typed
     captions = command_first(caption_text(existing), caption_text(event), merge_caption) \
         or merged_text(caption_text(existing), event, caption_text(event), merge_caption) or ""
     existing.text = merged_text(existing.text, event, event.text, merge_caption)

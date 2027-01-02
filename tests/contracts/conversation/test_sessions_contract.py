@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from persistence import AuthorityRefusal, Conflict, PermanentStoreError, RetiredSessionError, SessionId, UnknownExecution
+from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import (
     CANONICAL_BOT_CHAT_TITLE,
     MAX_TITLE_LENGTH,
@@ -34,6 +35,7 @@ from persistence.conversation.sessions import (
 from tests.contracts.conftest import require_capability
 from tests.contracts.conversation._session_probes import is_retired
 from tests.contracts._scopes import MEDIA_ROOT
+from tests.fixtures.storage_seed import seed_admission
 
 
 END_REASONS = ["cli_close", "custom_reason"]
@@ -207,9 +209,13 @@ def test_title_provenance_ladder(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("sess-ti3"))
     sid = SessionId("sess-ti3")
-    # CONTRACT: derived lands on an untitled row; llm upgrades derived; a second llm write is refused; user overwrites everything; autos never overwrite user.
+    # CONTRACT: derived lands on an untitled row and may replace another derived title, but an empty one never clears it; llm upgrades derived; a second llm write is refused; user overwrites everything; autos never overwrite user.
     assert store_a.sessions.set_auto_title(sid, "derived name", source=TitleSource.DERIVED) is True
+    assert store_a.sessions.set_auto_title(sid, "better derived name", source=TitleSource.DERIVED) is True
+    assert store_a.sessions.set_auto_title(sid, "", source=TitleSource.DERIVED) is False
+    assert store_a.sessions.get_title(sid) == "better derived name"
     assert store_a.sessions.set_auto_title(sid, "llm name", source=TitleSource.LLM) is True
+    assert store_a.sessions.set_auto_title(sid, "derived late", source=TitleSource.DERIVED) is False
     assert store_a.sessions.set_auto_title(sid, "llm again", source=TitleSource.LLM) is False
     assert store_a.sessions.get_title(sid) == "llm name"
     assert store_a.sessions.set_title(sid, "user name") is True
@@ -420,6 +426,31 @@ def test_child_inherits_parent_metadata_nulls_only(backend, scope_a):
     row = store_a.sessions.get(SessionId("sess-kid2"))
     # CONTRACT: an explicit child value is never overwritten by inheritance.
     assert row.cwd == "/own"
+
+
+def test_branch_child_starts_with_the_parents_rejected_thinking(backend, scope_a):
+    from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as key
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("sess-thk-par"))
+    store_a.sessions.patch_model_config(SessionId("sess-thk-par"), {key: ["fp-a", "fp-b"], "other": 1})
+    store_a.sessions.create(_new("sess-thk-br", parent_session_id=SessionId("sess-thk-par"),
+                                 lineage_kind=SessionLineageKind.BRANCH))
+    store_a.sessions.create(_new("sess-thk-mk", parent_session_id=SessionId("sess-thk-par"),
+                                 model_config={"max_iterations": 3, "_branched_from": "sess-thk-par"}))
+    # CONTRACT: a branch child (``_branched_from`` naming its parent) starts with the parent's rejected-thinking
+    # fingerprints beside its own keys; no other parent key rides along.
+    for child in ("sess-thk-br", "sess-thk-mk"):
+        assert store_a.sessions.get_model_config_value(SessionId(child), key) == ["fp-a", "fp-b"]
+        assert store_a.sessions.get_model_config_value(SessionId(child), "other") is None
+    assert store_a.sessions.get_model_config_value(SessionId("sess-thk-mk"), "max_iterations") == 3
+    # CONTRACT: reset and delegate children copy no transcript and start with none.
+    for kind in (SessionLineageKind.RESET, SessionLineageKind.DELEGATE):
+        child = SessionId(f"sess-thk-{kind.value}")
+        store_a.sessions.create(_new(child, parent_session_id=SessionId("sess-thk-par"), lineage_kind=kind))
+        assert store_a.sessions.get_model_config_value(child, key) is None
+    # CONTRACT: a copy: the branch's later write never reaches the parent.
+    store_a.sessions.patch_model_config(SessionId("sess-thk-br"), {key: ["fp-a", "fp-b", "fp-c"]})
+    assert store_a.sessions.get_model_config_value(SessionId("sess-thk-par"), key) == ["fp-a", "fp-b"]
 
 
 def test_compression_fork_inherits_routing_columns(backend, scope_a):
@@ -798,6 +829,34 @@ def test_list_archived_and_hidden_switches(backend, scope_a):
     assert "sess-li-arch" in _ids(backend, scope_a, SessionQuery(include_archived=True))
     assert _ids(backend, scope_a, SessionQuery(archived_only=True)) == {"sess-li-arch"}
     assert "sess-li-hid" in _ids(backend, scope_a, SessionQuery(include_hidden=True))
+
+
+def test_list_oneshot_run_filter(backend, scope_a):
+    store = backend.open(scope_a)
+    sessions = store.sessions
+
+    def turn(sid, request_id="r1"):
+        store.messages.append(SessionId(sid), NewMessage(role="user", content=request_id))
+        seed_admission(store, sid, request_id, "terminal", "completed")
+
+    for sid in ("local-run", "local-pinned", "local-named", "local-continued", "local-branch", "20261010_before_runtime"):
+        config = {"_branched_from": "local-run"} if sid == "local-branch" else None
+        sessions.create(_new(sid, source="oneshot", model_config=config))
+        turn(sid)
+    sessions.create(_new("local-empty", source="oneshot"))
+    sessions.set_auto_title(SessionId("local-run"), "Greeting", source=TitleSource.LLM)
+    sessions.set_pinned(SessionId("local-pinned"), True)
+    sessions.set_title(SessionId("local-named"), "my plan")
+    turn("local-continued", "r2")
+    prompt = {"role": "user", "content": "hi"}
+    store.maintenance.import_sessions([
+        {"id": f"local-imported-{len(rows)}", "source": "oneshot", "started_at": 1_780_000_000.0, "messages": rows}
+        for rows in ([prompt], [prompt, prompt])])
+    # CONTRACT: exclude_oneshot_runs leaves out a run the runtime created and started one turn for at most. A run a person
+    # pinned, titled, continued or branched stays, as does one from before the runtime, whose row cannot tell; counts agree.
+    assert _ids(backend, scope_a, SessionQuery(exclude_oneshot_runs=True)) == {
+        "local-pinned", "local-named", "local-continued", "local-branch", "20261010_before_runtime", "local-imported-2"}
+    assert sessions.count_sessions(SessionCountQuery(exclude_oneshot_runs=True)) == 6
 
 
 def test_list_source_filters(backend, scope_a):

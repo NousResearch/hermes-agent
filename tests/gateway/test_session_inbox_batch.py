@@ -19,7 +19,8 @@ def test_inbox_list_runs_constant_number_of_queries_for_many_items(tmp_path):
                     "job_id": f"job-{i % 5}",
                     "job_name": f"Job {i % 5}",
                     "delivered_at": 1700000000.0 + i,
-                    "preview": f"Report {i}",
+                    # Continued items keep a failed run's notice: their replies are read in one store read too.
+                    "preview": f"⚠️ Cron 'Job' failed: {i}" if i == 76 else f"Report {i}",
                 },
                 **({session_inbox.CONTINUED: True} if i % 4 == 0 else {}),
             })
@@ -47,6 +48,7 @@ def test_inbox_list_runs_constant_number_of_queries_for_many_items(tmp_path):
         assert len(res["items"]) == 30
         assert res["items"][0]["session_id"] == "inbox-079"
         assert res["items"][-1]["session_id"] == "inbox-050"
+        assert res["items"][3]["preview"] == "done 76"
         assert len(sqls) <= 5, f"expected <= 5 SQL queries for 80 inbox items, got {len(sqls)}"
 
 
@@ -94,3 +96,32 @@ def test_inbox_list_batch_matches_single_item_fields(tmp_path):
         partial = store.sessions.summaries_by_ids(["item-000", "does-not-exist"], compact_rows=True, include_preview=False)
         assert list(partial.keys()) == ["item-000"]
         assert partial["item-000"].preview == ""
+
+
+def test_continued_failures_do_not_add_reads(tmp_path):
+    """Every continued failure reads its chat's newest outcome: one statement for the page, not one each."""
+    from cron.inbox import INBOX_MARKER
+    from gateway import session_inbox
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    home = tmp_path / "home"
+    home.mkdir()
+    counts = []
+    with open_persistence(profile_scope(home=home)) as store:
+        for i in range(40):
+            seed_session(store, f"f-{i}", "cron", model_config={session_inbox.CONTINUED: True, INBOX_MARKER: {
+                "job_id": "j", "delivered_at": 1000.0 + i, "preview": "⚠️ Cron 'Job' failed: x"}})
+            seed_messages(store, f"f-{i}", {"role": "assistant", "content": f"done {i}"})
+            if i in (0, 39):
+                sqls: list[str] = []
+                with raw_holder(store)._read_ctx() as conn:
+                    conn.set_trace_callback(sqls.append)
+                    try:
+                        items = session_inbox._list(store, 200)["items"]
+                    finally:
+                        conn.set_trace_callback(None)
+                assert [item["preview"] for item in items] == [f"done {n}" for n in range(i, -1, -1)]
+                counts.append(len(sqls))
+    assert counts[0] == counts[1] > 0

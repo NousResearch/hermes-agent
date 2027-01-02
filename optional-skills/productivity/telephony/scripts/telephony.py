@@ -131,6 +131,8 @@ def _load_dotenv_values(path: Path | None = None) -> dict[str, str]:
         value = value.strip()
         if value.startswith('"') and value.endswith('"') and len(value) >= 2:
             value = value[1:-1].replace('\\"', '"').replace('\\\\', '\\')
+        elif value.startswith("'") and value.endswith("'") and len(value) >= 2:
+            value = value[1:-1]
         values[key] = value
     return values
 

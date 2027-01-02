@@ -60,6 +60,7 @@ __all__ = [
     "InvalidTaskTransitionError",
     "LeaseHeldError",
     "LeaseRelease",
+    "MemberRename",
     "OwedRevokesFullError",
     "PolicyProjectionError",
     "PolicySnapshot",
@@ -355,6 +356,7 @@ class RoomLinkRecord:
     transport_security: str
     status: str
     updated_at: float
+    connection_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -498,6 +500,17 @@ class GroupChatRooms:
     retired_ids: frozenset[str]
 
 
+@dataclass(frozen=True, slots=True)
+class MemberRename:
+    """One profile rename as the group chats see it: the names, the homes as session owners spell them (equal when only a link to the home was renamed), and the gateway whose rooms name local profiles."""
+
+    old: str
+    new: str
+    old_home: str
+    new_home: str
+    authority_gateway_id: str
+
+
 @runtime_checkable
 class HostedRoomRepository(Protocol):
     """Hosted room owners, transport bindings, member sessions, rooms and the room event log; the runtime check is an assembly diagnostic only, never contract coverage.
@@ -506,7 +519,7 @@ class HostedRoomRepository(Protocol):
     """
 
     def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
-        """One write on the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
+        """One read of the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
         ...
 
     def create_room(self, *, placement: HostedPlacement, room_id: str, name: str, members: Sequence[Mapping[str, JsonValue]], authority_gateway_id: str, owner: HostedOwnerClaim | None = None, now: float | None = None) -> Mapping[str, JsonValue]:
@@ -517,7 +530,7 @@ class HostedRoomRepository(Protocol):
         ...
 
     def bind_transport(self, *, epoch: int, session_id: str, binding: str) -> None:
-        """One write on the bound profile's store: the epoch fence, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op."""
+        """The epoch fence on the bound profile's store, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op that takes no write transaction."""
         ...
 
     def label_room_session(self, *, epoch: int, session_id: str, title: str) -> None:
@@ -536,6 +549,17 @@ class HostedRoomRepository(Protocol):
                         members: list[dict[str, JsonValue]], expected_revision: int, expected_latest_seq: int,
                         authority_gateway_id: str, authority_epoch: int, ready: bool) -> Mapping[str, JsonValue]:
         """Replace the roster and append its before/after event in one fenced write."""
+        ...
+
+    def rename_member_profile(self, rename: MemberRename, *, seats: bool = True) -> tuple[int, list[str]]:
+        """Move a renamed profile's local seats in the bound profile's store, in one write; returns how many rooms changed, and the names of the rooms left alone because another local seat has the new name.
+
+        Every live room under ``rename.authority_gateway_id`` with a local seat of ``rename.old`` gets the new name in that seat (``member_id``, ``handle`` and peer seats stay), a ``room.members_changed`` event and the next ``revision``; the tasks of that seat target the new name under their own ids and generations. A room whose log is full keeps its seat, and with ``seats`` False every room does. Recorded homes and transport bindings follow the moved home, and each moved member keeps the session it has, if it has one (``moved_session``). Nothing to change writes nothing; a repeated rename changes nothing.
+        """
+        ...
+
+    def moved_session(self, session_id: str) -> tuple[str, str] | None:
+        """``(session id, principal)`` of the session a member kept through a rename, by the id its present names derive, or None."""
         ...
 
     def append_event(self, *, placement: HostedPlacement, room_id: str, event_id: str, kind: str, actor: Mapping[str, str], payload: Mapping[str, JsonValue], authority_gateway_id: str, authority_epoch: int, expected_latest_seq: int | None = None, control_reserve: bool = False, now: float | None = None) -> Mapping[str, JsonValue]:
@@ -616,6 +640,10 @@ class HostedRoomRepository(Protocol):
         """One page of rooms, live only unless ``include_disbanded``, ordered by ``updated_at`` descending then ``room_id``; each with ``latest_seq``."""
         ...
 
+    def list_profile_rooms_with_owners(self, *, include_disbanded: bool = False) -> list[tuple[Mapping[str, JsonValue], str | None]]:
+        """Every room in the bound profile's store paired with its recorded owner (or None), live only unless ``include_disbanded``, ordered by ``updated_at`` descending then ``room_id``; each room with ``latest_seq``. One read of the store, which is set up first where it is not current, as for ``list_rooms``."""
+        ...
+
     def room_state(self, *, placement: HostedPlacement, room_id: str, include_disbanded: bool = False) -> Mapping[str, JsonValue]:
         """One room with ``latest_seq`` and, when one exists, ``authority_claim``: the newest ``authority.claimed`` event at the room's epoch. ``RoomNotFoundError`` or ``RoomHistoryExpiredError``."""
         ...
@@ -664,8 +692,8 @@ class HostedRoomRepository(Protocol):
 class HostedRoomPeerRepository(Protocol):
     """Peer room links, grant revocations, peer reservations and remote-run receipts. The caller validates identifiers, grant scopes and link records before the call."""
 
-    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False) -> None:
-        """Insert or replace the ``(room_id, member_id)`` link in one write; a new key when ``max_links`` links are stored refuses ``HostedRoomError('too many stored room links')``. With ``hold_replaced``, a replaced grant whose :func:`room_grant_hard_expiry` is later than the new grant's is kept, in the same write, as a held owed revoke at that expiry (``owe_room_grant_revoke``'s bounds; a full member refuses ``HostedRoomError('too many held group chat grant revokes')``). Then a held owed revoke of the new grant, if any, is dropped. The link carries a grant, so on POSIX the placement's file is then made owner-only (``0600``); a failed mode change is ignored."""
+    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False, repin_member: bool = False) -> None:
+        """Insert or replace the ``(room_id, member_id)`` link in one write; a new key when ``max_links`` links are stored refuses ``HostedRoomError('too many stored room links')``. With ``hold_replaced``, a replaced grant whose :func:`room_grant_hard_expiry` is later than the new grant's is kept, in the same write, as a held owed revoke at that expiry (``owe_room_grant_revoke``'s bounds; a full member refuses ``HostedRoomError('too many held group chat grant revokes')``). Then a held owed revoke of the new grant, if any, is dropped. With ``repin_member``, the same write moves the room's peer member record to the link catalog's ``catalog_digest`` (:func:`repin_peer_member`) and, when that changed it, its ``revision``: a live room without that peer member refuses ``RoomNotFoundError`` and nothing is written. The link carries a grant, so on POSIX the placement's file is then made owner-only (``0600``); a failed mode change is ignored."""
         ...
 
     def retire_room_link_records(self, *, placement: HostedPlacement, room_id: str, owe_routes: bool = False, revoked_digests: Collection[str] | None = None, now: float | None = None) -> int:

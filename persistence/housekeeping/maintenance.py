@@ -80,7 +80,7 @@ AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp"
 PRUNE_FILTER_NAMES = frozenset({
     "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
     "min_messages", "max_messages", "model_like", "provider", "user_id", "chat_id", "chat_type", "branch_like", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
+    "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
 })
 
 #: Import payload limits.
@@ -172,7 +172,9 @@ class SessionChangeWindow:
     ids fall outside ``rows`` (counted before their rows are looked up). ``revision`` is the session-list revision, None
     when the store keeps no change journal with all its revision triggers. ``touched`` is the sessions the journal names
     for revisions after the caller's ``since_revision``, None when the journal does not cover that whole span or the
-    store fits the window.
+    store fits the window and the caller did not ask ``touched_only``. ``partial`` means ``rows`` holds only the
+    ``touched`` sessions that still exist: one in ``touched`` but not ``rows`` is gone, and every other session is
+    unchanged since ``since_revision``.
     """
 
     rows: Mapping[str, SessionFingerprint]
@@ -180,6 +182,7 @@ class SessionChangeWindow:
     overflow: bool
     revision: Optional[int] = None
     touched: Optional[frozenset[str]] = None
+    partial: bool = False
 
 #: One exported transcript row: the stored row ``MessageRepository.read_transcript`` serves; ``as_wire_row()`` is its exported wire dict.
 ExportedMessage = TranscriptRow
@@ -206,8 +209,6 @@ class PruneCriteria:
     branch_like: Optional[str] = None
     min_tokens: Optional[int] = None
     max_tokens: Optional[int] = None
-    min_cost: Optional[float] = None
-    max_cost: Optional[float] = None
     min_tool_calls: Optional[int] = None
     max_tool_calls: Optional[int] = None
     archived: Optional[bool] = None
@@ -256,7 +257,7 @@ class PruneReclaimEstimate:
 
 @dataclass(frozen=True, slots=True)
 class SessionExportRow:
-    """One exported ``sessions`` row: the 66 columns as stored, in table order (``model_config`` and ``origin_json`` are the stored text, flags the stored 0/1). ``system_prompt`` is resolved through the prompt store; ``tool_names`` is resolved by ``export_session`` and the stored hash in ``export_all``. ``last_active`` is set by ``export_all`` only; ``reset_from`` and ``branched_from`` are the ``_reset_from`` / ``_branched_from`` markers lifted out of ``model_config``. ``as_dict()`` is the row dict: an unset extra has no key."""
+    """One exported ``sessions`` row: the 67 columns as stored, in table order (``model_config`` and ``origin_json`` are the stored text, flags the stored 0/1). ``system_prompt`` is resolved through the prompt store; ``tool_names`` is resolved by ``export_session`` and the stored hash in ``export_all``. ``last_active`` is set by ``export_all`` only; ``reset_from`` and ``branched_from`` are the ``_reset_from`` / ``_branched_from`` markers lifted out of ``model_config``. ``as_dict()`` is the row dict: an unset extra has no key."""
 
     id: SessionId
     runtime_revision: int
@@ -314,6 +315,7 @@ class SessionExportRow:
     compression_ineffective_count: int
     compression_recovery_deadline: Optional[float]
     compression_overload_streak: int
+    compression_count: int
     profile_name: Optional[str]
     transport_profile: Optional[str]
     rewind_count: int
@@ -420,8 +422,8 @@ class TreeServeFacts:
 class SessionMaintenance(Protocol):
     """Maintenance verbs on the handle's bound profile; see the module docstring for the prune selection."""
 
-    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str) -> PruneResult:
-        """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
+    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, keep_linked_subagents: bool = False, media_root: str) -> PruneResult:
+        """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``keep_linked_subagents`` (the automatic prune) so is every subagent row, at any depth, of a row that is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
@@ -472,8 +474,8 @@ class SessionMaintenance(Protocol):
         """The number of open rows the same selection would match with only the ended guard inverted; 0 without a read when ``criteria.include_open`` is set."""
         ...
 
-    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
-        """The prune's selection counted against every row, then, only when it selects a row, the stored size of the selected rows' messages and, with ``measure_total_bytes``, of every message row (hermes_cli/prune_advisor.py:171-191). The selection and its cutoff are built once, as ``list_prune_candidates`` builds them. A message row's size is the summed stored length of its text and binary fields; active and inactive rows both count. A negative ``older_than_days`` raises ``ValueError``."""
+    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, keep_linked_subagents: bool = False, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
+        """The prune's selection counted against every row, then, only when it selects a row, the stored size of the selected rows' messages and, with ``measure_total_bytes``, of every message row (hermes_cli/prune_advisor.py:171-191). The selection and its cutoff are built once, as ``list_prune_candidates`` builds them, with ``keep_linked_subagents`` as ``prune_sessions`` does. A message row's size is the summed stored length of its text and binary fields; active and inactive rows both count. A negative ``older_than_days`` raises ``ValueError``."""
         ...
 
     def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
@@ -508,8 +510,8 @@ class SessionMaintenance(Protocol):
         """The ``SESSION_PROJECTION_FIELDS`` the store has and a 16-byte digest over those columns of every row ordered by id (tui_gateway/change_watcher.py:205-262); None when the store has no sessions table. Contention past ``busy_timeout_s`` raises ``StoreContention``."""
         ...
 
-    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
-        """One read, in one snapshot, of what the change watcher diffs (tui_gateway/change_notice_log.py): fingerprints over the ``SESSION_PROJECTION_FIELDS`` the store has, of every session, or, when there are more than ``max_rows``, of the newest ``max_rows`` by ``COALESCE(last_activity_at, started_at)`` then ``started_at``, both descending. With overflow, ``touched`` is read for ``(since_revision, revision]`` and ``outside`` fingerprints the sessions of ``named_ids`` and ``touched`` not in the window (None when more than ``max_outside`` of those ids are not in it). A negative ``max_rows`` or ``max_outside`` raises ``ValueError``. A backend that keeps no change journal answers ``revision`` and ``touched`` None, so its caller full-refreshes a store over ``max_rows`` on every change. None when the store has no ``sessions`` table with an ``id`` column, or overflows without both activity columns. Contention past ``busy_timeout_s`` on the verb's reads raises ``StoreContention``; opening the handle waits the handle's own patience (``open_persistence_reader(..., patience_s=...)``)."""
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, touched_only: bool = False, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        """One read, in one snapshot, of what the change watcher diffs (tui_gateway/change_notice_log.py): fingerprints over the ``SESSION_PROJECTION_FIELDS`` the store has, of every session, or, when there are more than ``max_rows``, of the newest ``max_rows`` by ``COALESCE(last_activity_at, started_at)`` then ``started_at``, both descending. With overflow, ``touched`` is read for ``(since_revision, revision]`` and ``outside`` fingerprints the sessions of ``named_ids`` and ``touched`` not in the window (None when more than ``max_outside`` of those ids are not in it). With ``touched_only``, a store of any size whose journal covers the whole ``(since_revision, revision]`` span and names at most ``max_outside`` sessions answers ``partial`` with the fingerprints of ``touched`` alone; otherwise the answer is the full one above. A negative ``max_rows`` or ``max_outside`` raises ``ValueError``. A backend that keeps no change journal answers ``revision`` and ``touched`` None, so its caller full-refreshes a store over ``max_rows`` on every change. None when the store has no ``sessions`` table with an ``id`` column, or overflows without both activity columns. Contention past ``busy_timeout_s`` on the verb's reads raises ``StoreContention``; opening the handle waits the handle's own patience (``open_persistence_reader(..., patience_s=...)``)."""
         ...
 
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:

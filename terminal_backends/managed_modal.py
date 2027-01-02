@@ -46,6 +46,7 @@ class ManagedModalEnvironment(BaseEnvironment):
     """Gateway-owned Modal sandbox with Hermes-compatible execute/cleanup."""
 
     _stdin_mode = "payload"
+    stdin_carries_bytes = False
     # The askpass prologue checks sudo ``-A`` support inside each command, so no capability probe
     # runs here (a timed-out probe could only be cancelled by stopping the sandbox).
     _sudo_askpass_runtime_checked = True

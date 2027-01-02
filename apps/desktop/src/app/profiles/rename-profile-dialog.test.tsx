@@ -1,8 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import { renameProfile } from '@/hermes'
+import { marketSkipKey } from '@/lib/market-skip-prefs'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import { openedOrigin, recentPagesOwner, recordRecentPage } from '@/store/browser-recents'
 import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
 import {
   $portalNonExplicitShelfSessions,
@@ -14,7 +17,8 @@ import {
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import { migrateTilesForProfile } from '@/store/session-states'
+import { $profileColors, $profileOrder } from '@/store/profile'
+import { migrateRemoteAgentTabs, migrateTilesForProfile } from '@/store/session-states'
 
 import { RenameProfileDialog } from './rename-profile-dialog'
 
@@ -27,6 +31,8 @@ import { RenameProfileDialog } from './rename-profile-dialog'
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  setApiRequestConnection(null)
+  window.localStorage.clear()
   $hiddenSidebarAgents.set([])
   $portalNonExplicitShelfSessions.set({})
   $portalProjectSessions.set({})
@@ -53,6 +59,7 @@ vi.mock('@/store/gateway', async importOriginal => {
 })
 
 vi.mock('@/store/session-states', () => ({
+  migrateRemoteAgentTabs: vi.fn(),
   migrateTilesForProfile: vi.fn()
 }))
 
@@ -81,6 +88,26 @@ it.each([undefined, { connectionId: 'local', profile: 'selena' }])(
     expect(migrateTilesForProfile).toHaveBeenCalledWith('selena', 'renamed')
   }
 )
+
+it("moves a remote agent's visited pages and leaves the same-named local agent's", async () => {
+  recordRecentPage(recentPagesOwner('selena', 'studio'), 'http://there/')
+  recordRecentPage(recentPagesOwner('selena', 'local'), 'http://here/')
+
+  render(
+    <RenameProfileDialog
+      currentName="selena"
+      onClose={vi.fn()}
+      open
+      owner={{ connectionId: 'studio', profile: 'selena' }}
+    />
+  )
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: /rename/i }))
+
+  await waitFor(() => expect(openedOrigin(recentPagesOwner('renamed', 'studio'), 'there')).toBe('http://there'))
+  expect(openedOrigin(recentPagesOwner('selena', 'studio'), 'there')).toBeNull()
+  expect(openedOrigin(recentPagesOwner('selena', 'local'), 'here')).toBe('http://here')
+})
 
 it('does not retire gateways when validation rejects the submit', async () => {
   render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open />)
@@ -139,34 +166,48 @@ it('moves a remote hidden preference and rekeys Portal project/shelf state witho
   expect(isPortalSyncCurrent(remote, syncEpoch)).toBe(false)
 })
 
-it('treats any scope as another gateway: nothing local retired, migrated or moved', async () => {
-  const scope = { connectionId: 'local', profile: 'selena' }
-  const localShelf = {
-    cwd: '/repo',
-    ended_at: null,
-    id: 'local-shelf-1',
-    input_tokens: 0,
-    is_active: true,
-    last_active: 1_700_000_010,
-    message_count: 1,
-    model: 'test-model',
-    output_tokens: 0,
-    preview: 'preview',
-    source: 'desktop',
-    started_at: 1_700_000_010,
-    title: 'Local shelf chat',
-    tool_call_count: 0
+it.each(['owner', 'scope'])(
+  'moves optional plugin skips with a remote rename (%s), never the local ones',
+  async kind => {
+    const remote = { connectionId: 'remote', profile: 'selena' }
+    const storage = window.localStorage
+    storage.setItem(marketSkipKey('remote', 'selena'), '{"art":"skipped"}')
+    storage.setItem(marketSkipKey('local', 'selena'), '{"art":"local"}')
+    storage.setItem(marketSkipKey('local', 'renamed'), '{"art":"other local"}')
+
+    const route = kind === 'owner' ? { owner: remote } : { scope: remote }
+    render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open {...route} />)
+    fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+    await waitFor(() => expect(storage.getItem(marketSkipKey('remote', 'renamed'))).toBe('{"art":"skipped"}'))
+    expect(storage.getItem(marketSkipKey('remote', 'selena'))).toBeNull()
+    expect(storage.getItem(marketSkipKey('local', 'selena'))).toBe('{"art":"local"}')
+    expect(storage.getItem(marketSkipKey('local', 'renamed'))).toBe('{"art":"other local"}')
   }
-  setSidebarAgentHidden(scope, true)
-  setPortalNonExplicitShelfSessions(scope, [localShelf])
-  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open scope={scope} />)
+)
+
+const pick = (connectionId: string) => ({ connectionId, profile: 'selena' })
+
+// The rail names no machine for the window's own agents, and names it for the fleet's; an agent page always does.
+it.each([
+  ['rail, on this device', 'local', {}, 'local'],
+  ['rail, on Studio', 'studio', {}, 'studio'],
+  ["fleet, this device's agent while on Studio", 'studio', { scope: pick('local') }, 'local'],
+  ["fleet, Studio's agent while on this device", 'local', { scope: pick('studio') }, 'studio'],
+  ["agent page, this device's agent while on Studio", 'studio', { owner: pick('local') }, 'local']
+])('moves the state of the machine the rename runs on (%s)', async (_from, windowOn, target, machine) => {
+  setApiRequestConnection(windowOn)
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open {...target} />)
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
-  await waitFor(() => expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', scope))
-  expect(retireLocalProfileGateways).not.toHaveBeenCalled()
-  expect(migrateTilesForProfile).not.toHaveBeenCalled()
-  expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey(scope)])
-  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(scope)]).toHaveLength(1)
+
+  await waitFor(() =>
+    machine === 'local'
+      ? expect(migrateTilesForProfile).toHaveBeenCalledWith('selena', 'renamed')
+      : expect(migrateRemoteAgentTabs).toHaveBeenCalledWith({ connectionId: machine, from: 'selena', to: 'renamed' })
+  )
+  expect(machine === 'local' ? migrateRemoteAgentTabs : migrateTilesForProfile).not.toHaveBeenCalled()
+  expect(vi.mocked(retireLocalProfileGateways).mock.calls).toEqual(machine === 'local' ? [['selena']] : [])
 })
 
 it('invalidates and rekeys remote Portal shelf/project state for scope-only callers (fleet profile switcher) and discards pending tree replies (A1)', async () => {
@@ -257,4 +298,39 @@ it('invalidates and rekeys remote Portal shelf/project state for scope-only call
 
   // Late reply for the pre-rename remote scope must not repopulate the old profile's shelf cache.
   expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(remoteScope)]).toBeUndefined()
+})
+
+it('a remote rename moves its tabs and leaves the same-named local agent alone', async () => {
+  const owner = { connectionId: 'studio', profile: 'selena' }
+  $profileOrder.set(['selena'])
+  $profileColors.set({ selena: 'coral' })
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open owner={owner} />)
+
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  await waitFor(() =>
+    expect(migrateRemoteAgentTabs).toHaveBeenCalledWith({ connectionId: 'studio', from: 'selena', to: 'renamed' })
+  )
+  expect(migrateTilesForProfile).not.toHaveBeenCalled()
+  expect(retireLocalProfileGateways).not.toHaveBeenCalled()
+  expect($profileOrder.get()).toEqual(['selena'])
+  expect($profileColors.get()).toEqual({ selena: 'coral' })
+})
+
+it.each([
+  [
+    `400: {"detail":"A profile named 'iris' already exists. Switch to it with \`hermes profile use iris\`, see all profiles with \`hermes profile list\`, or choose a different name."}`,
+    'That name is already used.'
+  ],
+  ['500: {"detail":"a running gateway still owns this profile"}', 'a running gateway still owns this profile']
+])('a refused rename says why in plain words and moves nothing', async (refusal, shown) => {
+  vi.mocked(renameProfile).mockRejectedValueOnce(new Error(`Error invoking remote method 'hermes:api': Error: ${refusal}`))
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open owner={{ connectionId: 'local', profile: 'selena' }} />)
+
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'iris' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  expect(await screen.findByText(shown)).toBeTruthy()
+  expect(migrateTilesForProfile).not.toHaveBeenCalled()
 })

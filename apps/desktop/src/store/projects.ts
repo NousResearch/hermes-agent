@@ -37,6 +37,7 @@ import {
   $newChatProfile,
   $profiles,
   $profileScope,
+  type AgentProfileRoute,
   ALL_PROFILES,
   normalizeProfileKey,
   requestFreshSession
@@ -75,6 +76,7 @@ export const $projects = atom<ProjectInfo[]>([])
 // existing import path keeps working — projects.ts remains its only writer.
 import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
+import { confirmGitInit, gitRouteOf, worktreeNeedsGitInitOf } from './worktree-git-init'
 import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
 export { pickProjectFolder, pickProjectFolders }
@@ -376,7 +378,35 @@ async function activeProjectsContext(profile = projectProfile()): Promise<Active
   return { connectionId, gateway, profile, stampLocal }
 }
 
+// Whose projects the two stores hold. An agent switch kept them until the new agent answered, and a
+// gateway that is busy or restarting does not: the old agent's projects stood under the new one.
+let projectsHeldFor: null | string = null
+let projectTreeHeldFor: null | string = null
+
+const activeAgentKey = () =>
+  JSON.stringify([activeGatewayConnectionId() || 'local', normalizeProfileKey($activeGatewayProfile.get())])
+
+// All profiles shows every agent's projects, so nothing in the stores is out of place there.
+const heldForAnotherAgent = (heldFor: null | string) =>
+  heldFor !== null && heldFor !== activeAgentKey() && !viewingAllProfiles()
+
+function dropOtherAgentsProjects(): void {
+  if (heldForAnotherAgent(projectsHeldFor)) {
+    projectsHeldFor = null
+    $projects.set([])
+    $activeProjectId.set(null)
+  }
+}
+
+function dropOtherAgentsProjectTree(): void {
+  if (heldForAnotherAgent(projectTreeHeldFor)) {
+    projectTreeHeldFor = null
+    $projectTree.set([])
+  }
+}
+
 function applyPayload(payload: ProjectsPayload): void {
+  projectsHeldFor = activeAgentKey()
   $projects.set(payload.projects ?? [])
   $activeProjectId.set(payload.active_id ?? null)
 }
@@ -386,6 +416,7 @@ let projectsRefreshGeneration = 0
 // Pull the full project list + active pointer. Best-effort: a failure (gateway
 // not up yet) leaves the cached atoms intact so the sidebar doesn't flicker.
 export async function refreshProjects(): Promise<void> {
+  dropOtherAgentsProjects()
   const generation = ++projectsRefreshGeneration
   let context: ActiveProjectsContext | null = null
 
@@ -505,6 +536,7 @@ function applyProjectTreePayload(
 ): void {
   const scoped = new Set(res.scoped_session_ids ?? [])
   projectTreeConnectionId = owner.connectionId
+  projectTreeHeldFor = viewingAllProfiles() ? ALL_PROFILES : activeAgentKey()
   // The tree refreshes on every sessions.changed and window focus, and most of
   // those answers are unchanged. Keep unchanged nodes by reference so the
   // entered project doesn't refetch and rebuild on a no-op (#77591).
@@ -602,6 +634,8 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
 // sessions + the scoped-session-id set). Best-effort: a failure leaves the
 // cached tree intact so the sidebar doesn't flicker.
 export async function refreshProjectTree(): Promise<void> {
+  dropOtherAgentsProjectTree()
+
   if (viewingAllProfiles()) {
     await refreshProjectTreeAcrossProfiles()
 
@@ -1664,27 +1698,10 @@ export async function startWorkInRepo(
     return null
   }
 
-  let result
-
-  try {
-    result = await git.worktreeAdd(repoPath, options)
-  } catch (err) {
-    const lowDisk = worktreeLowDiskOf(err)
-
-    if (lowDisk) {
-      result = await confirmLowDiskRetry(lowDisk, () =>
-        git.worktreeAdd(repoPath, { ...options, ignoreDiskSpace: true })
-      )
-    } else if ((owner || isDesktopFsRemoteMode()) && isMissingRestEndpoint(err)) {
-      // Capability gate (#81724): a remote gateway serves worktree ops via the
-      // backend's /api/git mirror, and an older backend may predate it. The raw
-      // failure ("Expected JSON … but got HTML" / a bare 404) reads like a git
-      // error — name the real remedy instead of degrading silently.
-      throw new Error(translateNow('sidebar.projects.worktreeStaleBackend'))
-    } else {
-      throw err
-    }
-  }
+  // Every retry after a question goes through this same bridge, and only while
+  // the route it was asked about is still the one requests would take.
+  const route = gitRouteOf(owner)
+  const result = await addWorktreeVia(git, () => gitRouteOf(owner) === route, repoPath, options, owner)
 
   if (!result) {
     return null
@@ -1693,6 +1710,40 @@ export async function startWorkInRepo(
   bumpWorktrees()
 
   return { branch: result.branch, path: result.path }
+}
+
+async function addWorktreeVia(
+  git: NonNullable<ReturnType<typeof gitFor>>,
+  sameRoute: () => boolean,
+  repoPath: string,
+  options: HermesWorktreeAddOptions | undefined,
+  owner: GitOwnerRoute | undefined
+): Promise<null | { path: string; branch: string }> {
+  try {
+    return await git.worktreeAdd(repoPath, options)
+  } catch (err) {
+    const lowDisk = worktreeLowDiskOf(err)
+    const needsInit = worktreeNeedsGitInitOf(err)
+
+    if (needsInit) {
+      // Asked before anything is written: Cancel leaves the folder without `.git`.
+      return (await confirmGitInit(needsInit)) && sameRoute()
+        ? addWorktreeVia(git, sameRoute, repoPath, { ...options, initGit: true }, owner)
+        : null
+    } else if (lowDisk) {
+      return confirmLowDiskRetry(lowDisk, async () =>
+        sameRoute() ? git.worktreeAdd(repoPath, { ...options, ignoreDiskSpace: true }) : null
+      )
+    } else if ((owner || isDesktopFsRemoteMode()) && isMissingRestEndpoint(err)) {
+      // Capability gate (#81724): a remote gateway serves worktree ops via the
+      // backend's /api/git mirror, and an older backend may predate it. The raw
+      // failure ("Expected JSON … but got HTML" / a bare 404) reads like a git
+      // error — name the real remedy instead of degrading silently.
+      throw new Error(translateNow('sidebar.projects.worktreeStaleBackend'))
+    }
+
+    throw err
+  }
 }
 
 // Branches for the composer's "convert a branch into a worktree" picker: the
@@ -1746,8 +1797,8 @@ export interface StartWorkSessionRequest {
   draft?: string
   /** Stack the fresh session as a tab when main already holds a chat (palette/⌘O opens-from-nowhere). */
   openTab?: boolean
-  /** The gateway the worktree was made on, when it is not the window's: the session starts there. */
-  owner?: GitOwnerRoute
+  /** Explicit destination for a session started from someone else's project. */
+  owner?: AgentProfileRoute
   /** `null` = Home: a session with no folder. */
   path: null | string
   token: number
@@ -1793,6 +1844,8 @@ export interface WorktreeDialogState {
   base?: string
   /** The gateway owning `repoPath` when it is another gateway's project: git runs there. */
   owner?: GitOwnerRoute
+  /** The agent receiving the new chat, even when Git runs on the window's gateway. */
+  sessionOwner?: AgentProfileRoute
 }
 
 export const $worktreeDialog = atom<null | WorktreeDialogState>(null)
@@ -1806,7 +1859,7 @@ let startWorkToken = 0
 export function requestStartWorkSession(
   path: string,
   draft?: string,
-  options?: { openTab?: boolean; owner?: GitOwnerRoute }
+  options?: { openTab?: boolean; owner?: AgentProfileRoute }
 ): void {
   const target = path.trim()
 
@@ -1920,7 +1973,7 @@ export async function openFolderAsProject(dir?: string): Promise<void> {
     } catch (err) {
       // Stale backend (no projects.* RPC) or a failed write: still open the
       // folder as a plain workspace session below — the project row can wait.
-      notify({ kind: 'warning', message: err instanceof Error ? err.message : String(err) })
+      notify({ kind: 'warning', durationMs: 0, message: err instanceof Error ? err.message : String(err) })
     }
   }
 

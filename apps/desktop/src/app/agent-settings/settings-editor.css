@@ -160,7 +160,9 @@
   gap: 0.5rem;
 }
 .agent-settings-instructions-section {
-  display: grid;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
   gap: 0.75rem;
 }
 .agent-settings-instructions-section > header h3 {
@@ -202,8 +204,10 @@
 .agent-settings-instructions {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  height: 20.125rem;
+  /* Fills the height the page has left; a short window keeps 322px and scrolls the page instead. */
+  flex: 1 0 20.125rem;
   min-width: 0;
+  min-height: 0;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
   background: var(--ui-bg-card);
@@ -244,7 +248,7 @@
     align-items: center;
   }
   .agent-settings-body [data-slot='settings-row']:not([data-wide]) > div > div:last-child:not(:first-child) {
-    max-width: 16rem;
+    max-width: 17rem;
     justify-self: end;
   }
 }
@@ -312,7 +316,7 @@
 }
 
 /* Artwork holds the 36px preview plus up to three action buttons (~440px): stay stacked and
-   start-aligned until the row can hold both columns cleanly, then lift the 16rem control cap
+   start-aligned until the row can hold both columns cleanly, then lift the 17rem control cap
    so the preview and buttons stay on one aligned row (HADESK-394). */
 .agent-avatar-setting-actions {
   display: inline-flex;

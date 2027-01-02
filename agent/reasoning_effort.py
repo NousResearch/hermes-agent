@@ -39,8 +39,9 @@ CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
 GPT62_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.2-astra", "gpt-6.2-sol"})
 GPT63_ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.3-astra"})
-#: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
-GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
+#: GPT-6 Sol/Luna and GPT-6.1 Terra (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the
+#: prefix). 6.1 Terra takes ``none`` AND ``max`` (model page + live Responses API, 2026-10-27).
+GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra")
 #: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
 #: account gating, so it stays in the static catalogs.
 NO_DISABLE_TIER_PREFIXES: tuple[str, ...] = ("gpt-6.1-sol",)
@@ -51,6 +52,13 @@ DAYBREAK_MODEL_IDS: frozenset[str] = frozenset(
 #: xAI Responses — Grok 4.6+ accepts xhigh; older Grok tops out at high.
 XAI_GROK46_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 XAI_LEGACY_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+#: Grok after 4.7 reaches max (grok-5-beta: documented, and low/xhigh/max accepted live 2027-01-01).
+XAI_GROK5_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+#: Grok 4.7 and later: only a chosen effort is sent. Unset keeps the model's own default (``high`` on 4.7,
+#: ``medium`` on 5), and a rejected level is retried without the field (#121796).
+#: Levels per model: docs.grok.com/developers/model-capabilities/text/reasoning.
+#: One minor digit under 4: grok-4.20 predates grok-4.3 and rejects the field, as non-reasoning variants do.
+_GROK_CHOSEN_EFFORT_RE = re.compile(r"grok-(?:4\.[7-9]|[5-9](?:\.\d+)?)(?:-(?!.*non-?reasoning)|$)")
 
 #: Actual Computer relays (SGLang/vLLM).
 ACTUAL_RELAY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "max")
@@ -134,6 +142,12 @@ def gemini_thinking_config(model: Optional[str], reasoning_config: object) -> Op
     return gemini_top_thinking_level(bare, reasoning_config, raw) if raw else None
 
 
+def is_gpt6_family(model: Optional[str]) -> bool:
+    """Any GPT-6.x name, deployment names such as ``gpt-6_prod`` included, with or without ``vendor/``. A name
+    running straight on (``gpt-6o``, ``gpt-6clone``, ``gpt-60``) is another model."""
+    return re.match(r"gpt-6(?![a-z0-9])", (model or "").strip().lower().rsplit("/", 1)[-1]) is not None
+
+
 def is_astra_model(model: Optional[str]) -> bool:
     """``gpt-6-astra`` or its Hermes-side ``-900k`` picker alias, with or without a ``vendor/`` prefix.
     The single home for the slug set: picker gating, effort vocabulary and the request sanitizer all
@@ -188,6 +202,19 @@ def route_supports_persistent_reasoning(
     return False
 
 
+#: Older OpenAI reasoning models whose ladder is narrower than ``CODEX_LEGACY_EFFORTS`` (api.openai.com
+#: "Supported values are: …", live 2026-11-04; cline/cline#15489). Bare ids and dated snapshots only:
+#: ``-codex`` variants keep the legacy ladder (xhigh launched on gpt-5.1-codex-max).
+_DATED = r"(?:-\d{4}-\d{2}-\d{2})?$"
+OPENAI_NARROW_LADDERS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (re.compile(r"^gpt-5(?:-mini|-nano)?" + _DATED), ("minimal", "low", "medium", "high")),
+    (re.compile(r"^gpt-5-pro" + _DATED), ("high",)),
+    (re.compile(r"^gpt-5\.1" + _DATED), ("none", "low", "medium", "high")),
+    (re.compile(r"^gpt-5\.[2-5]-pro" + _DATED), ("medium", "high", "xhigh")),
+    (re.compile(r"^o3(?:-pro)?" + _DATED), ("low", "medium", "high")),
+)
+
+
 def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for an OpenAI/Codex Responses model."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
@@ -198,11 +225,24 @@ def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
         or bare.startswith(NO_DISABLE_TIER_PREFIXES)
     ):
         return CODEX_ASTRA_EFFORTS
-    return (
-        CODEX_GPT56_EFFORTS
-        if "gpt-5.6" in bare or bare.startswith(GPT6_TIER_PREFIXES) or bare in DAYBREAK_MODEL_IDS
-        else CODEX_LEGACY_EFFORTS
-    )
+    if "gpt-5.6" in bare or bare.startswith(GPT6_TIER_PREFIXES) or bare in DAYBREAK_MODEL_IDS:
+        return CODEX_GPT56_EFFORTS
+    return openai_narrow_ladder(bare) or CODEX_LEGACY_EFFORTS
+
+
+def openai_narrow_ladder(model: Optional[str]) -> Optional[tuple[str, ...]]:
+    """The live-verified ladder of an older OpenAI model narrower than the legacy set, else None."""
+    bare = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return next((ladder for pattern, ladder in OPENAI_NARROW_LADDERS if pattern.match(bare)), None)
+
+
+def grok_chosen_efforts(model: Optional[str]) -> tuple[str, ...]:
+    """Levels a Grok 4.7+ or 5+ id (``vendor/`` stripped) takes for a chosen effort; empty for any other model.
+    Kept apart from ``is_grok_46_family``, which also gates Priority Processing."""
+    name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
+    if not _GROK_CHOSEN_EFFORT_RE.match(name):
+        return ()
+    return XAI_GROK46_EFFORTS if name.startswith("grok-4.7") else XAI_GROK5_EFFORTS
 
 
 def kimi_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
@@ -410,7 +450,8 @@ def route_supported_efforts(
     ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
     there."""
     if (provider or "").strip().lower() == "openai-codex":
-        supported = codex_supported_efforts(model)
+        from agent.codex_service_tiers import with_catalog_efforts
+        supported = with_catalog_efforts(codex_supported_efforts(model), model, base_url)
         extras: tuple[str, ...] = ()
         if api_mode == "codex_app_server" and "max" in supported:
             extras += ("ultra",)

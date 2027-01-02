@@ -33,6 +33,7 @@ import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
 import {
+  $workspaceOwnerChats,
   $workspaceOwnerLabels,
   workspaceOwnerTitle,
   workspaceSessionRenameable
@@ -46,9 +47,11 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { useMachineState } from '@/store/machine-status'
+import { $mainBoundOwner, openTabChat, ownTabRow } from '@/store/open-tab-chat'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import { sessionAwaitingInput } from '@/store/prompts'
@@ -60,6 +63,8 @@ import {
   $gatewayState,
   $messagingSessions,
   $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessionResumeRequest,
   $sessions,
   $unlistedSessionOwnerRows,
   ownerLookupSessionRows,
@@ -67,21 +72,25 @@ import {
   sessionPinId
 } from '@/store/session'
 import { sessionNeedsInput } from '@/store/session-card-wait'
+import { unpinSessionDurable } from '@/store/session-pin-sync'
 import { isSessionRemovalPending } from '@/store/session-removal'
-import { requestForSessionProfile } from '@/store/session-request-router'
+import { requestForSessionProfile, type SessionOwnerRoute } from '@/store/session-request-router'
+import { sessionRowForOwner, sessionRowMatchesOwner } from '@/store/session-row-owner'
 import {
   $botChatScopes,
   $sessionStates,
   $sessionTileDelegateRevision,
   $sessionTiles,
   closeSessionTile,
-  discardSessionTile,
+  discardObsoleteTile,
   dropSessionState,
   patchSessionTile,
   type SessionTile,
   sessionTileDelegate,
+  tileOpenedElsewhere,
   unbindTileRuntime
 } from '@/store/session-states'
+import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import { $provisionalTileMessages, clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
@@ -96,9 +105,10 @@ import { startSessionDrag } from './session-drag'
 import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
 import { tileOwnerRoute } from './session-tile-owner'
-import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
+import { chatCwd, reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
 import { PortalChatTabMark, PortalChatTabStatus } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
+import { runOnTabChat } from './tab-chat-actions'
 import { lastVisibleMessageIsUser } from './thread-loading'
 
 import { ChatView } from '.'
@@ -306,11 +316,14 @@ export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableA
     (state, provisional) => state?.messages ?? provisional[storedSessionId] ?? NO_MESSAGES
   )
 
+  // Constant for the tile's lifetime — a plain atom, not a computed.
+  const $storedId = atom(storedSessionId)
+
   return {
     kind: 'tile',
     $awaitingResponse: computed($state, state => Boolean(state?.awaitingResponse)),
     $busy: computed($state, state => Boolean(state?.busy)),
-    $cwd: computed($state, state => state?.cwd ?? ''),
+    $cwd: chatCwd($state, $storedId),
     $fast: computed($state, state => Boolean(state?.fast)),
     $serviceTier: computed($state, state => state?.serviceTier ?? ''),
     $lastVisibleIsUser: computed($messages, lastVisibleMessageIsUser),
@@ -323,8 +336,7 @@ export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableA
     $reasoningEffortPending: computed($state, state => (state ? reasoningEffortPending(state) : true)),
     $reasoningEffortWire: computed($state, state => state?.reasoningEffortWire ?? ''),
     $runtimeId,
-    // Constant for the tile's lifetime — a plain atom, not a computed.
-    $storedId: atom(storedSessionId),
+    $storedId,
     $transcriptStoredId: atom(storedSessionId),
     $turnStartedAt: computed($state, state => state?.turnStartedAt ?? null)
   }
@@ -342,8 +354,8 @@ export function toggleTilePin(storedSessionId: string): void {
   const stored = tileStoredRow(storedSessionId)
   const pinId = stored ? sessionPinId(stored) : storedSessionId
 
-  if ($pinnedSessionIds.get().includes(pinId)) {
-    unpinSession(pinId)
+  if (stored?.pinned === true || $pinnedSessionIds.get().includes(pinId)) {
+    unpinSessionDurable(pinId, stored)
   } else {
     pinSession(pinId)
   }
@@ -718,9 +730,13 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 
   const view = useMemo(() => buildTileView(storedSessionId, $heldRuntimeId), [$heldRuntimeId, storedSessionId])
 
+  // Another machine's copy of the id is not this tab's chat: its own row still has to be read.
   const storedSessionStillExists = useCallback(
-    () => $sessions.get().some(s => sessionMatchesStoredId(s, storedSessionId)),
-    [storedSessionId]
+    () =>
+      $sessions
+        .get()
+        .some(s => sessionMatchesStoredId(s, storedSessionId) && sessionRowMatchesOwner(s, ownerRoute)),
+    [ownerRoute, storedSessionId]
   )
 
   // A tab-strip "+"/⌘T tab is created UNLISTED — its session stays out of
@@ -954,6 +970,9 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
  *  new activity lands it there — resolving through the tree keeps its tab
  *  titled and tinted instead of a grey "Session" placeholder.
  *
+ *  A tile whose route names an owner only ever resolves that owner's row: another machine's
+ *  same-id copy is a different chat, and handing it over sent the tile's pin write there (#148392).
+ *
  *  The slice scan is `ownerLookupSessionRows`, not `$sessions`: the sidebar
  *  fetch splits its rows three ways, and a telegram/discord/cron conversation
  *  is listed ONLY in `$messagingSessions` / `$cronSessions` — recents excludes
@@ -962,23 +981,45 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
  *  amount of activity would ever move it into recents. */
 export function tileStoredRow(storedSessionId: string): SessionInfo | undefined {
   const match = (s: SessionInfo) => sessionMatchesStoredId(s, storedSessionId)
+  const rows = ownerLookupSessionRows()
+  // The tile's own owner decides between same-id rows (a copied profile, or the same chat listed
+  // from two connections): taking the first match let its pin write target the wrong copy.
+  const owner = tileOwnerRoute($sessionTiles.get(), rows, storedSessionId)
+  const projectRows = $projectTree
+    .get()
+    .flatMap(p => [
+      ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
+      ...(p.previewSessions ?? []),
+      ...(p.shelfSessions ?? [])
+    ])
+  const owned = sessionRowForOwner(storedSessionId, owner)
 
-  return (
-    ownerLookupSessionRows().find(match) ??
-    $projectTree
-      .get()
-      .flatMap(p => [
-        ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
-        ...(p.previewSessions ?? []),
-        ...(p.shelfSessions ?? [])
-      ])
-      .find(match)
-  )
+  if (owned) {
+    return owned
+  }
+
+  // A tile routed to another owner takes no same-id copy of another machine or profile — not from
+  // the slices and not from the tree: that lookup is how a pin write reached the wrong copy (#148392).
+  if (owner) {
+    return projectRows.find(candidate => match(candidate) && sessionRowMatchesOwner(candidate, owner))
+  }
+
+  return rows.find(match) ?? projectRows.find(match)
 }
 
 /** What `tileStoredRow` reads. A tab only re-renders for its own changes, so a part of it that
  *  shows the stored row has to hear about the row itself. */
 const TILE_ROW_STORES = [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $projectTree]
+
+/** What decides whose chat a tab shows (`openTabChat`). */
+const TAB_OWNER_STORES = [
+  $sessionTiles,
+  $selectedStoredSessionId,
+  $mainBoundOwner,
+  $sessionOwnerHintsVersion,
+  $sessionResumeRequest,
+  $primaryGatewayRoute
+]
 
 /** One-shot by-id title fill for restored tiles that never mount (#94167).
  *  A restored background tab has no runtimeId and does not mount its pane, so
@@ -1030,11 +1071,12 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
               !current.runtimeId &&
               !tileStoredRow(tile.storedSessionId) &&
               !tileBackendIdentityChanged(tile.ownerRoute?.connectionId, $connection.get()) &&
+              !tileOpenedElsewhere(tile) &&
               !draft.text.trim() &&
               draft.attachments.length === 0
             ) {
               // Not `closeSessionTile`: a dead id must not sit on the reopen stack.
-              discardSessionTile(tile.storedSessionId)
+              discardObsoleteTile(current)
             }
           })
           .catch(() => undefined)
@@ -1054,9 +1096,14 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
 
 /** Drop persisted tile bindings that belong to a different backend than the
  *  one that just became active, and latch the wrong-backend error so a later
- *  resume cannot turn a cross-backend 404 into the durable-session retry copy. */
+ *  resume cannot turn a cross-backend 404 into the durable-session retry copy.
+ *  Classic only: the redesign's tabs span machines and resume on their own. */
 export function startTileBackendIdentityGuard(activeConnection = () => $connection.get()): () => void {
   const run = () => {
+    if ($sessionListSpansProfiles.get()) {
+      return
+    }
+
     const connection = activeConnection()
     const tiles = $sessionTiles.get()
     const next = unbindTilesForBackendIdentityChange(tiles, connection)
@@ -1077,8 +1124,7 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
  *  per keystroke would re-render the strip, and holding the draft's text here
  *  would let the registered name already match the row that lands on send —
  *  skipping the re-register that hands the tab back to this string. */
-export function tileTitle(storedSessionId: string): string {
-  const stored = tileStoredRow(storedSessionId)
+export function tileTitle(storedSessionId: string, stored = tileStoredRow(storedSessionId)): string {
   const explicit = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.workspaceTabTitle
 
   if (!stored) {
@@ -1126,7 +1172,8 @@ function tileWorkspaceScope(storedSessionId: string): Parameters<typeof workspac
 function tileCaption(storedSessionId: string): string {
   return workspaceOwnerTitle(
     tileTitle(storedSessionId),
-    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
+    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId),
+    storedSessionId
   )
 }
 
@@ -1143,7 +1190,7 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
         draftTitleFor(storedSessionId) ||
         ($portalShell.get() ? runtimeTranslations().sidebar.row.untitledPlaceholder : NEW_SESSION_TITLE)
 
-  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile) }
+  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile, storedSessionId) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1209,25 +1256,32 @@ export function stackSessionTilesIntoMain(): void {
   }
 }
 
-/** The three scalars the tab menu actually renders, derived from the stored
+/** The few values the tab menu actually renders, derived from the stored
  *  row. Subscribing to `$sessions` + `$projectTree` wholesale re-rendered
  *  every tab's menu wrapper on ANY session-list or tree churn (polls, title
  *  updates in other sessions) — for a context menu that's almost never open.
  *  Same class as the TreeGroup fix (#72245): derive narrowly, bail out unless
  *  the derived values change. */
-function useTileMenuRow(storedSessionId: string): {
+function useTileMenuRow(
+  storedSessionId: string,
+  tabPaneId: string
+): {
+  archived: boolean
+  certain: boolean
+  ownerRoute?: SessionOwnerRoute
   pinId: string
   profile?: string
   renameable: boolean
+  rowPinned: boolean
   title: string
 } {
   const cache = useRef<{
     key: string
-    value: { pinId: string; profile?: string; renameable: boolean; title: string }
+    value: ReturnType<typeof useTileMenuRow>
   } | null>(null)
 
   const subscribe = useCallback((onChange: () => void) => {
-    const stops = [...TILE_ROW_STORES, $sessionTiles].map(store => store.listen(onChange))
+    const stops = [...TILE_ROW_STORES, ...TAB_OWNER_STORES].map(store => store.listen(onChange))
 
     // An untitled chat's name is in the app's language.
     stops.push(subscribeRuntimeI18nLocale(onChange))
@@ -1236,15 +1290,33 @@ function useTileMenuRow(storedSessionId: string): {
   }, [])
 
   return useSyncExternalStore(subscribe, () => {
-    const stored = tileStoredRow(storedSessionId)
+    // Owner and row are read together: the verb the menu shows and the chat it acts on are one chat's.
+    const { certain, ownerRoute, profile: agent, row: stored } = openTabChat(storedSessionId, tabPaneId)
     const pinId = stored ? sessionPinId(stored) : storedSessionId
-    const title = tileTitle(storedSessionId)
-    const profile = stored?.profile
+    const title = tileTitle(storedSessionId, stored)
+    const profile = stored?.profile ?? (ownerRoute?.targetProfile || ownerRoute?.profile || agent)
+    const archived = stored?.archived === true
     const renameable = workspaceSessionRenameable(tileWorkspaceScope(storedSessionId))
-    const key = `${pinId}\u0000${title}\u0000${profile ?? ''}\u0000${renameable}`
+    // The menu's Pin/Unpin label follows the row's backend flag too (a server-flag-only pin the
+    // local set never adopted), so a flip has to move the memo key or the open menu keeps the
+    // stale verb.
+    const rowPinned = stored?.pinned === true
+
+    const key = [
+      archived,
+      certain,
+      ownerRoute?.connectionId,
+      ownerRoute?.profile,
+      ownerRoute?.targetProfile,
+      pinId,
+      profile,
+      renameable,
+      rowPinned,
+      title
+    ].join('\u0000')
 
     if (cache.current?.key !== key) {
-      cache.current = { key, value: { pinId, profile, renameable, title } }
+      cache.current = { key, value: { archived, certain, ownerRoute, pinId, profile, renameable, rowPinned, title } }
     }
 
     return cache.current.value
@@ -1266,18 +1338,46 @@ interface SessionTabMenuTarget {
 /** The session verbs a TAB offers, wired to the tile delegate (whose verbs are
  *  generic over stored ids, primary included). One source for the right-click
  *  menu and the phone picker's button menu, so the two never drift. */
-function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
-  const { pinId, profile, renameable, title } = useTileMenuRow(storedSessionId)
+export function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
+  const { archived, certain, ownerRoute, pinId, profile, renameable, rowPinned, title } = useTileMenuRow(
+    storedSessionId,
+    tabPaneId
+  )
+
   const pinnedSessionIds = useStore($pinnedSessionIds)
-  const pinned = pinnedSessionIds.includes(pinId)
+  const chat = { certain, ownerRoute, profile }
+  // A backend pin the local set has not adopted yet is still a pin: unpin it instead of re-pinning.
+  const pinned = pinnedSessionIds.includes(pinId) || rowPinned
 
   return {
-    onArchive: () => void sessionTileDelegate()?.archiveSession(storedSessionId),
-    onBranch: () => void sessionTileDelegate()?.branchSession(storedSessionId),
+    archived,
+    // The row decides, as in the sidebar, but only for the verb shown: when another window got there
+    // first there is nothing left to do.
+    onArchive: certain
+      ? () =>
+          void runOnTabChat(storedSessionId, chat, archived ? 'unarchiveFailed' : 'archiveFailed', row =>
+            (row?.archived === true) === archived
+              ? sessionTileDelegate()?.archiveSession(storedSessionId, row)
+              : undefined
+          )
+      : undefined,
+    onBranch: certain
+      ? () =>
+          void runOnTabChat(storedSessionId, chat, 'branchFailed', row =>
+            sessionTileDelegate()?.branchSession(storedSessionId, row)
+          )
+      : undefined,
     onClose,
-    onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),
+    onDelete: certain
+      ? () =>
+          runOnTabChat(storedSessionId, chat, 'deleteFailed', row =>
+            sessionTileDelegate()?.deleteSession(storedSessionId, row)
+          )
+      : undefined,
     onHideTabBar,
-    onPin: () => (pinned ? unpinSession(pinId) : pinSession(pinId)),
+    onPin: () => (pinned ? unpinSessionDurable(pinId, ownTabRow(storedSessionId, ownerRoute)) : pinSession(pinId)),
+    ownerRoute,
+    ownerUnknown: !certain,
     pinned,
     profile,
     renameable,
@@ -1447,7 +1547,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
     // presentation rule, so the strip re-registers its tab labels.
     $portalShell,
     $projectTree,
-    $workspaceOwnerLabels
+    $workspaceOwnerLabels,
+    $workspaceOwnerChats
   ],
   key: t => t.storedSessionId,
   prefix: 'session-tile',

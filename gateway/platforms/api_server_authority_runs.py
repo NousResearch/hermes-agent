@@ -81,6 +81,14 @@ def _steer_evidence(store, row, saved):
     return 'unknown' if shared else None
 
 
+def _lost_room_turn(row, saved):
+    """A room's turn that was running when this gateway died, settled at startup without a result
+    (``session_unattended_unknown``): it may have acted and never runs again."""
+    from gateway.session_unattended_unknown import is_room_member_turn
+    return ((row['status'], row['outcome']) == ('terminal', 'interrupted') and not saved
+            and row['generation'] is not None and is_room_member_turn(row))
+
+
 def run_projection(adapter, run_id):
     owned = run_admission(adapter, run_id)
     if owned is None:
@@ -95,17 +103,16 @@ def run_projection(adapter, run_id):
     from gateway.platforms.api_server_store import authority_store
     saved = admission_result(authority_store(authority), row['admission_id'])
     result = saved.get('result', {}) if saved else {}
-    if row['status'] == 'terminal':
-        if result.get('interrupted') or row['outcome'] == 'interrupted':
+    if row['status'] == 'terminal' and row['outcome'] != 'steering':
+        if row['outcome'] == 'interrupted':
             status = 'cancelled'
-        elif result.get('failed') or result.get('error'):
-            status = 'failed'
-        elif row['outcome'] == 'completed' and saved:
-            # The run SSE's own mapper: a `partial` or `completed: false` turn (iteration
-            # budget, truncation) settles with outcome `completed` but is a failed run there,
-            # so polling must not report `completed` for the same receipt.
+        elif saved:
+            # The run SSE's own mapper over the one turn-outcome owner, so polling reports what
+            # the stream did for the same receipt (an iteration-budget handoff settles
+            # `completed` but is a failed run). A committed failure is never read back as success.
             from gateway.platforms.api_server_runs import terminal_run_status
-            status = terminal_run_status(result)[0]
+            mapped = terminal_run_status(result)[0]
+            status = 'failed' if row['outcome'] == 'failed' and mapped == 'completed' else mapped
     pending, progress = [], {}
     live = authority.sessions.get(row['target_session_id'])
     if live is not None and row['status'] == 'started':
@@ -116,6 +123,9 @@ def run_projection(adapter, run_id):
     evidence = _steer_evidence(authority_store(authority), row, saved)
     if evidence is not None:
         progress = {**progress, 'steer_evidence': evidence}
+    if _lost_room_turn(row, saved):
+        # Not a Stop: the room shows why its turn ended. Every room home reads ``interrupted`` as failed.
+        status, progress = 'interrupted', {**progress, 'error': 'member gateway restarted'}
     return {**progress, 'pending_controls': pending, 'run_id': run_id, 'status': status, 'session_id': row['target_session_id'],
             'admission_id': row['admission_id'], 'execution_generation': row['generation'],
             'output': result.get('final_response', ''), 'usage': saved.get('usage', {}) if saved else {}}

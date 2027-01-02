@@ -14,7 +14,8 @@ import {
   localFiledSessionIdsForProject,
   pruneRemovedPortalCarriedConnections,
   rekeyPortalCarriedSessions,
-  seedMergedLiveRows
+  seedMergedLiveRows,
+  tagPortalProjectTreeSession
 } from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
@@ -74,6 +75,10 @@ export interface PortalCreateProjectRequest {
   /** Opened from a session menu without an owner route (chat header, tabs): `owner` names no
    *  connection, so the chat's row is looked up by id alone. */
   unrouted?: boolean
+  /** Prefills the name field. */
+  name?: string
+  /** Runs once the project exists (the composer files its unsent chat in it). */
+  onCreated?: (project: PortalProject) => void
 }
 
 const EMPTY_AGENT_PROJECTS: AgentPortalProjects = {
@@ -189,6 +194,8 @@ export interface PendingPortalProjectNewChat {
   leftArmedSession: boolean
   /** True when the target project is backed by `projects.db` (sends `project_id` on `session.create`). */
   backend?: boolean
+  /** Chosen on the unsent chat's own composer: it lasts as long as that draft's folder does. */
+  fromComposer?: boolean
 }
 
 /** Armed when the user starts a new chat from inside a project; files the first newly created
@@ -202,12 +209,13 @@ export function armPortalProjectNewChat(
   projectId: string,
   existingSessionIds: Iterable<string>,
   armedAtSessionId: string | null = null,
-  options?: { backend?: boolean }
+  options?: { backend?: boolean; fromComposer?: boolean }
 ): void {
   setPortalProjectExpanded(projectId, true)
   $pendingPortalProjectForNewChat.set({
     armedAtSessionId,
     ...(options?.backend !== undefined ? { backend: options.backend } : {}),
+    ...(options?.fromComposer ? { fromComposer: true } : {}),
     baselineIds: new Set(existingSessionIds),
     id: ++lastPendingPortalProjectNewChatId,
     leftArmedSession: armedAtSessionId === null,
@@ -480,6 +488,8 @@ export interface PortalProjectBackendSessions {
   paged?: boolean
   /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
   shelfSessions?: SessionInfo[]
+  /** Chats the newest answer about them called running. Rows of older pages keep a flag nobody took back. */
+  runningIds?: string[]
   /** Tombstone generation snapshot when older pages were cached, so removals stay pruned even after
    *  `applyProjectTreePayload` clears `$removedSessionIds`. */
   tailRemovalSnapshot?: SessionTombstoneGenerationSnapshot
@@ -491,7 +501,7 @@ export const $portalNonExplicitShelfSessions = atom<Record<string, SessionInfo[]
 
 export function setPortalNonExplicitShelfSessions(owner: AgentSidebarOwner, rows: SessionInfo[]): void {
   const key = agentSidebarKey(owner)
-  const tagged = dedupeSessionsById(rows.map(row => tagOwnedSession(row, owner)))
+  const tagged = dedupeSessionsById(rows.map(row => tagPortalProjectTreeSession(row, owner)))
   const current = $portalNonExplicitShelfSessions.get()
 
   if (tagged.length === 0 && !(key in current)) {
@@ -696,17 +706,6 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
-function tagOwnedSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 function dedupeSessionsById(rows: readonly SessionInfo[]): SessionInfo[] {
   const seen = new Set<string>()
   const out: SessionInfo[] = []
@@ -749,6 +748,20 @@ function collectRowIdentityIds(rows: readonly SessionInfo[]): Set<string> {
 function rowSharesIdentity(row: SessionInfo, ids: ReadonlySet<string>): boolean {
   return tombstoneRowIds(row).some(id => Boolean(id) && ids.has(id))
 }
+
+/** Where "Load more" goes on below a kept older tail: at the tail's own cursor. An unpaged list has none, so where it
+ *  ends short of the total, only the fresh page can load the rest. */
+function pagingAfterOlderTail(
+  prev: PortalProjectBackendSessions | undefined,
+  shownCount: number,
+  input: PagedPortalHeadInput
+): Pick<PagedPortalHeadInput, 'hasMore' | 'nextCursor'> {
+  const endsShort = prev?.paged === false && shownCount < input.freshSessionCount
+
+  return endsShort ? input : { hasMore: Boolean(prev?.hasMore), nextCursor: prev?.nextCursor ?? null }
+}
+
+const runningIdsOf = (rows: readonly SessionInfo[]) => rows.filter(row => row.is_running).map(row => row.id)
 
 /** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
  *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
@@ -804,8 +817,7 @@ function mergePagedPortalProjectHead(
       : []
   const keptOlderTail = olderTail.length > 0
   const mergedSessions = keptOlderTail ? dedupeSessionsById([...freshRows, ...olderTail]) : freshRows
-  const hasMore = keptOlderTail ? Boolean(prev?.hasMore) : input.hasMore
-  const nextCursor = keptOlderTail ? (prev?.nextCursor ?? null) : input.nextCursor
+  const { hasMore, nextCursor } = keptOlderTail ? pagingAfterOlderTail(prev, mergedSessions.length, input) : input
   const combinedIds = Array.from(
     new Set([...input.freshSessionIds, ...mergedSessions.map(row => row.id), ...shelfSessions.map(row => row.id)])
   )
@@ -820,6 +832,7 @@ function mergePagedPortalProjectHead(
     loadingMore: input.loadingMore,
     nextCursor,
     paged: true,
+    runningIds: runningIdsOf([...freshRows, ...shelfSessions]),
     sessionCount: Math.max(mergedSessions.length, input.freshSessionCount),
     sessionIds: combinedIds,
     sessions: mergedSessions,
@@ -836,8 +849,12 @@ function buildPagedPortalProjectEntry(
   sessionCount: number,
   removalSnapshot?: SessionTombstoneGenerationSnapshot
 ): PortalProjectBackendSessions {
-  const freshRows = dedupeSessionsById((node.previewSessions ?? []).map(row => tagOwnedSession(row, owner)))
-  const shelfSessions = dedupeSessionsById((node.shelfSessions ?? []).map(row => tagOwnedSession(row, owner)))
+  const freshRows = dedupeSessionsById(
+    (node.previewSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
+  )
+  const shelfSessions = dedupeSessionsById(
+    (node.shelfSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
+  )
 
   return mergePagedPortalProjectHead(prev, {
     freshRows,
@@ -1014,6 +1031,7 @@ export function setPortalProjectSessionsLoaded(
       loadingMore: false,
       nextCursor: null,
       paged: false,
+      runningIds: runningIdsOf(sessions),
       sessionCount,
       sessionIds,
       sessions
@@ -1075,6 +1093,10 @@ export function appendPortalProjectSessionsPage(
       loadingMore: false,
       nextCursor: meta.nextCursor,
       paged: true,
+      runningIds: [
+        ...(prev?.runningIds ?? []).filter(id => !pageRows.some(row => row.id === id)),
+        ...runningIdsOf(pageRows)
+      ],
       sessionCount: Math.max(merged.length, meta.sessionCount),
       sessionIds: combinedIds,
       sessions: merged,
@@ -1750,6 +1772,13 @@ export function deletePortalProject(
 ): void {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
   const projects = entry.projects.filter(project => project.id !== projectId)
+  const pending = $pendingPortalProjectForNewChat.get()
+
+  // An unsent chat must not be sent into the project that is going away.
+  if (pending?.projectId === projectId && agentSidebarKey(pending.owner) === agentSidebarKey(owner)) {
+    clearPendingPortalProjectNewChat(pending.id)
+  }
+
   const sessionProject: Record<string, string> = {}
 
   for (const [sessionId, assignedId] of Object.entries(entry.sessionProject)) {

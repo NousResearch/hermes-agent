@@ -111,7 +111,7 @@ type KanbanMessages = MinuteMessages & {
   // drawer — activity prose
   evtCreated: (where: string, assignee: string) => string
   evtMovedTo: (col: string) => string
-  evtParentReopened: (parent: string) => string
+  evtCardReopened: (card: string) => string
   evtAssignedTo: (assignee: string) => string
   evtUnassigned: string
   evtCommentBy: (author: string) => string
@@ -127,6 +127,39 @@ type KanbanMessages = MinuteMessages & {
   evtScheduled: string
   evtArchived: string
   evtReprioritized: (priority: string) => string
+  evtClaimExtended: string
+  evtNotStartedYet: string
+  evtWorkspaceBusy: (card: string) => string
+  evtProgress: string
+  evtSessionOpened: string
+  evtWorkerReady: string
+  evtSessionEnded: string
+  evtTemporaryWorkspace: string
+  evtUnfinished: string
+  evtCrashed: string
+  evtTimedOut: string
+  evtGaveUp: string
+  evtWaits: string
+  evtWaitsOn: (card: string) => string
+  evtLinked: (card: string) => string
+  evtUnlinked: (card: string) => string
+  evtRunsAgain: (card: string) => string
+  evtAttached: string
+  evtEdited: string
+  evtModelSet: (model: string) => string
+  evtModelCleared: string
+  evtEffortSet: (effort: string) => string
+  evtEffortCleared: string
+  evtReviewRequested: string
+  evtChangesRequested: string
+  evtReviewReopened: string
+  evtBlockLoop: (col: string) => string
+  evtReviewPaused: string
+  evtExitCode: (code: string) => string
+  evtSignal: (signal: string) => string
+  evtTimeLimit: (ran: string, limit: string) => string
+  evtSplitFailed: string
+  evtNoProfile: (name: string) => string
   someone: string
   // drawer — meta + sections
   metaPriority: string
@@ -344,7 +377,7 @@ export const en: KanbanMessages = {
   evtCreated: (where, assignee) =>
     `created${where ? ` in ${where}` : ''}${assignee ? ` · assigned to ${assignee}` : ''}`,
   evtMovedTo: col => `moved to ${col}`,
-  evtParentReopened: parent => `parent ${parent} reopened`,
+  evtCardReopened: card => `${card} reopened`,
   evtAssignedTo: assignee => `assigned to ${assignee}`,
   evtUnassigned: 'unassigned',
   evtCommentBy: author => `comment by ${author}`,
@@ -360,6 +393,39 @@ export const en: KanbanMessages = {
   evtScheduled: 'scheduled for later',
   evtArchived: 'archived',
   evtReprioritized: priority => `priority set to ${priority}`,
+  evtClaimExtended: 'worker still running — given more time',
+  evtNotStartedYet: 'could not start yet',
+  evtWorkspaceBusy: card => `could not start yet — ${card} is using the workspace`,
+  evtProgress: 'progress',
+  evtSessionOpened: 'worker session opened',
+  evtWorkerReady: 'worker ready',
+  evtSessionEnded: 'worker session ended',
+  evtTemporaryWorkspace: 'temporary workspace — deleted when the task completes',
+  evtUnfinished: 'worker stopped without finishing the card',
+  evtCrashed: 'worker crashed',
+  evtTimedOut: 'worker ran out of time',
+  evtGaveUp: 'stopped retrying — needs human input',
+  evtWaits: 'waiting on another card',
+  evtWaitsOn: card => `waiting on ${card}`,
+  evtLinked: card => `now depends on ${card}`,
+  evtUnlinked: card => `no longer depends on ${card}`,
+  evtRunsAgain: card => `${card} was reopened — this card has to run again`,
+  evtAttached: 'file attached',
+  evtEdited: 'details edited',
+  evtModelSet: model => `model set to ${model}`,
+  evtModelCleared: 'model set to the profile default',
+  evtEffortSet: effort => `thinking depth set to ${effort}`,
+  evtEffortCleared: 'thinking depth set to the profile default',
+  evtReviewRequested: 'sent to review',
+  evtChangesRequested: 'changes requested',
+  evtReviewReopened: 'sent back from review',
+  evtBlockLoop: col => `blocked again — moved to ${col}`,
+  evtReviewPaused: 'review paused — a card it depends on was reopened',
+  evtExitCode: code => `exit code ${code}`,
+  evtSignal: signal => `killed by signal ${signal}`,
+  evtTimeLimit: (ran, limit) => `ran ${ran} s, limit ${limit} s`,
+  evtSplitFailed: 'could not be planned automatically',
+  evtNoProfile: name => `not started — no profile named ${name}`,
   someone: 'someone',
   metaPriority: 'Priority',
   metaTenant: 'Tenant',
@@ -621,7 +687,7 @@ const ja: KanbanMessages = {
   introGotIt: '了解',
   evtCreated: (where, assignee) => `作成${where ? `（${where}）` : ''}${assignee ? `・${assignee} に割り当て` : ''}`,
   evtMovedTo: col => `${col} へ移動`,
-  evtParentReopened: parent => `親 ${parent} が再オープン`,
+  evtCardReopened: card => `${card} が再オープン`,
   evtAssignedTo: assignee => `${assignee} に割り当て`,
   evtUnassigned: '割り当て解除',
   evtCommentBy: author => `${author} のコメント`,
@@ -637,6 +703,39 @@ const ja: KanbanMessages = {
   evtScheduled: '後で実行するようスケジュール',
   evtArchived: 'アーカイブ済み',
   evtReprioritized: priority => `優先度を ${priority} に設定`,
+  evtClaimExtended: 'ワーカーは実行中 — 時間を延長',
+  evtNotStartedYet: 'まだ開始できません',
+  evtWorkspaceBusy: card => `まだ開始できません — ${card} がワークスペースを使用中`,
+  evtProgress: '進捗',
+  evtSessionOpened: 'ワーカーのセッションを開始',
+  evtWorkerReady: 'ワーカーの準備完了',
+  evtSessionEnded: 'ワーカーのセッションが終了',
+  evtTemporaryWorkspace: '一時ワークスペース — タスク完了時に削除',
+  evtUnfinished: 'ワーカーがカードを完了せずに停止',
+  evtCrashed: 'ワーカーがクラッシュ',
+  evtTimedOut: 'ワーカーが制限時間を超過',
+  evtGaveUp: '再試行を停止 — 人間の入力が必要',
+  evtWaits: '別のカードを待機中',
+  evtWaitsOn: card => `${card} を待機中`,
+  evtLinked: card => `${card} に依存`,
+  evtUnlinked: card => `${card} への依存を解除`,
+  evtRunsAgain: card => `${card} が再オープン — このカードは再実行が必要`,
+  evtAttached: 'ファイルを添付',
+  evtEdited: '詳細を編集',
+  evtModelSet: model => `モデルを ${model} に設定`,
+  evtModelCleared: 'モデルをプロファイルの既定に設定',
+  evtEffortSet: effort => `思考深度を ${effort} に設定`,
+  evtEffortCleared: '思考深度をプロファイルの既定に設定',
+  evtReviewRequested: 'レビューに送信',
+  evtChangesRequested: '変更をリクエスト',
+  evtReviewReopened: 'レビューから差し戻し',
+  evtBlockLoop: col => `再びブロック — ${col} へ移動`,
+  evtReviewPaused: 'レビューを一時停止 — 依存先のカードが再オープン',
+  evtExitCode: code => `終了コード ${code}`,
+  evtSignal: signal => `シグナル ${signal} で強制終了`,
+  evtTimeLimit: (ran, limit) => `${ran} 秒実行、上限 ${limit} 秒`,
+  evtSplitFailed: '自動で計画できませんでした',
+  evtNoProfile: name => `未開始 — プロファイル ${name} がありません`,
   someone: '誰か',
   metaPriority: '優先度',
   metaTenant: 'テナント',
@@ -894,7 +993,7 @@ const zh: KanbanMessages = {
   introGotIt: '知道了',
   evtCreated: (where, assignee) => `已创建${where ? `（${where}）` : ''}${assignee ? `・分配给 ${assignee}` : ''}`,
   evtMovedTo: col => `移动到 ${col}`,
-  evtParentReopened: parent => `父任务 ${parent} 已重新打开`,
+  evtCardReopened: card => `${card} 已重新打开`,
   evtAssignedTo: assignee => `分配给 ${assignee}`,
   evtUnassigned: '取消分配',
   evtCommentBy: author => `${author} 的评论`,
@@ -910,6 +1009,39 @@ const zh: KanbanMessages = {
   evtScheduled: '已排期稍后运行',
   evtArchived: '已归档',
   evtReprioritized: priority => `优先级设为 ${priority}`,
+  evtClaimExtended: '工作单元仍在运行 — 已延长时间',
+  evtNotStartedYet: '暂时无法启动',
+  evtWorkspaceBusy: card => `暂时无法启动 — ${card} 正在使用工作区`,
+  evtProgress: '进展',
+  evtSessionOpened: '工作单元会话已打开',
+  evtWorkerReady: '工作单元已就绪',
+  evtSessionEnded: '工作单元会话已结束',
+  evtTemporaryWorkspace: '临时工作区 — 任务完成后删除',
+  evtUnfinished: '工作单元未完成卡片便已停止',
+  evtCrashed: '工作单元已崩溃',
+  evtTimedOut: '工作单元已超时',
+  evtGaveUp: '已停止重试 — 需要人工输入',
+  evtWaits: '正在等待另一张卡片',
+  evtWaitsOn: card => `正在等待 ${card}`,
+  evtLinked: card => `现在依赖 ${card}`,
+  evtUnlinked: card => `不再依赖 ${card}`,
+  evtRunsAgain: card => `${card} 已重新打开 — 此卡片需要重新运行`,
+  evtAttached: '已添加附件',
+  evtEdited: '详情已编辑',
+  evtModelSet: model => `模型设为 ${model}`,
+  evtModelCleared: '模型设为配置文件默认值',
+  evtEffortSet: effort => `思考深度设为 ${effort}`,
+  evtEffortCleared: '思考深度设为配置文件默认值',
+  evtReviewRequested: '已提交审查',
+  evtChangesRequested: '已要求修改',
+  evtReviewReopened: '已从审查退回',
+  evtBlockLoop: col => `再次受阻 — 已移动到 ${col}`,
+  evtReviewPaused: '审查已暂停 — 所依赖的卡片已重新打开',
+  evtExitCode: code => `退出代码 ${code}`,
+  evtSignal: signal => `被信号 ${signal} 终止`,
+  evtTimeLimit: (ran, limit) => `已运行 ${ran} 秒，上限 ${limit} 秒`,
+  evtSplitFailed: '无法自动规划',
+  evtNoProfile: name => `未启动 — 没有名为 ${name} 的配置文件`,
   someone: '某人',
   metaPriority: '优先级',
   metaTenant: '租户',
@@ -1165,7 +1297,7 @@ const zhHant: KanbanMessages = {
   introGotIt: '知道了',
   evtCreated: (where, assignee) => `已建立${where ? `（${where}）` : ''}${assignee ? `・指派給 ${assignee}` : ''}`,
   evtMovedTo: col => `移至 ${col}`,
-  evtParentReopened: parent => `父任務 ${parent} 已重新開啟`,
+  evtCardReopened: card => `${card} 已重新開啟`,
   evtAssignedTo: assignee => `指派給 ${assignee}`,
   evtUnassigned: '取消指派',
   evtCommentBy: author => `${author} 的留言`,
@@ -1181,6 +1313,39 @@ const zhHant: KanbanMessages = {
   evtScheduled: '已排程稍後執行',
   evtArchived: '已封存',
   evtReprioritized: priority => `優先順序設為 ${priority}`,
+  evtClaimExtended: '工作單元仍在執行 — 已延長時間',
+  evtNotStartedYet: '暫時無法啟動',
+  evtWorkspaceBusy: card => `暫時無法啟動 — ${card} 正在使用工作區`,
+  evtProgress: '進展',
+  evtSessionOpened: '工作單元工作階段已開啟',
+  evtWorkerReady: '工作單元已就緒',
+  evtSessionEnded: '工作單元工作階段已結束',
+  evtTemporaryWorkspace: '暫存工作區 — 任務完成後刪除',
+  evtUnfinished: '工作單元未完成卡片便已停止',
+  evtCrashed: '工作單元已當機',
+  evtTimedOut: '工作單元已逾時',
+  evtGaveUp: '已停止重試 — 需要人工輸入',
+  evtWaits: '正在等待另一張卡片',
+  evtWaitsOn: card => `正在等待 ${card}`,
+  evtLinked: card => `現在相依於 ${card}`,
+  evtUnlinked: card => `不再相依於 ${card}`,
+  evtRunsAgain: card => `${card} 已重新開啟 — 此卡片需要重新執行`,
+  evtAttached: '已新增附件',
+  evtEdited: '詳細資料已編輯',
+  evtModelSet: model => `模型設為 ${model}`,
+  evtModelCleared: '模型設為設定檔預設值',
+  evtEffortSet: effort => `思考深度設為 ${effort}`,
+  evtEffortCleared: '思考深度設為設定檔預設值',
+  evtReviewRequested: '已提交審查',
+  evtChangesRequested: '已要求修改',
+  evtReviewReopened: '已從審查退回',
+  evtBlockLoop: col => `再次受阻 — 已移至 ${col}`,
+  evtReviewPaused: '審查已暫停 — 所相依的卡片已重新開啟',
+  evtExitCode: code => `結束代碼 ${code}`,
+  evtSignal: signal => `被訊號 ${signal} 終止`,
+  evtTimeLimit: (ran, limit) => `已執行 ${ran} 秒，上限 ${limit} 秒`,
+  evtSplitFailed: '無法自動規劃',
+  evtNoProfile: name => `未啟動 — 沒有名為 ${name} 的設定檔`,
   someone: '某人',
   metaPriority: '優先順序',
   metaTenant: '租戶',

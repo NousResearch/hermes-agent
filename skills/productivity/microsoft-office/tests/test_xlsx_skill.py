@@ -208,6 +208,46 @@ def test_csv_roundtrip_nonascii(tmp_path):
     assert latin.read_bytes().startswith(b"\xef\xbb\xbf")
 
 
+@pytest.mark.parametrize("flags", [(), ("--no-infer",)])
+def test_csv_cells_starting_with_equals_stay_text(tmp_path, flags):
+    src = tmp_path / "in.csv"
+    src.write_text('=total,b\n=1+1,"=HYPERLINK(""http://x.invalid"",""y"")"\n',
+                   encoding="utf-8")
+    xlsx = tmp_path / "out.xlsx"
+    run("csv_to_xlsx.py", src, xlsx, *flags)
+    ws = load_workbook(xlsx).active
+    for ref, text in (("A1", "=total"), ("A2", "=1+1"),
+                      ("B2", '=HYPERLINK("http://x.invalid","y")')):
+        assert (ws[ref].data_type, ws[ref].value) == ("s", text)
+
+
+def test_text_starting_with_equals_survives_the_other_scripts(tmp_path):
+    src = tmp_path / "in.csv"
+    src.write_text("name,ref\nx,=A5\ny,=B1\n", encoding="utf-8")
+    book = tmp_path / "book.xlsx"
+    run("csv_to_xlsx.py", src, book)
+    run("xlsx_edit.py", book, "--set", "C2==A5")
+
+    def cells(path, *refs):
+        ws = load_workbook(path).active
+        return [(ws[ref].data_type, ws[ref].value) for ref in refs]
+
+    # Only the real formula is listed.
+    listed = json.loads(run("xlsx_read.py", book, "--formulas").stdout)["formulas"]
+    assert [f["cell"] for f in listed] == ["C2"]
+
+    # A row insert shifts the reference in the formula, not the one in the text.
+    moved = tmp_path / "moved.xlsx"
+    run("xlsx_restructure.py", book, "--insert-rows", "2:1", "--out", moved)
+    assert cells(moved, "B3", "B4", "C3") == [("s", "=A5"), ("s", "=B1"), ("f", "=A6")]
+
+    # A link without display text keeps the cell's text; an empty cell shows the URL.
+    linked = tmp_path / "linked.xlsx"
+    url = "https://example.com/a"
+    run("xlsx_edit.py", moved, "--hyperlink", f"B3={url}", "--hyperlink", f"D1={url}", "--out", linked)
+    assert cells(linked, "B3", "D1") == [("s", "=A5"), ("s", url)]
+
+
 def test_edit_existing(workbook, tmp_path):
     edited = tmp_path / "edited.xlsx"
     proc = run("xlsx_edit.py", workbook, "--sheet", "Notes",

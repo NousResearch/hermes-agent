@@ -32,7 +32,8 @@ from hermes_constants import mkdir_under_hermes_home
 from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
 from persistence.sqlite._state.common import (
-    escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
+    escape_like as _escape_like, key_prefix_ranges_casefold, register_sql_functions,
+    stat_db_file_identity as _stat_db_file_identity,
 )
 from persistence.sqlite._state.holders import read_only_db_uri
 from persistence.sqlite._state.health import (
@@ -532,6 +533,7 @@ class StoreHolder:
             check_same_thread=False, timeout=1.0, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        register_sql_functions(conn)
         if _stat_db_file_identity(self.db_path) != identity:
             raise StateDbReplacedError(f"{self.db_path} is not the file that was checked")
         if _meta_row(conn, FTS_STALE_KEY) is not None:
@@ -563,7 +565,7 @@ class StoreHolder:
                 self._conn = conn = self._connect_read_only(timeout=self._read_busy_timeout_s)
                 try:
                     apply_database_pragmas(conn, db_label="state.db")
-                    if self._check_drift and (drift := declared_schema_drift(conn, self.db_path.parent)):
+                    if self._check_drift and (drift := declared_schema_drift(conn)):
                         raise DeclarativeDrift(drift)
                     cursor = conn.cursor()
                     self._fts_enabled = _fts_table_probe(self, cursor, "messages_fts") is True
@@ -596,6 +598,7 @@ class StoreHolder:
             check_same_thread=False, timeout=timeout, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        register_sql_functions(conn)
         return conn
 
     def _handle_quarantine_if_invalid(self, already_locked: bool = False) -> None:
@@ -629,6 +632,7 @@ class StoreHolder:
         )
         try:
             conn.row_factory = sqlite3.Row
+            register_sql_functions(conn)
             mode = apply_wal_with_fallback(conn, db_label="state.db")
             # "wal" is also the *assumed* mode when the on-disk probe was blocked by a concurrent opener
             # (#86515): the lock-free mode=ro read pool needs a confirmed WAL header, so confirm it here.
@@ -1698,7 +1702,8 @@ class StoreHolder:
         found = {row[0]: row[1] for row in rows}
         return tuple(found.get(key) for key in keys)
 
-    def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:
+    def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None,
+                 patience_s: Optional[float] = None) -> None:
         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
         transaction — nesting BEGIN IMMEDIATE would deadlock)."""
         sql = (
@@ -1708,7 +1713,7 @@ class StoreHolder:
         if cursor is not None:
             cursor.execute(sql, (key, value))
         else:
-            self._write_sql(sql, (key, value))
+            self._write_sql(sql, (key, value), patience_s=patience_s)
 
     def replace_meta(self, key: str, expected: str, value: str) -> bool:
         """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""

@@ -15,6 +15,9 @@ processes that must agree do not share memory: ``hermes serve`` (viewer bridge),
 gateway, a CLI turn and isolated workers all drive the same display. Every read goes to the file;
 the in-process Condition only wakes local waiters early. ``epoch`` increments on every transition so
 an action admitted under one lease can tell that control changed underneath it.
+
+A takeover records the ``screen`` it was made on. The file outlives that screen (a host reboot, a crash), so
+starting a new one drops a takeover proven to belong to the old one (:func:`screen_replaced`); any other is kept.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 AGENT = "agent"
 HUMAN = "human"
+SANDBOX = "sandbox:"  # how the name of a screen inside a terminal sandbox starts
 
 
 class HumanHasControl(RuntimeError):
@@ -52,6 +56,7 @@ class Lease:
     since: float = field(default_factory=time.time)
     reason: str = ""
     epoch: int = 0
+    screen: Optional[str] = None  # runtime.screen_instance() at the takeover; None = not known
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -63,6 +68,7 @@ def public_view(lease: Lease) -> dict[str, object]:
     so it is replaced by a short hash the holder can match against its own id to know it is in control."""
     import hashlib
     d = lease.as_dict()
+    del d["screen"]  # names a process or container of this host, and no client uses it
     d["viewer_id"] = None
     d["viewer_hash"] = hashlib.sha256(lease.viewer_id.encode()).hexdigest()[:12] if lease.viewer_id else None
     return d
@@ -181,22 +187,28 @@ def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool]) -> 
             return lease
         lease.epoch += 1
         _write(path, lease)
-    with _lock:
-        _lock.notify_all()
-    _notify(key, lease)
+    _announce(key, lease)
     return lease
 
 
-def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = "") -> Lease:
+def _announce(key: str, lease: Lease) -> None:
+    with _lock:
+        _lock.notify_all()
+    _notify(key, lease)
+
+
+def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = "",
+            screen: Optional[str] = None) -> Lease:
     """Human ``viewer_id`` takes control. Last writer wins: a second viewer evicts the first, and the
-    RFB bridge closes the evicted socket so its UI drops to view-only."""
+    RFB bridge closes the evicted socket so its UI drops to view-only. ``screen`` names the running screen
+    (``runtime.screen_instance()``), None when there is none or it cannot be told."""
     def _m(lease: Lease) -> bool:
-        if lease.holder == HUMAN and lease.viewer_id == viewer_id:
+        if lease.holder == HUMAN and lease.viewer_id == viewer_id and screen in (None, lease.screen):
             return False  # already theirs: no epoch bump, `since` and the reason on screen stay put
         # The agent's ask ("please log in to X") stays as the takeover reason: the human needs it
         # on screen WHILE they act, not only before they clicked Take over.
         lease.holder, lease.viewer_id, lease.since = HUMAN, viewer_id, time.time()
-        lease.reason = reason or ""
+        lease.reason, lease.screen = reason or "", screen
         return True
     return _transition(profile_key, _m)
 
@@ -227,8 +239,33 @@ def release(viewer_id: Optional[str] = None, *, profile_key: Optional[str] = Non
             # agent action (a double-clicked Hand back, a stray CLI stop) look overtaken and get voided.
             return False
         lease.holder, lease.viewer_id, lease.since, lease.reason = AGENT, None, time.time(), ""
+        lease.screen = None
         return True
     return _transition(profile_key, _m)
+
+
+def screen_replaced(gone: Optional[str], *, booted: Optional[float] = None) -> Lease:
+    """A new screen of this profile is about to start. ``gone`` names the earlier screen proven to have ended,
+    ``booted`` is when the only machine that can have hosted one started; None = not known. A human's lease goes
+    back to the agent only when it was taken on that screen or before that boot. Any other stays, for the person
+    to hand back or take over again: not seeing their screen from here does not prove that it ended.
+    The agent's own lease gets a fresh ``since`` and keeps its epoch: the action whose tool call is starting
+    this screen was admitted under it, and a new epoch would refuse that action as overtaken."""
+    key, path = hermes_home_key(), _path(None)
+    with _locked(path):
+        lease = _read(path)
+        dropped = lease.holder == HUMAN
+        elsewhere = str(lease.screen or "").startswith(SANDBOX)  # not on this machine: its boot says nothing
+        older = (booted is not None and not elsewhere and isinstance(lease.since, (int, float))
+                 and lease.since < booted)
+        if dropped and not older and (gone is None or lease.screen != gone):
+            return lease
+        lease = Lease(epoch=lease.epoch + int(dropped))
+        _write(path, lease)
+    if dropped:
+        logger.info("bot-desktop lease: the screen a human controlled is gone; the new one starts with the agent")
+        _announce(key, lease)
+    return lease
 
 
 def human_holds(profile_key: Optional[str] = None) -> bool:

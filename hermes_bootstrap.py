@@ -769,18 +769,52 @@ class RelaunchExit(SystemExit):
     relaunched = True
 
 
-from pm.environments import activate_dependencies, install_state_permission_message
+from pm.environments import activate_dependencies, install_key, install_state_permission_message
 from hermes_cli._early_recovery import recover_if_needed
 
 from hermes_cli._parser import command_argv
+
+
+def _dependency_home_behind_sudo() -> Path | None:
+    """The home whose dependencies a root process started by another account's ``sudo`` runs on.
+
+    sudo drops ``HERMES_HOME`` and sets ``HOME=/root``, where nothing is installed for this checkout,
+    so ``sudo hermes gateway ...`` died before it reached its command (#170320). The interpreter still
+    tells: launchers run ``<home>/tools/<python>``. That home wins over an environment root built for
+    itself, which no update of this install refreshes. ``None`` for a home the caller named.
+    """
+    from hermes_constants import _get_platform_default_hermes_home, get_default_hermes_root, sudo_invoker_default_home
+
+    own = get_default_hermes_root()
+    if sudo_invoker_default_home() is None or own != _get_platform_default_hermes_home():
+        return None
+    facts = Path("installs", install_key(_root), "facts.json")
+    return next((store.parent for store in Path(sys.executable).parents
+                 if store.name == "tools" and store.parent != own and (store.parent / facts).is_file()), None)
+
+
+def _activate_borrowed_dependencies(home: Path) -> None:
+    """Load *home*'s committed dependencies and nothing else of it: this process keeps its own home, so
+    root writes no config, plugins or logs into the user's. Syncs and repairs stay the owner's too, and
+    so does the bytecode cache: the owner cannot delete a tree holding root's ``__pycache__``."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    token = set_hermes_home_override(home)  # health: allow HX016 -- runs before agent.* can be imported; reset below
+    sys.dont_write_bytecode = True
+    try:
+        activate_dependencies(_root, borrowed=True)
+    finally:
+        reset_hermes_home_override(token)
+
 
 # Repair needs only stdlib. Do not activate the damaged tree to reach it.
 _pm_repair = command_argv(sys.argv[1:])[:2] == ["pm", "repair"]
 if not _pm_repair:
     from hermes_cli.venv_sync import prepare_launch, relaunch_command
 
+    _borrowed_home = _dependency_home_behind_sudo()
     try:
-        _launch_python = prepare_launch(_root, sys.argv[1:])
+        _launch_python = prepare_launch(_root, sys.argv[1:]) if _borrowed_home is None else None
         if _launch_python is not None:
             _main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
             _command = relaunch_command(
@@ -805,8 +839,11 @@ if not _pm_repair:
               "running with the previous dependencies — run `hermes update` to finish it",
               file=sys.stderr)
     try:
-        recover_if_needed(_root)
-        activate_dependencies(_root)
+        if _borrowed_home is not None:
+            _activate_borrowed_dependencies(_borrowed_home)
+        else:
+            recover_if_needed(_root)
+            activate_dependencies(_root)
     except (RuntimeError, OSError) as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):
             print(f"hermes: {message}", file=sys.stderr)

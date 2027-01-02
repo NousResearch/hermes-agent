@@ -87,6 +87,9 @@ class _StubAgent:
         self.persisted_messages = [dict(m) for m in messages]
 
     # --- harmless no-ops ------------------------------------------------
+    def _fire_turn_finishing(self):
+        pass
+
     def _emit_status(self, *a, **k):
         pass
 

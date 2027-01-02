@@ -185,6 +185,7 @@ describe('guardLinuxAppImageLaunch', () => {
     expect(fs.readFileSync(installedAppImage, 'utf8')).toBe('new-binary-0.25.0')
     expect(fs.existsSync(appImagePath)).toBe(false)
     expect(relaunched).toEqual([installedAppImage])
+    expect(fs.readFileSync(installedAppImage.replace(/\.AppImage$/, '-previous.AppImage'), 'utf8')).toBe('old-binary-0.24.0')
   })
 
   describe('after an in-app update', () => {
@@ -281,7 +282,7 @@ describe('guardLinuxAppImageLaunch', () => {
     })
   })
 
-  it('removes a superseded versioned AppImage file after verifying the new payload without relaunching primary launch', async () => {
+  it('sets a superseded versioned AppImage file aside after verifying the new payload, without relaunching primary launch', async () => {
     const { deps, homeDir, appImagePath } = makeDeps()
     const oldVersioned = path.join(homeDir, 'Downloads', 'HermesBundled-0.24.0-linux-x86_64.AppImage')
 
@@ -314,7 +315,9 @@ describe('guardLinuxAppImageLaunch', () => {
       reason: 'upgraded'
     })
 
+    const kept = path.join(homeDir, 'Downloads', 'HermesBundled-0.24.0-linux-x86_64-previous.AppImage')
     expect(fs.existsSync(oldVersioned)).toBe(false)
+    expect(fs.readFileSync(kept, 'utf8')).toBe('old-binary-0.24.0')
     expect(fs.readFileSync(appImagePath, 'utf8')).toBe('new-binary-0.25.0')
     expect(refreshCli).toHaveBeenCalledWith(newPayloadRoot)
     expect(refreshSvc).toHaveBeenCalledWith(newPayloadRoot, null)

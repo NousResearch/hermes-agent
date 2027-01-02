@@ -1,0 +1,136 @@
+{
+ "_about": "groups.capabilities as Hermes 1.1.1 (fcb3a39b418) answers it, before saved-machine room links: on a default install, and with an API server and gateway.room_link_url set. Recorded; do not edit to match newer code.",
+ "default_install": {
+  "protocol_version": 2,
+  "driver": true,
+  "persistent_process": true,
+  "authority_gateway_id": "install:7c036ae784804066a0c3545da80cd0e5",
+  "room_link": {
+   "enabled": false,
+   "reason": "api_server_required"
+  },
+  "features": [
+   "room_identity",
+   "monotonic_log",
+   "replayable_disband",
+   "peer_renewal_horizon"
+  ],
+  "methods": [
+   "groups.capabilities",
+   "groups.list",
+   "groups.list_all",
+   "groups.state",
+   "groups.log",
+   "groups.create",
+   "groups.rename",
+   "groups.members.update",
+   "groups.context",
+   "groups.disband",
+   "groups.send",
+   "groups.attachment.upload",
+   "groups.attachment.download",
+   "groups.stop",
+   "groups.continue",
+   "groups.retry",
+   "groups.discard",
+   "groups.approve",
+   "groups.peer.register",
+   "groups.peer.invite",
+   "groups.peer.revoke"
+  ],
+  "max_log_limit": 500,
+  "seatable_profiles": [
+   "default"
+  ]
+ },
+ "with_an_address": {
+  "protocol_version": 2,
+  "driver": true,
+  "persistent_process": true,
+  "authority_gateway_id": "install:ea2c82dd3c924d9d9fc48d01f2e1ff7d",
+  "room_link": {
+   "enabled": true,
+   "profile": "default",
+   "catalog": {
+    "installation_id": "install:ea2c82dd3c924d9d9fc48d01f2e1ff7d",
+    "protocol_versions": [
+     2
+    ],
+    "link_modes": [
+     "direct"
+    ],
+    "persistent_process": true,
+    "text": true,
+    "attachments": false,
+    "execution_policy": {
+     "version": 1,
+     "target_profile": "default",
+     "enabled_toolsets": [
+      "bot_room",
+      "browser",
+      "code_execution",
+      "connections",
+      "cronjob",
+      "delegation",
+      "file",
+      "image_gen",
+      "memory",
+      "session_search",
+      "skills",
+      "terminal",
+      "todo",
+      "vision",
+      "web"
+     ],
+     "approval_mode": "manual",
+     "max_iterations": 9007199254740991,
+     "policy_digest": "788febe7936c56fb17ce5b6b8d937156784ce44312c3fcb0e55c9a64a3cdf691"
+    },
+    "endpoint": {
+     "available": true,
+     "url": "http://127.0.0.1:26177",
+     "transport_security": "loopback"
+    },
+    "catalog_digest": "b0bd644a39fd843af3c415e8f1a40aa936f24aa37b4ab312672d18f7d6a63350"
+   },
+   "endpoint": {
+    "available": true,
+    "url": "http://127.0.0.1:26177",
+    "transport_security": "loopback"
+   }
+  },
+  "features": [
+   "room_identity",
+   "monotonic_log",
+   "replayable_disband",
+   "peer_renewal_horizon"
+  ],
+  "methods": [
+   "groups.capabilities",
+   "groups.list",
+   "groups.list_all",
+   "groups.state",
+   "groups.log",
+   "groups.create",
+   "groups.rename",
+   "groups.members.update",
+   "groups.context",
+   "groups.disband",
+   "groups.send",
+   "groups.attachment.upload",
+   "groups.attachment.download",
+   "groups.stop",
+   "groups.continue",
+   "groups.retry",
+   "groups.discard",
+   "groups.approve",
+   "groups.peer.register",
+   "groups.peer.invite",
+   "groups.peer.revoke"
+  ],
+  "max_log_limit": 500,
+  "seatable_profiles": [
+   "default"
+  ]
+ }
+}

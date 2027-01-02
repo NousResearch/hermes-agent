@@ -422,8 +422,9 @@ def refresh_catalogs() -> bool:
     """The explicit refresh behind ``/model --refresh``, ``hermes model --refresh`` and ``model.options
     {refresh: true}``: drop every cached provider list and fetch backoff, then revalidate the manifest
     now (a 304 still counts as fresh). Blocking."""
-    from hermes_cli.models import clear_provider_models_cache
+    from hermes_cli.models import _probe_neg_cache, clear_provider_models_cache
     clear_provider_models_cache()
+    _probe_neg_cache.clear()  # also ask servers again that timed out a moment ago
     return bool(get_catalog(force_refresh=True))
 
 

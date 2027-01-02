@@ -192,6 +192,20 @@ describe('avatar asset sync fires only on a real change', () => {
     expect(calls.filter(call => call.method === 'profiles.configure')).toHaveLength(4)
   })
 
+  // #169254: a photo uploaded in agent settings, before this window has read its bytes.
+  it('clears a stored photo this window never loaded', async () => {
+    const calls = recordRequests()
+    $botMeta.set({ ops: { imageKind: 'photo' } })
+
+    await saveBotMeta('ops', { image: null, imageKind: 'shape', shape: 'orb:5' })
+    await saveBotMeta({ has_avatar: true, name: 'beta' } as RosterRow, { image: null, imageKind: 'shape' })
+
+    expect(calls.filter(call => call.method === 'profiles.set_asset').map(call => call.params)).toEqual([
+      { asset: 'avatar', clear: true, name: 'ops' },
+      { asset: 'avatar', clear: true, name: 'beta' }
+    ])
+  })
+
   it('still pushes the copied avatar when a bot is duplicated', async () => {
     const calls = recordRequests()
     const png = 'data:image/png;base64,BBBB'

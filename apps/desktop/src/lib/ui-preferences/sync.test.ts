@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
 import { persistentAtom } from '../persisted'
 import { writeKey } from '../storage'
 
-import { startUiPreferencesSync, type UiPreferencesBridge, type UiPreferencesSnapshot } from './sync'
+import {
+  captureOwnPreferences,
+  startUiPreferencesSync,
+  type UiPreferencesBridge,
+  type UiPreferencesSnapshot
+} from './sync'
 
 // A bridge over an in-memory document with the store's semantics: per-key
 // merge, null deletes, `seed` only adds the keys the store lacks.
@@ -13,7 +19,7 @@ function memoryStore(initial: null | Record<string, string>) {
     ? { exists: true, generation: 'g1', revision: 1, values: { ...initial } }
     : null
 
-  const writes: { seed?: boolean; values: Record<string, null | string> }[] = []
+  const writes: { fillFields?: Record<string, string[]>; seed?: boolean; values: Record<string, null | string> }[] = []
   const listeners = new Set<(snapshot: UiPreferencesSnapshot) => void>()
   const snapshot = (): UiPreferencesSnapshot => doc ?? { exists: false, revision: 0, values: {} }
 
@@ -60,6 +66,8 @@ const MODE = 'hermes-desktop-mode-v1'
 const DRAFT = 'hermes.desktop.composerQueue.v1'
 const EDGE_HOVER = 'hermes.desktop.edgeHoverReveal.v1'
 const COMPOSER_AUTOPREDICT = 'hermes.desktop.composerAutopredict.v1'
+const PLUGIN_DECISIONS = 'hermes.desktop.pluginDecisions.v2'
+const BUNDLED_DECISIONS = 'hermes.desktop.bundledPluginDecisions.v1'
 
 describe('machine UI preferences sync', () => {
   let stop: () => void = () => undefined
@@ -165,6 +173,168 @@ describe('machine UI preferences sync', () => {
     await vi.runAllTimersAsync()
     expect($composerAutopredict.get()).toBe(true)
     expect(window.localStorage.getItem(COMPOSER_AUTOPREDICT)).toBe('true')
+  })
+
+  it('imports a bundled switch adopted after boot had captured this origin’s keys', async () => {
+    // Upgrade: the pre-shared-map choice is local, and boot captured own keys before the app.
+    window.localStorage.setItem(PLUGIN_DECISIONS, JSON.stringify({ kanban: true }))
+    captureOwnPreferences()
+
+    const plugins = await import('@/contrib/plugins-store')
+
+    // This file shares module state (isolate: false): start from a known map.
+    plugins.$pluginDecisions.set({ kanban: true })
+    plugins.$bundledPluginDecisions.set({})
+    plugins.seedBundledDecisions(['kanban'])
+
+    const store = memoryStore(null)
+
+    // main.tsx's boot wiring: the migration is published once the store has answered.
+    stop = startUiPreferencesSync(store.bridge, { onSynced: plugins.recordBundledDecisions })
+
+    try {
+      await vi.runAllTimersAsync()
+
+      expect(store.snapshot().values[BUNDLED_DECISIONS]).toBe(JSON.stringify({ kanban: true }))
+    } finally {
+      // Stop first: resetting the shared map under a running sync would leave it pending here.
+      stop()
+      stop = () => undefined
+      plugins.$pluginDecisions.set({})
+      plugins.$bundledPluginDecisions.set({})
+    }
+  })
+
+  it('keeps a migration fill-only when a newer edit was queued while it was in flight', async () => {
+    const doc: Record<string, string> = { [BUNDLED_DECISIONS]: '{}' }
+    let revision = 1
+    let writes = 0
+    const gate: { release?: () => void } = {}
+
+    const bridge: UiPreferencesBridge = {
+      read: async () => ({ exists: true, generation: 'g1', revision, values: { ...doc } }),
+      write: async payload => {
+        writes += 1
+
+        if (writes === 1) {
+          // The migration's batch is in flight while the two writes below land.
+          await new Promise<void>(resolve => {
+            gate.release = resolve
+          })
+        }
+
+        for (const [key, value] of Object.entries(payload.values)) {
+          if (value === null) {
+            delete doc[key]
+          } else {
+            // The real store's rule: rebase, keeping the entries the write only fills.
+            doc[key] = rebaseWrite(
+              payload.bases?.[key] ?? null,
+              doc[key] ?? null,
+              value,
+              new Set(payload.fillFields?.[key] ?? [])
+            ) ?? value
+          }
+        }
+
+        revision += 1
+
+        return { exists: true, generation: 'g1', revision, values: { ...doc } }
+      }
+    }
+
+    stop = startUiPreferencesSync(bridge)
+    await vi.runAllTimersAsync()
+
+    writeKey(BUNDLED_DECISIONS, JSON.stringify({ kanban: true, radio: true }), { fillFields: ['kanban', 'radio'] })
+    await vi.advanceTimersByTimeAsync(200)
+
+    // A peer turns Kanban off, and the user turns Radio off, while the batch is in flight.
+    doc[BUNDLED_DECISIONS] = JSON.stringify({ kanban: false })
+    writeKey(BUNDLED_DECISIONS, JSON.stringify({ kanban: true, radio: false }))
+
+    gate.release?.()
+    await vi.runAllTimersAsync()
+
+    // Kanban kept its fill-only mark, so the peer's off stands; Radio carries this window's edit.
+    expect(JSON.parse(doc[BUNDLED_DECISIONS])).toEqual({ kanban: false, radio: false })
+  })
+
+  it('adopts a closed tab’s queued migration with its fill-only entries', async () => {
+    const migrated = JSON.stringify({ kanban: true, radio: false })
+    const store = memoryStore({ [BUNDLED_DECISIONS]: JSON.stringify({ kanban: true }) })
+
+    window.localStorage.setItem(BUNDLED_DECISIONS, JSON.stringify({ kanban: true }))
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    // This tab turns Radio off; its own edit is not fill-only, and it is still queued.
+    writeKey(BUNDLED_DECISIONS, migrated)
+    await vi.advanceTimersByTimeAsync(50)
+
+    // A tab that closed had queued the Kanban migration for the same record.
+    const orphan = `${'hermes:ui-preferences:outbox:'}gone`
+    window.localStorage.setItem(
+      orphan,
+      JSON.stringify({
+        bases: { [BUNDLED_DECISIONS]: JSON.stringify({ kanban: true }) },
+        beat: Date.now(),
+        closed: true,
+        fillFields: { [BUNDLED_DECISIONS]: ['kanban'] },
+        values: { [BUNDLED_DECISIONS]: migrated }
+      })
+    )
+    window.dispatchEvent(new StorageEvent('storage', { key: orphan, newValue: window.localStorage.getItem(orphan) }))
+    await vi.runAllTimersAsync()
+
+    // The hand-off keeps Kanban fill-only instead of turning it into an edit.
+    expect(store.writes.at(-1)?.fillFields).toEqual({ [BUNDLED_DECISIONS]: ['kanban'] })
+  })
+
+  it('lets a closed tab’s newer choice beat this tab’s queued reset', async () => {
+    const store = memoryStore({ [BUNDLED_DECISIONS]: JSON.stringify({ kanban: true }) })
+
+    window.localStorage.setItem(BUNDLED_DECISIONS, JSON.stringify({ kanban: true }))
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    // This tab reset Kanban back to the default and the change is still queued.
+    writeKey(BUNDLED_DECISIONS, null)
+    await vi.advanceTimersByTimeAsync(50)
+
+    // A tab that closed since saved a newer choice for the same record.
+    const chose = JSON.stringify({ kanban: false })
+
+    window.localStorage.setItem(BUNDLED_DECISIONS, chose)
+
+    const orphan = `${'hermes:ui-preferences:outbox:'}chose`
+    window.localStorage.setItem(
+      orphan,
+      JSON.stringify({
+        bases: { [BUNDLED_DECISIONS]: JSON.stringify({ kanban: true }) },
+        beat: Date.now(),
+        closed: true,
+        values: { [BUNDLED_DECISIONS]: chose }
+      })
+    )
+    window.dispatchEvent(new StorageEvent('storage', { key: orphan, newValue: window.localStorage.getItem(orphan) }))
+    await vi.runAllTimersAsync()
+
+    // The newer choice stands; this tab's older reset does not erase it.
+    expect(store.writes.at(-1)?.values[BUNDLED_DECISIONS]).toBe(chose)
+  })
+
+  it('sends a migration’s record write as fill-if-absent', async () => {
+    const store = memoryStore({ [BUNDLED_DECISIONS]: JSON.stringify({}) })
+
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    writeKey(BUNDLED_DECISIONS, JSON.stringify({ kanban: true }), { fillFields: ['kanban'] })
+    await vi.runAllTimersAsync()
+
+    // The store fills only the entries it still lacks, so a peer's answer in the gap survives.
+    expect(store.writes.at(-1)?.fillFields).toEqual({ [BUNDLED_DECISIONS]: ['kanban'] })
   })
 
   it('keeps a change made right before a reload and writes it on the next load', async () => {

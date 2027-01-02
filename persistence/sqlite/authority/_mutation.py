@@ -310,7 +310,10 @@ def _mark_voice_chat(conn, session_id):
 
 def _title_voice_chat(holder, conn, session_id, title):
     """A voice-only chat's name at ``derived`` authority, through the same title rules as a rename: a later
-    turn's auto-title still replaces it, and a name another chat holds takes the lineage's next ``#N``."""
+    turn's auto-title still replaces it, and a name another chat holds takes the lineage's next ``#N``. A chat
+    that already has a name keeps it."""
+    if (conn.execute('SELECT title FROM sessions WHERE id=?', (session_id,)).fetchone() or (None,))[0]:
+        return []
     from ..conversation._store.titles import _set_session_title_in_transaction
     try:
         return _set_session_title_in_transaction(holder, conn, session_id, title, source=TITLE_SOURCE_DERIVED)

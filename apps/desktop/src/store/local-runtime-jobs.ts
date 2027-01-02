@@ -80,8 +80,20 @@ export function assertLocalModelsOwnerLive(owner: LocalModelsOwner): void {
   }
 }
 
+// Owners whose Local Models page is open: an agent's page shows an owner the window itself is not on.
+const shownOwners: string[] = []
+
+export function showLocalModelsOwner(owner: LocalModelsOwner): () => void {
+  const key = JSON.stringify(localModelsKey(owner))
+  shownOwners.push(key)
+
+  return () => void shownOwners.splice(shownOwners.indexOf(key), 1)
+}
+
 export function isCurrentLocalModelsOwner(owner: LocalModelsOwner): boolean {
-  return JSON.stringify(localModelsKey(owner)) === JSON.stringify(localModelsKey(localModelsOwner()))
+  const key = JSON.stringify(localModelsKey(owner))
+
+  return shownOwners.includes(key) || key === JSON.stringify(localModelsKey(localModelsOwner()))
 }
 
 export function localModelsNotificationTitle(owner: LocalModelsOwner): string {

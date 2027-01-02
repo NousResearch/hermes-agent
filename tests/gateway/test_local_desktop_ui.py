@@ -24,6 +24,7 @@ _ANSWERS = {
     "theme.apply": {"value": json.dumps({"applied": {"accent": "violet"}})},
     "theme.pick": {"picked": {"accent": "violet"}},
     "setup_beat": {"choice": "next"},
+    "preview.tab": {"value": "claimed"},
 }
 
 
@@ -33,11 +34,19 @@ class _Fanout:
     def __init__(self, requests, silent):
         self.requests, self.silent = requests, silent
 
+    # The window shows another chat: it declines whatever is asked of a chat's own window.
+    elsewhere = False
+    viewer = object()
+
     def transports(self):
-        return [object()]
+        return [self.viewer]
 
     def write(self, frame, **_kw):
         self.requests.append(frame)
+        if self.elsewhere:
+            session_server_requests.resolve(
+                {"id": frame["id"], "error": {"code": 4404, "message": "not shown"}}, transport=self.viewer)
+            return True
         if frame.get("method") in _ANSWERS and frame["method"] not in self.silent:
             session_server_requests.resolve({"id": frame["id"], "result": _ANSWERS[frame["method"]]})
         return True
@@ -70,7 +79,7 @@ def window(monkeypatch):
     agent = SimpleNamespace(_interrupt_requested=False)
     tokens = set_session_vars(session_id="phys")
     yield SimpleNamespace(turn=turn, agent=agent, published=published, streamed=streamed,
-                          requests=requests, silent=silent)
+                          requests=requests, silent=silent, viewer=stream.fanout)
     clear_session_vars(tokens)
 
 
@@ -96,10 +105,48 @@ def test_gui_reads_are_server_requests_to_the_session_viewers(window):
     assert terminal["params"] == {"session_id": "canon", "start": 0, "count": 2}
 
 
+def test_the_agent_hears_that_its_chat_is_not_on_screen(window):
+    window.viewer.elsewhere = True
+    local_viewer_events.wire(window.turn, window.agent)
+    for told in (_emit("preview.open", {"url": "https://example.com"}), _emit("preview.close", {"url": ""}),
+                 window.agent.drive_preview_callback({"action": "elements"}), window.agent.read_preview_callback()):
+        assert "open this chat in the Desktop app" in json.loads(told)["error"]
+    assert not window.published
+    # Shown again: the next action goes through at once, with no cooldown for an app that is too old.
+    window.viewer.elsewhere = False
+    assert json.loads(window.agent.drive_preview_callback({"action": "click"}))["success"] is True
+
+
+def test_a_close_reports_the_page_that_asked_to_stay(window, monkeypatch):
+    local_viewer_events.wire(window.turn, window.agent)
+    # An older app only claims: it gets the event, as before.
+    assert json.loads(_emit("preview.close", {"url": ""})) == {"success": True}
+    assert window.published == [("preview.close", {"url": ""})]
+    answers = {"claim": "reports", "close": json.dumps({"success": False, "error": "asked to stay"})}
+    monkeypatch.setattr(local_desktop_ui, "_ask_window",
+                        lambda turn, agent, method, params, timeout: (answers[params["action"]], False))
+    assert "asked to stay" in json.loads(_emit("preview.close", {"url": ""}))["error"]
+    answers["close"] = json.dumps({"success": True})
+    assert json.loads(_emit("preview.close", {"url": ""})) == {"success": True}
+    assert len(window.published) == 1
+
+
 def test_set_theme_applies_and_picks(window):
     local_viewer_events.wire(window.turn, window.agent)
     assert window.agent.theme_callback({"accent": "violet"}) == {"applied": {"accent": "violet"}}
     assert window.agent.theme_callback({"picker": "accent"}) == {"success": True, "picked": {"accent": "violet"}}
+
+
+@pytest.mark.parametrize(("answer", "result"), [
+    ("", {"success": False, "error": "No Hermes Desktop window answered the theme request."}),
+    ("{bad", {"success": True, "text": "{bad"}),
+    ("null", {"success": True, "text": "null"}),
+    ("[]", {"success": True, "text": "[]"}),
+])
+def test_an_apply_answer_that_is_not_a_json_object_still_reaches_the_model(window, monkeypatch, answer, result):
+    monkeypatch.setattr(local_desktop_ui, "_ask", lambda turn, agent, method, params, timeout: answer)
+    local_viewer_events.wire(window.turn, window.agent)
+    assert window.agent.theme_callback({"accent": "violet"}) == result
 
 
 def test_tour_fails_fast_once_no_window_answered(window, monkeypatch):

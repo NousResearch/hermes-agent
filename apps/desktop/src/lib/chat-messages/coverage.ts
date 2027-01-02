@@ -13,6 +13,15 @@ function hasStructuralParts(message: ChatMessage): boolean {
   return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
 }
 
+/** The journal's parts plus the text the projection adds after them, so prose keeps its place around tools. */
+function withProjectedTail(parts: ChatMessagePart[], journalText: string, projectionText: string): ChatMessagePart[] {
+  const suffix = projectionText.startsWith(journalText)
+    ? projectionText.slice(journalText.length)
+    : projectionText.trim().slice(journalText.trim().length)
+
+  return suffix ? appendAssistantTextPart(parts, suffix) : parts
+}
+
 export function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMessage, rewrite: boolean): ChatMessage {
   // A projected error (retained failed turn) must survive the overlay.
   const error = projection.error ?? journalRow.error
@@ -44,6 +53,8 @@ export function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMe
     if (!journalText || !next.startsWith(journalText)) {
       return merged
     }
+
+    return { ...merged, parts: withProjectedTail(journalRow.parts, chatMessageText(journalRow), projectionText) }
   }
 
   const parts: ChatMessagePart[] = []
@@ -77,6 +88,13 @@ function sameOccurrencePart(stored: ChatMessagePart, local: ChatMessagePart): bo
   return false
 }
 
+/** The store finished a sentence this copy caught mid-stream (a reload keeps the half it had). */
+function extendsText(stored: ChatMessagePart, local: ChatMessagePart): boolean {
+  const text = local.type === 'text' ? normalizedText(local.text) : ''
+
+  return Boolean(text) && stored.type === 'text' && normalizedText(stored.text).startsWith(text)
+}
+
 /** Subtract an ordered, tool-anchored prefix within an already matched user
  * interval. Hydration can fold several live bubbles into one durable row;
  * bubble ordinals and equal text alone cannot establish that coverage. */
@@ -98,7 +116,9 @@ export function withoutCoveredAssistantPrefix(stored: ChatMessage[], local: Chat
     let consumed = 0
 
     for (const part of message.parts) {
-      if (!parts[cursor] || !sameOccurrencePart(parts[cursor], part)) {
+      const cutShort = anchored && message.pending === true && part === message.parts.at(-1)
+
+      if (!parts[cursor] || !(sameOccurrencePart(parts[cursor], part) || (cutShort && extendsText(parts[cursor], part)))) {
         break
       }
 

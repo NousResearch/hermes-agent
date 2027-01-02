@@ -13,6 +13,7 @@ export const SSH_GATEWAY_ATTACH_ERROR_KINDS = [
   'gateway-attach-retry',
   'gateway-attach-protocol',
   'gateway-not-running',
+  'gateway-stopped',
   'gateway-changed',
   'gateway-profile-refused',
   'gateway-ticket-refused'

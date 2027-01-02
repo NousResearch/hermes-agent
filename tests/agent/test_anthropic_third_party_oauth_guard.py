@@ -131,7 +131,7 @@ class TestOAuthFlagOnRefresh:
         """Claude Code revokes the old token on refresh. Manual /compress and turn-start compaction
         run before any main request, so compress_context must refresh first and move every holder
         (the compressor forwards its OWN ``api_key``), or the summary 401s for the session's life."""
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
 
         old, new = "sk-ant-oat01-old", "sk-ant-oat01-new"
         seen, announced = [], []

@@ -197,7 +197,7 @@ export function syncAgentTerminalSnapshot(procId: string, output: string): void 
   const current = entry ? backlogText(entry) : ''
   const header = commandHeaders.get(procId) ?? ''
   const body = header && current.startsWith(header) ? current.slice(header.length) : current
-  const previous = lastSnapshots.get(procId) ?? ''
+  const previous = lastSnapshots.get(procId)
 
   if (output === previous || output === body || body.endsWith(output)) {
     lastSnapshots.set(procId, output)
@@ -219,7 +219,7 @@ export function syncAgentTerminalSnapshot(procId: string, output: string): void 
     return
   }
 
-  if (output.startsWith(previous)) {
+  if (previous && output.startsWith(previous)) {
     lastSnapshots.set(procId, output)
     writeAgentTerminalChunk(procId, output.slice(previous.length))
 

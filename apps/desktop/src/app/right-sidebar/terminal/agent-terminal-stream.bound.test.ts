@@ -138,6 +138,16 @@ describe('agent terminal retention is bounded', () => {
     expect(replay('reset-11')).toContain(tail.slice(0, 1000))
   })
 
+  it('replaces live output when the first rolling snapshot has already slid', () => {
+    const proc = 'first-rolling-snapshot'
+    writeAgentTerminalChunk(proc, 'alpha\n')
+    writeAgentTerminalChunk(proc, 'beta\n')
+
+    syncAgentTerminalSnapshot(proc, 'beta\ngamma\n')
+
+    expect(replay(proc)).toBe('beta\ngamma\n')
+  })
+
   it('a catch-up snapshot does not re-print bytes already streamed by live chunks', () => {
     // Live `agent.terminal.output` chunks advance the backlog but never the
     // lastSnapshots fence. A catch-up snapshot that contains everything shown so

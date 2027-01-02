@@ -382,6 +382,13 @@ _GATEWAY_AUTH_ERROR_RE = re.compile(
 _GATEWAY_RATE_LIMIT_RE = re.compile(
     r"(rate\s+limit|rate-limited|\b429\b|quota|usage\s+limit)", re.IGNORECASE)
 
+# Keep this narrower than the agent's fallback rules: an unrelated missing
+# file, endpoint or model parameter does not mean the model is gone.
+_GATEWAY_MODEL_UNAVAILABLE_RE = re.compile(
+    r"\bmodel_not_found\b|\bmodel(?:\s+['\"`][^'\"`\n]+['\"`])?\s+"
+    r"(?:(?:was\s+)?not\s+found|does\s+not\s+exist)\b",
+    re.IGNORECASE)
+
 # Connection-failure markers: the first 8 also anchor the provider-failure envelope shape below.
 _CONNECTION_ERROR_MARKERS = (
     r"(?:\w+\.)?(?:api\s*)?connection\s*(?:error|timeout)", r"(?:\w+\.)?connect\s*(?:error|timeout)",
@@ -601,26 +608,17 @@ def _format_exec_approval_fallback(
         + t("gateway.exec_approval.text_choice_last", choice=choices[-1])
         + format_approval_deadline_line(approval_timeout_seconds()) + (f"\n{audience}" if audience else ""))
 
-# Ordered: rate-limit beats auth beats policy beats connection; first match wins. Rate-limit goes
-# first because a quota/429 envelope often also carries an auth-shaped preamble ("Provider
-# authentication failed: ... quota exhausted (429) ... Credentials are still valid") and re-auth can
-# never fix a quota, so text with both signals must fail safe toward the quota reply (#89401). Copy
-# names the slash command the chat user can run; raw provider text stays in the gateway log.
-#
-# The three connection rows are not interchangeable (#116323): a RESET/EOF on an established
-# connection says nothing about whether the endpoint is up (an earlier call in the same turn may have
-# been answered by it), a REFUSED/unroutable connect is the endpoint-down case #86570 wrote the
-# wording for, and a cause-free SDK ``APIConnectionError: Connection error.`` supports neither
-# diagnosis, so the catch-all names the failure without asserting a cause.
-# ``(pattern, catalog key)`` — the reply text is resolved with ``t()`` at reply time so the active
-# ``display.language`` applies; ``gateway.errors.*`` in ``locales/en.yaml`` holds the wording.
+# First match wins. Quota/429 can share an auth preamble (#89401). A reset on an established
+# connection says nothing about reachability, unlike a refusal (#86570). A generic SDK connection
+# error implies neither. Resolve catalog keys in the chat language and keep provider text in logs.
 _PROVIDER_ERROR_REPLIES = (
     (_GATEWAY_RATE_LIMIT_RE, "gateway.errors.rate_limited"),
     (_GATEWAY_AUTH_ERROR_RE, "gateway.errors.auth_failed"),
     (_GATEWAY_PROVIDER_POLICY_RE, "gateway.errors.bad_request"),
     (_GATEWAY_CONNECTION_INTERRUPTED_RE, "gateway.errors.connection_interrupted"),
     (_GATEWAY_ENDPOINT_UNREACHABLE_RE, "gateway.errors.unreachable"),
-    (_GATEWAY_CONNECTION_ERROR_RE, "gateway.errors.connection_unknown"))
+    (_GATEWAY_CONNECTION_ERROR_RE, "gateway.errors.connection_unknown"),
+    (_GATEWAY_MODEL_UNAVAILABLE_RE, "gateway.errors.model_unavailable"))
 
 
 def _context_overflow_reply() -> str:

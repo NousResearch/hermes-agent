@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Hermes no pudo conectar con el servicio del modelo de IA (el SDK no dio más detalles). Usa /retry para intentarlo de nuevo; si persiste, ejecuta `hermes doctor` en el host."
     context_overflow: "⚠️ Esta conversación es demasiado larga para leerla de una sola vez. Usa /compress para acortar el historial o /new para empezar una conversación nueva."
     usage_limit_resets: "⏱️ Se alcanzó el límite de uso del servicio del modelo de IA; se restablece en {window}. Usa /retry después de eso, o /model para cambiar de modelo."
+    model_unavailable: "⚠️ El modelo configurado no está disponible. Usa /model para elegir otro o pide al administrador que lo cambie."
     provider_kept_failing: "⚠️ El servicio del modelo de IA siguió fallando. Usa /retry para intentarlo de nuevo o /model para cambiar de modelo. Los detalles están en el registro del gateway (`hermes logs`)."
     session_storage_unavailable_disk: "⚠️ El almacenamiento de sesiones no estuvo disponible temporalmente, así que este turno se detuvo para proteger tu historial de conversación. Revisa el espacio libre en disco y luego envía tu mensaje de nuevo."
     session_storage_unavailable: "⚠️ El almacenamiento de sesiones no estuvo disponible temporalmente, así que este turno se detuvo para proteger tu historial de conversación. Tu mensaje ya debería estar guardado — envíalo de nuevo en un momento."

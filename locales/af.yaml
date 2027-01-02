@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Hermes kon nie die KI-modeldiens bereik nie (geen verdere besonderhede van die SDK nie). Gebruik /retry om weer te probeer; as dit voortduur, voer `hermes doctor` op die gasheer uit."
     context_overflow: "⚠️ Hierdie gesprek het te lank geword om alles op een slag te lees. Gebruik /compress om die geskiedenis te verkort, of /new om 'n vars gesprek te begin."
     usage_limit_resets: "⏱️ Die KI-modeldiens se gebruikslimiet is bereik; dit word oor {window} teruggestel. Gebruik /retry daarna, of /model om modelle te wissel."
+    model_unavailable: "⚠️ Die opgestelde model is nie beskikbaar nie. Kies ’n ander model met /model of vra die administrateur om dit te verander."
     provider_kept_failing: "⚠️ Die KI-modeldiens het aanhou misluk. Gebruik /retry om weer te probeer, of /model om modelle te wissel. Besonderhede is in die gateway-log (`hermes logs`)."
     session_storage_unavailable_disk: "⚠️ Sessie-opslag was tydelik onbeskikbaar, so hierdie beurt is gestop om jou gesprekgeskiedenis te beskerm. Kontroleer asseblief die beskikbare skyfspasie en stuur dan jou boodskap weer."
     session_storage_unavailable: "⚠️ Sessie-opslag was tydelik onbeskikbaar, so hierdie beurt is gestop om jou gesprekgeskiedenis te beskerm. Jou boodskap behoort reeds gestoor te wees — stuur dit asseblief oor 'n oomblik weer."

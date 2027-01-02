@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Hermes 无法连接 AI 模型服务（SDK 未提供更多细节）。使用 /retry 重试；如果持续出现，请在主机上运行 `hermes doctor`。"
     context_overflow: "⚠️ 这段对话已经太长，我无法一次读完。使用 /compress 精简历史，或用 /new 开始新对话。"
     usage_limit_resets: "⏱️ 已达到 AI 模型服务的用量上限；将在 {window} 后重置。之后请使用 /retry，或用 /model 切换模型。"
+    model_unavailable: "⚠️ 当前配置的模型不可用。请用 /model 切换到其他模型，或联系管理员更改配置。"
     provider_kept_failing: "⚠️ AI 模型服务持续失败。使用 /retry 重试，或用 /model 切换模型。详情见网关日志（`hermes logs`）。"
     session_storage_unavailable_disk: "⚠️ 会话存储暂时不可用，为保护你的对话历史，本回合已停止。请检查可用磁盘空间，然后重新发送消息。"
     session_storage_unavailable: "⚠️ 会话存储暂时不可用，为保护你的对话历史，本回合已停止。你的消息应已保存——请稍后重新发送。"

@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Hermes は AI モデルサービスに接続できませんでした (SDK からの詳細情報なし)。/retry で再試行し、続く場合はホストで `hermes doctor` を実行してください。"
     context_overflow: "⚠️ この会話は長くなりすぎて一度に読み切れません。/compress で履歴を短縮するか、/new で新しい会話を始めてください。"
     usage_limit_resets: "⏱️ AI モデルサービスの使用量上限に達しました。{window} 後にリセットされます。その後に /retry を使うか、/model でモデルを切り替えてください。"
+    model_unavailable: "⚠️ 設定されたモデルは利用できません。/model で別のモデルを選ぶか、管理者に変更を依頼してください。"
     provider_kept_failing: "⚠️ AI モデルサービスの失敗が続きました。/retry で再試行するか、/model でモデルを切り替えてください。詳細はゲートウェイのログ (`hermes logs`) にあります。"
     session_storage_unavailable_disk: "⚠️ セッションストレージが一時的に利用できなかったため、会話履歴を保護するためにこのターンを停止しました。ディスクの空き容量を確認してから、メッセージをもう一度送信してください。"
     session_storage_unavailable: "⚠️ セッションストレージが一時的に利用できなかったため、会話履歴を保護するためにこのターンを停止しました。メッセージはすでに保存されているはずです — 少し待ってからもう一度送信してください。"

@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Hermes가 AI 모델 서비스에 연결하지 못했어요 (SDK에서 추가 정보를 제공하지 않았어요). /retry로 다시 시도하고, 계속되면 호스트에서 `hermes doctor`를 실행하세요."
     context_overflow: "⚠️ 이 대화가 너무 길어져서 한 번에 모두 읽을 수 없어요. /compress로 기록을 줄이거나, /new로 새 대화를 시작하세요."
     usage_limit_resets: "⏱️ AI 모델 서비스의 사용 한도에 도달했어요. {window} 후에 초기화돼요. 그 뒤에 /retry를 사용하거나, /model로 모델을 바꾸세요."
+    model_unavailable: "⚠️ 설정된 모델을 사용할 수 없습니다. /model 명령으로 다른 모델을 선택하거나 관리자에게 변경을 요청하세요."
     provider_kept_failing: "⚠️ AI 모델 서비스가 계속 실패했어요. /retry로 다시 시도하거나, /model로 모델을 바꾸세요. 자세한 내용은 게이트웨이 로그(`hermes logs`)에 있어요."
     session_storage_unavailable_disk: "⚠️ 세션 저장소를 일시적으로 사용할 수 없어서 대화 기록을 보호하기 위해 이 턴을 중단했어요. 디스크 여유 공간을 확인한 뒤 메시지를 다시 보내 주세요."
     session_storage_unavailable: "⚠️ 세션 저장소를 일시적으로 사용할 수 없어서 대화 기록을 보호하기 위해 이 턴을 중단했어요. 메시지는 이미 저장되어 있을 거예요 — 잠시 후 다시 보내 주세요."

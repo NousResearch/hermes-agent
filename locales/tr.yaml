@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Hermes yapay zekâ model servisine ulaşamadı (SDK'dan ek ayrıntı yok). Yeniden denemek için /retry kullanın; sürerse ana makinede `hermes doctor` çalıştırın."
     context_overflow: "⚠️ Bu konuşma, tek seferde okuyamayacağım kadar uzadı. Geçmişi kısaltmak için /compress, yeni bir konuşma başlatmak için /new kullanın."
     usage_limit_resets: "⏱️ Yapay zekâ model servisinin kullanım sınırına ulaşıldı; {window} içinde sıfırlanacak. Sonrasında /retry kullanın veya model değiştirmek için /model kullanın."
+    model_unavailable: "⚠️ Yapılandırılan model kullanılamıyor. /model ile başka bir model seçin veya yöneticinizden modeli değiştirmesini isteyin."
     provider_kept_failing: "⚠️ Yapay zekâ model servisi sürekli hata verdi. Yeniden denemek için /retry, model değiştirmek için /model kullanın. Ayrıntılar gateway günlüğünde (`hermes logs`)."
     session_storage_unavailable_disk: "⚠️ Oturum depolaması geçici olarak kullanılamadı; konuşma geçmişinizi korumak için bu tur durduruldu. Lütfen boş disk alanını kontrol edin, ardından mesajınızı yeniden gönderin."
     session_storage_unavailable: "⚠️ Oturum depolaması geçici olarak kullanılamadı; konuşma geçmişinizi korumak için bu tur durduruldu. Mesajınız kaydedilmiş olmalı — lütfen kısa süre sonra yeniden gönderin."

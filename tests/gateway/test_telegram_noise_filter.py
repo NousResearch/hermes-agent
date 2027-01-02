@@ -311,6 +311,31 @@ def test_telegram_final_response_sanitizes_raw_provider_errors():
     assert "req_abc" not in sanitized
 
 
+@pytest.mark.parametrize("detail", [
+    "HTTP 404: model_not_found",
+    "HTTP 404: model_not_found: The model 'gpt-old-preview' does not exist",
+    "HTTP 400: Model 'gpt-old-preview' not found",
+    "HTTP 404: The model \"gpt-old-preview\" does not exist",
+])
+def test_chat_model_unavailable_suggests_switch_only_for_chat_errors(detail):
+    raw = f"API call failed after 3 retries: {detail}"
+    reply = _sanitize_gateway_final_response(Platform.TELEGRAM, raw)
+    assert "model is unavailable" in reply and "/model" in reply
+    assert "/retry" not in reply and "gpt-old-preview" not in reply and "HTTP" not in reply
+    assert _sanitize_gateway_final_response("local", raw) == raw
+    assert _sanitize_gateway_final_response("slack", raw, replace_errors=False) == raw
+
+
+def test_model_unavailable_preserves_prose_and_existing_error_categories():
+    example = "The provider returns HTTP 404: model_not_found for this example."
+    assert _sanitize_gateway_final_response("slack", example) == example
+    limited = _sanitize_gateway_final_response("slack", "API call failed: HTTP 429: model_not_found")
+    assert "rate-limiting" in limited and "/retry" in limited
+    for detail in ("HTTP 404: file does not exist", "HTTP 400: invalid model parameter"):
+        reply = _sanitize_gateway_final_response("slack", f"API call failed: {detail}")
+        assert "model is unavailable" not in reply
+
+
 def test_telegram_final_response_sanitizes_unexpected_status_auth_error():
     """Provider 401 envelopes that start with "unexpected status" are errors."""
     raw = (

@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Hermes konnte den KI-Modelldienst nicht erreichen (keine weiteren Details vom SDK). Versuchen Sie es mit /retry erneut; falls das Problem bestehen bleibt, führen Sie `hermes doctor` auf dem Host aus."
     context_overflow: "⚠️ Diese Konversation ist zu lang geworden, um sie auf einmal zu lesen. Verwenden Sie /compress, um den Verlauf zu kürzen, oder /new für eine neue Konversation."
     usage_limit_resets: "⏱️ Das Nutzungslimit des KI-Modelldienstes ist erreicht; es wird in {window} zurückgesetzt. Verwenden Sie danach /retry oder wechseln Sie das Modell mit /model."
+    model_unavailable: "⚠️ Das eingestellte Modell ist nicht verfügbar. Wähle mit /model ein anderes Modell oder bitte die Administration, es zu ändern."
     provider_kept_failing: "⚠️ Der KI-Modelldienst ist wiederholt fehlgeschlagen. Versuchen Sie es mit /retry erneut oder wechseln Sie das Modell mit /model. Details stehen im Gateway-Log (`hermes logs`)."
     session_storage_unavailable_disk: "⚠️ Der Sitzungsspeicher war vorübergehend nicht verfügbar, daher wurde dieser Zug abgebrochen, um Ihren Konversationsverlauf zu schützen. Bitte prüfen Sie den freien Speicherplatz und senden Sie Ihre Nachricht dann erneut."
     session_storage_unavailable: "⚠️ Der Sitzungsspeicher war vorübergehend nicht verfügbar, daher wurde dieser Zug abgebrochen, um Ihren Konversationsverlauf zu schützen. Ihre Nachricht sollte bereits gespeichert sein — bitte senden Sie sie in einem Moment erneut."

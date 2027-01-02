@@ -798,6 +798,7 @@ gateway:
     connection_unknown: "⚠️ Níorbh fhéidir le Hermes seirbhís na samhla AI a shroicheadh (gan sonraí eile ón SDK). Úsáid /retry le triail eile a bhaint as; má leanann sé ar aghaidh, rith `hermes doctor` ar an óstach."
     context_overflow: "⚠️ D'éirigh an comhrá seo rófhada dom é a léamh in aon iarraidh. Úsáid /compress chun an stair a ghiorrú, nó /new chun comhrá úr a thosú."
     usage_limit_resets: "⏱️ Tá teorainn úsáide sheirbhís na samhla AI sroichte; athshocraítear í i {window}. Úsáid /retry ina dhiaidh sin, nó /model chun samhail eile a roghnú."
+    model_unavailable: "⚠️ Níl an tsamhail chumraithe ar fáil. Roghnaigh samhail eile le /model nó iarr ar do riarthóir í a athrú."
     provider_kept_failing: "⚠️ Lean seirbhís na samhla AI ag teip. Úsáid /retry le triail eile a bhaint as, nó /model chun samhail eile a roghnú. Tá na sonraí i log an gateway (`hermes logs`)."
     session_storage_unavailable_disk: "⚠️ Ní raibh stóráil na seisiún ar fáil go sealadach, mar sin stopadh an seal seo chun stair do chomhrá a chosaint. Seiceáil an spás diosca atá ar fáil le do thoil, ansin seol do theachtaireacht arís."
     session_storage_unavailable: "⚠️ Ní raibh stóráil na seisiún ar fáil go sealadach, mar sin stopadh an seal seo chun stair do chomhrá a chosaint. Ba chóir go bhfuil do theachtaireacht sábháilte cheana — seol í arís i gceann nóiméid le do thoil."

@@ -6,6 +6,7 @@ import math
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 #: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
@@ -309,6 +310,18 @@ class VoiceLiveSessionRequest(BaseModel):
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+    # None represents omission internally, not a value clients can send.
+    expected_auth: Literal["subscription", "api_key"] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None, exclude_if=lambda value: value is None,
+    )
+
+    @field_validator("expected_auth")
+    @classmethod
+    def reject_null_expected_auth(cls, value):
+        # Omission keeps legacy routing. Explicit null must not disable an assertion.
+        if value is None:
+            raise ValueError("expected_auth cannot be null")
+        return value
 
 class VoiceLiveReleaseRequest(BaseModel):
     """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the

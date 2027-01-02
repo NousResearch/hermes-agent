@@ -293,6 +293,17 @@ Client-direct wire support: OpenAI (incl. Nous-managed audio), Groq, Mistral, an
 
 ### Desktop: live voice engines (GPT-Live, Grok Voice, Gemini Live, ElevenLabs Realtime)
 
+**Requiring a billing route for one GPT-Live call.** Before calling, check that
+`GET /api/audio/voice-live/status` on the same gateway and profile lists the desired
+value in `engines["gpt-live"].expected_auth`. If absent, do not start the call:
+older gateways may silently ignore the field. This list describes support, not available credentials.
+Send `"expected_auth": "subscription"` (ChatGPT) or `"expected_auth": "api_key"` (OpenAI)
+alongside the SDP offer in `POST /api/audio/voice-live/session`. The gateway checks
+`voice.gpt_live.auth` when selecting credentials. A different or unset preference,
+`auto`, `nous`, or another engine fails with 400. Invalid assertions (including null)
+fail with 422. A missing credential or vendor refusal ends the attempt without switching
+routes. Omit the field to keep the profile's normal routing and fallback behavior.
+
 The chained loop above is one way to wire the desktop voice chat. The others replace the whole STT → turn → TTS chain with **one full-duplex speech-to-speech model** — the "mouth" — while Hermes stays the "brain". The live model listens while it speaks, handles interruptions and background noise itself, stays quiet while you talk (no "mm-hmm"s, and a pause mid-sentence is not the end of your request), and keeps only the conversation itself: greetings, thanks and "are you there?", "how far along are you?" (from the task's progress, without starting another task), and asking which request you mean. Every question or request (facts, arithmetic, follow-ups about what was already said, anything that needs tools, your files, accounts, apps or memory, current information, or starting and steering work) is *delegated* to Hermes, so one brain answers with its memory and tools; an instant acknowledgement covers the wait. Hermes answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals.
 
 | Engine | `voice_chat_mode` | Needs | How Hermes' answer is spoken |

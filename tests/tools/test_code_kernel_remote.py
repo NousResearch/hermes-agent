@@ -137,6 +137,16 @@ class TestSpawnAndReuse(RemoteKernelBase):
             sum(1 for c in env.commands if "nohup" in c), 1,
         )
 
+    def test_remote_child_exits_are_bounded_and_numeric_only(self):
+        from tools.code_execution_tool import _finish_remote_kernel_result
+
+        payload = _cell(subprocess_nonzero_exits=[7, "private", True, 0, -9, 1, 2, 3, 4])
+        remote = _run(ScriptedEnv(_spawn_ok_handlers([payload])))
+        result = json.loads(_finish_remote_kernel_result(remote, timeout=10, exec_start=time.monotonic()))
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["kernel"]["subprocess_nonzero_exits"], [7, -9])
+        self.assertNotIn("private", json.dumps(result))
+
     def test_spawn_failure_fails_open(self):
         env = ScriptedEnv([
             ("nohup", lambda c: {"output": "sh: cannot fork\n", "returncode": 1}),

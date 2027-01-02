@@ -769,6 +769,30 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
 
 
 class TestInScriptToolErrors(unittest.TestCase):
+    def test_child_exit_is_distinct_from_cell_success_and_printed_logs(self):
+        with _kernel_config():
+            failed = _run("""
+import subprocess, sys
+child = subprocess.run([sys.executable, "-c", "import sys; print('private-text', file=sys.stderr); sys.exit(7)",
+                        "private-arg"],
+                       capture_output=True, text=True)
+alias = child
+print("done")
+""")
+            clean = _run("""
+alias_again = child
+ok = subprocess.run([sys.executable, "-c", "print('HTTP Error 400: Bad Request')"],
+                    capture_output=True, text=True)
+print(ok.stdout)
+""")
+        self.assertEqual(failed["status"], "success", failed)
+        self.assertEqual(failed["exit_code"], 0)
+        self.assertEqual(failed["output"].strip(), "done")
+        self.assertEqual(failed["kernel"]["subprocess_nonzero_exits"], [7])
+        self.assertNotIn("private-", json.dumps(failed))
+        self.assertIn("HTTP Error 400", clean["output"])
+        self.assertNotIn("subprocess_nonzero_exits", clean["kernel"])
+
     def test_call_limit_reports_only_actual_refusals_in_the_current_cell(self):
         code = f"from hermes_tools import read_file\nread_file({__file__!r})\n"
         with _kernel_config(max_tool_calls=1):

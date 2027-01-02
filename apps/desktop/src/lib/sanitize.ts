@@ -7,8 +7,7 @@
 export const gitRef = (raw: string): string =>
   raw
     .replace(/\s+/g, '-')
-    .replace(/[^\w./-]/g, '') // \w = [A-Za-z0-9_]
-    .replace(/-{2,}/g, '-')
+    .replace(/[^\p{L}\p{M}\p{N}_./#+@-]/gu, '') // letters of any script, not only ASCII
     .replace(/\/{2,}/g, '/')
     .replace(/\.{2,}/g, '.')
     .replace(/^[-./]+/, '')

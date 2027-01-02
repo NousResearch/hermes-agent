@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
@@ -802,16 +803,21 @@ def _main_root(cwd: str) -> str:
     return trees[0]["path"] if trees else cwd
 
 
-_BRANCH_SANITIZERS = (
-    (r"\s+", "-"), (r"[^\w./-]", ""), (r"-{2,}", "-"), (r"/{2,}", "/"), (r"\.{2,}", "."), (r"^[-./]+|[-./]+$", ""),
-)
-
-
 def _sanitize_branch(name: str) -> str:
-    value = str(name or "")
-    for pattern, repl in _BRANCH_SANITIZERS:
-        value = re.sub(pattern, repl, value)
-    return value
+    """Spaces to hyphens, then only letters of any script, digits and ``_./#+@-`` (the Electron op's set)."""
+    value = re.sub(r"\s+", "-", str(name or ""))
+    value = "".join(ch for ch in value if ch in "_./#+@-" or unicodedata.category(ch)[0] in "LMN")
+    value = re.sub(r"\.{2,}", ".", re.sub(r"/{2,}", "/", value))
+    return value.strip("-./")
+
+
+def _branch_name(cwd: str, name: str) -> str:
+    """The branch a caller names: exactly as given when git accepts it, so a picker row such as
+    ``fix/#123-login`` reaches that branch and not ``fix/123-login``; otherwise the cleaned-up form."""
+    raw = str(name or "").strip()
+    if raw and not raw.startswith("-") and _git_write(cwd, ["check-ref-format", f"refs/heads/{raw}"])[0] == 0:
+        return raw
+    return _sanitize_branch(raw)
 
 
 def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
@@ -903,7 +909,7 @@ def _worktree_for_existing(root: str, raw_name: str, options: dict) -> dict:
     HEAD. Create a local branch of the same short name tracking it, like `git switch feature`
     does (Electron-op parity).
     """
-    requested = _sanitize_branch(raw_name)
+    requested = _branch_name(root, raw_name)
     if not requested:
         raise RuntimeError("Branch name is required.")
     # "origin/feature" is a remote-tracking ref, not a branch git can check out — `git worktree add <dir>
@@ -981,7 +987,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
 
     _check_disk_space(root, options, str(options.get("base") or "HEAD"))
     slug = _slugify(options.get("name") or f"work-{os.urandom(4).hex()}")
-    branch = _sanitize_branch(options.get("branch") or "") or f"hermes/{slug}"
+    branch = _branch_name(root, options.get("branch") or "") or f"hermes/{slug}"
     target = _unique_dir(os.path.join(root, ".worktrees", slug))
     args = ["worktree", "add", "-b", branch, target]
     if options.get("base"):
@@ -1046,7 +1052,7 @@ def branch_list(cwd: str) -> list[dict]:
 
 
 def branch_switch(cwd: str, branch: str) -> dict:
-    target = _sanitize_branch(branch)
+    target = _branch_name(cwd, branch)
     if not target:
         raise RuntimeError("Branch name is required.")
     _git_ok(cwd, ["switch", target])

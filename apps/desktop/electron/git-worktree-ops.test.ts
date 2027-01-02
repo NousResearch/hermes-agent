@@ -731,6 +731,31 @@ test('switchBranch: repo dir still validates the branch name and switches', asyn
   }
 })
 
+test('switchBranch and addWorktree reach every branch name git accepts', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-names-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
+
+  try {
+    await ensureGitRepo('git', dir)
+    const home = git('branch', '--show-current')
+
+    for (const name of ['fix/#123-login', 'feat/a+b', 'user@topic', 'fix/a--b', '功能/登录']) {
+      git('branch', name)
+      assert.deepEqual(await switchBranch(dir, name, 'git'), { branch: name })
+      assert.equal(git('branch', '--show-current'), name)
+      git('switch', '-q', home)
+
+      const tree = await addWorktree(dir, { existingBranch: name, ignoreDiskSpace: true }, 'git')
+      assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: tree.path, encoding: 'utf8' }).trim(), name)
+    }
+
+    const created = await addWorktree(dir, { branch: '修复 登录', name: 'x', ignoreDiskSpace: true }, 'git')
+    assert.equal(created.branch, '修复-登录')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('gitBin=null degrades worktree reads and refuses mutations without spawning git', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-null-'))
 

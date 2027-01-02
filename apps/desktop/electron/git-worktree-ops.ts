@@ -117,11 +117,19 @@ async function listWorktrees(repoPath, gitBin) {
 function sanitizeBranch(name) {
   return String(name || '')
     .replace(/\s+/g, '-')
-    .replace(/[^\w./-]/g, '')
-    .replace(/-{2,}/g, '-')
+    .replace(/[^\p{L}\p{M}\p{N}_./#+@-]/gu, '')
     .replace(/\/{2,}/g, '/')
     .replace(/\.{2,}/g, '.')
     .replace(/^[-./]+|[-./]+$/g, '')
+}
+
+// The branch a caller names: exactly as given when git accepts it, so a picker row such as
+// `fix/#123-login` reaches that branch and not `fix/123-login`; otherwise the cleaned-up form.
+async function branchName(gitBin, cwd, name) {
+  const raw = String(name || '').trim()
+  const valid = raw && !raw.startsWith('-') && (await gitOk(gitBin, ['check-ref-format', `refs/heads/${raw}`], cwd))
+
+  return valid ? raw : sanitizeBranch(raw)
 }
 
 function slugify(name) {
@@ -317,7 +325,7 @@ async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb, ref
 }
 
 async function addExistingBranchWorktree(gitBin, root, name, space) {
-  const requested = sanitizeBranch(name)
+  const requested = await branchName(gitBin, root, name)
 
   if (!requested) {
     throw new Error('Branch name is required.')
@@ -418,7 +426,7 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
   await space(opts.base ? String(opts.base) : 'HEAD')
 
   const slug = slugify(opts.name || `work-${Date.now().toString(36)}`)
-  const branch = sanitizeBranch(opts.branch) || `hermes/${slug}`
+  const branch = (await branchName(gitBin, root, opts.branch)) || `hermes/${slug}`
   const dir = uniqueDir(path.join(root, '.worktrees', slug))
 
   const args = ['worktree', 'add', '-b', branch, dir]
@@ -600,7 +608,7 @@ async function switchBranch(repoPath, branch, gitBin) {
     return { branch: null }
   }
 
-  const target = sanitizeBranch(branch)
+  const target = await branchName(gitBin, resolved, branch)
 
   if (!target) {
     throw new Error('Branch name is required.')

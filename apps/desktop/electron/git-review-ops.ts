@@ -858,7 +858,7 @@ async function reviewCommit(repoPath, message, push, gitBin) {
     if (fresh.tracking) {
       await git.push()
     } else if (fresh.current) {
-      await git.raw(['push', '-u', 'origin', fresh.current])
+      await git.raw(['push', '-u', 'origin', `refs/heads/${fresh.current}`])
     }
   }
 
@@ -935,7 +935,8 @@ async function reviewPush(repoPath, gitBin) {
   if (status.tracking) {
     await git.push()
   } else if (status.current) {
-    await git.raw(['push', '-u', 'origin', status.current])
+    // Fully qualified: a tag with the branch's name makes the short form ambiguous.
+    await git.raw(['push', '-u', 'origin', `refs/heads/${status.current}`])
   }
 
   return { ok: true }

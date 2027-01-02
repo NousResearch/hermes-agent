@@ -3254,17 +3254,24 @@ def block_task(
         if cur_row["status"] == "blocked":
             if kind is None or expected_run_id is not None or _row_get(cur_row, "block_kind") is not None:
                 return False
+            # The card keeps its resumable phase across the classification:
+            # ``_resume_status_from_events`` reads only the NEWEST lifecycle
+            # event, so stamping the classification event with the parked
+            # ``blocked`` status would hide a preceding ``review`` phase (the
+            # breaker's ``gave_up`` carries ``retry_status=review``) and the
+            # card would resume as an implementation run. Resolve it first.
+            source_status = _resume_status_from_events(conn, task_id)
             if kind == "dependency":
                 if _parents_satisfied(conn, task_id):
                     kind = "needs_input"
                     new_status, event_kind, set_sql, params, payload = _route_block(
-                        kind, reason, "blocked", prev_kind=None, prev_recurrences=0,
+                        kind, reason, source_status, prev_kind=None, prev_recurrences=0,
                     )
                     payload["requested_kind"] = "dependency"
                     payload["rekind_reason"] = "no_open_parent"
                 else:
                     new_status, event_kind, set_sql, params, payload = _route_block(
-                        kind, reason, "blocked", prev_kind=None, prev_recurrences=0,
+                        kind, reason, source_status, prev_kind=None, prev_recurrences=0,
                     )
                 classified = conn.execute(
                     f"UPDATE tasks SET status = ?, {set_sql} "
@@ -3287,7 +3294,8 @@ def block_task(
             if classified != 1:
                 return False
             _append_event(conn, task_id, "blocked", {
-                "kind": kind, "reason": reason, "classified_in_place": True,
+                "kind": kind, "reason": reason, "source_status": source_status,
+                "classified_in_place": True,
             })
             return True
         source_status = _retry_status_for_run(conn, task_id) if cur_row["status"] == "running" else "ready"

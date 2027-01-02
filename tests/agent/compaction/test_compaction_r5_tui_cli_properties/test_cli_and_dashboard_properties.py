@@ -600,15 +600,41 @@ def test_custom_provider_context_length_suppresses_a_false_shrink_warning(words,
 @example(last=0, lifetime=16_282_033, short=0)
 def test_a_lifetime_prompt_counter_is_never_a_size_estimate(last, lifetime, short):
     """Without a history the guard's size is the last measured prompt, and with none measured it has no size at
-    all: ``session_prompt_tokens`` sums every call and is never read as one. A history too short to compact
-    gives no size either."""
+    all: ``session_prompt_tokens`` sums every call and is never read as one. Once an exchange is present,
+    its size depends on the messages, independent of either counter."""
+    from agent.model_metadata import estimate_request_tokens_rough
     from hermes_cli.context_switch_guard import _estimate_tokens
 
     compressor = _compressor(200_000)
     compressor.last_prompt_tokens = last
     agent = _Host(compressor, session_prompt_tokens=lifetime)
     assert _estimate_tokens(agent, None) == (last or None)
-    assert _estimate_tokens(agent, _transcript(short, 10)) is None
+    messages = _transcript(short, 10)
+    expected = estimate_request_tokens_rough(messages) if short >= 2 else None
+    assert _estimate_tokens(agent, messages) == expected
+
+
+def test_short_history_warning_depends_on_tool_result_size():
+    from hermes_cli.context_switch_guard import merge_preflight_compression_warning
+
+    call = {"id": "sample", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+    with _home():
+        agent = _Host(_compressor(200_000))
+        for words, expected in [(1, False), (24_000, True)]:
+            messages = [
+                {"role": "user", "content": "Read the report."},
+                {"role": "assistant", "content": "", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": "sample", "content": "word " * words},
+                {"role": "assistant", "content": "Done."},
+            ]
+            result = _switch("small-model", "openrouter", model_info=None)
+            merge_preflight_compression_warning(
+                result, agent=agent, messages=messages, config_context_length=32_000,
+                configured_model="small-model", configured_provider="openrouter", configured_base_url=_LOOPBACK)
+            if expected:
+                assert "may trigger preflight compression" in (result.warning_message or "")
+            else:
+                assert not result.warning_message
 
 
 class _GatewayRunner:

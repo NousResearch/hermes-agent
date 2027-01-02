@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 # Requested limits round UP to a bucket so cache keys collide on purpose.
 _LIMIT_BUCKETS = (10, 20, 50, 100)
 
+_SEARCH_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
 DEFAULT_TTL_MINUTES = 20
 
 _INDEX_FILENAME = "extract-index.json"
@@ -62,8 +64,9 @@ def bucket_limit(limit: int) -> int:
 
 
 def normalize_query(query: str) -> str:
-    """Case-fold and collapse whitespace so trivial variants share an entry."""
-    return re.sub(r"\s+", " ", (query or "").strip().lower())
+    """Case-fold and collapse whitespace so trivial variants share an entry. A capital ``OR`` stays:
+    search engines read it as an operator and a small ``or`` as a word, so the answers differ."""
+    return " ".join(word if word in _SEARCH_OPERATORS else word.lower() for word in (query or "").split())
 
 
 def _host_slug(url: str) -> str:

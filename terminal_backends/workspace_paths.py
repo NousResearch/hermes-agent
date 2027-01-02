@@ -11,7 +11,7 @@ import os
 import posixpath
 import sys
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 
 from agent.runtime_cwd import process_cwd
 from agent.runtime_self_protection import split_entry
@@ -25,7 +25,7 @@ _TERMINAL_CWD_SENTINELS = frozenset({"", ".", "./", "auto", "cwd"})
 # Backend name inferred from the live environment's class name (first match wins).
 _ENV_CLASS_NAME_HINTS = ("local", "ssh", "docker", "modal", "daytona")
 # Container task id -> monotonic time of the last failed environment bring-up in path resolution (an SSH
-# home, or a plugin sandbox's ``~`` home).
+# home, a plugin sandbox's ``~`` home, or a Windows host path's mount).
 _SSH_HOME_RETRY_AFTER = 30.0
 _ssh_home_failed_at: dict[str, float] = {}
 
@@ -217,11 +217,30 @@ def _host_text(text: str, container_paths: bool, task_id: str = "default") -> st
     return _expand_tilde(text, task_id)
 
 
+def _is_host_only_absolute(text: str) -> bool:
+    """True for a path that is absolute on the Hermes host but not in a POSIX namespace:
+    a Windows drive or UNC path. Never true on a POSIX host."""
+    return os.path.isabs(text) and not posixpath.isabs(text)
+
+
+def _container_root(root: str, task_id: str) -> str:
+    """*root* as a directory inside the container. A host-only path (a Windows session
+    record, ``TERMINAL_CWD`` or process cwd) maps through the environment's mount, else
+    falls back to the directory the backend's terminal commands start in; any other *root*
+    is already a container path."""
+    from tools.terminal_tool import _rewrite_via_env_mount  # health: allow PLC0415 -- lazy like every tools.* import here
+
+    if not _is_host_only_absolute(root):
+        return root
+    return _rewrite_via_env_mount(root, _live_or_started_env(task_id)) or _container_default_cwd(task_id) or root
+
+
 def _anchor(text: str, base, container_paths: bool) -> Path | PurePosixPath:
     """Return *text* as an absolute, normalized path, joining it onto ``base()`` when
     relative. Container: pure-posix, no host deref. Host: resolve() (win32: ntpath normpath)."""
     if container_paths:
-        if not posixpath.isabs(text):
+        # A host-only path the container did not mount is absolute, not a name under base().
+        if not posixpath.isabs(text) and not _is_host_only_absolute(text):
             text = posixpath.join(str(base()), text)
         return _normalize_without_host_deref(text)
     if sys.platform == "win32":
@@ -350,7 +369,8 @@ def _resolve_base_dir(
     # cwd (removed worktree) falls back to home, like the terminal tool's _safe_getcwd.
     def _cwd() -> str:
         return process_cwd() or os.path.expanduser("~")
-    return _anchor(_host_text(root or _cwd(), container_paths, task_id), _cwd, container_paths)
+    text = _host_text(root or _cwd(), container_paths, task_id)
+    return _anchor(_container_root(text, task_id) if container_paths else text, _cwd, container_paths)
 
 
 def _container_default_cwd(task_id: str = "default") -> str | None:
@@ -381,7 +401,8 @@ def _container_default_cwd(task_id: str = "default") -> str | None:
 
 def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | PurePosixPath:
     """Resolve *filepath* against the task's absolute base directory
-    (absolute inputs are returned resolved-but-unanchored)."""
+    (absolute inputs are returned resolved-but-unanchored; on a container backend a
+    host path under the environment's mount becomes its container path)."""
     if _terminal_env_type_for_task(task_id) == "ssh":
         return _resolve_ssh_path(filepath, task_id)
     if (route := _device_route(task_id)) is not None:
@@ -389,8 +410,12 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
         from tools.user_device.paths import device_path  # health: allow PLC0415 -- lazy like every tools.* import here
         return device_path(filepath, route.descriptor, tool_session_cwd(task_id))
     container_paths = _uses_container_paths(task_id)
-    return _anchor(_host_text(filepath, container_paths, task_id),
-                   lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
+    text = _host_text(filepath, container_paths, task_id)
+    if container_paths and _is_host_only_absolute(text):
+        # The env's bind (host_cwd -> host_cwd_mount) is the only host directory the container sees.
+        from tools.terminal_tool import _rewrite_via_env_mount  # health: allow PLC0415 -- lazy like every tools.* import here
+        text = _rewrite_via_env_mount(text, _live_or_started_env(task_id)) or text
+    return _anchor(text, lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
 
 
 def _resolve_entry_for_task(filepath: str, task_id: str = "default") -> Path | PurePosixPath:
@@ -404,32 +429,37 @@ def _resolve_entry_for_task(filepath: str, task_id: str = "default") -> Path | P
 
 
 
-def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task_id: str = "default") -> str | None:
+def _path_resolution_warning(filepath: str, resolved: str | PurePath, task_id: str = "default") -> str | None:
     """Warn when a RELATIVE path resolved OUTSIDE the task's workspace root (the
     edit is about to land in a different checkout than the terminal's cwd).
     ``None`` for absolute paths, an unknown root, or a path under the root.
-    SSH compares in the remote namespace, as ``_resolve_path_for_task`` resolved it."""
+    SSH and container paths compare in their POSIX namespace, as
+    ``_resolve_path_for_task`` resolved them, whatever the host OS."""
     try:
         if _device_route(task_id) is not None:
             return None  # resolved against the device task's own directory, its only workspace
         if _terminal_env_type_for_task(task_id) == "ssh":
             if filepath.startswith("~") or posixpath.isabs(filepath):
                 return None
-            root = _resolve_ssh_path(".", task_id)
+            root, target = _resolve_ssh_path(".", task_id), PurePosixPath(resolved)
+        elif _uses_container_paths(task_id):
+            text = _expand_tilde(filepath, task_id)
+            workspace_root = _authoritative_workspace_root(task_id)
+            if posixpath.isabs(text) or _is_host_only_absolute(text) or not workspace_root:
+                return None
+            root = _normalize_without_host_deref(_container_root(_expand_tilde(workspace_root, task_id), task_id))
+            target = PurePosixPath(resolved)
         else:
             if Path(_expand_tilde(filepath, task_id)).is_absolute():
                 return None
             workspace_root = _authoritative_workspace_root(task_id)
             if not workspace_root:
                 return None
-            if _uses_container_paths(task_id):
-                root = _normalize_without_host_deref(Path(_expand_tilde(workspace_root, task_id)))
-            else:
-                root = Path(_expand_tilde(workspace_root)).resolve()
-        if resolved.is_relative_to(root):
+            root, target = Path(_expand_tilde(workspace_root)).resolve(), Path(resolved)
+        if target.is_relative_to(root):
             return None
         return (
-            f"Relative path {filepath!r} resolved to {str(resolved)!r}, which is "
+            f"Relative path {filepath!r} resolved to {str(target)!r}, which is "
             f"OUTSIDE the active workspace ({str(root)!r}). The edit will land in "
             f"a different directory than the terminal's cwd. If this is not "
             f"intended (e.g. a git-worktree session writing into the main "

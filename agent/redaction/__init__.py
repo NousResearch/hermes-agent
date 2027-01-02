@@ -5,6 +5,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
 
 - ``array_params``: masks ``token[]=v`` query parameters in the strict URL pass.
 - ``cdp_path``: masks the session token a Chrome DevTools URL carries in its path.
+- ``chain_keys``: masks the API key in blockchain RPC URLs and wallet keys under ``*_PK`` names.
 - ``field_dumps``: masks ``field password = "…"`` style labelled dumps and YAML config fields.
 - ``file_reads``: finds the files a shell command's readers (``cat``, ``grep``, ...) print.
 - ``process_env``: tells commands that print a running process's environment (``ps e``, ``/proc/<pid>/environ``).

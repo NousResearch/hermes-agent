@@ -26,6 +26,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.chain_keys import RPC_HOST_LITERALS, mask_rpc_url_keys, mask_wallet_keys
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -1431,6 +1432,8 @@ def _redact_url_credentials(text: str, code_file: bool, folded: FoldedText, *, f
         text = redact_db_url_query_passwords(text)
     if folded.contains(text, WEBHOOK_LITERALS):
         text = _WEBHOOK_URL_RE.sub(_redact_webhook, text)
+    if folded.contains(text, RPC_HOST_LITERALS):
+        text = mask_rpc_url_keys(text, _mask_token_nonreusable if file_read else _mask_token)
     if URL_BARE_TOKEN_GATE_RE.search(text):
         text = _URL_BARE_TOKEN_RE.sub(lambda m: f"{m.group(1)}{_mask_token(m.group(2))}{m.group(3)}", text)
     return _redact_userinfo_passwords(text)
@@ -1544,6 +1547,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
             text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
         if DISCORD_GATE_RE.search(text):
             text = _redact_discord_tokens(text, _mask)
+
+    text = mask_wallet_keys(text, _mask_token_nonreusable if file_read else _mask_token, secret_file=secret_file)
 
     # Store lines first: the assignment passes would mask only the first word of ``password=a b``.
     aws_command_lines = []

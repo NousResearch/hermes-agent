@@ -72,6 +72,13 @@ const copy: Record<BundledLocale, AskHermesCopy> = {
     keptInChat: '你的問題未傳送，仍保留在訊息框中。',
     notOpened: '無法開啟新聊天。沒有傳送任何內容。'
   },
+  'pt-br': {
+    row: text => `Perguntar ao Hermes: “${text}”`,
+    waiting: 'O Hermes ainda está conectando. A sua pergunta é enviada assim que ele ficar pronto.',
+    notSent: 'A sua pergunta não foi enviada.',
+    keptInChat: 'A sua pergunta não foi enviada. Ela está aguardando na caixa de mensagem.',
+    notOpened: 'Não foi possível abrir o novo chat. Nada foi enviado.'
+  },
   ar: {
     row: text => `اسأل Hermes: "${text}"`,
     waiting: 'ما زال Hermes يتصل. سيُرسل سؤالك فور جاهزيته.',

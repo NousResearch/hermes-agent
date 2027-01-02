@@ -38,6 +38,11 @@ const DESCRIPTION: Record<
       `Añade agentes independientes a ${target}. Cada uno tiene sus propios chats, herramientas e instrucciones.`,
     'este dispositivo'
   ],
+  'pt-br': [
+    'Tudo o que o Hermes pode usar: o que existe, o que é permitido e onde você está logado.',
+    ' Para ativar ou desativar algo para um agente, abra ',
+    '.'
+  ],
   ja: [
     'Hermes が使えるもの：存在するもの、許可されているもの、サインイン済みのもの。',
     '特定のエージェントでオン・オフするには、',

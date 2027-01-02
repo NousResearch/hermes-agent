@@ -465,7 +465,56 @@ const ar: DesignSystemCopy = {
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
-const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const ptBR: DesignSystemCopy = {
+  title: 'Sistema de design',
+  description:
+    'Os tokens e as primitivas com que o redesign é construído, extraídos do código que os entrega. O Figma define a direção; esta página, os tokens e o DESIGN.md são a referência.',
+  contents: 'Conteúdo',
+  preview: 'Prévia',
+  previewNote: 'Isso muda a sua configuração de aparência.',
+  mode: 'Modo',
+  light: 'Claro',
+  dark: 'Escuro',
+  accent: 'Destaque',
+  tokens: 'Tokens',
+  tokensIntro:
+    'Todos os tokens em src/app/redesign/tokens, lidos do CSS. Os valores são resolvidos no tema atual; selecione um nome para copiá-lo.',
+  tokenCount: count => `${count} ${count === 1 ? 'token' : 'tokens'}`,
+  families: {
+    raw: 'Primitivas',
+    color: 'Cores',
+    type: 'Tipografia',
+    space: 'Espaço e layout',
+    shape: 'Forma',
+    motion: 'Movimento',
+    layers: 'Camadas',
+    bridge: 'Ponte',
+    sidebar: 'Barra lateral da conversa',
+    tailwind: 'Utilitários'
+  },
+  copyName: name => `Copiar ${name}`,
+  components: 'Componentes',
+  componentsIntro:
+    'As primitivas em src/components/ui e o quadro da página, renderizados ao vivo nas suas variantes e estados.',
+  groups: {
+    actions: 'Ações',
+    inputs: 'Entradas',
+    overlays: 'Sobreposições',
+    feedback: 'Feedback',
+    layout: 'Layout',
+    text: 'Texto',
+    icons: 'Ícones'
+  },
+  notShown: 'Não mostrados',
+  notShownIntro: 'Arquivos em src/components/ui que esta página não renderiza, e por quê.',
+  contentSystem: 'Sistema de conteúdo',
+  contentSystemIntro:
+    'Como uma seção, as linhas dela, um aviso e uma linha de uso compartilham uma única borda de texto, uma família e dois tamanhos.',
+  stillToUnify: 'Ainda a unificar',
+  stillToUnifyIntro: 'Onde a implementação ainda difere da linguagem, segundo o DESIGN.md, que mantém a lista.'
+}
+
+const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const designSystemCopy = redesignCopy('designSystem', COPY)
 

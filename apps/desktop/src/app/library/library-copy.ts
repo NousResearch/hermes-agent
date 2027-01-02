@@ -694,7 +694,80 @@ const ar: LibraryCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const ptBR: LibraryCopy = {
+  browse: {
+    grouped: 'Agrupado',
+    list: 'Lista',
+    grid: 'Grade',
+    oldest: 'Mais antigo',
+    anyDate: 'Qualquer data',
+    day: 'Últimas 24 horas',
+    week: 'Últimos 7 dias',
+    month: 'Últimos 30 dias',
+    agents: 'Todos os agentes',
+    machines: 'Todas as máquinas',
+    chats: 'Todas as conversas'
+  },
+  summary: (items, time) => `${items} ${items === 1 ? 'item' : 'itens'}${time ? ` · Atualizado ${time}` : ''}`,
+  tabs: { all: 'Tudo', image: 'Imagens', file: 'Arquivos', link: 'Links' },
+  search: {
+    all: 'Buscar na biblioteca',
+    image: 'Buscar imagens',
+    file: 'Buscar arquivos',
+    link: 'Buscar links'
+  },
+  refresh: 'Atualizar',
+  refreshing: 'Atualizando',
+  viewAll: 'Ver tudo',
+  columns: { name: 'Nome', location: 'Local', path: 'Caminho', url: 'URL', chat: 'Conversa', actions: 'Ações' },
+  range: (start, end, total, tab) =>
+    `${start}–${end} de ${total} ${{ all: 'itens', image: 'imagens', file: 'arquivos', link: 'links' }[tab]}`,
+  pages: 'Páginas',
+  page: page => `Página ${page}`,
+  previousPage: 'Página anterior',
+  nextPage: 'Próxima página',
+  position: (index, total) => `${index} de ${total}`,
+  previousImage: 'Imagem anterior',
+  nextImage: 'Próxima imagem',
+  meta: { chat: 'Conversa', created: 'Criado', path: 'Caminho' },
+  copyPath: 'Copiar caminho',
+  copyUrl: 'Copiar URL',
+  openFile: 'Abrir arquivo',
+  openLink: 'Abrir link',
+  itemActions: name => `Ações para ${name}`,
+  download: 'Download',
+  openChat: 'Abrir conversa',
+  close: 'Fechar',
+  zoomIn: 'Ampliar',
+  zoomOut: 'Reduzir',
+  fit: 'Ajustar',
+  enlarge: 'Abrir em tamanho completo',
+  imageSource: (type, chat, when) => `${type} · De “${chat}” · ${when}`,
+  thumbnails: 'Imagens',
+  emptyTitle: 'Ainda não há nada aqui',
+  emptyDescription: 'Imagens, arquivos e links das suas conversas recentes aparecem aqui.',
+  noMatchesTitle: 'Nenhum resultado',
+  noMatchesDescription: query => `Nada corresponde a “${query}”.`,
+  errorTitle: 'Não foi possível carregar a biblioteca',
+  errorDescription: 'Não foi possível verificar as suas conversas. O que foi encontrado antes continua aqui.',
+  retry: 'Tentar de novo',
+  loading: 'Carregando a biblioteca',
+  imageUnavailable: 'Imagem indisponível',
+  attach: {
+    action: 'Anexar ao rascunho',
+    attached: name => `${name} está anexado ao seu rascunho. Nada é enviado até você enviar.`,
+    otherOwner: profile => `Este arquivo pertence ao perfil ${profile}. Troque para ele para anexar o arquivo.`,
+    changedTitle: 'Este arquivo mudou',
+    changedBody: name =>
+      `${name} pode ter mudado desde esta conversa. Anexar usa o arquivo como ele está agora, não a versão listada aqui.`,
+    confirm: 'Anexar a versão atual',
+    failed: 'Não foi possível anexar este arquivo',
+    sendChanged: names =>
+      `${names} mudou depois que você anexou. Remova-o e anexe de novo para enviar a versão atual.`
+  }
+}
+
+const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const libraryCopy = redesignCopy('library', COPY)
 

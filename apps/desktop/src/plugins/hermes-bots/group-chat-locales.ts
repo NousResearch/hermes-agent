@@ -469,5 +469,58 @@ export const GROUP_CHAT_LOCALES = {
     unpinGroup: 'Dejar de fijar',
     groupPinned: group => `Grupo «${group}» fijado arriba`,
     groupUnpinned: group => `Grupo «${group}» ya no está fijado`
+  },
+  'pt-br': {
+    ...GROUP_CHAT_CHROME['pt-br'],
+    ...GROUP_CHAT_ERRORS['pt-br'],
+    mentionBot: 'Bot neste chat de grupo',
+    mentionEveryone: 'Todo mundo no chat de grupo',
+    mentionUser: 'Você — o chat de grupo está esperando uma pessoa',
+    createDesc: max =>
+      `Escolha de 2 a ${max} bots. As filiações locais são sincronizadas pelo perfil de cada bot; para bots de outros computadores, a filiação fica salva só neste chat de grupo.`,
+    manageMembersDesc: (max, group) =>
+      `Escolha de 2 a ${max} bots para “${group}”. O chat de grupo, o histórico e as sessões dos membros continuam como estão.`,
+    deleteDesc: group =>
+      `Isto remove “${group}” dos bots dele e limpa o histórico compartilhado do chat de grupo. Os bots e os chats individuais são mantidos.`,
+    memberSizeError: max => `Um chat de grupo precisa de 2 a ${max} bots`,
+    manageMembers: 'Gerenciar membros',
+    remoteMemberLocked: 'Em outro gateway · mantido neste chat de grupo',
+    memberNameConflict: 'Este nome ou identificador já está em uso neste chat de grupo.',
+    memberUnavailable:
+      'Não está mais disponível. Desmarque-o ou espere ele voltar para salvar.',
+    memberEditBusy:
+      'Termine ou pare o trabalho atual no chat de grupo antes de editar os membros.',
+    memberEditFailed: 'Não foi possível salvar os membros do chat de grupo. Tente de novo.',
+    saveMembers: 'Salvar membros',
+    deleted: group => `Grupo “${group}” excluído`,
+    globalCount: count => `${count} chat de grupo global${count === 1 ? '' : 's'}`,
+    noBots: 'Nenhum bot neste chat de grupo',
+    noBotsMatch: query => `Nenhum bot corresponde a “${query}”`,
+    createBotFirst: 'Nenhum bot ainda — crie um primeiro.',
+    noSeatableBots: 'Nenhum dos seus bots pode entrar num chat de grupo aqui ainda:',
+    cannotJoinHere: 'Estes bots não podem entrar num chat de grupo aqui:',
+    nonePicked: 'Nenhum bot escolhido ainda',
+    unseatableHere:
+      'este gateway não os senta em chats de grupo — não são servidos aqui, ou estão sendo aposentados',
+    startInComposer: () => 'Chats de grupo novos começam no composer do grupo.',
+    memberAdded: (bot, group) => `${bot} adicionado a “${group}”`,
+    memberRemoved: (bot, group) => `${bot} removido de “${group}”`,
+    newGroup: 'Novo grupo…',
+    namePlaceholder: 'Nome do grupo (ex. Pesquisa)',
+    created: (group, count) => `“${group}” criado com ${count} bot${count === 1 ? '' : 's'}`,
+    memberGroups: groups => `em ${groups}`,
+    createAction: 'Criar grupo',
+    browserCommentsAdded: (count, group) =>
+      `${count} comentário${count === 1 ? '' : 's'} do navegador adicionad${count === 1 ? 'o' : 'os'} a ${group}. Revise o rascunho da nova thread antes de enviar.`,
+    memberCount: count => `${count} bot${count === 1 ? '' : 's'}`,
+    allHeldStatus: count => (count === 1 ? 'O bot está pausado' : `Todos os ${count} bots estão pausados`),
+    availableCount: (available, total) => `${available} de ${total} disponível${available === 1 ? '' : 'is'}`,
+    disbandDescPrefix: 'Isto remove o grupo ',
+    disbandDescSuffix: count =>
+      ` ${count === 1 ? 'do seu bot' : `dos seus ${count} bots`} e limpa o registro compartilhado do chat de grupo. ${count === 1 ? 'O bot em si e suas sessões por grupo são' : 'Os bots em si e suas sessões por grupo são'} mantidos.`,
+    pinGroup: 'Fixar no topo',
+    unpinGroup: 'Desafixar',
+    groupPinned: group => `${group} fixado no topo`,
+    groupUnpinned: group => `${group} desafixado`
   }
 } satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, GroupChatMessages>

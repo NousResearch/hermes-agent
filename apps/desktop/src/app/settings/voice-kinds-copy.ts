@@ -209,6 +209,28 @@ const copy = {
     menuLive: engine => `تستخدم المكالمات الصوت المباشر (${engine})`,
     menuChat: 'تستخدم المكالمات Voice Chat (غير مباشر)',
     menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
+  },
+  'pt-br': {
+    autoOrder: 'O Auto tenta GPT-Live, Grok Voice e depois Gemini Live. Se nenhum estiver pronto, o Voice Chat transcreve a sua fala e lê as respostas em voz alta. As vozes ao vivo passam as tarefas para o Hermes.',
+    billingOrder: 'Por padrão, se o seu login não puder atender à chamada, o Hermes tenta a sua chave de API e depois os créditos Nous (apenas GPT-Live).',
+    gptTerms: (nous: boolean) => `${nous ? 'Login pago no Nous (créditos cobrados por segundo), ' : ''}login do ChatGPT ou chave de API da OpenAI ($0,05/min para voz)`,
+    elevenTerms: 'Chave de API da ElevenLabs e créditos do plano ($0,08/min mais tokens do modelo). Nunca usado pelo Auto.',
+    autoOption: 'Auto: ao vivo quando pronto',
+    chatOption: 'Voice Chat (não ao vivo)',
+    callLive: engine => `O botão de chamada inicia a voz ao vivo com ${engine}.`,
+    callChat: 'O botão de chamada inicia o Voice Chat (não ao vivo).',
+    callNotReady: engine => `O botão de chamada está definido como ${engine}, que ainda não está pronto, então as chamadas usam o Voice Chat.`,
+    howToLive:
+      'A voz ao vivo ainda não está configurada. Para deixar as chamadas ao vivo, faça login em uma conta Nous com acesso pago (o GPT-Live roda nela) ou prepare um dos motores abaixo.',
+    ready: 'Pronto',
+    readyNous: 'Pronto: conectado à Nous',
+    notReady: 'Não configurado',
+    needsSignInOrKey: (account, vendor) => `Precisa de login em ${account} ou de uma chave de API ${vendor}`,
+    needsNousOrSignInOrKey: (account, vendor) => `Precisa de login na Nous, login em ${account} ou de uma chave de API ${vendor}`,
+    needsKey: vendor => `Precisa de uma chave de API ${vendor}`,
+    menuLive: engine => `As chamadas usam voz ao vivo (${engine})`,
+    menuChat: 'As chamadas usam o Voice Chat (não ao vivo)',
+    menuLiveHint: 'A voz ao vivo precisa de uma conta Nous com acesso pago, login no ChatGPT ou uma chave OpenAI, xAI ou Gemini'
   }
 } satisfies Record<BundledLocale, VoiceKindsCopy>
 

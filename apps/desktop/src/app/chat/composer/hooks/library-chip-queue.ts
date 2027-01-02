@@ -16,6 +16,11 @@ const COPY: Record<BundledLocale, LibraryQueueCopy> = {
     body: names =>
       `${names} came from the Library and is checked right before sending, so it can't wait in the queue. Your draft is kept: send it once the chat is free.`
   },
+  'pt-br': {
+    title: 'Não entrou na fila',
+    body: names =>
+      `${names} veio da Biblioteca e é conferido logo antes do envio, então não pode esperar na fila. O seu rascunho é mantido: envie quando o chat estiver livre.`
+  },
   fr: {
     title: 'Non mis en file',
     body: names =>

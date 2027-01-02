@@ -39,6 +39,24 @@ const en: LibrarySelectionCopy = {
   zipEmpty: 'None of the selected items could be read'
 }
 
+const ptBR: LibrarySelectionCopy = {
+  select: name => `Selecionar ${name}`,
+  toolbar: 'Itens selecionados',
+  selected: count => `${count} selecionado${count === 1 ? '' : 's'}`,
+  download: 'Baixar',
+  downloadZip: 'Baixar ZIP',
+  zipping: (done, total) => `Preparando ${done} de ${total}`,
+  ask: 'Perguntar em um novo chat',
+  continueChat: 'Continuar no chat',
+  clear: 'Limpar a seleção',
+  filesOnly: 'Imagens podem ser baixadas, mas apenas arquivos podem ser adicionados a um rascunho.',
+  attached: count => `${count} arquivo${count === 1 ? '' : 's'} anexado${count === 1 ? '' : 's'} ao seu rascunho. Nada é enviado até você enviar.`,
+  mixedOwners: 'Esses arquivos pertencem a máquinas ou perfis diferentes. Selecione arquivos de um deles.',
+  zipReady: count => `O ZIP tem ${count} arquivo${count === 1 ? '' : 's'}.`,
+  zipLeftOut: names => `De fora do ZIP: ${names}. Baixe um por vez.`,
+  zipEmpty: 'Nenhum dos itens selecionados pôde ser lido'
+}
+
 const fr: LibrarySelectionCopy = {
   select: name => `Sélectionner ${name}`,
   toolbar: 'Éléments sélectionnés',
@@ -185,7 +203,7 @@ const ar: LibrarySelectionCopy = {
   zipEmpty: 'تعذّرت قراءة أي من العناصر المحددة'
 }
 
-const COPY: Record<BundledLocale, LibrarySelectionCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibrarySelectionCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const librarySelectionCopy = redesignCopy('librarySelection', COPY)
 

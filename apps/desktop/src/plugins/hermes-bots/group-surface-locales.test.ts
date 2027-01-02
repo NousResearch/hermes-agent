@@ -9,7 +9,8 @@ const namespaces = ['group', 'canonical', 'crossGateway', 'roster', 'sections'] 
 
 it.each([
   ['fr', 'Section « Notes » supprimée', 'bot sans section', 'bots sans section'],
-  ['es', 'Sección «Notes» eliminada', 'bot sin sección', 'bots sin sección']
+  ['es', 'Sección «Notes» eliminada', 'bot sin sección', 'bots sin sección'],
+  ['pt-br', 'Seção “Notes” excluída', 'bot sem seção', 'bots sem seção']
 ])('names the deleted section with feminine agreement in %s', (locale, sentence, singular, plural) => {
   const t = translateBotsIn(locale)
   expect([0, 1, 2].map(count => t('sections.deleted', 'Notes', count))).toEqual([
@@ -37,7 +38,7 @@ function requireOwnTranslations(english: unknown, localized: unknown, path: stri
   }
 }
 
-it.each(['ar', 'ru', 'fr', 'de', 'es', 'ja', 'zh', 'zh-hant'])('owns every group-screen translation in %s without English fallback', locale => {
+it.each(['ar', 'ru', 'fr', 'de', 'es', 'ja', 'zh', 'zh-hant', 'pt-br'])('owns every group-screen translation in %s without English fallback', locale => {
   const bundle = BOTS_LOCALES[locale] as Record<string, Record<string, unknown>>
   const english = BOTS_LOCALES.en as Record<string, Record<string, unknown>>
 

@@ -831,6 +831,169 @@ const es: RoutinesCopy = {
   openRoutines: 'Abrir Rutinas'
 }
 
+const ptBR: RoutinesCopy = {
+  groups: { attention: 'Precisam de atenção', scheduled: 'Agendadas', external: 'Agendador externo', paused: 'Pausadas', finished: 'Concluídas' },
+  search: 'Buscar rotinas',
+  status: {
+    failed: 'Falhou',
+    delivery: 'Não entregue',
+    overdue: 'Atrasada',
+    running: 'Em execução',
+    on: 'Ativa',
+    paused: 'Pausada',
+    finished: 'Concluída'
+  },
+  editInChatPrompt: (name, id) =>
+    `Edite a minha rotina "${name}" (job ${id}). Se ela não existir mais, me diga em vez de criar uma nova. Mudança: `,
+  missing: {
+    agent: agent => `Não foi possível carregar as rotinas de ${agent}.`,
+    failed: machine => `Não foi possível carregar rotinas de ${machine}.`,
+    loading: machine => `Carregando rotinas de ${machine}…`,
+    notConnected: machine => `${machine} não está conectado, então as rotinas dele não aparecem.`,
+    outdated: machine => `Não foi possível alcançar ${machine}. As rotinas dele podem estar desatualizadas.`,
+    signedOut: machine => `Você está com o login encerrado em ${machine}, então as rotinas dele não aparecem.`
+  },
+  notRunYet: 'Ainda não foi executada',
+  runningNow: 'Executando agora',
+  noMatchesDescription: 'Nenhuma rotina corresponde a esta busca.',
+  emptyDescription: 'Deixe um agente fazer algo por conta própria nos horários que você escolher e enviar os resultados para você.',
+  banner: {
+    failed: {
+      today: () => 'A execução de hoje falhou',
+      yesterday: () => 'A execução de ontem falhou',
+      date: date => `A execução de ${date} falhou`,
+      last: 'A última execução falhou'
+    },
+    notDelivered: {
+      today: () => 'A execução de hoje não foi entregue',
+      yesterday: () => 'A execução de ontem não foi entregue',
+      date: date => `A execução de ${date} não foi entregue`,
+      last: 'A última execução não foi entregue'
+    },
+    failedStreak: runs => `As últimas ${runs} execuções falharam`,
+    overdue: 'Não executa desde o horário previsto',
+    overdueHint: 'O Hermes pode não estar em execução nesta máquina.',
+    retryAt: when => `Vai tentar novamente ${when}.`,
+    agentNotRunning: agent => `${agent} não está em execução nesta máquina neste momento.`,
+    details: 'Detalhes'
+  },
+  actions: {
+    runNow: 'Executar agora',
+    retry: 'Tentar de novo',
+    change: 'Alterar',
+    view: 'Ver',
+    delete: 'Excluir',
+    runRoutine: 'Executar rotina',
+    runNowHint: 'Executa uma vez agora. Seu agendamento continua o mesmo.',
+    viewError: 'Ver erro',
+    undo: 'Desfazer',
+    dismiss: 'Descartar',
+    dismissHint: 'Oculta esta falha. A rotina e o agendamento dela permanecem, e uma nova falha aparece aqui de novo.',
+    askToEdit: 'Pedir para o agente editar',
+    askToEditHint: 'Abre um chat com o agente desta rotina e um rascunho para completar. Nada é enviado até você enviar.'
+  },
+  sendResultsTo: 'Enviar resultados para',
+  keptInRuns: 'Salvos apenas em Execuções',
+  scriptRoutine: 'Executa um script por conta própria, sem o agente.',
+  model: 'Modelo',
+  modelDefault: 'Modelo padrão',
+  runLimit: 'Limite de execuções',
+  runLimitHint: 'Interrompe a rotina em definitivo após este total de execuções ao longo de toda a vida dela — não as tentativas dentro de uma única execução.',
+  stopAfter: 'Parar após',
+  runsUnit: 'execuções',
+  rememberLastRun: 'Lembrar da última execução',
+  rememberHint: 'Cada execução vê o que a anterior informou. Ela pode continuar de onde parou.',
+  routineId: 'ID da rotina',
+  runs: 'Histórico de execuções',
+  noRuns: 'Ainda não há execuções',
+  startingRun: 'Iniciando uma execução…',
+  runChips: { running: 'Em execução', failed: 'Falhou', delivery: 'Não entregue', stopped: 'Interrompida', succeeded: 'Bem-sucedida', missed: 'Perdida' },
+  deleteRoutine: 'Excluir rotina',
+  agent: 'Agente',
+  name: 'Nome',
+  namePlaceholder: 'Resumo matinal',
+  instruction: 'Instrução',
+  instructionPlaceholder: 'O que o agente deve fazer a cada vez? Por exemplo: resumir meu e-mail não lido e listar o que for urgente.',
+  frequencies: {
+    once: 'Uma vez',
+    hourly: 'A cada hora',
+    daily: 'Todos os dias',
+    weekdays: 'Dias úteis',
+    weekly: 'Toda semana',
+    monthly: 'Todo mês',
+    custom: 'Personalizado'
+  },
+  at: 'às',
+  onDay: 'no dia',
+  customPlaceholder: 'every 2 hours',
+  customHint: 'Escreva em palavras simples, como “every 2 hours” ou “every monday 9am”.',
+  customHintDeveloper: 'Palavras simples como “every 2 hours”, ou uma expressão cron como “0 9 * * 1-5”.',
+  everyRunKept: 'Cada execução também fica salva em Execuções',
+  nothingSelected: 'Nada selecionado? Os resultados continuam salvos em Execuções.',
+  agentChat: agent => `Conversar com ${agent}`,
+  needsHomeChannel: 'Defina um canal principal primeiro',
+  noChannels: 'Nenhum canal de mensagens está conectado a este agente ainda.',
+  instructionRequired: 'Diga ao agente o que fazer.',
+  scheduleRequired: 'Escolha quando ela executa.',
+  schedule: {
+    once: (date, time) => `Uma vez, em ${date} às ${time}`,
+    hourly: 'A cada hora',
+    hourlyAt: minute => `A cada hora no minuto ${minute}`,
+    daily: time => `Todos os dias às ${time}`,
+    weekdays: time => `De segunda a sexta às ${time}`,
+    weekly: (day, time) => `Toda ${day} às ${time}`,
+    monthly: (day, time) => `Dia ${day} de todo mês às ${time}`,
+    everyMinutes: count => `A cada ${count} ${plural(count, 'minuto', 'minutos')}`,
+    everyHours: count => `A cada ${count} ${plural(count, 'hora', 'horas')}`,
+    everyDays: count => `A cada ${count} ${plural(count, 'dia', 'dias')}`,
+    custom: 'Com um agendamento personalizado'
+  },
+  askInChatPrompt: 'Configure uma rotina que ',
+  railAttention: count => `${count} ${plural(count, 'rotina precisa', 'rotinas precisam')} de atenção`,
+  frequency: 'Frequência',
+  selectFrequency: 'Selecionar frequência',
+  lastRan: 'Última execução',
+  nextRunLabel: 'Próxima execução',
+  notScheduled: 'Sem agendamento',
+  externalSchedulerHint: 'Configurada para usar um agendador externo. O Hermes não pode verificar o status desta execução daqui.',
+  missedRunsHint: 'O que fazer com as execuções perdidas enquanto o Hermes não estava em execução.',
+  aboutField: label => `Sobre ${label}`,
+  runColumns: { when: 'Quando', duration: 'Duração', outcome: 'Resultado' },
+  loadingMoreRuns: 'Carregando mais execuções…',
+  newestRuns: count => `Mostrando as ${count} execuções mais recentes.`,
+  deleteConfirm: 'Excluir esta rotina?',
+  deleteConfirmHint: 'O histórico de execuções dela também será excluído.',
+  keepIt: 'Manter',
+  deleted: name => `${name} excluída.`,
+  deleteFailed: name => `Não foi possível excluir ${name}. Ela está pausada e continua na lista.`,
+  undoFailed: name => `${name} voltou, mas não foi possível retomá-la. Ela está pausada.`,
+  createTitle: 'Criar uma nova rotina',
+  editTitle: name => `Editar “${name}”`,
+  startFrom: 'Começar por',
+  blank: 'Em branco',
+  blankHint: 'Crie sua própria rotina',
+  template: 'Template',
+  templateHint: 'Escolha entre templates',
+  searchTemplates: 'Buscar templates',
+  noTemplates: 'Nenhum template corresponde.',
+  templatesFailed: 'Não foi possível carregar os templates.',
+  templateCategories: { daily: 'Diárias', weekly: 'Semanais', email: 'E-mail', general: 'Gerais' },
+  fromTemplate: title => `Do template: ${title}`,
+  agentLocked: 'O agente não pode ser alterado depois que a rotina é criada.',
+  optional: '(opcional)',
+  firstRun: when => `Primeira execução: ${when}`,
+  runsOnce: when => `Executa uma vez: ${when}`,
+  createInChat: 'Criar no chat',
+  savePaused: 'Salvar pausada',
+  savePausedHint: 'Crie sem ativá-la e confira antes da primeira execução',
+  pauseUnconfirmed: 'Não foi possível confirmar o salvamento pausado. Confira as Rotinas antes de fazer alterações.',
+  pausedTargetChanged: 'Volte à máquina original para tentar este salvamento novamente.',
+  savedPaused: 'Pausada até você retomá-la',
+  saveRoutine: 'Salvar e atualizar rotina',
+  agentRoutinesHint: 'As rotinas são criadas e alteradas na página Rotinas.',
+  openRoutines: 'Abrir Rotinas'
+}
+
 const ja: RoutinesCopy = {
   groups: { attention: '要確認', scheduled: 'スケジュール済み', external: '外部スケジューラー', paused: '一時停止中', finished: '終了' },
   search: 'ルーティンを検索',
@@ -1664,7 +1827,7 @@ const ar: RoutinesCopy = {
   openRoutines: 'فتح المهام الروتينية'
 }
 
-const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, 'pt-br': ptBR, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const routinesCopy = redesignCopy('routines', COPY)
 

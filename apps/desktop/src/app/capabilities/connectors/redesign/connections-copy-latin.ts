@@ -840,3 +840,287 @@ export const es: ConnectionsCopy = {
   }
 }
 
+export const ptBR: ConnectionsCopy = {
+  badges: { destructive: 'Destrutiva', off: 'Desativada', read: 'Leitura', write: 'Escrita' },
+  empty: {
+    addBody: 'Você ainda pode adicionar um servidor MCP seu.',
+    offlineBody: 'Não foi possível verificar os seus apps. Tente de novo quando você voltar a ficar online.',
+    offlineTitle: 'O Hermes está offline',
+    signIn: 'Fazer login',
+    signedOutBody: 'Os apps gerenciados vêm com a sua conta Nous. Você pode adicionar um servidor MCP sem fazer login.',
+    signedOutTitle: 'Faça login para ver os seus apps'
+  },
+  bulk: {
+    someOn: 'Algumas ativadas',
+    turnAllOff: 'Desativar todas',
+    turnAllOn: 'Ativar todas',
+    undo: 'Desfazer'
+  },
+  card: {
+    add: 'Adicionar',
+    connect: 'Conectar',
+    connected: 'Conectada',
+    disconnect: 'Desconectar',
+    manage: 'Gerenciar',
+    menu: 'Mais opções',
+    notConnected: 'Não conectada',
+    reconnect: 'Reconectar',
+    refreshTools: 'Atualizar lista de ferramentas',
+    remove: 'Remover',
+    rename: 'Renomear',
+    toolsOff: count => `${count} ferramenta${count === 1 ? '' : 's'} desativada${count === 1 ? '' : 's'}`,
+    toolsOn: count => `${count} ferramenta${count === 1 ? '' : 's'} ativada${count === 1 ? '' : 's'}`,
+    toolsSomeOn: (on, total) => `${on} de ${total} ferramentas ativadas`,
+    waiting: 'Aguardando o login'
+  },
+  categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Calendar, Drive e o resto da sua conta Google.'
+    },
+    'model-providers': {
+      name: 'Provedores de modelos',
+      subtitle: 'Faça login em uma assinatura de IA e use os modelos dela no Hermes.'
+    },
+    'customers-growth': {
+      name: 'Clientes e crescimento',
+      subtitle: 'Marketing, vendas e suporte.'
+    },
+    'data-analytics': {
+      name: 'Dados e análises',
+      subtitle: 'Entenda o seu produto e os seus dados.'
+    },
+    'design-content': {
+      name: 'Design e conteúdo',
+      subtitle: 'Criar, projetar e publicar.'
+    },
+    engineering: {
+      name: 'Engenharia',
+      subtitle: 'Construir, hospedar e monitorar.'
+    },
+    money: {
+      name: 'Dinheiro',
+      subtitle: 'Pagamentos, serviços bancários e investimentos.'
+    },
+    reference: {
+      name: 'Referência',
+      subtitle: 'Consulte o que precisar sem sair da conversa.'
+    },
+    'travel-fitness': {
+      name: 'Viagens e fitness',
+      subtitle: 'Planeje viagens e acompanhe os seus treinos.'
+    },
+    'work-productivity': {
+      name: 'Trabalho e produtividade',
+      subtitle: 'Documentos, projetos, reuniões e os apps que a sua equipe usa.'
+    }
+  },
+  disconnect: {
+    accounts: names => `Contas que vão parar de funcionar: ${names}.`,
+    body: name => `Todos os agentes perdem o acesso a ${name}. Você pode conectar novamente a qualquer momento.`,
+    cancel: 'Cancelar',
+    chooseOne: 'Remover apenas uma conta',
+    changed: 'As contas mudaram desde que você abriu isto. Confira a lista e confirme novamente.',
+    loading: 'Carregando as contas que serão desconectadas…',
+    unavailable: app => `Não foi possível carregar as contas de ${app}, então nada foi desconectado.`,
+    confirm: 'Desconectar',
+    keeps: name =>
+      `Desconectar não apaga nada no Hermes: as conversas e os arquivos que já usaram ${name} ficam até que você os apague. Para confirmar que ${name} não lista mais o Hermes, verifique as configurações de segurança da sua conta ${name}.`,
+    title: name => `Desconectar ${name}?`
+  },
+  errors: {
+    connectBody: 'Confira se você concluiu o login e tente novamente.',
+    connectTitle: name => `Não foi possível conectar ${name}`,
+    dismiss: 'Descartar',
+    loadBody: 'Não foi possível verificar os seus apps. O que já estava carregado continua aqui.',
+    loadTitle: 'Não foi possível carregar as conexões',
+    tryAgain: 'Tentar de novo'
+  },
+  facetTooltips: {
+    destructive: 'Destrutiva: pode apagar dados ou desfazer trabalho.',
+    read: 'Leitura: pode ver os seus dados, mas não pode alterá-los.',
+    write: 'Escrita: pode criar e alterar dados.'
+  },
+  filters: {
+    activeFilters: count => `${count} filtro${count === 1 ? '' : 's'}`,
+    addMcpServer: 'Adicionar servidor MCP',
+    all: 'Todas',
+    allCategories: 'Todas as categorias',
+    apply: 'Mostrar resultados',
+    backToConnections: 'Conexões',
+    button: 'Filtros',
+    categories: 'Categorias',
+    categoryChipLabel: 'Categoria',
+    chooseOne: 'Escolha uma',
+    clear: 'Limpar tudo',
+    close: 'Fechar',
+    findCategory: 'Encontrar uma categoria',
+    noResultsBody: 'Nada corresponde a esses filtros. Limpe-os para ver todos os apps.',
+    noResultsQuery: query => `Nada corresponde a “${query}”. Tente outra busca ou limpe os filtros.`,
+    noResultsTitle: 'Nenhuma conexão corresponde',
+    resultCount: count => `${count} conexão${count === 1 ? '' : 'ões'}`,
+    searchCategory: name => `Pesquisar ${name}`,
+    selectedCount: count => `${count} selecionada${count === 1 ? '' : 's'}`,
+    showConnections: count => `Mostrar ${count} conexão${count === 1 ? '' : 'ões'}`,
+    status: 'Status',
+    statusAny: 'Todas',
+    statusChipLabel: 'Status',
+    statusConnected: 'Conectadas',
+    statusNotConnected: 'Não conectadas',
+    title: 'Filtros'
+  },
+  page: {
+    appsTab: 'Apps',
+    emptyTitle: 'Nenhum app disponível por enquanto',
+    subtitle:
+      'Conecte os apps que você já usa. As conexões seguem a sua conta; escolha quais agentes usam cada uma nas configurações do agente.',
+    title: 'Conexões'
+  },
+  provider: {
+    account: name => `Conta ${name}`,
+    chooseMainModel: 'Escolher o modelo principal',
+    descriptions: { chatgpt: 'Use os modelos do seu plano ChatGPT Plus ou Pro' },
+    disconnectBody: name =>
+      `Isto encerra a sessão de todas as contas de ${name} salvas para este agente nesta máquina, e os modelos delas saem do seletor de modelos. Os agentes que compartilham o login de ${name} deste agente também o perdem. Você pode conectar novamente a qualquer momento.`,
+    models: 'Modelos',
+    modelsBody: name =>
+      `Os modelos de ${name} estão no seletor de modelos. Escolha um para qualquer conversa ou torne um deles o seu modelo principal.`
+  },
+  removeAccount: {
+    body: name => `${name} será removido desta conexão. O app permanece conectado com as suas outras contas.`,
+    cancel: 'Cancelar',
+    confirm: 'Remover',
+    title: 'Remover esta conta?'
+  },
+  search: { clear: 'Limpar busca', placeholder: 'Pesquisar apps e palavras-chave' },
+  sections: {
+    connected: 'Conectadas',
+    other: 'Outros apps',
+    seeAll: count => `Ver todos os ${count}`,
+    shownAbove: 'Já aparecem mais acima',
+    suggested: 'Sugestões para você'
+  },
+  sheet: {
+    account: 'Conta',
+    accounts: 'Contas',
+    addAnAccount: '+ Adicionar uma conta',
+    addAnotherAccount: '+ Adicionar outra conta',
+    availableLocalSubtitle:
+      'Quando desligado, este agente deixa de ver as ferramentas do servidor. Ele permanece instalado e configurado.',
+    availableLocalTitle: 'Disponível para este agente',
+    availableSubtitle:
+      'Quando desligado, este agente deixa de ver e usar as ferramentas do app. A conta permanece conectada e os outros agentes a mantêm.',
+    availableToAgents: 'Disponível para este agente',
+    cancelConnection: 'Cancelar conexão',
+    changeAfterConnect: 'Você pode alterá-las depois de conectar.',
+    close: 'Fechar',
+    connected: 'Conectada',
+    connectedOn: date => `Conectada em ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
+    disconnectFailed: app => `Não foi possível desconectar ${app}. Verifique a sua conexão e `,
+    facetDescriptions: {
+      destructive: 'Exclusão permanente',
+      read: 'Somente visualização',
+      write: 'Criar e editar'
+    },
+    finishSignIn: 'Concluir o login',
+    finishSignInBody: app => `Aprove o acesso na página de ${app} no seu navegador e depois volte aqui.`,
+    notConnected: 'Não conectada',
+    permissionsTooltip: app =>
+      `${app} define se cada ferramenta é de Leitura, Escrita ou Destrutiva. Você escolhe quais ficam ativadas.`,
+    previewAll: count => `Pré-visualizar todos os ${count}`,
+    removeAccountBody: app =>
+      `Os agentes não podem mais usar esta conta de ${app}. As outras contas continuam conectadas.`,
+    removeAccountTitle: alias => `Remover “${alias}”?`,
+    removeFailed: alias => `Não foi possível remover “${alias}”. Verifique a sua conexão e `,
+    removedSuccess: alias => `“${alias}” foi removido com sucesso`,
+    renamePlaceholder: 'Nome da conta',
+    reopenSignIn: 'Reabrir a página de login',
+    reviewAll: count => `Revisar todos os ${count}`,
+    reviewTools: 'Revisar todas as ferramentas',
+    signInBody: app => `Abre ${app} no seu navegador. O Hermes nunca vê a sua senha.`,
+    signInWith: app => `Entrar com ${app}`,
+    startsOff: 'Começa desativada',
+    startsOn: 'Começa ativada',
+    toolPermissions: 'Permissões das ferramentas',
+    tools: 'Ferramentas',
+    toolsCount: count => `${count} ferramenta${count === 1 ? '' : 's'}`,
+    waiting: 'Aguardando o login',
+    waitingFor: app => `Aguardando ${app}…`
+  },
+  subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'Assinaturas de IA',
+    'ai-media-presentations': 'IA, mídia e apresentações',
+    'automation-ai-apis': 'Automação, IA e APIs',
+    'bi-search-warehouses': 'BI, busca e armazéns de dados',
+    'code-review-ci': 'Revisão de código e CI',
+    communication: 'Comunicação',
+    'customer-support': 'Suporte ao cliente',
+    'design-whiteboards': 'Design e quadros brancos',
+    'docs-files': 'Documentos e arquivos',
+    'docs-knowledge': 'Documentos e conhecimento',
+    'hiring-people': 'Contratação e pessoas',
+    'hosting-databases': 'Hospedagem e bancos de dados',
+    'marketing-seo': 'Marketing e SEO',
+    'meetings-scheduling': 'Reuniões e agendamento',
+    'monitoring-incidents': 'Monitoramento e incidentes',
+    'outdoors-fitness': 'Ar livre e fitness',
+    'payments-commerce': 'Pagamentos e comércio',
+    'product-analytics': 'Análises de produto',
+    'projects-tasks': 'Projetos e tarefas',
+    'sales-crm': 'Vendas e CRM',
+    'spend-investing-crypto': 'Gastos, investimentos e cripto',
+    travel: 'Viagens',
+    'websites-assets': 'Sites e recursos'
+  },
+  toast: {
+    connected: name => `${name} está conectada.`,
+    disconnected: name => `${name} está desconectada.`,
+    removed: name => `${name} foi removido.`,
+    renamed: name => `Renomeado para ${name}.`,
+    toolsOff: count => `${count} ferramenta${count === 1 ? '' : 's'} desativada${count === 1 ? '' : 's'}.`,
+    toolsOn: count => `${count} ferramenta${count === 1 ? '' : 's'} ativada${count === 1 ? '' : 's'}.`
+  },
+  toolFilters: {
+    all: 'Todas',
+    apply: 'Mostrar resultados',
+    areas: 'Áreas',
+    behavior: 'Comportamento',
+    clear: 'Limpar tudo',
+    close: 'Fechar',
+    status: 'Status',
+    title: 'Filtrar ferramentas',
+    uncategorised: 'Sem categoria'
+  },
+  tools: {
+    allAreas: 'Todas as áreas',
+    areaChipLabel: 'Área',
+    emptyBody: 'Este app não compartilhou nenhuma ferramenta.',
+    emptyTitle: 'Ainda não há ferramentas',
+    errorBody: 'Não foi possível ler a lista de ferramentas. Tente novamente.',
+    errorTitle: 'Não foi possível carregar as ferramentas',
+    filter: 'Filtros',
+    findArea: 'Encontrar uma área',
+    loading: 'Carregando ferramentas',
+    lockedByOrg: 'Desativado pela sua organização',
+    noResultsBody: 'Nada corresponde a esta busca ou a esses filtros.',
+    noResultsTitle: 'Nenhuma ferramenta corresponde',
+    off: 'Desativada',
+    on: 'Ativada',
+    pageSummary: (on, total, app) =>
+      `${on} de ${total} ${total === 1 ? 'ferramenta ativada' : 'ferramentas ativadas'}. As alterações se aplicam a cada agente que usa ${app}.`,
+    pageTitle: app => `Ferramentas de ${app}`,
+    permissionChipLabel: 'Permissão',
+    searchAppTools: app => `Pesquisar nas ferramentas de ${app}`,
+    searchPlaceholder: 'Pesquisar ferramentas',
+    showTools: count => `Mostrar ${count} ferramenta${count === 1 ? '' : 's'}`,
+    subtitle: name => `Escolha o que ${name} pode fazer.`,
+    summary: (on, total) => `${on} de ${total} ativadas`,
+    title: 'Todas as ferramentas',
+    toolNamePrefix: 'Nome da ferramenta:',
+    whatItDoes: 'O que faz',
+    whatItDoesHint: 'Escolha uma ou mais. “Todas” limpa as outras escolhas.'
+  }
+}
+

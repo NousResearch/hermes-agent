@@ -237,6 +237,43 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     timeline: ['الخط الزمني للمحادثة', 'أشرطة التنقل على الحافة اليمنى للمحادثة.'],
     pricing: ['أسعار النماذج', 'يعرض الأسعار لكل مليون رمز في منتقي النموذج.'],
     welcome: ['شاشة الترحيب', 'الشعار والتلميح في محادثة فارغة.']
+  },
+  'pt-br': {
+    groups: { text: 'Texto', chat: 'Chat', layout: 'Layout', device: 'Este dispositivo' },
+    turnWorkFold: [
+      'Recolher turnos concluídos',
+      'Junta as linhas de ferramenta e as notas de um turno concluído em uma única linha de tempo trabalhado.'
+    ],
+    interfaceScale: [
+      'Escala da interface',
+      'Ajusta o tamanho de menus e controles. Ctrl/Cmd + e − também funcionam.'
+    ],
+    chatFont: ['Fonte do chat', 'Troque por uma fonte fácil de ler, como a OpenDyslexic.'],
+    textDirection: [
+      'Direção do texto',
+      'Automático segue a primeira letra de cada parágrafo. Código continua da esquerda para a direita.'
+    ],
+    toolCalls: [
+      'Chamadas de ferramentas',
+      'Simples oculta os dados brutos; Técnico mostra entrada e saída completas.'
+    ],
+    hideCodeDiffs: [
+      'Ocultar diffs de código',
+      'Mostra as edições de arquivos como um resumo de uma linha com linhas adicionadas e removidas.'
+    ],
+    linkPreviews: ['Prévias de link', 'Incorporações ricas de sites como YouTube e X.'],
+    reactions: ['Reações às mensagens', 'Reações com emoji nas mensagens, nos dois sentidos.'],
+    vibeHearts: ['Corações', 'Corações flutuantes quando você diz obrigado.'],
+    bubble: ['Transparência das bolhas de mensagem', 'Sólida a 0%; apenas contorno a 100%.'],
+    collapseThinking: ['Recolher o raciocínio', 'Mantém o raciocínio do Hermes guardado até você abrir.'],
+    density: ['Espaçamento', 'Quanto espaço as linhas ocupam nas listas e na barra lateral.'],
+    readingWidth: [
+      'Largura de leitura',
+      'O quanto as mensagens do chat e o campo de mensagem se expandem em monitores grandes.'
+    ],
+    timeline: ['Linha do tempo da conversa', 'Barras de navegação na borda direita de uma conversa.'],
+    pricing: ['Preços de modelos', 'Mostra preços por milhão de tokens no seletor de modelo.'],
+    welcome: ['Tela de boas-vindas', 'Logotipo e prompt em um chat vazio.']
   }
 }
 
@@ -251,7 +288,8 @@ const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: s
   zh: { comfortable: '舒适', wide: '宽屏', full: '全宽' },
   'zh-hant': { comfortable: '舒適', wide: '寬螢幕', full: '全寬' },
   ru: { comfortable: 'Обычная', wide: 'Широкая', full: 'Во всю ширину' },
-  ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' }
+  ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' },
+  'pt-br': { comfortable: 'Confortável', wide: 'Largo', full: 'Total' }
 }
 
 export const readingWidthLabels = redesignCopy('readingWidthLabels', READING_WIDTH_LABELS)

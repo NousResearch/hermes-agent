@@ -322,7 +322,39 @@ const ar: MachineVersionCopy = {
   updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
 }
 
-const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const ptBR: MachineVersionCopy = {
+  version: version => `v${version}`,
+  checking: 'Verificando a versão…',
+  unknown: 'Versão desconhecida',
+  upToDate: 'Em dia',
+  updateInContainer: 'Roda em um container, como Docker: baixe uma imagem mais nova e recrie o container',
+  updateAvailable: 'Atualização disponível',
+  updateAvailableMove: (from, to) => `Atualização disponível (v${from} → v${to})`,
+  cloudManaged: 'Atualizado pelo Hermes Cloud',
+  update: 'Atualizar',
+  updating: 'Atualizando…',
+  confirmTitle: machine => `Atualizar ${machine}?`,
+  confirmDesc:
+    'O Hermes será atualizado e reiniciado nesta máquina. Os chats em execução nela param até ela voltar.',
+  started: 'Atualização iniciada',
+  failed: 'Não foi possível atualizar esta máquina',
+  machineAvailable: machine => `${machine}: atualização disponível`,
+  machineAvailableBody: (from, to) => `Atualmente está na v${from}. A atualização instala a v${to}.`,
+  machinesAvailable: count => `Atualizações para ${count} máquinas`,
+  machinesTitle: 'Máquinas',
+  thisWindow: 'Esta janela',
+  updateAll: 'Atualizar tudo',
+  updateAllTitle: 'Atualizar as máquinas que estão desatualizadas?',
+  updateAllConfirm: count => (count === 1 ? 'Atualizar 1 máquina' : `Atualizar ${count} máquinas`),
+  updateAllDesc:
+    'O Hermes atualiza e reinicia as máquinas desatualizadas. Os chats em execução nelas param até elas voltarem.',
+  updateAllNothing: 'Todas as máquinas estão em dia.',
+  updateAllUnknown: 'Não foi possível verificar, então fica como está',
+  updateOnRemote: 'Execute `hermes update` nessa máquina',
+  machineUpdates: 'Atualizações de máquina'
+}
+
+const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const machineVersionCopy = redesignCopy('machineVersions', COPY)
 

@@ -43,6 +43,26 @@ const en: LibrarySourceCopy = {
   tool: tool => `Made with ${tool}`
 }
 
+const ptBR: LibrarySourceCopy = {
+  details: 'Detalhes',
+  request: 'O seu pedido',
+  reply: 'Resposta',
+  together: 'Criados juntos',
+  alone: 'Nada mais veio deste pedido.',
+  noRequest: 'Nenhuma mensagem sua iniciou isto.',
+  reuse: 'Usar o pedido em um novo chat',
+  reuseHint: 'Usá-lo abre um rascunho que você pode editar. Nada é enviado.',
+  reuseNoFiles: 'Os arquivos anexados a ele não são adicionados.',
+  goToMessage: 'Ir para a mensagem',
+  jumpFailed: 'Essa mensagem não pôde ser encontrada, então o chat abre onde estava.',
+  loading: 'Carregando detalhes',
+  failed: 'O chat de onde isto veio não pôde ser lido.',
+  missing: 'Este item não está mais no chat dele.',
+  detailsOf: name => `Detalhes de ${name}`,
+  from: (chat, when) => `De “${chat}” · ${when}`,
+  tool: tool => `Feito com ${tool}`
+}
+
 const fr: LibrarySourceCopy = {
   details: 'Détails',
   request: 'Votre demande',
@@ -203,7 +223,7 @@ const ar: LibrarySourceCopy = {
   tool: tool => `أُنشئ باستخدام ${tool}`
 }
 
-const COPY: Record<BundledLocale, LibrarySourceCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibrarySourceCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const librarySourceCopy = redesignCopy('librarySource', COPY)
 

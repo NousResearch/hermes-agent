@@ -620,6 +620,71 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       plugins: 'صفحات الإعدادات التي تضيفها الإضافات المثبّتة',
       advanced: 'بدء التشغيل والحدود والاستيراد والتصدير وخيارات تقنية أخرى'
     }
+  },
+  'pt-br': {
+    description: {
+      firstVisit:
+        'Como o Hermes trabalha para você, em todos os agentes. As configurações de um único agente ficam na página dele.',
+      dismissed:
+        'Essas configurações se aplicam a todos os seus agentes. Cada agente tem as suas próprias para o modelo que usa e os provedores aos quais se conecta.'
+    },
+    agentSettingsLink: 'Ir para as configurações do agente',
+    banner: {
+      title: 'Essas configurações se aplicam a todos os agentes',
+      body: 'Cada agente também tem configurações próprias: o modelo de IA dele, as instruções, as ferramentas e quando ele pede sua aprovação antes. Mude isso na página do agente.',
+      dismiss: 'Entendi',
+      agentSettings: 'Ir para as configurações do agente'
+    },
+    sections: {
+      account: {
+        title: 'Sua conta e seus dados',
+        description: 'Quem está com o login feito, seu plano, o que você usou e seus chats anteriores.'
+      },
+      agent: {
+        title: agent => `Configurações de ${agent}`,
+        description: 'Estes pertencem apenas a este agente. Os seus outros agentes mantêm os deles.'
+      },
+      models: {
+        title: 'Modelos',
+        description: 'Escolha o modelo principal, fallbacks, subagentes e chaves de provedores.'
+      },
+      look: {
+        title: 'Aparência e avisos',
+        description: 'Como o Hermes aparece e como ele chama sua atenção.'
+      },
+      computers: {
+        title: 'Seus computadores',
+        description: 'Onde seus agentes rodam e se o Hermes está funcionando bem neles.'
+      },
+      help: {
+        title: 'Ajuda e avançado',
+        description:
+          'Atualizações, guias e opções para usuários avançados. A maioria das pessoas nunca precisa do Avançado.'
+      }
+    },
+    modelsRowLabel: 'Modelos e fallbacks',
+    rows: {
+      billing: 'Sua conta Nous, plano e cobrança',
+      usage: 'Quanta IA você usou, por modelo e por agente',
+      chat: 'Personalidade, fuso horário, blocos de raciocínio e anexos',
+      voice: 'Chamadas de voz, entrada de voz e leitura das respostas em voz alta',
+      safety: 'Quando ele pede antes, quanto tempo espera, checkpoints e endereços web privados',
+      memory: 'O que ele lembra, quanto e como ele lida com chats longos',
+      browser: 'Logins salvos, uso do seu próprio navegador e endereços web privados',
+      sessions: 'Arquivar chats antigos e onde os novos começam',
+      models: 'Modelo principal, cadeia de fallbacks, delegação a subagentes e modelos auxiliares',
+      backup: 'Faça backup das suas configurações ou mova-as para outro computador',
+      providers: 'Gerencie as contas e as chaves de API que o agente ativo usa para acessar modelos de IA.',
+      appearance: 'Claro ou escuro, tamanho do texto, idioma e plano de fundo',
+      notifications: 'Alertas quando o Hermes precisar de você, e os sons dele',
+      keybinds: 'Teclas para ações comuns e como alterá-las',
+      gateway: 'Computadores onde seus agentes rodam e como conectar mais',
+      system: 'Verifique se o Hermes está funcionando bem neste computador e corrija problemas',
+      about: 'Sua versão e como obter a mais recente',
+      documentation: 'Guias e respostas no site do Hermes',
+      plugins: 'Páginas de configurações adicionadas pelos plugins instalados',
+      advanced: 'Inicialização, limites, importação e exportação e outras opções técnicas'
+    }
   }
 }
 

@@ -41,6 +41,26 @@ const en: LibraryTextCopy = {
   }
 }
 
+const ptBR: LibraryTextCopy = {
+  title: 'Dentro de arquivos',
+  start: n => `Buscar dentro de ${n} arquivo${n === 1 ? '' : 's'} de texto`,
+  hint: 'Lê os arquivos de texto da sua Biblioteca. Nada é alterado.',
+  stop: 'Parar',
+  again: 'Buscar de novo',
+  running: 'Buscando dentro dos arquivos…',
+  progress: (done, total) => `${done} de ${total}`,
+  done: n => `Buscou em ${n} arquivo${n === 1 ? '' : 's'} de texto.`,
+  none: (phrase, n) => `“${phrase}” não está nos ${n} arquivo${n === 1 ? '' : 's'} de texto buscados.`,
+  stopped: (done, total) => `Parou depois de ${done} de ${total} arquivos.`,
+  limited: n => `${n} arquivo${n === 1 ? '' : 's'} mais antigo${n === 1 ? '' : 's'} ficou de fora para manter a busca pequena.`,
+  problems: n => `${n} arquivo${n === 1 ? '' : 's'} não totalmente buscado${n === 1 ? '' : 's'}`,
+  reasons: {
+    network: 'em um compartilhamento de rede, não aberto',
+    partial: 'grande demais, apenas a primeira parte foi buscada',
+    unreadable: 'não pôde ser lido como texto'
+  }
+}
+
 const fr: LibraryTextCopy = {
   title: 'Dans les fichiers',
   start: n => `Chercher dans ${n} ${n === 1 ? 'fichier texte' : 'fichiers texte'}`,
@@ -201,7 +221,7 @@ const ar: LibraryTextCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, LibraryTextCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibraryTextCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const libraryTextCopy = redesignCopy('libraryText', COPY)
 

@@ -36,6 +36,21 @@ const copy: Record<BundledLocale, RoutineAskCopy> = {
     request: text => `Set up a routine: ${text}`,
     openRoutine: 'Open routine'
   },
+  'pt-br': {
+    label: 'Descreva uma rotina',
+    placeholder: 'Descreva o que deve acontecer e quando',
+    goesTo: agent => `Abre um chat com ${agent}.`,
+    examples: [
+      'Todos os dias úteis às 8, resuma os meus e-mails não lidos',
+      'Toda sexta às 16, liste o que eu concluí nesta semana',
+      'Amanhã às 9, lembre-me de ligar para o banco'
+    ],
+    noModel: 'Nenhum modelo está conectado ainda, então o Hermes não consegue ler isto. O seu texto fica aqui.',
+    connectModel: 'Conectar um modelo',
+    offline: machine => `${machine} não está conectado. O seu texto fica aqui: aperte Enter de novo quando voltar.`,
+    request: text => `Configurar uma rotina: ${text}`,
+    openRoutine: 'Abrir rotina'
+  },
   de: {
     label: 'Routine beschreiben',
     placeholder: 'Beschreibe, was wann passieren soll',

@@ -72,6 +72,13 @@ const copy = {
     resetOrder: 'إعادة تعيين الترتيب',
     reorderInstructions:
       'لنقل هذا العنصر، اضغط على مسافة أو Enter. استخدم مفاتيح الأسهم لنقله، ومسافة أو Enter لإفلاته، أو Escape للإلغاء.'
+  },
+  'pt-br': {
+    collapse: 'Recolher a barra de status',
+    open: 'Abrir a barra de status',
+    resetOrder: 'Redefinir a ordem',
+    reorderInstructions:
+      'Para mover este item, pressione Espaço ou Enter. Use as setas para movê-lo, Espaço ou Enter para soltar, ou Escape para cancelar.'
   }
 } satisfies Record<BundledLocale, StatusBarCopy>
 

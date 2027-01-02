@@ -11,7 +11,8 @@ it.each([
   ['ru', '1 бот', '2 бота', 'Бот приостановлен', 'Сам бот', 'Доступно: 1 из 2'],
   ['fr', '1 bot', '2 bots', 'Le bot est en pause', 'Le bot et ses sessions', '1 sur 2 disponible'],
   ['de', '1 Bot', '2 Bots', 'Der Bot ist pausiert', 'Der Bot selbst', '1 von 2 verfügbar'],
-  ['es', '1 bot', '2 bots', 'El bot está en pausa', 'El bot y sus sesiones', '1 de 2 disponible']
+  ['es', '1 bot', '2 bots', 'El bot está en pausa', 'El bot y sus sesiones', '1 de 2 disponible'],
+  ['pt-br', '1 bot', '2 bots', 'O bot está pausado', 'O bot em si', '1 de 2 disponível']
 ] as const)('renders a remaining member with singular grammar in %s', (locale, one, two, held, disband, available) => {
   const t = translateBotsIn(locale)
 

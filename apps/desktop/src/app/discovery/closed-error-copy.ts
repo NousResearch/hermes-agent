@@ -13,6 +13,10 @@ const copy: Record<BundledLocale, ClosedErrorCopy> = {
     title: 'Errors and warnings',
     happened: count => `Happened ${count} times`
   },
+  'pt-br': {
+    title: 'Erros e avisos',
+    happened: count => `Aconteceu ${count} vezes`
+  },
   de: {
     title: 'Fehler und Warnungen',
     happened: count => `${count}-mal aufgetreten`

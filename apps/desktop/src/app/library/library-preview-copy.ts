@@ -42,6 +42,25 @@ const en: LibraryPreviewCopy = {
   compared: (left, right) => `${left} compared with ${right}`
 }
 
+const ptBR: LibraryPreviewCopy = {
+  previousFile: 'Arquivo anterior',
+  nextFile: 'Próximo arquivo',
+  rendered: 'Pré-visualização',
+  source: 'Fonte',
+  openFile: 'Abrir arquivo',
+  noPreview: 'Este arquivo não tem pré-visualização aqui.',
+  cannotPlay: 'Este arquivo não pode ser reproduzido aqui.',
+  truncated: 'Apenas o começo deste arquivo é mostrado.',
+  rowsShown: rows => `Mostrando as primeiras ${rows} linhas.`,
+  pane: 'Pré-visualização',
+  beside: 'Mostrar ao lado da lista',
+  fullPage: 'Mostrar na página inteira',
+  compare: 'Comparar',
+  stopComparing: 'Parar de comparar',
+  swapImages: 'Trocar as imagens',
+  compared: (left, right) => `${left} comparado com ${right}`
+}
+
 const fr: LibraryPreviewCopy = {
   previousFile: 'Fichier précédent',
   nextFile: 'Fichier suivant',
@@ -194,7 +213,7 @@ const ar: LibraryPreviewCopy = {
   compared: (left, right) => `${left} مقارنةً بـ ${right}`
 }
 
-const COPY: Record<BundledLocale, LibraryPreviewCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibraryPreviewCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const libraryPreviewCopy = redesignCopy('libraryPreview', COPY)
 

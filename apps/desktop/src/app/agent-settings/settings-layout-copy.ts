@@ -192,6 +192,56 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       vault: ['Contraseñas e inicios de sesión', 'Credenciales que puede usar el agente del navegador.']
     }
   },
+  'pt-br': {
+    groups: {
+      responses: 'Respostas',
+      memory: 'Memória',
+      longChats: 'Chats longos',
+      project: 'Projeto',
+      execution: 'Execução'
+    },
+    summaries: {
+      model: 'Subagentes e configurações multimodelo',
+      chat: 'Opções de chat adicionais',
+      memory: 'Limites e ajustes de compressão',
+      workspace: 'Descoberta de repositórios, ambiente do shell e limites de arquivos',
+      limits: 'Novas tentativas, tempos limite e limites de saída',
+      safety: 'Tempos limite de aprovação, confirmação de recarregamento e URLs privadas',
+      browser: 'Acesso à rede privada e roteamento de URLs locais',
+      providers: 'Endpoints personalizados e variáveis de ambiente',
+      tools: 'Conjuntos de ferramentas e aplicação do uso de ferramentas'
+    },
+    rows: {
+      'display.personality': [
+        'Personalidade',
+        'O estilo padrão para novos chats. Você ainda pode ajustar o tom em qualquer chat.'
+      ],
+      'display.show_reasoning': ['Mostrar raciocínio', 'Como o raciocínio do modelo aparece quando ele o compartilha.'],
+      'memory.memory_enabled': ['Memória persistente', 'Salva memórias duradouras que ajudam em chats futuros.'],
+      'memory.user_profile_enabled': ['Perfil de usuário', 'Mantém um perfil compacto das suas preferências.'],
+      'memory.provider': ['Provedor de memória', 'Onde as memórias são armazenadas.'],
+      'context.engine': ['Motor de contexto', 'O que mantém chats longos dentro do contexto do modelo.'],
+      'compression.enabled': ['Compressão automática', 'Resume o contexto mais antigo quando um chat fica longo.'],
+      'stt.enabled': ['Fala para texto', 'Transforma suas mensagens de voz em texto.'],
+      'stt.provider': ['Provedor de fala para texto', 'Transcreve o que você diz.'],
+      'voice.auto_tts': ['Ler respostas em voz alta', 'Fala as respostas deste agente automaticamente.'],
+      'tts.provider': ['Provedor de texto para fala', 'Transforma respostas em fala.'],
+      'terminal.cwd': [
+        'Diretório de trabalho',
+        'Pasta padrão para as ferramentas e o terminal deste agente.'
+      ],
+      'code_execution.mode': [
+        'Modo de execução de código',
+        'Quão rigorosamente o código permanece dentro do projeto atual.'
+      ],
+      'terminal.backend': ['Backend de execução', 'Onde os comandos do terminal são executados.'],
+      'agent.max_turns': [
+        'Etapas máximas do agente',
+        'Máximo de turnos de chamadas de ferramentas antes de uma execução parar.'
+      ],
+      vault: ['Senhas & logins', 'Credenciais que o agente do navegador pode usar.']
+    }
+  },
   ja: {
     groups: {
       responses: '応答',

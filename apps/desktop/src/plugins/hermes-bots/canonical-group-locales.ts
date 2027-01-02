@@ -1763,5 +1763,238 @@ export const CANONICAL_GROUP_LOCALES = {
     deleteGroupChat: 'Eliminar chat de grupo…',
     moreActions: 'Más acciones',
     noPurpose: 'Añadir un propósito o notas compartidas'
+  },
+  'pt-br': {
+    ...GROUP_REASON_LOCALES['pt-br'],
+    roomStopped: 'Parada pedida',
+    roomDisbanded: 'Grupo dissolvido',
+    memberAdded: '{name} foi adicionado ao chat de grupo',
+    memberRemoved: '{name} foi removido do chat de grupo',
+    authorityLost: 'A propriedade do grupo mudou',
+    workLimitReached: 'Limite de trabalho do grupo atingido',
+    turnFailed: 'O turno falhou',
+    turnCancelled: 'O turno foi cancelado',
+    turnDeferred: 'O turno foi adiado',
+    turnNoAnswer: 'o bot não respondeu a tempo',
+    memberUnavailable: 'Membro indisponível',
+    members: 'Membros',
+    openGroup: 'Abrir o chat de grupo',
+    loadingGroup: 'Carregando o grupo…',
+    loadingGroups: 'Carregando os chats de grupo…',
+    emptyGroups: 'Nenhum chat de grupo encontrado.',
+    driverUnavailable:
+      'Este chat de grupo não está disponível. Atualize ou reconecte o gateway que o hospeda.',
+    invalidLogCursor: 'Não foi possível carregar mais do histórico deste chat de grupo.',
+    allowOnce: 'Permitir uma vez',
+    deny: 'Negar',
+    discardUnknown: 'Descartar o turno',
+    discardWarning:
+      'Os efeitos colaterais podem já ter acontecido. Descartar não os desfaz. Para um bot em outro computador, Descartar espera aquele computador confirmar que o turno parou ou nunca começou.',
+    discardStopPending:
+      '{name} não confirmou que o turno dele parou. O turno foi mantido. Tente Descartar de novo quando o computador dele estiver respondendo.',
+    retryBusy: '{name} ainda pode estar trabalhando neste turno. Tente de novo quando ele terminar.',
+    discardPeerUnreachable:
+      'O computador de {name} não está respondendo. O turno foi mantido. Reconecte aquele computador e tente Descartar de novo.',
+    discardPeerUpdateRequired:
+      'O Hermes no computador de {name} é antigo demais para confirmar que este turno nunca começou. O turno foi mantido. Atualize o Hermes naquele computador e tente Descartar de novo.',
+    confirmDiscard: 'Confirmar o descarte',
+    unconfirmedSend:
+      'O envio anterior não foi confirmado. Reenvie o texto original antes de mandar outra mensagem.',
+    restoredPendingSend:
+      'Um envio não confirmado foi restaurado. Reenvie-o antes de mandar outra mensagem.',
+    groupMessage: 'Mensagem do grupo',
+    attachFiles: 'Anexar arquivos',
+    removeAttachment: 'Remover o anexo',
+    uploadFailed: 'Falha no envio',
+    memberWorking: 'Trabalhando',
+    memberQueued: 'na fila',
+    groupWorking: 'O grupo está trabalhando…',
+    statusWorking: 'trabalhando',
+    statusStalled: 'sem progresso há {time}',
+    statusReplied: 'respondeu',
+    statusPassed: 'passou',
+    statusFailed: 'falhou',
+    statusCancelled: 'cancelado',
+    statusUnavailable: 'indisponível',
+    statusIdle: 'ocioso',
+    you: 'Você',
+    roundOf: 'Rodada {n} de {max}',
+    round: 'Rodada {n}',
+    cycleWorking: 'Trabalhando: {names}',
+    cycleSettled: 'Resolvido — ninguém tinha mais o que dizer',
+    cycleBounded: 'Atingiu o limite de rodadas',
+    cycleMessageCap: 'Atingiu o limite de mensagens',
+    cycleStopped: 'Parado',
+    typing: '{name} está trabalhando…',
+    typingTool: '{name} está rodando {tool}...',
+    handoff: '{from} passou para {to}',
+    replyTo: 'Responder a {name}',
+    replyingTo: 'Respondendo a {name}',
+    cancelReply: 'Cancelar a resposta',
+    composerPlaceholder: 'Fale com o grupo — cite com @ para atribuir',
+    groupDetails: 'Detalhes do grupo',
+    stopGroup: 'Parar o grupo',
+    stopShort: 'Parar',
+    pendingApproval: '{name} está pedindo aprovação. Você decide.',
+    pendingRetry: 'O turno de {name} não terminou. Tentar de novo?',
+    pendingDiscard:
+      'Descartar o turno de {name}? O trabalho já feito não será desfeito.',
+    membersFixed: 'Os membros são definidos quando o grupo é criado.',
+    rowWorking: 'Trabalhando',
+    rowFailed: 'Um membro falhou',
+    rowNeedsYou: 'Precisa de você',
+    lead: 'Líder',
+    roomSettings: 'Configurações do chat de grupo',
+    purposeLabel: 'Propósito',
+    purposePlaceholder: 'Para que serve este chat de grupo, em uma linha',
+    notesLabel: 'Notas compartilhadas',
+    notesPlaceholder: 'Fatos que todo membro deve ter em mente',
+    deliveryTarget: 'Jobs agendados podem postar aqui com deliver:',
+    scheduledPost: 'Agendado',
+    routingLabel: 'Quem responde a uma mensagem que não cita ninguém',
+    routingEveryone: 'Todo mundo responde',
+    routingLead: 'Líder: {name}',
+    routingEveryoneHint: 'Cada membro ganha um turno, como hoje.',
+    routingLeadHint:
+      'O líder escolhe quem fica com o turno; citações @ e @everyone ainda vão direto para esses membros.',
+    leadBadge: 'Líder',
+    assignment: '{lead} passou isto para {names}',
+    assignmentFallback: '{lead} está ficando com isto',
+    routedTo: 'Atribuído a {names}',
+    routedEveryone: 'Atribuído a todo mundo',
+    routedFallback: 'Não foi possível escolher quem responde, então todo mundo vai',
+    pausedAfter: 'Pausado depois de {count} mensagens',
+    continueDiscussion: 'Continuar',
+    continued: 'Continuado',
+    routingAuto: 'Escolher automaticamente quem responde',
+    routingAutoHint:
+      'Uma chamada rápida de modelo escolhe para quem é a mensagem. Citações @ ainda vão direto para quem você nomear.',
+    statusBlocked: 'Bloqueado',
+    statusApprovals: '{count} aguardando aprovação',
+    statusAttention: 'Precisa de atenção: {count}',
+    stopped:
+      'Parada pedida. Os turnos que aguardam confirmação continuam visíveis; use Tentar de novo ou Descartar onde forem oferecidos.',
+    pendingActionUnconfirmed:
+      'Não foi possível confirmar esta ação. Atualize o chat de grupo para conferir o status.',
+    sendRefused: 'O gateway recusou esta mensagem. Edite-a e envie de novo.',
+    sendStopped: 'Parou antes de enviar. Sua mensagem continua aqui.',
+    sendMaybe:
+      'Esta mensagem pode já ter sido enviada. Tentar de novo envia a mesma mensagem; ela não será postada duas vezes.',
+    sendSettledElsewhere:
+      'Outra janela do Desktop já terminou com esta mensagem. Confira a conversa antes de enviá-la de novo.',
+    journalLoadFailed:
+      'Não foi possível carregar as mensagens salvas. O envio fica pausado para que uma mensagem salva nunca seja enviada duas vezes.',
+    journalReload: 'Tentar carregar de novo',
+    approvalAction: 'Ação',
+    approvalCommand: 'Comando',
+    approvalDetailsMissing:
+      'Os detalhes da ação estão indisponíveis. Confira de novo antes de permitir isto.',
+    checkingDriver: 'Verificando os chats de grupo nesta conexão…',
+    legacyRoom:
+      'O Desktop rodava este chat de grupo por conta própria, então ele não pode continuar neste gateway. Comece um grupo novo com os mesmos bots: ele continua funcionando quando o Desktop está fechado. As mensagens anteriores não são copiadas para ele.',
+    startGatewayGroup: 'Começar um grupo novo',
+    createRefused: 'O gateway não conseguiu criar este chat de grupo.',
+    createGroupSize: 'Um chat de grupo hospedado neste gateway precisa de dois a seis bots.',
+    createOtherConnection:
+      'Um chat de grupo hospedado neste gateway só pode incluir bots desta conexão.',
+    createDuplicateMember:
+      'Um chat de grupo hospedado neste gateway precisa de bots com perfis e identificadores diferentes; @all e @everyone são reservados.',
+    createUncertain:
+      'O gateway não respondeu, então este chat de grupo pode já existir. Tente de novo para abri-lo. Ele não será criado duas vezes.',
+    createEnded:
+      'O gateway recusou este chat de grupo, então ele pode ter sido alterado ou removido em outro lugar. Tente de novo para começar um novo.',
+    legacyRoomElsewhere:
+      'Este chat de grupo não pode continuar aqui: ele tem bots em outros computadores, e um chat de grupo hospedado neste gateway inclui bots de uma única conexão. Mude para a conexão onde esses bots rodam e comece um grupo lá, ou comece um chat de grupo novo com bots desta conexão. As mensagens anteriores não são copiadas para um grupo novo.',
+    otherConnections: 'Bots em outras conexões: {connections}',
+    legacyRoomBlocked:
+      'O Desktop rodava este chat de grupo por conta própria, então ele não pode continuar neste gateway, e estes bots não conseguem formar um chat de grupo hospedado nele como estão (o motivo está abaixo). Comece um chat de grupo novo e escolha os bots dele. As mensagens anteriores não são copiadas para ele.',
+    groupsUnsupported:
+      'Chats de grupo não abrem aqui: o Hermes no computador desta conexão é antigo demais para eles. Atualize o Hermes naquele computador e reconecte, depois tente de novo. Nada se perde: as mensagens anteriores ficam onde estão.',
+    groupDriverStopped:
+      'Chats de grupo não abrem aqui agora: chats de grupo não estão rodando no gateway desta conexão. Reinicie ou atualize o Hermes naquele computador e tente de novo. Nada se perde: as mensagens anteriores ficam onde estão.',
+    groupsUnreachable:
+      'Não foi possível alcançar o gateway desta conexão para abrir este chat de grupo. Verifique se o Hermes está rodando lá e se você está conectado, depois tente de novo. Nada se perde: as mensagens anteriores ficam onde estão.',
+    earlierMessages:
+      'Mensagens anteriores, somente leitura. Elas ficam neste Desktop e não são copiadas para um grupo novo.',
+    peerTargetSetup:
+      '{connection} ainda não consegue hospedar um bot para um chat de grupo em outro computador. {reason}',
+    peerSetupUpdate:
+      'O Hermes lá é antigo demais para isso. Atualize o Hermes naquele computador e confira de novo.',
+    peerSetupApiServer:
+      'O servidor de API dele está desligado. Ligue o servidor de API lá (gateway.platforms.api_server), reinicie o Hermes naquele computador e confira de novo.',
+    peerSetupRunStorage:
+      'O servidor de API dele não consegue salvar os registros das execuções, então uma mensagem poderia rodar duas vezes. Certifique-se de que o Hermes pode gravar na pasta de dados dele naquele computador, reinicie o Hermes lá e confira de novo.',
+    peerSetupRoomKey:
+      'O Hermes lá não consegue criar a chave que protege o acesso aos chats de grupo. Certifique-se de que o Hermes pode gravar na pasta de dados dele naquele computador, reinicie o Hermes lá e confira de novo.',
+    peerSetupApprovals:
+      'As aprovações de comandos estão desligadas lá, ou as configurações dele não podem ser lidas. Ajuste as aprovações para manual ou smart naquele computador (approvals.mode) e confira de novo.',
+    peerSetupAddress:
+      'Ele não tem endereço que o computador que roda este chat de grupo alcance. Defina gateway.room_link_url naquele computador, reinicie o Hermes lá e confira de novo.',
+    peerSetupBackground:
+      'O Hermes lá para quando o Desktop dele fecha. Rode o gateway dele por conta própria lá (hermes gateway run, ou instale como serviço) e confira de novo.',
+    peerSetupGeneric:
+      'Atualize o Hermes lá, ligue o servidor de API com um endereço que o computador que roda este chat de grupo alcance (gateway.room_link_url) e mantenha as aprovações ligadas.',
+    peerJoinFailed: '{name} não entrou: {reason}',
+    peerJoinUnconfirmed:
+      'Não foi possível confirmar se {name} entrou. Confira o chat de grupo quando o computador dele estiver acessível.',
+    peerJoinUnreachable:
+      '{name} não entrou: o computador que roda este chat de grupo não conseguiu alcançar o computador dele. Verifique se o computador dele é alcançável dali sem o Desktop e tente de novo.',
+    peerJoinChanged:
+      '{name} não consegue entrar neste chat de grupo: as configurações de bot do computador dele mudaram desde que o chat de grupo foi criado. Comece um chat de grupo novo para incluir ele.',
+    readTimedOut:
+      'O gateway não respondeu a tempo. Pode estar esperando o computador de um bot. Escolha Refresh para tentar de novo.',
+    disbandUnconfirmed:
+      'Não foi possível confirmar que o chat de grupo terminou. O computador de um bot pode estar dormindo ou offline. Tente de novo quando ele voltar.',
+    disbandKept: 'O chat de grupo foi mantido. {reason}',
+    disbandPeerUnreachable:
+      'O trabalho dele foi parado. O computador de um membro não está respondendo. Reconecte aquele computador e tente dissolver de novo.',
+    disbandStopPending:
+      'Os bots deste chat de grupo ainda não confirmaram todos que pararam. Tente dissolver de novo quando todos confirmarem. Para um turno em espera, use Tentar de novo ou Descartar se essas ações forem oferecidas no chat de grupo.',
+    disbandMemberHomeUnknown:
+      'O chat de grupo ainda pode estar trabalhando, mas um dos perfis de bot dele não está mais configurado no computador que roda o chat de grupo. Adicione esse perfil de volta em hosted_rooms.profiles para que seja possível confirmar que ele parou, e tente dissolver de novo.',
+    disbandInProgress:
+      'Não foi possível concluir a dissolução. Espere um instante, confira o chat de grupo e tente dissolver de novo se precisar.',
+    disbandRevokeUnsupported:
+      'O trabalho dele foi parado. Um membro não pode remover o acesso dele a este chat de grupo. Atualize o Hermes no computador desse membro e tente dissolver de novo.',
+    disbandServiceRequired:
+      'O Hermes precisa estar rodando no computador que roda este chat de grupo para parar os bots dele e remover o acesso deles. Inicie ou reconecte o Hermes lá e tente dissolver de novo.',
+    peerStartWithoutRetry: 'Use Tentar de novo para esses bots no chat de grupo novo.',
+    peerStartWithoutKept:
+      'O chat de grupo novo foi criado e o original foi mantido. {reason} Dissolva o original quando estiver pronto.',
+    createdNotJoined:
+      'O chat de grupo foi criado, mas {names} ainda não entrou. O chat de grupo diz o motivo; use Tentar de novo lá.',
+    peerNotJoinedBadge: 'não entrou',
+    peerOfflineBadge: 'offline',
+    peerRejoinBadge: 'acesso expirado',
+    peerNotJoined: '{name} ainda não entrou neste chat de grupo.',
+    peerRejoin:
+      'O acesso de {name} a este chat de grupo terminou. Para convidar de novo, use Tentar de novo a partir de um Desktop conectado ao computador dele.',
+    peerAway:
+      'Não foi possível alcançar o computador de {name}. A próxima mensagem para ele vai tentar de novo.',
+    peerUpdateFirst:
+      'O Hermes em {connection} é antigo demais para entrar sem configuração. Atualize o Hermes lá e verifique de novo. Sem a atualização: {reason}',
+    peerAttention:
+      '{name} não pode responder até alguém conferir o Hermes no computador dele. Verifique se ele está com login feito e atualizado lá e escolha Tentar de novo.',
+    peerSignIn:
+      'O computador que executa este chat de grupo não está mais com login feito no computador de {name}. Entre lá de novo, em Máquinas nas Configurações, e escolha Tentar de novo.',
+    peerMachineRemoved:
+      'O computador de {name} não está mais salvo no computador que executa este chat de grupo. Adicione-o lá de novo, em Máquinas nas Configurações, e escolha Tentar de novo.',
+    peerJoinPaused: '{name} ainda não pode responder. {reason}',
+    peerAttentionBadge: 'precisa de atenção',
+    peerConnecting: 'Conectando a {name}…',
+    peerOffline: '{name} em {machine} está offline. Ele responde quando {machine} voltar.',
+    peerOfflineUnnamed: '{name} está offline. Ele responde quando o computador dele voltar.',
+    peerBack: '{name} voltou a ficar online. As mensagens em espera serão respondidas.',
+    peerWaiting: 'Mensagens em espera: {count}.',
+    peerRetryFailed:
+      'Não foi possível reconectar {name}. Verifique se o Hermes está rodando no computador dele e tente de novo.',
+    peerJoinConnect:
+      '{name} não entrou: conecte ao computador onde ele roda e escolha Tentar de novo.',
+    peerStartWithout: 'Começar um chat de grupo novo sem {name}',
+    peerStartWithoutConfirm:
+      'Um chat de grupo novo começa com os outros bots. O original só termina quando todos entram e cada membro original confirma a Parada e a revogação de acesso. Se algum passo falhar, os dois chats de grupo ficam. As mensagens anteriores não são copiadas. Usar esta ação de novo depois da criação faz outro chat de grupo.',
+    deleteGroupChat: 'Excluir o chat de grupo…',
+    moreActions: 'Mais ações',
+    noPurpose: 'Adicionar um propósito ou notas compartilhadas'
   }
 } satisfies Record<string, CanonicalGroupMessages>

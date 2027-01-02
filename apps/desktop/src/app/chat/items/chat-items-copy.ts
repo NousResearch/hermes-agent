@@ -97,6 +97,24 @@ const es: ChatItemsCopy = {
   close: 'Cerrar'
 }
 
+const ptBR: ChatItemsCopy = {
+  pane: 'Itens',
+  tabs: { all: 'Tudo', artifacts: 'Biblioteca', files: 'Arquivos', web: 'Web' },
+  tabsLabel: 'Itens do chat',
+  seeAll: section => `Ver tudo: ${section}`,
+  seeAllShort: 'Ver tudo',
+  artifactsIntro:
+    'Páginas, gráficos e códigos longos criados neste chat. Uma nova versão da mesma peça fica em um único cartão.',
+  madeForYou: 'Feito para você',
+  allItems: 'Todos os itens',
+  itemsButton: count => `${count} ${count === 1 ? 'item' : 'itens'}`,
+  emptyTitle: 'Nada por aqui ainda',
+  emptyDescription: 'Páginas, arquivos e links que o agente cria ou encontra neste chat aparecem aqui.',
+  noChat: 'Abra um chat para ver o que ele criou.',
+  version: version => `v${version}`,
+  close: 'Fechar'
+}
+
 const ja: ChatItemsCopy = {
   pane: 'アイテム',
   tabs: { all: 'すべて', artifacts: 'ライブラリ', files: 'ファイル', web: 'Web' },
@@ -185,7 +203,7 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, 'pt-br': ptBR, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const chatItemsCopy = redesignCopy('chatItems', COPY)
 

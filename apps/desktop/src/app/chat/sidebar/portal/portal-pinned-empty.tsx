@@ -7,6 +7,7 @@ const copy = {
   en: ['Pin your go-to chats.', 'Drop a chat here to pin it.'],
   de: ['Wichtige Chats anpinnen.', 'Chat hierher ziehen zum Anpinnen.'],
   es: ['Fija tus chats habituales.', 'Arrastra un chat aquí para fijarlo.'],
+  'pt-br': ['Fixe seus chats favoritos.', 'Arraste um chat aqui para fixá-lo.'],
   fr: ['Épinglez vos conversations favorites.', 'Glissez une conversation ici pour l’épingler.'],
   ja: ['よく使うチャットをピン留め。', 'チャットをここにドロップしてピン留め。'],
   zh: ['置顶常用聊天。', '将聊天拖到此处即可置顶。'],

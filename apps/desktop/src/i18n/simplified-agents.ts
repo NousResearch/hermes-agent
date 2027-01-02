@@ -342,5 +342,36 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       performance: 'كان بطيئًا أو به أخطاء',
       other: 'سبب آخر'
     }
+  },
+  'pt-br': {
+    title: 'Interface redesenhada',
+    description: 'Use a nova navegação, a barra lateral e o layout do chat. Desative para restaurar a interface clássica.',
+    chats: 'Chats',
+    agents: 'Agentes',
+    settings: 'Configurações do agente',
+    library: 'Biblioteca',
+    hideChats: 'Ocultar chats',
+    showChats: 'Mostrar chats',
+    hidePanel: 'Ocultar painel',
+    showPanel: 'Mostrar painel',
+    noChats: 'Nenhum chat ainda',
+    chatCount: n => (n === 1 ? '1 chat' : `${n} chats`),
+    chatCountAtLeast: n => `${n}+ chats`,
+    showAllChats: n => `Mostrar todos (${n})`,
+    showMoreChats: 'Mostrar mais',
+    switchBackToClassic: 'Voltar para a interface clássica',
+    showFewerChats: 'Mostrar menos',
+    clearSearchToCollapse: 'Limpe a pesquisa para recolher os chats',
+    feedbackTitle: 'Por que voltar? (opcional)',
+    feedbackPlaceholder: 'Escolha um motivo',
+    feedbackThanks: 'Obrigado pelo feedback.',
+    feedbackReasons: {
+      missing_chats: 'Não encontrei meus chats',
+      hard_to_navigate: 'A navegação estava mais difícil',
+      missing_features: 'Faltava um recurso de que eu precisava',
+      prefer_classic: 'Prefiro a interface clássica',
+      performance: 'Parecia lento ou com falhas',
+      other: 'Outro motivo'
+    }
   }
 }

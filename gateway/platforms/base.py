@@ -25,6 +25,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, listed_media_tags, media_link_spans, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.platforms.base_reply_bundle import _ExtractedResponse, _ReplyBundleMixin, _media_failure_text
 from gateway.restart_phrases import RESTART_PHRASES
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -176,17 +177,6 @@ def _reply_anchor_for_event(event) -> str | None:
         return getattr(event, "message_id", None) or getattr(event, "reply_to_message_id", None)
     anchored = thread_id and getattr(event, "reply_to_message_id", None) and _registered_trait(platform, "thread_reply_anchor", False)
     return getattr(event, "reply_to_message_id" if anchored else "message_id", None)
-
-
-_MEDIA_KIND_KEYS = frozenset({"audio", "video", "file", "image"})
-
-
-def _media_failure_text(kind: str, file_name: str | None = None) -> str:
-    """User-facing "couldn't deliver" notice; ``file_name`` is the only name ever shown."""
-    kind_label = t(f"gateway.notify.media_kind.{kind}") if kind in _MEDIA_KIND_KEYS else kind
-    if file_name:
-        return t("gateway.notify.media_delivery_failed_with_name", kind=kind_label, file_name=file_name)
-    return t("gateway.notify.media_delivery_failed", kind=kind_label)
 
 
 def should_send_media_as_audio(platform, ext: str, is_voice: bool = False) -> bool:
@@ -1474,18 +1464,6 @@ class TextDebounceState:
             self.task.cancel()
 
 
-@dataclass
-class _ExtractedResponse:
-    """Deliverable parts of a handler response (see ``_extract_response_content``)."""
-    text_content: str
-    images: list
-    media_files: list
-    local_files: list
-    force_document_attachments: bool
-    pre_extract: str
-    staging_failed: bool = False
-
-
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(phrase, re.IGNORECASE) for phrase in RESTART_PHRASES)
 
@@ -1716,7 +1694,7 @@ _strip_media_directives = _strip_media_tag_directives
 
 
 
-class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
+class BasePlatformAdapter(_ReplyBundleMixin, _SessionModelSettingsMixin, GroupAccessGrants, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
     # Paths removed after delivery. Deferred transports must retain their own copy.
@@ -3365,15 +3343,22 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     @records_delivery
     async def _send_with_retry(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Any = None,
-        max_retries: int = 2, base_delay: float = 2.0) -> SendResult:
+        max_retries: int = 2, base_delay: float = 2.0, *, attachments: Optional[list[str]] = None) -> SendResult:
         """Send with exponential-backoff retry on transient network errors; permanent
-        failures fall back to a plain-text send, exhausted retries notify the user."""
+        failures fall back to a plain-text send, exhausted retries notify the user.
+        ``attachments`` rides along on every attempt when the adapter supports combined replies."""
         async def _send(text: str) -> SendResult:
+            if attachments:
+                return await self.send_with_attachments(
+                    chat_id=chat_id, content=text, attachments=attachments, reply_to=reply_to, metadata=metadata)
             return await self.send(chat_id=chat_id, content=text, reply_to=reply_to, metadata=metadata)
-        tried, as_file = await try_reply_file(self, chat_id, content, reply_to=reply_to, metadata=metadata)
+        tried, as_file = (False, None)
+        if not attachments:
+            tried, as_file = await try_reply_file(self, chat_id, content, reply_to=reply_to, metadata=metadata)
         if as_file or tried:  # past MAX_SPLIT_MESSAGES: one file; a failed upload never retried as a file (#152012)
             with reply_file_off():
-                return as_file or await self._send_with_retry(chat_id, content, reply_to, metadata, max_retries, base_delay)
+                return as_file or await self._send_with_retry(
+                    chat_id, content, reply_to, metadata, max_retries, base_delay, attachments=attachments)
         async def _send_again(previous: SendResult) -> Optional[SendResult]:
             """Retry: the whole payload normally; only the undelivered remainder after a partial split
             delivery (``raw_response["partial_overflow"]``). ``None`` when the adapter cannot resume — the
@@ -4024,16 +4009,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     async def send_final_ledgered(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *,
         reply_to: Optional[str], is_ephemeral_response: bool = False,
+        attachments: Optional[list[str]] = None,
     ) -> "tuple[SendResult, BasePlatformAdapter]":
         """The delivery-ledger bracket every final text goes through, on the CURRENT transport
         (a reconnect may have replaced this adapter): record the obligation before the send,
         send with retry, finalize from the result — so a refused final (flood control, a dead
         transport) leaves a ledger row the boot sweep / runtime redelivery can act on. ``event``
         supplies the source and the ledger identity (``ledger_message_id`` or ``message_id``).
+        ``attachments`` (local paths) is carried on the same single transport send when the
+        adapter supports combined replies.
         Returns the result with the adapter that sent it: that adapter owns ``result.message_id``
         (an ephemeral delete must go to the same transport)."""
         return await send_ledgered_final(self, event, session_key, text_content, metadata,
-                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
+                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response,
+                                         attachments=attachments)
 
     async def ledger_attempted_final(self, event: MessageEvent, session_key: str, response: str, *,
                                      error: str) -> bool:
@@ -4053,11 +4042,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
 
     async def _send_final_text(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
-        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
+        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable,
+        attachments: Optional[list[str]] = None) -> None:
         """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
         result, delivery_adapter = await self.send_final_ledgered(
             event, session_key, text_content, metadata,
-            reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
+            reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response,
+            attachments=attachments)
         record_delivery(result)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
@@ -4263,14 +4254,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
                 if text_content or extracted.images or extracted.media_files or extracted.local_files \
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
+                combined_attachments = None
                 if text_content and not _tts_caption_delivered and not voice_only:
+                    combined_attachments = self._combined_reply_attachments(extracted)
                     await self._send_final_text(
                         event, session_key, text_content, _final_thread_metadata,
-                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
-                await self._deliver_attachments(
-                    event, extracted, _final_thread_metadata,
-                    anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,
-                    record_delivery=_record_delivery)
+                        is_ephemeral_response, _ephemeral_ttl, _record_delivery,
+                        attachments=combined_attachments)
+                if combined_attachments is None:
+                    await self._deliver_attachments(
+                        event, extracted, _final_thread_metadata,
+                        anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,
+                        record_delivery=_record_delivery)
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)
             # Clean up the per-turn streaming-TTS flag.

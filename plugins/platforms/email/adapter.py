@@ -469,14 +469,79 @@ def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool 
     return attachments
 
 
+# Attachments carry their real MIME type: mail clients preview images, PDFs and Office
+# documents instead of showing an opaque application/octet-stream download.
+_ATTACHMENT_CONTENT_TYPES = {
+    ".apng": ("image", "apng"),
+    ".bmp": ("image", "bmp"),
+    ".gif": ("image", "gif"),
+    ".jpeg": ("image", "jpeg"),
+    ".jpg": ("image", "jpeg"),
+    ".png": ("image", "png"),
+    ".svg": ("image", "svg+xml"),
+    ".webp": ("image", "webp"),
+    ".pdf": ("application", "pdf"),
+    ".doc": ("application", "msword"),
+    ".docx": ("application", "vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ".xls": ("application", "vnd.ms-excel"),
+    ".xlsx": ("application", "vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ".ppt": ("application", "vnd.ms-powerpoint"),
+    ".pptx": ("application", "vnd.openxmlformats-officedocument.presentationml.presentation"),
+    ".zip": ("application", "zip"),
+    ".csv": ("text", "csv"),
+    ".txt": ("text", "plain"),
+    ".html": ("text", "html"),
+    ".mp3": ("audio", "mpeg"),
+    ".m4a": ("audio", "mp4"),
+    ".ogg": ("audio", "ogg"),
+    ".wav": ("audio", "wav"),
+    ".flac": ("audio", "flac"),
+    ".mp4": ("video", "mp4"),
+    ".mov": ("video", "quicktime"),
+    ".webm": ("video", "webm"),
+}
+
+
+def _attachment_content_type(path: Path) -> tuple[str, str]:
+    return _ATTACHMENT_CONTENT_TYPES.get(path.suffix.lower(), ("application", "octet-stream"))
+
+
+def _attachment_filename_param(name: str) -> Any:
+    """Encode a filename for Content-Disposition. Non-ASCII names (Chinese report titles) use
+    an RFC 2231 ``filename*=utf-8''...`` parameter instead of illegal raw header bytes."""
+    try:
+        name.encode("ascii")
+    except UnicodeEncodeError:
+        return ("utf-8", "", name)
+    return name
+
+
 def _attach_file(msg: MIMEMultipart, path: Path, filename: str) -> None:
-    """Attach *path* to *msg* as base64 application/octet-stream."""
+    """Attach *path* to *msg* as base64 with its real content type and a safe filename."""
+    maintype, subtype = _attachment_content_type(path)
     with open(path, "rb") as f:
-        part = MIMEBase("application", "octet-stream")
+        part = MIMEBase(maintype, subtype)
         part.set_payload(f.read())
         encoders.encode_base64(part)
-        part.add_header("Content-Disposition", f"attachment; filename={filename}")
+        part.add_header("Content-Disposition", "attachment", filename=_attachment_filename_param(str(filename)))
         msg.attach(part)
+
+
+def _media_attachment_paths(media_files: Any) -> tuple[list[Path], list[str]]:
+    """Normalize ``[(path, is_voice), ...]`` (or bare paths) into existing files and missing names."""
+    paths: list[Path] = []
+    missing: list[str] = []
+    for entry in media_files or []:
+        raw = entry[0] if isinstance(entry, (tuple, list)) else entry
+        raw = str(raw or "").strip()
+        if not raw:
+            continue
+        path = Path(raw).expanduser()
+        if path.is_file():
+            paths.append(path)
+        else:
+            missing.append(path.name or raw)
+    return paths, missing
 
 
 class EmailAdapter(BasePlatformAdapter):
@@ -484,6 +549,9 @@ class EmailAdapter(BasePlatformAdapter):
     serial_receive_loop = True  # the IMAP poll loop awaits each message before dispatching the next
     # One email carries the whole body, so cron delivery hands over the full payload untruncated.
     splits_long_messages = True
+    # One email can carry the reply text plus every attachment; BasePlatformAdapter and cron delivery
+    # hand the whole reply to send_with_attachments instead of sending text and files separately (#74321).
+    combines_reply_attachments = True
 
     # Per-account seen-UID snapshot surviving adapter recreation: the reconnect watcher builds a FRESH
     # adapter per retry; without this connect(is_reconnect=True) would re-mark the mailbox seen and skip
@@ -1068,17 +1136,50 @@ class EmailAdapter(BasePlatformAdapter):
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
         return SendResult(success=True, message_id=message_id)
 
-    def _send_email_with_attachments(self, to_addr: str, body: str, file_paths: list[str]) -> str:
+    def _send_email_with_attachments(self, to_addr: str, body: str, file_paths: list[str],
+                                     reply_to_msg_id: Optional[str] = None) -> str:
         """Send an email with multiple file attachments via SMTP (unattachable files are skipped)."""
-        msg_id = self._send_with_files(to_addr, body, [(Path(f), Path(f).name) for f in file_paths], lenient=True)
+        msg_id = self._send_with_files(to_addr, body, [(Path(f), Path(f).name) for f in file_paths], lenient=True,
+                                       reply_to_msg_id=reply_to_msg_id)
         logger.info("[Email] Sent multi-attachment email to %s (%d files)", hash_for_log(to_addr), len(file_paths))
         return msg_id
+
+    async def send_with_attachments(self, chat_id: str, content: str, attachments: list[str], *,
+                                    reply_to: Optional[str] = None,
+                                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Send the reply body and all local attachments as one multipart/mixed email."""
+        paths, missing = _media_attachment_paths(attachments)
+        if missing:
+            logger.warning("[Email] Skipping missing attachment(s): %s", ", ".join(missing))
+        if not (content or "").strip() and not paths:
+            return SendResult(success=False, error="no body or attachments to send")
+        return await self._run_send(
+            self._send_email_with_attachments, (chat_id, content or "", [str(p) for p in paths], reply_to),
+            "[Email] Send reply with attachments failed: %s")
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
                             file_name: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
         """Send a file as an email attachment."""
         return await self._run_send(self._send_email_with_attachment, (chat_id, caption or "", file_path, file_name, reply_to),
                                     "[Email] Send document failed: %s")
+
+    async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None,
+                              reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
+                              **kwargs) -> SendResult:
+        """Attach a local image file instead of hitting the base adapter's "image unavailable" fallback."""
+        return await self.send_document(chat_id, image_path, caption, reply_to=reply_to)
+
+    async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None,
+                         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
+                         **kwargs) -> SendResult:
+        """Attach a local video file instead of hitting the base adapter's "video unavailable" fallback."""
+        return await self.send_document(chat_id, video_path, caption, reply_to=reply_to)
+
+    async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,
+                         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
+                         **kwargs) -> SendResult:
+        """Attach an audio file as a plain email attachment (mail has no voice notes) — #24922."""
+        return await self.send_document(chat_id, audio_path, caption, reply_to=reply_to)
 
     def _send_email_with_attachment(self, to_addr: str, body: str, file_path: str, file_name: Optional[str] = None,
                                     reply_to_msg_id: Optional[str] = None) -> str:
@@ -1101,15 +1202,24 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     smtp_tls_verify = _esecret_bool("EMAIL_SMTP_TLS_VERIFY", is_truthy_value(extra.get("smtp_tls_verify"), default=True))
     if not all([address, password, smtp_host]):
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
+    media_paths, missing = _media_attachment_paths(media_files)
+    if missing:
+        return send_error(f"Email attachment(s) not found: {', '.join(missing)}")
     try:
-        msg = MIMEText(message, "plain", "utf-8")
+        msg: Any = MIMEMultipart("mixed") if media_paths else MIMEText(message, "plain", "utf-8")
         for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True))):
             msg[key] = value
+        if media_paths:
+            if message:
+                msg.attach(MIMEText(message, "plain", "utf-8"))
+            for path in media_paths:
+                _attach_file(msg, path, path.name)
         server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
         server.login(address, password)
         server.send_message(msg)
         server.quit()
-        return {"success": True, "platform": "email", "chat_id": chat_id}
+        return {"success": True, "platform": "email", "chat_id": chat_id,
+                **({"media_delivered": True} if media_paths else {})}
     except Exception as e:
         try:
             from gateway.outbound.send import _error as _e
@@ -1143,7 +1253,7 @@ def register(ctx) -> None:
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
     ctx.register_platform(
         target_ref_syntax_fn=regex_stripped_parser(_SEND_TARGET_RE),
-        standalone_send=StandaloneSendPolicy(text_direct=True),
+        standalone_send=StandaloneSendPolicy(text_direct=True, media=True, forward_force_document=True),
         name="email", label="Email", adapter_factory=EmailAdapter, check_fn=check_email_requirements, is_connected=_is_connected,
         dashboard_description="Talk to Hermes through an IMAP/SMTP mailbox.",
         docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/",

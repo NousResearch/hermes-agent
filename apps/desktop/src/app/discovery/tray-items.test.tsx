@@ -2,12 +2,14 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $routineSelection } from '@/app/routines/routines-store'
+import { dismissRoutineFailure } from '@/app/routines/routine-dismissal'
+import { $routineSelection, refOf } from '@/app/routines/routines-store'
 import { type BillingApi, BillingApiProvider } from '@/app/settings/billing/api'
 import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
 import type { HermesConnection } from '@/global'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $cronJobs } from '@/store/cron'
+import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { $freeTierRoute, setFreeTierRoute } from '@/store/free-tier'
 import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
@@ -86,6 +88,7 @@ beforeEach(() => {
   $trayCleared.set([])
   $cronJobs.set([])
   $routineSelection.set(null)
+  $dismissedRoutineRuns.set({})
   $freeTierNotices.set([])
   $dismissedFreeTierNoticeIds.set([])
   $freeTierSignIn.set({ status: 'closed' })
@@ -175,20 +178,65 @@ describe('the routine result in the notifications tray', () => {
     expect(within(tray()).queryByText('Daily brief')).toBeNull()
   })
 
-  it('leaves a result that failed to deliver to the Routines attention dot', () => {
+  it('shows the newest failure alongside a later success and opens the right agent’s routine', () => {
     renderShell()
-
-    act(() =>
-      $cronJobs.set([
-        job({
-          last_delivery_error: 'chat not found',
-          last_status: 'delivery_failed',
-          latest_execution: { delivery_outcome: 'failed', id: 'exec-undelivered', status: 'completed' }
-        })
-      ])
-    )
+    const failed = job({
+      last_run_at: '2026-12-02T08:00:00Z',
+      last_status: 'error',
+      latest_execution: {
+        error: 'TimeoutError: The data source timed out. Retry later.',
+        id: 'exec-2',
+        status: 'failed'
+      },
+      name: 'Weekly report',
+      profile: 'work'
+    })
+    const older = { ...failed, id: 'older', last_run_at: '2026-12-02T07:00:00Z', name: 'Older failure' }
+    act(() => $cronJobs.set([failed, job(), older]))
 
     fireEvent.click(bell())
+    expect(within(tray()).getByText('Daily brief')).toBeTruthy()
+    expect(within(tray()).queryByText('Older failure')).toBeNull()
+    const entry = within(tray()).getByText('Weekly report').closest('article')!
+    expect(within(entry).getByText('Failed')).toBeTruthy()
+    expect(within(entry).getByText(/The data source timed out\./)).toBeTruthy()
+    expect(entry.textContent).not.toContain('Retry later.')
+
+    fireEvent.click(within(entry).getByRole('button', { name: copy.routineResult.action }))
+    expect(screen.getByText('Routines page')).toBeTruthy()
+    expect($routineSelection.get()).toEqual(refOf(failed))
+  })
+
+  it('dismisses only this failed delivery and announces the next one', () => {
+    renderShell()
+    const undelivered = (id: string) =>
+      job({
+        last_delivery_error: 'Chat not found',
+        last_status: 'delivery_failed',
+        latest_execution: { delivery_outcome: 'failed', id, status: 'completed' }
+      })
+    act(() => $cronJobs.set([undelivered('exec-1')]))
+    fireEvent.click(bell())
+    expect(within(tray()).getByText('Not delivered')).toBeTruthy()
+    expect(within(tray()).getByText(/Chat not found/)).toBeTruthy()
+    fireEvent.click(within(tray()).getByRole('button', { name: copy.tray.dismissNamed('Daily brief') }))
+
+    act(() => $cronJobs.set([undelivered('exec-1')]))
+    expect(within(tray()).queryByText('Daily brief')).toBeNull()
+    act(() => $cronJobs.set([undelivered('exec-2')]))
+    expect(within(tray()).getByText('Daily brief').closest('article')!.hasAttribute('data-unread')).toBe(true)
+  })
+
+  it('keeps a dismissed failure or a run being retried out of Notifications', () => {
+    renderShell()
+    const failed = job({ last_run_silent: undefined, latest_execution: { id: 'exec-1', status: 'failed' } })
+    act(() => $cronJobs.set([{ ...failed, live_execution: { id: 'exec-2', status: 'running' } }]))
+    fireEvent.click(bell())
+    expect(within(tray()).queryByText('Daily brief')).toBeNull()
+
+    act(() => $cronJobs.set([failed]))
+    expect(within(tray()).getByText('Failed')).toBeTruthy()
+    act(() => dismissRoutineFailure(failed))
     expect(within(tray()).queryByText('Daily brief')).toBeNull()
   })
 })

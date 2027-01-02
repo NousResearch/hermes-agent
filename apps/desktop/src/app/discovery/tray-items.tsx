@@ -13,7 +13,6 @@ import { X } from '@/lib/icons'
 import { relativeTime } from '@/lib/time'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
-import { $cronJobs } from '@/store/cron'
 import {
   dismissEditorialNotice,
   type EditorialNotice,
@@ -50,8 +49,11 @@ import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
 import { machinesLabel, openMachinesSettings } from '../redesign/portal-update-row'
 import { CRON_ROUTE, NEW_CHAT_ROUTE } from '../routes'
-import { latestRoutineResult, routineTitle } from '../routines/routine-model'
+import { $routineJobs } from '../routines/routine-dismissal'
+import { plainRunError, routineErrorText } from '../routines/routine-error'
+import { latestRoutineResults, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
+import { useRoutinesCopy } from '../routines/routines-copy'
 import { refOf, selectRoutine } from '../routines/routines-store'
 import { TRANSFER_SETTINGS_HREF } from '../settings/backup-palette'
 import { useBillingApi } from '../settings/billing/api'
@@ -613,15 +615,19 @@ function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
   )
 }
 
-/** The newest routine run with a result to show (routine-model.ts): silent ticks never reach it. */
-const $routineResult = computed($cronJobs, jobs => latestRoutineResult(jobs))
+const $routineResults = computed($routineJobs, latestRoutineResults)
 
-const $routineResultItem = computed($routineResult, result => (result ? { news: result.revision } : null))
+const $routineResultItem = computed($routineResults, ({ success }) => (success ? { news: success.revision } : null))
+const $routineFailureItem = computed($routineResults, ({ failure }) => (failure ? { news: failure.revision } : null))
 
-/** A routine finished with a result: Open puts the person on that routine's page, where its run
- *  history holds the full output. Dismissing hides this run; the next one is news again. */
-function RoutineResultCard({ close, unseen }: TrayCardProps) {
-  const result = useStore($routineResult)
+function RoutineFailureCard(props: TrayCardProps) {
+  return <RoutineResultCard {...props} kind="failure" />
+}
+
+/** Open selects the routine and its run history. Dismiss hides only this run in the tray. */
+function RoutineResultCard({ close, kind = 'success', unseen }: TrayCardProps & { kind?: 'failure' | 'success' }) {
+  const result = useStore($routineResults)[kind]
+  const routines = useRoutinesCopy()
   const agentLabel = useAgentLabel()
   const copy = useDiscoveryCopy().routineResult
   const navigate = useNavigate()
@@ -630,12 +636,16 @@ function RoutineResultCard({ close, unseen }: TrayCardProps) {
     return null
   }
 
-  const { job } = result
+  const { failure, job } = result
   const agent = agentLabel(job.profile ?? '')
+  const reason = failure ? plainRunError(routineErrorText(job), routines, agent) : ''
 
   return (
     <TrayCard
       data={{
+        badge: failure
+          ? { label: routines.runChips[failure], tone: failure === 'failed' ? 'danger' : 'warning' }
+          : undefined,
         category: 'code',
         cta: {
           label: copy.action,
@@ -647,7 +657,7 @@ function RoutineResultCard({ close, unseen }: TrayCardProps) {
         },
         headline: routineTitle(job),
         publishedAt: job.last_run_at ?? undefined,
-        summary: agent || undefined
+        summary: [agent, reason].filter(Boolean).join(' · ')
       }}
       unseen={unseen}
     />
@@ -776,6 +786,7 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
 /** The tray's items, in the order they list. */
 export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { Card: SignUpCard, $state: $signUpItem, id: 'sign-up', section: 'from-hermes' },
+  { Card: RoutineFailureCard, $state: $routineFailureItem, id: 'routine-failure', section: 'from-hermes' },
   { Card: RoutineResultCard, $state: $routineResultItem, id: 'routine-result', section: 'from-hermes' },
   { Card: AppUpdateCard, $state: $pendingUpdate, id: 'app-update', section: 'app-updates' },
   { Card: BackendUpdateWaitCard, $state: $backendUpdateWaitItem, id: 'backend-update-wait', section: 'app-updates' },

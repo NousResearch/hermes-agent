@@ -17,7 +17,12 @@ from agent import retry_utils
 logger = logging.getLogger(__name__)
 
 # One same-credential retry, then credential-pool rotation and the provider fallback chain take over.
-RATE_LIMIT_RETRIES = 1
+# Three same-credential tries before credential rotation / provider fallback take over. The
+# built-in 1 was tuned for a pool of keys where rotation is real recovery; on a single-credential
+# endpoint (self-hosted gateways) the wait is the ONLY recovery, and the calls that most need it
+# are the ones that fail closed to a human prompt — the smart-approval guardian. Bound: jittered
+# 1-1.5s, 2-3s, 4s => at most ~7.6s added, and only while the endpoint is actually refusing.
+RATE_LIMIT_RETRIES = 3
 # Jittered exponential backoff (seconds): 1-1.5 before the first retry, doubling up to the cap.
 RATE_LIMIT_BACKOFF_BASE = 1.0
 RATE_LIMIT_BACKOFF_CAP = 4.0

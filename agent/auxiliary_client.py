@@ -7499,13 +7499,19 @@ def _ladder_credential_rungs(
     # Gate on the narrowed error: a connection failure from the retry above arrives here
     # unaccepted on purpose (a fresh key cannot fix an unreachable endpoint), so rotation
     # is skipped and ``first_err`` is handed to the provider-fallback chain as-is.
+    #
+    # Same-key backoff belongs to the VERDICT, not to the credential pool. It used to sit inside
+    # the pool branch below, so a single-credential custom endpoint — self-hosted vLLM behind an
+    # ingress that answers 429 "Too Many Requests" with no Retry-After — never waited: it
+    # surrendered in ~0.0s, and every auxiliary caller that fails closed (the smart-approval
+    # guardian) turned a momentary throttle into a human prompt. Payment/quota verdicts still
+    # never back off, because ``same_key_retry`` excludes them.
+    if aux_errors.same_key_retry(first_err.verdict):
+        from agent.auxiliary_rate_limit_backoff import rate_limit_retry_rungs
+        resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, accept)
+        if first_err is None:
+            return resp, None
     if pool_provider and first_err.verdict.should_rotate_credential:
-        # No backoff retry for a payment/quota error: the same exhausted key stays refused.
-        if aux_errors.same_key_retry(first_err.verdict):
-            from agent.auxiliary_rate_limit_backoff import rate_limit_retry_rungs
-            resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, accept)
-            if first_err is None:
-                return resp, None
         if _recover_failure_pool(route, first_err):
             logger.info("Auxiliary %s%s: recovered %s via credential-pool rotation after %s",
                         task or "call", tag, pool_provider, type(first_err.error).__name__)

@@ -90,7 +90,11 @@ class _DeviceCuaSession(_CuaDriverSession):
         ``_IDLE_EXIT_MIN`` minutes: nothing on this side can reach it after the app quits, the chat's
         grant ended or the gateway went away, so it must not outlive its use on the user's computer."""
         serve = self._driver("serve", "--no-permissions-gate", "--permission-mode", self._permission_mode)
-        return (f"{serve} & d=$!; while kill -0 $d 2>/dev/null; do sleep 30; "
+        # A foreground sleep defers the shell's TERM trap for up to 30s. An
+        # explicit wait is interruptible; stop only this watchdog's children.
+        return (f"{serve} & d=$!; timer=; "
+                "trap 'kill $d $timer 2>/dev/null; exit 0' TERM; "
+                "while kill -0 $d 2>/dev/null; do sleep 30 & timer=$!; wait $timer; timer=; "
                 f"if [ ! -e {self._heartbeat} ] || [ -n \"$(find {self._heartbeat} -mmin +{_IDLE_EXIT_MIN} 2>/dev/null)\" ]; "
                 f"then {self._driver('stop')} >/dev/null 2>&1; kill $d 2>/dev/null; fi; done; rm -f {self._heartbeat}")
 
@@ -101,11 +105,13 @@ class _DeviceCuaSession(_CuaDriverSession):
         with self._lock:
             if self._started:
                 return
+            # A detached driver can be noisy indefinitely. Keep only a bounded status
+            # diagnostic on startup failure, never a lifetime log on the user's disk.
             serve = (f"touch {self._heartbeat}; {self._driver('status')} >/dev/null 2>&1 || "
                      f"{{ nohup sh -c {shlex.quote(self._watched_serve())}"
-                     f" >{shlex.quote(self._file_prefix + '.log')} 2>&1 </dev/null & }}\n"
+                     f" >/dev/null 2>&1 </dev/null & }}\n"
                      f"for _ in $(seq 1 60); do {self._driver('status')} >/dev/null 2>&1 && exit 0; sleep 0.5; done\n"
-                     f"echo 'cua-driver did not start on this computer'; tail -5 {shlex.quote(self._file_prefix + '.log')}; exit 1")
+                     f"echo 'cua-driver did not start on this computer'; {self._driver('status')} 2>&1 | tail -c 400; exit 1")
             started = self._run(serve, timeout=_START_TIMEOUT_S)
             if int(started.get("returncode") or 0) != 0:
                 raise RuntimeError(f"cua-driver could not start on the user's computer: {started.get('output', '')[-400:]}")
@@ -125,8 +131,7 @@ class _DeviceCuaSession(_CuaDriverSession):
             if not self._env_for_call().can_run_unasked():
                 return  # no grant left to stop it with (asking the user at chat close is wrong): its watchdog will
             with contextlib.suppress(Exception):  # the app or its connection may already be gone
-                self._run(f"{self._driver('stop')} >/dev/null 2>&1; rm -f {self._heartbeat} "
-                          f"{shlex.quote(self._file_prefix + '.log')}", timeout=15)
+                self._run(f"{self._driver('stop')} >/dev/null 2>&1; rm -f {self._heartbeat}", timeout=15)
 
     def call_tool(self, name: str, args: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
         if not self._started:

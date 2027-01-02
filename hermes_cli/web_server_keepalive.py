@@ -40,6 +40,11 @@ drift apart:
    client that is owed nothing has no stalled write at all. Both rely on the proxy's and the
    client's own keepalives (Desktop runs its own liveness check), not on this guard.
 
+4. **Request target** (also ``listener_ws_protocol``): a client may name the whole URL in its upgrade
+   (``GET ws://host:9120/api/ws HTTP/1.1``, RFC 9112 section 3.2.2; a phone behind a proxy does).
+   uvicorn reduces that to a path for plain HTTP but not for a WebSocket, so no route matched and the
+   upgrade was refused with 403 before its ticket was read (#181153).
+
 The strike policy overrides the sansio keepalive, so it applies only while uvicorn's own
 ``ws="auto"`` transport is a sansio that HAS that keepalive: on an older uvicorn there is nothing
 to extend, and the listener keeps uvicorn's transport untouched rather than a subclass whose ping
@@ -50,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import socket
 import struct
 import sys
@@ -245,6 +251,9 @@ _TCP_INFO_BYTES_ACKED = 120
 
 _DRAIN_GUARDED: dict[Any, type[Any]] = {}
 
+#: The scheme and authority of an absolute-form request target, with the slash that starts its path.
+_ABSOLUTE_TARGET = re.compile(rb"\A(\S+ )(?:ws|http)s?://[^/?\s]*/?", re.IGNORECASE)
+
 
 def _sock_counters(sock: Any) -> Optional[tuple[int, int]]:
     """``(unsent, acked)`` for one TCP socket: the kernel send queue (``SIOCOUTQ``: bytes not yet
@@ -308,7 +317,8 @@ class _StallClock:
 
 def _make_drain_guard_protocol(base: type) -> type:
     class DrainGuardProtocol(base):  # type: ignore[valid-type]
-        """A WebSocket transport that resets a connection whose peer stopped reading.
+        """A WebSocket transport that resets a connection whose peer stopped reading, and reads an
+        absolute-form request target as its path.
 
         Neither a close frame nor ``transport.close()`` can end such a connection: uvicorn's
         ``send`` (``websocket.close`` included) waits for writing to resume, and asyncio's
@@ -331,6 +341,15 @@ def _make_drain_guard_protocol(base: type) -> type:
 
         _drain_timer: Any = None
         _drain_clock: Optional[_StallClock] = None
+        _handshake_read = False
+
+        def data_received(self, data: bytes) -> None:
+            # uvicorn's HTTP side replays the whole upgrade request as the first chunk. The ``Host`` header
+            # is left as sent, so the host and origin checks judge the same value either way.
+            if not self._handshake_read:
+                self._handshake_read = True
+                data = _ABSOLUTE_TARGET.sub(rb"\1/", data, count=1)
+            super().data_received(data)
 
         def connection_made(self, transport: Any) -> None:
             super().connection_made(transport)
@@ -367,8 +386,8 @@ def _make_drain_guard_protocol(base: type) -> type:
 
 def listener_ws_protocol(ws_ping: tuple[Optional[float], Optional[float]]) -> Any:
     """The ``uvicorn.Config(ws=...)`` value for every Hermes listener: the transport the keepalive
-    policy picks (``strike_keepalive_protocol``), with the drain guard on top. ``"auto"`` only when
-    this uvicorn has no WebSocket transport at all.
+    policy picks (``strike_keepalive_protocol``), with the drain guard and the
+    request-target fix on top. ``"auto"`` only when this uvicorn has no WebSocket transport at all.
     """
     chosen = strike_keepalive_protocol(ws_ping)
     if chosen == "auto":

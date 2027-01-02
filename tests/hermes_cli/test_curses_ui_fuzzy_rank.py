@@ -46,6 +46,21 @@ def test_esc_clears_query_and_signals_changed():
     assert _handle_active_search_key(_FakeCurses, 27, search2) == (True, False, False)
 
 
+def test_filter_indices_handles_length_changing_unicode_lowercase():
+    """Characters like U+0130 (İ) expand on .lower(); boundary scoring must stay in bounds
+    and keep separator/camelCase bonuses accurate on shifted trailing characters."""
+    assert _filter_indices(["İstanbul", "zzz"], "l") == [0]
+    assert _filter_indices(["İa", "zzz"], "a") == [0]
+    camel_score = _fuzzy_score("İfooBar", "bar")
+    plain_score = _fuzzy_score("İfoobar", "bar")
+    assert camel_score is not None and plain_score is not None
+    assert camel_score > plain_score
+    sep_score = _fuzzy_score("İ foo", "foo")
+    non_sep_score = _fuzzy_score("İxfoo", "foo")
+    assert sep_score is not None and non_sep_score is not None
+    assert sep_score > non_sep_score
+
+
 
 
 

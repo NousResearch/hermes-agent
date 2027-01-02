@@ -91,6 +91,7 @@ import {
 } from '@/store/session'
 import { $userRequest } from '@/store/session-card-wait'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { openSessionGeneration, supersedeSessionOpens } from '@/store/session-open-turn'
 import {
   $focusedRuntimeId,
   $focusedSessionState,
@@ -209,7 +210,6 @@ export const BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS = 60_000
  *  not guaranteed to ever fire (see beginHydrationBackgroundSync), so the badge
  *  needs a bound of its own or it outlives the wake it describes. */
 export const HYDRATION_SYNC_BADGE_TIMEOUT_MS = 30_000
-let openSessionGeneration = 0
 /** Which generation's wake most recently set $gatewaySwapTarget. Clearing it
  *  keys off this, not off `generation === openSessionGeneration`, so a
  *  superseded wake still clears the overlay IT put up — the generation
@@ -790,7 +790,7 @@ export const host = {
    *  and would otherwise look like every session disappeared. Pass false to
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
-    const generation = ++openSessionGeneration
+    const generation = supersedeSessionOpens()
     const watch = options.refreshInPlace ? null : (options.watch ?? watchOpen())
 
     // A new wake owns the syncing affordance — a lingering badge from an

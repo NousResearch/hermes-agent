@@ -29,7 +29,8 @@ export function setPluginCtx(ctx: PluginContext | null) {
 let botOpenGeneration = 0
 
 /** Cold open still in flight. Published after the fronted-tab miss and before
- *  source prep. Not chat ownership — never route or highlight from this key.
+ *  source prep. Not chat ownership — never route or highlight an existing chat
+ *  from this key. New chat reads it as the agent the user just asked for.
  *  The generation guards the clear: a superseded flight never releases its
  *  successor's mark. A bump (another open, a group, or Sessions) drops it. */
 export const $pendingBotOpen = atom<null | { generation: number; key: string }>(null)

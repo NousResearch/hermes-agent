@@ -15,6 +15,9 @@ import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
+import { botRosterKey } from '@/plugins/hermes-bots/data'
+import { bumpBotOpenGeneration } from '@/plugins/hermes-bots/shared'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $hermesStarting } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -27,6 +30,7 @@ import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatRoute, $profiles, defaultAgentDisplayName } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { supersedeSessionOpens } from '@/store/session-open-turn'
 import { $sessionTiles } from '@/store/session-states'
 import { $newSessionAgent, claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
@@ -38,6 +42,7 @@ import { gatewayLabel, localMachineTitle } from './gateway-group-model'
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
   $frontWorkspaceAgent,
+  $openingAgentKey,
   newSessionSplitTarget,
   rankNewSessionAgents,
   sidebarNewChatOpensNewTab,
@@ -138,7 +143,16 @@ export function SimplifiedNewSession({
     })
   })
   const workspaceAgent = useStore($frontWorkspaceAgent)
-  const viewedAgent = workspaceAgent ? agentKey(workspaceAgent) : chatAgent
+  const openingKey = useStore($openingAgentKey)
+
+  const opening = openingKey
+    ? agents.find(
+        agent => botRosterKey({ connectionId: agent.connectionId ?? undefined, name: agent.profile }) === openingKey
+      )
+    : undefined
+
+  const frontAgent = opening ?? workspaceAgent
+  const viewedAgent = frontAgent ? agentKey(frontAgent) : chatAgent
   const bindings = useStore($bindings)
   // session.new always takes main. Advertise it only when the plain click does too.
   const stacks = useStoresSelector(
@@ -178,7 +192,7 @@ export function SimplifiedNewSession({
 
   // A group chat in front names the agent exactly. The roster only labels it: a machine it does not
   // list must not turn into another agent.
-  const selected = workspaceAgent
+  const selected = !opening && workspaceAgent
     ? {
         label: viewed?.label ?? defaultAgentDisplayName(workspaceAgent.profile),
         gateway: viewed?.gateway ?? gatewayLabel(workspaceAgent.connectionId, registry, localMachineTitle(t)),
@@ -226,6 +240,14 @@ export function SimplifiedNewSession({
     return true
   }
 
+  /** The new chat is the later request, so an agent's chat still on its way must not cover it. */
+  function supersedePendingOpen() {
+    if ($pendingBotOpen.get()) {
+      bumpBotOpenGeneration()
+      supersedeSessionOpens()
+    }
+  }
+
   /** The row's command. Answers whether it opened a chat, so the keyboard shortcut falls back to the
    *  shell's own fresh draft when this row has nothing to start (see the claim below). */
   function request(click?: ClickModifiers): boolean {
@@ -233,6 +255,7 @@ export function SimplifiedNewSession({
     changeOpen(false)
 
     if (selected) {
+      supersedePendingOpen()
       recordIaAction('ia.new_session.specific')
       clearPendingPortalProjectNewChat()
 
@@ -268,6 +291,7 @@ export function SimplifiedNewSession({
       recordIaAction('ia.new_session.default')
     }
 
+    supersedePendingOpen()
     const target = agent ?? { connectionId: owner, profile: defaultProfile }
     clearPendingPortalProjectNewChat()
 

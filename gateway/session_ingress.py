@@ -684,7 +684,10 @@ async def deliver_settled(authority, admission_id):
 async def deliver_response(adapter, event, session_key, response):
     """Send a turn's reply; whether it was delivered (``_process_message_background``'s verdict:
     nothing to send, or at least one send that succeeded)."""
-    from gateway.platforms.base import _thread_metadata_for_event, _mark_notify_metadata
+    from gateway.platforms.base import (
+        _IMAGE_EXTS, _mark_notify_metadata, _reply_anchor_for_event,
+        _thread_metadata_for_event, deliver_adapter_turn_response,
+    )
     from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
@@ -693,16 +696,20 @@ async def deliver_response(adapter, event, session_key, response):
     # mirrored, attachments still go (``_process_message_background``'s rule).
     voice_only = event.voice_reply_consumed and not event.voice_text_mirror
     results = []
-    async with prefetched_delivery_scopes(adapter, event), AsyncExitStack() as cleanup:
-        extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0, cleanup=cleanup)
-        metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
-        if extracted.text_content and not voice_only:
-            await adapter._send_final_text(event, session_key, extracted.text_content,
-                                           metadata, ttl > 0, ttl, results.append)
-        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results) or voice_only,
-                                           record_delivery=results.append)
-    if voice_only and not results:
-        return True  # the voice delivered it
+    try:
+        async with prefetched_delivery_scopes(adapter, event), AsyncExitStack() as cleanup:
+            delivered_response = await deliver_adapter_turn_response(
+                adapter, event, session_key, text,
+                is_ephemeral_response=ttl > 0, ephemeral_ttl=ttl,
+                thread_metadata=_thread_metadata_for_event(event), interrupt_event=None,
+                record_delivery=results.append, anything_sent=lambda: bool(results),
+                reply_anchor_fn=_reply_anchor_for_event, mark_notify_fn=_mark_notify_metadata,
+                cleanup=cleanup, voice_only=voice_only, image_exts=_IMAGE_EXTS,
+            )
+    finally:
+        adapter.resume_typing_for_chat(event.source.chat_id)
+    if not delivered_response or (voice_only and not results):
+        return True  # already owned, or the voice delivered it
     return any(getattr(result, 'success', False) for result in results if result is not None)
 
 

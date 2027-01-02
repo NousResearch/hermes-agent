@@ -11,6 +11,7 @@ from persistence.authority.coordination import (
     OBLIGATION_FLOOD_MARKER,
     OBLIGATION_PEER_WAIT_ERROR,
     OBLIGATION_RECONNECTED_MARKER,
+    OBLIGATION_RETENTION_SECONDS,
     ClaimedObligation,
     FailedObligationRow,
     OwnerStamp,
@@ -65,13 +66,96 @@ def test_owners_and_failed_rows_are_read_by_exact_stamp(backend, scope_a, clock)
     assert coord.list_runtime_retry_candidates("telegram", profile="bot", owner=OwnerStamp(pid=22, started_at=None)) == ()
 
 
+def test_batch_transfer_keeps_one_routed_output(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    route = {"session_key": "sk-batch", "platform": "telegram", "chat_id": "42", "thread_id": "7"}
+    routing = '{"scope_id": "workspace"}'
+    assert coord.record_delivery_obligation(
+        obligation_id="batch", owner=OLD, content="first answer", routing_metadata=routing,
+        inbound_ids=["a", "b"], preserve_existing=True, **route,
+    )
+
+    with pytest.raises(ValueError, match="input already belongs to another output"):
+        coord.record_delivery_obligation(
+            obligation_id="other", owner=ME, content="other answer", inbound_ids=["c", "b"], **route,
+        )
+    assert coord.obligation_state("other") is None
+    assert coord.inbound_transfer_state("sk-batch", "c") is None
+    assert coord.inbound_transfer_state("sk-batch", "a") == "pending"
+    assert coord.inbound_transfer_state("sk-batch", "b") == "pending"
+    assert not coord.record_delivery_obligation(
+        obligation_id="batch", owner=ME, content="second answer", routing_metadata="{}",
+        inbound_ids=["a", "b"], preserve_existing=True, **route,
+    )
+
+    (claimed,) = coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD)
+    assert (claimed.content, claimed.routing_metadata) == ("first answer", routing)
+    assert coord.inbound_transfer_state("sk-batch", "a") == "attempting"
+
+
+@pytest.mark.parametrize("confirmed_at_insert", [False, True])
+def test_component_receipts_and_transfer_survive_until_retention(backend, scope_a, clock, confirmed_at_insert):
+    coord = backend.open(scope_a).coordination
+    route = {"session_key": "sk-batch", "platform": "telegram", "chat_id": "42", "thread_id": "7"}
+    payload = {"text_complete": False, "attachments": [{"complete": False}]}
+    coord.record_delivery_obligation(
+        obligation_id="batch", owner=OLD, content="answer", inbound_ids=["b", "a"], output_payload=payload, **route,
+        text_receipt_ids=["text"] if confirmed_at_insert else None,
+    )
+    if not confirmed_at_insert:
+        coord.mark_obligation_delivered(obligation_id="batch", message_ids=["text"])
+    assert coord.output_payload("batch") == {"text_complete": True, "attachments": [{"complete": False}]}
+    assert coord.inbound_transfer_state("sk-batch", "a") == "pending"
+    assert coord.resolve_reply_receipt(**route, message_id="text") == {
+        "obligation_id": "batch", "delivery_state": "pending", "inbound_ids": ["a", "b"],
+    }
+    coord.record_component_receipt("batch", component=0, message_ids=["photo"])
+    assert coord.output_payload("batch") == {"text_complete": True, "attachments": [{"complete": True}]}
+    assert coord.resolve_reply_receipt(**route, message_id="photo") == {
+        "obligation_id": "batch", "delivery_state": "delivered", "inbound_ids": ["a", "b"],
+    }
+    assert coord.resolve_reply_receipt(**{**route, "thread_id": "8"}, message_id="photo") is None
+
+    clock[0] += OBLIGATION_RETENTION_SECONDS + 1
+    record(coord, "unrelated")
+    assert coord.obligation_state("batch") is None
+    assert coord.resolve_reply_receipt(**route, message_id="text") is None
+    assert coord.inbound_transfer_state("sk-batch", "a") == "transferred"
+
+
 def test_crash_left_reply_is_unowned_attempting_and_idempotent(backend, scope_a, clock):
-    # CONTRACT: inserted unowned and attempting unless the same session key and content was ledgered since ``since``.
+    # CONTRACT: prefer input links and recovery identity. Legacy rows only have content and time.
     coord = backend.open(scope_a).coordination
     record(coord, "o-ledgered", content="hello")
     coord.record_crash_left_reply(obligation_id="o-crash-1", session_key="sk-o-ledgered", platform="telegram", chat_id="42", thread_id=None, content="hello", since=NOW - 1)
     coord.record_crash_left_reply(obligation_id="o-crash-2", session_key="sk-new", platform="telegram", chat_id="42", thread_id="7", content="hello", since=NOW - 1)
     coord.record_crash_left_reply(obligation_id="o-crash-2", session_key="sk-new", platform="telegram", chat_id="42", thread_id="7", content="other", since=NOW + 1)
+    route = {"session_key": "stream", "platform": "telegram", "chat_id": "42", "thread_id": None}
+    coord.record_delivery_obligation(
+        obligation_id="live", owner=OLD, content="hello", text_receipt_ids=["stream-id"], inbound_ids=["a", "b"],
+        output_payload={"recovery_id": "crash-stream", "attachments": [{"complete": False}]}, **route)
+    coord.record_crash_left_reply(
+        obligation_id="crash-stream", content="hello ![chart](https://example.org/chart.png)", since=NOW, **route)
+    assert coord.obligation_state("crash-stream") is None
+    coord.record_crash_left_reply(
+        obligation_id="row", fallback_recovery_id="crash-stream", content="hello with chart", since=NOW, **route)
+    assert coord.obligation_state("row") is None
+    payload = {"text_complete": False, "attachments": [{"complete": False}]}
+    coord.record_crash_left_reply(
+        obligation_id="steer", fallback_recovery_id="crash-stream", content="hello", since=NOW + 1,
+        output_payload=payload, **route)
+    assert coord.output_payload("steer") == payload
+    coord.mark_obligation_delivered(obligation_id="steer")
+    assert coord.obligation_state("steer") == "attempting"
+    coord.record_component_receipt("steer", 0)
+    assert coord.obligation_state("steer") == "delivered"
+    coord.record_crash_left_reply(
+        obligation_id="duplicate", content="rendered differently", inbound_ids=["b"], since=NOW, **route)
+    assert coord.obligation_state("duplicate") is None
+    coord.record_crash_left_reply(
+        obligation_id="next", content="hello", inbound_ids=["c", "d"], since=NOW - 1, **route)
+    assert coord.inbound_transfer_state("stream", "c") == coord.inbound_transfer_state("stream", "d") == "attempting"
+    coord.mark_obligation_delivered(obligation_id="next")
     assert coord.list_obligation_owners() == frozenset({RecordedOwner(11, 111), RecordedOwner(None, None)})
     claimed = coord.sweep_recoverable_obligations(owner=ME, dead_owners=frozenset({RecordedOwner(None, None)}))
     assert [(c.obligation_id, c.thread_id, c.content, c.needs_marker) for c in claimed] == [("o-crash-2", "7", "hello", True)]

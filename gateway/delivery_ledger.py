@@ -20,7 +20,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Optional
 
 from gateway.dead_targets import classify_dead_error, refused_for_good
 from hermes_constants import get_process_hermes_home
@@ -233,37 +233,115 @@ def _owner_alive(pid: Any, started_at: Any) -> bool:
         return True
 
 
-def compute_obligation_id(session_key: str, message_ref: str, content: str) -> str:
-    """Stable id: same turn + same content re-records idempotently, while distinct threads/topics on one
-    chat never collide (session_key carries platform/chat/thread; ``message_ref`` = inbound message id)."""
-    return hashlib.sha256(f"{session_key}|{message_ref}|{content}".encode("utf-8", "replace")).hexdigest()[:24]
+def compute_obligation_id(session_key: str, message_ref: str, content: str, *, stable_inbound_id: str | None = None) -> str:
+    """Derive the output id from its durable inbound identity when available."""
+    stable_inbound_id = str(stable_inbound_id or "").strip()
+    payload = f"{session_key}|inbound:{stable_inbound_id}" if stable_inbound_id else f"{session_key}|{message_ref}|{content}"
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def crash_reply_text(platform: Any, response: str) -> str:
+    """Preserve attachment directives until recovery has built the delivery manifest."""
+    from gateway.response_filters import strip_trailing_silence_marker
+    from gateway.run import _sanitize_gateway_final_response
+
+    reply = strip_trailing_silence_marker(response)
+    return _sanitize_gateway_final_response(platform, reply).strip()
+
+
+def crash_reply_id(session_key: str, token: str, content: str, inbound_ids: Optional[list[str]] = None,
+                   *, row_id: Optional[int] = None) -> str:
+    """The same turn marker can span several replies, including identical ones."""
+    ref = f"crash:{token}"
+    if row_id is not None:
+        # Live rendering may have changed the body of the same persisted reply.
+        ref, content = f"{ref}:row:{row_id}", ""
+    elif not inbound_ids:
+        # The gateway can append MEDIA tags after persisting the transcript, and
+        # chat surfaces strip terminal EOS/silence sentinels. Normalize both paths
+        # the same way for matching while keeping attachments on replay.
+        from gateway.platforms.base import _strip_media_directives
+        from gateway.response_filters import strip_trailing_silence_marker
+        from gateway.run import _sanitize_gateway_final_response
+
+        content = strip_trailing_silence_marker(
+            _sanitize_gateway_final_response(None, _strip_media_directives(content)).strip()
+        )
+    return compute_obligation_id(session_key, ref, content, stable_inbound_id=inbound_ids[0] if inbound_ids else None)
+
+
+def delivery_payload(session_key: str, content: str, attachments: Optional[list], metadata: dict,
+                     reply_to: Optional[str] = None, recovery_id: Optional[str] = None) -> dict[str, Any]:
+    """The component state consumed by both live delivery and boot replay."""
+    return {"version": 1, "attachments": attachments or [], "text_complete": not bool(content),
+            "metadata": metadata, "reply_to": reply_to, "session_key": session_key, "recovery_id": recovery_id}
+
+
+def obligation_state(obligation_id: str) -> Optional[str]:
+    with _DB_LOCK, _store() as store:
+        return store.coordination.obligation_state(obligation_id)
+
+
+def inbound_transfer_state(session_key: str, inbound_id: str) -> Optional[str]:
+    with _DB_LOCK, _store() as store:
+        state = store.coordination.inbound_transfer_state(session_key, inbound_id)
+    return state or obligation_state(compute_obligation_id(session_key, "", "", stable_inbound_id=inbound_id))
 
 
 def record_obligation(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                       thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
-                      routing_metadata: Optional[dict] = None) -> None:
-    """Record a final response as owed to the platform (state='pending'); the store prunes old rows
-    in the same write."""
+                      routing_metadata: Optional[dict] = None,
+                      preserve_existing: bool = False, inbound_ids: Optional[list[str]] = None,
+                      output_payload: Optional[dict[str, Any]] = None,
+                      text_receipt_ids: Optional[list[str]] = None) -> bool:
+    """Record an output, its inbound ownership and any confirmed text in one write."""
     pid, started = _owner_stamp()
     with _DB_LOCK, _store() as store:
-        store.coordination.record_delivery_obligation(
+        return store.coordination.record_delivery_obligation(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
             thread_id=thread_id, content=content, adapter_profile=adapter_profile,
-            owner=OwnerStamp(pid=pid, started_at=started),
-            routing_metadata=json.dumps(_routing_snapshot(routing_metadata)))
+            owner=OwnerStamp(pid=pid, started_at=started), preserve_existing=preserve_existing,
+            routing_metadata=json.dumps(_routing_snapshot(routing_metadata)),
+            inbound_ids=inbound_ids, output_payload=output_payload, text_receipt_ids=text_receipt_ids)
+
+
+def output_payload(obligation_id: str) -> Optional[dict[str, Any]]:
+    with _DB_LOCK, _store() as store:
+        return store.coordination.output_payload(obligation_id)
+
+
+def record_component_receipt(obligation_id: str, component: Optional[int] = None, message_ids: Optional[list[str]] = None) -> None:
+    with _DB_LOCK, _store() as store:
+        store.coordination.record_component_receipt(obligation_id, component, message_ids)
+
+
+def resolve_reply_receipt(session_key: str, platform: str, chat_id: str, thread_id: Optional[str], message_id: str) -> Optional[dict[str, Any]]:
+    with _DB_LOCK, _store() as store:
+        return store.coordination.resolve_reply_receipt(session_key, platform, chat_id, thread_id, message_id)
 
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                             thread_id: Optional[str], content: str, since: float,
-                            adapter_profile: Optional[str] = None) -> None:
+                            adapter_profile: Optional[str] = None, inbound_ids: Optional[list[str]] = None,
+                            fallback_recovery_id: Optional[str] = None) -> None:
     """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
-    since *since* (the turn start), and idempotent across boots that die before their sweep."""
+    since *since* (the current prompt), and idempotent across boots that die before their sweep."""
+    from gateway.platforms.base import BasePlatformAdapter, _strip_media_directives
+
+    media, cleaned = BasePlatformAdapter.extract_media(content)
+    manifest = BasePlatformAdapter._delivery_manifest(media, [], [], "[[as_document]]" in content)
+    text = _strip_media_directives(cleaned).strip()
+    if not text and not manifest:
+        return
+    metadata = {"thread_id": thread_id} if thread_id else {}
+    payload = delivery_payload(session_key, text, manifest, metadata) if manifest else None
     with _DB_LOCK, _store() as store:
         store.coordination.record_crash_left_reply(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+            thread_id=thread_id, content=text, since=since, adapter_profile=adapter_profile,
+            inbound_ids=inbound_ids, output_payload=payload, fallback_recovery_id=fallback_recovery_id)
 
 
 def mark_attempting(obligation_id: str) -> None:
@@ -271,9 +349,9 @@ def mark_attempting(obligation_id: str) -> None:
         store.coordination.mark_obligation_attempting(obligation_id=obligation_id)
 
 
-def mark_delivered(obligation_id: str) -> None:
+def mark_delivered(obligation_id: str, message_ids: Optional[list[str]] = None) -> None:
     with _DB_LOCK, _store() as store:
-        store.coordination.mark_obligation_delivered(obligation_id=obligation_id)
+        store.coordination.mark_obligation_delivered(obligation_id=obligation_id, message_ids=message_ids)
 
 
 def mark_failed(obligation_id: str, error: str = "") -> None:

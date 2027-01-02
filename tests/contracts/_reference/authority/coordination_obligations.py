@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from typing import Any, Optional
 
 from persistence.authority.coordination import (
@@ -52,7 +53,7 @@ def _claimed_row(row: dict[str, Any], profile: str, *, needs_marker: bool, runti
         obligation_id=row["obligation_id"], session_key=row["session_key"], platform=row["platform"], chat_id=row["chat_id"],
         thread_id=row["thread_id"], content=row["content"], profile=profile, attempts=row["attempts"] + 1,
         needs_marker=needs_marker, marker=marker if needs_marker and marker else None, runtime_recovery=runtime,
-        last_error=last_error or None)
+        last_error=last_error or None, routing_metadata=row.get("routing_metadata"))
 
 
 class ObligationLedger:
@@ -64,31 +65,133 @@ class ObligationLedger:
     def _obligations(self) -> dict[str, dict[str, Any]]:
         return self._table("delivery_obligations")
 
-    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp) -> None:
+    def record_delivery_obligation(
+        self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+        thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
+        owner: OwnerStamp, routing_metadata: Optional[str] = None, preserve_existing: bool = False,
+        inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        text_receipt_ids: Optional[list[str]] = None,
+    ) -> bool:
         now = time.time()
         rows = self._obligations()
-        rows[obligation_id] = {
-            "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
-            "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "pending", "attempts": 0,
-            "created_at": now, "updated_at": now, "owner_pid": owner.pid, "owner_started_at": owner.started_at,
-            "last_error": None, "adapter_profile": _profile(adapter_profile)}
-        for key in [key for key, row in rows.items() if row["state"] in ("delivered", "abandoned") and row["updated_at"] < now - OBLIGATION_RETENTION_SECONDS]:
+        links = self._table("delivery_input_links")
+        members = [(session_key, inbound_id) for inbound_id in inbound_ids or ()]
+        if any(links.get(member, obligation_id) != obligation_id for member in members):
+            raise ValueError("input already belongs to another output")
+        written = not preserve_existing or obligation_id not in rows
+        if written:
+            rows[obligation_id] = {
+                "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
+                "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "pending", "attempts": 0,
+                "created_at": now, "updated_at": now, "owner_pid": owner.pid, "owner_started_at": owner.started_at,
+                "last_error": None, "adapter_profile": _profile(adapter_profile),
+                "routing_metadata": routing_metadata, "output_payload": deepcopy(output_payload),
+            }
+        links.update(dict.fromkeys(members, obligation_id))
+        if written and text_receipt_ids is not None:
+            self.record_component_receipt(obligation_id, message_ids=text_receipt_ids)
+        self._prune(now)
+        return written
+
+    def _prune(self, now: float) -> None:
+        rows = self._obligations()
+        for key in [key for key, row in rows.items() if row["state"] in _PRUNE_ORDER and row["updated_at"] < now - OBLIGATION_RETENTION_SECONDS]:
             del rows[key]
         if len(rows) > OBLIGATION_MAX_ROWS:
-            ordered = sorted(rows.values(), key=lambda row: (_PRUNE_ORDER.get(row["state"], 2), row["updated_at"]))
+            ordered = sorted(
+                (row for row in rows.values() if row["state"] in _PRUNE_ORDER),
+                key=lambda row: (_PRUNE_ORDER[row["state"]], row["updated_at"]),
+            )
             for row in ordered[:len(rows) - OBLIGATION_MAX_ROWS]:
                 del rows[row["obligation_id"]]
+        receipts = self._table("delivery_receipts")
+        for key in [key for key in receipts if key[0] not in rows]:
+            del receipts[key]
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
+    def obligation_state(self, obligation_id: str) -> Optional[str]:
+        return self._obligations().get(obligation_id, {}).get("state") if obligation_id else None
+
+    def inbound_transfer_state(self, session_key: str, inbound_id: str) -> Optional[str]:
+        obligation_id = self._table("delivery_input_links").get((session_key, inbound_id))
+        if obligation_id is None:
+            return None
+        return self.obligation_state(obligation_id) or "transferred"
+
+    def output_payload(self, obligation_id: str) -> Optional[dict[str, Any]]:
+        return deepcopy(self._obligations().get(obligation_id, {}).get("output_payload"))
+
+    def record_component_receipt(
+        self, obligation_id: str, component: Optional[int] = None, message_ids: Optional[list[str]] = None,
+    ) -> None:
+        row = self._obligations().get(obligation_id)
+        if row is None:
+            return
+        payload = row.get("output_payload")
+        complete = True
+        if payload is not None:
+            if component is None:
+                payload["text_complete"] = True
+            else:
+                payload["attachments"][component]["complete"] = True
+            complete = payload["text_complete"] and all(item.get("complete", False) for item in payload["attachments"])
+        receipts = self._table("delivery_receipts")
+        for message_id in message_ids or ():
+            if isinstance(message_id, (str, int)) and str(message_id):
+                receipts[(obligation_id, str(message_id))] = None
+        if complete:
+            self._update_state(obligation_id, "delivered")
+        else:
+            row["updated_at"] = time.time()
+
+    def resolve_reply_receipt(
+        self, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], message_id: str,
+    ) -> Optional[dict[str, Any]]:
+        receipts = self._table("delivery_receipts")
+        rows = [
+            row for oid, row in self._obligations().items()
+            if (oid, str(message_id)) in receipts and row["session_key"] == session_key
+            and row["platform"] == platform and row["chat_id"] == str(chat_id)
+            and row["thread_id"] == (str(thread_id) if thread_id else None)
+        ]
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        oid = row["obligation_id"]
+        links = self._table("delivery_input_links")
+        members = sorted(inbound_id for (_, inbound_id), owner in links.items() if owner == oid)
+        return {"obligation_id": oid, "delivery_state": row["state"], "inbound_ids": members}
+
+    def record_crash_left_reply(
+        self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+        thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
+        inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        fallback_recovery_id: Optional[str] = None,
+    ) -> None:
         now = time.time()
         rows = self._obligations()
-        if obligation_id in rows or any(row["session_key"] == session_key and row["content"] == content and row["created_at"] >= since for row in rows.values()):
+        links = self._table("delivery_input_links")
+        members = [(session_key, inbound_id) for inbound_id in inbound_ids or ()]
+        if obligation_id in rows or any(member in links for member in members):
             return
+        if not members:
+            for row in rows.values():
+                if row["session_key"] != session_key:
+                    continue
+                recovery_id = (row.get("output_payload") or {}).get("recovery_id")
+                if recovery_id == obligation_id:
+                    return
+                if row["created_at"] < since:
+                    continue
+                if recovery_id is not None and recovery_id == fallback_recovery_id:
+                    return
+                if recovery_id is None and row["content"] == content:
+                    return
+        links.update(dict.fromkeys(members, obligation_id))
         rows[obligation_id] = {
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "attempting", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": None, "owner_started_at": None,
-            "last_error": None, "adapter_profile": _profile(adapter_profile)}
+            "last_error": None, "adapter_profile": _profile(adapter_profile), "output_payload": deepcopy(output_payload)}
 
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         row = self._obligations().get(obligation_id)
@@ -98,8 +201,8 @@ class ObligationLedger:
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "attempting")
 
-    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
-        self._update_state(obligation_id, "delivered")
+    def mark_obligation_delivered(self, *, obligation_id: str, message_ids: Optional[list[str]] = None) -> None:
+        self.record_component_receipt(obligation_id, message_ids=message_ids)
 
     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
         self._update_state(obligation_id, "failed", error)

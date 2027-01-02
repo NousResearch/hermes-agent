@@ -105,13 +105,15 @@ def _runner():
 
 
 async def _deliver(adapter, *, session_key=SESSION_KEY, stream_consumer=None, metadata=None,
-                   text=TEXT, source=None, anchor=INBOUND_ID, inbound_id=INBOUND_ID):
+                   text=TEXT, source=None, anchor=INBOUND_ID, inbound_id=INBOUND_ID, inbound_event=None,
+                   deliver_media=False):
     from gateway.run import GatewayRunner
 
     await GatewayRunner._deliver_queued_first_response(
         _runner(), text, source=source or _source(), adapter=adapter, metadata=metadata,
-        event_message_id=anchor, text_already_delivered=False, deliver_media=False,
-        stream_consumer=stream_consumer, session_key=session_key, inbound_message_id=inbound_id)
+        event_message_id=anchor, text_already_delivered=False, deliver_media=deliver_media,
+        stream_consumer=stream_consumer, session_key=session_key, inbound_message_id=inbound_id,
+        inbound_event=inbound_event)
 
 
 # ---------------------------------------------------------------------------
@@ -168,14 +170,19 @@ async def test_a_flood_refused_queued_final_stays_in_the_ledger_as_failed(caplog
 
 
 @pytest.mark.asyncio
-async def test_a_reconcile_edit_that_may_show_the_whole_final_is_ledgered_not_sent_again():
+async def test_a_reconcile_edit_that_may_show_the_whole_final_is_ledgered_not_sent_again(tmp_path):
     adapter = _telegram_adapter()
+    attachment = tmp_path / "final.txt"
+    attachment.write_text("deliverable", encoding="utf-8")
+    adapter.send_document = AsyncMock(return_value=SendResult(success=True, message_id="file"))
     adapter.edit_message = AsyncMock(return_value=SendResult(success=False, error="Timed out", raw_response={
         "partial_overflow": True, "delivery_uncertain": True, "delivered_prefix": TEXT}))
 
-    await _deliver(adapter, stream_consumer=SimpleNamespace(message_id="800"))
+    await _deliver(adapter, stream_consumer=SimpleNamespace(message_id="800"),
+                   text=f"{TEXT}\nMEDIA:{attachment}", deliver_media=True)
 
     adapter.send.assert_not_awaited()
+    adapter.send_document.assert_not_awaited()
     rows = _rows()
     assert len(rows) == 1 and rows[0]["state"] == "failed" and rows[0]["content"] == TEXT
 
@@ -362,3 +369,25 @@ async def test_ephemeral_delete_targets_the_adapter_that_sent_the_final(tmp_path
 
     sender._schedule_ephemeral_delete.assert_called_once_with(CHAT, "900", 30)
     replacement._schedule_ephemeral_delete.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_existing_durable_queued_obligation_is_not_sent_again(tmp_path, monkeypatch):
+    from gateway import shutdown_flush
+    from gateway.platforms.event import MessageEvent
+
+    flush_dir = tmp_path / 'pending_messages'
+    flush_dir.mkdir()
+    monkeypatch.setattr(shutdown_flush, '_get_inbound_dir', lambda: flush_dir)
+    source = _source()
+    inbound_event = MessageEvent(text='current question', source=source, message_id=INBOUND_ID)
+    assert shutdown_flush.record_durable_inbound_event(SESSION_KEY, inbound_event)
+    adapter = _telegram_adapter()
+
+    await _deliver(adapter, source=source, inbound_event=inbound_event)
+    await _deliver(adapter, source=source, inbound_event=inbound_event)
+
+    assert adapter.send.await_count == 1
+    rows = _rows()
+    assert len(rows) == 1
+    assert rows[0]['state'] == 'delivered'
+    assert shutdown_flush.recover_durable_inbound_events() == []

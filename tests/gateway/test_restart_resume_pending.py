@@ -34,9 +34,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from session_rules.recovery import DANGLING_NOTICES
-from gateway.config import GatewayConfig, HomeChannel, Platform
+from gateway.config import GatewayConfig, HomeChannel, Platform, StreamingConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.shutdown_flush import record_durable_inbound_event, recover_durable_inbound_events
 from gateway.run import (
     _AGENT_PENDING_SENTINEL,
     _auto_continue_freshness_window,
@@ -48,6 +49,7 @@ from gateway.run import (
     build_resume_recovery_note,
 )
 from gateway.session import SessionEntry, SessionSource, SessionStore
+from tests.gateway.durable_crash import run_crashing_child
 from tests.gateway.restart_test_helpers import (
     RestartTestAdapter,
     make_restart_runner,
@@ -910,6 +912,148 @@ async def test_post_drain_inbound_processes_instead_of_queueing(monkeypatch):
                         source=make_restart_source(chat_id="late-chat"))
     await runner._handle_message(late)
     assert runner._startup_restore_queue == []
+
+
+@pytest.mark.asyncio
+async def test_startup_replay_keeps_durable_input_across_second_restart(tmp_path, monkeypatch):
+    """Adapter admission is RAM-only; a crash before an outbound transfer replays the turn."""
+    from gateway import shutdown_flush
+
+    flush_dir = tmp_path / "pending_messages"
+    flush_dir.mkdir()
+    monkeypatch.setattr(shutdown_flush, "_get_inbound_dir", lambda: flush_dir)
+    inbound = MessageEvent(
+        text="do not lose this", message_type=MessageType.TEXT,
+        source=make_restart_source(chat_id="second-restart"), message_id="queued-1",
+    )
+    assert record_durable_inbound_event("agent:main:telegram:dm:second-restart", inbound)
+
+    first_runner, first_adapter = make_restart_runner()
+    assert first_runner._restore_durable_inbound_queue() == 1
+    first_adapter.handle_message = AsyncMock()
+    await first_runner._drain_startup_restore_queue()
+    first_adapter.handle_message.assert_awaited_once()
+    replayed = first_adapter.handle_message.await_args.args[0]
+    assert (replayed.text, replayed.message_id) == (inbound.text, inbound.message_id)
+    assert [event.text for event in recover_durable_inbound_events()] == ["do not lose this"]
+
+    second_runner, _ = make_restart_runner()
+    second_runner._queue_startup_restore_event(
+        MessageEvent(text="arrived this boot", message_type=MessageType.TEXT, source=inbound.source),
+    )
+    assert second_runner._restore_durable_inbound_queue() == 1
+    assert [event.text for event in second_runner._startup_restore_queue] == ["do not lose this", "arrived this boot"]
+
+
+def _crash_after_clarification_answer(tmp_path, active):
+    from approval import clarify_gateway
+
+    async def handle_answers():
+        runner, adapter = make_restart_runner()
+        runner.session_store = _make_store(tmp_path / "sessions")
+        adapter.set_message_handler(runner._handle_message)
+        source = make_restart_source()
+        session_key = runner._session_key_for_source(source)
+        if active:
+            adapter._active_sessions[session_key] = asyncio.Event()
+        entry = clarify_gateway.register("choose-env", session_key, "Environment?", ["stage", "prod"])
+        wake = entry.event.set
+
+        def exit_on_wakeup():
+            wake()
+            assert entry.response == "prod"
+            os._exit(73)
+
+        entry.event.set = exit_on_wakeup
+        follow_up = MessageEvent(text="follow up", source=source, message_id="queued")
+        assert record_durable_inbound_event(session_key, follow_up)
+
+        for message_id, answer in [("out-of-range", "9"), ("answer", "2")]:
+            await adapter.handle_message(MessageEvent(text=answer, source=source, message_id=message_id))
+            task = adapter._session_tasks.get(session_key)
+            if task is not None:
+                await task
+            assert not entry.event.is_set()
+
+    asyncio.run(handle_answers())
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["idle", "busy"])
+def test_restart_only_replays_unconsumed_inputs_after_clarification(tmp_path, monkeypatch, active):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    run_crashing_child(tmp_path, _crash_after_clarification_answer, active)
+
+    restarted, _ = make_restart_runner()
+    restarted._restore_durable_inbound_queue()
+    assert [(event.message_id, event.text) for event in restarted._startup_restore_queue] == [
+        ("queued", "follow up"),
+    ]
+
+
+def _crash_after_stream_send(tmp_path, queued_followup):
+    from gateway.display_config import resolve_display_setting
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.turn_context import TurnContext
+
+    async def stream():
+        source = make_restart_source()
+        inbound = MessageEvent(text="request", source=source, message_id="queued")
+        runner, adapter = make_restart_runner()
+        runner.config.streaming = StreamingConfig(enabled=True, edit_interval=0.0, buffer_threshold=1, cursor="")
+        runner.session_store = _make_store(tmp_path / "sessions")
+        runner._reply_is_private = lambda _event: False
+        session_key = runner.session_store.get_or_create_session(source).session_key
+        assert record_durable_inbound_event(session_key, inbound)
+        owner = MessageEvent(text="opener", source=source) if queued_followup else inbound
+        assert await runner._mark_durable_active_turn(owner, session_key)
+        turn = runner._session_state(session_key).turn
+        turn.event = owner
+        if queued_followup:
+            turn.follow_up_event = inbound
+
+        async def send(chat_id, content, **_):
+            assert chat_id == source.chat_id
+            assert content == "visible partial reply"
+            os._exit(73)
+
+        adapter.send = send
+        job = TurnRunner(runner, TurnContext(
+            source=source, session_key=session_key, inbound_event=inbound,
+            _interrupt_depth=int(queued_followup), user_config={}, resolve_display_setting=resolve_display_setting,
+        ))
+        consumer, delta, _, _ = job._setup_stream_consumer(source.platform.value)
+        delta("visible partial reply")
+        consumer.finish()
+        await consumer.run()
+
+    asyncio.run(stream())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["same-turn", "queued-followup", "newer-turn"])
+async def test_accepted_stream_does_not_recover_its_active_turn(tmp_path, monkeypatch, boundary):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    run_crashing_child(tmp_path, _crash_after_stream_send, boundary == "queued-followup")
+
+    restarted, _ = make_restart_runner()
+    restarted.session_store = _make_store(tmp_path / "sessions")
+    session_key = restarted._session_key_for_source(make_restart_source())
+    new_turn = boundary == "newer-turn"
+    try:
+        original_token = restarted.session_store.lookup_by_session_key(session_key).active_turn_token
+        assert original_token
+        if new_turn:
+            new_token = restarted.session_store.mark_turn_active(session_key)
+            assert new_token and new_token != original_token
+        assert await restarted._recover_unclean_sessions() == (int(new_turn), 0)
+        recovered = restarted.session_store.lookup_by_session_key(session_key)
+        assert recovered.active_turn_token is None
+        assert recovered.resume_pending is new_turn
+        assert restarted._restore_durable_inbound_queue() == 0
+        assert len(list((home / "pending_messages").glob("indeterminate-inbound-*.json"))) == 1
+    finally:
+        restarted.session_store.close_all_db_handles()
 
 
 # ---------------------------------------------------------------------------

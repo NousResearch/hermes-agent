@@ -49,8 +49,13 @@ def _native_metadata(event):
     metadata = event.metadata
     if not metadata:
         return {}
-    if (not isinstance(metadata, dict) or event.source.platform.value != 'whatsapp'
-            or not set(metadata) <= _WHATSAPP_METADATA):
+    if not isinstance(metadata, dict):
+        return None
+    metadata = {key: value for key, value in metadata.items()
+                if key not in ('_hermes_durable_inbound_path', '_hermes_durable_inbound_id')}
+    if not metadata:
+        return {}
+    if (event.source.platform.value != 'whatsapp' or not set(metadata) <= _WHATSAPP_METADATA):
         return None
     kind, native = metadata.get('whatsapp_native_type'), metadata.get('whatsapp_native')
     if (kind is not None and not (isinstance(kind, str) and 0 < len(kind) <= 64)
@@ -239,7 +244,7 @@ async def prepare_native(runner, event):
     # Freeze caller-owned identity and content before the first network yield.
     # Preserve dynamic trust fields too: validation must reject forged ones,
     # not silently discard them while freezing the caller's source identity.
-    frozen = _adapter_event(event, source=copy(event.source))
+    frozen = _adapter_event(event, source=copy(event.source), input_members=deepcopy(event.input_members))
     async with _role_checked_scopes(runner, frozen.source, provenance) as fresh_roles:
         encoded_source = _validate_native(runner, frozen, provenance, fresh_roles)
     # Copy + SHA-256 + fsyncs of up to max_inbound_media_bytes stay off the owner loop; the
@@ -271,6 +276,22 @@ async def prepare_native(runner, event):
     return _snapshot_native(runner, frozen, provenance, fresh_roles, encoded_source, media)
 
 
+def _snapshot_input_members(event):
+    # Member attachments refer to the same captured media as the batch. Raw paths
+    # could otherwise bypass native media verification when a replay keeps a subset.
+    media_indices = {path: index for index, path in enumerate(event.media_urls)}
+    members = deepcopy(event.input_members)
+    for member in members:
+        paths = member.pop('media_urls', [])
+        kept = [index for index, path in enumerate(paths) if path in media_indices]
+        member['media_indices'] = [media_indices[paths[index]] for index in kept]
+        member.setdefault('internal', False)  # Older input links may contain only an id.
+        for name, default in (('media_types', ''), ('media_text_inlined', None)):
+            if values := member.get(name):
+                member[name] = [values[index] if index < len(values) else default for index in kept]
+    return members
+
+
 def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_source=None, media=None):
     if encoded_source is None:
         encoded_source = _validate_native(runner, event, provenance, fresh_roles)
@@ -278,6 +299,12 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                 'route': runner.session_store._generate_session_key(event.source),
                 'event': deepcopy({name: getattr(event, name) for name in _EVENT_FIELDS}),
                 'timestamp': event.timestamp.isoformat()}
+    from gateway.shutdown_flush import durable_inbound_obligation_id
+    if inbound_id := durable_inbound_obligation_id(event):
+        # Keep the stable transfer identity, not the spool's local arrival-order filename.
+        envelope['durable_inbound_id'] = inbound_id
+    if event.input_members:
+        envelope['input_members'] = _snapshot_input_members(event)
     if event.source.platform.value == 'webhook':
         from gateway.platforms.webhook_delivery import route_digest, snapshot_destination
         adapter = runner._adapter_for_source(event.source)
@@ -329,8 +356,14 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
             legacy['native_text_v1'].pop('provenance')
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
-                if row.request_id == event.message_id and row.payload == legacy:
-                    return legacy
+                if row.request_id != event.message_id:
+                    continue
+                candidate = legacy
+                if 'durable_inbound_id' not in row.payload.get('native_text_v1', {}):
+                    candidate = {**legacy, 'native_text_v1': {
+                        k: v for k, v in legacy['native_text_v1'].items() if k != 'durable_inbound_id'}}
+                if row.payload == candidate:
+                    return candidate
     return payload
 
 
@@ -386,6 +419,11 @@ def restore_native(payload, runner=None):
         from gateway.session_automation import restore_origin
         restore_origin(event, envelope['automation'])
     event._restored_native_input = not event.internal and not event.inherit_channel_pin
+    if inbound_id := envelope.get('durable_inbound_id'):
+        event.metadata['_hermes_durable_inbound_id'] = inbound_id
+    for member in deepcopy(envelope.get('input_members', [])):
+        member['media_urls'] = [event.media_urls[index] for index in member.pop('media_indices')]
+        event.input_members.append(member)
     return event
 
 

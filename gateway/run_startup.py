@@ -20,12 +20,11 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
-from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
+from gateway.durable_transfer import redeliver_durable_obligation
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
-    record_delivered, relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending,
-    resolve_obligation_adapter, send_relay_obligation,
+    relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending, resolve_obligation_adapter,
 )
 from gateway.session import SessionSource, build_session_key
 from gateway.telegram_identity import conversation_key
@@ -37,6 +36,7 @@ from gateway.run_first_login import note_first_login_owed, send_start_warnings
 from gateway.run_shutdown import _log_suppressed, _send_error
 from gateway.run_startup_warmup import GatewayStartupWarmupMixin
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
+from hermes_cli.timefmt import coerce_epoch
 from gateway.shutdown_watchdog import (
     DEFAULT_HEARTBEAT_INTERVAL_S, loop_heartbeat_forever,
 )
@@ -172,6 +172,20 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 _claim_ts is None or _pre_state.turn.started_ts == _claim_ts
             ):
                 self._release_running_agent_state(session_key)
+
+    def _restore_durable_inbound_queue(self) -> int:
+        """Queue persisted inbound obligations without acknowledging their durable ownership."""
+        try:
+            from gateway.shutdown_flush import recover_durable_inbound_events
+            events = recover_durable_inbound_events(runner=self)
+        except Exception:
+            logger.exception("Could not restore durable inbound queue")
+            return 0
+        if events:
+            # These inputs were accepted before any live input queued during this boot.
+            self._startup_restore_queue = [*events, *(getattr(self, "_startup_restore_queue", None) or [])]
+            logger.info("Restored %d durable inbound message(s) into startup queue", len(events))
+        return len(events)
 
     def _queue_startup_restore_event(self, event: MessageEvent) -> None:
         queue = getattr(self, "_startup_restore_queue", None)
@@ -498,25 +512,19 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             content = row["content"]
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
-            metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             if row.get("held_since"):
                 row["last_error"] = None  # dispatched: a cancelled send may have landed, so it is not held again
             try:
-                relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
-                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
-                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
-                if (row.get("session_key") or "").startswith("cron:"):
-                    send = recording_cron_delivery(send, partial(record_replayed_cron, row))
-                result = await send
-                if relay and result is None:
-                    continue  # deferred before sending; the claim's attempt was refunded
+                result = await redeliver_durable_obligation(self, adapter, row, content)
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None
+            else:
+                if result is None or result is False:
+                    continue  # deferred before sending or settled by component replay
             with _log_suppressed(logging.DEBUG, "delivery ledger update failed", exc_info=True):
                 error = str(getattr(result, "error", "") or "send failed")
                 if result is not None and getattr(result, "success", False):
-                    await record_delivered(row["obligation_id"])
                     redelivered += 1
                     logger.info(
                         "Redelivered recovered final response to %s:%s (obligation %s, attempt %d)",
@@ -719,10 +727,15 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         the old 120 s recency sweep re-answered every recently active chat. Returns (resumed,
         ledgered)."""
         from gateway.session_lifecycle import crash_turn_max_age
+        from gateway.shutdown_flush import durable_output_started_turns
         resumed = ledgered = 0
         max_age = crash_turn_max_age()
         with _log_suppressed(logging.WARNING, "Crash-left reply recovery on startup failed: %s"):
             ledgered = await self._ledger_crash_left_replies(max_age)
+        # Preserve committed finals first. A stream with no final may already be
+        # visible, so retire its exact marker before counting strikes or resuming.
+        for key, token in await asyncio.to_thread(durable_output_started_turns):
+            await self.async_session_store.clear_turn_active(key, token)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         with _log_suppressed(logging.WARNING, "Crash-left strike counting on startup failed: %s"):
             from gateway.stuck_loop_counts import count_crash_left_turns
             await count_crash_left_turns(self, max_age)
@@ -735,7 +748,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         auto-resume does not regenerate it: a reply live delivery would have suppressed is owed
         nothing, any other goes to the delivery ledger for the boot sweep. Without the ledger a
         presentable reply stays marked and resumes."""
-        from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_crash_left_reply
+        from gateway.delivery_ledger import crash_reply_id, ledger_enabled, record_crash_left_reply
         ledger_on = await asyncio.to_thread(ledger_enabled)
         cutoff = time.time() - max_age_seconds  # older markers are cleared, never acted on
         store = self.session_store
@@ -755,16 +768,25 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             if started < cutoff:
                 continue
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),
-                                          started, origin, silence_decision=decision, active_token=token)
+            history = await self.async_session_store.load_transcript(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                session_id, include_row_ids=True)
+            text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
             if text:
+                final = next(m for m in reversed(history) if m.get("role") == "assistant")
+                prompt = next((m for m in reversed(history) if m.get("role") == "user"), {})
+                members = (prompt.get("display_metadata") or {}).get("original_inputs") or []
+                inbound_ids = [m["inbound_id"] for m in members if isinstance(m, dict) and m.get("inbound_id")]
                 await asyncio.to_thread(
-                    record_crash_left_reply,
-                    obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
+                    record_crash_left_reply, inbound_ids=inbound_ids,
+                    obligation_id=crash_reply_id(key, token, text, inbound_ids, row_id=final.get("_row_id")),
+                    fallback_recovery_id=crash_reply_id(key, token, text) if not inbound_ids else None,
+                    session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
+                    thread_id=origin.thread_id, content=text, adapter_profile=profile,
+                    # A later /steer can repeat the same text under the same marker.
+                    since=max(started, coerce_epoch(prompt.get("timestamp")) or started))
             if await self.async_session_store.clear_turn_active(key, token) and text:
                 ledgered += 1
         return ledgered
@@ -777,21 +799,26 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         silence marker on a machinery turn or on a turn the adapter reported as not addressed to the
         bot, a muted diagnostic wake); else the text to send, with any other bare silence marker
         replaced by the same notice the live path sends."""
-        from gateway.platforms.base import _strip_media_directives
+        from agent.compaction.assembly import _INTERIM_ASSISTANT_FLAGS, _NON_FINAL_FINISH_REASONS
+        from gateway.delivery_ledger import crash_reply_text
         from gateway.response_filters import (
             is_intentional_silence_response, is_machinery_display_kind, silence_allowed,
-            strip_trailing_silence_marker,
         )
-        from gateway.run import _sanitize_gateway_final_response
         from gateway.run_turn import _unexpected_silence_reply
         from gateway.warning_notifications import diagnostic_turn_muted
-        from hermes_cli.timefmt import coerce_epoch
         from session_rules.turns import is_interrupted_fragment as _interrupted_fragment
+        # A retry-exhausted final response may keep finish_reason="tool_calls" with no tool_calls,
+        # while error / deadline-exceeded partial fragments and unpromoted stop-gate drafts never close a turn.
+        non_final_reasons = (_NON_FINAL_FINISH_REASONS - {"tool_calls"}) | {
+            "error", "reasoning_deadline_exceeded",
+        }
         visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
         last = visible[-1] if visible else {}
         if (last.get("role") != "assistant" or last.get("tool_calls") or not isinstance(last.get("content"), str)
+                or not last["content"].strip() or last.get("finish_reason") in non_final_reasons
+                or any(last.get(flag) for flag in _INTERIM_ASSISTANT_FLAGS)
                 or _interrupted_fragment(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
-            return None  # an interrupted fragment (handle_api_interrupt) is never delivered as the answer
+            return None  # A stop gate can flush a draft before its continuation reaches the transcript.
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
         if is_machinery_display_kind(prompt.get("display_kind")):
             try:  # the owning profile's display policy, as the adapter reads it at delivery
@@ -811,8 +838,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 prompt.get("display_kind"), (prompt.get("display_metadata") or {}).get("reply_expected"),
                 allow_silence=proven_silent, agent_result={})
             return "" if silent_ok else _unexpected_silence_reply()
-        reply = strip_trailing_silence_marker(last["content"])
-        return _strip_media_directives(_sanitize_gateway_final_response(origin.platform, reply)).strip() or None
+        return crash_reply_text(origin.platform, last["content"]) or None
 
     @staticmethod
     def _start_hosted_room_worker_sync():
@@ -1570,6 +1596,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         replayed(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
+        self._restore_durable_inbound_queue()
         self._schedule_resume_pending_sessions()
         await self._finish_startup_restore()
         from gateway.run_runtime import recover_gateway_native_sessions

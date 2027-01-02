@@ -44,6 +44,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.shutdown_flush import acknowledge_durable_inbound_event
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
@@ -407,6 +408,8 @@ class GatewayInboundMixin(
         _typed_reply, _raw_clarify_reply, _has_file = await clarify_reply(self, event, source, _pending_clarify)
 
         def _retain(why: str) -> str:
+            # The prompt stays open, but this input has been handled and must not replay.
+            acknowledge_durable_inbound_event(event)
             logger.info(
                 "Gateway retained pending clarify after %s (session=%s, id=%s)",
                 why, _quick_key, _pending_clarify.clarify_id,
@@ -423,9 +426,15 @@ class GatewayInboundMixin(
         # releases the question and leaves the file to a normal turn.
         if not _raw_clarify_reply and not _has_file:
             return None
-        # Settle only the clarify the sender was checked against: transcription awaits, and the
-        # session may hold another member's question by now. If ours is gone, this is a message.
-        _text_outcome = _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply)
+        # Transcription awaited, so settle only the prompt this sender was checked against.
+        try:
+            _text_outcome = _clarify_mod.attempt_text_response(
+                _pending_clarify.clarify_id, _raw_clarify_reply,
+                before_wake=lambda: acknowledge_durable_inbound_event(event, raise_on_failure=True),
+            )
+        except OSError:
+            # The spool still owns the answer. Keep the waiter pending and end this dispatch.
+            return ""
         if _text_outcome == _clarify_mod.TEXT_RESOLVED:
             logger.info(
                 "Gateway intercepted clarify text response (session=%s, id=%s)",
@@ -1812,6 +1821,13 @@ class GatewayInboundMixin(
         # Prefer the caller's resolved session key so this write key matches the consume key at the
         # run_conversation site; derive it here only for tests and legacy standalone callers.
         session_key = session_key or self._session_key_for_source(source)
+        from gateway.durable_transfer import attach_durable_ingress_provenance, resolve_durable_inbound_provenance
+        resolved = resolve_durable_inbound_provenance(event, session_key, source)
+        if resolved is None:
+            return None
+        members, provenance, rebuilt = resolved
+        if rebuilt:
+            message_text, _pending_stt_prepared = event.text or "", False
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
         self._consume_pending_native_image_paths(session_key), consume_native_media(self, session_key)
         from gateway.session_context_refs import authored_reference_context
@@ -1831,7 +1847,8 @@ class GatewayInboundMixin(
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        message_text = self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        return attach_durable_ingress_provenance(event, members, provenance, message_text)
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

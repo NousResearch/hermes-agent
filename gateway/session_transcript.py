@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from gateway.session_routing_state import SessionStoreHost
+from persistence.core.errors import PersistenceError
 from session_rules.api_content import extract_api_content_sidecar
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -41,11 +42,11 @@ def _spool_dropped(session_id: str, message: dict[str, Any]):
 # Message keys persisted only for assistant rows (None otherwise).
 _ASSISTANT_ONLY_KEYS = (
     "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
-    "codex_message_items",
+    "codex_message_items", "finish_reason",
 )
 # Message keys bound straight to a TEXT column. A spooled message is JSON from disk, and a dict or list
 # here makes sqlite refuse the whole row.
-_BOUND_TEXT_KEYS = ("role", "tool_name", "tool_call_id", "reasoning", "reasoning_content", "platform_message_id")
+_BOUND_TEXT_KEYS = ("role", "tool_name", "tool_call_id", "reasoning", "reasoning_content", "platform_message_id", "finish_reason")
 
 
 def _bindable_text(value: Any) -> Any:
@@ -587,6 +588,18 @@ class SessionTranscriptMixin(SessionStoreHost):
             logger.debug("Could not store %s of row %s", ", ".join(metadata), row_id, exc_info=True)
             return False
 
+    def latest_assistant_row_id(self, session_key: str) -> Optional[int]:
+        """Address the persisted reply before the next in-band turn can start."""
+        try:
+            session_id = self.peek_session_id(session_key)
+            tip = self._compression_tip_for_session_id(session_id, session_key=session_key)
+            store = self._persistence_for_key(session_key) if tip else None
+            return store.messages.latest_row_id(tip, role="assistant") if store and tip else None
+        except PersistenceError:
+            # A failed transcript read must not prevent the stream receipt from committing.
+            logger.warning("Could not identify the streamed reply row", exc_info=True)
+            return None
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
@@ -723,7 +736,8 @@ class SessionTranscriptMixin(SessionStoreHost):
         row_id = store.messages.gateway_input_owner_row(current, owner)
         return None if row_id is None else (current, row_id)
 
-    def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
+    def load_transcript(self, session_id: str, *, repair_alternation: bool = True,
+                        include_row_ids: bool = False) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —
         otherwise the transcript "vanishes" while every message sits under the child.
@@ -741,7 +755,7 @@ class SessionTranscriptMixin(SessionStoreHost):
             from persistence.conversation.messages import ConversationRequest
             store = self._persistence_for_session_id(session_id)
             return [m.as_openai_message() for m in store.messages.read_conversation(
-                session_id, ConversationRequest(repair_alternation=repair_alternation))]
+                session_id, ConversationRequest(repair_alternation=repair_alternation, include_row_ids=include_row_ids))]
         except Exception as e:
             # Empty history is valid data; a failed canonical read is not — live-replay callers
             # must fail closed, not start from [].

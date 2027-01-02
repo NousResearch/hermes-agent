@@ -173,6 +173,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 session_id=_run_start_session_id, session_key=session_key,
                 run_generation=run_generation, event_message_id=self._reply_anchor_for_event(event),
                 inbound_message_id=str(event.message_id) if event.message_id else None,
+                inbound_event=event,
                 channel_prompt=_turn_channel_prompt,
                 title_user_message=prepared.title_user_message,
                 persist_user_message=prepared.persist_user_message,
@@ -181,7 +182,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 reply_expected=event.reply_expected,
                 persist_user_display_metadata={
                     "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
-                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
+                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event),
+                    "original_inputs": getattr(event, "ingress_provenance", None)},
                 message_type=event.message_type,
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
             )
@@ -189,16 +191,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             mark_worker_returned()  # only post-turn work is left: a Stop or steer now reaches no agent
             # A queued (/queue) chain answered the LAST message of the chain: the outer final send (bracketed
             # against this event) is ledgered under that message's id, and only if that turn's reply is public.
-            if isinstance(agent_result, dict):
-                _terminal_inbound = agent_result.get("queued_terminal_inbound_id")
-                if _terminal_inbound:
-                    event.ledger_message_id = str(_terminal_inbound)
-                if "queued_terminal_reply_private" in agent_result:
-                    event._reply_private = agent_result["queued_terminal_reply_private"]
-                if "queued_terminal_notification_category" in agent_result:
-                    event.metadata["notification_category"] = agent_result["queued_terminal_notification_category"]
-                if isinstance(agent_result.get("_notification_reply_muted"), bool):
-                    event._notification_reply_muted = agent_result["_notification_reply_muted"]
+            from gateway.durable_transfer import apply_queued_terminal_result
+            apply_queued_terminal_result(event, agent_result)
 
             await self._hmwa_stop_typing_for_turn(event, source)
 
@@ -526,7 +520,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     def _proxy_error_result(text: str, retryable: bool = True) -> dict[str, Any]:  # stamped: a link failure, never overflow
         return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [], "completed": False, "failed": True, "error": text}, "gateway_connection", retryable)
 
-    def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
+    def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current,
+                               inbound_event: Optional[MessageEvent] = None):
         """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
         from gateway.run import _load_gateway_config, _platform_config_key
         from gateway.run_config_loaders import streaming_config_for_source
@@ -547,10 +542,16 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if not _adapter or not streams_reply_text(_adapter):
                 return None
             _consumer_cfg, _pause_typing_before_finalize = self._build_stream_consumer_config(source, _scfg, _adapter)
+            from gateway.shutdown_flush import mark_durable_inbound_output_started
+
+            async def mark_started():
+                await asyncio.to_thread(mark_durable_inbound_output_started, inbound_event)
+
             return GatewayStreamConsumer(
                 adapter=_adapter, chat_id=source.chat_id, config=_consumer_cfg,
                 metadata=_thread_metadata, on_before_finalize=_pause_typing_before_finalize,
                 initial_reply_to_id=event_message_id, run_still_current=_run_still_current,
+                on_before_first_effect=mark_started if inbound_event is not None else None,
             )
         except Exception as _sc_err:
             logger.debug("Proxy: could not set up stream consumer: %s", _sc_err)
@@ -560,7 +561,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, message: str, context_prompt: str, history: list[dict[str, Any]],
         source: SessionSource, session_id: str, session_key: str | None = None,
         run_generation: Optional[int] = None, event_message_id: Optional[str] = None,
-        scheduled_heartbeat: bool = False,
+        scheduled_heartbeat: bool = False, inbound_event: Optional[MessageEvent] = None,
     ) -> dict[str, Any]:
         """Forward the message to a remote Hermes API server instead of running a local AIAgent.
 
@@ -616,7 +617,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _thread_metadata: Optional[dict[str, Any]] = self._thread_metadata_for_source(source, event_message_id)
         _stream_consumer = (
             None if scheduled_heartbeat
-            else self._proxy_stream_consumer(source, event_message_id, _thread_metadata, _run_still_current)
+            else self._proxy_stream_consumer(source, event_message_id, _thread_metadata, _run_still_current, inbound_event)
         )
         stream_task = asyncio.create_task(_stream_consumer.run()) if _stream_consumer else None
 
@@ -1498,6 +1499,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     # The text send records a delivery-ledger obligation under this key, keyed on
                     # the raw inbound id (the anchor above is only the reply target).
                     session_key=session_key, inbound_message_id=turn_ctx.inbound_message_id,
+                    inbound_event=getattr(turn_ctx, "inbound_event", None),
                 )
             except Exception as e:
                 logger.warning("Failed to send first response before queued message: %s", e)
@@ -1631,11 +1633,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     source=next_source, session_id=session_id, session_key=next_session_key,
                     run_generation=run_generation, _interrupt_depth=_interrupt_depth + 1,
                     event_message_id=next_message_id, inbound_message_id=next_inbound_id,
+                    inbound_event=pending_event,
                     channel_prompt=next_channel_prompt, message_type=next_message_type,
                     persist_user_message=next_persist_message, persist_user_display_kind=next_display_kind,
                     reply_expected=next_reply_expected, persist_user_display_metadata={
                         **display_metadata_for_event(pending_event),
-                        **reply_expected_metadata(next_reply_expected), **diagnostic_metadata(pending_event)} or None,
+                        **reply_expected_metadata(next_reply_expected), **diagnostic_metadata(pending_event),
+                        "original_inputs": getattr(pending_event, "ingress_provenance", None)},
                 )
         except asyncio.CancelledError:
             await _run_followup_processing_hook(
@@ -1651,21 +1655,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         await _run_followup_processing_hook(
             _hook_adapter, _turn_event, "on_processing_complete", ProcessingOutcome.SUCCESS)
         merged = _preserve_queued_followup_history_offset(result, followup_result)
-        # The TERMINAL turn owns the ledger identity of the outer final send (bracketed against the chain's
-        # first event): else an identical-text terminal reply marks a refused first reply delivered and it is
-        # never redelivered. Fill only while absent: the innermost recursion wins.
-        if isinstance(merged, dict) and "queued_terminal_inbound_id" not in merged:
-            merged = {
-                **merged,
-                "queued_terminal_inbound_id": next_inbound_id,
-                "queued_terminal_display_kind": next_display_kind,
-                "queued_terminal_reply_expected": next_reply_expected,
-                "queued_terminal_source": next_source, "queued_terminal_reply_private": _private,
-                "queued_terminal_notification_category": (
-                    (pending_event.metadata or {}).get("notification_category", "result")
-                    if pending_event is not None and pending_event.internal else "result"),
-            }
-        return merged
+        from gateway.durable_transfer import attach_queued_terminal_metadata
+        return attach_queued_terminal_metadata(
+            merged, next_inbound_id, next_display_kind, next_reply_expected,
+            next_source, _private, pending_event,
+        )
 
     async def _run_agent_cleanup_turn_tasks(
         self, turn_ctx: TurnContext, *, progress_task: Any, log_task: Any, interrupt_monitor: asyncio.Task,
@@ -1803,6 +1797,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 "possible duplicate send (see wecom ack-timeout RCA).",
                 _sk, _streamed, _previewed, _content_delivered, _transformed, len(_final),
             )
+        from gateway.durable_transfer import attach_stream_delivery_message_id
+        attach_stream_delivery_message_id(response, _sc)
 
     def _run_agent_bind_turn_wiring(
         self, turn_ctx: TurnContext, turn_runner: TurnRunner, source: SessionSource,
@@ -1909,6 +1905,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         persist_user_message: Optional[Any] = None, persist_user_timestamp: Optional[float] = None,
         persist_user_display_kind: Optional[str] = None, message_type: Optional[str] = None,
         persist_user_display_metadata: Optional[dict] = None,
+        inbound_event: Optional[MessageEvent] = None,
         reply_expected: Optional[bool] = None,
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
@@ -1920,7 +1917,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,
-                event_message_id=event_message_id, scheduled_heartbeat=scheduled_heartbeat,
+                event_message_id=event_message_id, scheduled_heartbeat=scheduled_heartbeat, inbound_event=inbound_event,
             )
             # The remote turn is this admission's executed turn (``TurnRunner.run_sync`` records
             # the local one): without it a finite run would settle as a no-execution refusal.
@@ -1947,7 +1944,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             run_generation=run_generation, context_prompt=context_prompt, history=history,
             session_id=session_id, _interrupt_depth=_interrupt_depth,
             event_message_id=event_message_id, inbound_message_id=inbound_message_id,
-            channel_prompt=channel_prompt,
+            inbound_event=inbound_event, channel_prompt=channel_prompt,
             title_user_message=title_user_message,
             persist_user_message=persist_user_message,
             persist_user_timestamp=persist_user_timestamp,

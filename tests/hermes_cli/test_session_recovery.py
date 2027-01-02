@@ -18,6 +18,7 @@ from hermes_cli.session_recovery import (
     inspect_session_database,
     recover_session_database,
 )
+from persistence.authority.coordination import OwnerStamp
 from persistence.sqlite.admin import _recovery
 from persistence_assembly import close_stores_under, open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
@@ -702,8 +703,17 @@ def test_recovery_copies_delivery_obligations(tmp_path: Path) -> None:
     """Owed replies must survive salvage — #100313 lost 6 obligation rows."""
 
     source = tmp_path / "state.db"
-    output = tmp_path / "recovered.db"
+    output = tmp_path / "recovered" / "state.db"
+    output.parent.mkdir()
     _make_source(source)
+    route = {"session_key": "telegram:1:chat-1", "platform": "telegram", "chat_id": "chat-1", "thread_id": None}
+    with _store(source) as store:
+        store.coordination.record_delivery_obligation(
+            obligation_id="ob-batch", owner=OwnerStamp(pid=4242, started_at=99), content="batch reply",
+            inbound_ids=["a", "b"], output_payload={"text_complete": False, "attachments": [{"complete": False}]},
+            **route,
+        )
+        store.coordination.mark_obligation_delivered(obligation_id="ob-batch", message_ids=["text"])
     now = 1_720_000_000.0
     _insert_delivery_obligations(
         source,
@@ -745,13 +755,15 @@ def test_recovery_copies_delivery_obligations(tmp_path: Path) -> None:
 
     inspection = inspect_session_database(source, work_dir=tmp_path)
     assert inspection["tables"]["delivery_obligations"]["available"] is True
-    assert inspection["tables"]["delivery_obligations"]["rows"] == 2
+    assert inspection["tables"]["delivery_obligations"]["rows"] == 3
 
     report = recover_session_database(source, output, work_dir=tmp_path)
     copied = report["copy"]["delivery_obligations"]
     assert copied["status"] == "complete"
-    assert copied["copied_rows"] == 2
-    assert report["verification"]["table_counts"]["delivery_obligations"] == 2
+    assert copied["copied_rows"] == 3
+    assert report["verification"]["table_counts"]["delivery_obligations"] == 3
+    assert report["verification"]["table_counts"]["delivery_input_links"] == 2
+    assert report["verification"]["table_counts"]["delivery_receipts"] == 1
     assert report["complete"] is True
     assert report["verified"] is True
     assert report["installed"] is False
@@ -765,9 +777,17 @@ def test_recovery_copies_delivery_obligations(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert recovered == [
+        ("ob-batch", "pending", "batch reply", 4242, "default"),
         ("ob-delivered", "delivered", "already sent", None, "default"),
         ("ob-pending", "pending", "owed reply", 4242, "default"),
     ]
+    with _store(output) as store:
+        coord = store.coordination
+        assert coord.inbound_transfer_state(route["session_key"], "a") == "pending"
+        assert coord.resolve_reply_receipt(**route, message_id="text") == {
+            "obligation_id": "ob-batch", "delivery_state": "pending", "inbound_ids": ["a", "b"],
+        }
+        assert coord.output_payload("ob-batch") == {"text_complete": True, "attachments": [{"complete": False}]}
 
 
 def test_recovery_regenerates_rather_than_copies_derived_fts_meta(tmp_path: Path) -> None:

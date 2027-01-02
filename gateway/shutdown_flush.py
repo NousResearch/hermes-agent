@@ -12,11 +12,13 @@ deletes each file on success), ``flush_agent_history_to_file`` (DB flush raised)
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import itertools
 import json
 import logging
 import math
 import os
+import threading
 import sqlite3
 import time
 import uuid
@@ -41,11 +43,27 @@ _TRANSCRIPT_SPOOL_SEQ = itertools.count()
 # its row twice, so both replay passes skip it for the rest of this process.
 _REPLAYED_UNREMOVABLE: set[Path] = set()
 
+DURABLE_INBOUND_REASON = "durable_inbound"
+_DURABLE_INBOUND_ID_KEY = "_hermes_durable_inbound_id"
+_DURABLE_INBOUND_PATH_KEY = "_hermes_durable_inbound_path"
+_DURABLE_INBOUND_LOCK = threading.Lock()
+
 
 def _get_flush_dir():
     """Return the pending-messages flush directory under the active HERMES_HOME."""
     from hermes_constants import get_hermes_home
-    flush_dir = get_hermes_home() / "pending_messages"
+    return _ensure_flush_dir(get_hermes_home())
+
+
+def _get_inbound_dir() -> Path:
+    # Intake, a routed turn's stream hook and the boot sweep must see the same
+    # files across profile overrides, just like the shared delivery ledger.
+    from hermes_constants import get_process_hermes_home
+    return _ensure_flush_dir(get_process_hermes_home())
+
+
+def _ensure_flush_dir(home: Path) -> Path:
+    flush_dir = home / "pending_messages"
     from hermes_constants import assert_named_profile_home_live
     assert_named_profile_home_live(flush_dir)
     make_user_dir(flush_dir, parents=True, exist_ok=True, mode=0o700)
@@ -54,10 +72,15 @@ def _get_flush_dir():
     return flush_dir
 
 
-def _write_payload(flush_dir: Path, payload: dict[str, Any]) -> Path:
+def _write_payload(
+    flush_dir: Path,
+    payload: dict[str, Any],
+    *,
+    file_name: str | None = None,
+) -> Path:
     """Atomically write one private, uniquely named recovery payload; return its path."""
     from utils import atomic_json_write
-    final_path = flush_dir / f"pending-{uuid.uuid4().hex}.json"
+    final_path = flush_dir / (file_name or f"pending-{uuid.uuid4().hex}.json")
     atomic_json_write(final_path, payload, mode=0o600, default=str)
     if os.name == "posix":
         # Persist the directory entry too; keep the published file (the only recovery copy) even if
@@ -76,8 +99,410 @@ def _write_payload(flush_dir: Path, payload: dict[str, Any]) -> Path:
     return final_path
 
 
+def _json_safe_value(value: Any) -> Any:
+    """Return a JSON-safe value without losing a user turn to rich metadata."""
+    try:
+        json.dumps(value)
+        return value
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _durable_inbound_id(session_key: str, event: Any) -> str:
+    """Give one inbound event a stable, private spool identity.
+
+    Platform message/update ids are stable across a restart.  Some adapters do
+    not expose either, so keep one generated id on the in-memory event before
+    its first acknowledgement.
+    """
+    metadata = getattr(event, "metadata", None)
+    if isinstance(metadata, dict):
+        existing = str(metadata.get(_DURABLE_INBOUND_ID_KEY) or "").strip()
+        if existing:
+            return existing
+    source = getattr(event, "source", None)
+    message_id = getattr(event, "message_id", None)
+    update_id = getattr(event, "platform_update_id", None)
+    if not message_id and update_id is None:
+        message_id = uuid.uuid4().hex
+    identity = json.dumps((
+        session_key,
+        getattr(getattr(source, "platform", None), "value", None),
+        getattr(source, "chat_id", None),
+        getattr(source, "thread_id", None),
+        message_id,
+        update_id,
+        getattr(event, "edit_revision", None),
+    ), default=str)
+    value = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    if isinstance(metadata, dict):
+        metadata[_DURABLE_INBOUND_ID_KEY] = value
+    return value
+
+
+def durable_inbound_obligation_id(event: Any) -> str:
+    """Return the already-persisted inbound identity, never a new one.
+
+    ``record_durable_inbound_event`` is the sole owner that creates this id.
+    Consumers may use it to derive the matching outbound delivery identity,
+    but must not invent a second inbound identity after dispatch begins.
+    """
+    metadata = getattr(event, "metadata", None)
+    if not isinstance(metadata, dict):
+        return ""
+    return str(metadata.get(_DURABLE_INBOUND_ID_KEY) or "").strip()
+
+
+def _next_durable_inbound_sequence(flush_dir: Path) -> int:
+    """Allocate the next persisted FIFO sequence from surviving records.
+
+    Wall time can move backwards after NTP/RTC correction, so ``time_ns`` is
+    not an arrival ordering authority.  A gateway owns this private spool
+    exclusively; under that process contract, scanning its small bounded
+    pending set gives a restart-stable monotonic sequence without another
+    queue or database.
+    """
+    highest = 0
+    for path in flush_dir.glob("inbound-*.json"):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            if payload.get("reason") != DURABLE_INBOUND_REASON:
+                continue
+            highest = max(highest, int(payload.get("arrival_sequence", 0)))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            continue
+    return highest + 1
+
+
+def _has_durable_outbound_transfer(session_key: str, inbound_obligation_id: str) -> bool:
+    """Whether an existing delivery-ledger row owns this inbound turn.
+
+    The delivery ledger is the only outbound owner.  Its stable-id helper is
+    deliberately reused here so a crash after its durable write but before
+    inbound unlink never causes the agent to regenerate a second reply.
+    """
+    if not session_key or not inbound_obligation_id:
+        return False
+    try:
+        from gateway.delivery_ledger import (
+            inbound_transfer_state,
+            ledger_enabled,
+        )
+
+        if not ledger_enabled():
+            return False
+
+        # Exhausted delivery is still transferred, not permission to rerun tools.
+        return inbound_transfer_state(session_key, inbound_obligation_id) is not None
+    except Exception:
+        logger.debug("Could not resolve durable outbound transfer", exc_info=True)
+        return False
+
+
+def _serialise_inbound_event(event: Any) -> Optional[dict]:
+    """Serialise the normalized event shape required to replay it safely."""
+    source = getattr(event, "source", None)
+    platform = getattr(getattr(source, "platform", None), "value", None)
+    chat_id = getattr(source, "chat_id", None)
+    if not platform or not chat_id:
+        return None
+    from gateway.session_identity import identity_of
+    identity = identity_of(source)
+    source_fields = (
+        "chat_id", "chat_name", "chat_type", "user_id", "user_name",
+        "thread_id", "chat_topic", "user_id_alt", "chat_id_alt", "is_bot",
+        "scope_id", "guild_id", "parent_chat_id", "message_id",
+        "role_authorized", "profile", "auto_thread_created",
+        "auto_thread_initial_name", "prospective_thread_id", "shared_session",
+        "shared_session_assumed", "delivered_via_upstream_relay",
+    )
+    event_fields = (
+        "input_members", "media_filenames", "edit_revision", "attachment_note", "reply_expected", "reply_anchor_override",
+        "text", "user_id", "user_name", "message_id", "platform_update_id",
+        "media_urls", "media_types", "media_text_inlined", "reply_to_message_id",
+        "reply_to_text", "reply_to_author_id", "reply_to_author_name",
+        "reply_to_is_own_message", "prompt_response", "auto_skill",
+        "channel_prompt", "channel_context", "internal", "allow_gateway_control",
+    )
+    return {
+        "transport_profile": identity.transport_profile if identity and not identity.transport_inferred else None,
+        "source": {
+            "platform": platform,
+            **{
+                field: _json_safe_value(getattr(source, field, None))
+                for field in source_fields
+            },
+        },
+        "message_type": getattr(getattr(event, "message_type", None), "value", "text"),
+        "timestamp": getattr(getattr(event, "timestamp", None), "isoformat", lambda: None)(),
+        "metadata": _json_safe_value(getattr(event, "metadata", {}) or {}),
+        **{
+            field: _json_safe_value(getattr(event, field, None))
+            for field in event_fields
+            if hasattr(event, field) and (field != "input_members" or event.input_members)
+        },
+    }
+
+
+def record_durable_inbound_event(session_key: str, event: Any) -> bool:
+    """Persist an accepted queued inbound event before its acknowledgement.
+
+    Returning ``False`` means the caller must not claim the message was queued:
+    the only authoritative copy would still be volatile memory.
+    """
+    try:
+        data = _serialise_inbound_event(event)
+        if data is None:
+            return False
+        obligation_id = _durable_inbound_id(session_key, event)
+        flush_dir = _get_inbound_dir()
+        # A hash is an identity, not an arrival sequence.  Nor is wall time:
+        # NTP/RTC correction can move it backwards.  The durable FIFO sequence
+        # survives restart and the id remains the dedupe key.
+        with _DURABLE_INBOUND_LOCK:
+            matches = list(flush_dir.glob(f"inbound-*-{obligation_id}.json"))
+            legacy_path = flush_dir / f"inbound-{obligation_id}.json"
+            if legacy_path.exists():
+                matches.append(legacy_path)
+            if matches:
+                existing_path = min(matches)
+                metadata = getattr(event, "metadata", None)
+                if isinstance(metadata, dict):
+                    metadata[_DURABLE_INBOUND_PATH_KEY] = existing_path.name
+                return True
+            arrival_sequence = _next_durable_inbound_sequence(flush_dir)
+            final_path = flush_dir / (
+                f"inbound-{arrival_sequence:020d}-{obligation_id}.json"
+            )
+            _write_payload(
+                flush_dir,
+                {
+                    "session_key": session_key,
+                    "reason": DURABLE_INBOUND_REASON,
+                    "obligation_id": obligation_id,
+                    "arrival_sequence": arrival_sequence,
+                    "ts": int(time.time()),
+                    "data": data,
+                },
+                file_name=final_path.name,
+            )
+        metadata = getattr(event, "metadata", None)
+        if isinstance(metadata, dict):
+            metadata[_DURABLE_INBOUND_PATH_KEY] = final_path.name
+        return True
+    except Exception as exc:
+        logger.warning("Unable to durably queue inbound event for %s: %s", session_key, exc, exc_info=True)
+        return False
+
+
+def _deserialise_inbound_event(data: Any, *, runner=None) -> Any:
+    """Rebuild a normalized MessageEvent from a durable inbound payload."""
+    if not isinstance(data, dict):
+        raise ValueError("inbound payload data is not an object")
+    source_data = data.get("source")
+    if not isinstance(source_data, dict):
+        raise ValueError("inbound payload has no source")
+    from datetime import datetime
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.session import SessionSource
+
+    platform = Platform(str(source_data.get("platform") or ""))
+    source_kwargs = {key: value for key, value in source_data.items() if key != "platform"}
+    source = SessionSource(platform=platform, **source_kwargs)
+    if runner is not None and data.get("transport_profile"):
+        from gateway.session_identity import restore_identity
+        restore_identity(source, runner=runner, transport_profile=data["transport_profile"])
+    raw_timestamp = data.get("timestamp")
+    try:
+        timestamp = datetime.fromisoformat(raw_timestamp) if raw_timestamp else datetime.now()
+    except (TypeError, ValueError):
+        timestamp = datetime.now()
+    message_type = MessageType(str(data.get("message_type") or "text"))
+    event_kwargs = {
+        key: data.get(key)
+        for key in (
+            "input_members", "media_filenames", "edit_revision", "attachment_note", "reply_expected", "reply_anchor_override",
+            "text", "user_id", "user_name", "message_id", "platform_update_id",
+            "media_urls", "media_types", "media_text_inlined", "reply_to_message_id",
+            "reply_to_text", "reply_to_author_id", "reply_to_author_name",
+            "reply_to_is_own_message", "prompt_response", "auto_skill",
+            "channel_prompt", "channel_context", "internal", "allow_gateway_control",
+        )
+        if key in data
+    }
+    event_kwargs["metadata"] = data.get("metadata") or {}
+    return MessageEvent(source=source, message_type=message_type, timestamp=timestamp, **event_kwargs)
+
+
+def recover_durable_inbound_events(*, runner=None) -> list[Any]:
+    """Load durable queued input without acknowledging it yet.
+
+    Dispatching to an adapter merely transfers an event to RAM.  The record
+    stays until a durable outbound response obligation exists (or that response
+    is confirmed delivered when the ledger is disabled).  Invalid payloads
+    stay on disk for an explicit operator failure rather than being silently
+    lost.
+    """
+    try:
+        candidates = sorted(_get_inbound_dir().glob("inbound-*.json"))
+    except Exception as exc:
+        logger.warning("Cannot scan durable inbound queue: %s", exc, exc_info=True)
+        return []
+    events = []
+    for path in candidates:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            if payload.get("reason") != DURABLE_INBOUND_REASON:
+                continue
+            event = _deserialise_inbound_event(payload.get("data"), runner=runner)
+            metadata = getattr(event, "metadata", None)
+            if isinstance(metadata, dict):
+                metadata[_DURABLE_INBOUND_ID_KEY] = str(payload["obligation_id"])
+                metadata[_DURABLE_INBOUND_PATH_KEY] = path.name
+            if _has_durable_outbound_transfer(
+                str(payload.get("session_key") or ""),
+                str(payload.get("obligation_id") or ""),
+            ):
+                # The matching outbound row is already authoritative.  This
+                # is the recovery half of the one inbound→outbound transfer;
+                # never re-run the user turn just because the previous process
+                # died before it unlinked the inbound file.
+                acknowledge_durable_inbound_event(event)
+                continue
+            if payload.get("output_started"):
+                # Visible output may already exist but no ledger row owns it:
+                # replaying could execute the turn (and its tools) twice.  Move
+                # the record out of the replay glob and keep it as evidence.
+                quarantined = path.with_name("indeterminate-" + path.name)
+                path.replace(quarantined)
+                logger.warning(
+                    "Durable inbound %s had started output without an outbound owner; "
+                    "not replaying (kept as %s)", payload.get("obligation_id"), quarantined.name)
+                continue
+            try:
+                arrival_sequence = int(payload.get("arrival_sequence"))
+            except (TypeError, ValueError):
+                # Compatibility ordering for the short-lived time-ns format
+                # and older hash-named records. New writes never use wall time.
+                arrival_sequence = int(payload.get("arrival_ns", payload.get("ts", 0)))
+            events.append((arrival_sequence, path.name, event))
+        except Exception as exc:
+            logger.warning("Cannot restore durable inbound event %s: %s", path, exc, exc_info=True)
+    return [event for _arrival_sequence, _name, event in sorted(events)]
+
+
+def _inbound_spool_ids(event: Any) -> list[str]:
+    event = getattr(event, "terminal_event", None) or event
+    members = getattr(event, "input_members", None)
+    if members:
+        return [str(m["inbound_id"]) for m in members if m.get("inbound_id")]
+    own = durable_inbound_obligation_id(event)
+    return [own] if own else []
+
+
+def durable_output_started_turns() -> set[tuple[str, str]]:
+    """Find exact active-turn owners whose output may already have reached the platform."""
+    flush_dir = _get_inbound_dir()
+    marked = set()
+    paths = itertools.chain(flush_dir.glob("inbound-*.json"), flush_dir.glob("indeterminate-inbound-*.json"))
+    for path in paths:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            if payload.get("reason") != DURABLE_INBOUND_REASON or not payload.get("output_started"):
+                continue
+            owner = payload.get("output_started_turn")
+            if isinstance(owner, dict):
+                key, token = owner.get("session_key"), owner.get("token")
+                if isinstance(key, str) and key and isinstance(token, str) and token:
+                    marked.add((key, token))
+        except (OSError, ValueError, AttributeError):
+            logger.warning("Cannot read durable output-start mark from %s", path, exc_info=True)
+    return marked
+
+
+def mark_durable_inbound_output_started(event: Any, *, recovery_owner: Any = None) -> int:
+    """Settle the inbound spool as ``indeterminate`` before any visible stream effect.
+
+    Streaming can reach the platform before a delivery-ledger obligation (the
+    output owner) exists.  A crash in that gap must not make startup replay a
+    turn whose output is already real, so each spool record is stamped with
+    ``output_started`` first.  Recovery then quarantines (never replays) a
+    stamped record that has no outbound transfer.  A later obligation write
+    retires the record as usual.  Idempotent; returns the number of records
+    stamped now.
+    """
+    stamped = 0
+    ids = _inbound_spool_ids(event)
+    if not ids:
+        return 0
+    owner = recovery_owner if recovery_owner is not None else event
+    session_key = getattr(owner, "_gateway_active_turn_session_key", None)
+    token = getattr(owner, "_gateway_active_turn_token", None)
+    if owner is not event:
+        # An in-band follow-up shares the opener's crash marker but never owns its cleanup.
+        event._stream_owner_token = token
+    flush_dir = _get_inbound_dir()
+    with _DURABLE_INBOUND_LOCK:
+        for obligation_id in ids:
+            paths = list(flush_dir.glob(f"inbound-*-{obligation_id}.json"))
+            legacy_path = flush_dir / f"inbound-{obligation_id}.json"
+            if legacy_path.exists():
+                paths.append(legacy_path)
+            for path in paths:
+                payload = json.loads(path.read_text(encoding="utf-8-sig"))
+                if payload.get("output_started"):
+                    continue
+                payload["output_started"] = int(time.time())
+                if session_key and token:
+                    # Startup also recovers active-turn markers independently of the inbound spool.
+                    payload["output_started_turn"] = {"session_key": session_key, "token": token}
+                _write_payload(flush_dir, payload, file_name=path.name)
+                stamped += 1
+    return stamped
+
+
+def acknowledge_durable_inbound_event(event: Any, *, raise_on_failure: bool = False) -> None:
+    """Retire a durable input. Clarify settlement requires successful retirement before wake."""
+    event = getattr(event, "terminal_event", None) or event
+    if getattr(event, "input_members", None):
+        from types import SimpleNamespace
+        for member in event.input_members:
+            acknowledge_durable_inbound_event(
+                SimpleNamespace(metadata={_DURABLE_INBOUND_ID_KEY: member["inbound_id"]}),
+                raise_on_failure=raise_on_failure,
+            )
+        return
+    metadata = getattr(event, "metadata", None)
+    obligation_id = str(metadata.get(_DURABLE_INBOUND_ID_KEY) or "") if isinstance(metadata, dict) else ""
+    if not obligation_id:
+        return
+    try:
+        flush_dir = _get_inbound_dir()
+        file_name = (
+            str(metadata.get(_DURABLE_INBOUND_PATH_KEY) or "")
+            if isinstance(metadata, dict) else ""
+        )
+        if file_name and Path(file_name).name == file_name:
+            (flush_dir / file_name).unlink(missing_ok=True)
+            return
+        # Group members carry only an id. Unlike glob(), iterdir() reports scan failures.
+        legacy_name = f"inbound-{obligation_id}.json"
+        ordered_pattern = f"inbound-*-{obligation_id}.json"
+        for path in flush_dir.iterdir():
+            if path.name == legacy_name or path.match(ordered_pattern):
+                path.unlink(missing_ok=True)
+    except Exception as exc:
+        logger.warning("Unable to acknowledge durable inbound event %s: %s", obligation_id, exc, exc_info=True)
+        if raise_on_failure:
+            raise
+
+
+
 def _flush_value(flush_dir: Path, kind: str, session_key: str, value: Any, **extra: Any) -> bool:
     """Serialise and write one pending value; return True when a payload was written."""
+    if durable_inbound_obligation_id(value):
+        return False  # A durable queue head or overflow tail already owns this input.
     try:
         serialised = _serialise_value(value)
         if serialised is None:
@@ -412,10 +837,9 @@ def recover_pending_spool(persistence=None, *, session_resolver=None,
             # never unlinked, so aborting the pass would re-poison every later boot.
             try:
                 payload = json.loads(path.read_text(encoding="utf-8-sig"))
-                # Agent-history snapshots use a different schema (reason +
-                # messages list) and are meant for manual operator recovery,
-                # not automatic DB insertion. Skip them silently.
-                if payload.get("reason") == AGENT_HISTORY_REASON:
+                # Neither manual history snapshots nor durable input (including
+                # indeterminate streams) belong to transcript recovery.
+                if payload.get("reason") in (AGENT_HISTORY_REASON, DURABLE_INBOUND_REASON):
                     continue
                 if _recover_one_payload(persistence, path, payload,
                                         session_resolver=session_resolver, source_key=source_key,

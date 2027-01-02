@@ -274,7 +274,10 @@ def _announce_finishing(agent, final_response, interrupted, failed) -> None:
         agent._fire_turn_finishing()
 
 
-def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:
+def _close_transcript_tail(
+    agent, messages, final_response, interrupted, _recovered_from_stream, *,
+    preserved_verification_fallback: bool = False,
+) -> None:
     """Shape the transcript tail before the durable snapshot (scaffolding already dropped
     and ``final_response`` already stream-recovered by the caller)."""
     # An interrupt can leave a tool result as the tail; close the sequence so strict
@@ -308,6 +311,13 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
             # Pure tool-call turn or stream-recovered blank (#95514): fill the persisted
             # blank row's content rather than append a second row.
             _tail["content"] = final_response
+        elif (
+            preserved_verification_fallback
+            and _tail.get("content") == final_response
+            and _tail.get("finish_reason") in {"verification_required", "verify_hook_continue"}
+        ):
+            # Promoted from a stop-gate draft to the turn's final answer at budget exhaustion.
+            _tail["finish_reason"] = "stop"
             stamp_message_timestamp(_tail)
             _tail.pop(_DB_PERSISTED_MARKER, None)
             agent._db_flush_scan_prefix = None
@@ -789,7 +799,10 @@ def finalize_turn(
             _raw = final_response
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
-        _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
+        _close_transcript_tail(
+            agent, messages, final_response, interrupted, _recovered_from_stream,
+            preserved_verification_fallback=preserved_verification_fallback,
+        )
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
         explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
         cause = agent._last_persistence_error_cause if explained else None

@@ -452,6 +452,22 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     # ── stream consumer / interim commentary wiring ─────────────────────────────────────────
 
+    async def _mark_output_started(self) -> None:
+        """Before the first visible stream effect, settle the durable inbound spool as
+        ``indeterminate`` (no output owner exists yet; see ``mark_durable_inbound_output_started``)."""
+        event = self._ctx.inbound_event
+        if event is None:
+            return
+        from gateway.shutdown_flush import mark_durable_inbound_output_started
+
+        key = self._ctx.session_key
+        state = None
+        if self._ctx._interrupt_depth and key and self._ctx._run_still_current():
+            state = self._runner._peek_session_state(key)
+        # In-band queued work runs under the opener's marker until the chain finishes.
+        owner = state.turn.event if state and state.turn.follow_up_event is event else event
+        await asyncio.to_thread(mark_durable_inbound_output_started, event, recovery_owner=owner)
+
     def _setup_stream_consumer(self, platform_key):
         ctx = self._ctx
         # A voice-only Grok Voice hand-off: its text must never reach the bound channel, not even
@@ -504,6 +520,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         ),
                         on_before_finalize=pause_typing_before_finalize,
                         initial_reply_to_id=ctx.event_message_id, run_still_current=ctx._run_still_current,
+                        on_before_first_effect=self._mark_output_started,
                     )
                     ctx.stream_consumer_holder[0] = stream_consumer
                     # #105341: a consumer created only for interim commentary (text streaming off)
@@ -1366,7 +1383,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # Internal self-injected turn: type the persisted user row so UIs render it as a
                 # timeline notice, not a user bubble (stripped from provider payloads downstream).
                 kwargs["persist_user_display_kind"] = ctx.persist_user_display_kind
-            if ctx.persist_user_display_metadata:
+            if ctx.persist_user_display_metadata and _accepts_keyword(
+                    agent.run_conversation, "persist_user_display_metadata"):
                 kwargs["persist_user_display_metadata"] = ctx.persist_user_display_metadata
             if wire_turn_id and _accepts_keyword(agent.run_conversation, "persist_user_message_uid"):
                 # The stored notice row and the replayed ``message.start`` share one identity, so
@@ -1379,7 +1397,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 kwargs["persist_user_timestamp"] = persist_user_timestamp_override
             # The RAW inbound id (not event_message_id, the reply anchor) rides the persisted user
             # turn so a restart-interrupted turn is recorded WITH its id for drain-window dedup.
-            if ctx.inbound_message_id is not None:
+            if ctx.inbound_message_id is not None and _accepts_keyword(
+                    agent.run_conversation, "persist_user_platform_id"):
                 kwargs["persist_user_platform_id"] = str(ctx.inbound_message_id)
             from agent.notification_presentation import notification_turn
             from gateway.session_results import execution_result

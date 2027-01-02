@@ -1,12 +1,6 @@
-"""A streamed turn's post-stream MEDIA delivery notifies like the non-streamed path (#144897).
+"""Already-streamed media keeps notify metadata and durable completion ownership."""
 
-The non-streamed chain marks its final content — text and attachments — with
-``_mark_notify_metadata`` (``gateway/platforms/base.py``), so in ``important`` notification
-mode the attachments ring. The streamed chain handed ``_deliver_media_from_response`` no
-metadata at all: the function fell back to plain thread metadata, and every post-stream
-``send_voice`` / ``send_document`` / image batch went out silent — a voice-only streamed
-reply in ``important`` mode made no sound at all.
-"""
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -69,3 +63,34 @@ async def test_streamed_media_delivery_carries_notify_metadata(tmp_path, monkeyp
     metadata = adapter.voices[0]["metadata"] or {}
     assert metadata.get("notify") is True
 
+
+@pytest.mark.asyncio
+async def test_uncertain_streamed_completion_delegates_uncertainty_once():
+    adapter = _VoiceCaptureAdapter()
+    runner = _make_runner(adapter)
+    source = SessionSource(
+        platform=adapter.platform, chat_id="-1001", chat_type="group", thread_id="17585",
+    )
+    event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source, message_id="1")
+    delivery = AsyncMock(return_value=True)
+    uncertainty_ledger = AsyncMock(return_value=True)
+    runner._deliver_queued_first_response = delivery
+    runner._ledger_uncertain_streamed_final = uncertainty_ledger
+
+    class _Entry:
+        session_id = "s1"
+
+    result = await runner._hmwa_deliver_turn_response(
+        event, source, _Entry(), _SESSION_KEY, None,
+        {"already_sent": True, "delivery_uncertain": True, "delivery_message_id": "stream-1"},
+        [], "final answer", None, False,
+    )
+
+    assert result is None
+    delivery.assert_awaited_once()
+    kwargs = delivery.await_args.kwargs
+    assert kwargs["metadata"]["notify"] is True
+    assert kwargs["inbound_event"] is event
+    assert kwargs["stream_consumer"].message_id == "stream-1"
+    assert kwargs["stream_consumer"].delivery_uncertain is True
+    uncertainty_ledger.assert_not_awaited()

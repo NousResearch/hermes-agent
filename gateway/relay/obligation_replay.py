@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+from functools import partial
 
 from gateway.config import Platform
+from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 
 logger = logging.getLogger("gateway.run")
 
@@ -12,6 +14,7 @@ RELAY_NOT_CONNECTED = "relay transport not connected"
 RELAY_LOCAL_REFUSALS = frozenset({RELAY_NOT_CONNECTED, "relay transport closed"})
 SETTLE_RETRY_DELAYS = (0.05, 0.25, 1.0)
 RELAY_WROTE_NOTHING = "_relay_wrote_nothing"  # set on a claimed row by send_relay_obligation
+RELAY_OBLIGATION_REPLAY = "_relay_obligation_replay"
 
 
 def relay_obligation_adapter(runner, platform, profile=None):
@@ -57,7 +60,7 @@ def relay_refused_before_sending(adapter, row, result) -> bool:
     )
 
 
-async def record_delivered(obligation_id) -> bool:
+async def record_delivered(obligation_id, message_ids) -> bool:
     """Record a redelivery that already succeeded. A failed write is retried on its own: the
     reply is out, and a row left ``attempting`` would be sent again at the next boot."""
     from gateway.delivery_ledger import mark_delivered
@@ -66,7 +69,7 @@ async def record_delivered(obligation_id) -> bool:
         if delay:
             await asyncio.sleep(delay)
         try:
-            await asyncio.to_thread(mark_delivered, obligation_id)
+            await asyncio.to_thread(mark_delivered, obligation_id, message_ids)
             return True
         except Exception:
             logger.debug("delivery ledger update failed", exc_info=True)
@@ -128,8 +131,8 @@ async def resolve_obligation_adapter(runner, row: dict, *, relay_adapter=None):
     return adapter
 
 
-async def send_relay_obligation(runner, adapter, row, content, metadata):
-    platform = Platform(row["platform"])
+async def relay_replay_metadata(runner, row, metadata):
+    """Recover the failed send's routing before any text or media is sent."""
     routing = row.get("routing_metadata") or {}
     if not (routing.get("scope_id") or routing.get("user_id")):
         await runner._release_runtime_claim_quiet(
@@ -140,13 +143,33 @@ async def send_relay_obligation(runner, adapter, row, content, metadata):
         return None
     # The specific failed send owns its routing. Session creation origins and
     # live caches may now describe another author in this same thread.
-    metadata = {**(metadata or {}), **routing}
+    return {
+        **{key: value for key, value in (metadata or {}).items()
+           if key not in ("scope_id", "user_id", "profile")},
+        **routing,
+    }
+
+
+async def send_obligation(adapter, row, content, metadata, reply_to, *, relay):
+    """Keep cron bookkeeping around the actual send, including partial results."""
+    kwargs = {"reply_to": reply_to} if reply_to else {}
+    send = (
+        send_relay_obligation(adapter, row, content, metadata, **kwargs) if relay else
+        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata, **kwargs)
+    )
+    if (row.get("session_key") or "").startswith("cron:"):
+        send = recording_cron_delivery(send, partial(record_replayed_cron, row))
+    return await send
+
+
+async def send_relay_obligation(adapter, row, content, metadata, *, reply_to=None):
     transport = getattr(adapter, "_transport", None)
     written = getattr(transport, "write_attempts", None)
     result = await adapter.send_for_platform(
-        platform,
+        Platform(row["platform"]),
         row["chat_id"],
         content,
+        reply_to=reply_to,
         metadata=metadata,
         replay=True,
     )

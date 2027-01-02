@@ -237,9 +237,16 @@ def dismiss(cli) -> bool:
     if state is None or (painted_suggestion(cli) is None and inline_suffix(cli) is None):
         return False
     with _LOCK:
+        dismissed_text = state.prompt_suggestion.text
         state.prompt_suggestion = dismiss_prompt_suggestion(state.prompt_suggestion)
     area = getattr(cli, "_input_area", None)
     buf = getattr(area, "buffer", None)
     if buf is not None and getattr(buf, "suggestion", None) is not None:
         buf.suggestion = None
+    if dismissed_text:
+        from agent.prompt_suggestion import enabled as suggestions_enabled
+        from agent.prompt_suggestion.habits import record_suggestion_dismissed
+
+        if suggestions_enabled():
+            record_suggestion_dismissed(dismissed_text)
     return True

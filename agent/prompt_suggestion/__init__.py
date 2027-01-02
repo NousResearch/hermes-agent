@@ -128,15 +128,23 @@ def _taken(user_text: str, offered: str) -> bool:
     return text == guess or (text.startswith(guess) and not text[len(guess)].isalnum())
 
 
-def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> None:
+def _agent_scope(agent: Any) -> Optional[str]:
+    """Privacy-safe workspace scope hash derived from ``agent.cwd`` when available."""
+    from agent.prompt_suggestion.habits import workspace_scope
+
+    return workspace_scope(getattr(agent, "cwd", None)) if agent is not None else None
+
+
+def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> Optional[str]:
     """Settle the previous turn's published suggestion against the message the user sent next."""
     offered, state.offered = state.offered, None
     if offered is None:
-        return
+        return None
     if _taken(_last_user_text(messages), offered):
         state.misses = state.skipped = 0
     else:
         state.misses += 1
+    return offered
 
 
 def _ineligible_turn(agent: Any) -> bool:
@@ -154,12 +162,15 @@ def score_previous_offer(agent: Any, messages: list[dict[str, Any]]) -> None:
     if _ineligible_turn(agent):
         return
     state = getattr(agent, _BACKOFF_ATTR, None)
-    if state is not None and state.offered is not None:
-        _score_offer(state, messages)
+    offered = _score_offer(state, messages) if state is not None and state.offered is not None else None
     if enabled():
-        from agent.prompt_suggestion.habits import record_user_prompt
+        from agent.prompt_suggestion.habits import record_turn_outcome
 
-        record_user_prompt(_last_user_text(messages))
+        record_turn_outcome(
+            user_text=_last_user_text(messages),
+            offered=offered,
+            scope=_agent_scope(agent),
+        )
 
 
 def _due(state: _Backoff) -> bool:
@@ -182,17 +193,21 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str,
     """On the turn thread, after a text reply: keep this turn's request inputs for the owner's
     idle prediction, or clear the previous turn's when this one does not qualify. Pass an existing
     ``SideQuestionCapture`` when the turn already built one, to avoid copying the transcript twice."""
-    from agent.prompt_suggestion.habits import record_user_prompt
+    from agent.prompt_suggestion.habits import record_turn_outcome
     from agent.side_question_request import capture_turn
 
     setattr(agent, _ATTR, None)
     if _ineligible_turn(agent):
         return
     state = _backoff(agent)
-    _score_offer(state, messages)
+    offered = _score_offer(state, messages)
     if not enabled():
         return
-    record_user_prompt(_last_user_text(messages))
+    record_turn_outcome(
+        user_text=_last_user_text(messages),
+        offered=offered,
+        scope=_agent_scope(agent),
+    )
     if not _worth_predicting(agent, messages) or not _due(state):
         return
     setattr(agent, _ATTR, capture if capture is not None else capture_turn(agent, messages, turn_id))
@@ -233,11 +248,11 @@ def clean_suggestion(text: Optional[str], messages: list[dict[str, Any]]) -> Opt
     return _rejection(text, messages)[0]
 
 
-def build_prediction_prompt() -> str:
+def build_prediction_prompt(*, scope: Optional[str] = None) -> str:
     """The trailing uncached prediction prompt, enriched with promoted cross-session user habits."""
     from agent.prompt_suggestion.habits import format_habit_context, top_habits
 
-    return PROMPT + format_habit_context(top_habits())
+    return PROMPT + format_habit_context(top_habits(scope=scope))
 
 
 def predict(capture: Any) -> Optional[str]:
@@ -245,7 +260,9 @@ def predict(capture: Any) -> Optional[str]:
     ``capture.context`` so the request runs under the turn's profile."""
     from agent.side_question_request import ask_text_only
 
-    answer = ask_text_only(capture, build_prediction_prompt(), timeout=_TIMEOUT_SECONDS, task=TASK,
+    parent_ref = getattr(capture, "parent_ref", None)
+    scope = _agent_scope(parent_ref()) if callable(parent_ref) else None
+    answer = ask_text_only(capture, build_prediction_prompt(scope=scope), timeout=_TIMEOUT_SECONDS, task=TASK,
                            reasoning_effort=_EFFORT, skip_cache_write=True)
     suggestion, why = _rejection(answer, capture.messages)
     if why:

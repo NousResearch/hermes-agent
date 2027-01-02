@@ -213,3 +213,16 @@ def test_match_as_you_type_esc_dismisses_inline_suffix(cli):
         await _until(lambda: prompt_suggestion.inline_suffix_at_end(cli, editor.buffer) is None)
         assert editor.text == prefix
     _drive(cli, script)
+
+
+def test_cli_dismiss_records_habit_suppression(cli, tmp_path, monkeypatch):
+    from agent.prompt_suggestion import habits
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.prompt_suggestion.enabled", lambda: True)
+    habits.record_user_prompt(SUGGESTED, hermes_home=tmp_path)
+    habits.record_user_prompt(SUGGESTED, hermes_home=tmp_path)
+    assert habits.top_habits(hermes_home=tmp_path) == [SUGGESTED]
+
+    assert prompt_suggestion.dismiss(cli) is True
+    assert habits.top_habits(hermes_home=tmp_path) == []

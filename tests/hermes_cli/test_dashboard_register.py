@@ -343,6 +343,37 @@ class TestPortalResolution:
 
 
 class TestPortalErrors:
+    @pytest.mark.parametrize("body, reason", [
+        (b"", "invalid JSON"),
+        (b'{"client_id":"private-marker"', "invalid JSON"),
+        (b"<html>private-marker</html>", "invalid JSON"),
+        (b'{"client_id":"private-marker\xff"}', "invalid JSON"),
+        (b'{"name":"private-marker"}', "no client_id"),
+        (b'{"client_id":null}', "no client_id"),
+        (b'{"client_id":"   "}', "no client_id"),
+        (b'{"client_id":true}', "no client_id"),
+        (b'{"client_id":123}', "no client_id"),
+        (b'{"client_id":["private-marker"]}', "no client_id"),
+        (b'{"client_id":{"id":"private-marker"}}', "no client_id"),
+    ])
+    def test_bad_success_response_fails_without_saving(self, capsys, body, reason):
+        with patch(
+            "hermes_cli.auth.resolve_nous_access_token", return_value="tok"
+        ), patch("hermes_cli.config.is_managed", return_value=False), patch(
+            "hermes_cli.config.get_env_value", return_value=None
+        ), patch("hermes_cli.config.save_env_value") as save, patch.object(
+            dr, "open_credentialed_url", return_value=BytesIO(body)
+        ):
+            with pytest.raises(SystemExit) as exc:
+                dr.cmd_dashboard_register(_ns(portal_url="https://portal.example.com"))
+        assert exc.value.code == 1
+        save.assert_not_called()
+        output = capsys.readouterr()
+        assert "Registration failed" in output.out
+        assert reason in output.out
+        assert "private-marker" not in output.out + output.err
+        assert "Traceback" not in output.out + output.err
+
     def _run_http_error(self, code, body):
         err = urllib.error.HTTPError(
             url="https://portal.nousresearch.com/api/oauth/self-hosted-client",
@@ -365,3 +396,15 @@ class TestPortalErrors:
         code = self._run_http_error(401, {"error": "invalid_token"})
         assert code == 1
         assert "re-authenticate" in capsys.readouterr().out
+
+    def test_403_preserves_portal_detail(self, capsys):
+        assert self._run_http_error(403, {"error_description": "Account restricted"}) == 1
+        assert "Registration failed: Account restricted" in capsys.readouterr().out
+
+    def test_connection_failure_reports_reason(self, capsys):
+        with patch.object(dr, "open_credentialed_url", side_effect=urllib.error.URLError("offline")):
+            with pytest.raises(RuntimeError, match="Could not reach Nous Portal .*offline"):
+                dr._register_self_hosted_client(
+                    access_token="tok", portal_base_url="https://portal.example.com",
+                    name=None, custom_redirect_uri=None,
+                )

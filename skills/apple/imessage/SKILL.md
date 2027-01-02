@@ -74,6 +74,25 @@ imsg send --to "+14155551212" --text "Hi" --service sms
 imsg watch --chat-id 1 --attachments
 ```
 
+## Say How Fresh a Read Is
+
+`imsg` reads a local copy of Messages: whatever this Mac (or the Mac a copied
+`chat.db` came from) had synced when it last wrote the database. A sleeping or
+offline Mac keeps serving old messages without any error. Label every answer
+built from `chat`/`history` output:
+
+```bash
+imsg history --chat-id 1 --limit 20 --json > ~/.hermes/cache/scratch/imsg-read.ndjson
+python3 "${HERMES_SKILL_DIR}/scripts/imsg_freshness.py" < ~/.hermes/cache/scratch/imsg-read.ndjson
+# Copied database: add --db /path/to/chat.db
+```
+
+Quote its line with the answer (`As of …`, `Not refreshed since …`, or
+`Age unknown …`) and offer the refresh it names. Never call the data live or
+current, and never invent a time it reports as unknown. When a read is not
+fresh and it would drive a send or another action, refresh and re-read that
+chat first, or ask the user to confirm.
+
 ## Service Options
 
 - `--service imessage` — Force iMessage (requires recipient has iMessage)

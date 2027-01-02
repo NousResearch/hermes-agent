@@ -7,7 +7,7 @@ import {
   resetBackgroundPollingGuard,
   resetBackgroundPollingGuardAfterRebind
 } from './session-gone-latch'
-import { $sessionStates, $sessionTiles, unbindTileRuntime } from './session-states'
+import { $sessionStates, $sessionTiles, dropSessionState, unbindTileRuntime } from './session-states'
 
 export {
   isSessionGone,
@@ -149,3 +149,64 @@ export function resetRuntimeGoneHealing(): void {
   healedRuntimes.clear()
   healsByStoredId.clear()
 }
+
+/** Runtimes whose transcript `session.reclaimed` kept on screen while the
+ *  durable resume was in flight (#122507). The backend re-mints a fresh runtime
+ *  id on resume and never publishes against the reclaimed one again, so the
+ *  publish-time eviction in `session-states` can never reach it — it would
+ *  otherwise park one full transcript per idle-timeout of the visible chat
+ *  until a gateway switch.
+ *
+ *  Dropped the moment the atom leaves the runtime: the primary view resolves
+ *  only `$sessionStates[$activeSessionId]`, so once the atom moves the slice is
+ *  unreachable from every surface and this is memory, not pixels. A warm switch
+ *  onto a sibling is untouched — the gate is retention membership, not "the
+ *  previous atom value".
+ *
+ *  shortcut: retained while `$activeSessionId` never moves — a reclaim whose
+ *  resume is declined (no durable id, heal budget spent, tombstoned, or a
+ *  request the route-resume effect cannot consume) holds its transcript until
+ *  the user leaves the chat. Bounded by window lifetime; upgrade if reclaim can
+ *  be cancelled or durable resume guaranteed without keeping the full transcript. */
+const retainedAfterReclaim = new Set<string>()
+
+/** Keep `runtimeId`'s transcript visible through a reclaim, until the resume
+ *  that replaces it rebinds the pane. Callers must already have decided the
+ *  runtime is the atom-visible one; nothing here re-derives that. */
+export function retainAfterReclaim(runtimeId: string): void {
+  if (runtimeId) {
+    retainedAfterReclaim.add(runtimeId)
+  }
+}
+
+/** Is `runtimeId` currently reclaim-retained? The publish-time eviction gate in
+ *  `session-states` asks, and so does the gateway wipe below. */
+export function isReclaimRetained(runtimeId: string): boolean {
+  return retainedAfterReclaim.has(runtimeId)
+}
+
+/** A gateway wipe re-mints every runtime id, so drop every retention entry:
+ *  a stale one would make a same-id runtime minted after the switch look
+ *  reclaim-retained. Called by `clearAllSessionStates`. */
+export function clearReclaimRetentions(): void {
+  retainedAfterReclaim.clear()
+}
+
+/** Named subscriber, not folded into `syncPreviewScope`: that one also runs on
+ *  initial mount (above) and owns rail scope, not session-state lifetime. */
+$activeSessionId.subscribe(() => {
+  if (retainedAfterReclaim.size === 0) {
+    return
+  }
+
+  const live = $activeSessionId.get()
+
+  for (const runtimeId of Array.from(retainedAfterReclaim)) {
+    if (runtimeId === live) {
+      continue
+    }
+
+    retainedAfterReclaim.delete(runtimeId)
+    dropSessionState(runtimeId)
+  }
+})

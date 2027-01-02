@@ -499,9 +499,9 @@ class SessionAuthority:
         return snapshot
 
     def _read_attach(self, ref, live, history, prepared):
-        """Worker: ``(handle, pending, history, transcript_target, restored_prompts, turn_started_at)`` of *ref* for ``attach``:
+        """Worker: ``(handle, pending, history, transcript_target, restored_prompts, display_ids, turn_started_at)`` for ``attach``:
         storage reads only, with no lock (``attach`` checks the durable fence before it uses them)."""
-        from gateway.session_local_recovery import local_history, stored_transcript_target
+        from gateway.session_local_recovery import local_history_views, stored_transcript_target
         from gateway.session_queued_controls import pending_rows
         # A delete committed since ``authorize`` is not_found.
         handle, shown = self._handle_and_rows(ref, lambda: pending_rows(self, ref))
@@ -511,12 +511,12 @@ class SessionAuthority:
         lost = {receipt.execution_generation for receipt in pending if receipt.status == 'unknown'}
         restored = restored_prompts(self, ref.session_id, lost) if lost else ()
         if not history:
-            return handle, pending, (), target, restored, turn_started_at
-        rows = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared, target=target)))
-        return handle, pending, rows, None, restored, turn_started_at
+            return handle, pending, (), target, restored, (), turn_started_at
+        rows, display_ids = self.unless_deleted(ref, lambda: local_history_views(self, ref, prepared, target=target))
+        return handle, pending, tuple(rows), None, restored, display_ids, turn_started_at
 
     def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=(),
-                     turn_started_at=None):
+                     display_ids=(), turn_started_at=None):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""
         from gateway.session_viewer_close import unpark_viewers, viewer_joined
         unpark_viewers(self, ref.session_id, actor)
@@ -539,7 +539,8 @@ class SessionAuthority:
         live.controls.restored.update((p['prompt_id'], p['execution_generation']) for p in restored)
         epoch, sequence = live.event_stream.watermark()
         return SubscriptionSnapshot(subscription, handle, epoch, sequence, history, pending, prompts,
-                                    transcript_target=target, turn_started_at=turn_started_at)
+                                    transcript_target=target, turn_started_at=turn_started_at,
+                                    display_row_ids=display_ids)
 
     def _retire_overflowed(self, session_id, transport):
         """The fanout dropped this peer's backlog: its subscription is over even though the

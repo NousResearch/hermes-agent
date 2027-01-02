@@ -128,6 +128,8 @@ class SubscriptionSnapshot:
     transcript_target: str | None = None
     # Epoch seconds the running turn was claimed; None while the session is idle.
     turn_started_at: float | None = None
+    # Carried rows keep their first display position, independently of the live order in history.
+    display_row_ids: tuple[int, ...] = ()
 
 
 class SessionAuthority(Protocol):

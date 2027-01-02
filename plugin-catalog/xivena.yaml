@@ -1,0 +1,23 @@
+name: xivena
+title: Xivena
+repo: https://github.com/ShakhzodbekBabakulov/xivena-hermes-plugin
+sha: "66325b5969c5b57c889f7beafa3705a22e10cef8"
+version: "1.0.0"
+description: "Reflective astrology companion: birth chart, horoscope, transits, returns, compatibility, tarot, dreams, palm, biorhythm and a private journal. Xivena calculates the sky, draws the cards and keeps the journal; Hermes writes the reading in your language, for reflection, never prediction. Free with 10 readings a month; an optional paid plan is sold only on xivena.com. Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to Xivena's MCP server at https://xivena.com/mcp (Streamable HTTP, OAuth 2.1 with PKCE, Google sign-in). Xivena stores the account's name and email, birth details, saved people, dreams, notes, assessment answers and readings; palm photos are never sent, only the model's written description. Tool results enter the session and reach the user's model provider. The server uses Hermes's default trust, so its tools run without a per-call prompt, including three that delete a saved person, disconnect Hermes, or delete all the user's Xivena data; the skill allows those only after a clear request. The tool set is served at run time and is not covered by the pinned sha. For adults, 18 and over."
+maintainer: ShakhzodbekBabakulov
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ShakhzodbekBabakulov/xivena-hermes-plugin#readme
+image: https://raw.githubusercontent.com/ShakhzodbekBabakulov/xivena-hermes-plugin/66325b5969c5b57c889f7beafa3705a22e10cef8/assets/banner.jpg
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login xivena"
+  - "Xivena's approval page says it doesn't know this app, because Hermes runs on your own computer. Tick the box to continue."
+  - "Readings appear as text. Hermes doesn't show Xivena's in-chat cards (such as the tarot spread or the birth chart wheel) yet."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

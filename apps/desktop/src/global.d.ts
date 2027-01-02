@@ -1251,6 +1251,8 @@ export interface DesktopUpdateStatus {
   prestageStatus?: DesktopUpdatePrestageState
   /** True when this install supports background pre-download/pre-stage. */
   prestageSupported?: boolean
+  /** The offered version was installed before, did not start, and was rolled back: never offer it unasked. */
+  failedStart?: boolean
   branch?: string
   currentBranch?: string
   reason?: string

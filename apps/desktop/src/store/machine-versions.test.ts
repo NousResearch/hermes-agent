@@ -238,6 +238,12 @@ describe('each machine reports its own version', () => {
 
     expect($machineVersions.get().local).toMatchObject({ behind: true, current: '1.0.2', updatable: true })
     expect(updateAllPlan([local], $machineVersions.get()).run).toEqual([local])
+
+    // Still behind, for its own Update, but a version that did not start is in no bulk update and not news.
+    clientStatus.set({ behind: 2, failedStart: true, supported: true, updateAvailable: true })
+    expect($machineVersions.get().local).toMatchObject({ behind: true, updatable: true })
+    expect(updateAllPlan([local], $machineVersions.get()).run).toEqual([])
+    expect($machinesBehind.get()).toEqual([])
   })
 
   it('recovers the installed version when a socket opens after the app updater answered without one', async () => {

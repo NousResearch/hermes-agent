@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { App } from 'electron'
 import type { AppUpdater, UpdateInfo } from 'electron-updater'
 
 import {
@@ -10,6 +11,7 @@ import {
 } from '../state-compat-guard'
 
 import { applyPackagedHandoff } from './packaged-handoff'
+import { consumePendingRelaunch, writePendingRelaunch } from './relaunch'
 
 import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
@@ -17,6 +19,7 @@ export interface AppImageStrategyDeps {
   updater: Pick<AppUpdater, 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall' | 'on' | 'removeListener'>
   channel: string
   appVersion: string
+  relaunchApp?: Pick<App, 'getPath'>
   /** The AppImage file this launch runs from, which the update replaces. */
   appImage: string
   /** The feed directory, to name the new AppImage when this one cannot be replaced. */
@@ -257,7 +260,19 @@ export class AppImageStrategy implements UpdaterStrategy {
             message: 'Restarting Hermes to install the update.',
             percent: 100
           })
-          this.install()
+          // Tells the old AppImage, opened again after a crash, which version it was; a working new one clears it.
+          const { relaunchApp, appVersion } = this.deps
+          const marked = relaunchApp && writePendingRelaunch(relaunchApp, appVersion, undefined, outcome.version)
+
+          try {
+            this.install()
+          } catch (error) {
+            if (relaunchApp && marked) {
+              consumePendingRelaunch(relaunchApp, appVersion)
+            }
+
+            throw error
+          }
 
           return { ok: true, bundled: true, handedOff: true, mechanism: this.mechanism }
         }

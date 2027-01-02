@@ -739,7 +739,7 @@ import {
   consumePendingRelaunch,
   registerUpdateRelaunch,
   type RelaunchRegistration,
-  reportFailedMacUpdate
+  reportFailedUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
 import { applyFailed, localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
@@ -16166,8 +16166,8 @@ app.whenReady().then(async () => {
   const relaunchInfo: ConsumedRelaunch = consumePendingRelaunch(app, app.getVersion())
   crashRecovery.beginRun(relaunchInfo.wasUpdateRelaunch)
 
-  if (IS_MAC && relaunchInfo.failedTarget) {
-    void reportFailedMacUpdate(app.getVersion(), relaunchInfo.failedTarget, dialog, sendOpenUpdatesRequested, rememberLog)
+  if (relaunchInfo.failedTarget) {
+    void reportFailedUpdate(app, relaunchInfo.failedTarget, dialog, sendOpenUpdatesRequested, prestageController, rememberLog)
   } else if (relaunchInfo.wasUpdateRelaunch) {
     rememberLog(`[updates] post-update relaunch detected (from ${relaunchInfo.fromVersion})`)
   }

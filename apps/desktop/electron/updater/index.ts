@@ -58,6 +58,8 @@ export interface UpdaterStatusWire {
   prestageStatus?: PrestageState
   /** True when the active strategy supports background pre-download/pre-stage. */
   prestageSupported?: boolean
+  /** The offered version was installed before, did not start, and was rolled back. */
+  failedStart?: boolean
   branch?: string
   currentBranch?: string
   reason?: string

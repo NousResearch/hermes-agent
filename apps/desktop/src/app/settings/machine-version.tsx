@@ -90,6 +90,11 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
     return copy.updateOnRemote
   }
 
+  // Left out of Update all, so it keeps the version it has.
+  if (version.failedStart && version.current) {
+    return copy.version(version.current)
+  }
+
   return version.current && version.target
     ? `${copy.version(version.current)} → ${copy.version(version.target)}`
     : copy.updateAvailable
@@ -100,9 +105,14 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
 export function notifyNothingToUpdate(plan: UpdateAllPlan, copy: MachinePlanCopy, title: string): void {
   const unchecked = uncheckedMachines(plan)
   const blocked = blockedMachines(plan)
+  const failed = plan.rows.filter(({ version }) => version?.state === 'known' && version.behind && version.failedStart)
 
-  if (unchecked.length === 0 && blocked.length === 0) {
+  if (unchecked.length === 0 && blocked.length === 0 && failed.length === 0) {
     notify({ title, message: copy.updateAllNothing })
+  }
+
+  for (const { connection } of failed) {
+    notify({ title: connection.label, message: copy.updateAvailable })
   }
 
   for (const { connection, version } of unchecked) {

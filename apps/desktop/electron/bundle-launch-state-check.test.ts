@@ -7,6 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { payloadCopiesRoot } from './appimage-payload'
 import { maybeProvisionBundledCliLinks, runBundleLaunchGuards } from './bundle-launch-handoff'
 import type { InstallStamp } from './install-stamp'
+import { guardLinuxAppImageLaunch } from './linux-appimage-guard'
+import { stateCompatBlocked } from './state-compat-guard'
+
+vi.mock('electron', () => ({ ipcMain: { once: () => undefined } }))
 
 const tempDirs: string[] = []
 
@@ -39,6 +43,138 @@ const STABLE_STAMP: InstallStamp = {
   distance: 0,
   updateMechanism: 'electron-updater'
 }
+
+describe('an update in its start-up checks', () => {
+  it.skipIf(process.platform !== 'linux')(
+    'leaves the version it replaced able to open until those checks are done, and takes over after them',
+    async () => {
+      const root = makeTempDir()
+      const xdg = path.join(root, 'xdg')
+      const store = payloadCopiesRoot({ ...process.env, XDG_DATA_HOME: xdg }, root)
+      const appImage = path.join(root, 'Hermes.AppImage')
+      const backup = path.join(root, '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc')
+      const link = path.join(root, '.local', 'bin', 'hermes')
+      const [checking, go] = [path.join(root, 'checking'), path.join(root, 'go')]
+      const cli = (key: string) => path.join(store, key, 'agent-payload', 'bin', 'hermes')
+      const runtime = {
+        repoDir: 'hermes-agent',
+        toolsDir: 'tools',
+        storePython: 'python3',
+        sitePackages: 'site-packages',
+        commands: { hermes: 'bin/hermes' }
+      }
+
+      for (const [key, version, staged] of [
+        ['0.24.0-old', '0.24.0', {}],
+        ['0.25.0-new', '0.25.0', { staged: true, prestaged: true }]
+      ] as const) {
+        fs.mkdirSync(path.dirname(cli(key)), { recursive: true })
+        fs.writeFileSync(cli(key), '#!/bin/sh\n', { mode: 0o755 })
+        fs.writeFileSync(
+          path.join(store, key, 'complete.json'),
+          JSON.stringify({ key, version, appImagePath: appImage, channel: 'stable', ...staged })
+        )
+      }
+
+      // The source install check, the last of them, runs the new payload's Python: stop there.
+      fs.writeFileSync(
+        path.join(store, '0.25.0-new', 'agent-payload', 'python3'),
+        `#!/bin/sh\n: > "${checking}"\nwhile [ ! -e "${go}" ]; do sleep 0.05; done\necho '{"found":false}'\n`,
+        { mode: 0o755 }
+      )
+      fs.mkdirSync(path.dirname(link), { recursive: true })
+      fs.symlinkSync(cli('0.24.0-old'), link)
+      fs.writeFileSync(appImage, 'new')
+      fs.writeFileSync(backup, 'old')
+
+      const launch = {
+        APPDIR: path.dirname(process.execPath),
+        APPIMAGE: appImage,
+        XDG_DATA_HOME: xdg
+      }
+
+      for (const [name, value] of Object.entries({
+        ...launch,
+        HOME: root,
+        APPIMAGE_SILENT_INSTALL: 'true',
+        HERMES_APPIMAGE_ROLLBACK_BACKUP: path.basename(backup)
+      })) {
+        vi.stubEnv(name, value)
+      }
+
+      for (const name of ['CI', 'GITHUB_ACTIONS', 'HERMES_DESKTOP_SKIP_QUIT_CONFIRM', 'HERMES_DESKTOP_USER_DATA_DIR']) {
+        vi.stubEnv(name, undefined)
+      }
+
+      const showMessageBox = vi.fn(async () => ({ response: 0, checkboxChecked: false }))
+      const shared = {
+        dialog: { showMessageBox },
+        appName: 'Hermes Agent',
+        isPackaged: true,
+        checkStateCompat: async () => ({
+          ok: true as const,
+          status: 'compatible' as const,
+          targetVersion: '0.25.0',
+          profilesChecked: 1,
+          reason: 'ok'
+        }),
+        log: () => undefined
+      }
+      // What the old version decides when it is opened now.
+      const openOld = (after: Partial<Parameters<typeof guardLinuxAppImageLaunch>[0]> = {}) =>
+        guardLinuxAppImageLaunch({
+          ...shared,
+          ...after,
+          installStamp: { ...STABLE_STAMP, tag: 'v0.24.0', baseVersion: '0.24.0', displayVersion: '0.24.0' },
+          execPath: process.execPath,
+          homeDir: root,
+          env: launch,
+          argv: ['hermes-desktop'],
+          runningBuildKey: '0.24.0-old'
+        })
+
+      const updated = runBundleLaunchGuards({
+        ...shared,
+        app: {
+          getPath: () => root,
+          getVersion: () => '0.25.0',
+          isInApplicationsFolder: () => true,
+          moveToApplicationsFolder: () => false,
+          exit: () => undefined
+        } as never,
+        installStamp: { ...STABLE_STAMP, runtime },
+        hermesHome: path.join(root, '.hermes'),
+        resourcesPath: path.join(store, '0.25.0-new')
+      })
+
+      try {
+        await vi.waitFor(() => expect(fs.existsSync(checking)).toBe(true), { timeout: 5000 })
+        expect(fs.existsSync(backup)).toBe(true)
+        expect(await openOld()).toEqual({ action: 'continue', reason: 'already-active' })
+        expect(fs.readlinkSync(link)).toBe(cli('0.24.0-old'))
+        // Not if the version that failed already saved something the old one cannot read.
+        expect(
+          await openOld({
+            updatePending: true,
+            checkStateCompat: async () => stateCompatBlocked('incompatible_saved_state', 'newer saved work')
+          })
+        ).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
+        showMessageBox.mockClear()
+
+        fs.writeFileSync(go, '')
+        expect(await updated).toMatchObject({ shouldStopStartup: false, suppressCliProvision: false })
+        expect(fs.existsSync(backup)).toBe(false)
+        expect(fs.readlinkSync(link)).toBe(cli('0.25.0-new'))
+        expect(showMessageBox).not.toHaveBeenCalled()
+        expect(await openOld()).toEqual({ action: 'exit', reason: 'downgrade-refused' })
+      } finally {
+        fs.writeFileSync(go, '')
+        await updated
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+})
 
 describe('the saved-state check at launch', () => {
   it.skipIf(process.platform === 'win32')(

@@ -224,6 +224,24 @@ describe('PrestageController', () => {
     expect(strategy.prepare).not.toHaveBeenCalled()
   })
 
+  it('remembers a version that did not start across restarts, and prepares only a different one', async () => {
+    const deps = { configPath: makeConfigPath(), emitStatusPatch: () => undefined, log: () => undefined }
+    new PrestageController(deps).holdFailedStart('0.24.0')
+
+    const strategy = makeStrategy()
+    const restarted = new PrestageController(deps)
+    const offer = (latestTag: string) => ({ supported: true, updateAvailable: true, latestTag })
+
+    expect(restarted.observeCheck(offer('v0.24.0'), strategy, { force: true })).toMatchObject({
+      updateAvailable: true,
+      failedStart: true
+    })
+    expect(strategy.prepare).not.toHaveBeenCalled()
+
+    expect(restarted.observeCheck(offer('v0.24.1'), strategy).failedStart).toBeUndefined()
+    expect(strategy.prepare).toHaveBeenCalledOnce()
+  })
+
   it('exposes get/set preference via registerPrestageIpc', async () => {
     const handlers = new Map<string, (_event: unknown, ...args: unknown[]) => unknown>()
 

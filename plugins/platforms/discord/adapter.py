@@ -657,6 +657,7 @@ from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
 from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
+from plugins.platforms.discord.adapter_message_edits import DiscordMessageEditsMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
@@ -666,7 +667,7 @@ from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, 
 
 
 class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
-                     DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
+                     DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, DiscordMessageEditsMixin, BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
 
     MAX_MESSAGE_LENGTH = 2000
@@ -783,6 +784,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._discord_recovery_store = DiscordRecoveryStore(get_hermes_home())
         # Dedup cache: Discord RESUME replays events after reconnects.
         self._dedup = MessageDeduplicator()
+        # Messages that started a turn (adapter_message_edits). No expiry: discord.py reports edits for
+        # the last 1000 messages it cached, whatever their age.
+        self._turn_message_ids = MessageDeduplicator(ttl_seconds=math.inf)
         # Reply threading mode: "off", "first" (default; first chunk only), "all" (every chunk).
         self._reply_to_mode: str = getattr(config, 'reply_to_mode', 'first') or 'first'
         self._slash_commands: bool = self.config.extra.get("slash_commands", True)
@@ -983,7 +987,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
             @self._client.event
             async def on_message_edit(before: DiscordMessage, after: DiscordMessage):
-                await adapter_self._on_platform_message_edit(before, after)
+                await adapter_self._on_message_edit(before, after)
 
             @self._client.event
             async def on_message_delete(message: DiscordMessage):
@@ -1215,7 +1219,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not admitted:
             return False
         self._record_bot_tag_debounce(message)
-        return await self._handle_message(message, role_authorized=role_authorized)
+        # Recorded before the handler finishes: an edit can arrive while it opens a thread or downloads.
+        self._turn_message_ids.is_duplicate(str(message.id))
+        started = False
+        try:
+            started = await self._handle_message(message, role_authorized=role_authorized)
+        finally:
+            if not started:
+                self._turn_message_ids.discard(str(message.id))
+        return started
 
     # --- gateway_platform_event fire-sites ---
 
@@ -1316,22 +1328,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             user_name=None, thread_id=str(thread_id),
             guild_id=str(getattr(guild, "id", "")) if guild else None,
         )
-
-    async def _on_platform_message_edit(self, before, after) -> None:
-        """Normalize ``on_message_edit`` into event_type ``message_edited``."""
-        def _extra(message, author):
-            text = getattr(message, "content", None)
-            edited_at = getattr(message, "edited_at", None)
-            return {
-                "text": text[:8192] if isinstance(text, str) else None,
-                "edited_at": (
-                    str(edited_at.isoformat())[:64]
-                    if edited_at is not None and hasattr(edited_at, "isoformat")
-                    else None
-                ),
-            }
-        message = after if after is not None else before
-        await self._emit_platform_event("message_edited", lambda: self._message_event_parts(message, _extra))
 
     async def _on_platform_message_delete(self, message) -> None:
         """Normalize ``on_message_delete`` into ``message_deleted``. Discord omits the

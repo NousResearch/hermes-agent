@@ -408,6 +408,8 @@ group_sessions_per_user: true     # Isolate sessions per user in shared channels
 
 When enabled, the bot only responds in server channels when directly `@mentioned`. DMs always get a response regardless of this setting.
 
+You can also edit a message to add the `@mention`. The bot then answers the edited message, once. If the bot already answered the message, an edit does not start a new response. Discord reports edits only for recent messages that the bot received since it connected.
+
 #### `discord.thread_require_mention`
 
 **Type:** boolean — **Default:** `false`

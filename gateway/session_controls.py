@@ -186,6 +186,9 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond',
                                'bot_relay.roster.sync', 'bot_relay.outbox.drain', 'bot_relay.reply'})
+# A session's own readouts. The Hermes Mobile iOS app sends these with ``session_id`` alone for a chat of
+# any profile, so a host-scoped socket finds the served profile that holds it (``_sibling_holding``).
+_SESSION_READOUTS = frozenset({'session.stats', 'session.account_usage', 'session.context_breakdown', 'session.info'})
 # Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
 _CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
 
@@ -420,24 +423,59 @@ class AuthorityConnection:
         registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
         for sibling in (registry or ()):
             if sibling is not self.authority and profile_matches_home(profile, Path(sibling.profile_id)):
-                connection = self._siblings.get(sibling.profile_id)
-                # A re-served profile is a new authority under the same id: never keep routing to
-                # the retired one (it refuses every admission for the rest of this socket's life).
-                if connection is None or connection.authority is not sibling:
-                    previous = connection
-                    identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
-                    connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
-                    self._siblings[sibling.profile_id] = connection
-                    _SPANNING.add(self)
-                    if previous is not None:
-                        _retire_sibling(previous)
-                return connection
+                return self._sibling_connection(sibling)
         if registry is not None and registry.starting(profile) is not None:
             # Hot-serve is still building it: retryable, not the final verdict for an unserved profile.
             # A shared socket holds such a frame until the start ends (``awaits_profile_start``); this
             # answers one whose wait ran out.
             raise AuthorityRefusal('runtime_draining', field='profile', detail='the profile is still starting')
         raise AuthorityRefusal('profile_mismatch')
+
+    def _sibling_connection(self, sibling):
+        """This socket's connection to the *sibling* authority, made on first use."""
+        connection = self._siblings.get(sibling.profile_id)
+        # A re-served profile is a new authority under the same id: never keep routing to
+        # the retired one (it refuses every admission for the rest of this socket's life).
+        if connection is None or connection.authority is not sibling:
+            previous = connection
+            identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
+            connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
+            self._siblings[sibling.profile_id] = connection
+            _SPANNING.add(self)
+            if previous is not None:
+                _retire_sibling(previous)
+        return connection
+
+    async def _sibling_holding(self, sid, method):
+        """The connection to the one other served profile that holds session *sid*, or None: our own
+        profile holds it, no profile or several do, or this grant is bound to its own profile. A sibling
+        whose store cannot be read is passed over; its failure is the answer only when no other holds *sid*."""
+        if not (self.host_scoped and isinstance(sid, str) and sid) or getattr(self.authority, 'retired', False):
+            return None
+        from gateway.session_authorities import serving_authorities
+        siblings = [a for a in serving_authorities(getattr(self.authority, 'runner', None)) if a is not self.authority]
+        if not siblings:
+            return None
+
+        def holders():
+            def holds(authority):
+                # ``list_row`` never waits on another profile's queued token writes.
+                return sid in authority.sessions or authority_persistence(authority).sessions.list_row(sid) is not None
+            if holds(self.authority):
+                return []
+            held, failure = [], None
+            for sibling in siblings:
+                try:
+                    if holds(sibling):
+                        held.append(sibling)
+                except (sqlite3.Error, *STORE_FAILURES) as exc:
+                    _log_storage_failure(sibling.profile_id, method, sid, exc)
+                    failure = exc
+            if failure is not None and not held:
+                raise failure
+            return held
+        found = await to_thread(holders)
+        return self._sibling_connection(found[0]) if len(found) == 1 else None
 
     def serving_connection(self, params):
         """The connection ``dispatch`` hands a request with *params* to: this one, or the sibling a
@@ -565,6 +603,13 @@ class AuthorityConnection:
             # Every handler indexes params as a mapping; refuse the frame before ``.get``.
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
+        if method in _SESSION_READOUTS and not params.get('profile'):
+            try:
+                holder = await self._sibling_holding(params.get('session_id'), method)
+            except (sqlite3.Error, *STORE_FAILURES) as exc:
+                return self._storage_failure_reply(rid, method, params, exc)
+            if holder is not None:
+                return await holder.dispatch(request)
         from gateway.drain_control import ws_method_refused_while_draining
         from tui_gateway.connection_capabilities import owner_draining
         from gateway.early_attach import client_request
@@ -676,10 +721,13 @@ class AuthorityConnection:
                 'code': getattr(exc, 'wire_code', 4001), 'message': getattr(exc, 'wire_message', exc.reason),
                 'data': _wire_refusal_data(exc, method, self.transport)}}
         except (sqlite3.Error, *STORE_FAILURES) as exc:
-            _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
-                                 params.get('session_id'), exc)
-            return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                'code': 5001, 'message': 'storage_unavailable', 'data': _storage_failure_data(exc)}}
+            return self._storage_failure_reply(rid, method, params, exc)
+
+    def _storage_failure_reply(self, rid, method, params, exc):
+        _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
+                             params.get('session_id'), exc)
+        return {'jsonrpc': '2.0', 'id': rid, 'error': {
+            'code': 5001, 'message': 'storage_unavailable', 'data': _storage_failure_data(exc)}}
 
     async def a2a_forward(self, ref, params):
         from gateway.session_a2a import forward

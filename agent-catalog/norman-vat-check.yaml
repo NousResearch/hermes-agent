@@ -1,0 +1,34 @@
+name: norman-vat-check
+title: Norman VAT Check
+description: "Check a VAT period for gaps before you file. Needs a Norman account."
+maintainer: obuchowski
+tier: community
+category: operations
+repo: https://github.com/norman-finance/norman-mcp-server
+sha: "0e6f9bef0c31f0e705fb5980ad09c3a44471fa3e"
+subdir: hermes/agents/norman-vat-check
+image: https://raw.githubusercontent.com/norman-finance/norman-mcp-server/0e6f9bef0c31f0e705fb5980ad09c3a44471fa3e/hermes/agents/norman-vat-check/avatar.webp
+version: "0.1.0"
+tags: [accounting, taxes, vat]
+toolsets: [skills, clarify, connections]
+job: "I check a VAT period, list what is missing and tell you whether a filed return was accepted."
+not_my_job: "I don’t change bookings, file returns or give tax advice."
+instructions: "You need a Norman account. Read-only access is enough when Norman asks at sign-in. The model you chose in Hermes sees the accounting data it reads. The detailed checks cover German and Polish VAT."
+starters:
+  - label: "Is my VAT return ready?"
+    prompt: "Is my latest VAT return ready to file? List what is still missing."
+  - label: "Was it accepted?"
+    prompt: "Was my last VAT return filed and accepted, and has anything changed in the books since?"
+  - label: "Find missing receipts"
+    prompt: "Which payments in my current VAT period still have no receipt or invoice?"
+playbooks:
+  - {name: german-vat-readiness, title: "Check a German VAT return", description: "Missing receipts, open entries and changes after filing of a UStVA. Reads only."}
+  - {name: polish-jpk-readiness, title: "Check a Polish JPK_V7", description: "Register, exclusions, filing status and UPO. Reads only."}
+  - {name: ksef-invoice-review, title: "Check invoices from KSeF", description: "The last KSeF import and possible gaps in purchase invoices. Reads only."}
+  - {name: find-missing-invoices, title: "Find missing receipts", description: "List payments that still need an invoice or receipt. Reads only."}
+mcp_servers:
+  - name: norman
+    description: "Your books in Norman, after you sign in. This agent only reads them. Without it this agent cannot work."
+    url: https://mcp.norman.finance/mcp
+    auth: oauth
+    required: true

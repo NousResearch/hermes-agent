@@ -1,0 +1,32 @@
+name: norman-invoices
+title: Norman Invoices
+description: "Write invoices and chase unpaid ones with your yes. Needs a Norman account."
+maintainer: obuchowski
+tier: community
+category: operations
+repo: https://github.com/norman-finance/norman-mcp-server
+sha: "0e6f9bef0c31f0e705fb5980ad09c3a44471fa3e"
+subdir: hermes/agents/norman-invoices
+image: https://raw.githubusercontent.com/norman-finance/norman-mcp-server/0e6f9bef0c31f0e705fb5980ad09c3a44471fa3e/hermes/agents/norman-invoices/avatar.webp
+version: "0.1.0"
+tags: [accounting, invoicing, invoices]
+toolsets: [skills, clarify, connections]
+job: "I write your invoices, show who has not paid and send reminders once you approve each one."
+not_my_job: "I don’t email a client without your yes, pay bills, file tax returns or give legal advice."
+instructions: "You need a Norman account, and write access at sign-in to create or send. The model you chose in Hermes sees the accounting data it reads. Emails go from Norman to your real clients. Automatic reminders need a paid Norman plan."
+starters:
+  - label: "Who has not paid?"
+    prompt: "Which invoices are overdue, and which reminders went out already? Only list them."
+  - label: "Write an invoice"
+    prompt: "Help me write an invoice. Ask me for what you need and save it as a draft."
+  - label: "Remind a client"
+    prompt: "Let’s go through the overdue invoices. Show me each reminder before anything is sent."
+playbooks:
+  - {name: create-invoice, title: "Write an invoice", description: "Create, correct or send an invoice, a credit note or a delivery note."}
+  - {name: overdue-reminders, title: "Chase unpaid invoices", description: "List overdue invoices and send the reminders you approve."}
+mcp_servers:
+  - name: norman
+    description: "Your invoices and clients in Norman, after you sign in. It reads and, with your yes, writes invoices and emails clients. Without it this agent cannot work."
+    url: https://mcp.norman.finance/mcp
+    auth: oauth
+    required: true

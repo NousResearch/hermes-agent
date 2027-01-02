@@ -1,0 +1,34 @@
+name: norman-month-close
+title: Norman Month Close
+description: "Find missing receipts and close a month's books. Needs a Norman account."
+maintainer: obuchowski
+tier: community
+category: operations
+repo: https://github.com/norman-finance/norman-mcp-server
+sha: "0e6f9bef0c31f0e705fb5980ad09c3a44471fa3e"
+subdir: hermes/agents/norman-month-close
+image: https://raw.githubusercontent.com/norman-finance/norman-mcp-server/0e6f9bef0c31f0e705fb5980ad09c3a44471fa3e/hermes/agents/norman-month-close/avatar.webp
+version: "0.1.0"
+tags: [accounting, bookkeeping, receipts]
+toolsets: [skills, clarify, connections]
+job: "I find missing receipts, check a month's bookings with you and list what is still open."
+not_my_job: "I don’t pay bills, file tax returns, email your clients or give tax advice."
+instructions: "You need a Norman account. The model you chose in Hermes sees the accounting data it reads. The bookkeeping bot needs a paid Norman plan, and one yes lets it change many bookings."
+starters:
+  - label: "Find missing receipts"
+    prompt: "Which payments of last month still have no receipt or invoice? Only list them."
+  - label: "Show where I stand"
+    prompt: "Give me an overview of my finances: balance, unpaid invoices and the next tax deadline."
+  - label: "Close the month"
+    prompt: "Let’s close last month. Show me first what is open and ask before you change anything."
+playbooks:
+  - {name: monthly-reconciliation, title: "Close a month", description: "Go through payments, documents and invoices of one month, step by step."}
+  - {name: find-missing-invoices, title: "Find missing receipts", description: "List payments that still need an invoice or receipt. Reads only."}
+  - {name: bookkeeping-bot-run, title: "Run the bookkeeping bot", description: "Start Norman’s check of a period and answer its questions. Paid plans."}
+  - {name: financial-overview, title: "Financial overview", description: "Balance, unpaid invoices, cash forecast and tax dates."}
+mcp_servers:
+  - name: norman
+    description: "Your books in Norman, after you sign in. It reads and, with your yes, changes bookings. Without it this agent cannot work."
+    url: https://mcp.norman.finance/mcp
+    auth: oauth
+    required: true

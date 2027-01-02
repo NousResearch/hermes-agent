@@ -184,6 +184,8 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
     apply (no repository, or one without a commit). Raises when it applies and the worktree cannot be made."""
     repo_root = _repo_root(parent_cwd)
     if not repo_root:
+        if base_commit:  # a call that waited for a slot: there was a repository when it was delegated
+            raise WorktreeUnavailable(f"the repository in {parent_cwd}, where this was delegated, is gone")
         return None
     base_commit = base_commit or head_commit(repo_root)
     if not base_commit:

@@ -6,6 +6,7 @@ Only the model is scripted; delegation, git and the terminal are the real ones.
 import errno
 import json
 import os
+import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ import hermes_cli.auth
 from agent.completion_notices.rendering import format_process_notification
 from agent.subagents import worktree as sw
 from tests.tools.test_delegate_child_cwd import _git, _pwd_model
-from tests.tools.test_delegate_continue import _completion, _parent
+from tests.tools.test_delegate_continue import _completion, _parent, full_pool
 
 
 @pytest.fixture
@@ -31,8 +32,9 @@ def repo(tmp_path, monkeypatch):
     return repo
 
 
-def _run_two(folder, monkeypatch, *, isolation=True):
-    """Two background subagents of a parent in *folder*: ``(results, notice text, folders they worked in)``."""
+def _run_two(folder, monkeypatch, *, isolation=True, dispatched=lambda _out: None):
+    """Two background subagents of a parent in *folder*: ``(results, notice text, folders they worked in)``.
+    *dispatched* runs once the call returned."""
     from agent.subagents.spawn import delegate_task
     monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: isolation)
     for module in ("agent.subagents.spawn", "agent.subagents.child_run"):
@@ -42,6 +44,7 @@ def _run_two(folder, monkeypatch, *, isolation=True):
     with patch("run_agent.AIAgent", side_effect=build):
         out = json.loads(delegate_task(tasks=[{"goal": f"Print the folder you work in, part {n}", "group": "g"} for n in (1, 2)],
                                        background=True, parent_agent=_parent()))
+        dispatched(out)
         while (event := _completion(out["delegation_id"])).get("task_failure_notice"):
             pass  # the early word on one failed task; the unit's own result follows
     return event["results"], format_process_notification(event), [os.path.realpath(pwd) for _t, _c, pwd in seen]
@@ -108,6 +111,21 @@ def test_a_checkout_whose_repository_was_moved_is_not_taken_for_a_plain_folder(r
     assert folders == []
     assert [r["status"] for r in results] == ["error", "error"]
     assert "not a git repository" in notice
+
+
+def test_a_subagent_that_waited_for_a_slot_is_refused_when_its_checkout_is_gone(repo, monkeypatch, full_pool):  # health: allow F811 -- pytest injects the imported full_pool fixture by parameter name
+    release = full_pool()
+
+    def remove_then_free_the_slot(out):
+        assert out["queued"] is True
+        shutil.rmtree(repo)
+        release.set()
+
+    results, notice, folders = _run_two(repo, monkeypatch, dispatched=remove_then_free_the_slot)
+
+    assert folders == []
+    assert [r["status"] for r in results] == ["error", "error"]
+    assert "where this was delegated, is gone" in notice
 
 
 def _empty(path):

@@ -289,6 +289,30 @@ def test_narrowed_totals_include_quiet_profiles_at_limit(client, homes):
     assert body["profile_totals"] == {"default": 1, "worker": 1}
 
 
+@pytest.mark.parametrize("edit_again", [False, True])
+def test_narrowed_total_retries_a_quiet_profile(client, homes, failing, edit_again):
+    for name, home in homes.items():
+        with store(home) as s:
+            chat(s, name, 1, "telegram")
+            chat(s, f"{name}-other", 2)
+    token = get(client, MANY, cursor_paging=1)["changes_token"]
+    with store(homes["default"]) as s:
+        s.sessions.set_title("default", "edit")
+    ask = {"source": "telegram", "with_totals": 1, "limit": 1}
+    failing.add(homes["worker"])
+    partial = get(client, MANY, since=token, narrow_cursor=1, **ask)
+    assert partial["errors"][0]["profile"] == "worker" and partial["profile_totals"] == {"default": 1}
+    failing.clear()
+    if edit_again:
+        with store(homes["default"]) as s:
+            s.sessions.set_title("default", "again")
+    retry = get(client, MANY, since=partial["next_token"], **ask)
+    assert not retry["reset"] and not retry["errors"] and not retry["has_more"]
+    counts = {**partial["profile_totals"], **retry.get("profile_totals", {})}
+    assert counts == get(client, MANY, cursor_paging=1, source="telegram")["profile_totals"]
+    assert "profile_totals" not in get(client, MANY, since=retry["next_token"], **ask)
+
+
 def test_sidebar_archived_pin_does_not_change_total_on_rename(client, homes):
     with store(homes["default"]) as s:
         chat(s, "pin", 1, "telegram", pinned=True, archived=True)

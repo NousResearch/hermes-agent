@@ -25,7 +25,7 @@ from persistence.conversation.sessions import (
 )
 
 _MAX_TOKEN = 32 * 1024
-_MAX_ID = 1024
+_MAX_NAME = 1024
 _MAX_INT = 2 ** 53
 _TOKEN = re.compile(r"([A-Za-z0-9_-]+)\.([0-9a-f]{12})")
 _DIGEST = re.compile(r"[0-9a-f]{1,64}")
@@ -79,7 +79,12 @@ def as_time(value: Any) -> float:
 
 
 def as_text(value: Any) -> str:
-    _need(isinstance(value, str) and 0 < len(value) <= _MAX_ID, value)
+    return as_id(_need(isinstance(value, str) and len(value) <= _MAX_NAME, value))
+
+
+def as_id(value: Any) -> str:
+    """A stored id, of any length a token holds: imports accept ids of every length."""
+    _need(isinstance(value, str) and value, value)
     value.encode("utf-8")  # a lone surrogate cannot be bound
     return value
 
@@ -102,7 +107,7 @@ def key_out(key: SessionListKey) -> list:
 
 def key_in(value: Any) -> SessionListKey:
     recency, started, root = as_list(value, 3)
-    return SessionListKey(as_time(recency), as_time(started), as_text(root))
+    return SessionListKey(as_time(recency), as_time(started), as_id(root))
 
 
 def mark_out(mark: SessionChangeMark) -> list:

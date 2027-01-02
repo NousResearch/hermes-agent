@@ -669,6 +669,72 @@ def test_an_unanswered_question_or_approval_holds_only_its_own_browser(monkeypat
     assert bs._session_last_activity == {} and not bs._named_session_tasks
 
 
+def test_using_one_named_browser_does_not_keep_the_tasks_other_ones_open(monkeypatch):
+    """Only a wait for a person reaches every named browser the task drove. An ordinary call holds its own, so a
+    name the task stopped using still expires while it works in another."""
+    import tools.browser_use_cli as bu_cli
+
+    clock = SimpleNamespace(now=1_000.0)
+    clock.time = lambda: clock.now
+    booking, research = (bu_cli._backend_cache_key("t", name) for name in ("booking", "research"))
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {booking: 1_000.0, research: 1_000.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    monkeypatch.setattr(bs, "_named_session_tasks", {})
+
+    def working():
+        clock.now += 90
+        lifecycle.cleanup_inactive_sessions()
+        return {}
+
+    bu_cli._dispatch_pinned("t", booking, False, dict)
+    bu_cli._dispatch_pinned("t", research, False, working)
+    assert set(bs._session_last_activity) == {booking, research}
+    bu_cli._dispatch_pinned("t", research, False, working)
+    assert set(bs._session_last_activity) == {research}
+
+
+def test_overlapping_prompts_hold_a_browser_first_used_while_one_waits(monkeypatch):
+    """A tool call beside a waiting approval can open a named browser: it is held until the last prompt ends."""
+    import tools.browser_use_cli as bu_cli
+
+    clock = SimpleNamespace(now=1_000.0)
+    clock.time = lambda: clock.now
+    booking = bu_cli._backend_cache_key("t", "booking")
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    monkeypatch.setattr(bs, "_named_session_tasks", {})
+
+    def sweep_later():
+        clock.now += 150
+        lifecycle.cleanup_inactive_sessions()
+        assert booking in bs._session_last_activity
+
+    def first_wait():
+        bs._session_last_activity[booking] = clock.now
+        bu_cli._dispatch_pinned("t", booking, False, dict)
+        _ask_question(sweep_later)
+        sweep_later()
+
+    with bind_terminal_task("t"):
+        _ask_approval(first_wait)
+    assert bs._pinned_activity_tasks == {}
+    clock.now += 121
+    lifecycle.cleanup_inactive_sessions()
+    assert bs._session_last_activity == {}
+
+
 def test_a_question_never_loads_the_browser(monkeypatch):
     monkeypatch.delitem(sys.modules, "browser.session_lifecycle")
     asked: list[bool] = []

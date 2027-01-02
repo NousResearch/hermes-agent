@@ -81,7 +81,7 @@ def _browser_held_open() -> contextlib.AbstractContextManager[None]:
     task_id = bound_terminal_task()
     if lifecycle is None or not task_id:
         return contextlib.nullcontext()
-    return lifecycle.pin_session_activity(task_id)
+    return lifecycle.pin_task_browsers(task_id)
 
 
 @contextlib.contextmanager

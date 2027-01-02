@@ -124,7 +124,8 @@ def update_session_activity(cache_key: str) -> None:
 
 
 def record_named_session_task(cache_key: str, task_id: str) -> None:
-    """Remember that ``task_id`` drove the named session ``cache_key``, so a prompt of that task holds it too.
+    """Remember that ``task_id`` drove the named session ``cache_key``, so a prompt of that task holds it too
+    (``pin_task_browsers``).
     Only a tracked session is recorded: an untracked route has no teardown to drop the entry."""
     bs = _bs()
     with bs._cleanup_lock:
@@ -132,19 +133,23 @@ def record_named_session_task(cache_key: str, task_id: str) -> None:
             bs._named_session_tasks.setdefault(cache_key, set()).add(task_id)
 
 
+def _prompt_pin(task_id: str) -> str:
+    return f"prompt:{task_id}"
+
+
 def _activity_holders(cache_key: str) -> set[str]:
-    """The pins that hold ``cache_key``: its own, its owner task's, and those of the tasks that drove it by name.
-    Hold ``_cleanup_lock``."""
+    """The pins that hold ``cache_key``: its own, its owner task's, and the prompt pins of the tasks that drove it
+    by name. Hold ``_cleanup_lock``."""
     bs = _bs()
-    return {cache_key, bs.owner_task_id(cache_key), *bs._named_session_tasks.get(cache_key, ())}
+    return {cache_key, bs.owner_task_id(cache_key), *map(_prompt_pin, bs._named_session_tasks.get(cache_key, ()))}
 
 
 @contextlib.contextmanager
 def pin_session_activity(cache_key: str):
     """Hold ``cache_key`` (and every session record it owns: ``<task>@<home>`` / ``<task>::local`` /
-    ``<task>::rp``, and the named sessions it drove) out of the idle reaper while a prompt blocks on the
-    user (ref-counted, so nested pins release only on the last exit). The clock restarts on exit: genuine
-    idle expiry resumes from when the prompt finished, never from when it began."""
+    ``<task>::rp``) out of the idle reaper while a prompt blocks on the user (ref-counted, so nested pins
+    release only on the last exit). The clock restarts on exit: genuine idle expiry resumes from when the
+    prompt finished, never from when it began."""
     bs = _bs()
     with bs._cleanup_lock:
         bs._pinned_activity_tasks[cache_key] = bs._pinned_activity_tasks.get(cache_key, 0) + 1
@@ -165,6 +170,14 @@ def pin_session_activity(cache_key: str):
                 bs._pinned_activity_tasks[cache_key] = remaining
             else:
                 bs._pinned_activity_tasks.pop(cache_key, None)
+
+
+@contextlib.contextmanager
+def pin_task_browsers(task_id: str):
+    """``pin_session_activity`` for a wait on a person: it also holds the named sessions ``task_id`` drove. A
+    browser_exec call pins only its own session, so a name the task stopped using still expires."""
+    with pin_session_activity(task_id), pin_session_activity(_prompt_pin(task_id)):
+        yield
 
 
 @contextlib.contextmanager

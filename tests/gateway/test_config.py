@@ -1487,7 +1487,7 @@ class TestTopLevelBlockVsAuthoredExtra:
     def test_yaml_owner_reaches_adapter(self, platform, block, authored, global_value,
                                        operator_env, tmp_path, monkeypatch, caplog):
         import json
-        from gateway.config_loader import load_yaml_layer
+        from gateway.config_loader import load_yaml_layer, platform_blocks
 
         home = tmp_path / "home"
         home.mkdir()
@@ -1521,6 +1521,11 @@ class TestTopLevelBlockVsAuthoredExtra:
         assert len(warnings) == len(conflicts)
         for key in conflicts:
             assert sum(bool(re.search(rf"\b{re.escape(key)}\b", msg)) for msg in warnings) == 1
+        # The gateway reloads this config several times a turn; the notice is not repeated for each.
+        caplog.clear()
+        load_yaml_layer(home, {})
+        platform_blocks(home)  # cron's and the left-core migration's reader of the same blocks
+        assert not [r for r in caplog.records if "took precedence" in r.getMessage()]
         if platform == "slack" and "strict_mention" in block:
             assert os.environ["SLACK_STRICT_MENTION"] == str(expected["strict_mention"]).lower()
         if "free_response_channels" in block:

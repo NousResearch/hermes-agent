@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional, TypeVar
 
 from gateway.config import UNAUTHORIZED_DM_BEHAVIORS, Platform, PlatformConfig, _coerce_dict, _dict_slot, _normalize_choice
 from hermes_cli.config_layers import read_yaml_layers
+from hermes_constants import get_hermes_home
 
 # Logger name parity with the origin module: records stay under "gateway.config".
 logger = logging.getLogger("gateway.config")
@@ -312,24 +313,27 @@ def _apply_managed_extra(authored: dict, managed: dict, platforms_data: dict) ->
     return hook_pins
 
 
-def _authored_wins(extra: dict, block: dict, plat_name: str, *, toplevel: bool, warned: Optional[set] = None) -> dict:
+# (home, platform, key) conflicts already warned: every reader of a saved platform block lands here, several
+# times a turn, so the notice is one-time per conflict per process.
+_CONFLICTS_WARNED: set[tuple[Path, str, str]] = set()
+
+
+def _authored_wins(extra: dict, block: dict, plat_name: str, *, toplevel: bool) -> dict:
     """Effective ``<plat>:`` block for YAML→extra/env bridging: *block* (top-level or
     nested) overlaid with the keys the user authored in ``platforms.<plat>.extra``.
 
     Returns a NEW dict and never mutates *block* or *extra*. For every key present in
-    both with DIFFERENT values, ONE warning logs that the authored extra took precedence
-    (equal values are silent). *warned* dedupes across both copy sites within one
-    ``load_yaml_layer`` pass; ``None`` gives the caller a fresh local set.
+    both with DIFFERENT values, ONE warning per process logs that the authored extra took
+    precedence (equal values are silent).
     """
-    if warned is None:
-        warned = set()
     where = f"the top-level '{plat_name}:' block" if toplevel else f"platforms.{plat_name}"
 
     def overlay_onto(source: dict) -> dict:
         overlay = {k: extra[k] for k in source if k in extra}
         for key, value in overlay.items():
-            if source[key] != value and (plat_name, key) not in warned:
-                warned.add((plat_name, key))
+            conflict = (get_hermes_home(), plat_name, key)
+            if source[key] != value and conflict not in _CONFLICTS_WARNED:
+                _CONFLICTS_WARNED.add(conflict)
                 logger.warning(
                     "%s set in both %s and platforms.%s.extra; platforms.%s.extra took precedence",
                     key, where, plat_name, plat_name,
@@ -350,7 +354,7 @@ def _authored_wins(extra: dict, block: dict, plat_name: str, *, toplevel: bool, 
 
 def bridge_platform_shared_keys(
     yaml_cfg: dict, gateway_platforms: Any, gw_data: dict, platforms_data: dict, targets: list,
-    warned: Optional[set] = None, authored: Optional[dict] = None,
+    authored: Optional[dict] = None,
 ) -> None:
     """Copy shared keys (allow_from, require_mention, …) from each platform's YAML section into ``extra``.
 
@@ -370,7 +374,7 @@ def bridge_platform_shared_keys(
         # An authored ``platforms.<plat>.extra`` key beats the same key in the (top-level or
         # nested) block, so the shared-key bridge works on the effective block.
         effective = _authored_wins(
-            authored.get(plat.value, {}), platform_cfg, plat.value, toplevel=cfg_toplevel, warned=warned)
+            authored.get(plat.value, {}), platform_cfg, plat.value, toplevel=cfg_toplevel)
         bridged = _bridged_keys(plat, effective, gw_data, root_block=cfg_toplevel)
         has_channel_overrides = "channel_overrides" in platform_cfg
         if has_channel_overrides and isinstance(platform_cfg.get("channel_overrides"), dict):
@@ -394,7 +398,7 @@ def bridge_platform_shared_keys(
 
 def apply_plugin_yaml_hooks(
     yaml_cfg: dict, gateway_platforms: Any, platforms_data: dict, registry,
-    warned: Optional[set] = None, authored: Optional[dict] = None, managed_extra: Optional[dict] = None,
+    authored: Optional[dict] = None, managed_extra: Optional[dict] = None,
     entries: Optional[list] = None,
 ) -> None:
     """Plugin-owned YAML→env config bridges (``PlatformEntry.apply_yaml_config_fn``). Order: shared-key
@@ -418,7 +422,7 @@ def apply_plugin_yaml_hooks(
         # therefore the values it bridges to env — already carry the authored nested
         # value for keys present in both (adapter readers are env-first).
         effective = _authored_wins(
-            authored.get(entry.name, {}), platform_cfg, entry.name, toplevel=cfg_toplevel, warned=warned)
+            authored.get(entry.name, {}), platform_cfg, entry.name, toplevel=cfg_toplevel)
         # Restored managed pins must reach hooks before raw-YAML/global fallbacks
         # can seed a stale env value. Other authored-only keys keep existing behavior.
         effective.update((managed_extra or {}).get(entry.name, {}))
@@ -617,11 +621,10 @@ def _load_yaml_layer(home: Path, gw_data: dict) -> None:
     authored = snapshot_authored_extra(merge_platform_sections(yaml_cfg, gateway_section, {}, also=moved))
     from hermes_cli import managed_scope
     managed_extra = _apply_managed_extra(authored, managed_scope.apply_managed_overlay({}), platforms_data)
-    warned: set = set()  # one warning per conflicting (platform, key) across both copy sites
     bridge_platform_shared_keys(
-        yaml_cfg, gateway_platforms, gw_data, platforms_data, targets, warned=warned, authored=authored)
+        yaml_cfg, gateway_platforms, gw_data, platforms_data, targets, authored=authored)
     apply_plugin_yaml_hooks(yaml_cfg, gateway_platforms, platforms_data, registry,
-                            warned=warned, authored=authored, managed_extra=managed_extra, entries=entries)
+                            authored=authored, managed_extra=managed_extra, entries=entries)
     bridge_core_env_settings(yaml_cfg, platforms_data)
 
 

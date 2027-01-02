@@ -54,6 +54,7 @@ _GGML_TYPE_SIZES = {
     40: (36, 64),  # NVFP4 — 4 E4M3 sub-block scales + 32 bytes of E2M1 (Nemotron 3.5 Bolt)
     41: (18, 128),  # Q1_0
     42: (18, 64),  # Q2_0
+    43: (18, 128),  # IQ1_0 (ternary) — NVFP4
 }
 
 # GGUF metadata value types -> struct format; STRING (8) and ARRAY (9) are variable-length.

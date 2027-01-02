@@ -1,6 +1,14 @@
 """CLI notification ownership, structured queueing and last-moment consumption."""
 
 
+def _watch_notice(event: dict, text: str):
+    """A single watch match or watch notice: typed, so no surface paints it as the user's words."""
+    from agent.completion_notices.rendering import TimelineNotification
+    from agent.notification_presentation import diagnostic_process_event
+    return TimelineNotification(text, text, "internal_notification",
+                                "diagnostic" if diagnostic_process_event(event) else "result")
+
+
 class CLIProcessNotificationsMixin:
     def _owns_process_notification(self, event: dict) -> bool:
         """Whether this session owns a delegation event (pre-compression keys resolve to their continuation; fail closed)."""
@@ -62,7 +70,7 @@ class CLIProcessNotificationsMixin:
         for notifications in group_process_notifications(claimed):
             event, text = notifications[0]
             evt_type = event.get("type", "completion")
-            if len(notifications) > 1 or evt_type == "completion":
+            if len(notifications) > 1 or evt_type == "completion" or event.get("input_wait"):
                 pending = ProcessNotificationBatch(notifications)
             elif evt_type == "heartbeat":
                 pending = TimelineNotification(text, heartbeat_display_text(event), HEARTBEAT_DISPLAY_KIND)
@@ -70,10 +78,8 @@ class CLIProcessNotificationsMixin:
                 pending = TimelineNotification(text, kind.title(event), kind.display_kind)
             elif evt_type == "async_delegation":
                 pending = TimelineNotification.for_delegation(text, event)
-            else:  # a single watch match or watch notice: typed, so no surface paints it as the user's words
-                from agent.notification_presentation import diagnostic_process_event
-                pending = TimelineNotification(text, text, "internal_notification",
-                                               "diagnostic" if diagnostic_process_event(event) else "result")
+            else:
+                pending = _watch_notice(event, text)
             self._pending_input.put(pending)
 
     def _tui_unwrap_input(self, user_input):
@@ -87,8 +93,12 @@ class CLIProcessNotificationsMixin:
             user_input = user_input.resolve(self._get_goal_manager())  # ty: ignore[missing-attribute]  # CLILoopsMixin
         if isinstance(user_input, ProcessNotificationBatch):
             rendered = user_input.render(process_registry)
-            user_input = rendered and TimelineNotification(
-                rendered, user_input.display_text(process_registry), PROCESS_COMPLETE_DISPLAY_KIND)
+            event = user_input.notifications[0][0]
+            if rendered and len(user_input.notifications) == 1 and event.get("input_wait"):
+                user_input = _watch_notice(event, rendered)
+            else:
+                user_input = rendered and TimelineNotification(
+                    rendered, user_input.display_text(process_registry), PROCESS_COMPLETE_DISPLAY_KIND)
         # Voice-transcribed messages arrive wrapped in a sentinel so only genuine STT output gets the voice
         # prefix (#65827).
         is_voice_input = isinstance(user_input, _VoiceInputMessage)

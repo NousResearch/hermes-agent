@@ -331,17 +331,31 @@ def _queued_tick(row, process, route):
                for identity in _identities([row.request_id]))
 
 
-async def withdraw_read_completions(authority, rows):
-    """Cancel each queued completion whose every process the agent has read since the watcher queued its
-    exit: its turn could only repeat them. True when one was withdrawn, so the caller re-reads the queue."""
+def _moot_identity(identity):
+    """An exit the agent has read since the watcher queued it, or an input-wait notice whose prompt no
+    longer waits (a restart ends its process, so the registry then knows nothing of it)."""
     from terminal_backends.process_registry import process_registry
+    from terminal_backends.process_registry_input_wait import EVENT_ID_PREFIX
+    if len(identity) > 1 and identity[0] == 'completion':
+        return process_registry.is_completion_consumed(identity[1])
+    return (len(identity) == 3 and identity[0] == 'watch_match' and str(identity[2]).startswith(EVENT_ID_PREFIX)
+            and not process_registry.input_wait_current({'session_id': identity[1], 'event_id': identity[2]}))
+
+
+def moot_notice(payload):
+    """Whether a stored process notice has nothing left to tell: every result it carries is moot."""
+    descriptor = _descriptor(payload)
+    raws = descriptor and (descriptor.get('identities') or [descriptor['identity']])
+    return bool(raws) and sum(map(_moot_identity, _identities(raws))) == len(raws)
+
+
+async def withdraw_moot_notices(authority, rows):
+    """Cancel each queued process notice that has nothing left to tell: its turn could only repeat what the
+    agent read, or ask it to answer an answered prompt. True when one was withdrawn, so the caller
+    re-reads the queue."""
     withdrawn = False
     for row in rows:
-        descriptor = _descriptor(row.payload) if row.status == 'queued' else None
-        raws = descriptor and (descriptor.get('identities') or [descriptor['identity']])
-        if raws and sum(len(identity) > 1 and identity[0] == 'completion'
-                        and process_registry.is_completion_consumed(identity[1])
-                        for identity in _identities(raws)) == len(raws):
+        if row.status == 'queued' and moot_notice(row.payload):
             withdrawn |= await withdraw_queued(authority, row)
     return withdrawn
 

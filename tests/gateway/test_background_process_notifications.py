@@ -294,6 +294,74 @@ async def test_post_turn_watch_drain_off_consumes_without_injecting(monkeypatch,
     assert completion_queue.get_nowait() is async_event
 
 
+class _Pty:
+    """A PTY handle stand-in; the stdin command check keys its per-sink line by weak reference."""
+
+
+def _input_wait_event(monkeypatch, notify: bool):
+    """A real input-wait notice from a registry the gateway's delivery check consults."""
+    import terminal_backends.process_registry as pr
+
+    registry = pr.ProcessRegistry()
+    monkeypatch.setattr(pr, "process_registry", registry)
+    session = pr.ProcessSession(
+        id="proc_ask", command="deploy", session_key="agent:main:telegram:dm:123:42", watcher_platform="telegram",
+        watcher_chat_id="123", watcher_thread_id="42", notify_on_complete=notify,
+        watch_patterns=[] if notify else ["NEVER_MATCHES"])
+    session._pty = _Pty()
+    registry._running[session.id] = session
+    session.append_output("Apply? [y/N] ")
+    session._last_output_at = 1.0
+    registry._scan_input_waits(100.0)
+    [evt] = list(registry.completion_queue.queue)
+    return session, evt
+
+
+def _with_origin(runner):
+    from gateway.session import SessionSource
+
+    runner.session_store._entries["agent:main:telegram:dm:123:42"] = SimpleNamespace(origin=SessionSource(
+        platform=Platform.TELEGRAM, chat_id="123", chat_type="dm", thread_id="42", user_id="proc_owner"))
+    return runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("notify", [True, False])
+async def test_off_mode_still_wakes_a_notify_job_stopped_at_a_prompt(monkeypatch, tmp_path, notify):
+    """``off`` keeps delivering the exit of a job the agent asked to hear about (``_watch_process``), so
+    it also delivers that job's input-wait notice; a watch-only job stays as silent as its watch matches."""
+    runner = _with_origin(_build_runner(monkeypatch, tmp_path, "off"))
+    _session, evt = _input_wait_event(monkeypatch, notify)
+    completion_queue = queue.Queue()
+    completion_queue.put(evt)
+
+    await runner._drain_watch_notifications(completion_queue)
+
+    assert runner.adapters[Platform.TELEGRAM].handle_message.await_count == (1 if notify else 0)
+    assert completion_queue.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["printed", "answered", "exited", "none"])
+async def test_watch_drain_skips_an_input_wait_that_no_longer_holds(monkeypatch, tmp_path, change):
+    runner = _with_origin(_build_runner(monkeypatch, tmp_path, "all"))
+    session, evt = _input_wait_event(monkeypatch, True)
+    import terminal_backends.process_registry as pr
+    if change == "printed":
+        session.append_output("y\nApplied\n")
+    elif change == "answered":
+        monkeypatch.setattr(pr, "write_pty", lambda pty, raw: None)
+        assert pr.process_registry.submit_stdin(session.id, "y")["status"] == "ok"
+    elif change == "exited":
+        session.exited = True
+    completion_queue = queue.Queue()
+    completion_queue.put(evt)
+
+    await runner._drain_watch_notifications(completion_queue)
+
+    assert runner.adapters[Platform.TELEGRAM].handle_message.await_count == (1 if change == "none" else 0)
+
+
 @pytest.mark.asyncio
 async def test_post_turn_watch_drain_all_injects_from_queued_event_origin(monkeypatch, tmp_path):
     from gateway.session import SessionSource

@@ -245,6 +245,7 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
     # The row these checks validated, never whichever is first when the write runs: a
     # cancellation commits from a worker thread and can advance the FIFO at any point.
     head = prepared['admission_id'] if prepared is not None else None
+    moot = []
 
     async def stamp(claimed):
         # A claim that commits after a drain or retirement began, or whose row a person's Stop
@@ -262,6 +263,11 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
                 # The Stop's hold may have published this row as started: show it queued (held).
                 authority._publish_pending(ref)
                 return 'held'
+            from gateway.session_automation import moot_notice
+            moot.extend(r.admission_id for r in (claimed, *claimed.batch) if moot_notice(r.payload))
+            if moot:  # answered or read while this claim's checks and write ran
+                await authority._return_claim(store, claimed)
+                return False
             # A stop that was called off can claim the returned message again, under the same generation.
             live.claim, live.returned_generation = claimed, None
         row = admission_row(claimed) if claimed else claimed
@@ -273,7 +279,10 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
                        submission_ids=prepared['submission_ids'])
         return authority._stamp_claim(ref, live, row)
     followers = (prepared or {}).get('batch_ids', ())
-    return await tracked_write(authority, lambda: store.admissions.claim(
+    row = await tracked_write(authority, lambda: store.admissions.claim(
         epoch=authority.epoch, session_id=ref.session_id, gate=authority.gate_refusal(), head=head,
         **({'batch': followers} if followers else {})),
         then=stamp, runner=store.aio.call)
+    for admission_id in moot:  # settled here, so the re-read never claims it again
+        await authority._refuse_head(ref, admission_id, 'stale_notice')
+    return row

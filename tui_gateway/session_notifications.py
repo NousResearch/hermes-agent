@@ -234,6 +234,7 @@ def _notif_select_queued(sid: str, session: dict, events: list, foreign, waiting
     """The queued ``events`` this poller takes; the rest keep their place, in order. Another live session's go into
     ``foreign``. Ours go into ``waiting`` while the session is busy and their status rows are already out; a new one
     takes the waiting ones along, so it cannot start a turn ahead of them."""
+    from agent.completion_notices.rendering import notice_is_moot
     from terminal_backends.hosted_scope import event_visible
     from terminal_backends.process_registry import process_registry
     from tui_gateway import notification_park
@@ -255,11 +256,9 @@ def _notif_select_queued(sid: str, session: dict, events: list, foreign, waiting
         return True
 
     def needs_routing(evt):
-        """Even while busy: its status row is not out yet, or the running turn already read the result (drop it)."""
+        """Even while busy: its status row is not out yet, or the running turn already dealt with it (drop it)."""
         return evt not in waiting and (
-            _notification_event_dedup_key(evt) not in emitted
-            or evt.get("type", "completion") == "completion"
-            and process_registry.is_completion_consumed(evt.get("session_id", "")))
+            _notification_event_dedup_key(evt) not in emitted or notice_is_moot(evt, process_registry))
 
     with contextlib.ExitStack() as stack:
         resolve = _NotifLineage(stack, session)
@@ -1080,7 +1079,8 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
             and not _session_owns_notification_event(sid, session, evt, resolve=resolve)):
         _notif_unowned_event(sid, evt, deferred)
         return True
-    if evt_type == "completion" and registry.is_completion_consumed(evt.get("session_id", "")):
+    from agent.completion_notices.rendering import notice_is_moot
+    if notice_is_moot(evt, registry):
         return True
     text = fmt(evt)
     if not text:
@@ -1119,7 +1119,8 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
 
 
 def _notif_dispatch_completions(sid, session, notifications, registry, deferred):
-    from agent.completion_notices.rendering import PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch
+    from agent.completion_notices.rendering import (
+        PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch, notice_is_moot)
     from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
 
     if not notifications:
@@ -1131,6 +1132,9 @@ def _notif_dispatch_completions(sid, session, notifications, registry, deferred)
             time.sleep(0.25)
         return
     if len(notifications) == 1 and notifications[0][0].get("type", "completion") != "completion":
+        if notice_is_moot(notifications[0][0], registry):
+            _notif_release_turn(session)
+            return
         _notif_dispatch_event(sid, session, *notifications[0])
         return
     claimed: list = []

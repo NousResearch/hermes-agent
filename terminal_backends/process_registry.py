@@ -48,8 +48,9 @@ from terminal_backends.process_registry_results import (
     save_completed_result, secret_hider)
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
-from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
+from terminal_backends.process_registry_wsl import _WSL_CHAIN_NOTE, _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.process_registry_input_wait import InputWaitState, ProcessInputWaitMixin
 from terminal_backends.process_stdin.command_check import checked
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
@@ -71,10 +72,6 @@ MAX_PROCESSES = 64              # max tracked processes (LRU pruning)
 # watching and fall back to notify_on_complete semantics.
 WATCH_MIN_INTERVAL_SECONDS = 15
 WATCH_STRIKE_LIMIT = 3
-# Lifetime cap, independent of strikes: a pattern recurring just above the cooldown never
-# strikes yet forces a full-context agent turn each time; watch_patterns is "ONLY for
-# rare one-shot signals", so after this many deliveries fall back to notify_on_complete.
-# MAX_ACTIVE_PROCESS_AGE = 86400  # 24h default — see session_reset.bg_process_max_age_hours (#29177)
 # A process whose pattern recurs at a cadence just above WATCH_MIN_INTERVAL_SECONDS (e.g. a service
 # restarted repeatedly over a day) never trips the consecutive-strike limit, since each match lands in its
 # own clean cooldown window, yet still forces a full-context agent turn every single time (#93513).
@@ -173,6 +170,8 @@ class ProcessSession:
     _heartbeat_last: float = field(default=0.0, repr=False)          # time of the last heartbeat (or spawn)
     _heartbeat_total_at_last: int = field(default=0, repr=False)     # total_output_chars at that moment
     _heartbeat_seq: int = field(default=0, repr=False)
+    _last_output_at: float = field(default=0.0, repr=False)  # time of the last non-empty chunk (input-wait wake)
+    _input_wait: InputWaitState = field(default_factory=InputWaitState, repr=False)  # notices sent so far
     _watch_hits: int = field(default=0, repr=False)          # total matches delivered
     _watch_suppressed: int = field(default=0, repr=False)    # matches dropped by rate limit
     _watch_disabled: bool = field(default=False, repr=False) # permanently killed after strike limit
@@ -223,6 +222,7 @@ class ProcessSession:
         text = self._scrubber.feed(text) + (self._scrubber.flush() if final else "")  # final: stream ended
         self.output_buffer += text
         self.total_output_chars += len(text)
+        self._last_output_at = time.time() if text else self._last_output_at
         if len(self.output_buffer) > self.max_output_chars:
             cut = len(self.output_buffer) - self.max_output_chars
             self.output_dropped = (self.output_dropped + self.output_buffer[:cut])[-CONTEXT_CHARS - LONG_RUN_CHARS:]
@@ -255,22 +255,13 @@ _CHECKPOINT_DEFAULTS = {
 }
 
 
-_WSL_CHAIN_NOTE = (
-    "Spawned via a wsl[.exe] launcher: the recorded host PID is the short-lived "
-    "launcher, not the Linux-side workers. Inspect them with `wsl -e ps` / "
-    "`wsl --list --running` from the host."
-)
-
-
 class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin,
-                      ProcessLingerMixin):
+                      ProcessLingerMixin, ProcessInputWaitMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
 
-    _SHELL_NOISE_SUBSTRINGS = (
-        "no job control in this shell", "cannot set terminal process group",
-        "tcsetattr: Inappropriate ioctl for device")
+    _SHELL_NOISE_SUBSTRINGS = ("no job control in this shell", "cannot set terminal process group", "tcsetattr: Inappropriate ioctl for device")
 
     # Class default so registries built via __new__ (tests) still restore on first drain.
     _completions_restored = False
@@ -345,6 +336,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                        and now - s._heartbeat_last >= s.heartbeat_seconds]
             for session in due:
                 self._emit_heartbeat(session, now)
+            self._scan_input_waits(now)  # PTY sessions stopped at a prompt (process_registry_input_wait)
 
     def _emit_heartbeat(self, session: ProcessSession, now: float) -> None:
         """Queue a heartbeat carrying the output since the last one. A tick with nothing new is
@@ -753,6 +745,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             from winpty import PtyProcess as _PtyProcessCls
         else:
             from ptyprocess import PtyProcess as _PtyProcessCls
+        # Before the command starts: a timer that cannot start must fail into the pipe fallback with
+        # nothing running yet, never after the PTY copy (the fallback would run the command twice).
+        self._ensure_heartbeat_thread()  # also scans for a PTY session waiting on input
         pty_argv = self._scope_argv(session, safe_command, session.id, "PTY")
         pty_env = self._spawn_env(env_vars)
         if session.systemd_unit:
@@ -1360,6 +1355,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if evt.get("type") == "completion" and self._drain_should_skip(
                 _evt_sid, skip_poll_observed=skip_poll_observed):
                 continue
+            if evt.get("input_wait") and not self.input_wait_current(evt):
+                continue  # answered, printed more or exited since it was queued
             # Subagent-owned process notifications are suppressed by default — the
             # child's delegation result is the deliverable. Judge ownership on
             # owner_task_id (RAW spawning id; task_id is the container key, collapsed
@@ -1803,6 +1800,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 return {"status": "error", "error": stdin_unavailable_error(session)}
             else:
                 refused = pipe_op(session.process.stdin)
+            if not refused:  # a refusal typed nothing, so a queued input-wait notice still stands
+                self._input_taken(session)  # an input-wait notice still queued is answered now
             return refused or ok
         except Exception as e:
             return {"status": "error", "error": str(e)}

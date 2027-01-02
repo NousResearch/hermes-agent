@@ -265,6 +265,23 @@ process(action="write", session_id="proc_abc123", data="y")  # Send input
 
 PTY mode (`pty=true`) enables interactive CLI tools like Codex and Claude Code.
 
+A PTY background process the agent asked to hear back from (`notify_on_complete` or
+`watch_patterns`) that stops and waits for an answer, such as `Overwrite config? [y/N]`, would
+never exit, so the agent would never be told. Hermes now wakes the agent instead: once the
+process has printed nothing for a minute and its last line looks like a question (`[y/N]`,
+`(yes/no)`, `password:`, a trailing `?` or `:`), or for five minutes with any other last line, the
+agent gets one message with the last output and the hint to answer with
+`process(action="submit", ...)` or kill it. It gets another only after the process prints
+something new, at least five minutes after the last one and at most eight times per process, and
+none once that process's `watch_patterns` were turned off for matching too often. A message
+that is no longer true when it would be delivered (the process printed more, was answered or
+exited) is dropped. Only a `notify_on_complete` process is also told when it exits; after
+answering a `watch_patterns`-only one, check it with `process(action="wait", ...)`. With
+`display.background_process_notifications: off` the gateway still delivers this message for a
+`notify_on_complete` process, as it does that process's exit. Non-PTY background processes read no input (stdin is empty), so they are never
+reported this way. Like `heartbeat_seconds`, this wake is not delivered inside a non-interactive
+one-shot run (`hermes chat -q`, `hermes -z`).
+
 A foreground command whose only backgrounding is a trailing `&` (for example
 `python3 -m http.server 8765 &` or `cd app && npm start > app.log 2>&1 &`) runs
 as `background=true` with the `&` removed, and the result carries an

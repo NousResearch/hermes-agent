@@ -21,6 +21,14 @@ _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
 
 
+def notice_is_moot(event: dict, registry) -> bool:
+    """Whether nothing is left to tell: the agent read this exit already, or the prompt of this input-wait
+    notice was answered, printed past or exited from since it was queued."""
+    if event.get("input_wait"):
+        return not registry.input_wait_current(event)
+    return event.get("type", "completion") == "completion" and registry.is_completion_consumed(event.get("session_id", ""))
+
+
 @dataclass(frozen=True, slots=True)
 class ProcessNotificationBatch:
     """Keep completion identity until the owning surface starts its turn."""
@@ -28,9 +36,7 @@ class ProcessNotificationBatch:
     notifications: tuple[tuple[dict, str], ...]
 
     def _live(self, registry) -> list:
-        return [(event, text) for event, text in self.notifications
-                if event.get("type", "completion") != "completion"
-                or not registry.is_completion_consumed(event.get("session_id", ""))]
+        return [(event, text) for event, text in self.notifications if not notice_is_moot(event, registry)]
 
     def render(self, registry) -> str | None:
         live = self._live(registry)
@@ -78,6 +84,10 @@ def is_child_process_notification(evt: dict) -> bool:
 
 def should_surface_notification(evt: dict, *, surface_child: bool | None = None) -> bool:
     """Shared policy; callers must first enter the event's owning profile scope."""
+    if evt.get("input_wait"):
+        from terminal_backends.process_registry import process_registry
+        if not process_registry.input_wait_current(evt):
+            return False  # answered, printed more or exited since it was queued
     if not is_child_process_notification(evt):
         return True
     if surface_child is None:
@@ -207,7 +217,9 @@ def delegation_wakes_parent(evt: dict) -> bool:
 def completion_resumes_parent(evt: dict) -> bool:
     """True for a result the parent asked to hear about and carries on from: an async delegation's
     final result (not the early per-task notice, not a manual cron run's finished text) or a background
-    process's exit, whatever its exit code. Its unviewed local parent runs it as a turn, as a watched one
+    process's exit, whatever its exit code, or a PTY process stopped waiting for input (one notice per
+    quiet stretch, ``terminal_backends/process_registry_input_wait.py``): until the parent answers it,
+    that process never exits. Its unviewed local parent runs it as a turn, as a watched one
     does, so the work goes on while no client is connected (a laptop asleep, a closed tab).
     ``delegation_wakes_parent`` is the failed-delegation subset, whose wakes are bounded
     (gateway/session_completion_notes.py); a process exit is never in it."""
@@ -215,7 +227,7 @@ def completion_resumes_parent(evt: dict) -> bool:
         if evt.get("task_failure_notice"):
             return False
         return bool(evt.get("_sibling_resumes")) or evt.get("role") != "cron_run"
-    return evt.get("type") == "completion"
+    return evt.get("type") == "completion" or (evt.get("type") == "watch_match" and bool(evt.get("input_wait")))
 
 
 def completion_succeeded(evt: dict) -> bool:
@@ -619,6 +631,13 @@ WAKE_NOTICE_KINDS = {"hook_wake": WakeNoticeKind(_format_hook_wake, hook_wake_di
 OPT_IN_WAKE_TYPES = frozenset({"async_delegation", *(t for t, kind in WAKE_NOTICE_KINDS.items() if kind.opt_in)})
 
 
+def wakes_when_off(evt: dict) -> bool:
+    """Whether the gateway still delivers *evt* under ``background_process_notifications: off``: an opt-in
+    wake, or the input-wait notice of a job whose exit ``off`` still delivers (``_watch_process``), since
+    blocked at a prompt it would never reach that exit."""
+    return evt.get("type") in OPT_IN_WAKE_TYPES or bool(evt.get("input_wait") and evt.get("notify_on_complete"))
+
+
 HEARTBEAT_DISPLAY_KIND = "hidden"  # a wake, not a message: no surface paints the row
 HEARTBEAT_OUTPUT_CHARS = 2000
 
@@ -734,6 +753,18 @@ def format_process_notification(evt: dict) -> str | None:
             f"{_format_age(float(evt.get('elapsed') or 0))} (next in {evt.get('interval', '?')}s when there "
             f"is new output; you will also be told when it exits).\n"
             f"{attribution}Command: {_cmd}\nOutput since last heartbeat:\n{heartbeat_output_text(evt)}]")
+    if evt_type == "watch_match" and evt.get("input_wait"):
+        _again = "again (last notice of this kind)" if evt.get("last_notice") else "again until it prints more"
+        _asked = f" at the prompt \"{evt['prompt']}\"" if evt.get("prompt") else ""
+        return (
+            f"[IMPORTANT: Background process {_sid} has printed nothing for "
+            f"{_format_age(float(evt.get('quiet_seconds') or 0))} and may be waiting for input{_asked}.\n"
+            f"{attribution}Command: {_cmd}\nLast output:\n{evt.get('output', '')}\n"
+            f"If it is waiting, answer with process_manage(action=\"submit\", session_id=\"{_sid}\", data=...) "
+            f"or kill it; if it is just busy, leave it. You will not be told {_again}, "
+            + ("and you will still be told when it exits.]" if evt.get("notify_on_complete") else
+               f"and you will not be told when it exits: after answering, check it with "
+               f"process_manage(action=\"wait\", session_id=\"{_sid}\").]"))
     if evt_type == "watch_match":
         _sup = evt.get("suppressed", 0)
         return (

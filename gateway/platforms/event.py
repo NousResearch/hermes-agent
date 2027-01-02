@@ -407,6 +407,16 @@ class MessageEvent:
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
         self._absorb_attachment_note(other)
+        self._advance_reply_anchor(other)
+
+    def absorb_queued(self, other: "MessageEvent") -> None:
+        """This event, still waiting for its turn, now carries *other*'s input as well."""
+        self.absorb_turn_input(other)
+        self.absorb_reply_context(other)  # on a conflict the slot keeps the first (#62088)
+        self._advance_reply_anchor(other)
+
+    def _advance_reply_anchor(self, other: "MessageEvent") -> None:
+        """Answer the newest message of a merged burst; an id-less (synthetic) one keeps the anchor."""
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
 

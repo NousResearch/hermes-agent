@@ -1632,8 +1632,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                 existing.media_text_inlined.extend(incoming_inline_flags)
             if event.text:
                 existing.text = BasePlatformAdapter._merge_caption(existing.text, event.text)
-            existing.absorb_turn_input(event)
-            existing.absorb_reply_context(event)  # on a conflict the slot keeps the first (#62088)
+            existing.absorb_queued(event)
             if existing_is_photo or incoming_is_photo:
                 existing.message_type = MessageType.PHOTO
             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
@@ -1644,8 +1643,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         if merge_text and both_text:
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
-            existing.absorb_turn_input(event)
-            existing.absorb_reply_context(event)
+            existing.absorb_queued(event)
             return
     pending_messages[session_key] = event
 

@@ -179,7 +179,7 @@ def _region_quotable(msg: Message) -> _Quotable | None:
     verdict = _turns.user_row_provenance(row)
     if verdict.is_synthetic:
         return None
-    content = _redact_compaction_text(_typed_user_text(verdict.human_text))
+    content = _redact_compaction_text(_typed_user_text(verdict.human_text, message=row))
     if not verdict.explicit_user and _synthetic_user_row(content):
         return None
     if not _voice_transcripts.user_row_content(row, content).strip():
@@ -410,7 +410,7 @@ def _build_anchor_index(turns: list[Message], *, searchable: bool = True, carrie
     no longer shows that it holds a password.
     ``carried`` are the previous summary's entries: their counts seed the ranking, never re-scanned as text.
     ``searchable`` says whether the index may name ``session_search`` (the session can call it)."""
-    contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
+    contents = (_typed_user_text(m["content"], message=m) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
     text = "\n".join(_redact_compaction_text(c) for c in contents if isinstance(c, str) and c)
     return build_anchor_index(text, searchable=searchable, carried=carried)
 

@@ -1,17 +1,20 @@
 """Button taps that arrive without their message (private-chat Topics), kept out of the adapter facade.
 
 In a private chat with Topics enabled Telegram can deliver a ``CallbackQuery`` with ``message`` unset
-(and no ``inline_message_id``), so every handler that reads the card's chat, binds the tap to the sent
-message, or edits the card fails: clarify rejects the tap, pickers never answer, resolved prompts keep
-their buttons (#162919, #163068). Every control prompt sent into a private chat is indexed by
-``(chat id, callback_data, message id)``; a message-less tap is handed that indexed message back when
-exactly one live card carries its callback_data, so the existing authorization, prompt binding and edit
-paths run unchanged. Every edit of an indexed card (native or restored) re-indexes its keyboard.
+(either with or without ``inline_message_id`` set), so every handler that reads the card's chat, binds
+the tap to the sent message, or edits the card fails: clarify rejects the tap, pickers never answer,
+resolved prompts keep their buttons (#162919, #163068, #173829). Every control prompt sent into a
+private chat is indexed by ``(chat id, callback_data, message id)``; a message-less tap is handed that
+indexed message back when exactly one live card carries its callback_data, so the existing
+authorization, prompt binding and edit paths run unchanged. Every edit of an indexed card (native or
+restored) re-indexes its keyboard.
 
 Why the lookup is safe: only private chats are indexed (a positive chat id, which IS the user's id),
 and the lookup key is the TAPPER's id. A tap from another user, or from a group or supergroup (negative
 ids are never indexed), finds nothing and stays message-less, which the adapter refuses for every
-state-bound prompt. A restored tap is bound to the only live message that carries that callback_data.
+state-bound prompt. Hermes never sends callback buttons in inline mode, so a callback query carrying
+``inline_message_id`` and a matching DM card's ``callback_data`` can only be one of the tapper's own
+DM cards. A restored tap is bound to the only live message that carries that callback_data.
 """
 
 from __future__ import annotations
@@ -69,13 +72,16 @@ class DmPromptIndex:
     def track(self, query: Any, bot: Any) -> Any:
         """*query* wrapped so its edits keep the index in step with the card's keyboard.
 
-        A tap carrying one of our DM cards edits it natively; a message-less tap gets its card restored
-        when the tapper's own DM holds exactly one live card with this callback_data. Anything else
-        (inline-mode taps, other chats, ambiguous or unknown cards) is returned unchanged."""
+        A tap carrying one of our DM cards edits it natively; a message-less tap (with or without
+        ``inline_message_id``) gets its card restored when the tapper's own DM holds exactly one live
+        card with this callback_data. Anything else (other chats, ambiguous or unknown cards) is
+        returned unchanged."""
         if query.message is not None:
             return TrackedCallbackQuery(query, query.message, self, None) if self._indexed(query.message) else query
-        if query.inline_message_id is not None or bot is None:
+        if bot is None:
             return query
+        # DM-Topic taps can arrive with message=None and inline_message_id set (#173829); Hermes
+        # never attaches callback buttons to inline-mode results, so restore via the same DM lookup.
         caller = _private_chat_key(getattr(query.from_user, "id", None))
         data = query.data or ""
         cards = [m for (chat, d, _), m in self._messages.items() if chat == caller and d == data] if caller else []

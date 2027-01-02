@@ -2,7 +2,7 @@
 """Session Search Tool - long-term conversation recall over the SQLite session DB.
 
 Single-shape tool; the mode is inferred from the args: DISCOVERY (``query``;
-FTS5 deduped by lineage, adaptive detail hydrates only the top result),
+FTS5 deduped by conversation, adaptive detail hydrates only the top result),
 SCROLL (``session_id`` + ``around_message_id``; ±window around the anchor),
 SEARCH-IN-SESSION (``query`` + ``session_id``; FTS5 scoped to that session's
 compression lineage, one result per matching message), READ (``session_id``
@@ -20,7 +20,7 @@ from contextlib import ExitStack
 from itertools import islice, zip_longest
 from pathlib import Path
 from datetime import datetime, timezone, UTC
-from typing import Any, Callable, Collection, Dict, List, Optional, Union
+from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Union
 
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
@@ -149,37 +149,49 @@ def _is_compaction_summary(content: str) -> bool:
     return bool(content) and content.lstrip().startswith(_COMPACTION_PREFIXES)
 
 
-def _resolve_to_parent(persistence, session_id: str) -> tuple[str, bool]:
-    """Walk parent_session_id to the root -> ``(root_id, has_compression_hop)``; the flag
-    separates a compression-split lineage (parent summarised away) from a delegation
-    lineage (child still visible to the parent)."""
+class _Lineage(NamedTuple):
+    root: str
+    conversation: str
+    has_compression: bool
+    complete: bool
+
+
+def _walk_lineage(persistence, session_id: str) -> _Lineage:
+    """Follow all parents for exclusions and live context, but only compression links for grouping hits."""
     visited: set[str] = set()
-    cur, has_compression = session_id, False
+    cur = conversation = session_id
+    child = None
+    has_compression = False
     while cur and cur not in visited:
         visited.add(cur)
-        s = _get_session_meta(persistence, cur)
-        has_compression = has_compression or (s is not None and s.end_reason == "compression")
-        if s is None or not s.parent_session_id:
+        meta = _get_session_meta(persistence, cur)
+        if meta is None:
             break
-        cur = s.parent_session_id
-    return cur, has_compression
+        # A /new or /branch starts another conversation. Never resume grouping above that boundary.
+        if child is not None and child.session_id == conversation and continues_by_compression(child, meta):
+            conversation = cur
+        has_compression = has_compression or meta.end_reason == "compression"
+        if not meta.parent_session_id:
+            return _Lineage(cur, conversation, has_compression, True)
+        child, cur = meta, meta.parent_session_id
+    return _Lineage(cur, conversation, has_compression, False)
+
+
+def _discovery_lineage(persistence, session_id: str) -> _Lineage:
+    # A transient read error can split a compressed conversation in two. Retry the walk once
+    # for both title and message matches, and never use a partial walk to skip later rows.
+    lineage = _walk_lineage(persistence, session_id)
+    return lineage if lineage.complete else _walk_lineage(persistence, session_id)
+
+
+def _resolve_to_parent(persistence, session_id: str) -> tuple[str, bool]:
+    """Distinguish a compression-split lineage (parent summarised away) from a delegation."""
+    lineage = _walk_lineage(persistence, session_id)
+    return lineage.root, lineage.has_compression
 
 
 def _resolve_lineage(persistence, session_id: str) -> str:
-    return _resolve_to_parent(persistence, session_id)[0]
-
-
-def _conversation_root(persistence, session_id: str) -> str:
-    """The first segment of *session_id*'s compression chain: one hit per conversation. ``_resolve_lineage`` also climbs
-    /new, /branch and delegation links, which start other conversations; it answers only what is in live context."""
-    visited, meta = {session_id}, _get_session_meta(persistence, session_id)
-    while meta and (parent_id := meta.parent_session_id) and parent_id not in visited:
-        parent = _get_session_meta(persistence, parent_id)
-        if parent is None or not continues_by_compression(meta, parent):
-            break
-        visited.add(parent_id)
-        session_id, meta = parent_id, parent
-    return session_id
+    return _walk_lineage(persistence, session_id).root
 
 
 def _parse_iso_bound(value: Optional[str]) -> Optional[int]:
@@ -530,11 +542,12 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
                                         "resolve_session_by_title failed for %r", title_query)
     if not session_id or not _in_scope(persistence, scope, session_id):
         return None
-    lineage_root = _resolve_lineage(persistence, session_id)
+    lineage = _discovery_lineage(persistence, session_id)
+    lineage_root = lineage.root
     if session_id in excluded_roots or lineage_root in excluded_roots:
         return None
     if after_ts is not None or before_ts is not None:
-        root_meta = _get_session_meta(persistence, _conversation_root(persistence, session_id))
+        root_meta = _get_session_meta(persistence, lineage.conversation)
         if not _in_time_window(_coerce_started_ts(root_meta.started_at if root_meta else None), after_ts, before_ts):
             return None
     # Same-lineage title hits are in-context only while the session is live;
@@ -574,7 +587,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
         messages=shape(view and view.window, messages[:5], anchor_id, max_content_len=4000),
         bookend_end=shape(view and view.bookend_end, tail), messages_before=view.before if view else 0,
         messages_after=view.after if view else max(len(messages) - 5, 0), detail="full"),
-        "_conversation": _conversation_root(persistence, session_id)}
+        "_conversation": lineage.conversation}
 
 
 def _discover_payload(persistence, query: str, detail: str, results: list, **extra) -> str:
@@ -722,27 +735,15 @@ def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
     return cleaned if cleaned != query else None
 
 
-def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
-              detail: str, current_session_id: str | None = None, link_profile: str | None = None,
-              after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
-              scope: Optional[SenderScope] = None) -> str:
-    """Discover sessions, retaining the original query on a single any-term retry."""
-    current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
-    excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
-    title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
-    raw_results, err = _loud(lambda: _search_rows(
-        persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
-        exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope), "FTS5 search failed: %s", "Search failed")
-    if err:
-        return err
+def _select_discovery_hits(persistence, raw_results: list[SearchHit], limit: int, title_conversation: str | None,
+                           current_session_id: str | None, current_lineage_root: str | None, excluded_roots: set[str]):
+    """Keep the first usable hit per conversation and record verified exclusions for a wider scan."""
     # Demote cron rows below interactive ones BEFORE dedup so a high-volume cron corpus
     # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
     # order within each class.
     raw_results = sorted(raw_results, key=lambda r: (r.source or "") in _DEMOTED_SESSION_SOURCES)
     seen_sessions: dict[str, Optional[tuple[str, SearchHit]]] = {}
-    results = [title_result] if title_result else []
-    if title_result and (title_conversation := title_result.pop("_conversation", None)):
+    if title_conversation:
         seen_sessions[title_conversation] = None  # the title match holds this conversation
     # Same-lineage rows dropped by the live-context skip below (#103184): counted per
     # FTS row and deduped per session so the payload can disclose the hiding instead of
@@ -750,11 +751,19 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     hidden_rows, hidden_sessions = 0, {}
     # Dedupe by conversation (compression root -> lineage root and first surviving FTS row) up to `limit`. The raw
     # owning session_id stays on the row — only it pairs validly with the FTS match id.
+    represented = set()
     for r in raw_results:
         if len(seen_sessions) >= limit:
             break
-        raw_sid, resolved_sid = r.session_id, _resolve_lineage(persistence, r.session_id)
-        if raw_sid in excluded_roots or resolved_sid in excluded_roots:
+        raw_sid = r.session_id
+        if not raw_sid or raw_sid in excluded_roots or raw_sid in represented:
+            continue
+        lineage = _discovery_lineage(persistence, raw_sid)
+        resolved_sid = lineage.root
+        if resolved_sid in excluded_roots:
+            if lineage.complete:
+                # A child not listed by the caller can fill the entire next page.
+                excluded_roots.add(raw_sid)
             continue
         # Skip the current session lineage — UNLESS the hit's transcript has left live context. Three
         # sub-cases: Legacy compression rotation: the FTS hit lives in a session that itself ended with
@@ -788,10 +797,58 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             continue
         if current_session_id and raw_sid == current_session_id and not is_compacted_hit:
             continue
-        conversation = _conversation_root(persistence, raw_sid)
+        conversation = lineage.conversation
         if conversation not in seen_sessions and _is_search_echo(persistence, r):
             continue
         seen_sessions.setdefault(conversation, (resolved_sid, r))
+        # Only skip an owner once it has supplied a usable hit. A filtered echo can precede real
+        # evidence, and the asking lineage still needs a disclosure count for every hidden row.
+        if lineage.complete and not in_own_lineage:
+            represented.add(raw_sid)
+    return seen_sessions, hidden_rows, hidden_sessions
+
+
+def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
+              detail: str, current_session_id: str | None = None, link_profile: str | None = None,
+              after_ts: Optional[int] = None, before_ts: Optional[int] = None,
+              exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
+              scope: Optional[SenderScope] = None) -> str:
+    """Discover sessions, retaining the original query on a single any-term retry."""
+    current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
+    excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
+    title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
+
+    def scan(size: int, **filters) -> list[SearchHit]:
+        return _search_rows(persistence, query, role_filter, size, sort, after_ts, before_ts,
+                            exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope, **filters)
+
+    raw_results, err = _loud(lambda: scan(_DISCOVER_SCAN_LIMIT), "FTS5 search failed: %s", "Search failed")
+    if err:
+        return err
+    results = [title_result] if title_result else []
+    title_conversation = title_result.pop("_conversation", None) if title_result else None
+
+    def select(rows: list[SearchHit]):
+        return _select_discovery_hits(persistence, rows, limit, title_conversation, current_session_id,
+                                      current_lineage_root, excluded_roots)
+
+    seen_sessions, hidden_rows, hidden_sessions = select(raw_results)
+    if len(raw_results) == _DISCOVER_SCAN_LIMIT and len(seen_sessions) < limit:
+        # One busy session can fill the whole message window. Widen once from the start:
+        # mixed roles merge two rankings, so an offset in each would skip unseen hits.
+        # Known owners can fill even the wider page. Skip them before LIMIT and keep
+        # checking lineages in select() for relatives not named by the caller.
+        skip = {"exclude_session_ids": sorted(excluded_roots)} if excluded_roots else {}
+        wider = _quiet(lambda: scan(2 * _DISCOVER_SCAN_LIMIT, **skip), [], "session_search could not widen the scan")
+        scanned = {r.message_id for r in raw_results}
+        additional = [r for r in wider if r.message_id not in scanned]
+        if additional:
+            # Re-rank the few surviving hits with the new rows so a later interactive
+            # session can outrank cron. Never count a hidden row from the first scan twice.
+            kept = [hit for _, hit in filter(None, seen_sessions.values())]
+            seen_sessions, newly_hidden, extra_sessions = select(kept + additional)
+            hidden_rows += newly_hidden
+            hidden_sessions.update(extra_sessions)
     # Retry a hit hidden by the asking session, or a plain question that failed before
     # any-term fallback. Never retry a hidden-lineage disclosure or an explicit operator.
     if not seen_sessions and not hidden_rows and relaxed_from is None and not title_result:

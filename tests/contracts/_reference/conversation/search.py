@@ -565,12 +565,13 @@ class InMemorySessionSearch:
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
                         before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
+                        exclude_session_ids: Optional[Sequence[str]] = None,
                         compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
         if compacted_in_session is not None and not isinstance(compacted_in_session, str):
             return tuple(hit for sid in compacted_in_session for hit in self.search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter, limit=limit,
                 offset=offset, sort=sort, include_inactive=include_inactive, fields=fields, after_ts=after_ts, before_ts=before_ts,
-                session_ids=session_ids, compacted_in_session=sid, sender_scope=sender_scope))
+                session_ids=session_ids, exclude_session_ids=exclude_session_ids, compacted_in_session=sid, sender_scope=sender_scope))
         scope = self._backend.scope
         projection = _search_fields(fields)
         if not query or not query.strip():
@@ -584,19 +585,28 @@ class InMemorySessionSearch:
             row, include_inactive=include_inactive or left_live is not None, source_filter=source_filter,
             exclude_sources=exclude_sources, role_filter=role_filter, after_ts=after_ts, before_ts=before_ts,
             session_ids=session_ids, sender_scope=sender_scope) and (left_live is None or row.id in left_live) and (include_inactive or row.recallable)]
+        unfiltered = pool
+        if exclude_session_ids:
+            pool = [row for row in pool if row.session.session_id not in exclude_session_ids]
         tool_route = bool(role_filter) and "tool" in (role_filter or ())
         if tool_route:
             found = _tool_route(pool, text, sort, limit, offset)
         elif any(_is_cjk(char) for char in text):
             unindexed = bool(source_filter) and any(src in _TRIGRAM_EXCLUDED_SOURCES for src in source_filter or ())
-            found = _cjk_route(pool, text, unindexed, sort, limit, offset, retry=left_live is None)
+            found = _cjk_route(pool, text, unindexed, sort, limit, offset, retry=left_live is None,
+                               before_exclusion=unfiltered if exclude_session_ids else None)
         else:
             try:
-                found = _word_route(pool, parse_query(text), sort, limit, offset)
+                tree = parse_query(text)
+                found = _word_route(pool, tree, sort, limit, offset)
+                if not found and exclude_session_ids and _word_route(unfiltered, tree, sort, 1, offset):
+                    return ()
             except QuerySyntaxError:
                 return ()
             if not found:
                 found = _substring_retry(pool, text, sort, limit, offset)
+                if not found and exclude_session_ids and _substring_retry(unfiltered, text, sort, 1, offset):
+                    return ()
             relaxed = _or_relaxed(text) if not found else None
             if relaxed is not None:
                 try:
@@ -696,7 +706,8 @@ def _pieces_retry(pool: list[_Row], text: str, sort: SearchSort, limit: int, off
     return [(row, like_snippet(row.content, pairs[0][1])) for row in _page(ordered, limit, offset)]
 
 
-def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, limit: int, offset: int, *, retry: bool) -> list[tuple[_Row, Optional[str]]]:
+def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, limit: int, offset: int, *,
+               retry: bool, before_exclusion: Optional[list[_Row]]) -> list[tuple[_Row, Optional[str]]]:
     """CJK text: the substring index when every CJK word has three or more CJK characters (on a miss retried by character pairs, not for ``compacted_in_session``), else any
     word by LIKE: for RELEVANCE rows with more of the words first, then (and for a date sort only) newest first."""
     raw = _strip_cjk_wildcards(text).strip('"').strip()
@@ -704,8 +715,11 @@ def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, l
     short = any(_count_cjk(token) < 3 for token in tokens if any(_is_cjk(char) for char in token))
     if _count_cjk(raw) >= 3 and not short and not unindexed:
         try:
-            found = _substring_route(pool, parse_query(_quote_tokens(raw)), sort, limit, offset)
-            return found or (_pieces_retry(pool, text, sort, limit, offset) if retry else [])
+            tree = parse_query(_quote_tokens(raw))
+            found = _substring_route(pool, tree, sort, limit, offset)
+            if found or not retry or (before_exclusion and _substring_route(before_exclusion, tree, sort, 1, offset)):
+                return found
+            return _pieces_retry(pool, text, sort, limit, offset)
         except QuerySyntaxError:
             pass
     terms = tokens or [raw]

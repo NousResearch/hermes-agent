@@ -44,6 +44,7 @@ def store(tmp_path):
                 "UPDATE sessions SET parent_session_id=?, end_reason=? WHERE id=?",
                 (prev, "compression" if depth < 3 else None, sid)))
             prev = sid
+        db.sessions.set_title("deep_3", "kraken")
         for k in range(3):
             seed_session(db, f"other_{k}", "cli")
             seed_messages(db, f"other_{k}", {"role": "user", "content": "deploy kraken elsewhere " + "unrelated filler words " * 30})
@@ -80,7 +81,12 @@ def test_compaction_state_is_read_only_for_the_asking_lineage(store):
 @pytest.mark.parametrize("query,kwargs,fail_sid,nth", [
     ("recallprobe", {"exclude_session_ids": ["parent"]}, "echochild", 1),
     ("recallprobe", {"current_session_id": "parent"}, "echochild", 1),
+    # A real hit (not a recall echo) must not make a partial walk look like a verified root.
+    ("evidence OR more", {"current_session_id": "parent"}, "echochild", 1),
     ("recallprobe", {}, "echochild", 1),
+    # A failed parent read must not split two segments of the same compressed conversation.
+    ("deploy kraken", {"sort": "newest", "limit": 5}, "deep_0", 2),
+    ("kraken", {"sort": "newest", "limit": 5}, "deep_2", 1),  # also a title hit
     ("archiveprobe", {"current_session_id": "current", "sort": "newest"}, "current", 1),
     ("archiveprobe", {"current_session_id": "current", "sort": "newest"}, "current", 2),
 ])

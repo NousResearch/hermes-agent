@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { lazy, Suspense } from 'react'
 
+import { ContextInspectHost } from '@/app/shell/context-inspect-dialog'
 import { AppQuestionHost } from '@/components/app-question-host'
 import { ConfirmHost } from '@/components/confirm-host'
 import { FirstRunRemoteSetup } from '@/components/remote-setup/first-run'
@@ -37,13 +38,14 @@ function FileHistoryHost() {
 }
 
 /** One mount point for the shell's modal hosts: confirm()'s question, the
- *  install gate's connect-to-existing step and a file's version history. Each must
- *  outlive the surface that raised it. */
+ *  install gate's connect-to-existing step, a file's version history and the context
+ *  popover's inspector. Each must outlive the surface that raised it. */
 export function ShellModalHosts() {
   return (
     <>
       <ConfirmHost />
       <AppQuestionHost />
+      <ContextInspectHost />
       <FirstRunRemoteSetupHost />
       <FileHistoryHost />
     </>

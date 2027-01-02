@@ -33,8 +33,8 @@ from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
-    _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
-    page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
+    _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, lossy_write_refusal,
+    normalize_read_pagination, page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.masks import shown_diff
 from tools.builtin.files.search import Searcher, _bundled_rg
@@ -1820,7 +1820,8 @@ class ShellFileOperations(FileOperations):
         denied = get_write_denied_error(path)
         if denied:
             return WriteResult(error=denied)
-        refused = self._reject_unencodable(path, content)
+        refused = self._reject_unencodable(path, content) or lossy_write_refusal(
+            self, path, content, pre_content)
         if refused is not None:
             return refused
         ext = os.path.splitext(path)[1].lower()

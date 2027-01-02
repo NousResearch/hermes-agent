@@ -11,6 +11,7 @@ import posixpath
 import re
 import stat
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
 
@@ -506,6 +507,49 @@ def _decode_utf16_bom(data: bytes) -> Optional[tuple[str, str]]:
         return data[2:].decode(enc), enc
     except UnicodeDecodeError:
         return None
+
+
+_STRAY_BYTE_RE = re.compile("[\udc80-\udcff]")  # a byte UTF-8 cannot decode, read with surrogateescape
+# In GBK, Big5 and Shift_JIS a symbol such as the backslash can be the second byte of a character. Letters can too,
+# but an edit replaces whole words, and refusing "Beta" after a character would block normal edits.
+_HIGH_BYTE_RE = re.compile(rb"[\x80-\xff][@\[-`{-~]?")
+
+
+def lossy_write_refusal(ops: Any, path: str, content: str, pre_content: Optional[str]) -> Optional[WriteResult]:
+    """Refuse a write that would damage a text file that is not valid UTF-8 (Windows-1252, GBK, ...).
+
+    Writes are UTF-8 and the file's encoding is unknown. An edit (*pre_content* given) keeps the old bytes, so
+    new non-ASCII text would leave two encodings in one file. A full write puts back the U+FFFD that
+    ``read_file`` showed for each byte it could not decode. Files without such bytes cost one scan."""
+    if pre_content is not None:
+        if not _STRAY_BYTE_RE.search(pre_content):
+            return None
+        old, new = Counter(pre_content.split("\n")), Counter(content.split("\n"))
+        removed, added = (Counter(_HIGH_BYTE_RE.findall("\n".join(lines.elements()).encode("utf-8", "surrogateescape")))
+                          for lines in (old - new, new - old))
+        if not added - removed:
+            return None
+        problem = "the edit adds non-ASCII text or cuts through a character"
+    else:
+        if "\ufffd" not in content:
+            return None
+        data = ops._read_exact_bytes(path)[0]
+        if data is None:
+            if ops._probe_regular_file(path)[1] == "missing":
+                return None
+            problem = "its bytes could not be read back to check the U+FFFD characters in the content"
+        elif _decode_utf16_bom(data):
+            return None
+        else:
+            try:
+                data.decode("utf-8")
+                return None
+            except UnicodeDecodeError:
+                problem = "the content has U+FFFD in place of characters that read_file could not decode"
+    return WriteResult(error=(
+        f"Refusing to write '{path}': the file is not valid UTF-8 (probably an older encoding such as "
+        f"Windows-1252 or GBK) and {problem}. The file was NOT modified. patch can still make ASCII-only "
+        "edits; for other text, run a script that reads and writes the file in its own encoding."))
 
 
 # ---------------------------------------------------------------------------

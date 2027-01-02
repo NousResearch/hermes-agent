@@ -284,6 +284,83 @@ def test_edits_keep_a_bom_marked_utf16_file_utf16(tmp_path, monkeypatch, native,
     assert p.read_bytes() == f"\ufeffone{nl}two č{nl}".encode(enc)
 
 
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+@pytest.mark.parametrize("enc, old, new", [("cp1252", "Größe", "Länge"), ("gbk", "大小", "长度"), ("cp1251", "Размер", "Длина")])
+def test_an_edit_never_damages_a_file_in_an_older_encoding(tmp_path, monkeypatch, native, enc, old, new):
+    """The first undecodable byte sits past read_file's binary sample, so the file reads as text with U+FFFD."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "old.c"
+    original = ("// line\n" * 200 + f"// {old}\nint a = 1;\n").encode(enc)
+    p.write_bytes(original)
+    shown = ops.read_file(str(p), limit=500)
+    assert not shown.is_binary and "\ufffd" in shown.content
+    text = "\n".join(line.split("|", 1)[1] for line in shown.content.splitlines()) + "\n"
+    for error in (ops.patch_replace(str(p), "int a = 1;", f"int a = 1; // {new}").error,
+                  ops.patch_v4a(_make_v4a_update(str(p), ["int a = 1;"], [f"int a = 1; // {new}"])).error,
+                  ops.write_file(str(p), text.replace("a = 1", "a = 2")).error):
+        assert error and "not valid UTF-8" in error
+        assert p.read_bytes() == original
+    # ASCII edits keep every old byte, and a rewrite without U+FFFD is a deliberate conversion.
+    assert ops.patch_replace(str(p), "int a = 1;", "int a = 2;").success
+    assert p.read_bytes() == original.replace(b"a = 1", b"a = 2")
+    assert ops.write_file(str(p), f"// {new}\n").error is None
+    assert p.read_text(encoding="utf-8") == f"// {new}\n"
+
+
+@pytest.mark.parametrize("enc, text", [("shift_jis", "見積表"), ("big5", "系統功能"), ("gbk", "使用淺色")])
+def test_an_edit_cannot_cut_a_character_whose_second_byte_is_a_backslash(tmp_path, enc, text):
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "old.txt"
+    original = f"{text}\nC:\\tmp\n".encode(enc)
+    assert original.count(b"\\") == 2
+    for new in ("/", ""):
+        p.write_bytes(original)
+        assert "not valid UTF-8" in ops.patch_replace(str(p), "\\", new, replace_all=True).error
+        assert p.read_bytes() == original
+    assert ops.patch_replace(str(p), "C:\\tmp", "D:/tmp").success
+    assert p.read_bytes() == f"{text}\nD:/tmp\n".encode(enc)
+
+
+def test_gbk_text_that_is_mostly_valid_utf8_by_accident_is_not_taken_for_utf8(tmp_path):
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "old.txt"
+    original = ("系统状态=OK\n" * 200 + "大小\nx\n").encode("gbk")
+    p.write_bytes(original)
+    assert "not valid UTF-8" in ops.patch_replace(str(p), "x", "x长").error
+    assert p.read_bytes() == original
+
+
+@pytest.mark.parametrize("enc, before, old, new", [
+    ("cp1252", "é price=€USD", "USD", "EUR"), ("cp1252", "“Draft”", "Draft", "Final"),
+    ("gbk", "大小Beta", "Beta", "Release"), ("shift_jis", "試験Beta", "Beta", "Release")])
+def test_words_next_to_an_undecodable_character_stay_editable(tmp_path, enc, before, old, new):
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "old.txt"
+    p.write_bytes(before.encode(enc))
+    assert ops.patch_replace(str(p), old, new).success
+    assert p.read_bytes() == before.replace(old, new).encode(enc)
+
+
+def test_harmless_writes_near_undecodable_bytes_still_work(tmp_path):
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "notes.txt"
+    p.write_bytes("é\nprice=5; é\n".encode() + b"caf\xe9, x\nend\n")
+    assert ops.patch_replace(str(p), "price=5; é", "é price=6;").success
+    assert ops.patch_replace(str(p), ", x\nend", ", y\n").success
+    assert p.read_bytes() == "é\né price=6;\n".encode() + b"caf\xe9, y\n\n"
+    # Not the reader's U+FFFD: a new file, and a file that really has the character.
+    for text in ("\ufffd\n", "\ufffd \ufffd\n"):
+        assert ops.write_file(str(tmp_path / "new.txt"), text).error is None
+    # Both in one file: the U+FFFD in the content may be the reader's, so it is not written.
+    p.write_bytes("\ufffd\n".encode() + b"caf\xe9\n")
+    assert "not valid UTF-8" in ops.write_file(str(p), "caf\ufffd\n").error
+    p.write_bytes(b"caf\xe9\n")
+    with patch.object(ops, "_read_exact_bytes", return_value=(None, None)):
+        assert "could not be read back" in ops.write_file(str(p), "caf\ufffd!\n").error
+    assert p.read_bytes() == b"caf\xe9\n"
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("enc", ["utf-16-le", "utf-16-be"])
 def test_utf16_file_on_a_desktop_device_is_never_damaged(tmp_path, monkeypatch, enc):

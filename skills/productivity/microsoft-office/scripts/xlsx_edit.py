@@ -10,6 +10,7 @@ Operations (repeatable where noted, applied in the order listed below):
   --delete-cols IDX[:N]         delete N columns starting at column IDX
   --set CELL=VALUE              repeatable; type-inferred (int, float, bool,
                                 ISO date, else string). '=...' sets a formula.
+                                Codes like 02134 and 16+ digit ids stay text.
   --append ROWJSON              repeatable; JSON array appended as a row
   --add-table NAME:RANGE[:STYLE]  create a native Excel table (ListObject)
   --table-append NAME=ROWJSON   append a row inside a table, auto-extending
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import date, datetime
 
@@ -53,6 +55,10 @@ from openpyxl.utils import get_column_letter, range_boundaries
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
+# Zero-padded codes (ZIP 02134) and ids past Excel's 15 significant digits are text:
+# stored as a number they would lose characters.
+CODE_RE = re.compile(r"[+-]?(?:0\d+|\d{16,})")
+
 
 def infer(text):
     if text.startswith("="):
@@ -60,6 +66,8 @@ def infer(text):
     low = text.lower()
     if low in ("true", "false"):
         return low == "true"
+    if CODE_RE.fullmatch(text.strip()):
+        return text
     for caster in (int, float):
         try:
             return caster(text)

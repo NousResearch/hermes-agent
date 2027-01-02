@@ -610,6 +610,7 @@ from hermes_cli.main_provider_setup import (
     _aux_config_menu,
     _build_provider_picker_rows,
     _clear_stale_openai_base_url,
+    _edit_custom_provider,
     _is_profile_api_key_provider,
     _model_choice_save_count,
     _named_custom_provider_map,
@@ -1765,6 +1766,8 @@ def select_provider_and_model(args=None):
                 )
                 return
             _model_flow_named_custom(config, provider_info)
+        elif selected_provider == "edit-custom":
+            _edit_custom_provider(config)
         elif selected_provider == "remove-custom":
             _remove_custom_provider(config)
         elif (
@@ -1778,11 +1781,8 @@ def select_provider_and_model(args=None):
     # Post-switch cleanup: switching to a named provider (anything except
     # "custom") leaves a stale OPENAI_BASE_URL in ~/.hermes/.env that poisons
     # auxiliary clients using provider:auto — clear it proactively. (#5161)
-    if selected_provider not in {
-        "custom",
-        "cancel",
-        "remove-custom",
-    } and not selected_provider.startswith("custom:"):
+    keep_base_url = {"custom", "cancel", "edit-custom", "remove-custom"}
+    if selected_provider not in keep_base_url and not selected_provider.startswith("custom:"):
         _clear_stale_openai_base_url()
 
 

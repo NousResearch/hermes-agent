@@ -5,6 +5,8 @@ Split out of ``hermes_cli/main.py``. Names that still live in main are imported 
 """
 
 import contextlib
+import os
+import re
 
 from typing import Optional
 from hermes_cli.model_setup_flows_common import _ask, _ensure_dict_section, _print_numbered, _radiolist, _say
@@ -925,6 +927,341 @@ def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
     return custom_provider_map
 
 
+def _select_custom_provider(cfg):
+    """Keep the source row attached while filtering and deduplicating the menu."""
+    from hermes_cli.config import find_provider_entry
+    from hermes_cli.config_providers import compatible_custom_provider_rows
+
+    rows = list(compatible_custom_provider_rows(cfg))
+    if not rows:
+        print("No custom providers configured.")
+        return None
+
+    choices = []
+    for _, entry in rows:
+        url = entry["base_url"].split("://", 1)[-1].rstrip("/")
+        model = entry.get("model") or "no default model"
+        choices.append(f"{entry['name']} ({url}) — {model}")
+    choices.append("Cancel")
+    idx = _prompt_provider_choice(choices, title="Select provider to edit:")
+    if idx is None or not 0 <= idx < len(rows):
+        print("No change.")
+        return None
+
+    index, entry = rows[idx]
+    if index is not None:
+        return entry, "custom_providers", index
+    key, provider = find_provider_entry(cfg.get("providers"), entry.get("provider_key"))
+    if provider is None:
+        print("The selected provider is no longer present in config.yaml. No change.")
+        return None
+    return entry, "providers", key
+
+
+def _parse_context_length_input(raw, fallback=None):
+    """Parse a human-entered context-length string (e.g. ``"128k"``, ``"32768"``).
+
+    Returns an ``int`` on success, *fallback* on empty/invalid input.
+    """
+    if not raw:
+        return fallback
+    try:
+        value = int(raw.replace(",", "").replace("k", "000").replace("K", "000"))
+        return value if value > 0 else fallback
+    except ValueError:
+        print(f"Invalid context length: {raw} — keeping previous value.")
+        return fallback
+
+
+def _get_context_length(models_dict, model_name):
+    """Read context_length for *model_name* from a provider's ``models`` dict."""
+    if not isinstance(models_dict, dict) or not model_name:
+        return None
+    info = models_dict.get(model_name)
+    return info.get("context_length") if isinstance(info, dict) else None
+
+
+def _verify_changed_endpoint(
+    old_url,
+    new_url,
+    api_key="",
+    *,
+    api_mode="",
+    request_headers=None,
+):
+    """Re-probe a changed endpoint and return the URL that actually worked."""
+    if old_url.rstrip("/") == new_url.rstrip("/"):
+        return new_url
+    if re.search(r"\{[^}]+\}", new_url):
+        print("\nEndpoint URL contains an unresolved template; skipping verification.")
+        return new_url
+
+    from hermes_cli.models import probe_api_models
+
+    print("\nVerifying updated endpoint...")
+    probe = probe_api_models(
+        api_key,
+        new_url,
+        api_mode=api_mode or None,
+        request_headers=request_headers,
+    )
+    if probe.get("used_fallback") and probe.get("resolved_base_url"):
+        resolved_url = probe["resolved_base_url"]
+        print(
+            f"Endpoint verification worked at {probe['resolved_base_url']}/models, "
+            "not the exact URL entered. Saving the working base URL instead."
+        )
+        return resolved_url
+    if probe.get("models") is not None:
+        print(
+            f"Verified endpoint via {probe.get('probed_url')} "
+            f"({len(probe.get('models') or [])} model(s) visible)"
+        )
+    else:
+        print(
+            f"Warning: could not verify this endpoint via {probe.get('probed_url')}. "
+            "Hermes will still save it."
+        )
+    return new_url
+
+
+def _provider_edit_credentials(normalized, stored_entry):
+    """Resolve a key for the probe without mistaking an expanded reference for plaintext."""
+    from hermes_cli.config import get_env_value
+
+    configured_key_env = str(
+        stored_entry.get("key_env")
+        or stored_entry.get("api_key_env")
+        or stored_entry.get("keyEnv")
+        or stored_entry.get("apiKeyEnv")
+        or normalized.get("key_env")
+        or ""
+    ).strip()
+    raw_api_key = str(
+        stored_entry.get("api_key") or stored_entry.get("apiKey") or ""
+    ).strip()
+    env_ref = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", raw_api_key)
+    if not configured_key_env and env_ref:
+        configured_key_env = env_ref.group(1)
+    existing_api_key = str(normalized.get("api_key") or "").strip()
+    if not existing_api_key and configured_key_env:
+        existing_api_key = get_env_value(configured_key_env) or os.getenv(
+            configured_key_env, ""
+        )
+    return existing_api_key, configured_key_env, bool(raw_api_key and env_ref is None)
+
+
+def _save_edited_provider_key(cfg, schema, ref, url, key):
+    """Use the same provider/endpoint identity and overwrite guard as hermes config set."""
+    from hermes_cli.config_secret_refs import endpoint_api_key_env, provider_name_key_env, store_secret
+
+    # Use the effective URL, including for legacy baseUrl aliases. A template
+    # without a host must not fall back to the global model credential.
+    if schema == "providers":
+        env = provider_name_key_env(str(ref))
+    elif re.search(r"\{[^}]+\}", url):
+        env = provider_name_key_env(cfg[schema][ref]["name"])
+    else:
+        env = endpoint_api_key_env(url)
+    store_secret(env, key, url, own_provider=ref if schema == "providers" else None)
+    entry = cfg[schema][ref]
+    for alias in ("api_key", "apiKey", "api_key_env", "apiKeyEnv", "keyEnv"):
+        entry.pop(alias, None)
+    entry["key_env"] = env
+    return env
+
+
+def _set_edited_context(entry, model, length):
+    """A list is an allowlist, not a mapping of optional model metadata."""
+    from hermes_cli.model_switch import _declared_item_id
+
+    models = entry.get("models")
+    if isinstance(models, str):
+        models = [models]
+    if isinstance(models, list):
+        for i, item in enumerate(models):
+            identifier = _declared_item_id(item) if isinstance(item, dict) else item
+            if isinstance(identifier, str) and identifier.strip() == model:
+                meta = item if isinstance(item, dict) else {"id": model}
+                models[i] = {**meta, "context_length": length}
+                entry["models"] = models
+                return
+        raise ValueError("The model is not in this provider's allowlist.")
+    if not isinstance(models, dict):
+        models = {}
+    meta = models.get(model)
+    if not isinstance(meta, dict):
+        meta = {}
+    models[model] = {**meta, "context_length": length}
+    entry["models"] = models
+
+
+def _editing_active_provider(cfg, entry, provider_key):
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.providers import custom_provider_aliases
+
+    active = cfg.get("model")
+    if not isinstance(active, dict):
+        return False
+    provider = str(active.get("provider") or "").strip().lower()
+    url = entry["base_url"].rstrip("/")
+    if provider == "custom" and not provider_key:
+        if str(active.get("base_url") or "").rstrip("/") != url:
+            return False
+    elif provider not in custom_provider_aliases(entry["name"], provider_key):
+        return False
+
+    # A legacy alias can refer to several rows, each with a different default.
+    default = active.get("default")
+    if provider_key or not default or default == entry.get("model"):
+        return True
+    return not any(
+        other["name"] == entry["name"] and other["base_url"].rstrip("/") == url
+        and other.get("model") == default
+        for other in get_compatible_custom_providers(cfg)
+    )
+
+
+def _update_active_provider(model_cfg, entry, provider_key, old, key_env):
+    from hermes_cli.providers import custom_provider_slug
+
+    name = entry.get("name") or old["name"]
+    if provider_key:
+        model_cfg["provider"] = custom_provider_slug(name, provider_key)
+        model = entry.get("default_model")
+    else:
+        if model_cfg.get("provider") != "custom":
+            model_cfg["provider"] = custom_provider_slug(name)
+        if "base_url" in entry and entry["base_url"] != old["base_url"]:
+            model_cfg["base_url"] = entry["base_url"]
+        if key_env:
+            model_cfg["api_key"] = f"${{{key_env}}}"
+        model = entry.get("model")
+    if model and model != old.get("model") and model_cfg.get("default") == old.get("model"):
+        model_cfg["default"] = model
+
+
+def _prompt_provider_edits(normalized, has_key):
+    from urllib.parse import urlparse
+
+    from hermes_cli.cli_output import line_input
+    from hermes_cli.secret_prompt import masked_secret_prompt
+
+    old_name = normalized["name"]
+    old_base_url = normalized["base_url"]
+    old_model = normalized.get("model", "")
+    old_models = normalized.get("models")
+    print(f"Editing: {old_name}")
+    print("Press Enter to keep current value, or type a new value.\n")
+
+    try:
+        new_name = line_input(f"  Name [{old_name}]: ").strip() or old_name
+        new_base_url = (
+            line_input(f"  Base URL [{old_base_url}]: ").strip() or old_base_url
+        )
+        key_state = "configured" if has_key else "none"
+        entered_api_key = masked_secret_prompt(
+            f"  API key [{key_state}; blank keeps current]: "
+        ).strip()
+        new_model = (
+            line_input(f"  Model [{old_model or 'none'}]: ").strip() or old_model
+        )
+        target_context_length = _get_context_length(old_models, new_model)
+        ctx_display = (
+            str(target_context_length) if target_context_length else "auto-detect"
+        )
+        raw_context = line_input(f"  Context length [{ctx_display}]: ").strip()
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return
+
+    parsed_url = urlparse(new_base_url)
+    unresolved_url_template = bool(re.search(r"\{[^}]+\}", new_base_url))
+    if not unresolved_url_template and (
+        parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc
+    ):
+        print(f"Invalid URL: {new_base_url} (must be a complete http(s) URL)")
+        return
+
+    return new_name, new_base_url, entered_api_key, new_model, _parse_context_length_input(raw_context)
+
+
+def _edit_custom_provider(_config):
+    """Edit one saved provider without serializing the normalized compatibility view."""
+    from hermes_cli.config import load_config, read_raw_config, save_config
+
+    cfg = load_config()
+    print("Edit a custom provider:\n")
+    result = _select_custom_provider(cfg)
+    if result is None:
+        return
+    normalized, schema, ref = result
+    raw_entry = cfg[schema][ref]
+    stored = read_raw_config().get(schema)
+    if schema == "providers":
+        stored_entry = stored.get(ref) if isinstance(stored, dict) else None
+    else:
+        stored_entry = stored[ref] if isinstance(stored, list) and ref < len(stored) else None
+    if not isinstance(stored_entry, dict):
+        print("The selected provider is no longer present in config.yaml. No change.")
+        return
+
+    existing_key, key_env, plaintext = _provider_edit_credentials(normalized, stored_entry)
+    edits = _prompt_provider_edits(normalized, bool(existing_key or key_env))
+    if edits is None:
+        return
+    new_name, new_base_url, entered_key, new_model, context = edits
+    old_name = normalized["name"]
+    old_base_url = normalized["base_url"]
+    old_model = normalized.get("model", "")
+    discover = normalized.get("discover_models", True)
+    if str(discover).lower() not in {"false", "no", "0"}:
+        new_base_url = _verify_changed_endpoint(
+            old_base_url, new_base_url, entered_key or existing_key,
+            api_mode=normalized.get("api_mode", ""),
+            request_headers=normalized.get("extra_headers"),
+        )
+
+    provider_key = str(ref) if schema == "providers" else ""
+    active = _editing_active_provider(cfg, normalized, provider_key)
+
+    def _replace_aliases(aliases, canonical_key, value):
+        for alias in aliases:
+            raw_entry.pop(alias, None)
+        raw_entry[canonical_key] = value
+
+    if new_name != old_name:
+        raw_entry["name"] = new_name
+    if new_base_url != old_base_url:
+        _replace_aliases(
+            ("base_url", "baseUrl", "url", "api"),
+            "api" if schema == "providers" else "base_url",
+            new_base_url,
+        )
+    if new_model != old_model:
+        _replace_aliases(
+            ("model", "default_model", "defaultModel"),
+            "default_model" if schema == "providers" else "model",
+            new_model,
+        )
+
+    saved_key_env = ""
+    try:
+        if new_model and context is not None:
+            _set_edited_context(raw_entry, new_model, context)
+        key = entered_key or (existing_key if plaintext else "")
+        if key:
+            saved_key_env = _save_edited_provider_key(cfg, schema, ref, new_base_url, key)
+    except ValueError as exc:
+        print(f"{exc} No change.")
+        return
+
+    if active:
+        _update_active_provider(cfg["model"], raw_entry, provider_key, normalized, saved_key_env)
+    save_config(cfg)
+    print(f'\nUpdated "{new_name}" in custom providers.')
+
+
 def _build_provider_picker_rows(config: dict, active: str, provider_labels: dict[str, str],
                                 custom_provider_map: dict[str, dict[str, str]]) -> tuple[list[tuple[str, str, list[str]]], int]:
     """Rows for the ``hermes model`` provider picker plus the pre-selected index. Canonical providers
@@ -994,6 +1331,8 @@ def _build_provider_picker_rows(config: dict, active: str, provider_labels: dict
         _add("llamacpp", "Local models (run open models on this machine — no account or API key)", [],
              active == "llamacpp")
     ordered.append(("custom", "Custom endpoint (enter URL manually)", []))
+    if custom_provider_map:
+        ordered.append(("edit-custom", "Edit a saved custom provider", []))
     if isinstance(config.get("custom_providers"), list) and config.get("custom_providers"):
         ordered.append(("remove-custom", "Remove a saved custom provider", []))
     ordered.append(("reasoning", "Reasoning effort for the current model...", []))

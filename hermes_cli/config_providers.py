@@ -333,6 +333,11 @@ def get_compatible_custom_providers(
     if config is None:
         config = load_config()
 
+    return [entry for _, entry in compatible_custom_provider_rows(config)]
+
+
+def compatible_custom_provider_rows(config: dict[str, Any]) -> Iterator[tuple[Optional[int], dict[str, Any]]]:
+    """Yield the compatibility view with original legacy indices (None for keyed providers)."""
     custom_providers = config.get("custom_providers")
     if custom_providers is not None and not isinstance(custom_providers, list):
         # A malformed legacy value (a string written by an old `config set`) used to empty the
@@ -343,16 +348,15 @@ def get_compatible_custom_providers(
             "'providers:' entries are still used. Move provider configs to the 'providers:' section.",
             type(custom_providers).__name__)
         custom_providers = []
-    candidates = [_normalize_custom_provider_entry(e) for e in (custom_providers or [])]
-    candidates += providers_dict_to_custom_providers(config.get("providers"))
+    candidates = [(i, _normalize_custom_provider_entry(e)) for i, e in enumerate(custom_providers or [])]
+    candidates.extend((None, entry) for entry in providers_dict_to_custom_providers(config.get("providers")))
 
     def _norm(entry: dict[str, Any], field: str) -> str:
         return str(entry.get(field, "") or "").strip().lower()
 
-    compatible: list[dict[str, Any]] = []
     seen_provider_keys: set = set()
     seen_name_url_pairs: set = set()
-    for entry in candidates:
+    for legacy_index, entry in candidates:
         if entry is None:
             continue
         provider_key = _norm(entry, "provider_key")
@@ -363,12 +367,11 @@ def get_compatible_custom_providers(
             continue
         if name and base_url and pair in seen_name_url_pairs:
             continue
-        compatible.append(entry)
         if provider_key:
             seen_provider_keys.add(provider_key)
         if name and base_url:
             seen_name_url_pairs.add(pair)
-    return compatible
+        yield legacy_index, entry
 
 
 def _entries_for_route(

@@ -20,7 +20,7 @@ import { clipboardFileDrops } from '../hooks/use-composer-actions'
 
 import { requestComposerAttachImages, requestComposerFilePaste, requestComposerFocus, requestComposerInsert } from './focus'
 import { chipPastedRefs } from './path-refs'
-import { extractClipboardImageBlobs } from './text-utils'
+import { extractClipboardImageBlobs, readClipboardText } from './text-utils'
 
 /** Route clipboard contents to the active composer. True when it carried
  *  something a composer can take (the caller should swallow the event). */
@@ -31,7 +31,7 @@ export function routeClipboardToComposer(clipboard: DataTransfer): boolean {
     return requestComposerFilePaste(files)
   }
 
-  const clipboardText = clipboard.getData('text').trim()
+  const clipboardText = readClipboardText(clipboard).trim()
   const blobs = extractClipboardImageBlobs(clipboard, clipboardText)
   const text = sanitizeComposerInput(clipboardText)
 

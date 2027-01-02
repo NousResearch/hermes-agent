@@ -935,21 +935,21 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const finishAttachment = this.beginAttachment(method, params)
 
     try {
-      let result: T
+      // The refusal carried the owner's current fences: one retry at them, never a loop. A rewind has two: the turn
+      // it stopped and a pick that waited for that turn are two commits, a few milliseconds apart.
+      let retries = prepared.operation === 'rewind' ? 2 : 1
 
-      try {
-        result = await this.sendRouted<T>(wireMethod, prepared, requested, deadline, signal)
-      } catch (error) {
-        if (!this.protocol.retryableFence(prepared, error)) {
-          throw error
-        }
+      const retry = (error: unknown) => {
+        if (retries-- === 0 || !this.protocol.retryableFence(prepared, error)) { throw error }
 
-        // The refusal carried the owner's current fences: one retry at them, never a loop.
         this.protocol.failure(prepared, error)
         this.requireConnectionGeneration(generation)
         prepared = this.protocol.prepare(method, params)
-        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+
+        return super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
       }
+
+      const result = await this.sendRouted<T>(wireMethod, prepared, requested, deadline, signal).catch(retry).catch(retry)
 
       this.requireConnectionGeneration(generation)
 

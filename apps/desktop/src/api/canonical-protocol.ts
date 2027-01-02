@@ -346,6 +346,8 @@ const POLICY_EDIT_METHODS = new Set(['slash.exec', 'config.set', 'session.worksp
 const BRANCH_METHODS = new Set(['session.branch', 'session.branch_stored', 'session.branch_whole'])
 // Value-setting mutations: re-applying one is harmless, so a later acknowledged edit retires it.
 const VALUE_OPERATIONS = new Set(['rename', 'archive', 'model', 'reasoning', 'workspace'])
+// The user's picks: the generation such an edit makes has the transcript of the one before.
+const PICK_OPERATIONS = new Set<unknown>(['model', 'reasoning', 'workspace'])
 // `session.model`: a whole canonical model selection (model / provider / reasoning) plus the owner's
 // token, as the owner asked it (a deferred pick's confirmation): the same request the TUI resends.
 const MUTATION_METHODS = new Set(['session.title', 'session.archive', 'session.compress', 'session.rewind', 'session.model', ...BRANCH_METHODS])
@@ -358,6 +360,8 @@ export class CanonicalDesktopProtocol {
   // earlier edit retires that record while the newer request is still on its way.
   private newestEdits = new Map<string, unknown>()
   private generations = new Map<string, number>()
+  // [owner, generation] of every generation that a pick made.
+  private pickGenerations = new Set<string>()
   private prompts = new Map<string, Record<string, unknown>>()
   // admission_id → generation of a turn the authority recovered as `unknown`
   // (owner died mid-turn). Only these rows may be acknowledged, and only with
@@ -414,12 +418,14 @@ export class CanonicalDesktopProtocol {
     }
   }
 
-  // A fence refusal that named the owner's current fences is retried once at them: re-applying a value pick
-  // (model / reasoning) is harmless, and a refused mutation wrote nothing. A branch retries only on
+  // A fence refusal that named the owner's current fences is retried at them: re-applying a value pick
+  // (model / reasoning) is harmless, and a refused mutation wrote nothing. A branch or a rewind retries only on
   // `revision_conflict` WHEN both fences agree it did not move: the owner's refusal names the same execution
   // generation the request fenced and our cache still holds it, so no `/reset` or `/compress` re-pointed the
   // transcript and the copied prefix still exists; a refused fence naming another generation (or none at all)
-  // means it may not.
+  // means it may not, unless only picks raised it. So an edit or restore outlives the commit of the turn it
+  // stopped, and of a pick that waited for that turn. A typed /undo or /retry derived its target from a snapshot:
+  // a newer fence must not go on that older target.
   // Only while no newer edit of the same kind was made: re-preparing an older one would undo that pick.
   retryableFence(params: Record<string, unknown>, error: unknown): boolean {
     const { reason, revision, execution_generation } = refusalData(error)
@@ -427,15 +433,32 @@ export class CanonicalDesktopProtocol {
 
     if (typeof revision !== 'number') { return false }
 
-    if (params.operation === 'branch') {
+    const explicitRewind = params.operation === 'rewind' && !this.retainsDerivedRewind(params.session_id, params.profile)
+
+    if (params.operation === 'branch' || explicitRewind) {
       const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
       return current && reason === 'revision_conflict' && typeof execution_generation === 'number'
-        && execution_generation === params.expected_generation && this.generations.get(owner) === execution_generation
+        && this.onlyPicksSince(owner, params.expected_generation, execution_generation) && this.generations.get(owner) === execution_generation
     }
 
     return isFenceRefusal(error)
       && this.newestEdits.get(JSON.stringify([owner, params.operation])) === params.request_id
+  }
+
+  // A pick with a `status` waits, asks or was refused: a generation it names is not its own.
+  private rememberPick(type: string, owner: string, payload: Record<string, unknown>): void {
+    if (type === 'session.updated' && PICK_OPERATIONS.has(payload.operation) && payload.status === undefined) {
+      this.pickGenerations.add(JSON.stringify([owner, payload.execution_generation]))
+    }
+  }
+
+  private onlyPicksSince(owner: string, fenced: unknown, current: number): boolean {
+    let generation = current
+
+    while (generation !== fenced && this.pickGenerations.has(JSON.stringify([owner, generation]))) { generation -= 1 }
+
+    return generation === fenced
   }
 
   // An edit of the chat `session_id` names that travels as `session.mutate` at its cached fences.
@@ -806,6 +829,8 @@ export class CanonicalDesktopProtocol {
       if (generation < current) { return }
       this.generations.set(owner, generation)
     }
+
+    this.rememberPick(event.type, owner, payload)
 
     // C20: only a frame that passed the generation fence may retire a live Discard action.
     if (Array.isArray(payload.pending)) {

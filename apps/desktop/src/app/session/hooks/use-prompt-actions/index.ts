@@ -1549,7 +1549,8 @@ export function usePromptActions({
   // pre-compression segment): reload server history, recompute the full edit plan against the
   // refreshed transcript, and retry the real edit once. Do NOT plain-resubmit without a truncation
   // address — that drops rewind semantics and silently appends the edit as a new turn (#82462).
-  // Returns 'done' once the retry was sent, or declined and rolled back; otherwise the error to
+  // Returns 'done' once the retry was sent, or declined and rolled back, 'refused' when its target could
+  // not be identified (the editor reopens with the typed text); otherwise the error to
   // surface and whether that submit carried the deep confirm.
   const retryStaleEdit = useCallback(
     async (
@@ -1557,7 +1558,7 @@ export function usePromptActions({
       edited: AppendMessage,
       plan: EditPlan & { confirmDeepTruncate: boolean },
       messages: ChatMessage[]
-    ): Promise<'done' | { surfaced?: unknown; surfacedConfirmed?: boolean; unavailable: boolean }> => {
+    ): Promise<'done' | 'refused' | { surfaced?: unknown; surfacedConfirmed?: boolean; unavailable: boolean }> => {
       let surfacedConfirmed: boolean | undefined
 
       try {
@@ -1608,7 +1609,7 @@ export function usePromptActions({
             rollBackEdit(sessionId, storedId ? undefined : messages, activeSessionIdRef.current === sessionId)
           }
 
-          return 'done'
+          return planned ? 'refused' : 'done'
         }
 
         const { messages: target, plan: retryPlan } = planned
@@ -1734,8 +1735,8 @@ export function usePromptActions({
         if (!plan.isFailedTurn && !unavailable && isStaleTargetError(err)) {
           const retried = await retryStaleEdit(sessionId, edited, plan, messages)
 
-          if (retried === 'done') {
-            return
+          if (typeof retried === 'string') {
+            return retried === 'refused' ? false : undefined
           }
 
           unavailable = retried.unavailable
@@ -1759,6 +1760,9 @@ export function usePromptActions({
           // refresh the transcript differs, so the re-run asks once more.
           return await runEditRef.current(edited, planning)
         }
+
+        // The original message is back on screen: reopen its editor with the typed text.
+        return false
       }
     },
     [

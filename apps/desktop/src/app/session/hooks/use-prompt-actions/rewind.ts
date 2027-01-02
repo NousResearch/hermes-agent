@@ -1205,8 +1205,8 @@ export async function planBoundRestore(
 // Edit (revert + resubmit with new text)
 // ---------------------------------------------------------------------------
 
-/** What an edit handler reports back: `false` when it was refused before anything was sent or changed,
- *  so the editor reopens with the typed text. */
+/** What an edit handler reports back: `false` when it was refused or failed and the original message is
+ *  back on screen, so the editor reopens with the typed text. */
 export type EditOutcome = false | void
 
 export interface EditPlan {

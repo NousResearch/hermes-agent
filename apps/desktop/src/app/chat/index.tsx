@@ -469,7 +469,7 @@ export function ChatRuntimeBoundary({
     ]
   )
 
-  // assistant-ui closes the inline editor as it sends. An edit refused before anything changed reopens
+  // assistant-ui closes the inline editor as it sends. An edit that was refused or failed reopens
   // it with the typed text, unless the reader left the chat or already opened that editor again.
   async function submitEdit(message: AppendMessage): Promise<void> {
     const promptAt = (matches: (row: ThreadMessage) => boolean) =>

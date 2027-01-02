@@ -107,8 +107,18 @@ export const captureBusyControl = (): BusyControl => {
 }
 
 export function useSubmission(opts: UseSubmissionOptions) {
-  const { appendMessage, composerActions, composerRefs, composerState, gw, setLastUserMsg, slashRef, submitRef, sys } =
-    opts
+  const {
+    appendMessage,
+    composerActions,
+    composerRefs,
+    composerState,
+    gw,
+    refreshSession,
+    setLastUserMsg,
+    slashRef,
+    submitRef,
+    sys
+  } = opts
 
   const lastEmptyAt = useRef(0)
   const typingIdleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -604,7 +614,10 @@ export function useSubmission(opts: UseSubmissionOptions) {
           // advances the owner's FIFO in that case, rather than stopping automation.
           const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
+          return turnController.interruptTurn(
+            { appendMessage, gw, refreshSession, sid: live.sid, sys },
+            { keepBusy: hasQueued, userStop }
+          )
         }
 
         if (doubleTap && live.sid && composerRefs.queueRef.current.length) {
@@ -638,7 +651,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       dispatchSubmission(full)
     },
-    [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
+    [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, refreshSession, sys]
   )
 
   submitRef.current = submit
@@ -673,6 +686,7 @@ export interface UseSubmissionOptions {
   composerRefs: ComposerRefs
   composerState: ComposerState
   gw: GatewayClient
+  refreshSession?: (sid: string) => void
   setLastUserMsg: (value: string) => void
   slashRef: MutableRefObject<SlashHandler>
   submitRef: MutableRefObject<(value: string) => void>

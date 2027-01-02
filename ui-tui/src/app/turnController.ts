@@ -171,6 +171,7 @@ export const lateInterruptedReply = (
 export interface InterruptDeps {
   appendMessage: (msg: Msg) => void
   gw: { isCanonical?: boolean; request: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T> }
+  refreshSession?: (sid: string) => void
   sid: string
   sys: (text: string) => void
 }
@@ -367,11 +368,11 @@ class TurnController {
     this.endReasoningPhase()
     this.activeTools = []
     this.streamTimer = clear(this.streamTimer)
-    this.bufRef = ''
 
-    // `keepTurnArchive`: the turn-over signal arrived before the final; the sealed segments
-    // and finished tool rows wait for `recordMessageComplete` to archive them.
+    // `keepTurnArchive`: the turn-over signal arrived before the final; the sealed segments,
+    // finished tool rows and streamed tail wait for `recordMessageComplete` to archive them.
     if (!opts.keepTurnArchive) {
+      this.bufRef = ''
       this.pendingSegmentTools = []
       this.segmentMessages = []
     }
@@ -388,12 +389,33 @@ class TurnController {
     resetFlowOverlays()
   }
 
+  // Canonical `session.interrupt` reported a non-running handle for the turn
+  // the UI still considers busy (missed `message.complete`, clogged WS queue,
+  // or settlement racing the interrupt). Drop the live busy/reasoning latches
+  // without marking the turn interrupted, keep the turn archive parked in case
+  // the final still arrives, and trigger a session snapshot refresh when wired.
+  private reconcileSettledTurn(sid: string, refreshSession?: (sid: string) => void) {
+    this.clearStatusTimer()
+    this.reasoningTimer = clear(this.reasoningTimer)
+    this.idle({ keepTurnArchive: true })
+    patchUiState(state => ({
+      ...state,
+      ...(state.info ? { info: { ...state.info, running: false } } : {}),
+      status: 'ready'
+    }))
+    this.flushPendingNotice()
+    refreshSession?.(sid)
+  }
+
   // `keepBusy` holds the session busy after interrupting so a queued message
   // drains on the gateway's real settle edge (message.complete, suppressed
   // while `interrupted`) instead of racing the still-unwinding turn — the race
   // duplicated the user bubble, leaked a "queued: …" note, and surfaced the
   // cancelled turn's "[interrupted]" reply.
-  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean; userStop?: boolean } = {}) {
+  async interruptTurn(
+    { appendMessage, gw, refreshSession, sid, sys }: InterruptDeps,
+    opts: { keepBusy?: boolean; userStop?: boolean } = {}
+  ) {
     if (gw.isCanonical) {
       const destination = captureDestination()
       const info = getUiState().info
@@ -406,17 +428,14 @@ class TurnController {
           current.info?.execution_generation === info?.execution_generation
       }
 
+      let response: SessionInterruptResponse
+
       try {
-        const response = await gw.request<SessionInterruptResponse>('session.interrupt', {
+        response = await gw.request<SessionInterruptResponse>('session.interrupt', {
           session_id: sid, execution_generation: info?.execution_generation,
           // Ink stops the goal, not the FIFO. Older owners reject even an explicit false.
           ...(opts.userStop && typeof info?.queue_held === 'boolean' ? { hold_queue: false } : {})
         })
-
-        // An already-settled handle is a successful no-op, not a cancelled turn.
-        if (response.execution_state !== 'running' || response.execution_generation !== info?.execution_generation) {
-          return
-        }
       } catch (error) {
         if (isActiveTurn()) {
           sys(t('canonical.submit.interruptFailed', rpcErrorMessage(error)))
@@ -425,8 +444,19 @@ class TurnController {
         return
       }
 
-      // Completion or navigation may win the RPC race; never cancel its successor.
-      if (!isActiveTurn()) {
+      // Completion, idle snapshot, or navigation may win the RPC race; never
+      // cancel or reconcile a different session, epoch, or generation.
+      if (!isActiveTurn() || response?.execution_generation !== info?.execution_generation) {
+        return
+      }
+
+      // An already-settled handle is not a cancelled turn: reconcile stuck
+      // local busy/reasoning state to idle instead of leaving the UI wedged.
+      if (response?.execution_state !== 'running') {
+        if (typeof response?.execution_state === 'string') {
+          this.reconcileSettledTurn(sid, refreshSession)
+        }
+
         return
       }
     } else {
@@ -1186,9 +1216,11 @@ class TurnController {
     patchUiState({ busy: true })
     // A turn whose final never came (owner died between settle and publish) must not leak its
     // parked archive into this one.
+    this.streamTimer = clear(this.streamTimer)
+    this.bufRef = ''
     this.segmentMessages = []
     this.pendingSegmentTools = []
-    patchTurnState({ activity: [], outcome: '', streamPendingTools: [], streamSegments: [], subagents: [], toolTokens: 0, tools: [], turnTrail: [] })
+    patchTurnState({ activity: [], outcome: '', streamPendingTools: [], streamSegments: [], streaming: '', subagents: [], toolTokens: 0, tools: [], turnTrail: [] })
   }
 
   upsertSubagent(

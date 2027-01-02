@@ -145,6 +145,14 @@ export function shouldOpenRewindOnDoubleEsc(opts: {
   return opts.canonical && opts.hasSession && !opts.busy && !opts.hasDraft && !opts.blocked
 }
 
+const interruptDeps = (actions: InputHandlerContext['actions'], gw: GatewayServices['gw'], sid: string) => ({
+  appendMessage: actions.appendMessage,
+  gw,
+  refreshSession: actions.refreshSession,
+  sid,
+  sys: actions.sys
+})
+
 /** The second Esc of a double-Esc: interrupt a busy turn or discard a draft. True when it acted. */
 function runDoubleEsc(o: {
   actions: InputHandlerContext['actions']
@@ -162,10 +170,7 @@ function runDoubleEsc(o: {
   // swallow discarding an unsent draft. The interrupt does NOT — an approval/clarify overlay owns
   // Esc/Ctrl+C until answered, so it only fires with no overlay up.
   if (escAction === 'interrupt' && live.sid && !isBlocked) {
-    void turnController.interruptTurn(
-      { appendMessage: actions.appendMessage, gw, sid: live.sid, sys: actions.sys },
-      { userStop: true }
-    )
+    void turnController.interruptTurn(interruptDeps(actions, gw, live.sid), { userStop: true })
 
     return true
   }
@@ -570,12 +575,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
         return
       }
 
-      return turnController.interruptTurn({
-        appendMessage: actions.appendMessage,
-        gw: gateway.gw,
-        sid,
-        sys: actions.sys
-      })
+      return turnController.interruptTurn(interruptDeps(actions, gateway.gw, sid))
     }
 
     if (hasSensitivePrompt(overlay)) {
@@ -996,12 +996,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
 
       if (ctrlC === 'interrupt' && live.sid) {
-        return turnController.interruptTurn({
-          appendMessage: actions.appendMessage,
-          gw: gateway.gw,
-          sid: live.sid,
-          sys: actions.sys
-        }, { userStop: true })
+        return turnController.interruptTurn(interruptDeps(actions, gateway.gw, live.sid), { userStop: true })
       }
 
       // An armed edit whose text was erased: this press cancels it and never exits.

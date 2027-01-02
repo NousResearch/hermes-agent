@@ -158,6 +158,7 @@ export const opsCommands: SlashCommand[] = [
         void turnController.interruptTurn({
           appendMessage: msg => ctx.transcript.setHistoryItems(prev => appendTranscriptMessage(prev, msg)),
           gw: ctx.gateway.gw,
+          refreshSession: ctx.session.resumeById,
           sid: ctx.sid,
           sys: ctx.transcript.sys
         }, { userStop: true })

@@ -575,7 +575,7 @@ class ToolRegistry:
         self._plugin_override_policy: dict[tuple[Optional[str], str], _PluginOverridePolicy] = {}
         self._plugin_module_scopes: dict[str, set[Optional[str]]] = {}
         self._toolset_aliases: dict[str, str] = {}
-        self._warned_input_schema_aliases: set[str] = set()
+        self._warned_input_schema_aliases: set[tuple[Optional[str], str]] = set()
         # MCP refresh mutates while other threads read: serialize writes, snapshot reads.
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
@@ -841,17 +841,6 @@ class ToolRegistry:
             scope = self._plugin_scope_of(owner)
         scope = normalize_scope(scope)
         with self._lock:
-            if aliased_input_schema and name not in self._warned_input_schema_aliases:
-                self._warned_input_schema_aliases.add(name)
-                logger.warning(
-                    "Tool %r declares its JSON Schema under 'input_schema'; the tool "
-                    "registry and OpenAI tool format read it from 'parameters'. "
-                    "Aliasing it automatically, but rename the key to 'parameters' in "
-                    "the tool's schema — otherwise a tool that gets this wrong is "
-                    "exposed to the model with no parameters and called with no "
-                    "arguments, silently.",
-                    name,
-                )
             target = self._slot(scope, create=True)
             existing = self._lookup(name, scope)
             plugin_override_denied = (
@@ -890,6 +879,18 @@ class ToolRegistry:
                         "replacement is intentional, or deregister the existing tool first.",
                         name, toolset, existing.toolset)
                     return
+            warning_key = (scope, name)
+            if aliased_input_schema and warning_key not in self._warned_input_schema_aliases:
+                self._warned_input_schema_aliases.add(warning_key)
+                logger.warning(
+                    "Tool %r declares its JSON Schema under 'input_schema'; the tool "
+                    "registry and OpenAI tool format read it from 'parameters'. "
+                    "Aliasing it automatically, but rename the key to 'parameters' in "
+                    "the tool's schema — otherwise a tool that gets this wrong is "
+                    "exposed to the model with no parameters and called with no "
+                    "arguments, silently.",
+                    name,
+                )
             target[name] = ToolEntry(
                 name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
                 requires_env=requires_env or [], is_async=is_async,

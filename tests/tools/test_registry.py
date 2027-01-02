@@ -718,6 +718,107 @@ class TestInputSchemaAlias:
         ]
         assert len(warnings) == 1
 
+    def test_rejected_registration_does_not_consume_warning(self, caplog):
+        reg = ToolRegistry()
+        reg.register(
+            name="legacy",
+            toolset="s1",
+            schema=_make_schema("legacy"),
+            handler=_dummy_handler,
+        )
+        aliased_schema = {
+            "name": "legacy",
+            "description": "declares input_schema like an Anthropic tool spec",
+            "input_schema": {
+                "type": "object",
+                "properties": {"x": {"type": "string"}},
+            },
+        }
+
+        with caplog.at_level(logging.WARNING, logger="tools.registry"):
+            # Rejected cross-toolset shadow: must not install or consume the warning.
+            reg.register(
+                name="legacy",
+                toolset="s2",
+                schema=aliased_schema,
+                handler=_dummy_handler,
+            )
+            rejected_warnings = [
+                record for record in caplog.records
+                if record.levelno == logging.WARNING and "input_schema" in record.getMessage()
+            ]
+            assert rejected_warnings == []
+            assert reg.get_entry("legacy").toolset == "s1"
+
+            # Subsequent accepted registration of the same name must emit the warning once.
+            reg.register(
+                name="legacy",
+                toolset="s2",
+                schema=aliased_schema,
+                handler=_dummy_handler,
+                override=True,
+            )
+            reg.register(
+                name="legacy",
+                toolset="s2",
+                schema=aliased_schema,
+                handler=_dummy_handler,
+            )
+
+        accepted_warnings = [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING
+            and "legacy" in record.getMessage()
+            and "input_schema" in record.getMessage()
+        ]
+        assert len(accepted_warnings) == 1
+        assert reg.get_entry("legacy").toolset == "s2"
+        assert reg.get_definitions({"legacy"})[0]["function"]["parameters"]["properties"] == {
+            "x": {"type": "string"}
+        }
+
+    def test_warning_deduplication_is_scoped_per_profile(self, caplog):
+        reg = ToolRegistry()
+        schema = {
+            "name": "legacy",
+            "description": "declares input_schema like an Anthropic tool spec",
+            "input_schema": {
+                "type": "object",
+                "properties": {"x": {"type": "string"}},
+            },
+        }
+
+        with caplog.at_level(logging.WARNING, logger="tools.registry"):
+            reg.register(
+                name="legacy",
+                toolset="s1",
+                schema=schema,
+                handler=_dummy_handler,
+                scope="profile-a",
+            )
+            reg.register(
+                name="legacy",
+                toolset="s1",
+                schema=schema,
+                handler=_dummy_handler,
+                scope="profile-a",
+            )
+            reg.register(
+                name="legacy",
+                toolset="s1",
+                schema=schema,
+                handler=_dummy_handler,
+                scope="profile-b",
+            )
+
+        warnings = [
+            record for record in caplog.records
+            if record.levelno == logging.WARNING
+            and "legacy" in record.getMessage()
+            and "input_schema" in record.getMessage()
+        ]
+        assert len(warnings) == 2
+
     def test_parameters_wins_over_stray_input_schema(self, caplog):
         reg = ToolRegistry()
         schema = {
@@ -755,9 +856,21 @@ class TestInputSchemaAlias:
         assert "input_schema" in schema
         assert "parameters" not in schema
 
-    def test_assembled_model_tool_preserves_aliased_parameters(self):
+    def test_assembled_model_tool_preserves_aliased_parameters(self, monkeypatch):
         from model_tools import _clear_tool_defs_cache, get_tool_definitions
+        from tools import schemas as tool_schemas
         from tools.registry import registry
+
+        monkeypatch.setattr(
+            registry,
+            "_warned_input_schema_aliases",
+            set(registry._warned_input_schema_aliases),
+        )
+        monkeypatch.setattr(
+            tool_schemas,
+            "_last_resolved_tool_names",
+            list(tool_schemas._last_resolved_tool_names),
+        )
 
         name = "test_input_schema_alias_assembled"
         toolset = "test-input-schema-alias"

@@ -4,14 +4,15 @@ A plugin's ``dashboard/plugin_api.py`` is imported once and its router mounted u
 ``/api/plugins/<name>/``; the module (and the sibling modules it loads itself) then stay in
 ``sys.modules``, so an updated plugin kept serving its old routes until the server restarted.
 
-Every mount records the :func:`hermes_cli.plugins_revision.source_digest` of the plugin's dashboard
-directory. After a plugin change (:func:`hermes_cli.plugins_activation.load_and_go_live`, which every
-update surface reaches) :func:`remount_updated_plugin_apis` compares each mounted plugin's directory
-with its record and remounts only those that changed, so an untouched plugin keeps its routes and its
-module state. The decision is the launch profile's and goes through ``_mount_one_plugin_api``, so the
-trust gates are the ones a first mount passes; a plugin they now refuse, or whose new code does not
-import, keeps its previous routes and modules. The new routes replace the old ones in one slice
-assignment, at the old ones' position.
+Every mount records the :func:`hermes_cli.plugins_revision.dashboard_api_revision` of the plugin: its
+dashboard directory and the plugin around it, whose modules the API may share. After a plugin change
+(:func:`hermes_cli.plugins_activation.load_and_go_live`, which every update surface reaches)
+:func:`remount_updated_plugin_apis` compares each mounted plugin's code with its record and remounts
+only those that changed, so an untouched plugin keeps its routes and its module state. The decision
+is the launch profile's and goes through ``_mount_one_plugin_api``, so the trust gates are the ones a
+first mount passes; a plugin they now refuse, or whose new code does not import, keeps its previous
+routes and modules. The new routes replace the old ones in one slice assignment, at the old ones'
+position.
 
 ``plugins.isolation: host``: the route here only forwards; the recorded revision rides along with each
 forwarded request and the plugin host re-imports the API when it differs from the one it loaded. A
@@ -28,18 +29,18 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_cli.plugins_revision import source_digest
+from hermes_cli.plugins_revision import dashboard_api_revision
 
 _log = logging.getLogger(__name__)
 
 _MODULE_PREFIX = "hermes_dashboard_plugin_"
-# plugin name -> source digest of its dashboard directory when its API was last mounted.
+# plugin name -> revision of the code behind its API when that was last mounted.
 _mounted_revisions: dict[str, str] = {}
 
 
 def note_api_mounted(name: str, dashboard_dir: Any) -> None:
     """Record the code revision plugin ``name``'s API was just mounted from."""
-    _mounted_revisions[name] = source_digest(dashboard_dir)
+    _mounted_revisions[name] = dashboard_api_revision(dashboard_dir)
 
 
 def mounted_api_revision(name: str) -> str:
@@ -49,11 +50,12 @@ def mounted_api_revision(name: str) -> str:
 
 def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
     """``sys.modules`` names holding plugin ``name``'s dashboard API: its own module, and every
-    ``hermes_dashboard_plugin_<name>_*`` module loaded from a file inside its dashboard directory (the
-    siblings a ``plugin_api.py`` loads by path). The file check keeps a plugin called ``<name>_x`` out."""
+    ``hermes_dashboard_plugin_<name>_*`` module loaded from a file of the plugin (what a ``plugin_api.py``
+    loads by path, from its dashboard directory, which may be a link, or from the plugin around it). The file
+    check keeps a plugin called ``<name>_x`` out."""
     own = f"{_MODULE_PREFIX}{name}"
     try:
-        base = Path(str(dashboard_dir)).resolve()
+        bases = [Path(str(dashboard_dir)).resolve(), Path(str(dashboard_dir)).parent.resolve()]
     except (OSError, RuntimeError):
         return [own] if own in sys.modules else []
     names = []
@@ -62,7 +64,7 @@ def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
             continue
         origin = getattr(module, "__file__", None)
         try:
-            inside = bool(origin) and Path(str(origin)).resolve().is_relative_to(base)
+            inside = bool(origin) and any(Path(str(origin)).resolve().is_relative_to(base) for base in bases)
         except (OSError, RuntimeError, ValueError):
             inside = False
         if inside or module_name == own:
@@ -121,7 +123,7 @@ def _hosted_update_loads(plugin: dict, *, promote: bool = False) -> bool:
     name, dashboard_dir = plugin["name"], str(plugin["_dir"])
     try:
         plugin_isolation.requested_plugin_host().asgi_load(
-            name, dashboard_dir, str(plugin["_api_file"]), source_digest(dashboard_dir),
+            name, dashboard_dir, str(plugin["_api_file"]), dashboard_api_revision(dashboard_dir),
             timeout=_HOSTED_LOAD_TIMEOUT_SECS, **({"promote": True} if promote else {}))
     except Exception:  # health: allow BLE001 -- the host runs third-party code; any failure keeps the old version
         _log.warning("Plugin %s: its plugin host could not load the updated API", name, exc_info=True)
@@ -151,7 +153,7 @@ def _remount_one(app: Any, plugin: dict, enabled_set: set, disabled_set: set) ->
 
 
 def remount_updated_plugin_apis() -> dict[str, list[str]]:
-    """Remount every mounted dashboard plugin API whose directory changed since its mount.
+    """Remount every mounted dashboard plugin API whose plugin's code changed since its mount.
 
     ``{"remounted": [names], "failed": [names]}``; ``failed`` keep serving their previous version
     (the new code did not import or has no router). A plugin the gates refuse now is left alone. Never raises. A no-op in a process that
@@ -170,7 +172,7 @@ def remount_updated_plugin_apis() -> dict[str, list[str]]:
                 recorded = _mounted_revisions.get(name)
                 if (recorded is None or not plugin.get("_api_file")
                         or not dashboard._plugin_api_mounted(app, name)
-                        or source_digest(plugin["_dir"]) == recorded
+                        or dashboard_api_revision(plugin["_dir"]) == recorded
                         # Refused now (disabled since its mount): the runtime gate already answers for it.
                         or dashboard._plugin_api_mount_skip_reason(plugin, enabled_set, disabled_set)):
                     continue

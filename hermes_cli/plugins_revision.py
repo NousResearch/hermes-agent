@@ -57,6 +57,14 @@ def source_digest(root: Any) -> str:
     return digest.hexdigest()[:16]
 
 
+def dashboard_api_revision(dashboard_dir: Any) -> str:
+    """Revision of the code behind a plugin's dashboard API: its ``dashboard/`` directory and the plugin around
+    it, whose modules the API may share. ``dashboard/`` is read on its own as well, because it may be a link,
+    which the digest of the plugin does not follow. Blocking: reads the files."""
+    dashboard = Path(str(dashboard_dir))
+    return f"{source_digest(dashboard)}:{source_digest(dashboard.parent)}"
+
+
 def plugin_revision(loaded: Any) -> str:
     """``<manifest version>:<source digest>`` of one ``LoadedPlugin``, "" for None.
 

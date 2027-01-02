@@ -253,8 +253,8 @@ def _take_api_modules(params: dict) -> dict:
 
 
 def _on_disk(params: dict, revision: str) -> bool:
-    from hermes_cli.plugins_revision import source_digest
-    return source_digest(params["dashboard_dir"]) == revision
+    from hermes_cli.plugins_revision import dashboard_api_revision
+    return dashboard_api_revision(params["dashboard_dir"]) == revision
 
 
 class HostRuntime:

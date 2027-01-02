@@ -68,6 +68,29 @@ async def devices():
     return {"devices": []}
 '''
 
+# A backend that shares code with the plugin's tools: the module sits next to dashboard/, and is kept under a
+# name of its own so that only the first import runs it.
+_SHARING_API = '''
+import importlib.util
+import sys
+from pathlib import Path
+
+from fastapi import APIRouter
+
+_NAME = f"{__name__}_core"
+if _NAME not in sys.modules:
+    spec = importlib.util.spec_from_file_location(_NAME, Path(__file__).resolve().parents[1] / "core.py")
+    sys.modules[_NAME] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sys.modules[_NAME])
+core = sys.modules[_NAME]
+router = APIRouter()
+
+
+@router.get("/push/version")
+async def version():
+    return {"version": core.VERSION}
+'''
+
 _STEADY_API = '''
 from fastapi import APIRouter
 
@@ -100,6 +123,19 @@ def _write_plugin(home: Path, name: str, files: dict) -> Path:
 def _write_connector(home: Path, version: str, extra: str = "") -> Path:
     return _write_plugin(home, "connector", {
         "plugin_api.py": _PLUGIN_API, "push_api.py": _PUSH_API.format(version=version, extra=extra)})
+
+
+def _write_core(home: Path, body: str) -> None:
+    """Rewrite only the connector's shared module, as an update that leaves ``dashboard/`` alone does."""
+    plugin = home / "plugins" / "connector"
+    (plugin / "core.py").write_text(body, encoding="utf-8")
+    shutil.rmtree(plugin / "__pycache__", ignore_errors=True)
+
+
+def _write_sharing_connector(home: Path, version: str) -> Path:
+    plugin = _write_plugin(home, "connector", {"plugin_api.py": _SHARING_API})
+    _write_core(home, f"VERSION = {version!r}\n")
+    return plugin
 
 
 def _enable(*names: str, disabled: tuple = ()) -> None:
@@ -259,6 +295,43 @@ def test_an_update_that_does_not_import_keeps_the_previous_version_serving(backe
         {"gateway_reloaded": True, "activation": activation})
 
 
+def test_an_update_reloads_the_modules_the_api_shares_with_its_plugin(backend):
+    client, home = backend
+    activate = lambda: client.post(ACTIVATE, json={"name": "connector", "home": str(home)})
+    _write_sharing_connector(home, "shared v1")
+    activate()
+    assert client.get("/api/plugins/connector/push/version").json() == {"version": "shared v1"}
+
+    _write_sharing_connector(home, "shared v2")
+    api = home / "plugins" / "connector" / "dashboard" / "plugin_api.py"
+    api.write_text(api.read_text(encoding="utf-8") + "# changed too\n", encoding="utf-8")
+    activate()
+    assert client.get("/api/plugins/connector/push/version").json() == {"version": "shared v2"}
+
+
+def test_an_update_outside_the_dashboard_folder_serves_its_new_code(backend):
+    """A backend that shares a module with the plugin's tools is updated by a change to that module alone."""
+    client, home = backend
+    activate = lambda: client.post(ACTIVATE, json={"name": "connector", "home": str(home)}).json()["activation"]
+    version = lambda: client.get("/api/plugins/connector/push/version").json()
+    _write_sharing_connector(home, "shared v1")
+    activate()
+    assert version() == {"version": "shared v1"}
+    shared = sys.modules["hermes_dashboard_plugin_connector_core"]
+
+    _write_core(home, "VERSION = 'shared v2'\n")
+    assert activate()["live_now"]["dashboard_apis"] == ["connector"]
+    assert version() == {"version": "shared v2"}
+    assert sys.modules["hermes_dashboard_plugin_connector_core"] is not shared
+    assert client.get("/api/plugins/steady/count").json() == {"calls": 2}  # the other plugin kept its state
+
+    updated = sys.modules["hermes_dashboard_plugin_connector_core"]
+    _write_core(home, "raise RuntimeError('broken update')\n")
+    assert activate()["dashboard_api_failed"] == ["connector"]
+    assert version() == {"version": "shared v2"}
+    assert sys.modules["hermes_dashboard_plugin_connector_core"] is updated
+
+
 def test_an_updated_plugin_that_is_now_disabled_is_not_imported_again(backend):
     client, home = backend
     module = sys.modules["hermes_dashboard_plugin_connector"]
@@ -294,7 +367,7 @@ def test_the_plugin_host_reloads_a_hosted_api_when_its_revision_changes(tmp_path
     """``plugins.isolation: host``: the dashboard sends the mounted revision with each request, and
     the host re-imports the API (siblings included) when it differs from the one it loaded."""
     from hermes_cli.plugin_host_child import HostRuntime
-    from hermes_cli.plugins_revision import source_digest
+    from hermes_cli.plugins_revision import dashboard_api_revision
 
     dashboard = _write_connector(tmp_path, "v1") / "dashboard"
     runtime = HostRuntime.__new__(HostRuntime)
@@ -305,19 +378,19 @@ def test_the_plugin_host_reloads_a_hosted_api_when_its_revision_changes(tmp_path
         return sorted(getattr(r, "path", "") for r in app.router.routes if "/push/" in getattr(r, "path", ""))
 
     try:
-        first = runtime._asgi_app({**params, "revision": source_digest(dashboard)})
-        assert runtime._asgi_app({**params, "revision": source_digest(dashboard)}) is first
+        first = runtime._asgi_app({**params, "revision": dashboard_api_revision(dashboard)})
+        assert runtime._asgi_app({**params, "revision": dashboard_api_revision(dashboard)}) is first
         assert paths(first) == ["/push/version"]
 
         _write_connector(tmp_path, "v2", _NEW_ROUTE)
-        second = runtime._asgi_app({**params, "revision": source_digest(dashboard)})
+        second = runtime._asgi_app({**params, "revision": dashboard_api_revision(dashboard)})
         assert second is not first and paths(second) == ["/push/devices", "/push/version"]
 
         # A caller that sends no revision (an older dashboard) keeps the app already loaded.
         assert runtime._asgi_app(params) is second
 
         _write_connector(tmp_path, "v3", "\nraise RuntimeError('broken update')\n")
-        assert runtime._asgi_app({**params, "revision": source_digest(dashboard)}) is second
+        assert runtime._asgi_app({**params, "revision": dashboard_api_revision(dashboard)}) is second
     finally:
         for name in [n for n in sys.modules if n.startswith("hermes_dashboard_plugin_hosted-connector")]:
             sys.modules.pop(name, None)
@@ -382,6 +455,27 @@ def test_a_secondary_profiles_updated_copy_is_served_by_its_next_request(daemon,
         _write_connector(daemon.beta, "v3", "\nraise RuntimeError('broken update')\n")
         assert version().json() == {"version": "v2"}
         assert "hermes_dashboard_plugin_connector" not in sys.modules
+    finally:
+        _shutdown_hosts()
+
+
+@pytest.mark.platforms("posix")  # the host is a real child process
+@pytest.mark.parametrize("profile", ["launch", "beta"])
+def test_a_hosted_update_outside_the_dashboard_folder_is_served(daemon, monkeypatch, profile):
+    """Both routes to a plugin host: the launch profile's mount, and the forwarder of a secondary profile."""
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    monkeypatch.setattr(web_server_plugin_remount, "_mounted_revisions", {})
+    home = getattr(daemon, profile)
+    _write_sharing_connector(home, "shared v1")
+    consent_gate._plugins(daemon.launch, isolation="host")
+    consent_gate._plugins(home, enabled=["connector"], isolation="host")
+    headers = lambda: daemon.owner if profile == "launch" else daemon.beta_ticket()
+    version = lambda: daemon.client.get(_VERSION, headers=headers()).json()
+    try:
+        assert version() == {"version": "shared v1"}
+        _write_core(home, "VERSION = 'shared v2'\n")
+        web_server_plugin_remount.remount_updated_plugin_apis()
+        assert version() == {"version": "shared v2"}
     finally:
         _shutdown_hosts()
 
@@ -567,3 +661,23 @@ def test_revision_tracks_file_and_directory_links_but_not_their_contents(tmp_pat
     assert source_digest(alias) == source_digest(plugin)
     (plugin / "api.py").write_text("x = 2\n", encoding="utf-8")
     assert source_digest(alias) == source_digest(plugin) != linked
+
+
+def test_dashboard_revision_covers_the_plugin_and_a_linked_dashboard_folder(tmp_path):
+    """A developer may link ``dashboard/`` to a build or a checkout: the API runs from there, so an edit there
+    is an update, and so is one to the plugin that holds the link."""
+    from hermes_cli.plugins_revision import dashboard_api_revision
+
+    plugin, checkout = tmp_path / "plugin", tmp_path / "checkout"
+    plugin.mkdir()
+    checkout.mkdir()
+    (plugin / "core.py").write_text("x = 1\n", encoding="utf-8")
+    (checkout / "plugin_api.py").write_text("x = 1\n", encoding="utf-8")
+    (plugin / "dashboard").symlink_to(checkout, target_is_directory=True)
+    first = dashboard_api_revision(plugin / "dashboard")
+    assert dashboard_api_revision(plugin / "dashboard") == first
+
+    (checkout / "plugin_api.py").write_text("x = 2\n", encoding="utf-8")
+    second = dashboard_api_revision(plugin / "dashboard")
+    (plugin / "core.py").write_text("x = 2\n", encoding="utf-8")
+    assert len({first, second, dashboard_api_revision(plugin / "dashboard")}) == 3

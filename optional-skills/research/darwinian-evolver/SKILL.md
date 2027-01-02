@@ -94,7 +94,7 @@ LLM call goes through OpenRouter so any provider works.
 
 ```bash
 # From wherever the skill is installed:
-SKILL_DIR=~/.hermes/skills/research/darwinian-evolver
+SKILL_DIR="${HERMES_SKILL_DIR}"
 DE_DIR=~/.hermes/cache/darwinian-evolver/darwinian_evolver
 
 cd "$DE_DIR" && \

@@ -155,6 +155,19 @@ def _is_volatile_mount_spec(spec: str) -> bool:
         return False
 
 
+def _resolve_bind_source(spec: str) -> str:
+    """*spec* with a POSIX bind source's symlinks resolved, so two spellings of one host directory
+    hash alike (the per-task ``/root`` bind is built from ``get_hermes_home()``, which keeps the
+    caller's spelling). Flags, named volumes and drive-letter sources are returned unchanged."""
+    parsed = _split_volume_spec(spec) if spec not in ("-v", "--mount") else None
+    if parsed is None:
+        return spec
+    source = parsed[0]
+    if not source.startswith(("/", "~")) or not spec.startswith(source):
+        return spec
+    return os.path.realpath(os.path.expanduser(source)) + spec[len(source):]
+
+
 def _reuse_environment_fingerprint(*, image: str, mount_args: list[str], hermes_home: str) -> str:
     """Hash immutable configuration so reuse cannot silently attach to stale mounts.
 
@@ -166,10 +179,13 @@ def _reuse_environment_fingerprint(*, image: str, mount_args: list[str], hermes_
     matched for users with any symlink under ``skills/``. The container path stays in the
     hash, so moving where that mount lands still forces a fresh container.
     """
-    normalized_home = os.path.normcase(os.path.abspath(os.path.expanduser(hermes_home)))
+    # realpath, not abspath: a HERMES_HOME reached through a symlink (``~/.hermes -> elsewhere``) is
+    # spelled differently by processes launched from different shells, and every spelling hashed to
+    # a different label, so each process started its own container and left the others running.
+    normalized_home = os.path.normcase(os.path.realpath(os.path.expanduser(hermes_home)))
     canonical_mounts = [
         (f"<volatile-tempdir-mount>:{spec.split(':', 1)[1]}"
-         if _is_volatile_mount_spec(spec) else spec)
+         if _is_volatile_mount_spec(spec) else _resolve_bind_source(spec))
         for spec in mount_args]
     payload = json.dumps(
         {"image": image, "mount_args": canonical_mounts, "hermes_home": normalized_home},

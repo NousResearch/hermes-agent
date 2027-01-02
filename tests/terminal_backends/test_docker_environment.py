@@ -799,6 +799,33 @@ def test_symlinked_skills_tree_reuses_container_across_processes(monkeypatch, tm
     assert third._labels["hermes-environment"] != first._labels["hermes-environment"]
 
 
+@pytest.mark.require_symlinks
+def test_reuse_fingerprint_ignores_the_symlink_spelling_of_hermes_home(monkeypatch, tmp_path):
+    """``~/.hermes`` reached through a symlink is spelled differently by different launch
+    contexts. The home itself and the per-task ``/root`` bind built from it must hash alike, or
+    every spelling starts its own container and leaves the others running."""
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(docker_env, "_get_active_profile_name", lambda: "default")
+    monkeypatch.delenv("TERMINAL_SANDBOX_DIR", raising=False)
+    real_home = tmp_path / "real-home"
+    (real_home / "skills").mkdir(parents=True)
+    link_home = tmp_path / "link-home"
+    link_home.symlink_to(real_home)
+    _mock_subprocess_run(monkeypatch)
+
+    labels = []
+    for spelling in (real_home, link_home):
+        monkeypatch.setenv("HERMES_HOME", str(spelling))
+        labels.append(_make_dummy_env(persistent_filesystem=True)._labels["hermes-environment"])
+    assert labels[0] == labels[1]
+
+    # A different directory must still get a different container.
+    other_home = tmp_path / "other-home"
+    (other_home / "skills").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(other_home))
+    assert _make_dummy_env(persistent_filesystem=True)._labels["hermes-environment"] != labels[0]
+
+
 def test_labels_attribute_populated_after_init(monkeypatch):
     """``self._labels`` must be set to the same key/value pairs that went onto
     docker run, so subsequent reuse / reaper paths can match without re-running

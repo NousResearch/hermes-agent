@@ -2525,6 +2525,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "repo_scan_enabled": True,
         "repo_scan_roots": [],
         "repo_scan_exclude_paths": [],
+        "preview_upload_dirs": [],  # Folders the in-app browser may upload files from without asking.
         # Extra Electron flags per launch, e.g. ["--ozone-platform=x11"] or GPU workarounds. List of
         # strings; a single string is shell-split.
         "electron_flags": [],
@@ -2535,8 +2536,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Linux Ozone backend, bridged to ELECTRON_OZONE_PLATFORM_HINT (explicit env wins). auto =
         # Chromium default; x11 = XWayland, for compositors that ignore always-on-top for Wayland
         # clients (e.g. COSMIC) — also puts the HUD on the solid-window input path; wayland = force
-        # a native Wayland surface.
-        # See #84011.
+        # a native Wayland surface. See #84011.
         "ozone_platform_hint": "auto",
         # Bridged to HERMES_DESKTOP_DISABLE_GPU: auto = disable GPU only on remote displays
         # (SSH/VNC/RDP); true = always software rendering (no-GPU VMs where the GPU path hangs);

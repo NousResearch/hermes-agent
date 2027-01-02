@@ -8,6 +8,7 @@
   },
   "files": [
     "electron/backend-discovery.ts",
+    "electron/preview-guest-upload-types.ts",
     "src/lib/preview-secret.ts",
     "src/lib/preview-act/act-in-page.ts",
     "src/lib/preview-act/aim.ts",

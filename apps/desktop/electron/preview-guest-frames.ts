@@ -28,17 +28,8 @@ function frameAt(top: WebFrameMain, steps: FrameStep[]): null | WebFrameMain {
   return frame
 }
 
-/**
- * Run the page reader's script in one embedded frame of a preview guest, which
- * the embedding window cannot reach itself when the frame is another site's.
- * Only the window that owns the guest may ask.
- */
-export async function readPreviewGuestFrame(
-  owner: WebContents,
-  guest: undefined | WebContents,
-  steps: unknown,
-  code: unknown
-): Promise<null | { parts: unknown; site: string }> {
+/** The preview guest itself. Only the window that owns it may reach into its page. */
+export function requirePreviewGuest(owner: WebContents, guest: undefined | WebContents): WebContents {
   if (
     !guest ||
     guest.isDestroyed() ||
@@ -48,6 +39,22 @@ export async function readPreviewGuestFrame(
   ) {
     throw new Error('Preview guest does not belong to this window')
   }
+
+  return guest
+}
+
+/**
+ * Run the page reader's script in one embedded frame of a preview guest, which
+ * the embedding window cannot reach itself when the frame is another site's.
+ * Only the window that owns the guest may ask.
+ */
+export async function readPreviewGuestFrame(
+  owner: WebContents,
+  candidate: undefined | WebContents,
+  steps: unknown,
+  code: unknown
+): Promise<null | { parts: unknown; site: string }> {
+  const guest = requirePreviewGuest(owner, candidate)
 
   if (typeof code !== 'string' || !Array.isArray(steps) || !steps.length) {
     throw new Error('Invalid preview frame request')

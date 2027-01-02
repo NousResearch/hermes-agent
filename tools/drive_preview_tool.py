@@ -12,21 +12,22 @@ from typing import Callable, Optional
 
 from tools.desktop_ui import passthrough_json
 from tools.browser_vault_preview import redact_preview_result
+from tools.preview_upload import upload_to_preview
 from tools.registry import registry, tool_error
 
-ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload")
+ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload", "upload")
 SCROLL_TO = ("top", "bottom")
 
 # Verbs that need something to act on — a ref from the last inventory, or a
 # raw CSS selector. `scroll` is deliberately absent: bare, it scrolls the page.
-NEEDS_TARGET = ("click", "hover", "type", "press")
+NEEDS_TARGET = ("click", "hover", "type", "press", "upload")
 
 
 def drive_preview_tool(
     action: str = "", ref: Optional[str] = None, selector: Optional[str] = None, text: Optional[str] = None,
     key: Optional[str] = None, submit: Optional[bool] = None, amount: Optional[int] = None,
     to: Optional[str] = None, limit: Optional[int] = None, full: Optional[bool] = None,
-    allow_shortcut: Optional[bool] = None,
+    allow_shortcut: Optional[bool] = None, paths: Optional[list[str]] = None,
     callback: Optional[Callable] = None) -> str:
     """Dispatch one interaction to the desktop renderer and return its outcome."""
     if callback is None:
@@ -50,8 +51,10 @@ def drive_preview_tool(
         )
     except (TypeError, ValueError):
         return tool_error("amount and max must be integers.")
+    payload = {name: val for name, val in fields if val is not None}
     try:
-        raw = callback({name: val for name, val in fields if val is not None})
+        raw = callback(payload) if verb != "upload" else upload_to_preview(
+            {name: payload[name] for name in ("ref", "selector") if name in payload}, paths, callback)
     except Exception as exc:
         return redact_preview_result(tool_error(f"Failed to act on the in-app browser: {exc}"))
     if not raw:
@@ -84,7 +87,9 @@ ACT_PREVIEW_SCHEMA = {
         "pointer — opens dropdowns before clicking in), type (submit=true "
         "also presses Enter), scroll, press, strobe (visual flourish only — "
         "one call runs a multi-second burst; never loop it), back/forward/"
-        "reload. Moves draw live and fade; annotate_preview leaves a lasting "
+        "reload, upload (paths into the file field or the button that asks for "
+        "files; no file dialog opens, so never click that button yourself; "
+        "the user may be asked). Moves draw live and fade; annotate_preview leaves a lasting "
         "mark. A printable press on body/html is refused unless allow_shortcut "
         "is true. Page text only: desktop_preview action=read. Separate automated "
         "browser: browser_* tools."
@@ -128,6 +133,11 @@ ACT_PREVIEW_SCHEMA = {
                 "enum": list(SCROLL_TO),
                 "description": "scroll: jump to top/bottom instead.",
             },
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "upload: absolute file paths, in order.",
+            },
             "max": {
                 "type": "integer",
                 "description": "elements: cap the inventory.",
@@ -149,6 +159,6 @@ registry.register(
     handler=lambda args, **kw: drive_preview_tool(
         action=args.get("action", ""), limit=args.get("max"), callback=kw.get("callback"),
         **{k: args.get(k) for k in (
-            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut")},
+            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut", "paths")},
     ),
     emoji="🖱️")

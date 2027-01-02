@@ -1250,7 +1250,9 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     cleanups.push(registerPreviewInput(tabId, { focus, send }))
 
     try {
-      expect(await actOnActivePreview({ kind: 'type', selector: '#answer', text: 'hi' })).toMatchObject({ success: true })
+      expect(await actOnActivePreview({ kind: 'type', selector: '#answer', text: 'hi' })).toMatchObject({
+        success: true
+      })
 
       // A key press is not preceded by a click: the field gets the focus back.
       arrived = false
@@ -1292,7 +1294,14 @@ describe('actOnActivePreview (drive_preview tool)', () => {
           }
         }
 
-        return JSON.stringify({ acted: 'x', elements, focused: true, point: { x: 1, y: 1 }, success: true, tag: 'INPUT' })
+        return JSON.stringify({
+          acted: 'x',
+          elements,
+          focused: true,
+          point: { x: 1, y: 1 },
+          success: true,
+          tag: 'INPUT'
+        })
       })
     )
     markPreviewDocumentReady(tabId)
@@ -1490,5 +1499,69 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(
       send.mock.calls.map(([event]) => event).some(event => event.type === 'keyDown' && event.keyCode === 'Escape')
     ).toBe(true)
+  })
+
+  describe('upload', () => {
+    const files = [{ path: '/work/icon.png', sha256: 'abc' }]
+    const origin = window.location.origin
+
+    const openPage = (upload?: PreviewScriptRunner['upload']) => {
+      document.body.innerHTML = '<input type="file" id="icon" aria-label="Icon">'
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 40, 40))
+      const focus = vi.fn(() => true)
+      const send = vi.fn()
+      const tabId = openBrowserTab()
+
+      cleanups.push(
+        registerPreviewScriptRunner(
+          tabId,
+          Object.assign(async (code: string) => new Function(`return (${code})`)(), { upload })
+        ),
+        registerPreviewInput(tabId, { focus, send })
+      )
+
+      return { focus, send }
+    }
+
+    it('says where the files would go without sending any', async () => {
+      const upload = vi.fn(async () => ({}))
+      openPage(upload)
+
+      const result = await actOnActivePreview({ kind: 'upload', selector: '#icon' })
+
+      expect(result).toMatchObject({ success: true, url: window.location.href })
+      expect(upload).not.toHaveBeenCalled()
+    })
+
+    it('sends the approved files without focus or input, and lists the page again', async () => {
+      const upload = vi.fn(async () => ({}))
+      const { focus, send } = openPage(upload)
+
+      const result = await actOnActivePreview({ kind: 'upload', selector: '#icon', upload: { files, origin } })
+
+      expect(result).toMatchObject({ acted: 'gave the page 1 file', success: true })
+      expect(result.elements).toHaveLength(1)
+      expect(upload).toHaveBeenCalledWith({ files, origin })
+      expect(focus).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it('reports a refusal, a target that is not there and an app that cannot upload', async () => {
+      const upload = vi.fn(async () => ({ error: 'icon.png changed after it was approved.' }))
+      openPage(upload)
+      const request = { files, origin }
+
+      expect(await actOnActivePreview({ kind: 'upload', selector: '#icon', upload: request })).toMatchObject({
+        error: 'icon.png changed after it was approved.',
+        success: false
+      })
+      expect((await actOnActivePreview({ kind: 'upload', selector: '#gone', upload: request })).success).toBe(false)
+      expect(upload).toHaveBeenCalledTimes(1)
+
+      openPage()
+      expect((await actOnActivePreview({ kind: 'upload', selector: '#icon' })).error).toContain(
+        'newer Hermes desktop app'
+      )
+    })
   })
 })

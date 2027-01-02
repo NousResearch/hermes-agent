@@ -6696,9 +6696,19 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  upload?: PreviewUpload | null
   room_id?: string | null
   profile?: string | null
   vault?: PreviewVaultOperation | null
+}
+/** What ``tools/preview_upload.py`` decided on: these bytes, to this site. */
+export interface PreviewUpload {
+  files: PreviewUploadFile[]
+  origin: string
+}
+export interface PreviewUploadFile {
+  path: string
+  sha256: string
 }
 /** Internal vault transport, never arguments exposed to the model. */
 export interface PreviewVaultOperation {

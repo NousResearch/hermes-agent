@@ -10,6 +10,8 @@
  * working and nothing outside this directory needs to know they moved.
  */
 
+import type { PreviewUploadRequest } from '../../../electron/preview-guest-upload-types'
+
 /** One interactable node, as the agent sees it. */
 export interface PreviewElement {
   /** Present and true only when the control is non-interactive right now. */
@@ -73,7 +75,19 @@ export interface PreviewActAction {
   /** `pin`/`unpin`/`hold` never reach the engine — they resolve their targets
    *  through `locate`/`elements` and then talk to the overlay — but they arrive
    *  on the same wire. */
-  kind: 'click' | 'elements' | 'hold' | 'hover' | 'locate' | 'pin' | 'press' | 'scroll' | 'strobe' | 'type' | 'unpin'
+  kind:
+    | 'click'
+    | 'elements'
+    | 'hold'
+    | 'hover'
+    | 'locate'
+    | 'pin'
+    | 'press'
+    | 'scroll'
+    | 'strobe'
+    | 'type'
+    | 'unpin'
+    | 'upload'
   /** locate: also give the target keyboard focus, for a key press that must not
    *  be preceded by a click (which would activate the control instead). */
   focus?: boolean
@@ -90,6 +104,8 @@ export interface PreviewActAction {
   allowShortcut?: boolean
   text?: string
   to?: 'bottom' | 'top'
+  /** upload: what the backend approved. Without it, only say where the files would go. */
+  upload?: PreviewUploadRequest
 }
 
 export interface PreviewActResult {

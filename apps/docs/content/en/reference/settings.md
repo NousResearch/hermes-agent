@@ -565,6 +565,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `desktop.manage_launcher_entry` | `true` |  |  | [Hermes Desktop](../user-guide/desktop.md) |
 | `desktop.ozone_platform_hint` | `"auto"` |  |  | [Hermes Desktop](../user-guide/desktop.md) |
 | `desktop.password_store` | `"auto"` |  |  | [Advanced settings](./advanced-settings.md) |
+| `desktop.preview_upload_dirs` | empty |  |  | [Hermes Desktop](../user-guide/desktop.md) |
 | `desktop.renderer_accessibility` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `desktop.renderer_max_old_space_mb` | `0` |  |  | [Hermes Desktop](../user-guide/desktop.md) |
 | `desktop.repo_scan_enabled` | `true` |  |  | [Hermes Desktop](../user-guide/desktop.md) |

@@ -32,7 +32,9 @@ const REMOTE_AUTH_MODES = new Set<RemoteLaunchTarget['authMode']>(['oauth', 'ssh
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.length > 0
 
 function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
-  if (!value || typeof value !== 'object') { return null }
+  if (!value || typeof value !== 'object') {
+    return null
+  }
   const r = value as Record<string, unknown>
   if (
     typeof r.baseUrl !== 'string' ||
@@ -41,7 +43,9 @@ function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
     (r.connectionId !== null && typeof r.connectionId !== 'string') ||
     !REMOTE_KINDS.has(r.remoteKind as RemoteLaunchTarget['remoteKind']) ||
     !REMOTE_AUTH_MODES.has(r.authMode as RemoteLaunchTarget['authMode'])
-  ) { return null }
+  ) {
+    return null
+  }
   return {
     authMode: r.authMode as RemoteLaunchTarget['authMode'],
     baseUrl: r.baseUrl,
@@ -595,7 +599,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
   setF11ShortcutActive: active => ipcRenderer.send('hermes:f11ShortcutActive', Boolean(active)),
-  onF12Shortcut: (callback) => {
+  onF12Shortcut: callback => {
     const listener = (_event, input) => callback(input)
     ipcRenderer.on('hermes:f12-shortcut', listener)
 
@@ -675,6 +679,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   acceptPreviewCertificate: webContentsId => ipcRenderer.invoke('hermes:preview-certificate:accept', webContentsId),
   readPreviewGuestFrame: (webContentsId, steps, code) =>
     ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),
+  uploadIntoPreviewGuest: (webContentsId, request) =>
+    ipcRenderer.invoke('hermes:preview-guest-upload', webContentsId, request),
   syncPreviewSignins: request => ipcRenderer.invoke('hermes:preview-signins:sync', request),
   migratePreviewSigninsForProfile: (request: { oldProfile: string; newProfile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-renamed', request),

@@ -125,7 +125,8 @@ def test_every_schema_argument_reaches_the_app():
 
     sample = {"string": "x", "boolean": True, "integer": 7}
     properties = ap.ACT_PREVIEW_SCHEMA["parameters"]["properties"]
-    args = {name: (spec.get("enum") or [sample[spec["type"]]])[0] for name, spec in properties.items()}
+    args = {name: (spec.get("enum") or [sample[spec["type"]]])[0] for name, spec in properties.items()
+            if name != "paths"}  # only for upload, which sends what was approved instead (test_preview_upload.py)
     seen = {}
     agent = SimpleNamespace(drive_preview_callback=lambda payload: seen.update(payload) or "{}")
     INLINE_TOOL_EXECUTORS["drive_preview"](agent, args, InlineToolContext(effective_task_id="t", tool_call_id="c"))

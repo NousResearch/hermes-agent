@@ -47,11 +47,7 @@ import {
   setSessionOwnerHint
 } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
-import {
-  $focusedRuntimeId,
-  $sessionStates,
-  $sessionTiles
-} from '@/store/session-states'
+import { $focusedRuntimeId, $sessionStates, $sessionTiles } from '@/store/session-states'
 import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
@@ -656,7 +652,8 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     selector: p.selector as never,
     submit: p.submit as never,
     text: p.text as never,
-    to: p.to as PreviewActAction['to']
+    to: p.to as PreviewActAction['to'],
+    upload: (p.upload ?? undefined) as PreviewActAction['upload']
   }
 
   void (async () => {

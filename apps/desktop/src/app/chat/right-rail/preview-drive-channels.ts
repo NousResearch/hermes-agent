@@ -205,6 +205,22 @@ export function usePreviewDriveChannels(
       return withPreviewGuestActivity(webview, operation, lifetime.signal, signal)
     }
 
+    const send = window.hermesDesktop?.uploadIntoPreviewGuest
+
+    if (send) {
+      runner.upload = async request => {
+        const id = webviewRef.current?.getWebContentsId?.()
+
+        if (id === undefined) {
+          throw new Error('preview webview is not ready')
+        }
+
+        noteAgentTouch(tabId)
+
+        return send(id, request)
+      }
+    }
+
     const unregister = registerPreviewScriptRunner(tabId, runner)
 
     return () => {

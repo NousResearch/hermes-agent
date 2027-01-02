@@ -35132,6 +35132,17 @@
             "default": null,
             "title": "Allow Shortcut"
           },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewUpload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "room_id": {
             "anyOf": [
               {
@@ -35343,6 +35354,48 @@
           "profile"
         ],
         "title": "PreviewTabRequestParams",
+        "type": "object"
+      },
+      "PreviewUpload": {
+        "additionalProperties": false,
+        "description": "What ``tools/preview_upload.py`` decided on: these bytes, to this site.",
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewUploadFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "files",
+          "origin"
+        ],
+        "title": "PreviewUpload",
+        "type": "object"
+      },
+      "PreviewUploadFile": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "title": "PreviewUploadFile",
         "type": "object"
       },
       "PreviewVaultOperation": {

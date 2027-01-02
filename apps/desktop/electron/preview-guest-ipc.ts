@@ -18,7 +18,13 @@ import {
   stopPreviewCapture,
   watchPreviewGuestPermissions
 } from './preview-guest-permissions'
-import { notePreviewPrint, type PreviewPrintNotice, type PrintAsker, startPreviewPrint, watchPreviewPrintDialogs } from './preview-guest-print'
+import {
+  notePreviewPrint,
+  type PreviewPrintNotice,
+  type PrintAsker,
+  startPreviewPrint,
+  watchPreviewPrintDialogs
+} from './preview-guest-print'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
   beginPreviewGuestActivity,
@@ -27,6 +33,8 @@ import {
   isPreviewGuestSession
 } from './preview-guest-throttle'
 import { allPreviewGuests, unsavedAmong } from './preview-guest-unsaved'
+import { uploadIntoPreviewGuest } from './preview-guest-upload'
+import type { PreviewUploadRequest } from './preview-guest-upload-types'
 import { watchPreviewPageIcon } from './preview-page-icon'
 
 /** Windows never asks: it has one switch for all desktop apps, and a page would fail without a word. */
@@ -59,10 +67,8 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       throw new Error('Preview owner window is unavailable')
     }
 
-    return beginPreviewGuestActivity(
-      event.sender,
-      webContents.fromId(webContentsId as number) ?? undefined,
-      () => holdWindow(owner)
+    return beginPreviewGuestActivity(event.sender, webContents.fromId(webContentsId as number) ?? undefined, () =>
+      holdWindow(owner)
     )
   })
 
@@ -107,7 +113,9 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       event.sender,
       webContents.fromId(Number(webContentsId)) ?? undefined,
       id,
-      reply && reply !== 'unseen' ? { password: String(reply.password), username: String(reply.username) } : reply || null
+      reply && reply !== 'unseen'
+        ? { password: String(reply.password), username: String(reply.username) }
+        : reply || null
     )
   )
 
@@ -158,5 +166,9 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
 
   ipcMain.handle('hermes:preview-guest-frame:read', (event, webContentsId: unknown, steps: unknown, code: unknown) =>
     readPreviewGuestFrame(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, steps, code)
+  )
+
+  ipcMain.handle('hermes:preview-guest-upload', (event, webContentsId: unknown, request: PreviewUploadRequest) =>
+    uploadIntoPreviewGuest(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, request)
   )
 }

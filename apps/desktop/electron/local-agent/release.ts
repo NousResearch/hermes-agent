@@ -87,6 +87,12 @@ export function isNewerRelease(candidate: string, than: string): boolean {
   return Boolean(next && current && (semverGt(next, current) || isNewerSameBaseCanary(current, next)))
 }
 
+const isText = (value: unknown, shape: RegExp): value is string => typeof value === 'string' && shape.test(value)
+
+/** A stable release's files stay under the attempt that built them, `rc.N-<tag>`. */
+const holdsRelease = (archive: unknown, tag: string) =>
+  archive === tag || (isText(archive, /^rc\.[1-9]\d*-/) && archive.slice(archive.indexOf('-') + 1) === tag)
+
 const isSize = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
 
 export function parseAgentRelease(
@@ -97,7 +103,6 @@ export function parseAgentRelease(
 ): AgentRelease {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const { commit, file, sha256, size, unpackedSize, version } = value
-  // A stable release's files stay under the attempt that built them.
   const archive = value.archive ?? tag
 
   if (
@@ -105,14 +110,11 @@ export function parseAgentRelease(
     value.tag !== tag ||
     (value.platform ?? 'linux') !== platform ||
     value.arch !== arch ||
-    (archive !== tag && !(typeof archive === 'string' && /^rc\.[1-9]\d*-/.exec(archive)?.[0] + tag === archive)) ||
+    !holdsRelease(archive, tag) ||
     version !== releaseTagVersion(tag) ||
-    typeof file !== 'string' ||
-    !/^[\w.+-]+\.tar\.zst$/.test(file) ||
-    typeof commit !== 'string' ||
-    !/^[a-f0-9]{40}$/.test(commit) ||
-    typeof sha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(sha256) ||
+    !isText(file, /^[\w.+-]+\.tar\.zst$/) ||
+    !isText(commit, /^[a-f0-9]{40}$/) ||
+    !isText(sha256, /^[a-f0-9]{64}$/) ||
     !isSize(size) ||
     !isSize(unpackedSize)
   ) {

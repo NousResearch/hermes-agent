@@ -195,7 +195,7 @@ export function releaseGatewayTicketBridges(): void {
   bridgesHeld = false
 }
 
-interface ResolvedTicketBackend {
+export interface ResolvedTicketBackend {
   command: string | null
   kind: string
   shell?: boolean

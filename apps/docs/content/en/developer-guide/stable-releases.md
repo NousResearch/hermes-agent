@@ -651,11 +651,15 @@ adds Hermes Light to the canary downloads page. The Mac arch and the Windows bun
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 
-On canaries each Linux build also stages its payload alone as
-`HermesAgent-<version>-linux-<arch>.tar.zst` (`scripts/releases/local_agent.py`).
-Once the Linux feeds are admitted, `publish-linux-updater` writes
-`hermes-agent-linux-<arch>.json` beside it, and Hermes Light downloads the agent
-from there. A failure in either step only warns.
+On canary and stable tags each native build also stages its payload alone as
+`HermesAgent-<version>-<platform>-<arch>.tar.zst` (`scripts/releases/local_agent.py`),
+packed from the signed `.app` on macOS and the signed `.msix` on Windows, and reads
+it back to check that it holds the same files. Once the release is admitted,
+`local_agent.publish` writes `releases/tag/<tag>/hermes-agent-<platform>-<arch>.json`,
+and Hermes Light downloads the agent from there. On stable the archive stays under
+the attempt that built it. A failure in either step only warns.
+`apps/desktop/electron/local-agent/real-agent.test.ts` runs the whole life of such an
+agent on macOS, Windows or Linux, given a built payload.
 
 Every gate and every candidate starts straight after `admit`. CI is a gate that
 `acceptance` requires, not a lock the signed builds wait behind, so a slow gate

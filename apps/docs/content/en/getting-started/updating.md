@@ -202,7 +202,7 @@ On an older Windows installation that still keeps its data in
 Download it from the [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html).
 Choose **Hermes Desktop** to run the agent on this computer. **Hermes Light** is
 a smaller app that connects to an agent already running on another computer
-or server. On Linux you can also add a local agent to it later. To install Hermes Desktop:
+or server, and can add a local agent later. To install Hermes Desktop:
 
 - **macOS (Apple Silicon, macOS 13 or later):** open the DMG and copy
   `Hermes Agent Canary.app` to Applications. In-app updates use the signed ZIP

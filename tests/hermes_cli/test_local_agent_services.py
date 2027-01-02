@@ -18,7 +18,7 @@ def world(tmp_path, monkeypatch):
     (home / "profiles" / "work").mkdir(parents=True)
     (home / "profiles" / "work" / "config.yaml").touch()
     store.mkdir(parents=True)
-    (store / "agent.json").write_text('{"build":"old"}')
+    (store / "agent.json").write_text('{"build":"old"}', encoding="utf-8")
     monkeypatch.setattr(local_agent, "live_gateway_pid_for_home", lambda _home: None)
     monkeypatch.setattr(local_agent, "get_real_home", lambda: str(tmp_path))
     monkeypatch.setattr(services, "get_real_home", lambda: str(tmp_path))

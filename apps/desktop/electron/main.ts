@@ -7,7 +7,7 @@ import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } f
 import { lightBundledGit, lightToolsDir } from './light-tools'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, gatewayRestartReason, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { attachRunningLocalGateway, profileBeforeConnect } from './local-gateway-attach'
-import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
+import { closeGatewayTicketBridges, createGatewayTicketResolver, type ResolvedTicketBackend } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
@@ -4765,7 +4765,7 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
   }
 }
 
-interface ResolvedHermesBackend {
+interface ResolvedHermesBackend extends Pick<ResolvedTicketBackend, 'ticketCommand' | 'ticketEnv' | 'viaAlias'> {
   kind: string
   label: string
   command: string | null
@@ -4775,9 +4775,6 @@ interface ResolvedHermesBackend {
   shell: boolean
   local?: LocalSetupKind
   root?: string
-  ticketCommand?: string
-  ticketEnv?: NodeJS.ProcessEnv
-  viaAlias?: boolean
   installStamp?: Readonly<InstallStamp> | null
   activeRoot?: string
   isPackaged?: boolean

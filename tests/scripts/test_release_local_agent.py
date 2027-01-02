@@ -25,9 +25,9 @@ def _payload(root, arch, tag=TAG, platform="linux"):
     payload = root / f"{platform}-{arch}" / "agent-payload"
     (payload / "hermes-agent").mkdir(parents=True)
     (payload / "bin").mkdir()
-    (payload / "manifest.json").write_text(json.dumps({"target": f"{platform}-{arch}", "repo": "hermes-agent"}))
-    (payload / "hermes-agent" / "install-stamp.json").write_text(json.dumps({"tag": tag, "commit": COMMIT}))
-    (payload / "bin" / "hermes").write_text("#!/bin/sh\n")
+    (payload / "manifest.json").write_text(json.dumps({"target": f"{platform}-{arch}", "repo": "hermes-agent"}), encoding="utf-8")
+    (payload / "hermes-agent" / "install-stamp.json").write_text(json.dumps({"tag": tag, "commit": COMMIT}), encoding="utf-8")
+    (payload / "bin" / "hermes").write_text("#!/bin/sh\n", encoding="utf-8")
     (payload / "bin" / "hermes").chmod(0o755)
     (payload / "bin" / "hermes-canary").symlink_to("hermes")
     return payload
@@ -79,7 +79,7 @@ def test_another_releases_payload_is_never_packed(tmp_path):
 
 def _unpacked_size(tmp_path, payload):
     manifest = local_agent.pack(payload, tmp_path / "out", tag=TAG, commit=COMMIT, target="linux-x64")
-    return json.loads(manifest.read_text())["unpackedSize"]
+    return json.loads(manifest.read_text(encoding="utf-8-sig"))["unpackedSize"]
 
 
 def test_the_published_disk_size_counts_whole_blocks_once(tmp_path):
@@ -117,7 +117,7 @@ def test_a_windows_agent_is_packed_from_the_signed_package(tmp_path):
     payload = _payload(tmp_path, "x64", platform="win32")
     (payload / "bin" / "hermes-canary").unlink()
     (payload / "node_modules" / "@scope").mkdir(parents=True)
-    (payload / "node_modules" / "@scope" / "a b.js").write_text("signed")
+    (payload / "node_modules" / "@scope" / "a b.js").write_text("signed", encoding="utf-8")
     package = tmp_path / "HermesBundled-win-x64.msix"
     with zipfile.ZipFile(package, "w") as msix:
         msix.writestr("app/Hermes.exe", "shell")
@@ -127,7 +127,7 @@ def test_a_windows_agent_is_packed_from_the_signed_package(tmp_path):
                 msix.write(path, f"app/resources/agent-payload/{name}")
 
     manifest = json.loads(local_agent.pack(
-        package, tmp_path / "out", tag=TAG, commit=COMMIT, target="win32-x64").read_text())
+        package, tmp_path / "out", tag=TAG, commit=COMMIT, target="win32-x64").read_text(encoding="utf-8-sig"))
     with tarfile.open(tmp_path / "out" / manifest["file"], mode="r:zst") as tar:
         names = {name for name in tar.getnames() if tar.getmember(name).isfile()}
         signed = tar.extractfile("agent-payload/node_modules/@scope/a b.js").read()

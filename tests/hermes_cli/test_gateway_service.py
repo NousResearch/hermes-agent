@@ -948,7 +948,7 @@ class TestGatewaySystemServiceRouting:
         monkeypatch.setattr(
             gateway_cli,
             "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: calls.append(
+            lambda system=False, previous_pid=None, replacement_observed=None, **_kwargs: calls.append(
                 ("wait", system, previous_pid)
             )
             or True,
@@ -979,7 +979,7 @@ class TestGatewaySystemServiceRouting:
         monkeypatch.setattr(
             gateway_cli,
             "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: next(waits),
+            lambda system=False, previous_pid=None, replacement_observed=None, **_kwargs: next(waits),
         )
         monkeypatch.setattr(gateway_cli, "_systemd_service_is_start_limited", lambda system=False: False)
         monkeypatch.setattr(
@@ -1012,7 +1012,7 @@ class TestGatewaySystemServiceRouting:
         monkeypatch.setattr(
             gateway_cli,
             "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: False,
+            lambda system=False, previous_pid=None, replacement_observed=None, **_kwargs: False,
         )
         monkeypatch.setattr(gateway_cli, "_systemd_service_is_start_limited", lambda system=False: False)
         monkeypatch.setattr(
@@ -1038,7 +1038,7 @@ class TestGatewaySystemServiceRouting:
         monkeypatch.setattr(gateway_cli, "_graceful_restart_via_sigusr1", lambda pid, timeout, **_: True)
 
         def failed_replacement_wait(
-            system=False, previous_pid=None, replacement_observed=None
+            system=False, previous_pid=None, replacement_observed=None, **_kwargs
         ):
             replacement_observed.append(True)
             return False
@@ -1069,7 +1069,7 @@ class TestGatewaySystemServiceRouting:
         monkeypatch.setattr(
             gateway_cli,
             "_wait_for_systemd_service_restart",
-            lambda system=False, previous_pid=None, replacement_observed=None: False,
+            lambda system=False, previous_pid=None, replacement_observed=None, **_kwargs: False,
         )
         monkeypatch.setattr(gateway_cli, "_systemd_service_is_start_limited", lambda system=False: False)
         monkeypatch.setattr(

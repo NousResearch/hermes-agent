@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_writes, setup_platforms, version_info
 
@@ -75,6 +76,16 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import fits_systemd_line, systemd_env_line as _systemd_env_line, systemd_quoted, systemd_unquoted
 from hermes_cli.gateway_ld_library_path import durable_ld_library_path
+from hermes_cli.gateway_systemd_restart import (
+    positive_pid as _positive_pid,
+    runtime_state_pid as _runtime_state_pid,
+    runtime_state_signature,
+    runtime_status_evidences_replacement,
+    systemd_cli_bits as _systemd_cli_bits,
+    systemd_error_indicates_start_limit,
+    systemd_main_pid_from_props as _systemd_main_pid_from_props,
+    systemd_unit_is_start_limited,
+)
 from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, account_ids, render_systemd_unit, resolved_unit_account, unit_service_user, unknown_group
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
@@ -1153,24 +1164,6 @@ def _read_systemd_unit_properties(
     return _systemctl_show(properties, system=system)
 
 
-def _positive_pid(value) -> int | None:
-    """``int(value)`` when it parses and is > 0, else None."""
-    try:
-        pid = int(value or 0)
-    except (TypeError, ValueError):
-        return None
-    return pid if pid > 0 else None
-
-
-def _systemd_main_pid_from_props(props: dict[str, str]) -> int | None:
-    return _positive_pid(props.get("MainPID", "0") or "0")
-
-
-def _runtime_state_pid(state: dict | None) -> int:
-    """``pid`` recorded in a runtime-status dict; 0 when absent, unparsable, or non-positive."""
-    return _positive_pid((state or {}).get("pid", 0)) or 0
-
-
 def _systemd_main_pid(system: bool = False) -> int | None:
     return _systemd_main_pid_from_props(_read_systemd_unit_properties(system=system))
 
@@ -1184,24 +1177,22 @@ def _read_gateway_runtime_status() -> dict | None:
     return state if isinstance(state, dict) else None
 
 
-def _systemd_cli_bits(system: bool) -> tuple[str, str, str]:
-    """``(sudo_prefix, scope_flag, user_flag)`` for printed hints: ``("sudo ", " --system", "")`` in
-    system scope, ``("", "", "--user ")`` in user scope."""
-    return ("sudo ", " --system", "") if system else ("", "", "--user ")
-
-
 def _wait_for_systemd_service_restart(
     *,
     system: bool = False,
     previous_pid: int | None = None,
     timeout: float | None = None,
     replacement_observed: list[bool] | None = None,
+    previous_runtime_status: dict | None = None,
+    restart_started_at: datetime | None = None,
 ) -> bool:
     """Wait for the gateway service to become active after a restart handoff."""
     svc = get_service_name()
     scope_label = _service_scope_label(system).capitalize()
     if timeout is None:
         timeout = _systemd_restart_wait_timeout(system=system)
+    wait_started_at = datetime.now(UTC)
+    prior_signature = runtime_state_signature(previous_runtime_status)
     deadline = time.monotonic() + timeout
     printed_runtime_wait = False
 
@@ -1221,7 +1212,16 @@ def _wait_for_systemd_service_restart(
             previous_pid is not None
             and replacement_observed is not None
             and not replacement_observed
-            and any(p > 0 and p != previous_pid for p in (new_pid or 0, runtime_pid))
+            and (
+                (new_pid is not None and new_pid > 0 and new_pid != previous_pid)
+                or runtime_status_evidences_replacement(
+                    runtime_state,
+                    previous_pid=previous_pid,
+                    prior_signature=prior_signature,
+                    not_before=restart_started_at,
+                    wait_started_at=wait_started_at,
+                )
+            )
         ):
             replacement_observed.append(True)
 
@@ -1252,7 +1252,7 @@ def _wait_for_systemd_service_restart(
             time.sleep(1)
             continue
 
-        if _systemd_unit_is_start_limited(props):
+        if systemd_unit_is_start_limited(props):
             _print_systemd_start_limit_wait(system=system)
             return False
 
@@ -1280,22 +1280,8 @@ def _systemd_restart_wait_timeout(system: bool = False) -> float:
     return 60.0 + supervisor_budget
 
 
-def _systemd_unit_is_start_limited(props: dict[str, str]) -> bool:
-    return "start-limit-hit" in (props.get("Result", "").lower(), props.get("SubState", "").lower())
-
-
-def _systemd_error_indicates_start_limit(exc: subprocess.CalledProcessError) -> bool:
-    parts: list[str] = []
-    for attr in ("stderr", "stdout", "output"):
-        value = getattr(exc, attr, None)
-        if value:
-            parts.append(value.decode(errors="replace") if isinstance(value, bytes) else str(value))
-    text = "\n".join(parts).lower()
-    return "start-limit-hit" in text or "start request repeated too quickly" in text or "start-limit" in text
-
-
 def _systemd_service_is_start_limited(system: bool = False) -> bool:
-    return _systemd_unit_is_start_limited(_read_systemd_unit_properties(system=system))
+    return systemd_unit_is_start_limited(_read_systemd_unit_properties(system=system))
 
 
 def _print_systemd_start_limit_wait(system: bool = False) -> None:
@@ -3598,6 +3584,10 @@ def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
     from gateway.status import get_process_start_time
     from hermes_cli.update_cmd_drain_report import drain_progress_reporter, leave_restart_pending
     born = get_process_start_time(pid)  # the identity signalled: a recycled PID never reads as pending
+    # Capture the pre-restart runtime snapshot before SIGUSR1 so an unchanged or older
+    # gateway_state.json record cannot masquerade as a replacement process (#181743).
+    prior_runtime_status = _read_gateway_runtime_status()
+    restart_started_at = datetime.now(UTC)
     if not _graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
         if leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):  # the budget bounds the wait, never the work
             return None
@@ -3606,7 +3596,13 @@ def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
 
     # Exit 75 hands restart ownership to systemd; observe that replacement rather than restarting again.
     replacement_observed: list[bool] = []
-    if _wait_for_systemd_service_restart(system=system, previous_pid=pid, replacement_observed=replacement_observed):
+    if _wait_for_systemd_service_restart(
+        system=system,
+        previous_pid=pid,
+        replacement_observed=replacement_observed,
+        previous_runtime_status=prior_runtime_status,
+        restart_started_at=restart_started_at,
+    ):
         return None
     if replacement_observed or _systemd_service_is_start_limited(system=system):
         return None
@@ -3636,7 +3632,7 @@ def _systemd_reset_and_run(action: str, *, system: bool, previous_pid) -> None:
     try:
         _run_systemctl([action, svc], system=system, check=True, timeout=90)
     except subprocess.CalledProcessError as exc:
-        if _systemd_error_indicates_start_limit(exc) or _systemd_service_is_start_limited(system=system):
+        if systemd_error_indicates_start_limit(exc) or _systemd_service_is_start_limited(system=system):
             _print_systemd_start_limit_wait(system=system)
             return
         raise
@@ -3694,7 +3690,7 @@ def systemd_status(deep: bool = False, system: bool = False, full: bool = False)
     result_code = unit_props.get("Result", "")
     if active_state == "activating" and unit_props.get("SubState", "") == "auto-restart":
         print("  ⏳ Restart pending: systemd is waiting to relaunch the gateway")
-    elif _systemd_unit_is_start_limited(unit_props):
+    elif systemd_unit_is_start_limited(unit_props):
         print("  ⏳ Restart pending: systemd is temporarily rate-limiting starts")
         print(f"  Run after the start-limit window expires: {sudo}hermes gateway restart{scope_flag}")
         print(f"  Or clear it manually: systemctl {user_flag}reset-failed {svc}")
@@ -3775,7 +3771,6 @@ from hermes_cli.gateway_launchd import (
     wait_for_launchd_gateway_supervision,
     launchd_status,
 )
-from datetime import UTC
 
 
 # Cached launchd domain — probe once per process invocation.

@@ -50,6 +50,15 @@ export PATH="$root/tools/npm/bin:$root/tools/node/data/data/com.termux/files/usr
         "site.addsitedir(os.environ['HERMES_SITE']); "
         f"from {module} import {func}; sys.exit({func}())"
     )
+    # The store launcher's machine boundary (hermes_cli/_launchers.py): the repo path arrives as
+    # argv[1], so no path is spliced into the source. HERMES_HOME settles as the store launcher's does.
+    runtime_probe = (
+        "import os, site, sys; site.addsitedir(os.environ['HERMES_SITE']); "
+        "from pathlib import Path; from hermes_constants import get_default_hermes_root; "
+        "os.environ['HERMES_HOME'] = os.environ.get('HERMES_HOME') or str(get_default_hermes_root()); "
+        "from hermes_cli._launchers import print_runtime_command; "
+        "print_runtime_command(Path(sys.argv[1]), sys.argv[2:])"
+    )
     return f'''{header}
 set -eu
 self="$0"
@@ -83,6 +92,12 @@ export PYTHONPYCACHEPREFIX="${{PYTHONPYCACHEPREFIX:-${{XDG_CACHE_HOME:-$HOME/.ca
     module=$2
     shift 2
     exec "$PYTHON" -P -c "import os, sys, runpy; import site; site.addsitedir(os.environ['HERMES_SITE']); runpy.run_module('$module', run_name='__main__', alter_sys=True)" "$@"
+fi
+if [ "${{1-}}" = --print-runtime-command ]; then
+    # Same switch as the store launcher: tools that resolve an installation's runtime ask
+    # `hermes --print-runtime-command`, and the Docker image's bin/hermes is this launcher (#162477).
+    shift
+    exec "$PYTHON" -P -c {shlex.quote(runtime_probe)} "$REPO" "$@"
 fi
 exec "$PYTHON" -P -c {shlex.quote(code)} "$@"
 '''

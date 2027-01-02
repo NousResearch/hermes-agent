@@ -6,6 +6,7 @@ profiles, so Desktop's profile rail, sessions sidebar and SOUL editor show the l
 Real launch path (subprocess) for the authority; in-process TestClient for the fan-outs.
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -230,10 +231,14 @@ def test_real_profile_flag_isolated_serve_lists_only_its_profile(tmp_path):
     finally:
         if proc.poll() is None:
             family = [*psutil.Process(proc.pid).children(recursive=True), psutil.Process(proc.pid)]
+            # serve's children end on their own schedule; one gone since the listing needs no signal,
+            # and must not stop the rest from getting theirs.
             for p in family:
-                p.terminate()
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    p.terminate()
             _, alive = psutil.wait_procs(family, timeout=5)
             for p in alive:
-                p.kill()
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    p.kill()
         proc.wait(timeout=10)
     assert [p["name"] for p in body["profiles"]] == ["worker"]

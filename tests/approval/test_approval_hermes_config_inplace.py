@@ -340,6 +340,12 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "find ~/.hermes/profiles/work -execdir sed -i s/a/b/ ../config.yaml \\;",
     # A quoted group is still a group of the expression.
     "find ~/.hermes '(' -type f \\) -exec sed -i 's/a/b/' {} +",
+    # Normalization un-escapes a `)` a program carries: it is that word's own character, not a closer.
+    "sed -i s/\\)/x/ ~/.hermes/config.yaml",
+    "xargs sed -i s/\\)/x/ ~/.hermes/config.yaml",
+    "busybox sed -i s/\\)/x/ ~/.hermes/config.yaml",
+    # A `)` spelled as a test's value is that value, not a closer.
+    "find ~/.hermes -name \\) -o -type f -exec sed -i s/a/b/ {} +",
     # An action only ends at `{} +`, and a quoted operator is still that operator.
     "find ~/.hermes -exec echo + {} \\; -exec sed -i s/a/b/ {} +",
     "find ~/.hermes '-exec' true \\; -exec sed -i 's/a/b/' {} +",
@@ -391,6 +397,11 @@ def test_an_editor_behind_a_launcher_is_read(command):
     # A `)` of a substitution around the command ends it, wherever the group was written.
     "diff <(find ~/.hermes \\( -type f ')') <(find /tmp -exec sed -i s/a/b/ {} +)",
     "diff <(find ~/.hermes -exec echo \\( \\;) <(find /tmp -exec sed -i s/a/b/ {} +)",
+    # A comma spelled as a test's value is a file name, not the list operator.
+    "find ~/.hermes -name , -exec sed -i s/a/b/ {} +",
+    # The protected path belongs to a later command, and a substitution's closer ends this one.
+    "echo $(xargs sed -i s/a/b/ README.md) && cat ~/.hermes/config.yaml",
+    "diff <(xargs sed -i s/a/b/ README.md) <(cat ~/.hermes/config.yaml)",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

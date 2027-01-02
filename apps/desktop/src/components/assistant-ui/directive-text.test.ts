@@ -76,6 +76,14 @@ describe('hermesDirectiveFormatter.parse', () => {
       { kind: 'text', text: ' next' }
     ])
   })
+
+  it('chips a project source reference instead of leaving raw @source: text', () => {
+    expect(hermesDirectiveFormatter.parse('summarize @source:brief.md please')).toEqual([
+      { kind: 'text', text: 'summarize ' },
+      { kind: 'mention', type: 'source', label: 'brief.md', id: 'brief.md' },
+      { kind: 'text', text: ' please' }
+    ])
+  })
 })
 
 describe('inline skill references', () => {

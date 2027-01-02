@@ -222,7 +222,7 @@ def _live_progress(name: str):
 
 
 def _install_names(names: list[str], target: str | None = None, *, verify: bool = True) -> int:
-    from pm.install import _install_operation
+    from pm.install import _install_operation, installed_tool_version, rollback_notice
 
     failed = 0
     with _install_operation() as operation:
@@ -234,13 +234,15 @@ def _install_names(names: list[str], target: str | None = None, *, verify: bool 
                     entry = stage_only(name, target)
                     print(f"✓ {name} (staged for {target}: {entry.name})")
                 else:
+                    before = installed_tool_version(name)
                     ensure(name, explicit=True, verify=verify, progress=progress, _operation=operation)
                     if name == "python":
                         from hermes_cli.venv_sync import publish_launchers
 
                         publish_launchers(repo_root(), create=False)
                     progress.finish()
-                    print(f"✓ {name}", flush=True)
+                    note = rollback_notice(before, installed_tool_version(name)) if before is not None else None
+                    print(f"✓ {name} ({note})" if note else f"✓ {name}", flush=True)
             except InstallError as e:
                 progress.finish()
                 print(f"✗ {e}", flush=True)

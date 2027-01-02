@@ -407,14 +407,17 @@ def ensure_tools_for_sync() -> None:
     An update is an explicit user action, so the lazy-install policy does not
     gate it; a failed download fails the update.
     """
-    from pm.install import activate
+    from pm.install import activate, installed_tool_version, rollback_notice
     from pm.libatomic import install_before_lock
     from pm.lock import Lockfile
     from pm.registry import tool_roots
 
     install_before_lock()
     for name in tool_roots(Lockfile(paths.lockfile_path()).names()):
+        before = installed_tool_version(name)
         ensure(name, explicit=True)
+        if before is not None and (note := rollback_notice(before, installed_tool_version(name))):
+            print(f"→ {name} {note}", flush=True)
     problems = activate(allow_incomplete=True)
     if problems:
         raise RuntimeError(f"tools not on PATH before venv sync: {'; '.join(problems)}")

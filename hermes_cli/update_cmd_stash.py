@@ -718,6 +718,29 @@ def _confirm_restore(stash_ref: str, input_fn) -> bool:
     return False
 
 
+def _report_reverted_stash_files(
+    git_cmd: list[str], cwd: Path, stash_ref: str, conflicted_files: str,
+) -> set[str]:
+    """List conflicted and other tracked stash paths reverted by the conflict reset."""
+    conflicted = [f for f in conflicted_files.splitlines() if f] if conflicted_files else []
+    stashed_tracked = _stash_tracked_names(git_cmd, cwd, stash_ref) or set()
+    other_reverted = sorted(stashed_tracked - set(conflicted))
+    if conflicted:
+        print("\nConflicted files:")
+        for f in conflicted:
+            print(f"  • {f}")
+    if other_reverted:
+        print("\nOther stashed tracked files also reverted to the updated version:")
+        for f in other_reverted[:20]:
+            print(f"  • {f}")
+        if len(other_reverted) > 20:
+            print(f"  ... and {len(other_reverted) - 20} more")
+    if "pm/lock.json" in stashed_tracked:
+        print("\n  Note: pm/lock.json was reverted to the updated pin; installed tools must match")
+        print("  pm/lock.json — update sync or `hermes pm install <tool>` reconciles them.")
+    return stashed_tracked
+
+
 def _apply_stash(git_cmd: list[str], cwd: Path, stash_ref: str, checkout_move=None) -> list[str] | None:
     """``git stash apply``; the untracked paths the update replaced (empty on a full restore), or
     None (tree reset, stash kept) on conflicts or any failure other than the already-exists class.
@@ -743,15 +766,13 @@ def _apply_stash(git_cmd: list[str], cwd: Path, stash_ref: str, checkout_move=No
     print("✗ Update pulled new code, but restoring local changes hit conflicts.")
     _print_nonempty(restore.stdout)
     _print_nonempty(restore.stderr)
-    if conflicted_files:
-        print("\nConflicted files:")
-        for f in conflicted_files.splitlines():
-            print(f"  • {f}")
-    print("\nYour stashed changes are preserved — nothing is lost.")
+    stashed_tracked = _report_reverted_stash_files(git_cmd, cwd, stash_ref, conflicted_files)
+    print("\nYour stashed changes are preserved in the stash — nothing in the stash is lost.")
     print(f"  Stash ref: {stash_ref}")
     print("Working tree reset to clean state.")
     print(f"Restore your changes later with: git stash apply {stash_ref}")
-    _record_stash_disposition("parked", stash_ref, "restore hit conflicts")
+    detail = "restore hit conflicts (pm/lock.json reverted)" if "pm/lock.json" in stashed_tracked else "restore hit conflicts"
+    _record_stash_disposition("parked", stash_ref, detail)
     return None  # code update succeeded; cmd_update continues (deps, skills, gateway)
 
 

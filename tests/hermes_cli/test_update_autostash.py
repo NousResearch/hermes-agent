@@ -575,6 +575,67 @@ def test_conflicted_restore_records_parked_step_in_receipt(monkeypatch, tmp_path
     assert git("stash", "list").stdout.strip(), "stash must survive for manual recovery"
 
 
+def test_conflicted_restore_names_other_reverted_files_and_pm_lock(tmp_path, capsys):
+    """Regression for #164273: resetting after a stash conflict also drops non-conflicted
+    tracked edits (such as a pm/lock.json bump); the message must name them and note the pin."""
+    import subprocess
+
+    def git(*args, check=True):
+        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=check)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    conflicting = tmp_path / "pnpm-lock.yaml"
+    conflicting.write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    lock_file = tmp_path / "pm" / "lock.json"
+    lock_file.parent.mkdir()
+    lock_file.write_text(
+        '{\n  "packages": {\n    "pnpm": {\n      "version": "12.14.0"\n    },\n'
+        '    "ripgrep": {\n      "version": "14.0.0"\n    }\n  }\n}\n',
+        encoding="utf-8",
+    )
+    git("add", "-A")
+    git("commit", "-qm", "init")
+
+    # Local edits: pnpm-lock.yaml will conflict; pm/lock.json touches a different package and auto-merges.
+    conflicting.write_text("lockfileVersion: '9.0-local'\n", encoding="utf-8")
+    lock_file.write_text(
+        '{\n  "packages": {\n    "pnpm": {\n      "version": "12.26.0"\n    },\n'
+        '    "ripgrep": {\n      "version": "14.0.0"\n    }\n  }\n}\n',
+        encoding="utf-8",
+    )
+    stash_ref = hermes_main._stash_local_changes_if_needed(["git"], tmp_path)
+    assert stash_ref
+
+    git("checkout", "HEAD")
+    conflicting.write_text("lockfileVersion: '9.0-upstream'\n", encoding="utf-8")
+    lock_file.write_text(
+        '{\n  "packages": {\n    "pnpm": {\n      "version": "12.14.0"\n    },\n'
+        '    "ripgrep": {\n      "version": "14.1.0"\n    }\n  }\n}\n',
+        encoding="utf-8",
+    )
+    git("add", "-A")
+    git("commit", "-qm", "upstream bump")
+
+    probe = _ReceiptProbe()
+    with _active_receipt(probe):
+        restored = hermes_main._restore_stashed_changes(["git"], tmp_path, stash_ref, prompt_user=False)
+
+    assert restored is False
+    out = capsys.readouterr().out
+    assert "Conflicted files:" in out
+    assert "pnpm-lock.yaml" in out
+    assert "Other stashed tracked files also reverted to the updated version:" in out
+    assert "pm/lock.json" in out
+    assert "pm/lock.json was reverted to the updated pin" in out
+    assert "preserved in the stash" in out
+    assert '"12.14.0"' in lock_file.read_text(encoding="utf-8")
+    disposition = [s for s in probe.steps if s["name"] == "local_changes_stash"]
+    assert len(disposition) == 1
+    assert "pm/lock.json reverted" in disposition[0]["detail"]
+
+
 def test_clean_restore_records_restored_step_in_receipt(monkeypatch, tmp_path):
     import subprocess
     from hermes_cli import update_receipt

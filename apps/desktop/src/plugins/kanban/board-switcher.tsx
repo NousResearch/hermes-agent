@@ -47,6 +47,7 @@ import {
   createBoard,
   deleteBoard,
   fetchAgentProjects,
+  fetchAllBoards,
   fetchBoards,
   pluginOs,
   projectFields,
@@ -98,6 +99,34 @@ function boardChoice(board: BoardMeta, projects: readonly KanbanAgentProject[]):
 const DEFAULT_BOARD = 'default'
 
 const NO_PROJECTS: KanbanAgentProject[] = []
+
+/** The slug a new board gets: its name in `[a-z0-9-]`, or `board` when nothing of the name survives
+ *  (`Задачи`), then the first free `<slug>-N`. Creating a board at a taken slug renames the board
+ *  already there. Same rule as the importer's `_available_slug` (hermes_cli/kanban_transfer.py). */
+function newBoardSlug(name: string, boards: readonly BoardMeta[]): string {
+  const taken = new Set(boards.map(board => board.slug))
+
+  const preferred =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .slice(0, 64)
+      .replace(/^-+|-+$/g, '') || 'board'
+
+  if (!taken.has(preferred)) {
+    return preferred
+  }
+
+  // Leave headroom for the suffix inside the 64-char slug limit.
+  const stem = preferred.slice(0, 58).replace(/-+$/, '')
+  let n = 2
+
+  while (taken.has(`${stem}-${n}`)) {
+    n += 1
+  }
+
+  return `${stem}-${n}`
+}
 
 function useAgentProjects(): KanbanAgentProject[] {
   const scope = useKanbanScope()
@@ -238,14 +267,19 @@ function BoardNameField({
 
 function NewBoardDialog({ onClose, open }: { onClose: () => void; open: boolean }) {
   const k = useKanban()
+  const scope = useKanbanScope()
   const [name, setName] = useState('')
   const [project, setProject] = useState<BoardProjectChoice>(NO_CHOICE)
 
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+  const { data: all } = useQuery({
+    enabled: open,
+    queryFn: fetchAllBoards,
+    queryKey: [...boardsKey(scope), 'all'],
+    staleTime: 0
+  })
+
+  // '' (Create disabled) until there is a name and the taken slugs are known.
+  const slug = all && name.trim() ? newBoardSlug(name, all.boards) : ''
 
   useEffect(() => {
     if (open) {

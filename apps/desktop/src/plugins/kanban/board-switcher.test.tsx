@@ -10,7 +10,7 @@ import { registerPluginLocales } from '@/i18n/plugin-i18n'
 import { setConnection } from '@/store/session'
 
 import type * as KanbanApi from './api'
-import { $boardSlug, bindApi } from './api'
+import { $boardSlug, bindApi, createBoard } from './api'
 import { BoardSwitcher } from './board-switcher'
 import { KANBAN_LOCALES } from './i18n'
 
@@ -22,7 +22,17 @@ vi.mock('./api', async importOriginal => ({
       { name: 'Research', project_id: null, slug: 'research', total: 1 }
     ],
     current: 'shipping'
-  }))
+  })),
+  fetchAllBoards: vi.fn(async () => ({
+    boards: [
+      { name: 'Shipping', project_id: null, slug: 'shipping', total: 3 },
+      { name: 'Research', project_id: null, slug: 'research', total: 1 },
+      { name: 'План 2026', project_id: null, slug: '2026', total: 2 },
+      { archived: true, name: 'Roadmap', project_id: null, slug: 'roadmap', total: 0 }
+    ],
+    current: 'shipping'
+  })),
+  createBoard: vi.fn(async (slug: string) => ({ board: { slug } }))
 }))
 
 let disposeLocales: () => void = () => undefined
@@ -140,5 +150,33 @@ describe('board switcher', () => {
     expect(tabNames()).toEqual(['Shipping', 'Research'])
     expect(storage.get('pinnedBoards.remote-test', [])).toEqual(['shipping', 'research'])
     expect(storage.get('pinnedBoards', [])).toEqual(['shipping', 'research'])
+  })
+
+  it.each([
+    ['a name with no Latin letters or digits', 'Задачи', 'board'],
+    ['a Kazakh name with a number', 'Жоспар 7', '7'],
+    ['a name that leaves another board’s slug', 'Отчёт 2026', '2026-2'],
+    ['an archived board’s slug', 'Roadmap', 'roadmap-2'],
+    ['a free slug', 'Launch Plan', 'launch-plan']
+  ])('creates a separate board for %s', async (_case, name, slug) => {
+    vi.mocked(createBoard).mockClear()
+    mount()
+    await chooseFromMenu('New board…')
+
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.change(dialog.getByPlaceholderText('Board name'), { target: { value: name } })
+    expect(await dialog.findByText(`slug: ${slug}`)).toBeTruthy()
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Create board' }))
+    await vi.waitFor(() => expect(createBoard).toHaveBeenCalledWith(slug, name, undefined))
+  })
+
+  it('keeps Create disabled for an empty name', async () => {
+    mount()
+    await chooseFromMenu('New board…')
+
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.change(dialog.getByPlaceholderText('Board name'), { target: { value: '   ' } })
+    expect(dialog.getByRole('button', { name: 'Create board' }).hasAttribute('disabled')).toBe(true)
   })
 })

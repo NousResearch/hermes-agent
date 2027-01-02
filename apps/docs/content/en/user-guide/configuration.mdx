@@ -133,6 +133,31 @@ MCP servers, builds) keep glibc's default. An explicit `MALLOC_ARENA_MAX` (or
 before launch or set in the agent's `.env`. Set the value to `0`, `false`, or `null` to keep
 glibc's default. Other platforms ignore it.
 
+### Dataless (online-only) files on macOS
+
+On macOS a FileProvider-backed folder (iCloud Drive, Synology Drive, Dropbox or OneDrive sync) may
+hold a file as *dataless*: the name and metadata are local, the content lives only on the server.
+Opening one fetches it on demand — but only for a process the operating system lets wait for it. A
+background service that is not allowed fails instantly with `EDEADLK` ("Resource deadlock avoided")
+instead of fetching the file, so a gateway reading an online-only file can fail while the same read
+from your terminal works.
+
+Opt in with the service-definition form of the policy, from `launchd.plist(5)`:
+
+```yaml
+runtime:
+  materialize_dataless_files: true
+```
+
+Hermes then writes `MaterializeDatalessFiles` into the generated LaunchAgent, so the gateway and the
+commands it runs can materialize a dataless file instead of failing. `false` writes the key as an
+explicit opt-out; removing the setting leaves the key out and the platform policy in charge. The key
+is marked in the file as written by Hermes, so deleting the setting drops it again, while a key you
+add to the plist by hand is preserved across the regenerations that happen on every gateway start.
+Either way the change takes effect when the service definition is next loaded — a plain restart
+re-uses the definition launchd already has, so reload it (`launchctl bootout` followed by
+`launchctl bootstrap`) rather than just restarting. Other platforms ignore the setting.
+
 ### Emergency disk reserve
 
 A completely full disk stops Hermes from saving a session, writing a log line or even starting,

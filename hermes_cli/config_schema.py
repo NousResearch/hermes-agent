@@ -425,6 +425,13 @@ class RuntimeSection(SectionSchema):
             hint="Set runtime.malloc_arena_max to a non-negative integer, false, or null.",
         ),
         FieldSpec(
+            "materialize_dataless_files",
+            None,
+            FieldKind.BOOL,
+            nullable=True,
+            hint="Set runtime.materialize_dataless_files to true, false, or null.",
+        ),
+        FieldSpec(
             "disk_reserve_mb",
             16,
             FieldKind.INT,
@@ -439,6 +446,7 @@ class RuntimeSection(SectionSchema):
     nofile_soft_limit: Optional[int]
     malloc_arena_max: Optional[int]
     disk_reserve_mb: Optional[int]
+    materialize_dataless_files: Optional[bool]
 
 
 class SessionSection(SectionSchema):

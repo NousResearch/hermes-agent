@@ -2720,7 +2720,7 @@ def _refuse_container_type_mismatch(key: str, value: Any, user_config: dict[str,
     if expected is None:
         return value
     if expected == "list" and isinstance(value, str) and key in _SCALAR_AS_ONE_ITEM_LIST_KEYS:
-        return [value]
+        return [n.strip() for n in value.split(",") if n.strip()] if key == "agent.disabled_toolsets" else [value]
     ok = isinstance(value, list) if expected == "list" else isinstance(value, dict)
     if ok or (expected == "mapping" and force):
         return value

@@ -628,3 +628,10 @@ def test_off_thread_setup_records_in_the_owning_profile(marks, tmp_path, monkeyp
         assert flow.marker.parent == setup_metrics.markers_dir(home)
         setup_metrics.finish_provider_setup(flow, "completed")
     assert seen == [str(h) for h in (home_a, home_a, home_b, home_b, home_a, home_a)]
+
+
+def test_a_disabled_skill_name_with_a_comma_is_one_custom_skill():
+    from hermes_cli.observability.shared_metrics_disabled import config_transitions
+
+    config = {"skills": {"disabled": "1password, then build"}}
+    assert [t for t in config_transitions({}, config) if t[0] == "skill"] == [("skill", "custom", "disabled")]

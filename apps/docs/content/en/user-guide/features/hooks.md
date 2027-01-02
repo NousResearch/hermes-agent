@@ -2100,6 +2100,8 @@ Declare shell-script hooks in your agent's `config.yaml` and Hermes will run the
 
 Desktop, TUI, and dashboard chat register hooks when building an agent, using the configuration and consent allowlist of that session's agent. Switching agents does not reuse another agent's hooks. Existing hook consent requirements and safe-mode behavior still apply; unapproved hooks are skipped rather than silently approved.
 
+An agent created with the [Python library](../../guides/python-library.md#settings-the-library-does-not-apply) does not register these hooks by itself.
+
 Use shell hooks when you want a drop-in, single-file script (Bash, Python, anything with a shebang) to:
 
 - **Block or modify a tool call** — reject dangerous `terminal` commands, enforce per-directory policies, require approval for destructive `write_file` / `patch` operations, or rewrite arguments (sanitize paths, inject defaults) before the tool runs.

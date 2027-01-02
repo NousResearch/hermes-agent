@@ -16,6 +16,10 @@ When a managed scope is present, the values it specifies win over the user's
 `~/.hermes/config.yaml`, `~/.hermes/.env`, and even the shell environment — for
 exactly the keys it pins. Everything else stays fully user-controlled.
 
+A pin decides what a setting's value is, not which programs read the setting. A script that builds its own agent
+with the [Python library](../guides/python-library.md#settings-the-library-does-not-apply) is not restricted by
+`agent.disabled_toolsets`, `approvals.mode: manual` or `hooks`, pinned or not.
+
 :::note[Different from a package-manager–locked install]
 A package-manager–managed install (declarative-distro / formula) blocks *all*
 config mutation and tells you to use your package manager. Managed scope is a

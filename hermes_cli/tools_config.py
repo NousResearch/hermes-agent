@@ -450,6 +450,9 @@ def _save_platform_tools(
 
         remaining = [ts for ts in parsed_disabled if ts not in newly_enabled and not _covered(ts)]
         if remaining != parsed_disabled:
+            # Alone, a "file,terminal" item would be read as both names again. Twice, it is only one server's name.
+            if len(remaining) == 1 and "," in remaining[0]:
+                remaining *= 2
             agent_cfg["disabled_toolsets"] = remaining
     save_config(config)
 

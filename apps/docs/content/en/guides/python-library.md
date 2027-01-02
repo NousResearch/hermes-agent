@@ -111,8 +111,20 @@ agent = AIAgent(
 ```
 
 :::tip
-Use `enabled_toolsets` when you want a minimal, locked-down agent (e.g., only web search for a research bot). Use `disabled_toolsets` when you want most capabilities but need to restrict specific ones (e.g., no terminal access in a shared environment).
+Use `enabled_toolsets` when you want a minimal, locked-down agent (e.g., only web search for a research bot). Use `disabled_toolsets` when you want most capabilities but need to restrict specific ones (e.g., no terminal access in a shared environment). `code_execution` runs scripts without `terminal`, so to keep an agent from running commands or scripts, disable both.
 :::
+
+### Settings the library does not apply
+
+An `AIAgent` you create yourself takes its restrictions from your code. These `config.yaml` settings
+restrict Hermes' own sessions (CLI, gateway, Desktop and so on), but not an agent created with the library, even when an
+administrator pins them through [managed scope](../user-guide/managed-scope.md):
+
+| Setting | In the library | What to do instead |
+|---------|----------------|--------------------|
+| `agent.disabled_toolsets` | Not applied | Pass `disabled_toolsets=[...]` (or `enabled_toolsets=[...]`) to `AIAgent` |
+| `approvals.mode: manual` / `smart` | A command or script that would need approval runs without a prompt, because nobody is there to answer. For `terminal` commands, deny rules and the hardline blocklist still apply | Pass `enabled_toolsets=[...]` with only the toolsets the agent needs, or run Hermes in a [container](../user-guide/docker.md). `terminal` and `code_execution` run commands and scripts. `browser_exec` runs Python on the host whatever `terminal.backend` says, and is only available together with `terminal` |
+| `hooks:` (shell hooks) | Not registered, so a blocking `pre_tool_call` hook does not run | Call `agent.shell_hooks.register_from_config(load_config())` once before you create the agent (`load_config` is in `hermes_cli.config`). The usual [consent rules](../user-guide/features/hooks.md#consent-model) apply: a hook nobody approved is skipped, unless `hooks_auto_accept`, `HERMES_ACCEPT_HOOKS` or `accept_hooks=True` allows it |
 
 ---
 

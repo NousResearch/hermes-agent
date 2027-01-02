@@ -1050,6 +1050,20 @@ class TestContainerTypeRefusal:
         saved = _yaml.safe_load(_read_config(_isolated_hermes_home))
         assert saved["agent"]["disabled_toolsets"] == ["web"]
 
+    @pytest.mark.parametrize("key, stored", [
+        ("agent.disabled_toolsets", ["web", "terminal"]),
+        ("skills.disabled", "web, terminal"),  # a skill name may hold a comma
+    ])
+    def test_comma_separated_toolset_names_are_stored_as_separate_items(self, _isolated_hermes_home, key, stored):
+        self._write_config(_isolated_hermes_home, {"model": {"default": "m"}})
+
+        set_config_value(key, "web, terminal")
+
+        import hermes_yaml as _yaml
+        saved = _yaml.safe_load(_read_config(_isolated_hermes_home))
+        section, name = key.split(".")
+        assert saved[section][name] == stored
+
 
 class TestProviderSwitchClearsBaseUrl:
     """``config set model.provider X`` must not carry the previous provider's route (#113719,

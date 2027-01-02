@@ -244,6 +244,23 @@ class TestParseConfigStringList:
         # #13026: a scalar string still names a single entry.
         assert parse_config_string_list("skill-a") == ["skill-a"]
 
+    @pytest.mark.parametrize("value, names", [
+        ("file,terminal", ["file", "terminal"]),
+        (" file , terminal ,", ["file", "terminal"]),
+        ('["file","terminal"]', ["file", "terminal"]),
+        ('["file","terminal"', ['["file","terminal"']),
+    ])
+    def test_comma_separated_scalar_means_several_names(self, value, names):
+        assert parse_config_string_list(value) == names
+
+    def test_one_item_list_saved_by_older_config_set_means_several_names(self):
+        # The item itself stays in the result: it may also be one MCP server's name.
+        assert parse_config_string_list(["file, terminal"]) == ["file, terminal", "file", "terminal"]
+        assert parse_config_string_list(["terminal,mcp-work"]) == ["terminal,mcp-work", "terminal", "mcp-work"]
+        # Only that saved shape: other lists and names that may hold a comma stay as written.
+        assert parse_config_string_list(["my,server", "web"]) == ["my,server", "web"]
+        assert parse_config_string_list(["plan, then build"], split_commas=False) == ["plan, then build"]
+
     def test_real_list_passes_through(self):
         assert parse_config_string_list(["skill-a", "skill-b"]) == [
             "skill-a",
@@ -264,6 +281,14 @@ class TestParseConfigStringList:
 class TestDisabledSkillsJsonArrayString:
     """The skills.disabled setting must honor a JSON-array string form, not
     treat the whole string as one dead skill name (#86661)."""
+
+    def test_scalar_skill_name_with_a_comma_stays_disabled(self, tmp_path, monkeypatch):
+        # Skill names are free text, so the comma is part of the name here, unlike for toolsets.
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text("skills:\n  disabled: 'plan, then build'\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        assert get_disabled_skill_names() == {"plan, then build"}
 
     def test_get_disabled_skill_names_parses_json_array_string(
         self, tmp_path, monkeypatch

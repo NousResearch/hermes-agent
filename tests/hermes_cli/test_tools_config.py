@@ -857,6 +857,84 @@ def test_agent_disabled_toolsets_python_literal_string_form_still_wins():
     assert not (_RECENTLY_SHIPPED_TOOLSETS & enabled)
 
 
+@pytest.mark.parametrize("saved", ["file, terminal", ["file,terminal"]])  # the list: what ``config set`` used to save
+def test_agent_disabled_toolsets_comma_string_removes_every_named_toolset(monkeypatch, saved):
+    """``"file,terminal"`` names two toolsets; read as one unknown name it left both on, without a warning."""
+    from hermes_cli import gateway_chat_listing
+    from tools.toolsets import _select_tool_names, resolve_toolset
+
+    config = {"platform_toolsets": {"cli": ["hermes-cli"]}, "agent": {"disabled_toolsets": saved}}
+
+    assert not {"file", "terminal"} & _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    enabled, disabled = gateway_chat_listing._selection(SimpleNamespace(toolsets=None))
+    assert {"file", "terminal"} <= set(disabled)
+    named = {*resolve_toolset("file"), *resolve_toolset("terminal")}
+    assert named and not named & set(_select_tool_names(enabled, disabled, True))
+
+
+@pytest.mark.parametrize("server, entry", [
+    ("work,web", "mcp-work,web"), ("work,web", "work,web"), ("file,terminal", "file,terminal"),
+])
+def test_agent_disabled_toolsets_list_keeps_an_mcp_server_name_with_a_comma(monkeypatch, server, entry):
+    """An MCP server name is any YAML key. Splitting a listed one turned the disabled server's tools back on."""
+    from hermes_cli import gateway_chat_listing
+    from tools.registry import registry
+    from tools.toolsets import _select_tool_names
+
+    tool = "mcp__comma_server__send"
+    config = {"platform_toolsets": {"cli": ["hermes-cli"]}, "mcp_servers": {server: {"command": "x"}},
+              "agent": {"disabled_toolsets": [entry]}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    registry.register(name=tool, toolset=f"mcp-{server}", handler=lambda a, **k: "{}",
+                      schema={"name": tool, "description": "x", "parameters": {"type": "object", "properties": {}}})
+    registry.register_toolset_alias(server, f"mcp-{server}")
+    try:
+        _enabled, disabled = gateway_chat_listing._selection(SimpleNamespace(toolsets=None))
+        assert tool in _select_tool_names([server], None, True)
+        assert tool not in _select_tool_names([server], disabled, True)
+    finally:
+        registry.deregister(tool)
+
+
+def test_saved_comma_item_naming_an_mcp_server_disables_every_name(monkeypatch):
+    """``config set agent.disabled_toolsets terminal,mcp-work`` used to save one item that disabled nothing."""
+    from hermes_cli import gateway_chat_listing
+    from tools.registry import registry
+    from tools.toolsets import _select_tool_names
+
+    tool = "mcp__work__send"
+    config = {"platform_toolsets": {"cli": ["hermes-cli"]}, "agent": {"disabled_toolsets": ["terminal,mcp-work"]}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    registry.register(name=tool, toolset="mcp-work", handler=lambda a, **k: "{}",
+                      schema={"name": tool, "description": "x", "parameters": {"type": "object", "properties": {}}})
+    try:
+        _enabled, disabled = gateway_chat_listing._selection(SimpleNamespace(toolsets=None))
+        assert {tool, "terminal"} <= _select_tool_names(["mcp-work", "terminal"], None, True)
+        assert not {tool, "terminal"} & _select_tool_names(["mcp-work", "terminal"], disabled, True)
+    finally:
+        registry.deregister(tool)
+
+
+@pytest.mark.parametrize("saved, steps", [
+    (["file,terminal"], [{"file", "terminal"}]),
+    (["file,terminal"], [{"file"}, {"file", "terminal"}]),
+    (["file,terminal"], [{"file"}, {"terminal"}]),
+    (["file,terminal", "web"], [{"file", "web"}]),
+    (["search,web"], [{"web"}]),  # ``search`` has no switch of its own; enabling ``web`` clears it
+])
+def test_toolsets_named_by_a_disabled_comma_item_can_be_enabled(saved, steps):
+    """The item itself stays, for a server with that name, but no longer disables the toolsets it names."""
+    config = {"agent": {"disabled_toolsets": saved}}
+    with patch("hermes_cli.tools_config.save_config"):
+        for selected in steps:
+            _save_platform_tools(config, "cli", set(selected))
+            enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+            assert enabled & {"file", "terminal", "web"} == selected
+    assert saved[0] in config["agent"]["disabled_toolsets"]
+
+
 def test_disabled_composite_display_matches_runtime_tool_selection():
     """Display/runtime parity: a toolset is listed as enabled iff the agent keeps
     at least one of its tools after the runtime's tool-level subtraction."""

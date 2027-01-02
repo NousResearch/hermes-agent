@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -6,6 +8,7 @@ import {
   isExpectedTransition,
   markExpectedTransition
 } from './crash-forensics'
+import { createDesktopLogBuffer } from './desktop-log-buffer'
 
 const harness = () => {
   const listeners = new Map<string, (value: unknown) => void>()
@@ -97,5 +100,54 @@ describe('installCrashForensics', () => {
 
     expect(isExpectedTransition(lookalike)).toBe(false)
     expect(log).toHaveBeenCalledWith(expect.stringContaining('at main'))
+  })
+
+  it('puts a lost helper process on disk before the event returns, and leaves an orderly exit out', () => {
+    const app = new EventEmitter()
+    const disk: string[] = []
+    const buffer: string[] = []
+
+    installCrashForensics({
+      app,
+      flush: () => disk.push(...buffer.splice(0)),
+      log: line => buffer.push(line),
+      target: { on: () => undefined }
+    })
+
+    app.emit('child-process-gone', {}, { exitCode: 0, reason: 'clean-exit', type: 'Utility' })
+    expect([...disk, ...buffer]).toEqual([])
+
+    app.emit('child-process-gone', {}, { exitCode: -1073741819, reason: 'crashed', type: 'GPU' })
+    app.emit('child-process-gone', {}, { exitCode: 15, name: 'Network Service', reason: 'killed', type: 'Utility' })
+
+    expect(disk).toEqual([
+      '[main] helper process gone: type=GPU reason=crashed exitCode=-1073741819',
+      '[main] helper process gone: type=Utility reason=killed exitCode=15 name=Network Service'
+    ])
+  })
+
+  it('puts the line on disk at once when the log buffer is nearly full', () => {
+    const app = new EventEmitter()
+    const disk: string[] = []
+
+    const buffer = createDesktopLogBuffer({
+      appendFile: () => new Promise(() => undefined),
+      appendFileSync: (_path, chunk) => disk.push(chunk),
+      directory: '',
+      flushMs: 60_000,
+      maxChars: 100,
+      mkdir: async () => undefined,
+      mkdirSync: () => undefined,
+      path: '',
+      rotate: async () => undefined,
+      rotateSync: () => undefined
+    })
+
+    installCrashForensics({ app, flush: buffer.flushSync, log: buffer.push, target: { on: () => undefined } })
+    buffer.push('x'.repeat(60))
+    app.emit('child-process-gone', {}, { exitCode: 9, reason: 'killed', type: 'GPU' })
+    buffer.cancel()
+
+    expect(disk.join('')).toContain('helper process gone: type=GPU')
   })
 })

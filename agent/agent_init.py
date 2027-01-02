@@ -442,8 +442,8 @@ _CONTROL_STATE: dict[str, Any] = {
     "_tool_worker_threads_lock": threading.Lock,
     # Subagent delegation: depth (0 = top-level) and running children (interrupt propagation).
     "_delegate_depth": 0,
-    "_active_children": list,
-    "_active_children_lock": threading.Lock,
+    "_active_children": list, "_active_children_lock": threading.Lock,
+    "_context_engine_shutdown": False, "_context_engine_shutdown_lock": threading.Lock,
     # Background review (agent/background_review.py): the run is installed before the worker
     # starts and fences its first provider phase; the agent pointer enables interrupt fan-out.
     "_background_review_agent": None,

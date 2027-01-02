@@ -1,7 +1,11 @@
 """The agent keeps the storage interface handle it is given and closes it with a store it owns."""
 from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
 
 from hermes_constants import get_hermes_home
+from persistence.conversation.sessions import NewSession
 from run_agent import AIAgent
 
 
@@ -56,14 +60,23 @@ def test_a_failed_release_still_closes_the_handle():
 
 
 def test_recall_opens_a_writer_handle_and_holds_it_as_its_store():
-    agent = _agent()
+    agent = _agent(session_id="sid")
     try:
         store = agent._get_session_db_for_recall()
         assert store is agent.persistence and agent._owns_session_db is True and not store.read_only
         assert store.scope.profile_dir == get_hermes_home().resolve()
         assert (get_hermes_home() / "state.db").exists()  # opened eagerly, so a failure answers at the open
+        store.sessions.create(NewSession(session_id="sid", source="desktop"))
+        with patch.object(store.sessions, "end", wraps=store.sessions.end) as end_session:
+            agent.close()
+            agent.close()
+            end_session.assert_called_once_with("sid", "agent_close")
+        assert agent._session_db is None
+        with pytest.raises(RuntimeError, match="used after close"):
+            store.require_open()
     finally:
-        agent.close()
+        if agent._owns_session_db:
+            agent.close()
     assert agent.persistence is None and agent._owns_session_db is False
 
 

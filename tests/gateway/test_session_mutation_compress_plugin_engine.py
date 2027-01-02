@@ -47,6 +47,9 @@ class RecordingEngine(ContextEngine):
     def on_session_end(self, session_id, messages):
         _record("end", session_id=session_id)
 
+    def shutdown(self):
+        _record("shutdown")
+
 def register(ctx):
     ctx.register_context_engine(RecordingEngine())
 '''
@@ -127,3 +130,6 @@ def test_manual_compress_uses_configured_plugin_engine(tmp_path, resident):
     boundary = [e for e in events if e['event'] == 'start' and e['boundary_reason'] == 'compression']
     assert boundary == [{'event': 'start', 'session_id': result['target_session_id'],
                          'boundary_reason': 'compression', 'old_session_id': result['previous_target_session_id']}]
+    if not resident:  # the engine built for this one compression releases what it opened, after its session end
+        after_boundary = [e['event'] for e in events[events.index(boundary[0]) + 1:]]
+        assert after_boundary[:2] == ['end', 'shutdown'] and after_boundary.count('shutdown') == 1

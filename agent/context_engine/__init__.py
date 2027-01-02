@@ -15,6 +15,7 @@ from .contract import (
     row_snapshot,
     sanitize_memory_context,
 )
+from .host import shutdown_context_engine
 
 __all__ = [
     "MEMORY_CONTEXT_MAX_CHARS",
@@ -32,4 +33,5 @@ __all__ = [
     "message_snapshot",
     "row_snapshot",
     "sanitize_memory_context",
+    "shutdown_context_engine",
 ]

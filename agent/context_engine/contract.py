@@ -5,7 +5,9 @@ limit, tracks usage, and may expose tools. ContextCompressor is the default;
 ``context.engine`` selects a plugin (``plugins/context_engine/<name>/``); one is active.
 Lifecycle: on_session_start() -> per API response update_from_response() -> per turn
 should_compress() / compress() -> on_session_end() at real session boundaries only
-(CLI exit, /reset, gateway expiry), never per-turn.
+(CLI exit, /reset, gateway expiry), never per-turn -> shutdown() when an agent holding
+the instance is torn down (possibly repeatedly per object; only instance-opened resources,
+never a backend shared with the registered instance or other agents' clones).
 """
 
 import copy
@@ -345,6 +347,21 @@ class ContextEngine(ABC):
 
     def on_session_end(self, session_id: str, messages: list[dict[str, Any]]) -> None:
         """Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn."""
+
+    def shutdown(self) -> None:
+        """Called when an agent holding this instance is torn down.
+
+        This can happen many times per process, and the same object may receive it more than
+        once if your plugin hands one instance to every agent. Release only resources this
+        instance opened itself (for example a connection your clone_for_agent() reopened);
+        never close a backend shared with the registered instance or other agents' clones.
+        Gateway agent-cache evictions (idle TTL, LRU cap, memory pressure) do not call this yet:
+        they release the agent through release_clients(), so a cache-evicted agent's engine
+        keeps its resources until garbage collection or process exit. Reviews, /btw, refine,
+        auto-resume, a CLI agent rebuild and API-server agents don't call it yet either.
+        A compress() the host stopped waiting for can still run when this is called.
+        Default: no-op.
+        """
 
     # Host-owned: the session behind ``compaction_session``, built on first read.
     _compaction_session: "CompactionSession | None" = None

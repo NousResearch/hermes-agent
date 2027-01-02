@@ -128,6 +128,9 @@ CONTEXT_ENGINE_PLUGIN = '''
 from agent.context_engine import ContextEngine
 
 class Ledger(ContextEngine):
+    shutdowns = 0
+    def shutdown(self):
+        self.shutdowns += 1
     def bind_host(self, host):
         self.host = host
     def get_status(self):
@@ -209,5 +212,10 @@ def test_hosted_context_engine_clone_is_an_independent_engine(tmp_path, monkeypa
         messages = [{"role": "user", "content": "one"}, {"role": "user", "content": "two"}]
         assert compress(messages, **options) == messages[-1:]
         assert clone.compress_options == {"current_tokens": 900, "focus_topic": "auth", "force": True}
+
+        from run_agent import AIAgent
+        owner._memory_manager = None
+        AIAgent.shutdown_memory_provider(owner)
+        assert clone.shutdowns == 1 and shared.shutdowns == 0
     finally:
         _shutdown(manager)

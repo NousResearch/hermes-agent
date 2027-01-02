@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- bug fix for #180258: endpoints that quote ``*_per_mtok`` rates under ``metadata.pricing`` (e.g. GoModel) priced as $0 in usage accounting; the growth is the alias entries plus one scaling helper at the existing pricing chokepoint
 """Model metadata, context lengths, and token estimation utilities.
 
 Pure utility functions with no AIAgent dependency. Used by ContextCompressor
@@ -845,6 +846,20 @@ _PRICING_UNIT_DIVISORS = {
 }
 _PER_MILLION_QUOTE_MIN = 0.001
 _TOKEN_RATE_FIELDS = ("prompt", "completion", "cache_read", "cache_write", "cache_write_1h")
+# A ``*_per_mtok`` alias names its unit outright, so its quote is per million no matter how small
+# the number is; the magnitude guess in _normalize_token_rates would read a sub-$0.001/MTok quote
+# as a per-token price.
+_PER_MTOK_ALIAS_SUFFIX = "_per_mtok"
+
+
+def _rate_for_alias(alias: str, value: Any) -> Any:
+    """*value* as the per-token rate the cache contract carries, scaling ``*_per_mtok`` quotes."""
+    if not alias.endswith(_PER_MTOK_ALIAS_SUFFIX):
+        return value
+    try:
+        return str(float(value) / 1_000_000)
+    except (TypeError, ValueError):
+        return value
 
 
 def _normalize_token_rates(pricing: dict[str, Any], unit: Any) -> dict[str, Any]:
@@ -878,22 +893,26 @@ def _extract_pricing(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(deepinfra_pricing, dict) and any(k in deepinfra_pricing for k in deepinfra_fields.values()):
         return _per_token(deepinfra_pricing, deepinfra_fields, lambda v: v / 1_000_000)
     alias_map = {
-        "prompt": ("prompt", "input", "input_cost_per_token", "prompt_token_cost"),
-        "completion": ("completion", "output", "output_cost_per_token", "completion_token_cost"),
+        "prompt": ("prompt", "input", "input_cost_per_token", "prompt_token_cost", "input_per_mtok"),
+        "completion": ("completion", "output", "output_cost_per_token", "completion_token_cost", "output_per_mtok"),
         "request": ("request", "request_cost"),
-        "cache_read": ("cache_read", "cached_prompt", "input_cache_read", "cache_read_cost_per_token"),
-        "cache_write": ("cache_write", "cache_creation", "input_cache_write", "cache_write_cost_per_token"),
-        "cache_write_1h": ("cache_write_1h", "input_cache_write_1h"),}
+        "cache_read": ("cache_read", "cached_prompt", "input_cache_read", "cache_read_cost_per_token", "cached_input_per_mtok", "cache_read_per_mtok"),
+        "cache_write": ("cache_write", "cache_creation", "input_cache_write", "cache_write_cost_per_token", "cache_write_per_mtok"),
+        "cache_write_1h": ("cache_write_1h", "input_cache_write_1h", "cache_write_1h_per_mtok"),}
     for mapping in _iter_nested_dicts(payload):
         normalized = {str(key).lower(): value for key, value in mapping.items()}
         pricing: dict[str, Any] = {}
+        per_mtok: dict[str, Any] = {}
         for target, aliases in alias_map.items():
             for alias in aliases:
                 if alias in normalized and normalized[alias] not in {None, ""}:
-                    pricing[target] = normalized[alias]
+                    # Already per-token: keep it out of _normalize_token_rates so a sibling quote or
+                    # a ``unit`` tag cannot divide it a second time.
+                    rates = per_mtok if alias.endswith(_PER_MTOK_ALIAS_SUFFIX) else pricing
+                    rates[target] = _rate_for_alias(alias, normalized[alias])
                     break
-        if pricing:
-            return _normalize_token_rates(pricing, normalized.get("unit"))
+        if pricing or per_mtok:
+            return _normalize_token_rates(pricing, normalized.get("unit")) | per_mtok
     return {}
 
 

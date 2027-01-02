@@ -1980,3 +1980,31 @@ def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
     assert float(entry.input_cost_per_million) == pytest.approx(0.6)
     assert float(entry.output_cost_per_million) == pytest.approx(1.2)
     assert float(entry.request_cost) == pytest.approx(0.005)
+
+
+@pytest.mark.parametrize("mid,model,expected", [
+    # GoModel (issue #180258): nested metadata.pricing, rates named *_per_mtok.
+    ("hermes", {"metadata": {"pricing": {"currency": "USD", "input_per_mtok": 0.075, "output_per_mtok": 0.3, "cached_input_per_mtok": 0.0015}}},
+     {"input": 0.075, "output": 0.3, "cache_read": 0.0015}),
+    # Below the >= $0.001/token magnitude guess: the field name states the unit.
+    ("sub-cent", {"metadata": {"pricing": {"input_per_mtok": 0.0004, "output_per_mtok": 0.0008}}},
+     {"input": 0.0004, "output": 0.0008}),
+    # Beside a unit tag or per-token quotes the *_per_mtok rates must not be rescaled twice.
+    ("mixed-unit", {"metadata": {"pricing": {"unit": "per_1m_tokens", "input_per_mtok": 0.5, "output_per_mtok": 1.0}}},
+     {"input": 0.5, "output": 1.0}),
+    ("mixed-scale", {"pricing": {"prompt": "0.6", "completion": "1.2", "cached_input_per_mtok": 0.12}},
+     {"input": 0.6, "output": 1.2, "cache_read": 0.12}),
+    ("cache-write", {"metadata": {"pricing": {"input_per_mtok": 0.5, "output_per_mtok": 1.0, "cache_write_per_mtok": 1.25}}},
+     {"input": 0.5, "output": 1.0, "cache_write": 1.25}),
+])
+def test_endpoint_pricing_per_mtok_metadata_rates_reach_usage_pricing(mid, model, expected):
+    """USD-per-1M rates named ``*_per_mtok`` in ``/models`` (GoModel) price the session at the
+    advertised rate: not dropped, not misread below $0.001/MTok, and never rescaled twice."""
+    from agent import model_metadata as mm
+    from agent import usage_pricing as up
+
+    meta = {mid: mm._endpoint_model_entry({"id": mid, **model}, mid, None)}
+    entry = up._pricing_entry_from_metadata(meta, mid, source_url="x", pricing_version="openai-compatible-models-api")
+    assert entry is not None, "rates never reach usage_pricing"
+    for field, value in expected.items():
+        assert float(getattr(entry, f"{field}_cost_per_million")) == pytest.approx(value)

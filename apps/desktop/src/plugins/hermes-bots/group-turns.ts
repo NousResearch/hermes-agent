@@ -625,6 +625,7 @@ async function submitGroupTurnPrompt(
   const submitParams = (sessionId: string) => ({
     session_id: sessionId,
     text,
+    automatic: true, // the room wrote this prompt, nobody typed it into the member's session
     ...(attachments.length ? { attachments } : {})
   })
 

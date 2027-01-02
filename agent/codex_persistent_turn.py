@@ -215,7 +215,7 @@ def ordinary_reasoning(model: Any) -> Optional[dict]:
         return None
 
 
-def _side_agent(agent: Any) -> bool:
+def is_side_agent(agent: Any) -> bool:
     """Not the chat's own agent: a delegated subagent, a fork of the chat (the background review, a ``/btw`` side
     question, a plugin's fork or side question: every fork names its origin on its agent). A turn Hermes starts in
     the chat itself (a finished delegation, a notification, a wake-up) names no origin on the agent."""
@@ -226,9 +226,9 @@ def _side_agent(agent: Any) -> bool:
 
 
 def _side_request(agent: Any) -> bool:
-    """Not the chat's own turn on its own route: any request of a :func:`_side_agent`, a request on a fallback
+    """Not the chat's own turn on its own route: any request of a :func:`is_side_agent`, a request on a fallback
     provider, the iteration-limit summary."""
-    return _side_agent(agent) or any(getattr(agent, flag, False) is True
+    return is_side_agent(agent) or any(getattr(agent, flag, False) is True
                                      for flag in (SUMMARY_ATTR, "_provider_fallback_active", "_pre_agent_fallback"))
 
 
@@ -639,7 +639,7 @@ def request_accepted(agent: Any) -> None:
     session_id = getattr(agent, "session_id", None)
     if STATE_ATTR in own and own[STATE_ATTR].session_id != session_id:
         reset_codex_persistent_turn(agent)
-    if STATE_ATTR not in own and (_side_agent(agent) or own.get(_NO_ROW_ATTR, own) == session_id):
+    if STATE_ATTR not in own and (is_side_agent(agent) or own.get(_NO_ROW_ATTR, own) == session_id):
         return  # a fork's reading is not the chat's, and most chats never had a ledger
     state, readable = _session_state(agent)
     if state is None:

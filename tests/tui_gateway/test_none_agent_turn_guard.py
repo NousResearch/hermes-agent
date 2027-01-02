@@ -221,3 +221,16 @@ def test_agent_error_surface_clears_on_rebuild_and_non_auth_failure(monkeypatch,
     finally:
         server._sessions.pop(sid, None)
 
+
+def test_only_a_typed_prompt_marks_its_turn_as_a_persons(monkeypatch, tmp_path):
+    """The mark that lets a Claude plan limit end a turn (agent/claude_plan_wait.py): a goal round chained
+    onto a typed prompt runs on the same agent and must not keep it."""
+    _turn_env(monkeypatch, tmp_path)
+    seen = []
+    agent = types.SimpleNamespace(session_id="agent-sid-1", clear_interrupt=lambda: None)
+    agent.run_conversation = lambda message, **k: seen.append((message, agent._typed_turn_pending)) or {"final_response": "ok"}
+    ready = threading.Event()
+    ready.set()
+    server._run_after_agent_ready("rid", "ui-sid", _session(agent, agent_ready=ready), "write a poem", None, None, None)
+    server._dispatch_followup_turn("rid", "ui-sid", _session(agent), "[Continuing toward your goal]", "goal continuation")
+    assert seen == [("write a poem", True), ("[Continuing toward your goal]", False)]

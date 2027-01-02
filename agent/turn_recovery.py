@@ -24,6 +24,7 @@ from agent.audio_eviction_policy import recover_audio_too_large
 from agent.image_count_limit import recover_image_count_rejection
 from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
+from agent.claude_plan_wait import stated_reset
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
@@ -1300,7 +1301,7 @@ def _exhausted_reply(
         return _welcome_tier_guidance(classified, model=route.model, in_chat=True), _welcome_surface_kind(classified)
     if outage := _welcome_outage_copy(agent, route.base_url, classified):
         return outage, "outage"
-    reset_at = classified.error_context.get("reset_at")
+    reset_at = stated_reset(agent, classified, route.base_url, limit_reset_epoch(agent, api_error))
     return exhausted_copy(
         classified.reason.value, label=route.label, attempts=attempts, error=api_error,
         summary=summary, reset_seconds=reset_at - time.time() if reset_at else None,
@@ -1552,9 +1553,8 @@ def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any
     """True when an attended session on the free model meets a cooldown longer than a person
     sits through. The free tier's pause is service-wide: a 600 s retry met a second 429 while its
     1069 s window ran, so the caller ends the attempt cycle now (fallback, or the reset time and
-    the sign-in / model doors). Every other provider, and every unattended run (cron, messaging,
-    ``hermes chat -q``), waits out its ``Retry-After``: a paid bucket reopens on time, and
-    ``fallback.min_switch_reset_seconds`` relies on that wait."""
+    the sign-in / model doors). Every other provider (but see ``claude_plan_wait``) and every unattended run
+    waits out its ``Retry-After``: a paid bucket reopens on time, and ``fallback.min_switch_reset_seconds`` relies on that."""
     from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S, provider_retry_after_seconds
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model

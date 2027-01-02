@@ -23,19 +23,20 @@ FABLE, OPUS = "claude-fable-5-2", "claude-opus-5-5"
 RATE_LIMIT_MESSAGE = "This request would exceed your account's rate limit. Please try again later."
 
 
-def _plan_429(claim: str, reset: float, retry_after: float | None = None) -> anthropic.RateLimitError:
+def _plan_429(claim: str | None, reset: float, retry_after: float | None = None) -> anthropic.RateLimitError:
     """The 429 a spent subscription window returns (headers as captured in #147070 / #149112)."""
     body = {"type": "error", "error": {"type": "rate_limit_error", "message": RATE_LIMIT_MESSAGE}}
     response = httpx.Response(
         429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"), json=body,
-        headers={
-            "retry-after": str(int(reset - time.time() if retry_after is None else retry_after)),
+        headers={"retry-after": str(int(reset - time.time() if retry_after is None else retry_after))},
+    )
+    if claim:
+        response.headers.update({
             "anthropic-ratelimit-unified-status": "rejected",
             "anthropic-ratelimit-unified-representative-claim": claim,
             "anthropic-ratelimit-unified-reset": str(int(reset)),
             "anthropic-ratelimit-unified-5h-status": "allowed",
-        },
-    )
+        })
     return anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
 
 
@@ -114,6 +115,65 @@ def test_first_spent_window_429_rotates_instead_of_waiting(pool, claim, rotates_
     assert (recovered, has_retried_429) == ((True, False) if rotates_now else (False, True))
     if rotates_now:
         assert agent._swap_credential.call_args[0][0].id == "spare"
+
+
+def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="https://api.anthropic.com",
+                  side_agent=False, display_kind=None, sent_by="host", origin=None):
+    """Exercise the turn loop with no spare credential. Record waits instead of sleeping through them.
+    ``sent_by``: who marked the turn as typed, an in-process host or the gateway's client label (None: nobody)."""
+    from gateway.session_surface import surface_turn_scope
+    from run_agent import AIAgent
+
+    agent = AIAgent(model=OPUS, provider="anthropic", base_url=url, api_key=key, platform=platform,
+                    api_mode="anthropic_messages", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                    side_agent=side_agent)
+    agent._api_max_retries = 2
+    agent._typed_turn_pending = sent_by == "host"
+    agent._turn_origin = origin
+    surface = {"surface": "cli", **({"client": {"name": "hermes-cli", "kind": "cli"}} if sent_by == "client" else {})}
+    send = MagicMock(side_effect=error)
+    monkeypatch.setattr(agent, "_interruptible_streaming_api_call", send)
+    monkeypatch.setattr(agent, "_interruptible_api_call", send)
+    waits = []
+    monkeypatch.setattr("agent.turn_api_error.interruptible_backoff_sleep",
+                        lambda agent, wait, *args, **kwargs: waits.append(wait))
+    with surface_turn_scope(surface):
+        return agent.run_conversation("hello", persist_user_display_kind=display_kind), send.call_count, waits
+
+
+@pytest.mark.parametrize("claim,retry_after,minutes,sent_by", [
+    (None, 600, 10, "client"),  # Claude can omit the unified headers (#147070).
+    ("seven_day_opus", 900, 15, "host"),
+    ("five_hour", 2, 15, "client"),  # The account window, not the shorter request timer, governs both notices.
+])
+def test_long_claude_limit_releases_the_attended_turn(monkeypatch, claim, retry_after, minutes, sent_by):
+    now = time.time()
+    result, calls, waits = _refused_turn(monkeypatch, _plan_429(claim, now + 900, retry_after), sent_by=sent_by)
+    assert (calls, waits) == (1, [])
+    assert result["failed"] and result["failure_reason"] == "rate_limit"
+    assert abs(result["failure_resets_at"] - (now + minutes * 60)) < 60
+    assert f"usage limit resets in ~{minutes} min" in result["final_response"]
+    assert "/model" in result["final_response"] and "/retry" in result["final_response"]
+
+
+@pytest.mark.parametrize("case", ["short", "open", "unattended", "kanban", "goal-round", "unmarked", "bg-task", "review-fork",
+                                  "key", "proxy", "prefer-wait"])
+def test_claude_limit_keeps_ordinary_retries(monkeypatch, case):
+    delay = 60 if case == "short" else 600
+    error = _plan_429(None, time.time() + 900, delay)
+    if case == "open":
+        error.response.headers["anthropic-ratelimit-unified-status"] = "allowed"
+    if case == "kanban":
+        monkeypatch.setenv("HERMES_SESSION_SOURCE", "kanban")
+    if case == "prefer-wait":
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"fallback": {"min_switch_reset_seconds": 900}})
+    options = {"unattended": {"platform": "cron"}, "bg-task": {"side_agent": True},
+               "goal-round": {"display_kind": "internal_notification"}, "key": {"key": "console-fixture"},
+               "unmarked": {"platform": "cli", "sent_by": None},  # the classic CLI's own /loop and /goal prompts
+               "review-fork": {"sent_by": "client", "origin": "background_review"},  # in the typed turn's context
+               "proxy": {"url": "https://proxy.example.com"}}
+    _, calls, waits = _refused_turn(monkeypatch, error, **options.get(case, {}))
+    assert (calls, waits) == (2, [delay])
 
 
 def test_auxiliary_429_keeps_the_plan_window_and_its_reset(pool, monkeypatch):

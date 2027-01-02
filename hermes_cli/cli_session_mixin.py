@@ -17,6 +17,7 @@ from hermes_cli.stdio import tolerate_lost_stdout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
 from pathlib import Path
+from rich.cells import cell_len, chop_cells
 from rich.console import Console
 from rich.markup import escape as _escape
 from typing import Any, Dict, List, Optional
@@ -48,6 +49,17 @@ def _squash(text: str, limit: int = 120) -> str:
     """Collapse whitespace and cap to *limit* cells with an ellipsis."""
     text = " ".join(text.split())
     return text[: limit - 1] + "…" if len(text) > limit else text
+
+
+def _directory_lines(directory: str, width: int) -> list[str]:
+    """A session's directory under its row, labelled and folded to *width* cells.
+
+    Folding cuts at cell boundaries, not at spaces, so every character of the path is printed.
+    """
+    lead = "      " + t("cli.shared.label_value", label=t("cli.session.label_directory"), value="")
+    hang = " " * cell_len(lead)
+    chunks = chop_cells(directory, max(width - cell_len(lead), 20))
+    return [(hang if index else lead) + chunk for index, chunk in enumerate(chunks)]
 
 
 def _dim_notice(cli, msg: str, quiet: bool) -> None:
@@ -438,11 +450,16 @@ class CLISessionMixin:
             f"  {'#':<3} {t('cli.session.column_title'):<32} {t('cli.session.column_preview'):<40} "
             f"{t('cli.session.column_last_active'):<13} {t('cli.session.column_id')}")
         _cli_visible_print(f"  {'─' * 3} {'─' * 32} {'─' * 40} {'─' * 13} {'─' * 24}")
+        width = shutil.get_terminal_size((80, 24)).columns
         for idx, session in enumerate(sessions, start=1):
             title = session.get("title") or "—"
             preview = (session.get("preview") or "")[:38]
             last_active = _relative_time(session.get("last_active"), session_id=session.get("id"))
             _cli_visible_print(f"  {idx:<3} {title:<32} {preview:<40} {last_active:<13} {session['id']}")
+            # Only the saved cwd identifies this session's workspace. The process cwd can differ.
+            directory = session.get("cwd") or t("cli.session.directory_not_recorded")
+            for line in _directory_lines(str(directory), width):
+                _cli_visible_print(line)
         _cli_visible_print()
         _cli_visible_print(f"  {t('cli.session.resume_usage')}")
         _cli_visible_print(f"  {t('cli.session.resume_example')}")

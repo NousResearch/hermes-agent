@@ -1,4 +1,5 @@
-"""The checks every ``ready -> running`` claim makes inside its write transaction, whoever takes the card.
+"""The checks before a card starts, whoever takes it: may it start now (dispatcher and ``claim-next``), and the
+re-checks every ``ready -> running`` claim makes inside its write transaction.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached late-bound via ``_kb``.
 """
@@ -6,6 +7,7 @@ Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached late-
 from __future__ import annotations
 
 import sqlite3
+from typing import Optional
 
 
 def ready_to_claim(conn: sqlite3.Connection, task_id: str, now: int) -> bool:
@@ -27,5 +29,20 @@ def ready_to_claim(conn: sqlite3.Connection, task_id: str, now: int) -> bool:
     return True
 
 
+PER_PROFILE_CAP = "per_profile_cap"
+
+
+def start_refusal(
+    conn: sqlite3.Connection, task_id: str, *, lane: str, board: Optional[str],
+    per_profile_cap: Optional[int], running: int,
+) -> Optional[str]:
+    """Why ``task_id`` may not start for an agent that already runs ``running`` cards: ``PER_PROFILE_CAP`` or a
+    respawn-guard reason. None = go. The dispatcher and ``claim-next`` both ask here, so they cannot differ."""
+    if per_profile_cap is not None and running >= per_profile_cap:
+        return PER_PROFILE_CAP
+    return _kbd.check_respawn_guard(conn, task_id, lane=lane, board=board)
+
+
 # Late-bound origin namespace (import-cycle breaking, as the sibling kanban_db_* modules).
 from hermes_cli import kanban_db as _kb
+from hermes_cli import kanban_db_dispatch as _kbd

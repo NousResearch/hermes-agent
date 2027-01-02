@@ -271,7 +271,7 @@ class _KanbanDispatcher:
         self.disabled_corrupt_boards.pop(slug, None)
         return True
 
-    def tick_once_for_board(self, slug: str) -> Optional[object]:
+    def tick_once_for_board(self, slug: str, *, pool_only: bool = False) -> Optional[object]:
         """Run one dispatch_once for a specific board.
 
         The per-board DB is opened explicitly so boards never share a
@@ -293,7 +293,7 @@ class _KanbanDispatcher:
             # dispatch_once runs off-turn, where get_secret fails closed (#151126).
             with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
                 conn = _kbc().connect(board=slug)
-                return _kbd().dispatch_once(conn, board=slug, **kwargs)
+                return _kbd().dispatch_once(conn, board=slug, pool_only=pool_only, **kwargs)
         except Exception as exc:
             if self.is_corrupt_board_db_error(exc):
                 self.disabled_corrupt_boards[slug] = (fingerprint, time.monotonic())
@@ -322,9 +322,10 @@ class _KanbanDispatcher:
         from hermes_cli.kanban_db_self_claim import read_pool
         return [slug for slug in self._board_slugs() if read_pool(slug)]
 
-    def tick_freed_pools(self, slugs: list[str]) -> list[tuple[str, Optional[object]]]:
-        """Tick each pool board on which a run ended since the last look, so the agent that got free
-        takes its next card now instead of after the interval. One tick per ended run, never a poll loop."""
+    def tick_freed_pools(self, slugs: list[str], load_config) -> list[tuple[str, Optional[object]]]:
+        """Hand out open cards on each pool board where a run ended since the last look, so the agent that got
+        free takes its next card now instead of after the interval. One look per ended run, never a poll loop;
+        under the limits config.yaml has now, and never starting a card that already has an agent."""
         freed = []
         for slug in slugs:
             try:
@@ -335,8 +336,10 @@ class _KanbanDispatcher:
             before = self._pool_ended_runs.get(slug)
             self._pool_ended_runs[slug] = ended
             if before is not None and ended != before:
-                freed.append((slug, self.tick_once_for_board(slug)))
-        return freed
+                freed.append(slug)
+        if freed:
+            self.refresh_caps(load_config)
+        return [(slug, self.tick_once_for_board(slug, pool_only=True)) for slug in freed]
 
     @staticmethod
     @contextlib.contextmanager

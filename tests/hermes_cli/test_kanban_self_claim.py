@@ -21,7 +21,7 @@ def board(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     for name in ("alice", "bob", "mallory"):  # real profiles; only alice and bob join the pool
         (home / "profiles" / name).mkdir(parents=True)
-        (home / "profiles" / name / "config.yaml").write_text("{}\n")  # identity marker
+        (home / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker
     kbb.create_board("team")
     kbc.init_db(board="team")
     sc.set_pool_member("team", "alice", models=["m-fast"])
@@ -125,7 +125,7 @@ def test_mixed_case_pool_add_claim_list_rm_use_canonical_profile(board):
         tid = kb.create_task(conn, title="free card")
     prof = Path(os.environ["HERMES_HOME"]) / "profiles" / "carol"
     prof.mkdir(parents=True)
-    (prof / "config.yaml").write_text("{}\n")
+    (prof / "config.yaml").write_text("{}\n", encoding="utf-8")
     with kbc.connect_closing(board=board) as conn:
         out = sc.claim_next(conn, "CAROL", board=board)
         assert out.reason == "claimed" and out.task.id == tid and out.task.assignee == "carol"

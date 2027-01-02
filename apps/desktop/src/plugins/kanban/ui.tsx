@@ -50,22 +50,6 @@ export function useDefaultAssignee(): string {
   return useContext(BoardPool) ? '' : fallback
 }
 
-/** What happens to a ready card nobody is named on; null when that is not this card's situation. */
-export function useOpenCard(task?: KanbanTask): 'never' | 'noFit' | 'pool' | 'unknown' | null {
-  const pool = useContext(BoardPool)
-  const fallback = useDefaultAssignee()
-
-  if (!task || task.status !== 'ready' || task.assignee || fallback) {
-    return null
-  }
-
-  if (pool) {
-    return pool.no_fit.includes(task.id) ? 'noFit' : 'pool'
-  }
-
-  return pool === null ? 'never' : 'unknown'
-}
-
 // System-owned drop targets — you can drag a card OUT of these, never INTO
 // them, so lanes/menus must not offer them as targets. `running`/`review` are
 // claimed by the dispatcher; `scheduled` needs a wake-up time only an agent or

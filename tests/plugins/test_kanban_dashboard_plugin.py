@@ -158,19 +158,6 @@ def test_scheduled_tasks_have_their_own_column_not_todo(client):
     assert any(t["id"] == task["id"] for t in columns["scheduled"])
     assert not any(t["id"] == task["id"] for t in columns["todo"])
 
-@pytest.mark.parametrize("cards", ["", "?cards=compact"])
-def test_board_says_who_takes_its_unassigned_cards(client, cards):
-    """Desktop and the dashboard word an open card by this; ``None`` is a real "no pool", not a missing answer."""
-    from hermes_cli import kanban_db_self_claim
-    def new(**fields):
-        return client.post("/api/plugins/kanban/tasks", json=fields).json()["task"]["id"]
-    new(title="anyone")
-    pinned = new(title="pinned", model_override="m-rare")
-    assert client.get(f"/api/plugins/kanban/board{cards}").json()["pool"] is None
-    kanban_db_self_claim.set_pool_member(None, "default")
-    assert client.get(f"/api/plugins/kanban/board{cards}").json()["pool"] == {"members": ["default"], "no_fit": [pinned]}
-
-
 def test_tenant_filter(client):
     client.post("/api/plugins/kanban/tasks", json={"title": "A", "tenant": "t1"})
     client.post("/api/plugins/kanban/tasks", json={"title": "B", "tenant": "t2"})

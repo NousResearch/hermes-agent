@@ -36,7 +36,7 @@ import {
   useValue,
   writeClipboardText
 } from '@hermes/plugin-sdk'
-import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { activityEvents, ActivityFeed } from './activity'
 import {
@@ -59,6 +59,7 @@ import {
   useKanbanScope
 } from './api'
 import { ModelOverrideField, overridePatch } from './model-override'
+import { OpenCardCallout } from './open-card'
 import {
   type Diagnostic,
   type DiagnosticAction,
@@ -71,7 +72,6 @@ import {
 import {
   ago,
   Avatar,
-  BoardPool,
   Callout,
   duration,
   errText,
@@ -82,8 +82,7 @@ import {
   Section,
   shortId,
   StatusMenu,
-  useKanban,
-  useOpenCard
+  useKanban
 } from './ui'
 
 // Task bodies, results, summaries and comments are agent-written markdown;
@@ -740,8 +739,6 @@ export function TaskDrawer({
 
   const task = detail?.task
   const running = task?.status === 'running'
-  const open = useOpenCard(task)
-  const pool = useContext(BoardPool)
 
   const { data: log } = useQuery({
     enabled: query => !!id && routedToScope(query),
@@ -934,17 +931,7 @@ export function TaskDrawer({
             <div className="flex min-h-0 flex-1">
               <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5">
                 <div className="flex flex-col gap-5">
-                  {open && (
-                    <Callout
-                      icon={open === 'pool' ? 'organization' : 'warning'}
-                      title={k.openCard[open].title}
-                      tone={open === 'pool' ? 'var(--ui-text-secondary)' : SEVERITY_TONE.warning}
-                    >
-                      <p className="text-[0.6875rem] leading-relaxed text-(--ui-text-secondary)">
-                        {k.openCard[open].body(pool?.members.join(', ') ?? '')}
-                      </p>
-                    </Callout>
-                  )}
+                  <OpenCardCallout task={task} />
 
                   {task.diagnostics && task.diagnostics.length > 0 && (
                     <Section label={k.diagnosticsN(task.diagnostics.length)}>

@@ -88,6 +88,7 @@ import { BoardSwitcher } from './board-switcher'
 import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
+import { OpenCardChip, UnassignedOption } from './open-card'
 import { OrchestrationPanel } from './orchestration'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
@@ -108,7 +109,6 @@ import {
   shortId,
   useDefaultAssignee,
   useKanban,
-  useOpenCard,
   useOrchestration
 } from './ui'
 
@@ -165,8 +165,6 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
   // auto-assigns on its next tick (#27145), and a board's agent pool takes the
   // card itself — say THAT, not "won't run". Only a board with neither has the
   // genuine silent failure.
-  const open = useOpenCard(task)
-  const pool = useContext(BoardPool)
   const unassignedReady = task.status === 'ready' && !task.assignee
 
   // The agent on the hook for a queued card: the explicit assignee, else the
@@ -224,19 +222,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
           </span>
         </Tip>
       )}
-      {open && (
-        <Tip label={k.openCard[open].tip(pool?.members.join(', ') ?? '')}>
-          <span
-            className={cn(
-              'inline-flex shrink-0 cursor-help items-center gap-1',
-              (open === 'never' || open === 'noFit') && 'text-ds-warning'
-            )}
-          >
-            <Codicon name={open === 'pool' ? 'organization' : 'debug-disconnect'} size="0.7rem" />
-            {k.openCard[open].chip}
-          </span>
-        </Tip>
-      )}
+      <OpenCardChip task={task} />
       <div className="ml-auto flex min-w-0 shrink items-center gap-2">
         {typeof task.priority === 'number' && task.priority > 0 && <PriorityGlyph priority={task.priority} />}
         {task.progress && task.progress.total > 0 && (
@@ -612,7 +598,6 @@ function NewTaskDialog({
   target: null | string
 }) {
   const k = useKanban()
-  const pool = useContext(BoardPool)
   const qc = useQueryClient()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
@@ -817,7 +802,7 @@ function NewTaskDialog({
                     </SelectItem>
                   ))}
                 <SelectItem value={PARKED}>
-                  {pool ? k.poolOption : pool === null ? k.parkedOption : k.unassigned}
+                  <UnassignedOption />
                 </SelectItem>
               </SelectContent>
             </Select>

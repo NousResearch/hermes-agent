@@ -25,7 +25,7 @@ def board(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     for name in ("alice", "bob"):
         (home / "profiles" / name).mkdir(parents=True)
-        (home / "profiles" / name / "config.yaml").write_text("{}\n")
+        (home / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")
     kbb.create_board(BOARD)
     for name in ("alice", "bob"):
         sc.set_pool_member(BOARD, name)
@@ -102,7 +102,7 @@ def test_dead_workers_card_returns_with_what_it_left(board, workers, tmp_path):
     card = kb.create_task(board, title="port parser", workspace_kind="dir", workspace_path=str(repo), board=BOARD)
     first = who(tick(board, workers))[card]
     git("commit", "--allow-empty", "-m", "half of the parser")
-    (repo / "parser.py").write_text("x = 1\n")
+    (repo / "parser.py").write_text("x = 1\n", encoding="utf-8")
     kbd.heartbeat_worker(board, card, note="lexer ported, tests next")
 
     assert not tick(board, workers).spawned, "a live worker keeps its card however long it takes"
@@ -116,24 +116,27 @@ def test_dead_workers_card_returns_with_what_it_left(board, workers, tmp_path):
         assert left in section
 
 
-def test_runs_that_change_nothing_stop_the_card_and_say_so(board, workers):
-    idle = kb.create_task(board, title="never does anything", board=BOARD)
-    for _ in range(3):
-        assert idle in who(tick(board, workers, failure_limit=50))
-        workers.kill(idle)
-    stopped = tick(board, workers, failure_limit=50)
-    task = kb.get_task(board, idle)
-    assert stopped.auto_blocked == [idle] and task.status == "blocked"
-    assert "3 runs in a row that changed nothing" in task.last_failure_error
-    assert not tick(board, workers, failure_limit=50).spawned
+def test_progress_without_a_commit_never_stops_a_pool_card(board, workers):
+    """Written files, sent messages and progress notes are work the board cannot judge; only main's own limits stop."""
+    card = kb.create_task(board, title="write chapters", board=BOARD)
+    for i in range(5):
+        assert card in who(tick(board, workers)), kb.get_task(board, card).last_failure_error
+        kbd.heartbeat_worker(board, card, note=f"finished section {i}")
+        workers.kill(card)
+        _end_run(board, card, "reclaimed", {})
+    assert kb.get_task(board, card).status == "ready"
 
-    # A person's unblock is a fresh start, and a run that leaves a note is not an idle one.
-    assert kb.unblock_task(board, idle)
-    for _ in range(4):
-        assert idle in who(tick(board, workers, failure_limit=50))
-        kb.add_comment(board, idle, "worker", "found the cause")
-        workers.kill(idle)
-    assert idle in who(tick(board, workers, failure_limit=50))
+
+def test_quiet_exits_block_the_card_with_a_plain_reason(board, workers, monkeypatch):
+    card = kb.create_task(board, title="never reports", board=BOARD)
+    monkeypatch.setattr(kbd, "_classify_worker_exit", lambda pid: ("clean_exit", 0))
+    for _ in range(3):
+        assert card in who(tick(board, workers))
+        workers.kill(card)
+    assert tick(board, workers).auto_blocked == [card]
+    error = kb.get_task(board, card).last_failure_error
+    assert error.startswith("Stopped after 3 runs in a row without a result")
+    assert "protocol violation" not in error
 
 
 def _end_run(conn, task_id, outcome, metadata):
@@ -209,3 +212,138 @@ def test_board_view_and_create_say_who_takes_an_open_card(board, monkeypatch):
     monkeypatch.setenv("HERMES_KANBAN_BOARD", BOARD)
     assert "first free agent of this board's pool: alice, bob" in run_slash("create open")
     assert "No agent in this board's pool fits this card" in run_slash("create odd --model m-rare")
+
+
+def _reply(conn, card):
+    assert kb.block_task(conn, card, reason="Which one?", kind="needs_input")
+    tick(conn, None, max_spawn=0)
+    kb.add_comment(conn, card, "user", "The second one")
+    assert kb.unblock_task(conn, card)
+
+
+def _review(conn, card):
+    assert kb.request_review(conn, card, reviewer="carol", summary="draft", force=True)
+    assert kb.reopen_review_task(conn, card)
+
+
+def _reopen_done(conn, card):
+    from plugins.kanban.dashboard import plugin_api
+    assert kb.complete_task(conn, card, summary="ok", force=True)
+    assert plugin_api._set_status_direct(conn, card, "ready")
+
+
+def _schedule(conn, card):
+    assert kb.schedule_task(conn, card, reason="later") and kb.unblock_task(conn, card)
+
+
+def _unblock_after_crash(conn, card):
+    _end_run(conn, card, "crashed", {})
+    kb._record_task_failure(conn, card, "boom", outcome="crashed", force_trip=True)
+    assert kb.unblock_task(conn, card)
+
+
+@pytest.mark.parametrize("comes_back", [_reply, _review, _reopen_done, _schedule, _unblock_after_crash,
+                                        lambda c, card: kb.reclaim_task(c, card, reason="start over")])
+def test_a_card_that_comes_back_stays_with_its_agent(board, comes_back):
+    card = kb.create_task(board, title="t", board=BOARD)
+    assert sc.claim_from_pool(board, card, expect_assignee="bob", board=BOARD)
+    comes_back(board, card)
+    tick(board, None, max_spawn=0)
+    assert (kb.get_task(board, card).status, kb.get_task(board, card).assignee) == ("ready", "bob")
+
+
+def test_handoff_masks_and_caps_every_field(board, tmp_path):
+    marker = "sk-" + "TESTONLY" * 6
+    room = tmp_path / "room"
+    room.mkdir()
+    card = kb.create_task(board, title="t", workspace_kind="dir", workspace_path=str(room), board=BOARD)
+    subprocess.run(["git", "init", "-qb", "work", str(room)], check=True, stdin=subprocess.DEVNULL)
+    assert sc.claim_from_pool(board, card, expect_assignee="bob", board=BOARD)
+    for i in range(40):
+        (room / f"{i:02}-{'n' * 180}").write_text("", encoding="utf-8")
+    (room / f"00 {marker}").write_text("", encoding="utf-8")
+    kbd.heartbeat_worker(board, card, note=f"## Body\ntoken {marker} " + "x" * 100_000)
+    _end_run(board, card, "reclaimed", {})
+    tick(board, None, max_spawn=0)
+
+    stored = json.dumps(payload(board, card, "pool_returned"))
+    section = kb.build_worker_context(board, card).split("## Where the last worker stopped")[1].split("\n## ")[0]
+    for text in (stored, section):
+        assert marker not in text and "more characters]" in text and "more]" in text
+    assert len(section) < 4_600
+
+
+def test_repaired_login_counts_again_although_the_old_card_is_still_blocked(board, workers, tmp_path):
+    """Any of the agent's own files or the shared login it uses; another agent's sign-in says nothing about it."""
+    import os
+    import time
+    home = tmp_path / ".hermes"
+    sc.remove_pool_member(BOARD, "bob")
+    broken, waiting = (kb.create_task(board, title=t, priority=p, board=BOARD) for t, p in (("a", 1), ("b", 0)))
+    assert who(tick(board, workers)) == {broken: "alice"}
+    workers.kill(broken)
+    with kb.write_txn(board):
+        kb._append_event(board, broken, "worker_result", {"provider": "openai-codex"},
+                         run_id=kb._current_run_id(board, broken))
+    _end_run(board, broken, "crashed", {"terminal_provider": True})
+    kb._record_task_failure(board, broken, "login rejected", outcome="crashed", force_trip=True)
+
+    def saved(path, text):
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (time.time() + 5, time.time() + 5))
+    preview = {"dry_run": True}
+    assert not tick(board, workers, **preview).spawned
+    saved(home / "auth.json", json.dumps({"providers": {"nous": {"access_token": "x"}}}))
+    assert not tick(board, workers, **preview).spawned, "the login of a provider it was not using"
+    for path, text in ((home / "auth.json", json.dumps({"providers": {"openai-codex": {"tokens": {}}}})),
+                       (home / "profiles/alice/.env", "OPENAI_API_KEY=x\n"),
+                       (home / "profiles/alice/auth.json", "{}"),
+                       (home / "profiles/alice/config.yaml", "model: {}\n")):
+        saved(path, text)
+        assert who(tick(board, workers, **preview)) == {waiting: "alice"}, path
+        os.utime(path, (0, 0))
+    assert not tick(board, workers, **preview).spawned
+
+
+def test_look_between_ticks_starts_open_cards_only_and_keeps_the_slot_of_others(board, workers):
+    named = kb.create_task(board, title="named", assignee="bob", priority=5, board=BOARD)
+    open_card = kb.create_task(board, title="open", board=BOARD)
+    assert not tick(board, workers, pool_only=True, max_spawn=1).spawned, "the only slot is the named card's"
+    assert who(tick(board, workers, pool_only=True, max_spawn=2)) == {open_card: "alice"}
+    assert kb.get_task(board, named).status == "ready"
+    assert named in who(tick(board, workers, max_spawn=2))
+
+
+@pytest.mark.parametrize("limit", ["max_spawn", "max_in_progress", "max_in_progress_per_profile"])
+def test_claim_next_obeys_the_dispatchers_limits(board, tmp_path, monkeypatch, limit):
+    """Also from the agent's own home, whose config does not name them."""
+    sc.set_pool_member(BOARD, "alice", slots=4)
+    for i in range(2):
+        kb.create_task(board, title=f"c{i}", board=BOARD)
+    (tmp_path / ".hermes" / "config.yaml").write_text(f"kanban:\n  {limit}: 1\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes" / "profiles" / "alice"))
+    assert sc.claim_next(board, "alice", board=BOARD).reason == "claimed"
+    assert sc.claim_next(board, "alice", board=BOARD).reason == "at_limit"
+
+
+def test_claim_next_leaves_a_held_card_alone(board):
+    card = kb.create_task(board, title="publish patch", board=BOARD)
+    assert sc.claim_next(board, "alice", board=BOARD).task.id == card
+    kb.add_comment(board, card, "alice", "Opened https://github.com/example/example/pull/123")
+    _end_run(board, card, "reclaimed", {})
+    assert tick(board, None).respawn_guarded == [(card, "active_pr")]
+    assert sc.claim_next(board, "bob", board=BOARD).reason == "cards_on_hold"
+    assert kb.get_task(board, card).status == "ready"
+
+
+@pytest.mark.parametrize("cards", [None, "compact"])
+def test_board_reply_says_who_takes_its_unassigned_cards(board, cards):
+    """Desktop and the dashboard word an open card by this; ``None`` is a real "no pool", not a missing answer."""
+    from plugins.kanban.dashboard.plugin_api import get_board
+    pinned = kb.create_task(board, title="pinned", model_override="m-rare", board=BOARD)
+    kb.create_task(board, title="anyone", board=BOARD)
+    ask = {"tenant": None, "include_archived": False, "workflow_template_id": None, "current_step_key": None, "cards": cards}
+    assert get_board(board=BOARD, **ask)["pool"] == {"members": ["alice", "bob"], "no_fit": [pinned]}
+    for name in ("alice", "bob"):
+        sc.remove_pool_member(BOARD, name)
+    assert get_board(board=BOARD, **ask)["pool"] is None

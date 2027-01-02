@@ -11,18 +11,25 @@ Boards without a pool, profiles outside it, and already-assigned cards are never
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
+
+from agent.runtime_scope import bind_profile_scope
+from hermes_constants import get_default_hermes_root
 
 POOL_KEY = "self_claim_pool"
+_TURN_WAIT_SECONDS = 10.0
 
 
 @dataclass
 class SelfClaimOutcome:
     task: Optional[_kb.Task]
-    reason: str  # claimed, not_in_pool, profile_not_dispatchable, no_free_slot or no_eligible_card
+    # claimed, or why not: not_in_pool, profile_not_dispatchable, no_free_slot, at_limit (a concurrency limit or
+    # pause), agent_on_hold (usage limit, rejected login), cards_on_hold, no_eligible_card, board_busy
+    reason: str
 
 
 def _canonical(profile: str) -> str:
@@ -127,10 +134,11 @@ def _try_take(
         if not _kb.ready_to_claim(conn, task_id, now) or _kb.refuse_busy_workspace_claim(conn, task_id):
             return None
         conn.execute("UPDATE tasks SET assignee = ? WHERE id = ?", (profile, task_id))
-        _kb._append_event(conn, task_id, "self_claimed", {"assignee": profile, "source": POOL_KEY})
         run_id = _kb._claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=profile)
         if run_id is None:  # unreachable under the IMMEDIATE txn; never leave a half-claim behind
             raise RuntimeError(f"self-claim of {task_id} lost its claim CAS")
+        # On the run: what ends this one decides whether the card goes back to the pool.
+        _kb._append_event(conn, task_id, "self_claimed", {"assignee": profile, "source": POOL_KEY}, run_id=run_id)
         return run_id
 
 
@@ -168,14 +176,60 @@ def claim_next(
     profile_ok = _kbd._profile_exists_fn()
     if profile_ok is not None and not profile_ok(profile):
         return SelfClaimOutcome(None, "profile_not_dispatchable")
-    if running_count(conn, profile) >= caps["slots"]:
+    with _board_turn(board) as mine:
+        if not mine:
+            return SelfClaimOutcome(None, "board_busy")
+        return _claim_next_locked(conn, profile, caps, board, ttl_seconds)
+
+
+def _claim_next_locked(
+    conn: sqlite3.Connection, profile: str, caps: dict[str, Any], board: Optional[str], ttl_seconds: Optional[int],
+) -> SelfClaimOutcome:
+    """The dispatcher's own limits and guards, for one agent asking for itself."""
+    limits = _shared_limits()
+    may_start, _budget = _kbd._tick_spawn_budget(
+        conn, _kbd.DispatchResult(), max_spawn=limits["max_spawn"], max_in_progress=limits["max_in_progress"], board=board)
+    running, cap = running_count(conn, profile), limits["max_in_progress_per_profile"]
+    if not may_start or (cap is not None and running >= cap):
+        return SelfClaimOutcome(None, "at_limit")
+    if running >= caps["slots"]:
         return SelfClaimOutcome(None, "no_free_slot")
+    if _kbpd._out_of_service(conn, profile):
+        return SelfClaimOutcome(None, "agent_on_hold")
+    held = False
     for row in open_cards(conn):
-        if card_fits(row, caps):
-            claimed = claim_from_pool(conn, row["id"], expect_assignee=profile, board=board, ttl_seconds=ttl_seconds)
-            if claimed is not None:
-                return SelfClaimOutcome(claimed, "claimed")
-    return SelfClaimOutcome(None, "no_eligible_card")
+        if not card_fits(row, caps):
+            continue
+        if _kbcg.start_refusal(conn, row["id"], lane="ready", board=board, per_profile_cap=cap, running=running):
+            held = True
+            continue
+        claimed = claim_from_pool(conn, row["id"], expect_assignee=profile, board=board, ttl_seconds=ttl_seconds)
+        if claimed is not None:
+            return SelfClaimOutcome(claimed, "claimed")
+    return SelfClaimOutcome(None, "cards_on_hold" if held else "no_eligible_card")
+
+
+@contextlib.contextmanager
+def _board_turn(board: Optional[str]) -> Iterator[bool]:
+    """The board's dispatcher lock, waited for: a limit checked here must still hold when the card is taken."""
+    deadline = time.monotonic() + _TURN_WAIT_SECONDS
+    path = _kb.kanban_db_path(board=board)
+    while True:
+        with _kbc._dispatch_tick_lock(path) as held:
+            if held or time.monotonic() >= deadline:
+                yield held
+                return
+        time.sleep(0.05)
+
+
+def _shared_limits() -> dict[str, Optional[int]]:
+    """The dispatcher's limits. An agent asks from its own home, while the gateway that dispatches reads the
+    shared one: the stricter value of each wins."""
+    own = _kbd.resolve_dispatch_caps()
+    with bind_profile_scope(get_default_hermes_root(), hydrate_secrets=False):
+        shared = _kbd.resolve_dispatch_caps()
+    return {key: min((caps[key] for caps in (own, shared) if caps[key] is not None), default=None)
+            for key in ("max_spawn", "max_in_progress", "max_in_progress_per_profile")}
 
 
 def open_cards(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -190,4 +244,7 @@ def open_cards(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 # Late-bound origin namespace (import-cycle breaking, as the sibling kanban_db_* modules).
 from hermes_cli import kanban_db as _kb
 from hermes_cli import kanban_db_boards as _kbb
+from hermes_cli import kanban_db_claim_gate as _kbcg
+from hermes_cli import kanban_db_connect as _kbc
 from hermes_cli import kanban_db_dispatch as _kbd
+from hermes_cli import kanban_db_pool_dispatch as _kbpd

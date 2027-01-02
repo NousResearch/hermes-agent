@@ -159,6 +159,12 @@ export function seedBundledDecisions(ids: readonly string[]): void {
   adoptLocalChoices(migratedIds)
 }
 
+/** Whether discovery adopted a pre-shared-map choice this boot, i.e. whether there is a migration
+ *  to publish. Boot uses it to leave ordinary launches on the preload fast path. */
+export function hasBundledMigration(): boolean {
+  return migratedIds.length > 0
+}
+
 /** Publish the migrated bundled switches to the machine store. Discovery adopts a pre-shared-map
  *  choice while the app's modules evaluate — after boot captured this origin's own keys, so the
  *  first-contact import skips it — and applying the first snapshot can prune it again. Boot passes

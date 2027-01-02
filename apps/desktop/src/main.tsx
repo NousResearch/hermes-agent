@@ -39,7 +39,7 @@ import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
 import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
-import { recordBundledDecisions } from './contrib/plugins-store'
+import { hasBundledMigration, recordBundledDecisions } from './contrib/plugins-store'
 import { peekBootConfig } from './i18n/boot-language'
 import { getConfigDisplayLanguage } from './i18n/context'
 import { normalizeLocale } from './i18n/languages'
@@ -96,8 +96,9 @@ installBrowserTabIcon()
 startUiPreferencesSync(window.hermesDesktop?.uiPreferences, {
   // Discovery created/adopted the bundled switch map while the app's modules loaded, before
   // `captureOwnPreferences` could claim it. Publishing it only once the store has answered keeps
-  // the migration a normal write instead of one the first-contact import drops.
-  onSynced: recordBundledDecisions
+  // the migration a normal write instead of one the first-contact import drops; a launch with
+  // nothing to migrate keeps the preload fast path.
+  onSynced: hasBundledMigration() ? recordBundledDecisions : undefined
 })
 // <html data-shell> gates every redesign rule, including body-portalled surfaces;
 // set it before the first render and keep it in step with runtime toggles.

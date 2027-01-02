@@ -189,11 +189,11 @@ function announce(key: string, oldValue: null | string, newValue: null | string)
 }
 
 export interface UiPreferencesSyncOptions {
-  /** Called once the store's own answer has been APPLIED here, never on the host's preload
-   *  snapshot: that snapshot can predate a write a peer made while the app loaded, and a
-   *  follow-up write made against it would undo that write. Boot uses it to publish choices
-   *  created after `captureOwnPreferences` (a plugin migration) with a store-confirmed base,
-   *  so the first-contact import cannot drop them (#167887 review). */
+  /** Called once right after the store's own answer has been APPLIED here, before the first flush.
+   *  Supplying it costs the host's preload fast path — `connect` reads the store itself — because
+   *  that preload can predate a write a peer made while the app loaded, and a follow-up write made
+   *  against it would undo that write. Boot uses it only when it has a plugin migration to publish
+   *  (#167887 review). */
   onSynced?: () => void
 }
 
@@ -356,18 +356,10 @@ export function startUiPreferencesSync(
       writing = false
     }
 
-    // The first-contact hook runs on an answer this window has applied, with the write path
-    // free: its own write is scheduled like any other change.
-    if (!stale && !stopped) {
-      publishSynced()
-    }
-
     if (stale && !stopped) {
       schedule(writeDelay)
       writeDelay = Math.min(writeDelay * 2, MAX_RETRY_DELAY_MS)
     }
-
-    schedule(FLUSH_DELAY_MS)
 
     return !stale && !stopped && !takenOver() && pending.size > 0
   }
@@ -375,7 +367,14 @@ export function startUiPreferencesSync(
   // One write in flight at a time: two independent requests could commit out
   // of order, and the older batch's later revision would win.
   const flush = async () => {
-    flushTimer = null
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+
+    if (writing) {
+      return
+    }
 
     if (takenOver() || pending.size === 0 || (stale && !(await refresh()))) {
       return
@@ -593,41 +592,6 @@ export function startUiPreferencesSync(
   let connectTimer: ReturnType<typeof setTimeout> | null = null
   let connectDelay = RETRY_DELAY_MS
 
-  // The first-contact hook follows the store this window has applied, so a preload snapshot is
-  // refreshed before it runs: publishing on the older snapshot would undo a switch a peer saved
-  // while the app loaded. A read that fails leaves the hook pending instead of running it on
-  // stale data, and the retry (the store's own cadence) runs it on the first snapshot that lands.
-  let synced = false
-  let syncedTimer: ReturnType<typeof setTimeout> | null = null
-
-  const publishSynced = (): void => {
-    if (synced || stopped || !options.onSynced) {
-      return
-    }
-
-    if (!stale) {
-      synced = true
-      options.onSynced()
-
-      return
-    }
-
-    void refresh().then(() => {
-      if (stopped || synced) {
-        return
-      }
-
-      if (!stale) {
-        publishSynced()
-      } else if (syncedTimer === null) {
-        syncedTimer = setTimeout(() => {
-          syncedTimer = null
-          publishSynced()
-        }, RETRY_DELAY_MS)
-      }
-    })
-  }
-
   const connect = (initial: null | UiPreferencesSnapshot | undefined) => {
     connectTimer = null
 
@@ -642,8 +606,8 @@ export function startUiPreferencesSync(
         storeSynced = true
         stale = snapshot === initial
         apply(snapshot, { live: true })
+        options.onSynced?.()
         schedule(FLUSH_DELAY_MS)
-        publishSynced()
       })
       .catch(error => {
         if (stopped) {
@@ -670,7 +634,11 @@ export function startUiPreferencesSync(
       })
   }
 
-  connect(bridge.snapshot)
+  // A first-contact hook (boot's plugin migration) must follow a store answer this window has
+  // APPLIED, never the host's preload snapshot: that snapshot can predate a write a peer made
+  // while the app loaded, and publishing against it would undo that write. With a hook to run,
+  // `connect` reads the store itself and applies it before calling back.
+  connect(options.onSynced ? null : bridge.snapshot)
 
   const stopChanges = bridge.onChanged?.(snapshot => apply(snapshot, { live: true })) ?? (() => undefined)
 
@@ -684,10 +652,6 @@ export function startUiPreferencesSync(
 
     if (flushTimer !== null) {
       clearTimeout(flushTimer)
-    }
-
-    if (syncedTimer !== null) {
-      clearTimeout(syncedTimer)
     }
 
     if (connectTimer !== null) {

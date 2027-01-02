@@ -6,7 +6,7 @@ import ast
 import re
 from collections.abc import Iterable
 
-from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name
+from scripts.code_health.py_ast import Ctx, _call_name, tree_index
 from scripts.code_health.py_rules_sleep import _own
 
 _EXC_NAME = re.compile(r"(?:exc|err|error|e|ex|exception|\w+_(?:err|error|exc))$")
@@ -21,8 +21,8 @@ def _exc_params(args: ast.arguments) -> str:
 
 
 def private_error_predicate(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for func in ast.walk(tree):
-        if not isinstance(func, (*_FUNCS, ast.Lambda)) or not (exc := _exc_params(func.args)):
+    for func in tree_index(tree).funcs:
+        if not (exc := _exc_params(func.args)):
             continue
         own = rf"(?:{exc})(?:\.response)?|getattr\((?:{exc}), 'response'[^()]*\)"
         status = re.compile(rf"(?:{own})\.status_code|getattr\((?:{own}), 'status_code'[^()]*\)")

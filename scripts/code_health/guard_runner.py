@@ -309,7 +309,8 @@ def _fork_worker(name: str) -> tuple[str, tuple[int, str]]:
     return name, _invoke_guard(name, _FORK_ROOT, _FORK_INDEX)
 
 
-def _available_cpus() -> int:
+def available_cpus() -> int:
+    """Usable CPU count respecting CPU affinity on Python 3.11+."""
     if hasattr(os, "process_cpu_count"):
         return os.process_cpu_count() or 1
     if hasattr(os, "sched_getaffinity"):
@@ -321,7 +322,7 @@ def _available_cpus() -> int:
 
 
 def _can_fork_parallel(count: int) -> bool:
-    if count <= 1 or sys.platform == "win32" or _available_cpus() <= 1:
+    if count <= 1 or sys.platform == "win32" or available_cpus() <= 1:
         return False
     # Never fork from a multi-threaded process (e.g. inside pytest or a threaded caller).
     if threading.active_count() > 1:
@@ -358,7 +359,7 @@ def run_guards(
                 index = RepoIndex(root, cache_asts=False)
             global _FORK_ROOT, _FORK_INDEX
             _FORK_ROOT, _FORK_INDEX = root, index
-            workers = min(len(ordered), _available_cpus())
+            workers = min(len(ordered), available_cpus())
             ctx = multiprocessing.get_context("fork")
             try:
                 with ctx.Pool(processes=workers) as pool:

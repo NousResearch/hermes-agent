@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator
 
-from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name, _dotted, _eager
+from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name, _dotted, _eager, _push_children, tree_index
 
 # Sleeps that block on the wall clock -> keyword names of their delay (positional slot 0).
 _SLEEPS = {
@@ -94,12 +94,13 @@ def _clock_only(leaf: ast.expr, clocks: frozenset[str]) -> bool:
 
 def _own(scope: ast.AST) -> Iterator[ast.AST]:
     """Nodes of ``scope`` outside the defs, lambdas and classes nested in it."""
-    stack = list(ast.iter_child_nodes(scope))
+    stack: list[ast.AST] = []
+    _push_children(scope, stack)
     while stack:
         node = stack.pop()
         yield node
         if not isinstance(node, (*_FUNCS, ast.Lambda, ast.ClassDef)):
-            stack.extend(ast.iter_child_nodes(node))
+            _push_children(node, stack)
 
 
 def _clock_names(scope: ast.AST) -> frozenset[str]:
@@ -224,6 +225,9 @@ def wall_clock_sleep(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
     intervals without a deadline and timestamp-separation hacks, which a Windows runner's
     ~15.6 ms clock already breaks. A non-literal delay counts too.
     """
+    calls = tree_index(tree).calls_by_name
+    if not any(name in calls for name in _SLEEPS):
+        return
     clocks: dict[int, frozenset[str]] = {}
     for node, loop, scope in _sleep_loops(tree):
         names = _SLEEPS.get(_call_name(node))

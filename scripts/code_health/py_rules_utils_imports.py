@@ -8,9 +8,10 @@ or a ``sys.modules`` lookup of one: the last reaches a module with no import sta
 from __future__ import annotations
 
 import ast
+import itertools
 from collections.abc import Iterable, Iterator
 
-from scripts.code_health.py_ast import Ctx, _call_name, _dotted
+from scripts.code_health.py_ast import Ctx, _call_name, _dotted, tree_index
 
 # First-party modules ``utils`` may build on. ``hermes_constants`` reaches ``agent`` and ``hermes_cli``
 # inside a few functions; ``utils`` calls only its home helpers.
@@ -40,7 +41,8 @@ def _reached(node: ast.AST) -> Iterator[str]:
 
 
 def product_reach(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for node in ast.walk(tree):
+    idx = tree_index(tree)
+    for node in itertools.chain(idx.imports, idx.import_froms, idx.calls, idx.subscripts, idx.compares):
         for name in _reached(node):
             top = name.split(".", 1)[0]
             if top in ctx.first_party and top not in ALLOWED:

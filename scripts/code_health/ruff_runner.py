@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -72,6 +73,34 @@ def resolve_ruff(repo: Path) -> list[str]:
     )
 
 
+def _run_ruff_chunk(
+    ruff: list[str],
+    root: Path,
+    resolved_root: Path,
+    select: str,
+    chunk: list[str],
+) -> list[tuple[str, str | None, int, str]]:
+    proc = subprocess.run(
+        [*ruff, "check", "--isolated", "--ignore-noqa", "--no-cache", "--preview",
+         "--target-version", "py311", "--select", select,
+         "--config", "lint.mccabe.max-complexity=0",
+         "--output-format", "json", "--exit-zero", *chunk],
+        cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=600,
+        stdin=subprocess.DEVNULL, check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ruff failed: {proc.stderr.strip()[:2000]}")
+    rel_cache: dict[str, str] = {}
+    parsed: list[tuple[str, str | None, int, str]] = []
+    for diag in json.loads(proc.stdout or "[]"):
+        filename = diag["filename"]
+        rel = rel_cache.get(filename)
+        if rel is None:
+            rel = rel_cache[filename] = Path(filename).resolve().relative_to(resolved_root).as_posix()
+        parsed.append((rel, diag.get("code"), diag["location"]["row"], diag.get("message", "")))
+    return parsed
+
+
 def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFile]:
     """Ruff over ``paths`` (relative to ``root``), keyed by the same relative path.
 
@@ -79,37 +108,34 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
     be waivable from the branch it judges, and a config edit (``ignore``, ``per-file-ignores``, a
     wider ``dummy-variable-rgx``) would switch its rules off the same way ``# noqa`` would."""
     results: dict[str, RuffFile] = {p: RuffFile() for p in paths}
+    if not paths:
+        return results
     select = ",".join(("C901", *RUFF_CODES))
-    for start in range(0, len(paths), _CHUNK):
-        chunk = paths[start : start + _CHUNK]
-        proc = subprocess.run(
-            [*ruff, "check", "--isolated", "--ignore-noqa", "--no-cache", "--preview",
-             "--target-version", "py311", "--select", select,
-             "--config", "lint.mccabe.max-complexity=0",
-             "--output-format", "json", "--exit-zero", *chunk],
-            cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=600,
-            stdin=subprocess.DEVNULL, check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"ruff failed: {proc.stderr.strip()[:2000]}")
-        for diag in json.loads(proc.stdout or "[]"):
-            _record(results, root, diag)
+    resolved_root = root.resolve()
+    chunks = [paths[start : start + _CHUNK] for start in range(0, len(paths), _CHUNK)]
+    if len(chunks) == 1:
+        batches = [_run_ruff_chunk(ruff, root, resolved_root, select, chunks[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(len(chunks), 4)) as pool:
+            batches = list(pool.map(
+                lambda c: _run_ruff_chunk(ruff, root, resolved_root, select, c), chunks
+            ))
+    for batch in batches:
+        for rel, code, row, message in batch:
+            _record(results, rel, code, row, message)
     return results
 
 
-def _record(results: dict[str, RuffFile], root: Path, diag: dict) -> None:
-    rel = Path(diag["filename"]).resolve().relative_to(root.resolve()).as_posix()
+def _record(results: dict[str, RuffFile], rel: str, code: str | None, row: int, message: str) -> None:
     entry = results.setdefault(rel, RuffFile())
-    row = diag["location"]["row"]
-    code = diag.get("code")
     if code == "C901":
-        match = _CC_MESSAGE.search(diag.get("message", ""))
+        match = _CC_MESSAGE.search(message)
         if match:
             entry.cc_by_line[row] = int(match.group(1))
     elif code:
         entry.hits.append((code, row))
     else:
-        entry.errors.append(f"line {row}: {diag.get('message', 'syntax error')}")
+        entry.errors.append(f"line {row}: {message or 'syntax error'}")
 
 
 def main(argv: list[str]) -> int:

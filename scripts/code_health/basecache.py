@@ -17,7 +17,7 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 
 from scripts.code_health import gitio
@@ -136,30 +136,33 @@ def known_env_names(repo: Path, base_sha: str) -> set[str]:
     return names
 
 
-def measure_base(repo: Path, base_sha: str, paths: list[str], key: str,
-                 measure: Callable[[list[str]], dict[str, FileMeasure]]) -> dict[str, FileMeasure]:
-    """``measure(paths)`` for the base side, measuring only the files not cached under ``key``."""
+def load_base(
+    repo: Path, base_sha: str, paths: list[str], key: str
+) -> tuple[Path | None, dict[str, FileMeasure], list[str]]:
+    """Read cached base measurements under ``key``; returns ``(base_dir, found, missing)``."""
     base_dir = cache_dir(repo, base_sha)
     if base_dir is None:
-        return measure(paths)
-    slot = lambda rel: base_dir / "health" / f"{_digest([key, rel])}.json"
+        return None, {}, list(paths)
     found: dict[str, FileMeasure] = {}
     for rel in paths:
-        data = _read_json(slot(rel))
+        data = _read_json(base_dir / "health" / f"{_digest([key, rel])}.json")
         if isinstance(data, dict) and data.get("path") == rel:
             try:
                 found[rel] = _from_json(data)
             except (KeyError, TypeError, ValueError):
                 pass
     missing = [rel for rel in paths if rel not in found]
-    if missing:
-        measured = measure(missing)
-        for rel, fm in measured.items():
-            if fm.error is None:  # a measurement gap is never remembered
-                try:
-                    _write_atomic(slot(rel), json.dumps(_to_json(fm)))
-                except OSError:
-                    break
-        found.update(measured)
+    return base_dir, found, missing
+
+
+def store_base(base_dir: Path | None, key: str, measured: dict[str, FileMeasure]) -> None:
+    """Persist error-free base measurements under ``key`` and prune old base commits."""
+    if base_dir is None:
+        return
+    for rel, fm in measured.items():
+        if fm.error is None:  # a measurement gap is never remembered
+            try:
+                _write_atomic(base_dir / "health" / f"{_digest([key, rel])}.json", json.dumps(_to_json(fm)))
+            except OSError:
+                break
     _prune(base_dir)
-    return {rel: found[rel] for rel in paths if rel in found}

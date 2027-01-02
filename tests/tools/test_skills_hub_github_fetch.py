@@ -1,10 +1,12 @@
-"""GitHubSource file downloads: which host serves a skill's files."""
+"""GitHubSource file downloads: which host serves a skill's files, and how many run at once."""
 
-from unittest.mock import MagicMock
+import threading
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 
+from tools.skills_hub import _skills_hub_http_client
 from tools.skills_hub_github import GitHubAuth, GitHubSource
 
 
@@ -52,3 +54,71 @@ def test_unreachable_raw_host_falls_back_to_the_api_and_is_tried_once(monkeypatc
     source = GitHubSource(auth)
     assert [source._fetch_file_bytes("o/r", f"s/{i}.md", ref="c" * 40) for i in range(3)] == [b"body"] * 3
     assert hosts == ["raw.githubusercontent.com"] + ["api.github.com"] * 3
+
+
+class TestGitHubSourceFetchTreeBlobs:
+    """Regression for #107548: a skill's tree blobs are fetched concurrently, in the caller's context."""
+
+    def test_blobs_are_fetched_concurrently_in_the_callers_context(self):
+        md = "---\nname: demo\ndescription: demo\n---\n\nBody\n"
+        paths = ["bin/a.mjs", "bin/b.mjs", "assets/c.html"]
+        tree_entries = [{"path": f"skills/demo/{path}", "type": "blob", "mode": "100644"} for path in paths]
+        # Every blob request must be in flight at once: a sequential fetch leaves the first one
+        # waiting at the barrier until it times out.
+        barrier = threading.Barrier(len(paths), timeout=5)
+        client = object()
+        seen_clients = []
+
+        def fetch_bytes(repo, path, ref=None):
+            seen_clients.append(_skills_hub_http_client.get())
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                return None
+            return path.encode()
+
+        source = GitHubSource(auth=MagicMock(spec=GitHubAuth))
+        token = _skills_hub_http_client.set(client)
+        try:
+            with patch.object(source, "_fetch_file_content", return_value=md), \
+                 patch.object(source, "_get_repo_tree", return_value=("main", tree_entries)), \
+                 patch.object(source, "_fetch_file_bytes", side_effect=fetch_bytes):
+                bundle = source.fetch("owner/repo/skills/demo")
+        finally:
+            _skills_hub_http_client.reset(token)
+
+        assert bundle is not None
+        assert list(bundle.files) == ["SKILL.md", *paths]
+        assert bundle.files["bin/b.mjs"] == b"skills/demo/bin/b.mjs"
+        assert bundle.metadata["source_revision"] == "main"
+        # The workers use the caller's pooled SSRF-safe client, not a bare one-shot request.
+        assert seen_clients == [client] * len(paths)
+
+    def test_concurrent_blob_fetches_mint_one_app_token(self):
+        """A cold GitHub App cache is filled once, before the fan-out: never by each worker."""
+        auth = GitHubAuth()
+        mints = []
+
+        def mint():
+            mints.append(threading.get_ident())
+            return f"app-token-{len(mints)}"
+
+        blobs = [(f"skills/demo/{index}.md", f"{index}.md") for index in range(8)]
+        barrier = threading.Barrier(len(blobs), timeout=5)
+        source = GitHubSource(auth=auth)
+        source._raw_unusable = True  # every blob takes the authenticated API path
+
+        def get(url, *, params=None, headers=None, **_kw):
+            assert headers is not None
+            barrier.wait()
+            return MagicMock(status_code=200, content=headers["Authorization"].encode())
+
+        files = {}
+        with patch.object(GitHubAuth, "_try_pat", return_value=None), \
+             patch.object(GitHubAuth, "_try_gh_cli", return_value=None), \
+             patch.object(GitHubAuth, "_try_github_app", side_effect=mint), \
+             patch.object(source, "_github_get", side_effect=get):
+            assert source._fetch_tree_blobs("owner/repo", blobs, "main", files) is True
+
+        assert mints == [threading.get_ident()]
+        assert set(files.values()) == {b"token app-token-1"}

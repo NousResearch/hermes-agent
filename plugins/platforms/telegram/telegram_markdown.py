@@ -302,22 +302,35 @@ def _render_emphasis(tokens: list, stash, escape) -> str:
 _RENDERABLE_LINK_TARGET_RE = re.compile(
     r'(?i)^(?:[a-z][a-z0-9+.-]*:[^\s@]\S*|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#:]\S*)?)$')
 _MD_LINK_RE = re.compile(r'\[(' + MD_LINK_LABEL + r')\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)')
+_SINGLE_LABEL_HTTP_RE = re.compile(r'(?i)https?://[\w-]+(?::[0-9]+)?(?:[/?#][^\s`]*)?')
 
 
 def link_target_renders(target: str) -> bool:
     return bool(_RENDERABLE_LINK_TARGET_RE.match(target.strip()))
 
 
+def _link_fallback(m: re.Match[str], *, rich: bool) -> str | None:
+    label, target = m.groups()
+    target = target.strip()
+    # Telegram discards HTTP links to single-label hosts. Keep the address copyable
+    # and protect punctuation in its path from the rich Markdown parser.
+    url = target[1:-1] if target.startswith("<") and target.endswith(">") else target
+    if _SINGLE_LABEL_HTTP_RE.fullmatch(url):
+        address = f"`{url}`" if rich else url
+        return address if label == url else f"{label} ({address})"
+    return None if link_target_renders(target) else label
+
+
 def degrade_unrenderable_links(markdown: str) -> str:
-    """``[label](target)`` → ``label`` when Telegram cannot open ``target`` (rich-message path; code
-    spans and fences stay verbatim)."""
+    """Keep local web addresses visible and reduce non-URL targets to their labels.
+    Rich-message code spans and fences stay verbatim."""
     if '](' not in markdown:
         return markdown
     return map_outside_code(markdown, lambda prose: _MD_LINK_RE.sub(_link_or_label, prose))
 
 
 def _link_or_label(m) -> str:
-    return m.group(0) if link_target_renders(m.group(2)) else m.group(1)
+    return _link_fallback(m, rich=True) or m.group(0)
 
 
 def _escape_mdv2(text: str) -> str:
@@ -416,8 +429,8 @@ def to_markdown_v2(content: str, *, expand_tables: bool = True) -> str:
     def _convert_link(m):
         if _crosses_quote_edge(text, m.start(), m.end()):
             return m.group(0)  # Telegram ends the quote at the newline, cutting the link: keep it literal
-        if not link_target_renders(m.group(2)):
-            return _ph(_escape_mdv2(unescape_md_link_label(m.group(1))))  # Telegram would show the raw [label](target) syntax
+        if (fallback := _link_fallback(m, rich=False)) is not None:
+            return _ph(_escape_mdv2(unescape_md_link_label(fallback)))
         url = m.group(2).replace('\\', '\\\\').replace(')', '\\)')
         return _ph(f'[{_escape_mdv2(unescape_md_link_label(m.group(1)))}]({url})')
 

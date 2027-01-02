@@ -41,6 +41,7 @@ import badbool
 import brokers
 import config
 import dossier
+import email_modes
 import emailer
 import pdd
 import legal
@@ -462,6 +463,150 @@ def test_verification_link_from_messages_is_domain_scoped():
     assert hit["link"] == "https://www.spokeo.com/optout/verify/abc123"
     # a phishing-only inbox yields nothing (domain scoping + link scoring)
     assert emailer.link_from_messages([phish], broker) is None
+
+
+_SPOKEO_LINK = "https://www.spokeo.com/optout/verify/abc123"
+_VERIFICATION_LINK_ROWS = [
+    # (email text, link the CLI may hand to the browser)
+    ("About your spokeo.com request: https://other.example/optout/confirm?id=1", None),
+    ("spokeo.com https://other.example/verify?site=www.spokeo.com", None),
+    ("spokeo.com https://www.spokeo.com.other.example/optout/verify", None),
+    ("spokeo.com https://notspokeo.com/optout/verify", None),
+    ("spokeo.com https://www.spokeo.com@other.example/optout/verify", None),
+    ("spokeo.com https://other.example\\@www.spokeo.com/optout/verify", None),
+    ("spokeo.com https://other.example%2f.www.spokeo.com/optout/verify", None),
+    ("spokeo.com https:///optout/verify", None),
+    ("spokeo.com https://[www.spokeo.com/optout/verify", None),
+    (f"Confirm here: {_SPOKEO_LINK}", _SPOKEO_LINK),
+    (f"https://other.example/optout/verify first, then {_SPOKEO_LINK}", _SPOKEO_LINK),
+    (f"https://www.spokeo.com/about and {_SPOKEO_LINK}", _SPOKEO_LINK),
+    ("Open https://email.spokeo.com/c/abc to continue", "https://email.spokeo.com/c/abc"),
+    ("Finish at https://www.spokeo.com.", "https://www.spokeo.com"),
+    ("Visit https://www.spokeo.com, then wait", "https://www.spokeo.com"),
+    ("Visit https://www.spokeo.com; then wait", "https://www.spokeo.com"),
+    ("Visit https://www.spokeo.com! Then wait", "https://www.spokeo.com"),
+    ("spokeo.com https://other.example,.www.spokeo.com/optout/verify", None),
+]
+
+
+def test_verification_link_is_only_ever_on_the_brokers_own_host():
+    """An email is third-party text: naming the broker in its body or inside a URL must not make a link
+    on another host the broker's verification link, in the IMAP poll or in the pasted-text command."""
+    broker = brokers.get("spokeo")
+    with temp_env():
+        sid = _run(["intake", "--full-name", "Jane Q. Public", "--email", "jane@example.com",
+                    "--consent"])["subject_id"]
+        for text, expected in _VERIFICATION_LINK_ROWS:
+            message = {"from": "Someone <x@other.example>", "subject": "s", "date": "", "text": text}
+            hit = emailer.link_from_messages([message], broker)
+            assert (hit or {}).get("link") == expected, text
+            assert _run(["verify-link", sid, "spokeo", "--text", text])["verification_link"] == expected, text
+
+
+def test_verification_link_accepts_the_optout_address_domain():
+    broker = {"id": "x", "search": {"url": "https://www.x.example/"},
+              "optout": {"url": "https://www.x.example/optout", "email": "privacy@x-mail.example"}}
+    text = "Confirm: https://links.x-mail.example/confirm/1"
+    assert emailer.link_from_messages([{"from": "a@b.example", "text": text}], broker)["link"].endswith("/confirm/1")
+
+
+def test_newer_site_link_does_not_hide_the_confirmation_email():
+    """Intelius and Addresses confirm from peopleconnect.us, not from their own site's domain."""
+    confirm = "https://suppression.peopleconnect.us/verify?token="
+    site = {"from": "news@intelius.com", "text": "See https://www.intelius.com/ and https://www.addresses.com/"}
+    older, oldest = ({"from": "no-reply@peopleconnect.us", "text": confirm + t} for t in ("abc", "old"))
+    for broker_id in ("intelius", "addresses"):
+        broker = brokers.get(broker_id)
+        assert emailer.link_from_messages([site, older, oldest], broker)["link"] == confirm + "abc"
+        assert emailer.link_from_messages([site], broker)["link"] == f"https://www.{broker_id}.com/"
+
+
+def test_newer_home_page_link_does_not_hide_the_confirmation_email():
+    """Spokeo's opt-out page is on its own site, so a newsletter's home page link is on that host too."""
+    broker = brokers.get("spokeo")
+    confirmation = {"from": "no-reply@spokeo.com", "text": f"Confirm: {_SPOKEO_LINK}"}
+    for home in ("https://www.spokeo.com", "https://www.spokeo.com/"):
+        news = {"from": "news@spokeo.com", "text": f"See {home}"}
+        assert emailer.link_from_messages([news, confirmation], broker)["link"] == _SPOKEO_LINK
+        assert emailer.link_from_messages([news], broker)["link"] == home
+    # an opt-out word in the broker's own name says nothing about the link; one in a subdomain does
+    ticket = {"from": "a@b.example", "text": "https://www.beenverified.com/c/abc"}
+    for home in ("https://www.beenverified.com/", "https://www.beenverified.com./"):
+        hit = emailer.link_from_messages([{"from": "a@b.example", "text": home}, ticket], brokers.get("beenverified"))
+        assert hit["link"] == ticket["text"], home
+    portal = "https://suppression.peopleconnect.us/"
+    older = {"from": "a@b.example", "text": "https://suppression.peopleconnect.us/verify?token=old"}
+    newer = {"from": "a@b.example", "text": f"https://www.intelius.com/ https://www.intelius.com/privacy {portal}"}
+    assert emailer.link_from_messages([newer, older], brokers.get("intelius"))["link"] == portal
+    for fresh in ("https://www.spokeo.com/c/abc", "https://www.spokeo.com/?t=abc", "https://www.spokeo.com/#/c/abc"):
+        newest = {"from": "no-reply@spokeo.com", "text": f"Continue: {fresh}"}
+        assert emailer.link_from_messages([newest, confirmation], broker)["link"] == fresh
+
+
+def test_older_mail_does_not_hide_a_fresh_confirmation():
+    """A confirmation link without an opt-out word must not lose to an older mail's privacy page."""
+    fresh = {"from": "no-reply@spokeo.com", "text": "Confirm: https://email.spokeo.com/c/abc"}
+    older = {"from": "news@spokeo.com", "text": "See https://www.spokeo.com/privacy"}
+    hit = emailer.link_from_messages([fresh, older], brokers.get("spokeo"))
+    assert hit["link"] == "https://email.spokeo.com/c/abc"
+    sites = [{"from": "news@intelius.com", "text": f"https://www.intelius.com/{page}"} for page in ("new", "old")]
+    assert emailer.link_from_messages(sites, brokers.get("intelius"))["link"].endswith("/new")
+
+
+def test_link_on_the_optout_page_host_beats_a_privacy_link_on_the_brokers_site():
+    link = "https://suppression.peopleconnect.us/c/abc"
+    text = f"Privacy: https://www.intelius.com/privacy Continue: {link}"
+    assert email_modes.extract_verification_link(text, brokers.get("intelius")) == link
+
+
+def test_every_declared_removal_contact_counts_as_the_brokers():
+    ticket = "https://whitepagesprivacy.zendesk.com/verify/x"
+    for text, expected in ((ticket, ticket), ("https://other.zendesk.com/verify/x", None)):
+        hit = emailer.link_from_messages([{"from": "a@b.example", "text": text}], brokers.get("whitepages"))
+        assert (hit or {}).get("link") == expected
+    broker = {"id": "x", "optout": {
+        "url": "https://www.x.example,", "email": "X Privacy <a@one.example>, b@two.example?cc=c@cc.example",
+        "deletion": {"email": "d@three.example", "url": "Apply here (https://requests.example)!"},
+        "links": [{"text": "mail", "url": "mailto:e@four.example?subject=a@subject.example"},
+                  {"text": "mail", "url": "mailto:x@gmail.com"},
+                  {"text": "how to remove yourself", "url": "https://unrelated.example/remove"}]}}
+    assert email_modes.broker_domains(broker) == ["four.example", "one.example", "requests.example",
+                                                  "three.example", "two.example", "x.example"]
+
+
+_DECLARED_ADDRESS_ROWS = [
+    # (declared opt-out URL, declared address, link in the email, returned)
+    ("https://docs.google.com/forms/d/e/1/viewform", None, "https://sites.google.com/view/optout", False),
+    ("https://docs.google.com/forms/d/e/1/viewform", None, "https://docs.google.com/forms/d/e/2/viewform", False),
+    ("https://submit-irm.trustarc.com/services/validation/1", None, "https://other.trustarc.com/optout", False),
+    ("https://broker.zendesk.com/hc/requests/new", None, "https://other.zendesk.com/optout", False),
+    ("https://broker.zendesk.com/hc/requests/new", None, "https://broker.zendesk.com/verify/1", True),
+    ("https://www.ukbroker.co.uk/optout", None, "https://other.co.uk/optout", False),
+    ("https://www.ukbroker.co.uk/optout", None, "https://mail.ukbroker.co.uk/verify/1", True),
+    ("https://co.uk/", None, "https://other.co.uk/optout", False),
+    (None, "ukbroker@gmail.com", "https://other.gmail.com/optout", False),
+    ("https://www.acme.example?optout=1", None, "https://www.acme.example/optout/verify", True),
+    ("https://www.acme.example:443/optout", None, "https://www.acme.example/optout/verify", True),
+    ("Visit https://www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
+    ("Opt out (https://www.acme.example/optout)", None, "https://www.acme.example/optout/verify", True),
+    ("URL:https://www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
+    ("www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
+    ("acme.example/optout?next=https://other.example/", None, "https://www.acme.example/optout/verify", True),
+    ("acme.example/optout?next=https://other.example/", None, "https://other.example/optout/verify", False),
+    ("https://[www.acme.example/optout", None, "https://www.acme.example/optout/verify", False),
+    ("https://www.acme.example:443/optout", None, "https://other.example/optout/verify", False),
+    (None, "privacy@acmemail.example?subject=OptOut", "https://links.acmemail.example/verify/1", True),
+    (None, "privacy@acmemail.example?body=https://a.example/", "https://links.acmemail.example/verify/1", True),
+]
+
+
+def test_declared_address_admits_only_hosts_the_broker_controls():
+    for url, address, link, returned in _DECLARED_ADDRESS_ROWS:
+        broker = {"id": "x", "search": {"url": None}, "optout": {"url": url, "email": address}}
+        expected = link if returned else None
+        assert email_modes.extract_verification_link(f"Open {link}", broker) == expected, (url, address, link)
+        hit = emailer.link_from_messages([{"from": "a@b.example", "text": f"Open {link}"}], broker)
+        assert (hit or {}).get("link") == expected, (url, address, link)
 
 
 # --- ledger: follow-up scheduling + due queue ------------------------------------------------

@@ -15,6 +15,7 @@ import time
 from datetime import datetime
 
 from agent.i18n import t
+from hermes_cli.bang_shell import is_bang_command
 from wcwidth import wcswidth
 
 logger = logging.getLogger(__name__)
@@ -537,7 +538,7 @@ def modern_input_rules(cli, kb):
         buf = get_app().current_buffer
         text = buf.text.strip()
         return bool(getattr(cli, "_agent_running", False) and text and buf.complete_state is None
-                    and not _looks_like_slash_command(text) and not text.startswith("!")
+                    and not _looks_like_slash_command(text) and not is_bang_command(text)
                     and not modal_prompt_active(cli))
 
     @kb.add("tab", filter=Condition(_can_queue), eager=True)

@@ -109,6 +109,7 @@ def test_a_huge_holder_timestamp_still_defers_the_fts_rebuild(tmp_path) -> None:
             assert admitted is False
 
 
+@pytest.mark.platforms("posix")  # the flock holder record and its liveness probe are the POSIX lock path
 def test_flock_holder_record_qualifies_pid_namespaces(monkeypatch, tmp_path) -> None:
     dead = _dead_pid()
     provably_dead = state_common._lock_holder_provably_dead

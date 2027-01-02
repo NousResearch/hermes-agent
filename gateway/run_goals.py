@@ -808,7 +808,7 @@ class GatewayGoalsMixin:
     ) -> None:
         """Inject one due /loop wakeup into its session, applying every deferral rule. ``profile`` is
         the store being scanned (None = default); a ``profile`` persisted in the route wins."""
-        from hermes_cli.loops import LoopManager, goal_blocks_loop_tick
+        from hermes_cli.loops import LoopManager, goal_blocks_loop_tick, last_human_activity
 
         if not state.awaiting_response and now < state.next_due_at:
             return
@@ -844,6 +844,11 @@ class GatewayGoalsMixin:
             return
         mgr = LoopManager(session_id=sid)
         if not mgr.is_due(now):
+            return
+        _last_human = getattr(self, "_last_human_message_at", {}).get(session_key)
+        if _last_human is None:  # fresh process: fall back to the durable stamp in the session store
+            _last_human = last_human_activity(session_key)
+        if mgr.apply_activity_grace(_last_human, now):
             return
         # An interval loop that comes due during a reply waits its turn behind it, as a heartbeat did:
         # under a session authority its tick is admitted into the durable FIFO now. A self-paced or

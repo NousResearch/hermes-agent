@@ -16,6 +16,11 @@ from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 
+# Last human prompt submission in this process — the ``/loop --grace`` activity clock for the CLI
+# driver (one interactive session per process; loop wakeups are AutomaticPrompt, never this).
+_LAST_HUMAN_PROMPT_AT: float = 0.0
+
+
 class SubmittedPrompt(str):
     """Keep the human submission time through /queue and gateway adoption, not dequeue time."""
 
@@ -23,9 +28,11 @@ class SubmittedPrompt(str):
     literal: bool  # queued as a prompt: a leading ``/`` or ``!`` is text for the model, never a command
 
     def __new__(cls, text: str, *, submitted_at: float | None = None, literal: bool = False):
+        global _LAST_HUMAN_PROMPT_AT
         item = super().__new__(cls, text)
         item.literal = literal
         item.submitted_at = time.time() if submitted_at is None else submitted_at
+        _LAST_HUMAN_PROMPT_AT = item.submitted_at
         return item
 
 
@@ -867,6 +874,8 @@ class CLILoopsMixin:
         mgr = self._get_loop_manager()
         if mgr is None or not mgr.is_due():
             return
+        if mgr.apply_activity_grace(_LAST_HUMAN_PROMPT_AT or None):
+            return  # a human message landed inside the --grace window: the wait restarts
         # The idle poll runs at ~10 Hz; a due-but-deferred tick would otherwise hit the
         # DB (goal_blocks_loop_tick) on every poll. Throttle the re-check.
         now = time.time()

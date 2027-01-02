@@ -19,7 +19,13 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from hermes_cli.goals.rotation import claimed_write, live_session
-from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
+from hermes_cli.heartbeat import (
+    HEARTBEAT_FILE_MARKER,
+    heartbeat_orders_display,
+    interval_seconds as heartbeat_interval_seconds,
+    load_orders,
+    validate_orders_file,
+)
 from session_rules.automation import LoopState as _StoredLoopState
 
 logger = logging.getLogger(__name__)
@@ -97,20 +103,55 @@ def parse_interval_token(token: str) -> Optional[int]:
     return total if total > 0 else None
 
 
+def _parse_delay_token(tok: str) -> Optional[int]:
+    """A ``--later``/``--delay`` value -> seconds from now: a duration (``3h``) or a clock time.
+
+    A clock time may carry an explicit zone — ``22:00Z`` (UTC) or ``22:00+02:00`` / ``22:00-0500``; with
+    none it is this machine's local time. A clock time at or before now means its next occurrence.
+    """
+    s = (tok or "").strip()
+    if not s:
+        return None
+    secs = parse_interval_token(s)
+    if secs is not None:
+        return int(secs)
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})(Z|[+-]\d{2}:?\d{2})?", s)
+    if not m:
+        return None
+    hh, mm, tz = int(m.group(1)), int(m.group(2)), m.group(3)
+    if hh > 23 or mm > 59:
+        return None
+    now = time.time()
+    if tz:
+        off = 0 if tz == "Z" else (int(tz[1:3]) * 3600 + int(tz[-2:]) * 60) * (1 if tz[0] == "+" else -1)
+        secs_today = hh * 3600 + mm * 60
+        day = int((now + off) // 86400)
+        tgt = day * 86400 + secs_today - off
+        if tgt <= now:
+            tgt += 86400
+        return max(int(tgt - now), 1)
+    n = time.localtime()
+    tgt = time.mktime((n.tm_year, n.tm_mon, n.tm_mday, hh, mm, 0, 0, 0, n.tm_isdst))
+    if tgt <= now:
+        tgt += 86400
+    return max(int(tgt - now), 1)
+
+
 def parse_loop_args(text: str) -> dict[str, Any]:
-    """Parse ``/loop [interval] <prompt> [--times N] [--until ...]``.
+    """Parse ``/loop [interval] <prompt> [--times N] [--until ...]`` (and ``/loop file <interval> [path]``).
 
     Returns ``{"interval_seconds": int|None, "prompt", "times", "until", "error"}``;
-    ``interval_seconds`` None means self-paced, ``error`` is set for unusable input.
+    ``interval_seconds`` None means self-paced, ``error`` is set for unusable input. File mode returns the
+    orders-file marker as its prompt (``error`` ``"file_usage"`` when the interval is missing/unusable).
     """
     raw = (text or "").strip()
     result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None,
-                              "forever": False, "later": False}
+                              "forever": False, "later": False, "grace": None, "delay": None}
     if not raw:
         return {**result, "error": "empty"}
 
-    # --forever (no run cap) and --later (first run after one interval) are standalone words anywhere.
-    for flag in ("forever", "later"):
+    # --forever (no run cap) is a standalone word anywhere.
+    for flag in ("forever",):
         stripped = re.sub(rf"(?:^|\s)--{flag}(?=\s|$)", " ", raw).strip()
         result[flag], raw = stripped != raw, stripped
 
@@ -127,6 +168,41 @@ def parse_loop_args(text: str) -> dict[str, Any]:
             return {**result, "error": f"--times expects a positive integer, got {m_times.group(1)!r}"}
         raw = (raw[: m_times.start()] + raw[m_times.end():]).strip()
 
+    # --grace [<duration>]: a human message inside the window before a due
+    # tick restarts the wait. Bare = the whole wait (-1); a duration = that window; absent = off (0).
+    m_grace = re.search(r"(?:^|\s)--grace(?:\s+(\S+))?", raw)
+    if m_grace:
+        _gtok = (m_grace.group(1) or "").strip()
+        if _gtok.startswith("--"):  # the value belongs to another flag: bare --grace
+            m_grace = re.search(r"(?:^|\s)--grace(?=\s|$)", raw)
+            _gtok = ""
+        if not _gtok:
+            result["grace"] = -1
+        else:
+            _gsecs = parse_interval_token(_gtok)
+            if _gsecs is None:
+                return {**result, "error": f"--grace expects a duration (e.g. 10m), got {_gtok!r}"}
+            result["grace"] = int(_gsecs)
+        raw = (raw[: m_grace.start()] + raw[m_grace.end():]).strip()
+    # --later / --delay [<duration>|HH:MM]: hold the first fire. Two spellings of one flag — bare (either
+    # name) waits one interval; with a value the first wakeup lands that duration out or at that clock time.
+    for _hold in ("later", "delay"):
+        m_hold = re.search(rf"(?:^|\s)--{_hold}(?:\s+(\S+))?", raw)
+        if not m_hold:
+            continue
+        _htok = (m_hold.group(1) or "").strip()
+        if _htok.startswith("--"):  # the value belongs to another flag: bare
+            m_hold = re.search(rf"(?:^|\s)--{_hold}(?=\s|$)", raw)
+            _htok = ""
+        if not _htok:
+            result["later"] = True
+        else:
+            _hsecs = _parse_delay_token(_htok)
+            if _hsecs is None:
+                return {**result, "error": f"--{_hold} expects a duration (3h) or a clock time "
+                                           f"(22:00, 22:00Z, 22:00+02:00), got {_htok!r}"}
+            result["delay"] = int(_hsecs)
+        raw = (raw[: m_hold.start()] + raw[m_hold.end():]).strip()
     m_until = re.search(r"\s--until\s+(.+)$", raw, re.DOTALL)
     if m_until:
         until = m_until.group(1).strip()
@@ -137,6 +213,22 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     if tokens and tokens[0].lower() == "every" and len(tokens) > 1:
         raw = tokens[1]
         tokens = raw.split(None, 1)
+
+    # File mode: /loop file <interval> [path] — the stored prompt is the orders-file marker, and every
+    # wakeup reads that file FRESH (see hermes_cli/heartbeat.py). Delivery is the standing-orders shape:
+    # first wakeup one interval out, no run cap unless --times says otherwise.
+    if tokens and tokens[0].lower() == "file":
+        parts = raw.split(None, 2)
+        file_interval = parse_interval_token(parts[1]) if len(parts) > 1 else None
+        if file_interval is None:
+            return {**result, "error": "file_usage"}
+        return {**result,
+                "interval_seconds": file_interval,
+                "prompt": HEARTBEAT_FILE_MARKER + (parts[2].strip() if len(parts) > 2 else ""),
+                "times": times,
+                "until": until,
+                "later": result["later"] or not times,
+                "forever": result["forever"] or not times}
 
     interval = parse_interval_token(tokens[0]) if tokens else None
     if interval is not None:
@@ -206,6 +298,16 @@ def format_interval(seconds: float) -> str:
     return "".join(parts)
 
 
+def _prompt_display(prompt: str) -> str:
+    """How a stored loop prompt reads in output.
+
+    A file-mode prompt (``file:<path>``) reports its orders file — ``File loaded: <basename>`` — never the
+    raw marker and never an absolute path, which the message pipeline would attach as a file. Everything
+    else is its own display.
+    """
+    return heartbeat_orders_display(prompt or "")
+
+
 def _loops_config() -> dict[str, Any]:
     try:
         from hermes_cli.config import load_config
@@ -239,6 +341,344 @@ def self_paced_floor_seconds() -> int:
 def self_paced_ceiling_seconds() -> int:
     floor = self_paced_floor_seconds()
     return _config_int("self_paced_ceiling_seconds", max(floor, DEFAULT_SELF_PACED_CEILING_SECONDS), floor)
+
+
+_LAST_LOOP_FILE = "loop_last.json"  # /loop again — a file, not state_meta
+
+
+def _last_loop_path():
+    """``$HERMES_HOME/loop_last.json`` — the last-loop record."""
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / _LAST_LOOP_FILE
+
+
+def _remember_last_loop(spec: dict[str, Any]) -> None:
+    """Record the last loop spec for ``/loop again`` (atomic write, best-effort)."""
+    try:
+        path = _last_loop_path()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        logger.debug("loop_last record write failed", exc_info=True)
+
+
+def _load_last_loop() -> Optional[dict[str, Any]]:
+    """The last loop spec ``set()`` recorded, or None."""
+    try:
+        spec = json.loads(_last_loop_path().read_text(encoding="utf-8"))
+        return spec if isinstance(spec, dict) else None
+    except Exception:
+        return None
+
+
+_LOOPS_DIRNAME = "loops"  # saved loops: $HERMES_HOME/loops/<name>.md (one file per loop)
+
+
+def _loops_dir():
+    """``$HERMES_HOME/loops`` — one ``.md`` per saved loop."""
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / _LOOPS_DIRNAME
+
+
+def _loop_file_path(name: str):
+    """Resolve a loop name to ``loops/<name>.md`` (extension optional); None when unusable."""
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    if not raw.lower().endswith(".md"):
+        raw += ".md"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.md", raw):
+        return None
+    return _loops_dir() / raw
+
+
+_PRESET_KEYS = ("interval", "times", "until", "forever", "later", "grace", "delay", "live", "orders", "prompt")
+
+
+def _parse_loop_file(text: str) -> tuple[dict[str, str], str]:
+    """Split a ``loops/*.md`` file into its ``key: value`` header and the body (the orders).
+
+    A header exists only when every non-blank line above the first ``---`` is ``key: value`` with a
+    known loop-file key. Anything else up there (a Markdown heading or rule, prose) means the file
+    carries no header and the whole text is the orders body.
+    """
+    lines = text.splitlines()
+    fields: dict[str, str] = {}
+    sep = None
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s == "---":
+            sep = i
+            break
+        if not s:
+            continue
+        m = re.match(r"^([A-Za-z_]+)\s*:\s*(.*)$", s)
+        if not m or m.group(1).lower() not in _PRESET_KEYS:
+            return {}, text.strip("\n")
+        fields[m.group(1).lower()] = m.group(2).strip()
+    if sep is None:
+        return {}, text.strip("\n")
+    body = "\n".join(lines[sep + 1:]).strip("\n")
+    return fields, body
+
+
+def _loop_spec_from_fields(fields: dict[str, str], body: str, path) -> dict[str, Any]:
+    """A parsed loop file -> a ``set()`` spec. Live loops point at the file (body re-read every wakeup).
+
+    Raises ``ValueError`` (with the offending value) when a field cannot be read, so ``/loop load`` can
+    name the fault instead of starting a loop from garbage.
+    """
+    def _truthy(key: str) -> bool:
+        return (fields.get(key) or "").strip().lower() in {"true", "1", "yes", "on"}
+
+    interval = (fields.get("interval") or "").strip()
+    if interval.lower() in {"", "self-paced", "selfpaced", "none"}:
+        iv = None
+    else:
+        iv = parse_interval_token(interval)
+        if iv is None:
+            raise ValueError(f"interval {interval!r} is not a duration like 30m (or 'self-paced')")
+    grace_raw = (fields.get("grace") or "").strip().lower()
+    if grace_raw in {"on", "all", "true", "yes"}:
+        grace: Optional[int] = -1
+    elif grace_raw:
+        grace = parse_interval_token(grace_raw)
+        if grace is None:
+            raise ValueError(f"grace {grace_raw!r} is not a duration like 15m (or 'on')")
+    else:
+        grace = None
+    delay_raw = (fields.get("delay") or "").strip()
+    delay = _parse_delay_token(delay_raw) if delay_raw else None
+    if delay_raw and delay is None:
+        raise ValueError(f"delay {delay_raw!r} is not a duration like 3h or a clock time like 22:00")
+    times_raw = (fields.get("times") or "").strip()
+    if times_raw and not times_raw.isdigit():
+        raise ValueError(f"times {times_raw!r} is not a whole number")
+    live = (fields.get("live") or "true").strip().lower() not in {"false", "0", "no", "off", "static"}
+    orders = (fields.get("orders") or "").strip()
+    if orders:
+        prompt = HEARTBEAT_FILE_MARKER + orders
+    elif live and body:
+        prompt = HEARTBEAT_FILE_MARKER + str(path)
+    else:
+        prompt = body or (fields.get("prompt") or "").strip()
+    return {
+        "prompt": prompt,
+        "interval_seconds": int(iv) if iv else None,
+        "times": int(times_raw) if times_raw.isdigit() else 0,
+        "until": (fields.get("until") or "").strip(),
+        "forever": _truthy("forever"),
+        "later": _truthy("later"),
+        "grace": grace,
+        "delay": delay,
+    }
+
+
+def _read_loop_file(name: str) -> Optional[dict[str, Any]]:
+    """Parse ``loops/<name>.md`` into a ``set()`` spec; None when the file or name is unusable."""
+    path = _loop_file_path(name)
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception:
+        return None
+    fields, body = _parse_loop_file(text)
+    return _loop_spec_from_fields(fields, body, path)
+
+
+def _save_loop_file(name: str, spec: dict[str, Any]) -> Optional[str]:
+    """Write ``loops/<name>.md`` from a spec; ``"saved"``/``"replaced"`` on success, None on failure."""
+    path = _loop_file_path(name)
+    if path is None:
+        return None
+    iv = spec.get("interval_seconds")
+    lines = ["interval: " + (format_interval(int(iv)) if iv else "self-paced")]
+    if spec.get("times"):
+        lines.append(f"times: {int(spec['times'])}")
+    if spec.get("until"):
+        lines.append(f"until: {spec['until']}")
+    for flag in ("forever", "later"):
+        if spec.get(flag):
+            lines.append(f"{flag}: true")
+    g = spec.get("grace")
+    if g is not None and int(g) != 0:
+        lines.append("grace: on" if int(g) < 0 else f"grace: {format_interval(int(g))}")
+    d = spec.get("delay")
+    if d:
+        lines.append(f"delay: {format_interval(int(d))}")
+    prompt = str(spec.get("prompt") or "")
+    body = ""
+    if prompt.startswith(HEARTBEAT_FILE_MARKER):
+        lines.append("orders: " + prompt[len(HEARTBEAT_FILE_MARKER):])
+    else:
+        body = prompt
+    text = "\n".join(lines) + "\n---\n" + body + ("\n" if body else "")
+    existed = path.exists()
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)  # atomic: a crash mid-write leaves the old file, never half of the new one
+    except Exception:
+        logger.debug("loop file write failed", exc_info=True)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
+    return "replaced" if existed else "saved"
+
+
+def _loop_save(mgr: "LoopManager", name: str) -> dict[str, Any]:
+    """``/loop save [--force] <name>`` — snapshot the running loop into ``loops/<name>.md``."""
+    tokens = (name or "").split()
+    force = "--force" in tokens
+    tokens = [tok for tok in tokens if tok != "--force"]
+    name = " ".join(tokens)
+    if not name:
+        return {"output": "Usage: /loop save <name> — writes $HERMES_HOME/loops/<name>.md "
+                          "(add --force to replace an existing file).", "created": False}
+    path = _loop_file_path(name)
+    if path is None:
+        return {"output": f"/loop save: {name!r} is not a usable loop-file name (letters, digits, . _ - only).",
+                "created": False}
+    s = mgr.state
+    if s is None or s.status not in {"active", "paused"}:
+        return {"output": "No loop to save — start one with /loop first.", "created": False}
+    if path.exists() and not force:
+        return {"output": f"Loop file {path.name} already exists — /loop save --force {name} replaces it.",
+                "created": False}
+    # The saved spec is the loop that is running now — never the last-loop record (that one is
+    # profile-wide and may be a different chat's loop with the same prompt).
+    spec = {"prompt": s.prompt,
+            "interval_seconds": None if s.mode == "self_paced" else int(s.interval_seconds),
+            "times": s.times, "until": s.until, "forever": bool(not s.max_ticks),
+            "later": False, "grace": int(getattr(s, "grace_seconds", 0) or 0), "delay": None}
+    # A first wake still held (--later/--delay) is part of the loop's state — keep it in the snapshot.
+    if not int(getattr(s, "ticks_fired", 0) or 0):
+        _hold = float(getattr(s, "next_due_at", 0) or 0) - time.time()
+        if _hold > 60:
+            spec["delay"] = int(round(_hold / 60.0) * 60)  # whole minutes: a saved "1h" beats "59m59s"
+    result = _save_loop_file(name, spec)
+    if result is None:
+        return {"output": f"/loop save: could not write {path.name} (see logs).", "created": False}
+    return {"output": f"✓ {'Replaced' if result == 'replaced' else 'Saved'} loop file {path.name} — "
+                      f"{_spec_report(spec)}: {_prompt_display(s.prompt)}", "created": False}
+
+
+def _spec_report(spec: dict[str, Any]) -> str:
+    """One line of the parameters a saved loop file carries — the after-action report ``/loop save`` prints."""
+    iv = spec.get("interval_seconds")
+    parts = [f"every {format_interval(int(iv))}" if iv else "self-paced"]
+    g = spec.get("grace")
+    if g is not None and int(g) != 0:
+        parts.append("grace on" if int(g) < 0 else f"grace {format_interval(int(g))}")
+    d = spec.get("delay")
+    if d:
+        parts.append(f"delay {format_interval(int(d))}")
+    elif spec.get("later"):
+        parts.append("later")
+    if spec.get("times"):
+        parts.append(f"times {int(spec['times'])}")
+    if spec.get("forever"):
+        parts.append("no limit")
+    if spec.get("until"):
+        parts.append(f'until "{spec["until"]}"')
+    return ", ".join(parts)
+
+
+def _loop_list() -> dict[str, Any]:
+    """``/loop list`` — the saved loop files in ``$HERMES_HOME/loops``."""
+    try:
+        paths = sorted(_loops_dir().glob("*.md"))
+    except Exception:
+        paths = []
+    if not paths:
+        return {"output": "No saved loops — /loop save <name> writes $HERMES_HOME/loops/<name>.md.", "created": False}
+    lines = ["Saved loops:"]
+    for p in paths:
+        try:
+            fields, body = _parse_loop_file(p.read_text(encoding="utf-8"))
+        except Exception:
+            lines.append(f"  {p.name} — (unreadable)")
+            continue
+        iv = parse_interval_token((fields.get("interval") or "").strip())
+        cadence = f"every {format_interval(int(iv))}" if iv else "self-paced"
+        first = (body.splitlines() or [""])[0][:60] or (fields.get("orders") or "")
+        lines.append(f"  {p.name} — {cadence} — {first}")
+    lines.append("Start one with /loop load <name>.")
+    return {"output": "\n".join(lines), "created": False}
+
+
+def _loop_load(mgr: "LoopManager", rest: str, route: Optional[dict[str, str]] = None,
+               interval: Optional[int] = None) -> dict[str, Any]:
+    """``/loop load <name> [flags]`` (alias ``recall``) — start a saved loop file.
+
+    Flags given here (and a leading interval, ``/loop 15m load deploy``) override the file's header for
+    THIS start only; the file is never rewritten — that takes ``/loop save --force``.
+    """
+    parsed = parse_loop_args((rest or "").strip())
+    if parsed["error"]:
+        return {"output": f"/loop load: {parsed['error']}", "created": False}
+    name = (parsed["prompt"] or "").strip()
+    if not name:
+        return _loop_list()
+    if " " in name:
+        return {"output": f"/loop load: {name!r} is not a usable loop-file name (letters, digits, . _ - only).",
+                "created": False}
+    try:
+        spec = _read_loop_file(name)
+    except ValueError as exc:
+        return {"output": f"Loop file {name!r} is broken: {exc} — nothing started, the running loop was left alone.",
+                "created": False}
+    if spec is None:
+        return {"output": f"No saved loop {name!r}. Try /loop list.", "created": False}
+    if not spec.get("prompt"):
+        return {"output": f"Loop file {name!r} has no orders body.", "created": False}
+    if interval is not None:
+        spec["interval_seconds"] = int(interval)
+    if parsed["interval_seconds"] is not None:
+        spec["interval_seconds"] = int(parsed["interval_seconds"])
+    if parsed["grace"] is not None:
+        spec["grace"] = parsed["grace"]
+    if parsed["delay"] is not None:
+        spec["delay"], spec["later"] = int(parsed["delay"]), False
+    elif parsed["later"]:
+        spec["delay"], spec["later"] = None, True
+    if parsed["times"]:
+        spec["times"] = int(parsed["times"])
+    if parsed["forever"]:
+        spec["forever"] = True
+    if parsed["until"]:
+        spec["until"] = parsed["until"]
+    return _loop_from_spec(mgr, spec, route, f'Loaded loop "{name}"')
+
+
+def _loop_from_spec(mgr: "LoopManager", spec: dict[str, Any], route: Optional[dict[str, str]] = None,
+                    label: str = "Restored last loop") -> dict[str, Any]:
+    """Start a loop from a stored spec (loop_last record or a loops/<name>.md file)."""
+    if not spec or not spec.get("prompt"):
+        return {"output": "No previous loop to restore — set one with /loop [interval] <prompt>.",
+                "created": False}
+    try:
+        state = mgr.set(
+            spec["prompt"],
+            interval_seconds=spec.get("interval_seconds"),
+            times=int(spec.get("times") or 0),
+            until=spec.get("until") or "",
+            route=route,
+            forever=bool(spec.get("forever")),
+            later=bool(spec.get("later")),
+            grace=spec.get("grace"),
+            delay=spec.get("delay"),
+        )
+    except ValueError as exc:
+        return {"output": f"/loop: {exc}", "created": False}
+    return {"output": f"▶ {label} ({state.cadence_label()}): {_prompt_display(state.prompt)}", "created": True}
 
 
 class LoopState(_StoredLoopState):
@@ -332,6 +772,44 @@ def clear_loop(session_id: str) -> None:
     if state is not None:
         state.status = "cleared"
         save_loop(session_id, state)
+
+
+_ACTIVITY_PREFIX = "loop-activity:"
+
+
+def _activity_key(session_key: str) -> str:
+    return f"{_ACTIVITY_PREFIX}{session_key}"
+
+
+def note_human_activity(session_key: str, ts: Optional[float] = None) -> None:
+    """Record that a human just spoke in *session_key* — durably, in the session store's ``state_meta``.
+
+    The gateway keeps the same stamp in memory (the fast path); this row is the fallback read after a
+    restart, so ``--grace`` still knows how recently you spoke in the first seconds of a fresh process.
+    Its prefix is separate from ``loop:*``, so no loop row is ever touched. Best-effort: a store error
+    is logged at debug and the stamp is simply not persisted.
+    """
+    if not session_key:
+        return
+    db = _get_session_db()
+    if db is None:
+        return
+    value = repr(float(ts if ts is not None else time.time()))
+    _db_op("set_activity", lambda: db.state_meta.set(_activity_key(session_key), value))
+
+
+def last_human_activity(session_key: str) -> Optional[float]:
+    """The stored last-human-message time for *session_key*, or None (never raises)."""
+    if not session_key:
+        return None
+    db = _get_session_db()
+    if db is None:
+        return None
+    raw = _db_op("get_activity", lambda: db.state_meta.get(_activity_key(session_key)))
+    try:
+        return float(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
 
 
 def list_active_loops() -> list[tuple[str, LoopState]]:
@@ -478,6 +956,10 @@ class LoopManager:
     def status_line(self) -> str:
         s = self._state
         if s is None or s.status == "cleared":
+            _last = _load_last_loop()  # /loop again
+            if _last and _last.get("prompt"):
+                return (f"No loop set. Start one with /loop [interval] <prompt>. "
+                        f"Last loop: {_prompt_display(_last['prompt'])} — /loop again to restore it.")
             return "No loop set. Start one with /loop [interval] <prompt>."
         fired = _ticks_label(s.ticks_fired)
         if s.times:
@@ -489,15 +971,17 @@ class LoopManager:
         if s.until:
             caps.append(f"until: {s.until}")
         meta = f"{s.cadence_label()}, {', '.join(caps)}"
+        if getattr(s, "grace_seconds", 0):
+            meta += ", grace on" if s.grace_seconds < 0 else f", grace {format_interval(s.grace_seconds)}"
         if s.status == "active":
             remaining = s.remaining_label()
             tail = ", wakeup running" if s.awaiting_response else (f", {remaining}" if remaining else "")
-            return f"↻ Loop (active, {meta}{tail}): {s.prompt}"
+            return f"↻ Loop (active, {meta}{tail}): {_prompt_display(s.prompt)}"
         if s.status == "paused":
-            return f"⏸ Loop (paused, {meta}{_dash(s.paused_reason)}): {s.prompt}"
+            return f"⏸ Loop (paused, {meta}{_dash(s.paused_reason)}): {_prompt_display(s.prompt)}"
         if s.status == "done":
-            return f"✓ Loop finished ({fired}{_dash(s.last_stop_reason)}): {s.prompt}"
-        return f"Loop ({s.status}, {meta}): {s.prompt}"
+            return f"✓ Loop finished ({fired}{_dash(s.last_stop_reason)}): {_prompt_display(s.prompt)}"
+        return f"Loop ({s.status}, {meta}): {_prompt_display(s.prompt)}"
 
     def set(
         self,
@@ -510,6 +994,8 @@ class LoopManager:
         forever: bool = False,
         later: bool = False,
         files: Optional[list[dict[str, str]]] = None,
+        grace: Optional[int] = None,  # -1 whole wait, N window seconds, None = off
+        delay: Optional[int] = None,  # --delay seconds until the first fire
     ) -> LoopState:
         """Start a new loop (replaces any existing one for the session). ``forever`` drops the
         ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay);
@@ -517,6 +1003,9 @@ class LoopManager:
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("loop prompt is empty")
+        # File mode fails fast: a missing orders file (no auto-create) or a typo'd path surfaces NOW,
+        # before it replaces a running loop.
+        validate_orders_file(prompt)
 
         now = time.time()
         self_paced = interval_seconds is None
@@ -534,11 +1023,25 @@ class LoopManager:
             route=dict(route or {}),
             quiet=bool(forever and later),  # the /heartbeat form keeps heartbeat's quiet delivery
             files=list(files or ()),
+            grace_seconds=int(grace or 0),
         )
         if later:
             state.next_due_at = now + state.current_delay
+        if delay is not None:  # --delay <duration|HH:MM>
+            state.next_due_at = now + max(1, int(delay))
         self._state = state
-        return self._save()
+        _saved = self._save()
+        _remember_last_loop({  # /loop again
+            "prompt": state.prompt,
+            "interval_seconds": None if state.mode == "self_paced" else int(state.interval_seconds),
+            "times": state.times,
+            "until": state.until,
+            "forever": bool(not state.max_ticks),
+            "later": bool(later),
+            "grace": grace,
+            "delay": delay,
+        })
+        return _saved
 
     def keep_files(self, files: list[tuple[str, str]]) -> list[dict[str, str]]:
         """``[(path, mime)]`` -> copies the loop can still open after the originals are cleaned up."""
@@ -571,6 +1074,31 @@ class LoopManager:
         self._state = None
         return True
 
+    def fire_now(self) -> Optional[LoopState]:
+        """``/loop now`` — make the next tick due immediately (grace bypassed one-shot).
+
+        Only an ACTIVE loop that is not mid-wakeup: a finished or cleared loop has nothing to run
+        (``/loop again`` restarts it), a paused one is held by its backstop (``/loop resume``), and a
+        tick already awaiting its reply IS the wakeup being asked for. Clearing the claim here would
+        drop the running tick's result and let a second wakeup out behind it.
+        """
+        s = self._state
+        if not s or s.status != "active" or getattr(s, "awaiting_response", False):
+            return None
+        s.next_due_at = time.time()
+        s.grace_skip_once = True
+        return self._save()
+
+    def realign(self) -> Optional[LoopState]:
+        """``/loop realign`` — move the next wakeup to now + the current cadence. No tick fires and
+        nothing is claimed; useful after a pause or a clock jump."""
+        s = self._state
+        if not s or s.status == "cleared":
+            return None
+        wait = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
+        s.next_due_at = time.time() + float(wait)
+        return self._save()
+
     def is_due(self, now: Optional[float] = None) -> bool:
         """Cheap check: active, not mid-wakeup, and the clock has passed."""
         s = self._state
@@ -578,6 +1106,44 @@ class LoopManager:
             s is not None and s.status == "active" and not s.awaiting_response
             and (now if now is not None else time.time()) >= s.next_due_at
         )
+
+    def apply_activity_grace(self, last_user_at: Optional[float] = None, now: Optional[float] = None) -> bool:
+        """Defer a due tick when a human message landed inside the grace window.
+
+        The wakeup is pushed to ``last_user_at + wait`` and saved (returns True) when the last human
+        message is newer than ``next_due_at - window``; window is the stored ``grace_seconds``
+        (clamped to the wait) or the whole wait when it is -1. 0 / unset keeps today's behaviour.
+        """
+        s = self._state
+        if s is None or s.status != "active":
+            return False
+        if getattr(s, "grace_skip_once", False):  # /loop now — this tick ignores grace
+            s.grace_skip_once = False
+            self._save()
+            return False
+        if int(getattr(s, "ticks_fired", 0) or 0) == 0:
+            return False  # a loop's FIRST wakeup is never deferred — --delay / --later stay absolute
+        if not last_user_at:
+            return False
+        if last_user_at <= float(getattr(s, "created_at", 0) or 0):
+            return False  # the arming command itself is not a message spoken while the loop runs
+        g = int(getattr(s, "grace_seconds", 0) or 0)
+        if g == 0:
+            return False
+        wait = float(s.current_delay or s.interval_seconds or self_paced_floor_seconds())
+        if wait <= 0:
+            return False
+        window = wait if g < 0 else min(float(g), wait)
+        if last_user_at <= (s.next_due_at - window):
+            return False
+        now = time.time() if now is None else now
+        # The hold never puts the next wakeup more than one wait past the due it is deferring.
+        new_due = min(max(last_user_at + wait, now + 1.0), s.next_due_at + wait)
+        if new_due <= s.next_due_at or new_due <= now:
+            return False
+        s.next_due_at = new_due
+        self._save()
+        return True
 
     def fire_tick(self) -> Optional[str]:
         """Claim a due tick; returns the message to inject, or None.
@@ -592,6 +1158,13 @@ class LoopManager:
         s = self._state
         if s is None or not self.is_due():
             return None
+        # File mode: the orders are read FRESH here, and the read happens BEFORE the claim. A blank orders
+        # file is deliberate dormancy — the tick is never claimed, nothing is injected, nothing recorded;
+        # the user writes orders and the next poll obeys them. A missing/unreadable file is not dormant:
+        # its orders carry the loud failure, so a deleted file can never pass as blank.
+        dormant, orders = load_orders(s.prompt)
+        if dormant:
+            return None
         s.ticks_fired += 1
         s.last_fired_at = time.time()
         s.awaiting_response, s.queued_turn = True, uuid.uuid4().hex
@@ -601,12 +1174,12 @@ class LoopManager:
         if not self._save_claimed():
             return None
 
-        if s.prompt.lstrip().startswith("/"):
-            text = s.prompt.strip()
+        if orders.lstrip().startswith("/"):
+            text = orders.strip()
         else:
             cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
             template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
-            text = template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
+            text = template.format(tick=s.ticks_fired, cadence=cadence, prompt=orders, until=s.until)
         return f"{text}\n\n{_file_notes(s.files)}" if s.files else text
 
     def abandon_tick(self, *, keep_due: bool = False) -> None:
@@ -737,7 +1310,8 @@ def goal_blocks_loop_tick(session_id: str, *, settle: bool = True) -> bool:
 
 
 LOOP_HELP = (
-    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]\n"
+    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--until <condition>] "
+    "[--later [<duration>|HH:MM]] [--grace [<duration>]]  (--delay = --later)\n"
     "  /loop 5m check the deploy status      — first run now, then every 5m\n"
     "  /loop every 10m /recap                — loop a slash command\n"
     "  /loop keep fixing tests until green   — self-paced (backs off while output is unchanged)\n"
@@ -745,6 +1319,20 @@ LOOP_HELP = (
     "  /loop 10m check CI --later --forever  — first run in 10m, no run limit\n"
     "  /loop 5m watch the queue --until queue is empty\n"
     "  /loop every 1.5h summarize the inbox  — 1.5h / 90min / 1d spellings work too\n"
+    "  /loop file 60m [path]                 — orders read FRESH from a file on every wakeup\n"
+    "        (default HEARTBEAT.md in hermes home; relative paths anchor there; a blank\n"
+    "        file means idle — no wakeup fires until you write orders)\n"
+    "  /loop 30m watch the deploy --grace      — a message restarts the 30m wait\n"
+    "  /loop 30m watch the deploy --grace 15m  — only a message in the last 15m before a wakeup\n"
+    "        restarts it\n"
+    "  /loop 30m check --delay 3h           — first wakeup three hours out\n"
+    "  /loop 30m check --delay 22:00        — first wakeup at 22:00 (--delay = --later)\n"
+    "  /loop again                            — restore the last loop set in this profile\n"
+    "  /loop save <name>                      — write the running loop to $HERMES_HOME/loops/<name>.md\n"
+    "  /loop load <name>  (or recall)         — start a saved loop file (live: body re-read each tick)\n"
+    "  /loop list                             — list the saved loop files\n"
+    "  /loop now (or fire)                    — fire the next wakeup immediately, grace ignored\n"
+    "  /loop realign                          — move the next wakeup to now + the cadence (no tick fires)\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -753,12 +1341,53 @@ LOOP_HELP = (
 
 def _pause_output(mgr: LoopManager) -> str:
     state = mgr.pause(reason="user-paused")
-    return "No loop set." if state is None else f"⏸ Loop paused: {state.prompt}\nUse /loop resume to continue."
+    return ("No loop set." if state is None
+            else f"⏸ Loop paused: {_prompt_display(state.prompt)}\nUse /loop resume to continue.")
 
 
 def _resume_output(mgr: LoopManager) -> str:
     state = mgr.resume()
-    return "No loop to resume." if state is None else f"▶ Loop resumed ({state.cadence_label()}): {state.prompt}"
+    return ("No loop to resume." if state is None
+            else f"▶ Loop resumed ({state.cadence_label()}): {_prompt_display(state.prompt)}")
+
+
+def _fire_now_output(mgr: LoopManager) -> dict[str, Any]:
+    """``/loop now`` — fire the next wakeup immediately, grace ignored.
+
+    Refuses rather than nudging: a wakeup already running, a paused loop, or a finished one.
+    """
+    s = mgr.state
+    if s is None or s.status == "cleared":
+        return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
+    if s.status == "paused":
+        return {"output": "Loop is paused — /loop resume first.", "created": False}
+    if s.status != "active":
+        return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
+    if getattr(s, "awaiting_response", False):
+        return {"output": "Loop is already running.", "created": False}
+    held_for = float(s.next_due_at or 0) - time.time()
+    state = mgr.fire_now()
+    if state is None:
+        return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
+    out = f"⚡ Firing now — cadence re-anchors from this wakeup ({state.cadence_label()})."
+    if held_for > 60:  # a pending --later/--delay hold is consumed by firing early
+        wait = format_interval(int(round(held_for / 60.0) * 60))  # whole minutes: "30m", not "29m54s"
+        out += (f"\n⚠ The scheduled wake (in {wait}) is replaced — rearm with --later {wait} "
+                f"if you meant to keep it.")
+    return {"output": out, "created": False}
+
+
+def _realign_output(mgr: LoopManager) -> dict[str, Any]:
+    """``/loop realign`` — anchor the schedule to now without firing a tick."""
+    s = mgr.state
+    if s is None or s.status == "cleared":
+        return {"output": "No loop to realign.", "created": False}
+    wait = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
+    state = mgr.realign()
+    if state is None:
+        return {"output": "No loop to realign.", "created": False}
+    return {"output": f"⏭ Realigned — next wakeup in {format_interval(wait)} ({state.cadence_label()}).",
+            "created": False}
 
 
 # Control words -> handler returning the output text. Anything else is a new loop spec.
@@ -775,9 +1404,10 @@ _CONTROL_COMMANDS = {
 # row and its drivers, which fire it uncapped as before; /loop's controls show it and act on it once the session
 # has no loop.
 _HEARTBEAT_CONTROLS = {
-    "pause": lambda hb: (f"⏸ Loop paused: {state.prompt}\nUse /loop resume to continue."
+    "pause": lambda hb: (f"⏸ Loop paused: {_prompt_display(state.prompt)}\nUse /loop resume to continue."
                          if (state := hb.pause()) else "No loop set."),
-    "resume": lambda hb: (f"▶ Loop resumed (every {format_interval(state.interval_seconds)}): {state.prompt}"
+    "resume": lambda hb: (f"▶ Loop resumed (every {format_interval(state.interval_seconds)}): "
+                          f"{_prompt_display(state.prompt)}"
                           if (state := hb.resume()) else "No loop to resume."),
     **dict.fromkeys(("stop", "clear", "cancel", "off"),
                     lambda hb: "✓ Loop stopped." if hb.clear() else "No active loop."),
@@ -790,8 +1420,8 @@ def _saved_heartbeat_line(hb: Any) -> str:
     fired = f", {_ticks_label(hb.fire_count)}" if hb.fire_count else ""
     if hb.status == "active":
         next_in = max(0, int((hb.last_fired_at or hb.created_at) + hb.interval_seconds - time.time()))
-        return f"↻ Loop (active, {every}{fired}, next in {format_interval(next_in)}): {hb.prompt}"
-    return f"⏸ Loop ({hb.status}, {every}{fired}): {hb.prompt}"
+        return f"↻ Loop (active, {every}{fired}, next in {format_interval(next_in)}): {_prompt_display(hb.prompt)}"
+    return f"⏸ Loop ({hb.status}, {every}{fired}): {_prompt_display(hb.prompt)}"
 
 
 def heartbeat_control_output(heartbeat: Any, word: str) -> str:
@@ -814,6 +1444,11 @@ def _heartbeat_control(mgr: LoopManager, heartbeat: Any, word: str) -> Optional[
     return {"output": handler(heartbeat), "created": False, "heartbeat": word}
 
 
+def _loop_again(mgr: LoopManager, route: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """``/loop again`` — restore the last loop spec set in this profile."""
+    return _loop_from_spec(mgr, _load_last_loop() or {}, route, "Restored last loop")
+
+
 def dispatch_loop_command(
     mgr: LoopManager,
     args: str,
@@ -831,6 +1466,27 @@ def dispatch_loop_command(
     the arguments go to every run; ``files_used`` says a new loop took what the command carried.
     """
     refs, arg = _split_refs(args)
+    if arg.lower() in {"again", "last"}:  # /loop again — restore the last loop spec
+        return _loop_again(mgr, route=route)
+    if arg.lower() == "list":  # /loop list — saved loop files
+        return _loop_list()
+    if arg.lower() in {"now", "fire"}:  # /loop now — fire the next wakeup now
+        return _fire_now_output(mgr)
+    if arg.lower() == "realign":  # /loop realign — anchor the schedule to now; no tick fires
+        return _realign_output(mgr)
+    _w0, _, _w1 = arg.partition(" ")
+    if _w0.lower() == "save":  # /loop save <name>
+        return _loop_save(mgr, arg[len(_w0):].strip())
+    if _w0.lower() in {"load", "recall"}:  # /loop load <name> [flags] (alias recall)
+        return _loop_load(mgr, arg[len(_w0):].strip(), route=route)
+    _lead = re.match(r"^(\S+)\s+(load|recall)\s+(\S.*)$", arg, re.IGNORECASE)
+    if _lead and parse_interval_token(_lead.group(1)) is not None:
+        _lrest = _lead.group(3).strip()
+        _lparsed = parse_loop_args(_lrest)
+        # only a real load line: what follows the name must be flags, never more prompt words
+        if not _lparsed["error"] and _lparsed["prompt"] and " " not in _lparsed["prompt"]:
+            return _loop_load(mgr, _lrest, route=route,
+                              interval=parse_interval_token(_lead.group(1)))
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
         return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}
@@ -839,6 +1495,10 @@ def dispatch_loop_command(
     if parsed["error"]:
         if parsed["error"] == "empty":
             return {"output": "Usage: /loop [interval] <prompt> — see /loop help.", "created": False}
+        if parsed["error"] == "file_usage":
+            from agent.i18n import t
+
+            return {"output": t("gateway.loop.file_usage"), "created": False}
         return {"output": f"/loop: {parsed['error']}", "created": False}
 
     replacing = mgr.has_loop()
@@ -859,6 +1519,8 @@ def dispatch_loop_command(
             route=route,
             forever=parsed["forever"],
             later=parsed["later"],
+            grace=parsed.get("grace"),
+            delay=parsed.get("delay"),
             **({"files": kept} if kept else {}),
         )
     except ValueError as exc:
@@ -866,7 +1528,10 @@ def dispatch_loop_command(
     if state is None:  # the classic CLI's gateway did not answer, or refused the files
         return {"output": "/loop: the gateway did not save the loop.", "created": False}
 
-    lines = [f"↻ Loop set ({state.cadence_label()}): {state.prompt}"]
+    lines = [f"↻ Loop set ({state.cadence_label()}): {_prompt_display(state.prompt)}"]
+    if state.prompt.startswith(HEARTBEAT_FILE_MARKER):
+        lines.append("Orders are read FRESH from that file on every wakeup — edit it and the next wakeup "
+                     "obeys the new text; a blank file means idle, no wakeup fires.")
     if replacing:
         lines.append("(replaced the previous loop for this session)")
     if kept:

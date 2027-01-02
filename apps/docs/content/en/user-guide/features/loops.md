@@ -91,6 +91,39 @@ Examples:
 
 `--forever` drops the backstop budget for that loop: it runs until the agent says `LOOP_COMPLETE`, an `--until` condition is met, or you stop it. `--times N` still caps a `--forever` loop if you give both.
 
+## Pacing a loop
+
+**`--later` / `--delay`** hold the first wakeup — two spellings of one flag. Bare (either one) waits one
+interval; with a value the first fire is that far away — a duration (`--delay 3h`) or a clock time
+(`--delay 22:00`, today or tomorrow, whichever comes first; add a zone with `22:00Z` for UTC or an
+offset like `22:00+02:00`, otherwise it is the machine's local time). Later wakeups follow the normal
+cadence; the delay only moves the first one, and `--grace` never defers it.
+
+```
+/loop 30m check the deploy --delay 3h      # first look three hours from now
+/loop 30m check the deploy --later 22:00   # first look at 22:00
+```
+
+**`--grace`** makes the loop yield to you. When a due tick comes up and a human message landed inside
+the grace window just before it, the wakeup is pushed to `message + wait` instead of firing — the loop
+waits for you to finish, then resumes on the same cadence.
+
+| Form | Window |
+|---|---|
+| `--grace` (bare) | The whole wait — any message since the last tick restarts it. |
+| `--grace 15m` | Only messages in the last 15 minutes before the due time. |
+| no `--grace` | Off — the tick fires on schedule, as without the flag. |
+
+Grace never cancels a tick, it only defers it (never past one full wait from the due time, so a chatty
+window cannot starve the loop forever), and it never defers a loop's **first** wakeup — `--later` /
+`--delay` stay absolute. `/loop now` ignores it for one tick: the next wakeup fires immediately and the
+cadence re-anchors from there.
+
+> **Flags go last.** `--later` / `--delay`, `--grace`, `--times` and `--until` are read out of the line
+> wherever they appear, so a prompt that itself contains one is silently eaten:
+> `/loop 30m write a --grace 15m note` becomes the prompt "write a note" with a 15-minute grace.
+> Put the flags at the end and keep flag-shaped text out of the prompt.
+
 ## Commands
 
 | Command | What it does |
@@ -100,6 +133,14 @@ Examples:
 | `/loop pause` | Stop firing without losing the loop. |
 | `/loop resume` | Pick it back up. In a chat with an [admin list](../messaging/index.md), a loop over a slash command is resumed only by the member who set it or by an admin. |
 | `/loop stop` (or `/loop off`) | End the loop. |
+| `/loop file <interval> [path]` | Run the loop's orders from a file, re-read **fresh on every wakeup** (see [Standing orders from a file](#standing-orders-from-a-file)). |
+| `/loop … [--grace [<duration>]] [--later [<duration>\|HH:MM]]` | Pace the wakeups: `--grace` restarts the wait when a human message lands just before a due tick; `--later`/`--delay` holds the first wakeup (see [Pacing a loop](#pacing-a-loop)). |
+| `/loop again` (or `/loop last`) | Restore the last loop set in this profile — every field, in another session too. |
+| `/loop save [--force] <name>` | Snapshot the running loop into `~/.hermes/loops/<name>.md` (see [Saved loop files](#saved-loop-files)). An existing file is only replaced with `--force`. |
+| `/loop load <name>` (or `/loop recall <name>`) | Start a saved loop file. `/loop load` alone lists them. |
+| `/loop list` | List the saved loop files. |
+| `/loop now` (or `/loop fire`) | Fire the next wakeup immediately — even inside a grace window; the cadence re-anchors from that tick. Refused while a wakeup is already running, while the loop is paused (`/loop resume`), or on a finished loop (`/loop again` restarts the last loop). A pending `--later` / `--delay` hold is consumed by firing early and the reply says so, with the flag to rearm it. |
+| `/loop realign` | Move the next wakeup to `now + the cadence` — no tick fires. For when the schedule has drifted (a long pause, a clock jump) and you want to re-anchor it without firing. |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.
 
@@ -123,6 +164,81 @@ A real user message always wins over both — a wakeup never interrupts a runnin
 - **A chat that stays although it no longer fits its model pauses its loop**, with one notice, instead of failing on every run: a chat in the desktop app or a terminal, or a messaging chat you switched to a model that is too small for it. Switch to a model with a bigger context window or try `/compress`, then use `/loop resume`.
 - **Interrupting a wakeup turn (Ctrl+C) pauses the loop** — recoverable with `/loop resume`, so cancel actually means cancel.
 - **Token cost scales with cadence.** Every tick is a full agent turn. Match the interval to how often the state actually changes; prefer self-pacing for idle waits.
+
+## Standing orders from a file
+
+A loop's prompt is normally stored in the session state, so changing the instructions means re-issuing the
+command. `/loop file` keeps the schedule in the session and the **orders in a file** instead: every wakeup
+reads the file as it is right now.
+
+```
+/loop file 60m              # orders from ~/.hermes/HEARTBEAT.md
+/loop file 30m notes/team.md  # or from a path of your choice (relative paths anchor at the Hermes home)
+```
+
+| Situation | What happens |
+|---|---|
+| File exists, has content | Each wakeup injects the current contents as the task. Edit the file and the **next** wakeup obeys the new text — no re-issue, no schedule change, no state rewrite. |
+| File exists, blank | The loop stays armed and **silent**: no wakeup fires and no tick is recorded. Refill the file and the loop picks up on its next due time. A blank file is deliberate idling, not an error and not a stopped loop. |
+| File missing at set time | **Set-time error.** The file is never auto-created: it is a document you maintain, so a missing one is reported immediately (and a running loop survives the failed attempt untouched). |
+| File missing or unreadable at fire time | The wakeup is delivered with an explicit failure naming the file, so a deleted file cannot pass as "nothing to do". |
+| File larger than 32 KiB | Rejected, at set time and at fire time. These are orders, not a manuscript. |
+
+The file form arms like a heartbeat — the first wakeup comes one interval out, with no run limit — because
+standing orders are meant to outlast a session's attention. `--times N` still caps it, and `--until`
+still applies. Status shows the file's name (`File loaded: HEARTBEAT.md`, plus `(blank — idle)` when it is
+empty), never the absolute path.
+
+## Saved loop files
+
+`/loop save <name>` snapshots the running loop — prompt, cadence and every flag — into
+`~/.hermes/loops/<name>.md`, and `/loop load <name>` starts it again later (in this session or another).
+`/loop list` shows what is saved; `/loop again` re-runs the last loop you set, saved or not.
+
+```
+/loop save deploy            # writes ~/.hermes/loops/deploy.md
+/loop list
+/loop load deploy            # starts it — live, see below
+/loop now                    # fire it right away the first time
+```
+
+The file is a small `key: value` header, a `---` line, and the orders body:
+
+```markdown
+interval: 30m
+grace: 15m
+---
+Check the deploy queue and report anything new.
+```
+
+| Key | Meaning |
+|---|---|
+| `interval` | `30m`, `1h`, … — or `self-paced` for a self-paced loop. |
+| `times`, `until`, `forever`, `later` | The loop's [stop conditions](#stop-conditions) and first-wakeup flag, as in the command. |
+| `grace`, `delay` | See [Pacing a loop](#pacing-a-loop). `grace: on` is the bare form. |
+| `live` | `true` (default): the loop's prompt is `file:<this file>` and the **body is re-read on every wakeup** — edit the file and the next tick obeys it. `false`: the body is frozen into the loop at load time. |
+| `orders` | Path to an **external** orders file instead of the body (anything `file:` accepts). |
+
+A header is only a header when every non-blank line above the `---` is a known `key: value` — a plain
+orders file that happens to contain a `---` rule is read whole, heading and all. The body may begin
+with `/` (a saved slash-command loop). Attached files are not part of a saved spec: a loop loaded from
+a file starts without attachments. `/loop save` refuses an existing name unless you add `--force`
+(`/loop save --force deploy`). A value the loader cannot read is reported and nothing starts:
+`Loop file 'deploy' is broken: interval 'banana' is not a duration like 30m (or 'self-paced') — nothing
+started, the running loop was left alone.`
+
+Overrides for one start: a leading interval and any flags after the name beat the header for that load
+only — the file is never rewritten by a load:
+
+```
+/loop load deploy --delay 30m      # start it, first wake in 30m instead of whatever the header says
+/loop 15m load deploy              # this run every 15m
+/loop 15m load deploy --grace 5m   # both
+```
+
+`/loop save --force deploy` afterwards bakes the overrides into the file and prints the parameters it
+wrote (`every 15m, grace 5m, delay 30m`). A loop still holding its first wake saves that hold as a
+`delay:` line, so the hold survives a save/load round trip.
 
 ## Heartbeats are loops now
 

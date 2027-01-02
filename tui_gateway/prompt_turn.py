@@ -1424,6 +1424,8 @@ def _run_prompt_submit(
     a synthesized turn's caller announced its own start."""
     # The caller's claim (it holds ``running``; only its owner releases a held claim, so nothing replaces it).
     claim = session.get("_turn_claim")
+    if user_prompt:  # /loop --grace: the human activity clock for the TUI driver
+        session["_last_human_prompt_at"] = time.time()
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
     # the token-accounting guard as an anonymous session (#111999).

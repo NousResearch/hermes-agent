@@ -243,6 +243,7 @@ class GatewayRuntimeInitMixin:
         # scale-to-zero: gateway-scoped "last inbound seen" clock, stamped in _handle_message (the single
         # inbound chokepoint) and seeded to "now" so a fresh gateway isn't idle from epoch.
         self._last_inbound_at: float = time.time()
+        self._last_human_message_at: dict[str, float] = {}  # per-session last human message
         # Re-arm cooldown after a wake so we don't go dormant again before the drained backlog updates
         # the clock; and a one-shot latch so the "platform owns the suspend" notice logs once.
         self._scale_to_zero_cooldown_until: float = 0.0

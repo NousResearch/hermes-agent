@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from persistence import RowVisibility
-from persistence.conversation.search import SearchHit, SearchIndexRebuildStatus, SearchSort
+from persistence.conversation.search import SearchHit, SearchIndexRebuildStatus, SearchSort, SessionSpread
 from tests.contracts._scopes import profile_scope
 
 T0 = 1_790_000_000.0
@@ -354,6 +354,27 @@ def test_source_role_and_session_start_filters(backend, scope_a):
     assert set(ids(backend, scope_a, "sourced", before_ts=start + 300)) == {early, found["cron"]}
     assert set(ids(backend, scope_a, "sourced", after_ts=start + 200, before_ts=start + 400)) == {found["cron"], found["subagent"]}
     assert ids(backend, scope_a, "sourced", after_ts=start + 300, role_filter=["tool", "user"]) == [found["telegram"], found["subagent"]]
+
+
+@pytest.mark.parametrize("query,role", [("cedar", "user"), ("cedar", "tool"), ("桂林", "user"), ("桂林山水", "user"), ("edar", "user"), ("cedar absent", "user")])
+def test_spread_keeps_one_session_from_filling_the_page(backend, scope_a, query, role):
+    rows = [(role, "cedar 桂林山水")]
+    quiet = seed_rows(backend, scope_a, "quiet", rows)
+    cron = seed_rows(backend, scope_a, "nightly", rows * 3, source="cron", start=100) if role == "tool" or query != "桂林山水" else []
+    busy = seed_rows(backend, scope_a, "busy", rows * 9, start=10)
+    cron = [] if query == "edar" else cron  # the substring index skips cron sessions
+    spread = SessionSpread(per_session=2, last_sources=("cron",))
+    find = dict(role_filter=[role], sort=NEWEST)
+    assert ids(backend, scope_a, query, **find, limit=3, exclude_sources=["cron"]) == busy[:-4:-1]
+    # CONTRACT: the first per_session hits of each session, in the search's order, on every route and retry.
+    assert ids(backend, scope_a, query, **find, limit=-1, spread=spread) == [*cron[:0:-1], *busy[:-3:-1], *quiet]
+    # CONTRACT: last_sources sessions get only the room the others leave.
+    assert ids(backend, scope_a, query, **find, limit=3, spread=spread) == [*busy[:-3:-1], *quiet]
+    assert ids(backend, scope_a, query, **find, limit=4, spread=spread) == [*cron[:-2:-1], *busy[:-3:-1], *quiet]
+    hits = backend.open(scope_a).search.search_messages(query, **find, limit=1, spread=spread)
+    assert hits == backend.open(scope_a).search.search_messages(query, **find, limit=1, exclude_sources=["cron"])
+    with pytest.raises(ValueError):
+        ids(backend, scope_a, query, limit=3, offset=1, spread=spread)
 
 
 def test_sort_limit_and_offset(backend, scope_a):

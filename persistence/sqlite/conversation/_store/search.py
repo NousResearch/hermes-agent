@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import groupby
 from typing import Any, Collection, Mapping, Optional, TypedDict
-from persistence.conversation.search import SenderScope
+from persistence.conversation.search import SenderScope, SessionSpread
 from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
@@ -790,6 +790,7 @@ def search_messages(
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
     compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
+    spread: Optional[SessionSpread] = None,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -799,11 +800,16 @@ def search_messages(
     try:
         with _search_admission(holder):
             searching_from = time.time()
-            rows = _search_messages_impl(holder,
-                query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
-                limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
-                after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-                compacted_in_session=compacted_in_session, sender_scope=sender_scope)
+            filters: _SearchFilters = {
+                "include_inactive": include_inactive, "source_filter": source_filter, "exclude_sources": exclude_sources,
+                "role_filter": role_filter, "after_ts": after_ts, "before_ts": before_ts, "session_ids": session_ids,
+                "compacted_in_session": compacted_in_session, "sender_scope": sender_scope}
+            if spread is None:
+                rows = _search_messages_impl(holder, query, limit=limit, offset=offset, sort=sort, fields=fields, **filters)
+            elif offset:
+                raise ValueError("a session-spread search takes no offset")
+            else:
+                rows = _search_spread_page(holder, query, spread, limit=limit, sort=sort, fields=fields, filters=filters)
         return rows
     finally:
         # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
@@ -997,6 +1003,46 @@ def _search_left_live_pages(holder: StoreHolder, query: str, owners: list[str], 
                                         result_fields=_search_message_fields(fields))
     return [row for sid in owners for row in _search_messages_impl(
         holder, query, limit=limit, offset=offset, sort=sort, fields=fields, compacted_in_session=sid, **filters)]
+
+
+def _search_spread_page(holder: StoreHolder, query: str, spread: SessionSpread, *, limit: int, sort: Optional[str],
+                        fields: Optional[Collection[str]], filters: _SearchFilters) -> list[dict[str, Any]]:
+    """The ``SessionSpread`` page. A MATCH ranks every hit anyway, so one pass picks the page and only its rows are
+    excerpted; a stored-row scan reads every row anyway, so its hits are thinned afterwards."""
+    result_fields = _search_message_fields(fields)
+    sanitized = _sanitize_fts5_query(query)
+    attempts = _left_live_attempts(holder, sanitized, filters) if sanitized else None
+    order_by = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, _FTS_RANK_ORDER_BY)
+
+    def attempt(conn: sqlite3.Connection) -> Optional[list[dict[str, Any]]]:
+        try:
+            if _meta_row(conn, "fts_rebuild_high_water") is not None:
+                return None
+            for table, match_query in attempts or ():
+                where, params = [f"{table} MATCH ?"], [match_query]
+                _search_filter_clauses(where, params, **filters)
+                where.extend(_one_copy_terms(where, conn))
+                hits = conn.execute(_search_select_sql(
+                    "NULL AS snippet", f"{table} JOIN messages m ON m.id = {table}.rowid", where, order_by, "", conn), params)
+                page = [dict(hit) for hit in spread.page(hits, limit, lambda hit: (hit["session_id"], hit["source"]))]
+                for start in range(0, len(page), 500):
+                    rows = {hit["id"]: hit for hit in page[start:start + 500]}
+                    for row_id, snippet in conn.execute(
+                            f"SELECT rowid, snippet({table}, -1, '>>>', '<<<', '...', 40) FROM {table} "
+                            f"WHERE {table} MATCH ? AND rowid IN ({','.join('?' for _ in rows)})", (match_query, *rows)):
+                        rows[row_id]["snippet"] = snippet
+                if page:
+                    return page
+            return []
+        except sqlite3.DatabaseError:
+            # Not judged here: the plain search below attributes index damage before the storage-health latch.
+            logger.debug("session-spread search failed; thinning a plain search", exc_info=True)
+            return None
+
+    if attempts is not None and (rows := _in_one_read(holder, attempt)) is not None:
+        return _finalize_search_matches(holder, rows, result_fields=result_fields)
+    rows = _search_messages_impl(holder, query, limit=-1, sort=sort, fields=_SEARCH_MESSAGE_RESULT_FIELDS[:-1], **filters)
+    return _finalize_search_matches(holder, spread.page(rows, limit, lambda row: (row["session_id"], row["source"])), result_fields=result_fields)
 
 
 def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> list[dict[str, Any]]:

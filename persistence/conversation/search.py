@@ -14,7 +14,7 @@ A backend may use substring search on the stored messages while a derived index 
 
 Filters apply on every route: rewound rows (neither active nor compaction-archived) are hidden unless ``include_inactive``; ``display_kind == "hidden"`` rows never match; ``source_filter`` keeps sessions of those sources (an empty sequence keeps none), ``exclude_sources`` drops them, a non-empty ``role_filter`` keeps those roles; ``after_ts`` (inclusive) and ``before_ts`` (exclusive) bound the owning session's ``started_at``; ``session_ids`` keeps rows of those sessions (an empty sequence keeps none); ``sender_scope`` keeps rows of sessions it admits (:class:`SenderScope`). ``compacted_in_session`` keeps only the rows of that session that left its live transcript, in place of the rewound-row filter: compaction-archived rows, and a superseded original (``MessageStorageState.superseded``: a rewound row with an active or archived copy of the same ``message_uid`` holding different content), where a tool result demoted at compaction keeps its only full text; several such rows of one ``message_uid`` with equal content and tool calls count once (the earliest archived, else the earliest rewound); a sequence of sessions returns each one's own page (``limit``, ``offset`` and the zero-result retries apply per session), joined in the given order.
 
-Order: ``NEWEST`` / ``OLDEST`` order by message timestamp; equal timestamps are ordered by relevance on the word and substring routes, by message id in the same direction on the ``tool`` role route, and not at all on the CJK any-word route. ``RELEVANCE`` order is the backend's. The ``tool`` role route orders newest first for ``RELEVANCE``; the CJK any-word route puts rows holding more of the distinct words (without full-width punctuation) not preceded by ``NOT`` first for ``RELEVANCE``, then newest first, and orders newest first for both date sorts; the retry by character pairs (never made for ``compacted_in_session``) puts rows holding more pairs first for ``RELEVANCE``, then newest first, and follows the date sorts. ``limit`` and ``offset`` are applied after ordering (a negative limit is no limit, a negative offset is zero).
+Order: ``NEWEST`` / ``OLDEST`` order by message timestamp; equal timestamps are ordered by relevance on the word and substring routes, by message id in the same direction on the ``tool`` role route, and not at all on the CJK any-word route. ``RELEVANCE`` order is the backend's. The ``tool`` role route orders newest first for ``RELEVANCE``; the CJK any-word route puts rows holding more of the distinct words (without full-width punctuation) not preceded by ``NOT`` first for ``RELEVANCE``, then newest first, and orders newest first for both date sorts; the retry by character pairs (never made for ``compacted_in_session``) puts rows holding more pairs first for ``RELEVANCE``, then newest first, and follows the date sorts. ``limit`` and ``offset`` are applied after ordering (a negative limit is no limit, a negative offset is zero). ``spread`` (:class:`SessionSpread`) thins the ordered hits before ``limit``, so one session's many hits cannot keep the others off the page; it never changes which route or retry answers, and takes no ``offset`` (``ValueError``).
 
 A hit carries the row id, session id, role, snippet, timestamp, tool name, the session's source, model and start time, and ``context``: the previous row, the row itself and the next row of its session by (timestamp, id), whatever their visibility, each as role and text (structured parts flattened, cut to 200 characters). A word or substring route snippet is an excerpt of the matched field with each match between ``>>>`` and ``<<<`` and ``...`` where text was cut; the composition of the excerpt is the backend's. An any-word, by-pairs or ``tool`` role snippet is 120 characters of content starting 40 characters before the first case-sensitive occurrence of the first matching word (from the start when it does not occur), without markers. ``fields`` projects the hit to the named fields (``id``, ``session_id``, ``role``, ``snippet``, ``timestamp``, ``tool_name``, ``source``, ``model``, ``session_started``, ``context``); the others are ``None`` (``()`` for context) and context is not read unless named.
 """
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Collection, Optional, Protocol, Sequence, runtime_checkable
+from typing import Callable, Collection, Iterable, Optional, Protocol, Sequence, TypeVar, runtime_checkable
 
 from ..core.identity import MessageId, SessionId
 
@@ -37,6 +37,7 @@ __all__ = [
     "SearchSort",
     "SenderScope",
     "SessionSearch",
+    "SessionSpread",
 ]
 
 #: Longest query text honoured; the rest is cut before sanitizing.
@@ -68,6 +69,33 @@ class SenderScope:
         if not self.user_id or not user_id or user_id != self.user_id or source != self.source:
             return False
         return chat_id == self.chat_id or (self.include_dms and chat_type == "dm")
+
+
+_Hit = TypeVar("_Hit")
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSpread:
+    """A page over many sessions: the first ``per_session`` hits of each, and hits of ``last_sources`` sessions only in
+    the room the other sessions leave. The page keeps the search's order."""
+
+    per_session: int
+    last_sources: tuple[str, ...] = ()
+
+    def page(self, hits: Iterable[_Hit], limit: int, owner: Callable[[_Hit], tuple[Optional[str], Optional[str]]]) -> list[_Hit]:
+        """The page of the ordered ``hits``; ``owner`` gives a hit's ``(session id, source)``. Stops reading once full."""
+        taken: dict[Optional[str], int] = {}
+        first: list[tuple[int, _Hit]] = []
+        last: list[tuple[int, _Hit]] = []
+        for position, hit in enumerate(hits):
+            if 0 <= limit <= len(first):
+                break
+            session_id, source = owner(hit)
+            taken[session_id] = count = taken.get(session_id, 0) + 1
+            if count <= self.per_session:
+                (last if source in self.last_sources else first).append((position, hit))
+        room = len(last) if limit < 0 else limit - len(first)
+        return [hit for _, hit in sorted(first + last[:room], key=lambda placed: placed[0])]
 
 
 class SearchSort(Enum):
@@ -131,7 +159,7 @@ class SessionSearch(Protocol):
         """One non-blocking attempt to finish the index recovery this handle deferred at open; True only when the index was rebuilt and serves again. False when nothing was deferred, inside the backoff window (restarted when the set of other processes holding the store changes), when admission is denied, on a read-only or quarantined store, or when the attempt fails. Never raises."""
         ...
 
-    def search_messages(self, query: str, *, source_filter: Optional[Sequence[str]] = None, exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None, limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False, fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None, compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+    def search_messages(self, query: str, *, source_filter: Optional[Sequence[str]] = None, exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None, limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False, fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None, compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None, spread: Optional[SessionSpread] = None) -> tuple[SearchHit, ...]:
         """The hits of ``query`` under the filters, ordered by ``sort`` and paged by ``limit`` / ``offset`` (module docstring). ``fields`` given as a string raises ``TypeError`` and naming an unknown field ``ValueError``, both before the query is read; a query matching nothing returns ``()``."""
         ...
 

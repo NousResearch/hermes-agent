@@ -3329,10 +3329,13 @@
       if (skillList.length > 0) body.skills = skillList;
       // Only send workspace_kind when it's non-default. Keeps the request
       // shape small and interoperable with older dispatcher versions.
-      if (workspaceKind && workspaceKind !== "scratch") {
+      // An explicit scratch on a board whose default is persistent IS a
+      // change: omitting it would let the board default win, so it is sent
+      // and carries no workspace path.
+      if (workspaceKind && (workspaceKind !== "scratch" || defaultWorkspaceKind !== "scratch")) {
         body.workspace_kind = workspaceKind;
       }
-      const wpTrim = workspacePath.trim();
+      const wpTrim = workspaceKind === "scratch" ? "" : workspacePath.trim();
       if (wpTrim) body.workspace_path = wpTrim;
       // Goal-mode toggle. Only send the keys when enabled so the request
       // shape stays small and old dispatchers ignore it cleanly.

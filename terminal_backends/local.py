@@ -45,6 +45,7 @@ from terminal_backends.local_env_policy import (
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
     strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
+from terminal_backends.command_env import drop_foreign_sign_in, drop_withheld_from_commands, withheld_from_commands
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -580,7 +581,7 @@ def drop_deployment_stamps(env: dict[str, str]) -> dict[str, str]:
 
 def _profile_child_env(
     base: Mapping[str, str] | None, target_home: str | Path | None, inherit_credentials: bool,
-    own_profile: bool | None = None, template_env: dict[str, str] | None = None,
+    own_profile: bool | None = None, template_env: dict[str, str] | None = None, *, gateway: bool = False,
 ) -> dict[str, str]:
     from agent.secret_scope import (
         UnscopedSecretError, build_profile_secret_scope, current_secret_scope, is_multiplex_active)
@@ -596,6 +597,8 @@ def _profile_child_env(
         if routed:
             strip_launch_profile_env(env, target, routed=True)
             _scrub_credentials(env, inherit_credentials=False, target_home=target)
+            if not gateway:  # a gateway may serve the launch profile too, which signs in with these
+                drop_foreign_sign_in(env, target)
     if inherit_credentials:
         if target:
             secrets = build_profile_secret_scope(Path(target), process_home=own_profile, template_env=template_env)
@@ -658,7 +661,7 @@ def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = 
     password verifier, which the Tier-1 scrub removes from every other child: either may come only
     from the process env (systemd ``Environment=``) while the rest sits in config.yaml."""
     source = os.environ if base is None else base
-    env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
+    env = keep_deployment_stamps(_profile_child_env(base, target_home, True, gateway=True), source)
     return keep_launch_login_name(env, target_home, source)
 
 
@@ -1012,7 +1015,7 @@ def routed_terminal_base() -> dict:
             {k: v for k, v in (current_secret_scope() or {}).items()
              if not _is_terminal_first_party_env(k)})
         restore_managed_env(base)
-    return base
+    return drop_withheld_from_commands(base)
 
 
 def _make_run_env(env: dict) -> dict:
@@ -1579,14 +1582,16 @@ class HostEnvShell(BaseEnvironment):
             name for name in merged
             if isinstance(name, str) and _matches_terminal_first_party_prefix(name)))
 
-    @staticmethod
-    def _declared_secret_names() -> tuple[frozenset[str], frozenset[str]]:
+    def _declared_secret_names(self) -> tuple[frozenset[str], frozenset[str]]:
         """Upper-folded ``(declared, numbered)``: the config-declared key holders, secret-source bootstrap tokens,
-        plugin strip keys and plugin secrets, and those of them that a numbered suffix matches too."""
+        plugin strip keys, plugin secrets and what the config keeps from commands, and those of them that a
+        numbered suffix matches too."""
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
         withheld = _plugin_terminal_env_strip_folded() | numbered
+        # A sandbox's commands may set these names themselves: only this host's values are kept from them (_make_run_env).
+        from_commands = withheld_from_commands() if self.uses_host_filesystem else frozenset()
         # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
-        return withheld | _profile_suffixed(withheld) | plugin_secret_env(), numbered
+        return withheld | _profile_suffixed(withheld) | from_commands | plugin_secret_env(), numbered
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus

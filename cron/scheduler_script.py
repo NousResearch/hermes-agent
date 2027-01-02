@@ -481,6 +481,7 @@ def _run_job_script(
         argv, env_overlay, err = _script_argv(path, interpreter)
         if argv is None:
             return False, err or "invalid script command"
+        from terminal_backends.command_env import drop_withheld_from_commands  # health: allow PLC0415 -- loads with the terminal stack below
         from terminal_backends.local import build_subprocess_env
         # Lossy decode only: keep the platform-default (locale) encoding — gating ``encoding=``
         # to win32 was deliberate (#66566: unconditional UTF-8 leaked into POSIX) — but
@@ -508,7 +509,7 @@ def _run_job_script(
         # semantics) before the sanitizer, which also overlays the names the owning profile declares
         # in terminal.env_passthrough from that scope (#114209). The factory snapshots the process
         # env itself — no raw copy at the spawn site (test_subprocess_env_guard).
-        env = build_subprocess_env(strip_launch_profile=True)
+        env = drop_withheld_from_commands(build_subprocess_env(strip_launch_profile=True))
         env.update(env_overlay)
         # Tells a `hermes kanban` command in the script that no person ran it. Not HERMES_CRON_SESSION: that
         # would also put `hermes chat -q` in a script under approvals.cron_mode.

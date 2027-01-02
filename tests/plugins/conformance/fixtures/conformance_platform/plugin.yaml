@@ -1,0 +1,12 @@
+name: conformance-platform
+label: Conformance
+kind: platform
+version: "1.0.0"
+description: Frozen gateway platform adapter exercising the documented register_platform contract
+requires_env:
+  - name: CONFORMANCE_PLATFORM_TOKEN
+    description: "Token the conformance adapter never sends anywhere"
+    password: true
+# A field no Hermes release defines: native manifests ignore unknown fields.
+conformance_future_field:
+  additive: true

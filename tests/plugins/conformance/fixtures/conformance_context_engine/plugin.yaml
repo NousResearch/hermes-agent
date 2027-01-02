@@ -1,0 +1,6 @@
+name: conformance_engine
+version: "1.0.0"
+description: Frozen context engine exercising the documented ContextEngine contract
+# A field no Hermes release defines: native manifests ignore unknown fields.
+conformance_future_field:
+  additive: true

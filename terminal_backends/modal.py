@@ -7,16 +7,18 @@ import functools
 import io
 import itertools
 import logging
+import os
 import shlex
 import tarfile
 import threading
 import weakref
+from collections.abc import Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from hermes_constants import get_hermes_home, hermes_home_key
+from hermes_constants import display_hermes_home, get_hermes_home, hermes_home_key
 from terminal_backends.environment import BaseEnvironment, _update_json_store
 from terminal_backends.environment_output import _ThreadedProcessHandle
 from terminal_backends.file_sync import (
@@ -66,6 +68,119 @@ def _delete_direct_snapshot(task_id: str, snapshot_id: str | None = None) -> Non
             snapshots.pop(key)
 
     _update_snapshots(update)
+
+
+_AUTH_DETAIL_LIMIT = 200
+
+
+def _is_modal_auth_error(exc: BaseException, modal_mod: Any) -> bool:
+    """True when *exc* is an instance of ``modal.exception.AuthError``."""
+    auth_cls = getattr(getattr(modal_mod, "exception", None), "AuthError", None)
+    return isinstance(auth_cls, type) and issubclass(auth_cls, BaseException) and isinstance(exc, auth_cls)
+
+
+def _cap_auth_detail(exc: BaseException) -> str:
+    detail = str(exc) or exc.__class__.__name__
+    if len(detail) <= _AUTH_DETAIL_LIMIT:
+        return detail
+    head = detail[:_AUTH_DETAIL_LIMIT].rsplit(" ", 1)[0].rstrip()
+    kept = head if len(head) >= _AUTH_DETAIL_LIMIT // 2 else detail[:_AUTH_DETAIL_LIMIT].rstrip()
+    return kept + "…"
+
+
+def _diagnose_modal_auth_error(
+    exc: BaseException,
+    *,
+    routed: bool = False,
+    environ: Optional[Mapping[str, str]] = None,
+    config_path: Optional[str] = None,
+) -> str:
+    """Turn a bare Modal AuthError into a diagnosis naming where credentials were resolved (#47264).
+    Names and paths only — never values — and capped well inside the tool error limit."""
+    detail = _cap_auth_detail(exc)
+    if routed:
+        return (
+            f"Modal authentication failed ({detail}).\n"
+            f"Source: this routed profile's MODAL_TOKEN_ID/MODAL_TOKEN_SECRET (not launch-process "
+            f"os.environ or ~/.modal.toml).\n"
+            f"Fix: update MODAL_TOKEN_ID/MODAL_TOKEN_SECRET in {display_hermes_home()}/.env "
+            f"(or this profile's secret source), or re-run `hermes setup` → Terminal → Modal."
+        )
+
+    environ = os.environ if environ is None else environ
+    modal_toml = config_path
+    explicitly_empty_cfg = False
+    if modal_toml is None:
+        if "MODAL_CONFIG_PATH" in environ:
+            raw_cfg = environ["MODAL_CONFIG_PATH"]
+            if raw_cfg:
+                modal_toml = raw_cfg
+            else:
+                modal_toml = ""
+                explicitly_empty_cfg = True
+        else:
+            modal_toml = os.path.expanduser("~/.modal.toml")
+
+    has_config_file = bool(modal_toml) and Path(modal_toml).exists()  # config-reader: ok — checks Modal CLI ~/.modal.toml, not Hermes config.yaml
+    # Membership test, not truthiness: MODAL_TOKEN_ID="" still counts in the SDK.
+    env_set = [v for v in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET") if v in environ]
+    if env_set:
+        if len(env_set) == 2:
+            source_note = (
+                f"Source: {'/'.join(env_set)} in the environment supplies both "
+                f"halves; nothing is read from {modal_toml or 'MODAL_CONFIG_PATH'}; "
+                "`modal token info` (plain shell) never sees the env."
+            )
+        else:
+            missing = "MODAL_TOKEN_SECRET" if env_set[0] == "MODAL_TOKEN_ID" else "MODAL_TOKEN_ID"
+            if explicitly_empty_cfg:
+                source_note = (
+                    f"Source: {env_set[0]} in the environment; {missing} is not set and "
+                    "MODAL_CONFIG_PATH is explicitly empty — no complete credential pair."
+                )
+            elif has_config_file:
+                source_note = (
+                    f"Source: {env_set[0]} in the environment; {missing} is not set, "
+                    f"so the SDK looks for that half in {modal_toml}; "
+                    "`modal token info` (plain shell) never sees the env."
+                )
+            else:
+                source_note = (
+                    f"Source: {env_set[0]} in the environment; {missing} is not set and "
+                    f"{modal_toml} supplied nothing — no complete credential pair. "
+                    "`modal token info` never sees the env."
+                )
+        return (
+            f"Modal authentication failed ({detail}).\n"
+            f"{source_note}\n"
+            f"Fix: unset MODAL_TOKEN_ID/MODAL_TOKEN_SECRET in the env Hermes runs "
+            f"in (normally {display_hermes_home()}/.env), or re-run `hermes setup` → "
+            "Terminal → Modal."
+        )
+
+    if explicitly_empty_cfg:
+        return (
+            f"Modal authentication failed ({detail}).\n"
+            "Source: no Modal credentials found — no MODAL_TOKEN_ID/MODAL_TOKEN_SECRET in the "
+            "environment, and MODAL_CONFIG_PATH is explicitly empty.\n"
+            "Fix: unset MODAL_CONFIG_PATH or point it at a valid Modal config file, "
+            "then run `modal token new` or `hermes setup` → Terminal → Modal."
+        )
+    if has_config_file:
+        return (
+            f"Modal authentication failed ({detail}).\n"
+            f"Source: no MODAL_TOKEN_ID/MODAL_TOKEN_SECRET in the environment; "
+            f"the SDK looks in {modal_toml}.\n"
+            "Fix: verify the active profile credentials in that file or run `modal token new` "
+            "(or `hermes setup` → Terminal → Modal)."
+        )
+    return (
+        f"Modal authentication failed ({detail}).\n"
+        f"Source: no Modal credentials found — no MODAL_TOKEN_ID/MODAL_TOKEN_SECRET in the "
+        f"environment, and no config file at {modal_toml}.\n"
+        "Fix: run `hermes setup` → Terminal → Modal, or `modal token new` to register "
+        "credentials."
+    )
 
 
 def _resolve_modal_image(image_spec: Any) -> Any:
@@ -318,7 +433,8 @@ class ModalEnvironment(BaseEnvironment):
             except _ClientBuildError as exc:
                 raise exc.cause from None
             except Exception as exc:
-                if not restored_snapshot_id or (pair and isinstance(exc, TimeoutError)):
+                if (not restored_snapshot_id or (pair and isinstance(exc, TimeoutError))
+                        or _is_modal_auth_error(exc, _modal)):
                     raise
                 logger.warning("Modal: failed to restore snapshot %s, retrying with base image: %s",
                                restored_snapshot_id[:20], exc)
@@ -330,6 +446,9 @@ class ModalEnvironment(BaseEnvironment):
         except BaseException as exc:
             _abandon_client_flights(self._worker._loop)
             self._worker.stop()
+            root_exc = exc.cause if isinstance(exc, _ClientBuildError) else exc
+            if _is_modal_auth_error(root_exc, _modal):
+                raise RuntimeError(_diagnose_modal_auth_error(root_exc, routed=bool(pair))) from root_exc
             if isinstance(exc, _ClientBuildError):  # the base-image retry's own client build failed
                 raise exc.cause from None
             raise

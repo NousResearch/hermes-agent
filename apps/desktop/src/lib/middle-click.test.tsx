@@ -44,15 +44,30 @@ describe('middleClickHandlers', () => {
     expect(fireEvent.mouseDown(screen.getByText('target'), { button: 1 })).toBe(false)
   })
 
+  // jsdom cannot observe Chromium's Linux PRIMARY-selection paste; this only
+  // proves the release default is cancelled. The paste itself was verified on
+  // Electron's Wayland build by driving a middle press through
+  // `webContents.sendInputEvent` (see the PR description).
+  it('cancels the middle pointerup default', () => {
+    const action = vi.fn()
+    render(<Target action={action} />)
+
+    const target = screen.getByText('target')
+    fireEvent.pointerDown(target, { button: 1 })
+    // fireEvent returns false when the handler called preventDefault().
+    expect(fireEvent.pointerUp(target, { button: 1 })).toBe(false)
+    expect(action).toHaveBeenCalledTimes(1)
+  })
+
   it('ignores left and right buttons', () => {
     const action = vi.fn()
     render(<Target action={action} />)
 
     const target = screen.getByText('target')
     fireEvent.pointerDown(target, { button: 0 })
-    fireEvent.pointerUp(target, { button: 0 })
+    expect(fireEvent.pointerUp(target, { button: 0 })).toBe(true)
     fireEvent.pointerDown(target, { button: 2 })
-    fireEvent.pointerUp(target, { button: 2 })
+    expect(fireEvent.pointerUp(target, { button: 2 })).toBe(true)
     expect(action).not.toHaveBeenCalled()
   })
 

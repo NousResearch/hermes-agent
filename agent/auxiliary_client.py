@@ -5907,11 +5907,11 @@ def _resolve_task_provider_model(
             cfg_api_key = None
     # One shared alias table with resolve_runtime_provider(): ``provider: openai`` routes the same
     # way here (compression/vision/title) and on the runtime path (background review, curator, MoA).
-    from hermes_cli.runtime_provider_custom import expand_direct_api_alias
+    from hermes_cli.runtime_provider_custom import expand_direct_api_alias_keyed
     if provider:
-        provider, base_url = expand_direct_api_alias(provider, base_url)
+        provider, base_url, api_key = expand_direct_api_alias_keyed(provider, base_url, api_key)
     if cfg_provider:
-        cfg_provider, cfg_base_url = expand_direct_api_alias(cfg_provider, cfg_base_url)
+        cfg_provider, cfg_base_url, cfg_api_key = expand_direct_api_alias_keyed(cfg_provider, cfg_base_url, cfg_api_key)
     # An explicit provider without base_url adopts the task's configured endpoint (same or
     # unnamed provider) so the early return below carries it. Explicit "auto" is excluded — it
     # must keep flowing through auto-resolution.

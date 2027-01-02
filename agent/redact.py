@@ -34,6 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.multiline_env import redact_multiline_env
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redaction.shell_assignment import env_sub
@@ -1547,6 +1548,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
 
     # Store lines first: the assignment passes would mask only the first word of ``password=a b``.
     aws_command_lines = []
+    text = redact_multiline_env(text, _mask_token_nonreusable if file_read else _mask_token, _should_redact_assignment,
+                                source_code=code_file)
     if secret_file:
         text = _redact_credential_store_lines(text, mask_nonreusable=file_read)
         aws_command_lines = aws_credential_process_keys(text)
@@ -1831,6 +1834,7 @@ def redact_code_output(output: str, *, force: bool = False) -> str:
 
 @as_read
 def _redact_env_dump_lines(text: str) -> str:
+    text = redact_multiline_env(text, _mask_token, _should_redact_assignment, dump_only=True)
     mask_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{_mask_token(g[2])}{g[1]}", check_keyword=True)
     return _ENV_DUMP_LINE_RE.sub(lambda m: _mask_env_dump_line(m, mask_env), text)
 

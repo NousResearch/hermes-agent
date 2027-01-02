@@ -25,7 +25,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
-from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout, get_stream_read_timeout
+from hermes_cli.timeouts import build_request_timeout, get_provider_default_stale_timeout, get_provider_header_timeout, get_provider_request_timeout, get_provider_stale_timeout, get_stream_read_timeout, restore_body_read_timeout
+from agent.chat_completion_helpers_anthropic import _build_anthropic_kwargs, anthropic_wire_route
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
@@ -615,7 +616,7 @@ def _stream_env_stale_base(provider: str = "") -> tuple[float, bool]:
 
 def _stream_stale_timeout_is_explicit(agent) -> bool:
     """A per-provider ``stale_timeout_seconds`` or HERMES_STREAM_STALE_TIMEOUT is set, whatever its value."""
-    return get_provider_stale_timeout(agent.provider, agent.model) is not None or _stream_env_stale_base()[1]
+    return get_provider_stale_timeout(agent.provider, agent.model, requested_provider=getattr(agent, "requested_provider", None)) is not None or _stream_env_stale_base()[1]
 
 
 def _local_stream_stale_timeout_default() -> float:
@@ -679,7 +680,7 @@ def _cloud_stale_timeout_for(agent, api_kwargs: dict) -> float:
     wins over every implicit floor — the context-size tier as well as the reasoning-model
     floor — so it can SHORTEN patience for a hung stream (#115024). Only the 180s default
     is scaled and floored."""
-    explicit = get_provider_stale_timeout(agent.provider, agent.model)
+    explicit = get_provider_stale_timeout(agent.provider, agent.model, requested_provider=getattr(agent, "requested_provider", None))
     if explicit is not None:
         return explicit
     base, explicit_env = _stream_env_stale_base(agent.provider)
@@ -1385,26 +1386,6 @@ def _consume_ephemeral_max_output(agent):
     return ephemeral_out
 
 
-def anthropic_wire_route(agent: Any) -> dict[str, Any]:
-    return dict(base_url=getattr(agent, "_anthropic_base_url", None), is_oauth=agent._is_anthropic_oauth,
-                preserve_dots=agent._anthropic_preserve_dots())
-
-
-def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides):
-    ctx_len = getattr(agent, "context_compressor", None)
-    ephemeral_out = _consume_ephemeral_max_output(agent)
-    anthropic_kwargs = agent._get_transport().build_kwargs(model=agent.model,
-        messages=agent._prepare_anthropic_messages_for_api(api_messages), tools=tools_for_api,
-        max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
-        reasoning_config=reasoning_config, **anthropic_wire_route(agent),
-        context_length=ctx_len.context_length if ctx_len else None,
-        fast_mode=request_overrides.get("speed") == "fast",
-        drop_context_1m_beta=bool(getattr(agent, "_oauth_1m_beta_disabled", False)))
-    # Portal reads ``tags`` / ``session_id`` on its Messages route too, but the profile hook
-    # is only consulted by the OpenAI-wire transport — merge here to keep sticky routing.
-    return _merge_nous_portal_messages_extra_body(agent, anthropic_kwargs, api_messages)
-
-
 def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
     ephemeral_out = _consume_ephemeral_max_output(agent)  # one-shot truncation-retry cap, as on every other wire
     return agent._get_transport().build_kwargs(model=agent.model, messages=prepare_audio_for_route(agent, api_messages), tools=tools_for_api,
@@ -1457,7 +1438,7 @@ def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning
     # Strip image parts on both paths; registered providers used to bypass this.
     compat = resolve_request_compat(**request_compat_inputs(agent, profile=_profile))
     _common = dict(request_compat=compat, model=agent.model, messages=agent._prepare_messages_for_non_vision_model(api_messages),
-        tools=tools_for_api, base_url=agent.base_url, timeout=agent._resolved_api_call_timeout(),
+        tools=tools_for_api, base_url=agent.base_url, timeout=build_request_timeout(agent.provider, agent.model, overall=agent._resolved_api_call_timeout(), requested_provider=getattr(agent, "requested_provider", None)),
         max_tokens=agent.max_tokens, ephemeral_max_output_tokens=_ephemeral_out,
         max_tokens_param_fn=agent._max_tokens_param, reasoning_config=reasoning_config,
         request_overrides=request_overrides, session_id=getattr(agent, "session_id", None),
@@ -2768,16 +2749,25 @@ class _StreamingCall(StreamingWaitMonitor):
 
     # ── chat_completions wire ───────────────────────────────────────────
 
+    def _stream_header_timeout(self) -> float | None:
+        """``header_timeout_seconds``: the deadline for the provider's response headers, applied as the
+        request read timeout until the headers arrive; the normal body-read budget resumes after them."""
+        return get_provider_header_timeout(self.agent.provider, self.agent.model,
+                                            requested_provider=getattr(self.agent, "requested_provider", None))
+
     def _stream_timeouts(self) -> tuple[float, float, float]:
         """``(write, read, connect/pool)`` socket timeouts. Per-provider
         ``request_timeout_seconds`` (as read: ``get_stream_read_timeout``) wins over HERMES_API_TIMEOUT (1800s) and
-        HERMES_STREAM_READ_TIMEOUT (120s); connect/pool cover the handshake, not
-        inference: 30s, or capped at 60s when configured."""
-        cfg = get_provider_request_timeout(self.agent.provider, self.agent.model, streaming=True)
+        HERMES_STREAM_READ_TIMEOUT (120s); connect/pool cover the handshake, not inference: 30s, or capped at 60s
+        when configured. ``header_timeout_seconds`` (``_stream_header_timeout``) caps only the wait for headers."""
+        requested = getattr(self.agent, "requested_provider", None)
+        cfg = get_provider_request_timeout(self.agent.provider, self.agent.model, streaming=True,
+                                            requested_provider=requested)
         base = cfg if cfg is not None else env_float("HERMES_API_TIMEOUT", 1800.0)
         stale, local = self._stream_stale_timeout, waits_like_local(self.agent.base_url, self.agent.provider)
         if cfg is not None:
-            return base, get_stream_read_timeout(self.agent.provider, self.agent.model, cfg, stale=stale, local=local), min(base, 60.0)
+            return base, get_stream_read_timeout(self.agent.provider, self.agent.model, cfg, stale=stale, local=local,
+                                                  requested_provider=requested), min(base, 60.0)
         read = env_float("HERMES_STREAM_READ_TIMEOUT", 120.0)
         if read == 120.0 and local:
             read = base  # local providers prefill for minutes
@@ -2841,6 +2831,8 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
+        if self._stream_header_timeout() is not None:
+            restore_body_read_timeout(response, self._stream_timeouts()[1])
         self.agent._capture_rate_limits(response)
         self.agent._capture_credits(response)
         self.agent._capture_nous_model_switch(response)
@@ -2902,6 +2894,7 @@ class _StreamingCall(StreamingWaitMonitor):
         """Stream a chat completions response."""
         import httpx as _httpx
         base_timeout, read_timeout, conn_cap = self._stream_timeouts()
+        header_timeout = self._stream_header_timeout()
         content_parts: list = []
         reasoning_parts: list = []
         # Live-display accumulator for detail-derived reasoning text: de-gluing must
@@ -2939,7 +2932,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
         self._active_stream_attempt_id = stream_attempt_id
         def _open_stream(next_api_kwargs: dict[str, Any]):
-            timeout = _httpx.Timeout(connect=conn_cap, read=read_timeout, write=base_timeout, pool=conn_cap)
+            timeout = _httpx.Timeout(connect=conn_cap, read=header_timeout or read_timeout, write=base_timeout, pool=conn_cap)
             if llamacpp:
                 next_api_kwargs = with_prompt_progress(next_api_kwargs)
             return self._open_chat_stream({**next_api_kwargs, "stream": True, "timeout": timeout})
@@ -3271,8 +3264,9 @@ class _StreamingCall(StreamingWaitMonitor):
         runaway = None
 
         from agent import relay_llm
-        from agent.anthropic_adapter import normalize_stream_usage, sanitize_anthropic_kwargs, stream_timeout_kwargs
+        from agent.anthropic_adapter import normalize_stream_usage, sanitize_anthropic_kwargs, stream_body_read_timeout, stream_timeout_kwargs
         accumulator = relay_llm.AnthropicStreamAccumulator()
+        body_read_timeout = stream_body_read_timeout(self.agent, self._stream_stale_timeout) if self._stream_header_timeout() is not None else None
 
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
@@ -3285,6 +3279,8 @@ class _StreamingCall(StreamingWaitMonitor):
             # Same wiring as the chat_completions wire: MessageStream exposes the httpx response,
             # so the interrupt/stale abort can shut down THIS attempt's socket (#98974).
             response = self._attempt_stream_response = getattr(raw_stream, "response", None)
+            if body_read_timeout is not None:
+                restore_body_read_timeout(response, body_read_timeout)
             # Snapshot response diagnostics now so they survive a stream dying before the first event.
             self._quiet(lambda: self.agent._stream_diag_capture_response(_diag, response))
             self._writer_token = claim_stream_writer(self.agent, ended=self._stream_ended())

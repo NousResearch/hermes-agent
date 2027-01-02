@@ -106,6 +106,8 @@ delegation:
 
 可以为 provider 设置 `providers.<id>.request_timeout_seconds` 作为全局请求超时，以及 `providers.<id>.models.<model>.timeout_seconds` 作为特定模型的覆盖值。适用于每种传输方式（OpenAI-wire、原生 Anthropic、Anthropic 兼容）上的主轮次客户端、回退链、凭据轮换后的重建，以及（对于 OpenAI-wire）每请求超时 kwarg —— 因此配置值优先于旧版 `HERMES_API_TIMEOUT` 环境变量。
 
+还可以设置 `providers.<id>.header_timeout_seconds`，以及特定模型覆盖值 `providers.<id>.models.<model>.header_timeout_seconds`，用于在与整体 `request_timeout_seconds` 分开的情况下限制等待 provider 响应头的时间。它适用于 OpenAI-wire、原生 Anthropic 和 Anthropic 兼容路由（流式与非流式）、回退链，以及凭据轮换后重建的客户端。对于流式请求，它只限制等待响应头的时间：响应头到达后恢复正常读取超时，因此较长的推理停顿仍由请求/陈旧超时控制，而不受此值限制。对于非流式请求，响应头随完整响应到达，因此该值限制整个响应等待时间。较短的值可在端点失效时快速失败；较长的值可让较慢的本地服务器完成 prompt 预填充。不设置时，读取超时仍由请求超时决定。
+
 还可以设置 `providers.<id>.stale_timeout_seconds` 用于非流式陈旧调用检测器，以及 `providers.<id>.models.<model>.stale_timeout_seconds` 作为特定模型的覆盖值。此值优先于旧版 `HERMES_API_CALL_STALE_TIMEOUT` 环境变量。
 
 不设置这些值将保持旧版默认值（`HERMES_API_TIMEOUT=1800`s、`HERMES_API_CALL_STALE_TIMEOUT=90`s、原生 Anthropic 900s）。隐式的非流式 stale 检测会在本地端点上自动禁用，并且会在超大上下文下自动放宽。目前不适用于 AWS Bedrock（`bedrock_converse` 和 AnthropicBedrock SDK 路径均使用 boto3 及其自身的超时配置）。请参阅 [`cli-config.yaml.example`](https://github.com/NousResearch/hermes-agent/blob/main/cli-config.yaml.example) 中的注释示例。

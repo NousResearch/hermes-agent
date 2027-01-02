@@ -425,25 +425,46 @@ def _attribution_headers() -> dict[str, str]:
     }
 
 
-def _client_timeout(timeout):
-    """httpx.Timeout with the caller's read timeout (default 900s) and a 10s connect."""
+def _client_timeout(timeout, header_timeout=None):
+    """httpx.Timeout with the caller's read timeout (default 900s) and a 10s connect.
+
+    A configured ``header_timeout`` is the deadline for the response headers; the normal body-read
+    budget resumes once they arrive (see ``restore_body_read_timeout``).
+    """
     from httpx import Timeout
     read = timeout if (isinstance(timeout, (int, float)) and timeout > 0) else 900.0
+    if isinstance(header_timeout, (int, float)) and header_timeout > 0:
+        return Timeout(timeout=float(read), connect=10.0, read=float(header_timeout))
     return Timeout(timeout=float(read), connect=10.0)
 
 
-def stream_timeout_kwargs(agent: Any, stale: float | None) -> dict[str, Any]:
-    """The ``timeout`` one ``messages.stream()`` call needs over its client's own. The client reads with the
-    provider's request timeout; when that is the profile's default it must not end a stream before the *stale*
-    deadline, nor before a local server has read the prompt. Empty when the client's own timeout is right."""
+def stream_body_read_timeout(agent: Any, stale: float | None) -> float:
+    """The normal socket read budget for a stream body: the provider's request timeout raised to the
+    *stale* deadline or a local server's prompt-prefill grace, or the native client's 900s default."""
     from agent.process_transport import waits_like_local
-    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
-    request = get_provider_request_timeout(agent.provider, agent.model)
+    from hermes_cli.timeouts import DEFAULT_ANTHROPIC_TIMEOUT, get_provider_request_timeout, get_stream_read_timeout
+    requested = getattr(agent, "requested_provider", None)
+    request = get_provider_request_timeout(agent.provider, agent.model, requested_provider=requested)
     if request is None:
-        return {}
-    read = get_stream_read_timeout(agent.provider, agent.model, request, stale=stale,
-                                   local=waits_like_local(agent.base_url, agent.provider))
-    return {"timeout": _client_timeout(read)} if read > request else {}
+        return DEFAULT_ANTHROPIC_TIMEOUT
+    return get_stream_read_timeout(agent.provider, agent.model, request, stale=stale,
+                                    local=waits_like_local(agent.base_url, agent.provider),
+                                    requested_provider=requested)
+
+
+def stream_timeout_kwargs(agent: Any, stale: float | None) -> dict[str, Any]:
+    """The ``timeout`` one ``messages.stream()`` call needs over its client's own. The read deadline is the
+    configured header timeout when set; otherwise the provider's request timeout, raised so the profile's
+    default never ends a stream before the *stale* deadline or before a local server has read the prompt.
+    Empty when the client's own timeout is right."""
+    from hermes_cli.timeouts import get_provider_header_timeout, get_provider_request_timeout
+    requested = getattr(agent, "requested_provider", None)
+    request = get_provider_request_timeout(agent.provider, agent.model, requested_provider=requested)
+    read = stream_body_read_timeout(agent, stale)
+    header = get_provider_header_timeout(agent.provider, agent.model, requested_provider=requested)
+    if header is not None:
+        return {"timeout": _client_timeout(read, header)}
+    return {"timeout": _client_timeout(read)} if request is not None and read > request else {}
 
 
 def _request_origin(url) -> tuple[str, str, int | None]:
@@ -483,13 +504,13 @@ def _refuse_cross_origin_redirects(client):
     return client
 
 
-def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
+def _base_client_kwargs(base_url, timeout, header_timeout=None) -> tuple[str, dict[str, Any]]:
     """Shared SDK constructor kwargs -> ``(normalized_base_url, kwargs)``. Retry is delegated to
     hermes's outer loop (``max_retries=0``): the SDK default of 2 uses its own backoff that ignores
     Retry-After and double-retries inside our loop. Any trailing ``/v1`` is stripped because the
     SDK appends ``/v1/messages``. Azure's ``api-version`` goes through ``default_query`` so the
     base_url is not corrupted into ``/anthropic?api-version=.../v1/messages``."""
-    kwargs: dict[str, Any] = {"timeout": _client_timeout(timeout), "max_retries": 0}
+    kwargs: dict[str, Any] = {"timeout": _client_timeout(timeout, header_timeout), "max_retries": 0}
     normalized = re.sub(r"/v1/?$", "", _normalize_base_url_text(base_url).rstrip("/"))
     if normalized:
         kwargs["base_url"] = normalized
@@ -501,6 +522,7 @@ def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
 def _build_anthropic_client_with_bearer_hook(
     token_provider, base_url: str | None = None, timeout: float | None = None, *,
     drop_context_1m_beta: bool = False, provider: str | None = None, requested_provider: str | None = None,
+    header_timeout: float | None = None,
 ):
     """Anthropic-on-Foundry Entra ID variant of :func:`build_anthropic_client`. The SDK stores
     ``api_key``/``auth_token`` as static strings, so per-request bearer refresh (Microsoft's
@@ -510,7 +532,7 @@ def _build_anthropic_client_with_bearer_hook(
     sdk = _require_sdk("Azure Foundry Anthropic-style endpoints with Entra ID auth", verb="Install with")
     normalize_proxy_env_vars()
     from agent.azure_identity_adapter import build_bearer_http_client
-    normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout)
+    normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout, header_timeout)
     # A key_cmd on the native host can print a Console API key, which (as in the static path's
     # _auth_style) belongs in x-api-key; OAuth tokens and Azure/third-party routes keep Bearer. The
     # auth header follows each mint, the OAuth identity below the first one: a key_cmd switching
@@ -610,11 +632,13 @@ def _auth_style(api_key, base_url, normalized_base_url, provider=None) -> str:
 def build_anthropic_client(
     api_key, base_url: str | None = None, timeout: float | None = None, *,
     drop_context_1m_beta: bool = False, provider: str | None = None, requested_provider: str | None = None,
+    header_timeout: float | None = None,
 ):
     """Create an Anthropic client, auto-detecting setup-tokens vs API keys. ``api_key`` is a static
     ``str`` or a ``Callable[[], str]`` Entra ID bearer provider (routed through
     :func:`_build_anthropic_client_with_bearer_hook`). ``timeout`` overrides the 900s read timeout
-    (connect stays 10s). ``drop_context_1m_beta`` strips ``context-1m-2025-08-07`` from the
+    (connect stays 10s). ``header_timeout`` caps the read timeout for a slow response header; it is
+    separate from ``timeout`` so the overall request timeout stays numeric. ``drop_context_1m_beta`` strips ``context-1m-2025-08-07`` from the
     client-level beta header — the reactive OAuth retry in run_agent uses it after a subscription
     rejects it; fresh clients keep the default so 1M-capable subscriptions keep the capability.
     ``provider`` is the route's provider id, so the wire auth style agrees with
@@ -624,10 +648,10 @@ def build_anthropic_client(
     if callable(api_key) and not isinstance(api_key, str):
         return _build_anthropic_client_with_bearer_hook(
             api_key, base_url, timeout, drop_context_1m_beta=drop_context_1m_beta, provider=provider,
-            requested_provider=requested_provider,
+            requested_provider=requested_provider, header_timeout=header_timeout,
         )
     normalize_proxy_env_vars()
-    normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout)
+    normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout, header_timeout)
     if "default_query" in kwargs:  # historical: this path also strips a stray trailing slash on Azure
         kwargs["base_url"] = normalized_base_url.rstrip("/")
     common_betas = _common_betas_for_base_url(normalized_base_url, drop_context_1m_beta=drop_context_1m_beta)

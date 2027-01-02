@@ -295,13 +295,22 @@ model:
 
 # Named provider overrides (optional)
 # Use this for per-provider request timeouts, non-stream stale timeouts,
-# and per-model exceptions.
+# response header timeouts, and per-model exceptions.
 # Applies to the primary turn client on every api_mode (OpenAI-wire, native
 # Anthropic, and Anthropic-compatible providers), the fallback chain, and
 # client rebuilds during credential rotation.  For OpenAI-wire chat
 # completions (streaming and non-streaming) the configured value is also
 # used as the per-request ``timeout=`` kwarg so it wins over the legacy
 # HERMES_API_TIMEOUT env var (which still applies when no config is set).
+# ``header_timeout_seconds`` bounds the wait for response headers separately
+# from the overall request timeout on every transport (OpenAI-wire, native
+# Anthropic and Anthropic-compatible).  On a stream it bounds only the wait
+# for the headers: once they arrive the normal read timeout applies again, so
+# a long reasoning pause stays bounded by the request/stale timeouts.  For a
+# non-streaming request the headers arrive with the complete response, so it
+# bounds the whole response wait.  A short value fails fast on a dead endpoint
+# while a long value lets a local server finish its prompt prefill.  Leaving
+# it unset keeps the request timeout as the read timeout.
 # ``stale_timeout_seconds`` controls the non-streaming stale-call detector and
 # wins over the legacy HERMES_API_CALL_STALE_TIMEOUT env var. Leaving these
 # unset keeps the legacy defaults (HERMES_API_TIMEOUT=1800s,
@@ -317,9 +326,11 @@ model:
 # providers:
 #   ollama-local:
 #     request_timeout_seconds: 300   # Longer timeout for local cold-starts
+#     header_timeout_seconds: 600    # Wait up to 10 minutes for headers from a slow local server
 #     stale_timeout_seconds: 900     # Explicitly re-enable stale detection on local endpoints
 #   anthropic:
 #     request_timeout_seconds: 30    # Fast-fail cloud requests
+#     header_timeout_seconds: 10     # Fail fast if the endpoint never sends headers
 #     models:
 #       claude-opus-4.6:
 #         timeout_seconds: 600       # Longer timeout for extended-thinking Opus calls

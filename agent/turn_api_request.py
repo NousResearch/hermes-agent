@@ -324,7 +324,7 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
                 params.update(route, base_url=agent.base_url, provider=agent.provider, request_overrides=overrides,
                               reasoning_config=reasoning)
             elif mode == "anthropic_messages":
-                from agent.chat_completion_helpers import anthropic_wire_route
+                from agent.chat_completion_helpers_anthropic import anthropic_wire_route
                 params.update(anthropic_wire_route(agent))
             body = transport.build_kwargs(model=agent.model, messages=rows, tools=deepcopy(tools), **params)
             if not set_aside:

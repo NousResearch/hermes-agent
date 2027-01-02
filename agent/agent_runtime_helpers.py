@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from agent.served_model import install_llm_response_hook
-from hermes_cli.timeouts import get_provider_request_timeout
+from hermes_cli.timeouts import build_provider_timeout, get_provider_header_timeout, get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from agent.request_tool_rows import drop_results_without_ids
@@ -708,7 +708,7 @@ def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
     agent._anthropic_base_url = rt["anthropic_base_url"]
     agent._anthropic_client = build_anthropic_client(
         rt["anthropic_api_key"], rt["anthropic_base_url"], requested_provider=agent.requested_provider,
-        timeout=get_provider_request_timeout(agent.provider, agent.model), provider=agent.provider,
+        timeout=get_provider_request_timeout(agent.provider, agent.model, requested_provider=agent.requested_provider), provider=agent.provider, header_timeout=get_provider_header_timeout(agent.provider, agent.model, requested_provider=agent.requested_provider),
     )
     agent._is_anthropic_oauth = rt["is_anthropic_oauth"]
     agent.client = None
@@ -1672,7 +1672,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         agent._anthropic_base_url = base_url or getattr(agent, "_anthropic_base_url", None)
         agent._anthropic_client = build_anthropic_client(
             effective_key, agent._anthropic_base_url,
-            timeout=get_provider_request_timeout(agent.provider, agent.model), provider=new_provider,
+            timeout=get_provider_request_timeout(agent.provider, agent.model, requested_provider=getattr(agent, "requested_provider", None)), provider=new_provider, header_timeout=get_provider_header_timeout(new_provider, agent.model, requested_provider=getattr(agent, "requested_provider", None)),
         )
         agent._is_anthropic_oauth = anthropic_route_is_oauth(agent._anthropic_base_url, effective_key, provider=new_provider)
         agent.client = None
@@ -1692,7 +1692,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         )
     except Exception:
         logger.debug("custom-provider TLS resolution skipped on switch_model", exc_info=True)
-    timeout = get_provider_request_timeout(agent.provider, agent.model)
+    timeout = build_provider_timeout(agent.provider, agent.model, requested_provider=getattr(agent, "requested_provider", None))
     if timeout is not None:
         agent._client_kwargs["timeout"] = timeout
     # Reapply provider headers (OpenRouter HTTP-Referer/X-Title) lost when _client_kwargs was

@@ -9,7 +9,7 @@ const host = vi.hoisted(() => ({
   invoke: vi.fn(),
   handle: vi.fn(),
   userData: '',
-  light: false
+  carries: false
 }))
 
 vi.mock('electron', () => ({
@@ -20,7 +20,7 @@ vi.mock('electron', () => ({
   ipcRenderer: {
     invoke: host.invoke,
     on: vi.fn(),
-    sendSync: (channel: string) => (channel === 'hermes:feature-flags' ? { remoteOnlyBackend: host.light } : {})
+    sendSync: (channel: string) => (channel === 'hermes:feature-flags' ? { deviceTools: host.carries } : {})
   },
   webFrame: {},
   webUtils: {}
@@ -37,13 +37,13 @@ afterEach(() => {
 })
 
 it.each([false, true])(
-  'only exposes the tools on Light (light=%s) and never installs on launch',
-  async light => {
-    host.light = light
+  'only exposes the tools where the app carries some (%s) and never installs on launch',
+  async carries => {
+    host.carries = carries
     await import('./preload')
     const device = host.expose.mock.calls.find(([key]) => key === 'hermesDesktop')![1].userDevice
     expect(host.invoke).not.toHaveBeenCalled()
-    if (!light) {
+    if (!carries) {
       expect(device.tools).toBeUndefined()
       return
     }
@@ -56,7 +56,7 @@ it.each(['bundled', 'bootstrap', 'light'])('only admits app-frame actions on Lig
   vi.stubGlobal('__HERMES_INSTALL_STAMP__', { payload })
   host.userData = mkdtempSync(path.join(tmpdir(), 'light-ipc-'))
   const { registerLightToolsIpc } = await import('./light-tools-ipc')
-  registerLightToolsIpc({ changed: vi.fn(), log: vi.fn(), missing: () => [] })
+  registerLightToolsIpc({ changed: vi.fn(), log: vi.fn(), missing: () => [], ready: async () => undefined })
   if (payload !== 'light') {
     expect(host.handle).not.toHaveBeenCalled()
     return

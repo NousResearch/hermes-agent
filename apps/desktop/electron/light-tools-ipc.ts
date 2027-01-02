@@ -23,6 +23,8 @@ function handleLightTools<T>(act: (action: Action) => Promise<T>) {
 
 export function registerLightToolsIpc(host: {
   missing: () => LightToolName[]
+  /** Settles what `missing` answers. */
+  ready: () => Promise<unknown>
   changed: () => void
   log: (line: string) => void
 }): LightTools | null {
@@ -31,6 +33,9 @@ export function registerLightToolsIpc(host: {
     return null
   }
   const tools = new LightTools({ ...host, pins: lightToolPins(), root })
-  handleLightTools(action => tools.act(action))
+  handleLightTools(async action => {
+    await host.ready()
+    return tools.act(action)
+  })
   return tools
 }

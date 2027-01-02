@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
-import { runDeviceExec, toolsPrelude } from './executor'
+import { lacksTool, runDeviceExec, toolsPrelude } from './executor'
 
 describe.skipIf(process.platform === 'win32')('the tools Hermes supplies to commands on this computer', () => {
   const dir = mkdtempSync(path.join(tmpdir(), "device tools' "))
@@ -62,6 +62,17 @@ describe.skipIf(process.platform === 'win32')('the tools Hermes supplies to comm
     expect(await run(`PATH=${JSON.stringify(venv)}:$PATH; _hermes_device_tools; cua-driver`, dir, { cuaDriver })).toBe('venv')
     // Asked twice, PATH does not grow.
     expect(await run('a=$PATH; _hermes_device_tools; [ "$a" = "$PATH" ] && echo same', dir, { cuaDriver })).toBe('same')
+  })
+
+  it('says a tool is missing by the same rules', async () => {
+    const lacks = (PATH: string, ...tools: string[][]) =>
+      lacksTool(tools, { env: { PATH }, isWindows: false, shell: '/bin/bash', spawnCwd: dir })
+    const python = ['python3', 'python']
+    const theirs = program('theirs-too', 'python')
+    const store = program('AppData/Local/Microsoft/WindowsApps', 'python3')
+    expect(await lacks(`${store}:${theirs}`, python)).toBe(false)
+    expect(await lacks(theirs, python, ['hermes-no-such-tool'])).toBe(true)
+    expect(await lacksTool([python], { env: {}, isWindows: false, shell: '/bin/false', spawnCwd: dir })).toBe(true)
   })
 
   it('adds nothing to a command when there is nothing to supply', () => {

@@ -54,12 +54,12 @@ export interface RunningDeviceExec {
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
 
 /**
- * Defines and runs `_hermes_device_tools`, which puts what Hermes supplies on PATH. The user's own Python, Node, uv or
- * rg always wins, also over a stand-in the OS put before it on PATH (Microsoft Store aliases, and macOS's
- * /usr/bin/python3 without the developer tools, which opens an installer dialog). Python from the Store is the user's
- * own: it adds a versioned alias (pm/user_facing.py `_python_stub_dir`). A backend sources its saved PATH after this,
- * so a current one calls the function again (terminal_backends/device.py). It starts no process except on that macOS
- * path: each one costs tens of milliseconds in Git Bash.
+ * Defines and runs `_hermes_device_tools`, which puts what Hermes supplies on PATH. The user's own Python, Node, uv, rg
+ * or git always wins, also over a stand-in the OS put before it on PATH (Microsoft Store aliases, and macOS's
+ * /usr/bin/python3 and git without the developer tools, which open an installer dialog). Python from the Store is the
+ * user's own: it adds a versioned alias (pm/user_facing.py `_python_stub_dir`). A backend sources its saved PATH after
+ * this, so a current one calls the function again (terminal_backends/device.py). It starts no process except on that
+ * macOS path: each one costs tens of milliseconds in Git Bash.
  */
 export function toolsPrelude(spec: Pick<DeviceExecSpec, 'cuaDriver' | 'tools'>, platform: NodeJS.Platform): string {
   const folder = (dir: string) => quote(shellPath(dir, platform))
@@ -75,6 +75,16 @@ export function toolsPrelude(spec: Pick<DeviceExecSpec, 'cuaDriver' | 'tools'>, 
     return ''
   }
 
+  return `${supplyFunction(platform)}_hermes_device_tools() {
+  ${calls.join('\n  ')}
+  return 0
+}
+_hermes_device_tools
+`
+}
+
+/** `_hermes_tool <folder> <command>…`: fails when the computer has none of the commands, and PATH got the folder. */
+function supplyFunction(platform: NodeJS.Platform): string {
   const standIn =
     platform === 'darwin'
       ? '[ "$at" = /usr/bin ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1'
@@ -96,13 +106,18 @@ export function toolsPrelude(spec: Pick<DeviceExecSpec, 'cuaDriver' | 'tools'>, 
     done
   done
   PATH=$dir:$PATH
+  return 1
 }
-_hermes_device_tools() {
-  ${calls.join('\n  ')}
-  return 0
-}
-_hermes_device_tools
 `
+}
+
+/** Whether this computer lacks one of *tools*, each a list of commands, in the shell an agent's first command gets. */
+export async function lacksTool(tools: string[][], spec: Omit<DeviceExecSpec, 'command' | 'login' | 'timeoutMs'>): Promise<boolean> {
+  const checks = tools.map(commands => `_hermes_tool /nonexistent ${commands.join(' ')} || echo _hermes_lacks_one`)
+  const command = `${supplyFunction(process.platform)}${checks.join('\n')}\necho _hermes_looked`
+  const { output } = await runDeviceExec({ ...spec, command, login: true, timeoutMs: 20_000 }).done
+  // A shell profile that hangs or ends the shell says nothing: assume one is missing, the computer's own still win.
+  return output.includes('_hermes_lacks_one') || !output.includes('_hermes_looked')
 }
 
 /** The script with its `cd` prefix: a missing cwd fails the command instead of running elsewhere. */

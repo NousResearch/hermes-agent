@@ -718,6 +718,51 @@
       },
       "version": "12.15.0"
     },
+    "portable-git": {
+      "artifacts": {
+        "darwin-arm64": [
+          {
+            "sha256": "50d3cc0c2370304a137f52083912607b458fd05b2e1fed323379a8d264b5582a",
+            "url": "https://github.com/desktop/dugite-native/releases/download/v2.56.1-1/dugite-native-v2.56.1-43cd244-macOS-arm64.tar.gz"
+          },
+          {
+            "sha256": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e",
+            "url": "https://raw.githubusercontent.com/git/git/v2.56.1/COPYING"
+          }
+        ],
+        "darwin-x64": [
+          {
+            "sha256": "4522e2bdcc52c8f205f5fe561d337a24fa0a16d190ac47eb85fcc09a5fdb9da4",
+            "url": "https://github.com/desktop/dugite-native/releases/download/v2.56.1-1/dugite-native-v2.56.1-43cd244-macOS-x64.tar.gz"
+          },
+          {
+            "sha256": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e",
+            "url": "https://raw.githubusercontent.com/git/git/v2.56.1/COPYING"
+          }
+        ],
+        "linux-arm64": [
+          {
+            "sha256": "6b6ee4dd181bc513d4a5b63be9ddfd11c629c870a6bcd4fa5485ab9348f6e8be",
+            "url": "https://github.com/desktop/dugite-native/releases/download/v2.56.1-1/dugite-native-v2.56.1-43cd244-ubuntu-arm64.tar.gz"
+          },
+          {
+            "sha256": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e",
+            "url": "https://raw.githubusercontent.com/git/git/v2.56.1/COPYING"
+          }
+        ],
+        "linux-x64": [
+          {
+            "sha256": "ec5d29407d0cf0a0cbd00bbd89b79a91a8213c03581893fcc5e3709387c9ca19",
+            "url": "https://github.com/desktop/dugite-native/releases/download/v2.56.1-1/dugite-native-v2.56.1-43cd244-ubuntu-x64.tar.gz"
+          },
+          {
+            "sha256": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e",
+            "url": "https://raw.githubusercontent.com/git/git/v2.56.1/COPYING"
+          }
+        ]
+      },
+      "version": "2.56.1+1"
+    },
     "python": {
       "artifacts": {
         "darwin-arm64": {

@@ -7,12 +7,7 @@ import { LightDownloadRow, type LightDownloadStep } from './light-download-row'
 import { lightToolsCopy } from './light-tools-copy'
 import { useLightDownload } from './use-light-download'
 
-const TOOL_LABEL: Record<LightToolName, string> = {
-  git: 'Git Bash',
-  toolkit: 'Python + Node.js + uv + ripgrep + cua-driver'
-}
-
-/** Hermes Light: the tools it carries for agents that work on this computer. Turning access on puts them in place
+/** The tools the app carries for agents that work on this computer. Turning access on puts them in place
  *  (*offer*); they stay removable after it is turned off. */
 export function LightToolsSetting({ offer }: { offer: boolean }) {
   const act = userDeviceBridge()?.tools
@@ -32,7 +27,7 @@ export function LightToolsSetting({ offer }: { offer: boolean }) {
   }
   const status = removable ? 'installed' : state.status
   const tools = removable ? installed : state.tools
-  const names = tools.map(tool => TOOL_LABEL[tool]).join(' + ')
+  const label = (tool: LightToolName) => (tool === 'git' ? 'Git Bash' : state.programs.join(' + '))
   const steps: Record<Exclude<typeof status, 'none'>, LightDownloadStep> = {
     missing: ['', hub.install, 'install'],
     installing: [hub.installing, t.common.cancel, 'cancel'],
@@ -45,11 +40,11 @@ export function LightToolsSetting({ offer }: { offer: boolean }) {
   }
   return (
     <LightDownloadRow
-      description={names}
+      description={tools.map(label).join(' + ')}
       failed={status === 'failed' || status === 'removeFailed'}
       onAction={action => void request(action)}
       step={steps[status]}
-      title={tools.includes('toolkit') ? copy.title : copy.commands}
+      title={tools.includes('toolkit') && state.programs.includes('cua-driver') ? copy.title : copy.commands}
     />
   )
 }

@@ -233,7 +233,7 @@ it('unpacks only Git for a plugin, and leaves the toolkit the user removed alone
   expect(await light.unpackBundled({ only: 'git' })).toBe(true)
   expect(readdirSync(root)).toEqual(['git-2.0.0'])
   expect(light.packedToolkit()).toBe(false)
-  // macOS and Linux builds carry no Git.
+  // macOS and Linux builds have Git in the toolkit, and the app runs it from there.
   expect(await tools().unpackBundled({ only: 'git' })).toBe(false)
   expect(readdirSync(root)).toEqual(['git-2.0.0'])
 })
@@ -270,6 +270,39 @@ it('copies the toolkit out of the app under the id its build gave it', async () 
   expect(await light.unpackBundled()).toBe(true)
   expect(light.toolkitDir()).toBe(path.join(root, 'toolkit-0123456789abcdef'))
   expect(readFileSync(path.join(light.toolkitDir()!, 'uv-1', 'uv'), 'utf8')).toBe('uv')
+})
+
+it('builds full Desktop’s copy from its agent payload, with the launchers this build adds', async () => {
+  const resources = path.join(path.dirname(root), 'resources')
+  const write = (file: string, text: string) => {
+    mkdirSync(path.dirname(path.join(resources, file)), { recursive: true })
+    writeFileSync(path.join(resources, file), text)
+  }
+  const payload = { 'node-1/bin/node': 'program', 'node-1/include/node.h': 'header', 'python-3/bin/python3': 'python' }
+  Object.entries(payload).forEach(([file, text]) => write(`agent-payload/tools/${file}`, text))
+  write('agent-payload/tools/ffmpeg-1/ffmpeg', 'only for the local agent')
+  write('device-tools/node-1/bin/node', 'launcher')
+  const copy = {
+    copy: ['python-3', 'node-1'],
+    id: '0123456789abcdef',
+    moves: [['node-1/bin/node', 'node-1/libexec/node']],
+    python: 'python-3',
+    skip: ['node-1/include']
+  }
+  write('device-tools/toolkit.json', JSON.stringify(copy))
+
+  const light = tools(lightToolPins('linux-x64', resources))
+  expect(await light.unpackBundled()).toBe(true)
+  const placed = light.toolkitDir()!
+  expect(readdirSync(placed).sort()).toEqual(['node-1', 'toolkit.json'])
+  expect(readdirSync(path.join(placed, 'node-1')).sort()).toEqual(['bin', 'libexec'])
+  expect(readFileSync(path.join(placed, 'node-1/bin/node'), 'utf8')).toBe('launcher')
+  expect(readFileSync(path.join(placed, 'node-1/libexec/node'), 'utf8')).toBe('program')
+  expect(readFileSync(path.join(root, 'python-3/bin/python3'), 'utf8')).toBe('python')
+  // What the local agent runs is untouched.
+  for (const [file, text] of Object.entries(payload)) {
+    expect(readFileSync(path.join(resources, 'agent-payload/tools', file), 'utf8')).toBe(text)
+  }
 })
 
 it.runIf(process.platform === 'win32')('keeps the tools of an isolated run apart from the installed app', () => {

@@ -177,8 +177,9 @@ module.exports = {
     ...(['bundled', 'store'].includes(process.env.HERMES_DESKTOP_VARIANT || '')
       ? [{ from: 'build/agent-payload', to: 'agent-payload' }]
       : []),
-    // Light puts these outside the app before a remote agent runs them (electron/light-tools.ts).
-    ...(light ? [{ from: 'build/device-tools', to: 'device-tools' }] : []),
+    // Put outside the app before a remote agent runs them (electron/light-tools.ts). Full Desktop copies the tools from
+    // its agent payload, so this has only what that copy needs besides them.
+    ...(process.env.HERMES_DESKTOP_VARIANT ? [{ from: 'build/device-tools', to: 'device-tools' }] : []),
     {
       from: 'assets/icon.ico',
       to: 'icon.ico'

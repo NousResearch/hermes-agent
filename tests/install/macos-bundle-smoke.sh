@@ -106,9 +106,20 @@ root=$("$node" -e 'console.log(require(process.argv[1]).root)' "$out/installed-i
 /usr/bin/shasum -a 256 "$artifact" > "$out/artifact-after.sha256"
 cmp "$out/artifact-before.sha256" "$out/artifact-after.sha256"
 cd "$work"
+# What the app put outside itself for remote agents keeps the signatures it has inside.
+verify_device_tools() {
+  local file checked=0
+  while IFS= read -r -d '' file; do
+    [[ $(/usr/bin/file -b "$file") == Mach-O* ]] || continue
+    /usr/bin/codesign --verify --strict "$file" || fail "A copied tool lost its signature: $file"
+    checked=$((checked + 1))
+  done < <(find "$1" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) -print0)
+  ((checked)) || fail "No tools for remote agents under $1"
+}
 if [[ $variant == light ]]; then
   "$node" "$assets/light-smoke.ts" --exe "$exe" --python "$python" --work "$work" --out "$out" --expect-commit "$commit"
   /usr/bin/codesign --verify --deep --strict --verbose=2 "${apps[0]}" || fail 'The app modified its own signed bundle while it ran'
+  verify_device_tools "$work/user-data/light-tools"
   exit 0
 fi
 "$node" "$assets/desktop-smoke.ts" --exe "$exe" --root "$root" --origin bundled \
@@ -129,3 +140,8 @@ from hermes_cli._launchers import runtime_command
 command = runtime_command(Path(sys.argv[1]), sys.argv[2:])
 os.execv(command[0], command)' "$root/hermes-agent" --version
 /usr/bin/codesign --verify --deep --strict --verbose=2 "${apps[0]}" || fail 'A backend action wrote into the signed bundle'
+# A remote agent uses this computer: its tools come out of the app, and nothing goes in. The app's own agent is the gateway.
+mkdir "$work/remote"
+"$node" "$assets/light-smoke.ts" --exe "$exe" --hermes "$root/bin/hermes" --work "$work/remote" --out "$out" --expect-commit "$commit"
+/usr/bin/codesign --verify --deep --strict --verbose=2 "${apps[0]}" || fail 'Work on this computer wrote into the signed bundle'
+verify_device_tools "$work/remote/user-data/device-tools"

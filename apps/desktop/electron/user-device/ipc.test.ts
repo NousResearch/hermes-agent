@@ -12,6 +12,7 @@ import type { DeviceExecOutcome, RunningDeviceExec } from './executor'
 const electron = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  lacksTool: false,
   light: false,
   userData: ''
 }))
@@ -20,7 +21,7 @@ vi.mock('../install-stamp', () => ({ isLightVariant: () => electron.light }))
 
 // Keep each command pending until the real authority cancels it. IPC tests run without packaged helpers.
 vi.mock('./executor', () => ({
-  setDeviceRipgrep: () => undefined,
+  lacksTool: async () => electron.lacksTool,
   runDeviceExec(): RunningDeviceExec {
     const { promise, resolve } = Promise.withResolvers<DeviceExecOutcome>()
 
@@ -184,6 +185,51 @@ describe('an older build\'s saved settings', () => {
     expect(authorize('quiet')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
     expect(authorize('asker')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
     restarted.dispose()
+  })
+})
+
+describe('full Desktop’s tools for remote agents', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-full-'))
+
+  afterAll(() => {
+    Reflect.deleteProperty(process, 'resourcesPath')
+    fs.rmSync(dir, { force: true, recursive: true })
+  })
+
+  it.each([false, true])('an allowed agent waits for them only on a computer that lacks some (%s)', async lacksTool => {
+    electron.userData = path.join(dir, String(lacksTool))
+    electron.lacksTool = lacksTool
+    const bundled = path.join(electron.userData, 'resources', 'device-tools')
+    fs.mkdirSync(bundled, { recursive: true })
+    fs.writeFileSync(path.join(bundled, 'toolkit.json'), JSON.stringify({ id: '0123456789abcdef' }))
+    Object.defineProperty(process, 'resourcesPath', { configurable: true, value: path.dirname(bundled) })
+    vi.stubEnv('LOCALAPPDATA', '')
+    const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
+    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const sender = { mainFrame: {} }
+    const row = (action: string) =>
+      electron.handlers.get('hermes:light-tools')!({ sender, senderFrame: sender.mainFrame }, action)
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const { descriptor } = call('state') as UserDeviceState
+    const params = { device_id: descriptor.device_id, profile: 'coder', session_id: 's1', summary: 'ls', tool: 'terminal' }
+    const placed = path.join(electron.userData, 'device-tools', 'toolkit-0123456789abcdef')
+
+    try {
+      // Looking and being refused copy nothing.
+      expect(descriptor.computer_use).toBe(false)
+      expect(await row('state')).toMatchObject({ status: lacksTool ? 'missing' : 'none' })
+      expect(call('authorize', params, agent)).toMatchObject({ result: { denied: true } })
+      expect(fs.existsSync(placed)).toBe(false)
+
+      expect(await call('authorize', params, agent, true)).toMatchObject({ ok: true, result: { scope: 'session' } })
+      expect(fs.existsSync(placed)).toBe(lacksTool)
+      await row('remove')
+      expect(await call('authorize', { ...params, session_id: 's2' }, agent)).toMatchObject({ ok: true })
+      expect(fs.existsSync(placed)).toBe(false)
+    } finally {
+      api.dispose()
+      vi.unstubAllEnvs()
+    }
   })
 })
 

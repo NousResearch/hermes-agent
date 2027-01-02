@@ -1,5 +1,6 @@
-// What a remote agent needs on this computer and Light carries: Python, Node, uv, ripgrep and cua-driver (the
-// toolkit), and Git Bash on Windows. Each is put into a `<name>-<version>` folder once something needs it.
+// What a remote agent needs on this computer and the app carries: Python, Node, uv, ripgrep and on macOS and Linux Git
+// (the toolkit). Hermes Light also has cua-driver and on Windows Git Bash; full Desktop runs those from its agent
+// payload. Each is put into a `<name>-<version>` folder outside the app once something needs it.
 import { spawn } from 'node:child_process'
 import { constants, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { copyFile, cp, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -17,6 +18,8 @@ export interface LightToolPin {
   version: string
   /** This build's own copy. */
   bundled: string
+  /** The programs in the toolkit, for the settings row. */
+  programs?: string[]
   /** Puts the tool into the empty folder *target*. */
   place: (bundled: string, target: string, signal: AbortSignal) => Promise<void>
 }
@@ -32,8 +35,18 @@ const EXTRACT_TIMEOUT_MS = 10 * 60_000
 /** What the lookups run: bash for commands, git for plugins. */
 const GIT_FILES = [path.join('bin', 'bash.exe'), path.join('cmd', 'git.exe')]
 
-/** What the build wrote about a toolkit: its id, and the folder of its Python. */
-function toolkitFacts(folder: string): { id?: string; python?: string } | null {
+/** What the build wrote about a toolkit: its id, the folder of its Python, and what the settings row names. */
+interface ToolkitFacts {
+  id?: string
+  python?: string
+  programs?: string[]
+  /** Full Desktop: folders of the agent payload's tools to copy, what to leave out, and what its launchers replace. */
+  copy?: string[]
+  skip?: string[]
+  moves?: [from: string, to: string][]
+}
+
+function toolkitFacts(folder: string): null | ToolkitFacts {
   try {
     return JSON.parse(readFileSync(path.join(folder, TOOLKIT_ID), 'utf8'))
   } catch {
@@ -53,22 +66,36 @@ export function lightToolPins(
     pins.git = { bundled: sfx, place: (from, to, signal) => placeGit(from, to, artifact, signal), version }
   }
   const toolkit = path.join(resources, BUNDLED_TOOLKIT)
-  const id = toolkitFacts(toolkit)?.id
-  if (id && /^[a-f0-9]{16}$/.test(id)) {
-    pins.toolkit = { bundled: toolkit, place: placeToolkit, version: id }
+  const facts = toolkitFacts(toolkit)
+  if (facts?.id && /^[a-f0-9]{16}$/.test(facts.id)) {
+    const payload = path.join(resources, 'agent-payload', 'tools')
+    pins.toolkit = {
+      bundled: toolkit,
+      place: (from, to, signal) => placeToolkit(from, to, payload, facts, signal),
+      programs: facts.programs,
+      version: facts.id
+    }
   }
   return pins
 }
 
-/** Null outside Light. Windows keeps it out of the roaming profile: Git unpacks to hundreds of MB.
+/** Light's own Git on macOS and Linux, for the app itself: unlike an agent's commands, it may run one from inside. */
+export function lightBundledGit(resources = process.resourcesPath || ''): null | string {
+  const toolkit = path.join(resources, BUNDLED_TOOLKIT)
+  const folder = isLightVariant() && existsSync(toolkit) && readdirSync(toolkit).find(name => name.startsWith('portable-git-'))
+  return folder ? path.join(toolkit, folder, 'bin', 'git') : null
+}
+
+/** Null for an app that carries no tools. Windows keeps it out of the roaming profile: Git unpacks to hundreds of MB.
  *  An isolated run keeps its own, or removing its tools would remove the installed app's. */
 export function lightToolsDir(): string | null {
-  if (!isLightVariant()) {
+  const light = isLightVariant()
+  if (!light && !toolkitFacts(path.join(process.resourcesPath || '', BUNDLED_TOOLKIT))) {
     return null
   }
   const local = process.platform === 'win32' && process.env.LOCALAPPDATA
   const base = local ? resolveDesktopUserData(path.join(local, app.getName())) : app.getPath('userData')
-  return path.join(base, 'light-tools')
+  return path.join(base, light ? 'light-tools' : 'device-tools')
 }
 
 /** Portable Git is a 7-Zip program that unpacks itself, so this runs only the verified copy. */
@@ -97,8 +124,18 @@ async function placeGit(bundled: string, target: string, pin: { url: string; sha
 
 /** Out of the app: Windows lets no other program start one inside a package, an AppImage's mount ends with the app,
  *  and what an agent installs with pip or npm must not change a signed app. */
-async function placeToolkit(bundled: string, target: string) {
-  await cp(bundled, target, { mode: constants.COPYFILE_FICLONE, recursive: true, verbatimSymlinks: true })
+async function placeToolkit(bundled: string, target: string, payload: string, facts: ToolkitFacts, signal: AbortSignal) {
+  const options = { mode: constants.COPYFILE_FICLONE, recursive: true, verbatimSymlinks: true }
+  const skip = new Set(facts.skip?.map(name => path.join(payload, name)))
+  for (const name of facts.copy ?? []) {
+    signal.throwIfAborted()
+    await cp(path.join(payload, name), path.join(target, name), { ...options, filter: source => !skip.has(source) })
+  }
+  for (const [from, to] of facts.moves ?? []) {
+    await mkdir(path.dirname(path.join(target, to)), { recursive: true })
+    await rename(path.join(target, from), path.join(target, to))
+  }
+  await cp(bundled, target, options)
 }
 
 /** A Windows antivirus scan can hold a new folder for a moment. */
@@ -187,6 +224,7 @@ export class LightTools {
     const tools = this.active ?? wanted
     return {
       installed,
+      programs: this.host.pins.toolkit?.programs ?? [],
       status: this.status ?? (wanted.length ? 'missing' : installed.length ? 'installed' : 'none'),
       tools: tools.length ? tools : installed
     }

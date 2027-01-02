@@ -821,7 +821,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     }
   },
   userDevice: {
-    ...(launchFlags?.remoteOnlyBackend === true
+    ...(launchFlags?.deviceTools === true
       ? {
           tools: (action: string) => ipcRenderer.invoke('hermes:light-tools', action)
         }

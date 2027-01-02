@@ -30,6 +30,8 @@ export interface PosixGitResolveOptions extends MacGitCheckOptions {
   // Tried after `candidates`. A Finder/Dock launch whose login-shell PATH merge failed sees only
   // /usr/bin:/bin:/usr/sbin:/sbin, while gh's env and the backend's PATH still reach Homebrew git.
   fallbackDirs?: readonly string[]
+  /** The app's own copy, used only when none of the computer's runs. */
+  bundled?: null | string
   fileExists: (filePath: string) => boolean
   binaryRuns: (filePath: string) => Promise<boolean>
 }
@@ -184,6 +186,10 @@ export async function resolvePosixGitBinary(opts: PosixGitResolveOptions): Promi
     if (await opts.binaryRuns(candidate)) {
       return candidate
     }
+  }
+
+  if (opts.bundled) {
+    return opts.bundled
   }
 
   if (firstNonStub) {

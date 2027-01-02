@@ -204,7 +204,8 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
     return null
   }
 
-  const offersTools = device.on && Boolean(userDeviceBridge()?.tools)
+  // Only Light brings Git Bash there.
+  const offersTools = device.on && Boolean(device.state.boundToGateway && userDeviceBridge()?.tools)
 
   return (
     <SettingsGroup title={copy.section}>

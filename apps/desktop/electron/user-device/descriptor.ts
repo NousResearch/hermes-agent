@@ -189,11 +189,13 @@ export interface DeviceTool {
 }
 
 /** PM's folder name for each, and where its commands are in it outside Windows (there: at the top). */
-const DEVICE_TOOLS = [
+export const DEVICE_TOOLS = [
   { bin: 'bin', commands: ['python3', 'python'], entry: 'python-' },
   { bin: 'bin', commands: ['node'], entry: 'node-' },
   { bin: '', commands: ['uv'], entry: 'uv-' },
-  { bin: '', commands: ['rg'], entry: 'ripgrep-' }
+  { bin: '', commands: ['rg'], entry: 'ripgrep-' },
+  // Windows has Git Bash instead, whose Git is always on PATH.
+  { bin: 'bin', commands: ['git'], entry: 'portable-git-' }
 ]
 
 /** The newest complete copy of each tool under the PM tools dirs, earlier dirs first. */

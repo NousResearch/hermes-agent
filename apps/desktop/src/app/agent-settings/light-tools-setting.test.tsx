@@ -13,6 +13,7 @@ afterEach(() => {
 
 const state = (status: LightToolsState['status'], more: Partial<LightToolsState> = {}): LightToolsState => ({
   installed: [],
+  programs: ['Python', 'Git', 'cua-driver'],
   status,
   tools: ['git', 'toolkit'],
   ...more

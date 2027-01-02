@@ -14,7 +14,7 @@ import type {
   UserDeviceState
 } from '../../../shared/src/user-device'
 
-/** `toolkit`: Python, Node, uv, ripgrep and cua-driver. */
+/** `toolkit`: Python, Node, uv, ripgrep, and where the app carries them so, Git and cua-driver. */
 export type LightToolName = 'git' | 'toolkit'
 
 export type LightToolsAction = 'state' | 'install' | 'cancel' | 'remove'
@@ -24,7 +24,9 @@ export interface LightToolsState {
   status: 'none' | 'missing' | 'installing' | 'cancelled' | 'failed' | 'installed' | 'removing' | 'removeFailed'
   /** What is being installed or an install would add, else what is installed. */
   tools: LightToolName[]
-  /** What Light put on this computer and can remove. */
+  /** What the toolkit holds, by name. */
+  programs: string[]
+  /** What the app put on this computer and can remove. */
   installed: LightToolName[]
 }
 

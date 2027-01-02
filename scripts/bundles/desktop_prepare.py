@@ -371,13 +371,15 @@ def prepare_in_worker(request: BuildRequest) -> Path:
          "--native-deps", str(native), "--packaging", str(packager / "prepared.json"),
          "--out", str(request.work / "native-probe"), "--native-toolchain", native_toolchain],
         cwd=request.source, env=env)
+    from scripts.bundles.light_tools import stage_light_tools, stage_payload_toolkit
     payload = None
     if request.variant != "light":
-        payload = prepare_native(out=request.source / "apps/desktop/build/agent-payload", ref=request.commit,
+        tree = request.source / "apps/desktop/build/agent-payload"
+        payload = prepare_native(out=tree, ref=request.commit,
                                  source=request.source, cache=Path(env["UV_CACHE_DIR"]),
                                  tools=request.cache / "tools", env=env)
+        stage_payload_toolkit(request.source, tree, request.target)
     else:
-        from scripts.bundles.light_tools import stage_light_tools
         stage_light_tools(request.source, request.cache / "tools", request.target, cache=Path(env["UV_CACHE_DIR"]))
     require_source(request.source, request.commit)
     prepared = PreparedDesktop.record(request, python=python, node=node, icon_python=icon_python,

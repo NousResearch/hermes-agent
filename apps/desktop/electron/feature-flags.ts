@@ -85,12 +85,14 @@ export interface LaunchFacts extends FeatureFlags {
   remoteOnlyBackend: boolean
   /** This Light build can add a local agent (local-agent/). */
   localAgent: boolean
+  /** The app can put tools for remote agents on this computer (light-tools.ts). */
+  deviceTools: boolean
   remoteLaunch: null | RemoteLaunchTarget
 }
 
 /** What `hermes:feature-flags` answers each window's preload before its first paint. */
 export function resolveLaunchFacts(
-  input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean; remoteLaunch?: null | RemoteLaunchTarget }
+  input: FeatureFlagInput & { deviceTools?: boolean; localProfile?: null | string; packaged: boolean; remoteLaunch?: null | RemoteLaunchTarget }
 ): LaunchFacts {
   const remoteOnlyBackend = isLightVariant()
 
@@ -98,6 +100,7 @@ export function resolveLaunchFacts(
     ...resolveFeatureFlags(input),
     remoteOnlyBackend,
     localAgent: localAgentSupported(),
+    deviceTools: input.deviceTools === true,
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh install.
     assumeFreshInstall: !input.packaged && input.argv.includes('--fresh-install'),
     launchId: LAUNCH_ID,

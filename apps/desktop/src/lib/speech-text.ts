@@ -79,10 +79,14 @@ function isDenseIdentifier(token: string): boolean {
   return token.includes('/') || (hyphens >= 1 && seps >= 1)
 }
 
+// Silence a dense token but hand back the full stop it swallowed: IDENTIFIER_TOKEN_RE
+// includes ".", so "check errors.log. Next" would otherwise fuse two sentences.
+function silenceIdentifier(token: string): string {
+  return isDenseIdentifier(token) ? ' ' + token.slice(token.replace(/\.+$/, '').length) : token
+}
+
 function pruneIdentifierTokens(text: string): string {
-  return text
-    .replace(HASH_PREFIX_HEX_RE, ' ')
-    .replace(IDENTIFIER_TOKEN_RE, token => (isDenseIdentifier(token) ? ' ' : token))
+  return text.replace(HASH_PREFIX_HEX_RE, ' ').replace(IDENTIFIER_TOKEN_RE, silenceIdentifier)
 }
 
 const MARKDOWN_TABLE_DELIMITER_CELL_RE = /^:?-{3,}:?$/
@@ -412,6 +416,7 @@ export function sanitizeTextForSpeech(text: string): string {
     .replace(/[*_~>#]/g, '')
     .replace(/^\s*[-+*]\s+/gm, '')
     .replace(/:\s*$/, '.') // colon orphaned when its link/code was stripped
+    .replace(/\s+([,;:!?]|\.(?!\d))/g, '$1') // close punctuation gaps without joining leading-decimal numbers
     .replace(/\s+/g, ' ')
     .trim()
 }

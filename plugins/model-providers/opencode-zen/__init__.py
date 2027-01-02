@@ -105,6 +105,12 @@ class OpenCodeGoProfile(ProviderProfile):
     def build_api_kwargs_extras(
         self, *, reasoning_config: dict | None = None, model: str | None = None, **context
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if _flat_model_name(model).startswith("glm-5.3"):
+            effort = re_.requested_effort(reasoning_config)
+            if effort is None or effort == "none":
+                return {}, {}
+            clamped = re_.clamp_effort(effort, re_.GLM53_EFFORTS, re_.GLM53_OVERRIDES)
+            return {}, {"reasoning_effort": clamped if clamped in re_.GLM53_EFFORTS else "high"}
         if _is_glm_5_2_model(model):
             # Native reasoning_effort knob (high/max); server default when unset/disabled.
             effort = re_.requested_effort(reasoning_config)
@@ -112,6 +118,10 @@ class OpenCodeGoProfile(ProviderProfile):
                 return {}, {}
             clamped = re_.clamp_effort(effort, re_.GLM52_EFFORTS, re_.GLM52_OVERRIDES)
             return {}, {"reasoning_effort": clamped if clamped in re_.GLM52_EFFORTS else "high"}
+        if _flat_model_name(model).startswith("kimi-k3"):
+            if not isinstance(reasoning_config, dict):
+                return {}, {}
+            return re_.thinking_toggle_extras(reasoning_config, re_.KIMI_K3_EFFORTS, re_.KIMI_K3_OVERRIDES)
         if _flat_model_name(model).startswith("kimi-k2"):
             if not isinstance(reasoning_config, dict):
                 return {}, {}

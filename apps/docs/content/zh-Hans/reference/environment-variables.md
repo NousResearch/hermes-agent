@@ -688,6 +688,7 @@ fallback_providers:
 | `BLUEBUBBLES_SEND_READ_RECEIPTS` | 默认将收到的消息标为已读，需使用 Private API 辅助程序。 |
 | `BLUEBUBBLES_WEBHOOK_PATH` | 监听路径，默认为 `/bluebubbles-webhook`。 |
 | `BUZZ_REPLY_IN_THREAD` | 默认在线程内回复；设为 `false` 则发送到频道时间线。 |
+| `BUZZ_THREAD_REQUIRE_MENTION` | 在智能体已参与的 Buzz 线程内也要求显式 `@提及`（默认：`false`）。等同于 `buzz.extra.thread_require_mention`。 |
 | `PHOTON_NODE_BIN` | 指定 Photon 辅助进程使用的 Node 可执行文件。 |
 | `PHOTON_SIDECAR_TOKEN` | 本地辅助进程凭据，通常每次启动重新生成。 |
 | `QQBOT_HOME_CHANNEL_THREAD_ID` | QQ 投递目标为话题时使用的话题 ID。 |

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def main() -> int:
@@ -27,6 +28,21 @@ def main() -> int:
     parser.add_argument("--owner-password", help="Owner password for --encrypt (defaults to user password)")
     parser.add_argument("--password", help="Known password for --decrypt")
     args = parser.parse_args()
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [args.pdf, "-o", args.output, "--encrypt" if args.encrypt else "--decrypt"]
+    for flag, val in (
+        ("--user-password", args.user_password),
+        ("--owner-password", args.owner_password),
+        ("--password", args.password),
+    ):
+        if val is not None:
+            cmd_args += [flag, val]
+    rc = _pdfc.try_run("secure", cmd_args)
+    if rc is not None:
+        return rc
 
     try:
         from pypdf import PdfReader, PdfWriter

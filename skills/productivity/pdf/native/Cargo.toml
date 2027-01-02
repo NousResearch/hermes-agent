@@ -1,0 +1,26 @@
+[package]
+name = "hermes-pdfc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "Optional native pdfc backend for the Hermes Agent PDF skill"
+
+[dependencies]
+pdfc = { version = "0.2.0", features = ["pdf", "read", "compress", "images"] }
+pdfc-view = "0.2.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"

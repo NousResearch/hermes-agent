@@ -52,6 +52,21 @@ def main() -> int:
     args = parser.parse_args()
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [
+        args.pdf,
+        "--pages", args.pages,
+        "--dpi", str(args.dpi),
+        "--out-dir", args.out_dir,
+        "--prefix", args.prefix,
+    ]
+    if args.password is not None:
+        cmd_args += ["--password", args.password]
+    rc = _pdfc.try_run("render", cmd_args)
+    if rc is not None:
+        return rc
+
     import _raster
 
     if not _raster.available_backends():

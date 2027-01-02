@@ -7,6 +7,7 @@ import csv
 import json
 import os
 import sys
+from pathlib import Path
 
 
 def _reconfigure_stdio() -> None:
@@ -135,6 +136,18 @@ def main() -> int:
     parser.add_argument("--csv-dir", help="Also write each table as a CSV file into this directory")
     parser.add_argument("--password", help="Password for encrypted PDFs")
     args = parser.parse_args()
+
+    if not args.tables:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import _pdfc
+
+        subcmd = "read-text" if args.text else ("read-meta" if args.meta else "read-fields")
+        cmd_args = [args.pdf]
+        if args.password is not None:
+            cmd_args += ["--password", args.password]
+        rc = _pdfc.try_run(subcmd, cmd_args)
+        if rc is not None:
+            return rc
 
     if args.text:
         result = read_text(args.pdf, args.password)

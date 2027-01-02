@@ -73,7 +73,8 @@ Create PDFs from structured specs, build and fill AcroForm forms (with layout li
   `$env:PY = hermes pm environment documents --extra documents --extra documents-pdf`.
   Never `pip install` into the interpreter that runs Hermes or into the
   `hermes pm environment` one; Hermes owns both.
-- Page rasterization (`pdf_page_image.py`, overlay rendering) uses `pypdfium2`, which the documents environment already has (if your `python` lacks it, switch `PY` to that environment with the command above), or poppler's `pdftoppm` on PATH. Scripts fall back pypdfium2 → pdftoppm and report `{"rendered": false, "missing": [...]}` (exit 0) when neither exists.
+- Page rasterization (`pdf_page_image.py`, overlay rendering) uses `hermes-pdfc` (when built), `pypdfium2`, which the documents environment already has (if your `python` lacks it, switch `PY` to that environment with the command above), or poppler's `pdftoppm` on PATH. Scripts fall back pdfc → pypdfium2 → pdftoppm and report `{"rendered": false, "missing": [...]}` (exit 0) when none exists.
+- Optional native backend (`native/`): building `hermes-pdfc` with `cargo build --release --locked --manifest-path native/Cargo.toml` accelerates read, merge, split, rotate, compress, metadata/attachments, AES-256 encrypt/decrypt, watermark, stamp, form fill/flatten, and page rendering via `pdfc` (zero third-party Rust dependencies). When absent, every script transparently falls back to `pypdf`/`pdfplumber`/`reportlab`/`pypdfium2`.
 - Each helper script checks imports lazily and prints an install hint if a dependency is missing.
 
 ## How to Run

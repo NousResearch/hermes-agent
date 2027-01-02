@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def main() -> int:
@@ -22,6 +23,18 @@ def main() -> int:
                         help="Place stamp under the page content (background watermark)")
     parser.add_argument("--password", help="Password if the input is encrypted")
     args = parser.parse_args()
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [args.pdf, "--stamp", args.stamp, "-o", args.output]
+    if args.under:
+        cmd_args.append("--under")
+    if args.password is not None:
+        cmd_args += ["--password", args.password]
+    rc = _pdfc.try_run("watermark", cmd_args)
+    if rc is not None:
+        return rc
 
     try:
         from pypdf import PdfReader, PdfWriter

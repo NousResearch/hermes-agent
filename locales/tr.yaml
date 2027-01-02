@@ -2286,6 +2286,7 @@ cli:
     suspend_unsupported: "Askıya alma (Ctrl+Z) Windows'ta desteklenmiyor."
     suspend_no_job_control: "Ctrl+Z burada {agent_name} uygulamasını askıya alamaz: iş denetimi olan bir kabuk olmadan başlatıldı (tmux new-session, ssh -t), bu yüzden hiçbir şey onu `fg` ile geri getiremez. Ctrl+Z kullanmak için onu bir kabuktan başlatın."
     suspended: "{agent_name} askıya alındı. {agent_name} uygulamasını geri getirmek için `fg` çalıştırın."
+    confirm_collapsed_paste: "Paylaşılan pano: daraltılmış yapıştırmayı kontrol edin. Göndermek için tekrar Enter, iptal için Ctrl+C."
     steer_failed_queued: "Yönlendirme başarısız oldu ({error}) — sonraki tur için sıraya alındı."
     steered: "⏩ Yönlendirildi: '{preview}'"
     images_attached_preview_one: "[{count} görsel eklendi]"

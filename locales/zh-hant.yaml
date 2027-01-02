@@ -2286,6 +2286,7 @@ cli:
     suspend_unsupported: "Windows 不支援暫停（Ctrl+Z）。"
     suspend_no_job_control: "這裡無法用 Ctrl+Z 暫停 {agent_name}：它是在沒有工作控制 shell 的情況下啟動的（tmux new-session、ssh -t），因此沒有東西能用 `fg` 讓它回來。請從 shell 啟動以使用 Ctrl+Z。"
     suspended: "{agent_name} 已暫停。執行 `fg` 可讓 {agent_name} 回來。"
+    confirm_collapsed_paste: "共用剪貼簿：請檢查摺疊的貼上內容。再按一次 Enter 傳送，Ctrl+C 取消。"
     steer_failed_queued: "引導失敗（{error}）— 已排入下一輪。"
     steered: "⏩ 已引導：「{preview}」"
     images_attached_preview_one: "[已附加 {count} 張圖片]"

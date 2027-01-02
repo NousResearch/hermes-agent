@@ -1515,7 +1515,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             mgr, _command_arg(cmd), authorize_gate=lambda: None,
             progress=lambda text: _cp(_dim_line(text)),
             last_user_message=last_user_message_content(getattr(self, "conversation_history", None)),
-            expand=expand_paste_references,
+            expand=lambda text: expand_paste_references(text, composer=self),
         )
         for line in result.output.splitlines():
             _cp(f"  {line}")

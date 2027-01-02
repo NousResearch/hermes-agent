@@ -53,7 +53,7 @@ from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPU
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
-from hermes_cli.cli_stream_mixin import COMPOSER_PASTES, expand_paste_references
+from hermes_cli.cli_stream_mixin import expand_paste_references, save_composer_paste
 from hermes_cli.cli_approval_panel import approval_digit, approval_enter, fit_approval_panel
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
@@ -1406,9 +1406,15 @@ class CLITuiMixin:
 
     def _tui_submit_buffer(self, event, buf):
         """Submit the composer: inline commands, busy routing or ``_pending_input``."""
-        from cli import _looks_like_slash_command
+        from cli import _PASTE_REF_RE, _looks_like_slash_command
         from hermes_cli.cli_loops_mixin import SubmittedPrompt
         text = SubmittedPrompt(buf.text.strip())
+        confirmation = (getattr(self, 'session_id', None), str(text))
+        if _PASTE_REF_RE.search(text) and getattr(self, '_confirmed_paste_text', None) != confirmation:
+            self._confirmed_paste_text = confirmation
+            print(t('cli.tui.confirm_collapsed_paste'))
+            return
+        self._confirmed_paste_text = None
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
@@ -1418,6 +1424,10 @@ class CLITuiMixin:
         self._attached_images.clear()
         event.app.invalidate()
         payload = (text, images) if images else text
+        if not images and _PASTE_REF_RE.search(text):
+            # Queued input is read later, after /new may have changed the session: resolve the
+            # pastes this composer owns for the session they were made in, here and not at dequeue.
+            payload = SubmittedPrompt(expand_paste_references(text, composer=self, composer_only=False), submitted_at=text.submitted_at)
         # A bang command is treated like a slash command while the agent is busy: it must never
         # be routed into steer/redirect (injecting `!git status` into the model's context as a
         # prompt). It queues and runs locally once the loop drains.
@@ -1568,7 +1578,7 @@ class CLITuiMixin:
         earlier = (state.get("answer_meta") or {}).get(state["questions"][state["active"]]["qid"]) or {}
         # Expanded once, before the multi-select JSON is built: the agent may not reach a local paste path.
         if text != earlier.get("other_text"):  # an unchanged earlier answer already holds the text
-            text = expand_paste_references(text)
+            text = expand_paste_references(text, composer=self)
         base = getattr(self, '_clarify_multi_base', None)
         if not text:
             self._clarify_freetext = False
@@ -1609,18 +1619,8 @@ class CLITuiMixin:
 
     def _tui_collapse_paste(self, text: str, line_count: int, *, fallback: bool) -> str:
         """Save a large paste under ~/.hermes/pastes (shared by every session: names are random) and return its placeholder."""
-        from cli import _hermes_home, datetime, logger
-        self._tui_paste_counter += 1
-        paste_dir = _hermes_home / "pastes"
-        paste_dir.mkdir(parents=True, exist_ok=True)
-        paste_file = paste_dir / f"paste_{self._tui_paste_counter}_{datetime.now().strftime('%H%M%S')}_{os.urandom(4).hex()}.txt"
-        paste_file.write_text(text, encoding="utf-8")
-        logger.info(
-            "Collapsed paste #%d: %d lines, %d chars -> %s" + (" (fallback)" if fallback else ""),
-            self._tui_paste_counter, line_count + 1, len(text), paste_file)
+        placeholder = save_composer_paste(self, text, line_count, fallback)
         self._tui_paste_just_collapsed = True
-        placeholder = f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
-        COMPOSER_PASTES.add(placeholder)
         return placeholder
 
     def _tui_paste_over_threshold(self, text: str, line_count: int, threshold_key: str) -> bool:
@@ -1687,6 +1687,7 @@ class CLITuiMixin:
         tick), or the newline count jumped by 4+ (terminals that feed characters individually
         but batch newlines; Alt+Enter adds 1 newline per event so never trips it).
         """
+        self._confirmed_paste_text = None
         self._tui_last_text_change = _enter_burst.note_text_change(self)
         from cli import _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         text = _strip_leaked_bracketed_paste_wrappers(buf.text)

@@ -2286,6 +2286,7 @@ cli:
     suspend_unsupported: "サスペンド (Ctrl+Z) は Windows ではサポートされていません。"
     suspend_no_job_control: "ここでは Ctrl+Z で {agent_name} をサスペンドできません。ジョブ制御シェルなしで起動されたため (tmux new-session、ssh -t)、`fg` で戻せません。Ctrl+Z を使うにはシェルから起動してください。"
     suspended: "{agent_name} をサスペンドしました。`fg` を実行すると {agent_name} が戻ります。"
+    confirm_collapsed_paste: "共有クリップボード: 折りたたまれた貼り付けを確認してください。もう一度 Enter で送信、Ctrl+C でキャンセル。"
     steer_failed_queued: "ステアに失敗しました ({error}) — 次のターンのキューに追加しました。"
     steered: "⏩ ステアしました: '{preview}'"
     images_attached_preview_one: "[画像 {count} 件を添付]"

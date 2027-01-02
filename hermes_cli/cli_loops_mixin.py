@@ -264,7 +264,7 @@ class CLILoopsMixin:
             else:
                 _cprint(f"  {t('cli.title.none_set_usage')}")
             return
-        raw_title = expand_paste_references(parts[1].strip())
+        raw_title = expand_paste_references(parts[1].strip(), composer=self)
         if not raw_title:
             _cprint(f"  {t('cli.title.usage')}")
             return
@@ -304,7 +304,7 @@ class CLILoopsMixin:
         # Strip inline-skip tokens (now/--yes/-y) before deriving the title so
         # "/new now My Session" yields title="My Session". See _split_destructive_skip.
         _new_args, _ = self._split_destructive_skip(cmd_original)
-        title = expand_paste_references(_new_args.strip()) or None  # after the split: a pasted "now" is title text
+        title = expand_paste_references(_new_args.strip(), composer=self) or None  # after the split: a pasted "now" is title text
         if self._confirm_destructive_slash(
             "new",
             "This starts a fresh session.\n"

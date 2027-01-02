@@ -2286,6 +2286,7 @@ cli:
     suspend_unsupported: "Anhalten (Ctrl+Z) wird unter Windows nicht unterstützt."
     suspend_no_job_control: "Ctrl+Z kann {agent_name} hier nicht anhalten: Es wurde ohne Shell mit Job-Steuerung gestartet (tmux new-session, ssh -t), daher könnte es nichts mit `fg` zurückholen. Starten Sie es aus einer Shell, um Ctrl+Z zu nutzen."
     suspended: "{agent_name} wurde angehalten. Führen Sie `fg` aus, um {agent_name} zurückzuholen."
+    confirm_collapsed_paste: "Gemeinsame Zwischenablage: Prüfe den eingeklappten Einfügetext. Erneut Enter zum Senden, Ctrl+C zum Abbrechen."
     steer_failed_queued: "Steuern fehlgeschlagen ({error}) — für den nächsten Zug eingereiht."
     steered: "⏩ Gesteuert: '{preview}'"
     images_attached_preview_one: "[{count} Bild angehängt]"

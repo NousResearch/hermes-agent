@@ -2286,6 +2286,7 @@ cli:
     suspend_unsupported: "التعليق (Ctrl+Z) غير مدعوم على Windows."
     suspend_no_job_control: "لا يمكن لـ Ctrl+Z تعليق {agent_name} هنا: فقد بدأ بدون صدفة تتحكم بالمهام (tmux new-session، ssh -t)، لذا لا يمكن لشيء إعادته باستخدام `fg`. شغّله من موجّه الصدفة لاستخدام Ctrl+Z."
     suspended: "تم تعليق {agent_name}. شغّل `fg` لإعادة {agent_name}."
+    confirm_collapsed_paste: "حافظة مشتركة: راجع النص الملصوق المطوي. اضغط Enter مرة أخرى للإرسال، وCtrl+C للإلغاء."
     steer_failed_queued: "فشل التوجيه ({error}) — أُضيف إلى قائمة الانتظار للدور التالي."
     steered: "⏩ تم التوجيه: '{preview}'"
     images_attached_preview_one: "[{count} صورة مرفقة]"

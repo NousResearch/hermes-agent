@@ -2303,6 +2303,7 @@ cli:
     suspend_unsupported: "A felfüggesztés (Ctrl+Z) Windowson nem támogatott."
     suspend_no_job_control: "A Ctrl+Z itt nem tudja felfüggeszteni: {agent_name} feladatvezérlő shell nélkül indult (tmux new-session, ssh -t), így semmi sem hozhatná vissza `fg`-vel. Indítsd shellből a Ctrl+Z használatához."
     suspended: "{agent_name} felfüggesztve. Az `fg` paranccsal hozhatod vissza: {agent_name}."
+    confirm_collapsed_paste: "Megosztott vágólap: ellenőrizd az összecsukott beillesztést. Nyomd meg újra az Entert a küldéshez, a Ctrl+C-t a megszakításhoz."
     steer_failed_queued: "Az irányítás nem sikerült ({error}) — sorba állítva a következő körre."
     steered: "⏩ Irányítva: '{preview}'"
     images_attached_preview_one: "[{count} kép csatolva]"

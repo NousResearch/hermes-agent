@@ -1291,7 +1291,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _run_plugin_slash_command(self, base_cmd: str, user_args: str):
         from hermes_cli import gateway_plugin_commands
-        user_args = expand_paste_references(user_args)  # free text here: the command name is already resolved
+        user_args = expand_paste_references(user_args, composer=self)  # free text here: the command name is already resolved
         answered = gateway_plugin_commands.run(self, base_cmd.lstrip("/"), user_args)
         if answered:
             return answered  # ran beside the plugin's hooks, tools and MCP servers in the gateway, or GONE

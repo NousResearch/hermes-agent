@@ -2286,6 +2286,7 @@ cli:
     suspend_unsupported: "La sospensione (Ctrl+Z) non è supportata su Windows."
     suspend_no_job_control: "Ctrl+Z non può sospendere {agent_name} qui: è stato avviato senza una shell con controllo dei job (tmux new-session, ssh -t), quindi nulla potrebbe riportarlo indietro con `fg`. Avvialo da una shell per usare Ctrl+Z."
     suspended: "{agent_name} è stato sospeso. Esegui `fg` per riportare {agent_name} in primo piano."
+    confirm_collapsed_paste: "Appunti condivisi: controlla l'incolla compresso. Premi di nuovo Invio per inviare, Ctrl+C per annullare."
     steer_failed_queued: "Indirizzamento non riuscito ({error}) — messo in coda per il prossimo turno."
     steered: "⏩ Indirizzato: '{preview}'"
     images_attached_preview_one: "[{count} immagine allegata]"

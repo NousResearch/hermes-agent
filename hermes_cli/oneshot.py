@@ -20,8 +20,9 @@ from agent.turn_failure_copy import classify_turn_outcome
 from hermes_cli.fallback_config import get_fallback_chain
 
 # Keys copied from the run result into the ``--usage-file`` report. ``service_tier`` is a
-# billing-audit field: the tier REQUESTED via request_overrides.extra_body (None when unset), so
-# batch pipelines can verify the tier they pay for went out on the wire. ``partial`` /
+# billing-audit field: the tier REQUESTED via request_overrides, top-level as the fast-mode resolver
+# pins it or nested under a custom provider's extra_body (None when unset), so batch pipelines can
+# verify the tier they pay for went out on the wire. ``partial`` /
 # ``interrupted`` / ``turn_exit_reason`` say WHY ``completed`` is false, so a pipeline can tell
 # an iteration-budget stop from a Ctrl-C without parsing stderr (#111770).
 _USAGE_KEYS = (

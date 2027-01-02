@@ -407,6 +407,48 @@ it('finished sends expire after a day in every chat, while a send the owner stil
   }
 })
 
+// The journal lists records in storage order, so the card queued first was forgotten first even when
+// it had only just retired, and a delayed snapshot brought it back (#181250).
+it.each([
+  ['five seconds after the others', 5000],
+  ['in the same millisecond as the others', 0]
+])('over the retired limit, a card retired last %s stays retired', (_when, elapsed) => {
+  const chat = `retired-limit-${elapsed}`
+  const first = { admission_id: 'a', status: 'queued', user: 'queued first' }
+  const others = Array.from({ length: 200 }, (_, index) => ({ admission_id: `other-${index}`, status: 'queued', user: 'later' }))
+
+  vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+
+  try {
+    reconcilePendingSubmissions(chat, [first, ...others])
+    reconcilePendingSubmissions(chat, [first])
+    vi.setSystemTime(Date.now() + elapsed)
+    reconcilePendingSubmissions(chat, [])
+
+    const retired = Object.values(readPendingSubmissions(chat)).filter(entry => entry.status === 'retired')
+    expect(retired).toHaveLength(200)
+    expect(retired.map(entry => entry.id)).toContain('a')
+
+    reconcilePendingSubmissions(chat, [first])
+    expect(getQueuedPrompts(chat)).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('over the retired limit, a record an older build saved without a time is forgotten first', () => {
+  const listed = Array.from({ length: 200 }, (_, index) => ({ admission_id: `timed-${index}`, status: 'queued', user: 'later' }))
+
+  reconcilePendingSubmissions('retired-untimed', listed)
+  reconcilePendingSubmissions('retired-untimed', [])
+  // Last in both storage and id order, so only its missing time can put it first.
+  window.localStorage.setItem('hermes.desktop.pendingSubmissions.v2:' + JSON.stringify(['retired-untimed', 'untimed']),
+    JSON.stringify({ id: 'untimed', text: '', status: 'retired' }))
+  reconcilePendingSubmissions('retired-untimed', [])
+
+  expect(Object.keys(readPendingSubmissions('retired-untimed')).sort()).toEqual(listed.map(raw => raw.admission_id).sort())
+})
+
 it("a status update reads only its own chat's records, and deleting a chat drops them", () => {
   reconcilePendingSubmissions('warm-up', [])
 

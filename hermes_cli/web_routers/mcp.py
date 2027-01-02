@@ -148,21 +148,33 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
     return _mcp_server_summary(name, server_config)
 
 
+def _only_enabled_differs(saved: Any, new: Any) -> bool:
+    """Whether *new* is the *saved* entry with at most its on/off switch changed."""
+    if not isinstance(saved, dict) or not isinstance(new, dict):
+        return False
+    if not isinstance(new.get("enabled", True), bool):
+        return False
+    return {**saved, "enabled": None} == {**new, "enabled": None}
+
+
 @router.put("/api/mcp/servers")
 async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = None):
     """Replace the entire ``mcp_servers`` map (the mcp.json editor's save) —
     the deep-merging ``/api/config`` can never delete a key or drop an
     ``enabled: false``, so removals wouldn't persist through it."""
-    from hermes_cli.mcp_config import _replace_mcp_servers, changed_mcp_servers
+    from hermes_cli.mcp_config import _get_mcp_servers, _replace_mcp_servers, changed_mcp_servers
 
     def _run():
         with config_write_scope(body.profile or profile):
             config_write_allowed_or_409("save the MCP server list")
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
+            saved = _get_mcp_servers()
             _servers, plugins = server_configs_with_sources({})
-            for name in changed_mcp_servers(body.servers):
-                if plugin := plugins.get(name):
+            for name, cfg in changed_mcp_servers(body.servers).items():
+                # A saved native entry wins over the plugin's server of that name, so it can be switched
+                # here as on /enabled. Its definition, or a new entry of that name, stays refused.
+                if (plugin := plugins.get(name)) and not _only_enabled_differs(saved.get(name), cfg):
                     return False, [f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified"]
             return _replace_mcp_servers(body.servers)
 

@@ -13,6 +13,7 @@ import pytest
 
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli import _startup_fast, agent_catalog as catalog
+from hermes_cli.profile_distribution import NewerHermesRequired
 
 ENTRY = {
     "name": "news",
@@ -618,6 +619,18 @@ def test_feed_plugins_resolve_reviewed_metadata_and_removals(distribution, older
     assert catalog.entry_from_mapping({**ENTRY, "plugins": [pin]}) is None
 
 
+def only_the_card_is_shown(secret, *, live=False):
+    """A package with an unknown field keeps its card, shows none of its content and is not added."""
+    [card] = catalog.catalog_entries_payload(live=live)
+    groups = ("toolsets", "plugins", "connectors", "mcpServers", "envRequires", "routines")
+    assert card["title"] == "News" and not any(card[group] for group in groups)
+    assert secret not in json.dumps(card)
+    entry = catalog.lookup_entry("news", live=False)
+    assert entry is not None
+    with pytest.raises(NewerHermesRequired):
+        entry.require_supported()
+
+
 @pytest.mark.parametrize(
     "change", ["broken", "unknown_id", "duplicate", "script", "recalled_plugin", "schedule"]
 )
@@ -647,7 +660,10 @@ def test_invalid_distribution_never_falls_back_to_agent_yaml(
         }
         data["jobs"][0].update(updates[change])
         store.write_text(json.dumps(data))
-    assert catalog.catalog_entries_payload() == []
+    if change == "script":  # an unknown field, which a newer Hermes may allow
+        only_the_card_is_shown("other.py", live=True)
+    else:
+        assert catalog.catalog_entries_payload() == []
     with pytest.raises(ValueError):
         catalog.read_market_package(distribution, entry)
 
@@ -779,7 +795,10 @@ def test_only_admitted_distribution_fields_reach_the_review(distribution, change
             store, lambda d: d["jobs"][0].update(schedule_display="night")
         ),
     }[change]()
-    assert catalog.catalog_entries_payload(live=False) == []
+    if change == "raw_source":
+        only_the_card_is_shown("example.org/other")
+    else:
+        assert catalog.catalog_entries_payload(live=False) == []
 
 
 def test_bad_job_cannot_expose_private_prompt_in_review_errors(distribution, caplog):

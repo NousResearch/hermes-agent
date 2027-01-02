@@ -136,9 +136,15 @@ describe('system-resources statusbar cards', () => {
 
   it('shows each card with its own load and memory, and keeps the item short', async () => {
     const second = { index: 1, name: 'NVIDIA GeForce RTX 4090', util_percent: 91, vram_used_bytes: 20 * GIB, vram_total_bytes: 24 * GIB }
-    const { cards, label } = await shown({ ...host, gpus: [first, second] })
+    const { cards, container, label } = await shown({ ...host, gpus: [first, second] })
 
-    expect(label).toBe('2× GPU 91% · 29G/40G')
+    // Every card's load, not just the busiest, over the summed memory.
+    expect(label).toBe('GPU 34% | 91% · 29G/40G')
+    // Each card is its own top-bordered section, so the groups read as blocks.
+    expect(cards.map(card => card.className)).toEqual(
+      cards.map(() => expect.stringContaining('border-t'))
+    )
+    expect(container.querySelectorAll('.border-t').length).toBeGreaterThanOrEqual(3) // two cards + RAM
     expect(cards.map(card => card.textContent)).toEqual([
       'GPU 0 · NVIDIA GeForce RTX 4060 TiGPU utilization34%GPU memory9.0 GB / 16.0 GB',
       'GPU 1 · NVIDIA GeForce RTX 4090GPU utilization91%GPU memory20.0 GB / 24.0 GB'
@@ -149,7 +155,7 @@ describe('system-resources statusbar cards', () => {
     const silent = { index: 1, name: 'NVIDIA GeForce GT 710', util_percent: null, vram_used_bytes: 0, vram_total_bytes: 2 * GIB }
     const { cards, label } = await shown({ ...host, gpus: [first, silent] })
 
-    expect(label).toBe('2× GPU 34% · 9G/18G')
+    expect(label).toBe('GPU 34% | — · 9G/18G')
     expect(cards[1].textContent).toBe('GPU 1 · NVIDIA GeForce GT 710GPU utilization—GPU memory0.0 GB / 2.0 GB')
   })
 
@@ -157,7 +163,7 @@ describe('system-resources statusbar cards', () => {
     const quiet = { index: 1, name: 'B', util_percent: 5, vram_used_bytes: null, vram_total_bytes: 24 * GIB }
     const { label } = await shown({ ...host, gpus: [first, quiet] })
 
-    expect(label).toBe('2× GPU 34% · —/40G')
+    expect(label).toBe('GPU 34% | 5% · —/40G')
   })
 
   it('says the memory is shared only where it is', async () => {

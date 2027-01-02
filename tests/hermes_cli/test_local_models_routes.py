@@ -210,6 +210,10 @@ def test_hardware_plain_facts(client):
     assert data["vram_total_bytes"] >= 0
     # GPU fields are None-able (non-NVIDIA machines) but must exist.
     assert "gpu_name" in data and "gpu_util_percent" in data and "vram_used_bytes" in data
+    # Per-card readouts: only sent on a host with several cards (single-card and
+    # older backends keep the flat fields above); when present, one entry per card.
+    assert isinstance(data["gpus"], list)
+    assert len(data["gpus"]) in (0, *range(2, 1000))  # never a one-card list
 
 
 def test_hardware_on_the_cpu_engine_reads_like_a_machine_without_a_gpu(client, monkeypatch):

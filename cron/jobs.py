@@ -1644,12 +1644,26 @@ def save_jobs(
     jobs: list[dict[str, Any]], *, removed_ids: Optional[Collection[str]] = None,
     replace: bool = False,
 ):
-    """Save all jobs under the lock; see ``_save_jobs_unlocked`` for ``removed_ids``/``replace``."""
+    """Save all jobs under the lock; see ``_save_jobs_unlocked`` for ``removed_ids``/``replace``.
+
+    After saving, close open incidents best-effort for IDs in ``removed_ids`` absent from the saved list.
+    """
     with _jobs_lock():
         if removed_ids:
             from cron.job_definition import retire_paused_drafts
             retire_paused_drafts(_peek_jobs_unlocked(), removed_ids)
         _save_jobs_unlocked(jobs, removed_ids=removed_ids, replace=replace)
+        if removed_ids:
+            # Best-effort: a ledger hiccup must not make a successful removal report failure.
+            # Close only ids actually absent from the saved list (removed_ids also admits deletes
+            # past the shrink-merge guard without proving every id was deleted).
+            saved_ids = {str(j.get("id")) for j in jobs}
+            for gone in {str(i) for i in removed_ids if i} - saved_ids:
+                try:
+                    from cron.incidents import resolve_incidents_for_removed_job
+                    resolve_incidents_for_removed_job(gone)
+                except Exception:
+                    logger.debug("Failed to close incidents for removed job %s", gone, exc_info=True)
 
 
 _MISSING = object()

@@ -17,6 +17,7 @@ import os
 import socket
 import stat
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -123,6 +124,46 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
     reply = _ask_daemon(env, {"meta": "connection_status", "owner": harness_owner(env)}, timeout)
     target = reply.get("target_id") if reply else None
     return target if isinstance(target, str) and target else None
+
+
+def daemon_page_targets(env: dict, timeout: float = 2.0) -> Optional[set[str]]:
+    """Open page target IDs on the browser of the daemon ``env`` names, read over its CDP bridge.
+    ``None`` means the daemon could not be reached or answered unusably — never read that as an
+    empty page list (doing so would treat unreachable tabs as closed and drop them from tracking)."""
+    reply = _ask_daemon(env, {"method": "Target.getTargets", "owner": harness_owner(env)}, timeout)
+    infos = (reply.get("result") or {}).get("targetInfos") if isinstance(reply, dict) else None
+    if not isinstance(infos, list):
+        return None
+    return {t["targetId"] for t in infos
+            if isinstance(t, dict) and t.get("type") == "page" and isinstance(t.get("targetId"), str)}
+
+
+def close_daemon_targets(env: dict, target_ids, *, timeout: float = 5.0) -> Optional[set[str]]:
+    """Close ``target_ids`` on ``env``'s harness daemon via browser-level ``Target.closeTarget``
+    (sent through the daemon's own CDP bridge as ``env``'s ``BH_OWNER``, so owner-guarded daemons
+    authorize the close and routes where Hermes never resolved a ``cdp_url`` — BU_AUTOSPAWN local
+    discovery — still work) and return the IDs confirmed absent from the browser's own target
+    list afterwards. Returns ``None`` when the daemon cannot be reached or its target list cannot
+    be read back, so the caller keeps them tracked for a later pass. Only IDs in ``target_ids``
+    (positively Hermes-created page targets) are ever sent a close."""
+    wanted = {t for t in target_ids if isinstance(t, str) and t}
+    if not wanted:
+        return set()
+    owner = harness_owner(env)
+    live = daemon_page_targets(env, timeout=min(2.0, timeout))
+    if live is None:
+        return None
+    deadline = time.monotonic() + timeout
+    for tid in sorted(wanted & live):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        _ask_daemon(env, {"method": "Target.closeTarget", "owner": owner,
+                          "params": {"targetId": tid}}, min(1.5, remaining))
+    after = daemon_page_targets(env, timeout=min(2.0, max(0.2, deadline - time.monotonic())))
+    if after is None:
+        return None
+    return wanted - after
 
 
 def harness_endpoint(env: dict, timeout: float = 2.0) -> Optional[str]:

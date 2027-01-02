@@ -83,8 +83,13 @@ share one driver process, and each conversation (a chat, a subagent, a cron run)
 drives its own tab there, so on one shared browser (`/browser connect`,
 `browser.cdp_url`) none of them continues on another's page. To continue on the
 same page across conversations, for example in a subagent, pass the same
-`session` name in both. On a browser you connected yourself, each conversation
-leaves its tab open when it ends. When [real-profile
+`session` name in both. On a browser you connected yourself (a CDP override, or
+an already-running local Chromium the harness attaches to), the tabs
+`browser_exec` creates stay open across turns of that conversation, close after
+`browser.inactivity_timeout` seconds idle, and close when the Hermes process
+exits — so a persistent browser no longer accumulates one tab per conversation
+indefinitely. Only target IDs created by `browser_exec` are eligible; pages that
+already existed when Hermes attached are never closed by this cleanup. When [real-profile
 browsing](#real-profile-browsing-use-your-own-logins) is on, the tool also
 exposes a `local` flag (see that section).
 

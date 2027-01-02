@@ -49,6 +49,19 @@ class TestAnthropicTransport:
         assert nr.tool_calls is None or nr.tool_calls == []
         assert nr.finish_reason == "stop"
 
+    @pytest.mark.parametrize("content", [
+        [],
+        [SimpleNamespace(type="text", text='{"title":"partial"}'),
+         SimpleNamespace(type="tool_use", id="tool_1", name="lookup", input={})],
+    ])
+    def test_schema_failure_does_not_deliver_unvalidated_output(self, transport, content):
+        response = SimpleNamespace(content=content, stop_reason="schema_enforcement_failed")
+        assert transport.validate_response(response)
+        result = transport.normalize_response(response)
+        assert result.finish_reason == "schema_enforcement_failed"
+        assert result.content is None
+        assert result.tool_calls is None
+
     def test_normalize_response_refusal_surfaces_stop_details(self, transport):
         """stop_reason=refusal maps to content_filter and carries the message's stop_details (the
         SDK exposes it only as an extra field); a plain end_turn adds no stop_details key."""

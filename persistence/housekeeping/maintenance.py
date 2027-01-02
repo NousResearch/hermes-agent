@@ -483,7 +483,7 @@ class SessionMaintenance(Protocol):
         ...
 
     def export_session(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionExport]:
-        """The session's row and its messages, or None for an unknown id. Messages are the active rows; ``include_compacted`` reads the display projection (compaction-archived turns included, deduplicated); ``include_inactive`` every row in storage order with its flags. Queued usage is flushed before the row is read."""
+        """The session's row and its messages, or None for an unknown id. Messages are the active rows; ``include_compacted`` reads the display projection (compaction-archived turns included, deduplicated); ``include_inactive`` every row in storage order with its flags. Queued usage is flushed on a best-effort basis before reading the row. Reads on an event loop or answering a waiting client use committed totals without waiting for the writer."""
         ...
 
     def export_session_lineage(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionLineageExport]:
@@ -491,7 +491,7 @@ class SessionMaintenance(Protocol):
         ...
 
     def export_all(self, source: Optional[str] = None, include_compacted: bool = False, include_inactive: bool = False) -> tuple[SessionExport, ...]:
-        """Every session (of ``source`` when given) with its messages, ordered by recency, ``started_at`` and id descending, at most 100000. Rows carry ``last_active`` and the stored ``tool_names``; no usage flush."""
+        """Every session (of ``source`` when given) with its messages, ordered by recency, ``started_at`` and id descending, at most 100000. Rows carry ``last_active`` and the stored ``tool_names``. Apply the same best-effort usage flush as ``export_session`` once before reading the session rows."""
         ...
 
     def assert_export_safe(self, session_id: SessionId, max_messages: int) -> int:

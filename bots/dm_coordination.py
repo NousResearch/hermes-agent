@@ -155,8 +155,13 @@ def run_fan_out(spec_path: str) -> int:
             done = subprocess.run(shlex.split(entry["command"]), stdin=subprocess.DEVNULL, capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=FAN_OUT_WAIT_SECONDS,
                                   check=False)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             results[index] = {**base, "status": "pending", "detail": "No outcome within the bound. Do not resend."}
+            said = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else exc.stdout or ""
+            if entry.get("output") == "json" and said.strip():
+                # A live-lane runner reports at its own bound, then waits on. Keep why; this join ends here.
+                state = _outcome("json", 0, said).get("target_state")
+                results[index].update({"target_state": state} if state else {})
             return
         except (OSError, ValueError) as exc:
             results[index] = {**base, "status": "failed", "error": f"Its delivery runner could not start: {exc}"}

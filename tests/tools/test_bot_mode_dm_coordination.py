@@ -58,6 +58,21 @@ def test_fan_out_runner_prints_one_typed_outcome_per_teammate(tmp_path, monkeypa
     assert (out["settled"], out["of"]) == (1, 3) and not spec.exists()
 
 
+def test_fan_out_names_why_a_runner_that_waits_on_has_no_answer_and_promises_no_later_wake(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(coordination, "FAN_OUT_WAIT_SECONDS", 3)
+    spec = tmp_path / "fanout-3.json"
+    child = ("import json, time; print(json.dumps(dict(status='claimed', target_state='waiting_approval', "
+             "reply_will_wake_you=True)), flush=True); time.sleep(30)")
+    spec.write_text(json.dumps([{"command": shlex.join([sys.executable, "-c", child]), "label": "@slow",
+                                 "delivery_id": "slow", "output": "json"}]), encoding="utf-8")
+
+    assert coordination.run_fan_out(str(spec)) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["replies"][0]["target_state"] == "waiting_approval"
+    assert "waiting for its own user to approve" in out["outcome"] and "will NOT wake you" in out["outcome"]
+
+
 def test_notify_only_never_starts_a_waiter_and_marks_the_message(tmp_path, monkeypatch):
     home = _managed_home(tmp_path)
     authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")

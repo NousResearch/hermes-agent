@@ -25,7 +25,7 @@ from gateway.relay.redial_backoff import RedialBackoff
 from gateway.run import GatewayRunner
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.profile_identity import migrate_profile_identity, purge_profile_identity
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tests.tools.test_gateway_skills import _sign_in
 from tests.waiting import async_wait_until
 from tools.connectors.event_inbox import EventInbox, inbox_path
@@ -308,6 +308,11 @@ def test_a_home_of_its_own_under_the_real_one_has_its_own_inbox(tmp_path, monkey
     monkeypatch.setattr("hermes_constants._get_platform_default_hermes_home", lambda: real)
     monkeypatch.setenv("HERMES_HOME", str(real / home))
     assert inbox_path() == real / root / "event_inbox.db"
+    token = set_hermes_home_override(real / "profiles" / "served")  # a turn of a profile this gateway serves
+    try:
+        assert inbox_path() == real / root / "event_inbox.db"
+    finally:
+        reset_hermes_home_override(token)
 
 
 def test_what_was_handed_over_leaves_no_text_in_the_files(tmp_path):

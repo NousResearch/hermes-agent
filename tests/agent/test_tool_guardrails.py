@@ -1,6 +1,9 @@
 """Pure tool-call guardrail primitive tests."""
 
+import contextlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -317,6 +320,35 @@ def test_loop_cap_zero_disables_and_junk_falls_back():
     assert LoopCapConfig.from_mapping({"max_web_searches": 0}).max_web_searches == 0
     assert LoopCapConfig.from_mapping({"max_web_searches": -5}).max_web_searches == LoopCapConfig().max_web_searches
     assert LoopCapConfig.from_mapping({"max_subagents": "nope"}).max_subagents == LoopCapConfig().max_subagents
+
+
+def test_web_search_cap_holds_when_two_workers_read_the_count_together():
+    both_read = threading.Barrier(2)
+
+    class SlowRead(ToolCallGuardrailController):
+        @property
+        def _turn_web_search_count(self):
+            count = self._count
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_read.wait(timeout=0.5)  # unlocked: both workers leave with the same count
+            return count
+
+        @_turn_web_search_count.setter
+        def _turn_web_search_count(self, value):
+            self._count = value
+
+    controller = SlowRead(ToolCallGuardrailConfig(loop_caps=LoopCapConfig(max_web_searches=1)))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        decisions = list(pool.map(lambda q: controller.before_call("web_search", {"query": q}), ["a", "b"]))
+
+    assert [d.allows_execution for d in decisions].count(True) == 1
+
+
+def test_loop_cap_lock_is_stable_across_turn_resets():
+    controller = ToolCallGuardrailController()
+    lock = controller._loop_cap_lock
+    controller.reset_for_turn()
+    assert controller._loop_cap_lock is lock
 
 
 def test_web_search_cap_blocks_after_limit_regardless_of_hard_stop():

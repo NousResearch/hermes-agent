@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import threading
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
@@ -342,6 +343,8 @@ class ToolCallGuardrailController:
 
     def __init__(self, config: ToolCallGuardrailConfig | None = None):
         self.config = config or ToolCallGuardrailConfig()
+        # Keep one mutex across resets so concurrent admissions never synchronize on different locks.
+        self._loop_cap_lock = threading.Lock()
         self.reset_for_turn()
 
     def reset_for_turn(self) -> None:
@@ -377,8 +380,9 @@ class ToolCallGuardrailController:
         self._call_history: deque[tuple[ToolCallSignature, str, bool]] = deque(maxlen=_STALL_GUARD_CYCLE_HISTORY)
         # tool_call_id -> spillover path, so a stub referencing a persisted-output preview can't dangle.
         self._persisted_result_paths: dict[str, str] = {}
-        self._turn_web_search_count = 0
-        self._turn_subagent_count = 0
+        with self._loop_cap_lock:
+            self._turn_web_search_count = 0
+            self._turn_subagent_count = 0
 
     @property
     def halt_decision(self) -> ToolGuardrailDecision | None:
@@ -689,12 +693,14 @@ class ToolCallGuardrailController:
         spec = _LOOP_CAPS.get(tool_name)
         if spec is None:
             return None
-        cap_field, count_attr, code = spec
-        cap, count = getattr(self.config.loop_caps, cap_field), getattr(self, count_attr)
-        increment = 1 if tool_name == "web_search" else (_subagent_spawn_count(args) if cap else 0)
-        if increment and cap and count >= cap:
-            return self._decide("block", code, tool_name, count, signature, cap=cap)
-        setattr(self, count_attr, count + increment)
+        # Concurrent tool workers share this controller: the count check and increment must be atomic.
+        with self._loop_cap_lock:
+            cap_field, count_attr, code = spec
+            cap, count = getattr(self.config.loop_caps, cap_field), getattr(self, count_attr)
+            increment = 1 if tool_name == "web_search" else (_subagent_spawn_count(args) if cap else 0)
+            if increment and cap and count >= cap:
+                return self._decide("block", code, tool_name, count, signature, cap=cap)
+            setattr(self, count_attr, count + increment)
         return None
 
 

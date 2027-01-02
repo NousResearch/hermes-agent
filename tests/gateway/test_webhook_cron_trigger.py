@@ -14,10 +14,13 @@ Covers:
 - Startup validation rejects routes that set both ``cron_job`` and
   ``deliver_only``
 - ``execute_job_for_event`` resolves refs and fails cleanly on unknowns
+- A burst of fires finishes, and leaves asyncio's default pool free while it runs (#145315)
 """
 
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
@@ -26,6 +29,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.webhook import WebhookAdapter, _INSECURE_NO_AUTH
+from tests.waiting import async_wait_until
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -139,6 +143,85 @@ class TestCronJobTrigger:
                 await _drain_background_tasks(adapter)
         assert seen and seen[0][0] == (home / "profiles" / "sec").resolve()
         assert "hello 1" in seen[0][1]
+
+# ===================================================================
+# A burst of fires against asyncio's default pool (#145315)
+# ===================================================================
+
+@pytest.mark.asyncio
+async def test_burst_of_fires_finishes_and_leaves_the_default_pool_free(tmp_path, monkeypatch):
+    """Each fire waits for its job's owner, which commits, runs and settles the job through worker
+    threads. With as many fires as the default pool has threads, none could go on and every other
+    ``asyncio.to_thread`` user (an ordinary chat) waited with them. Real runner, owner and store."""
+    from cron import jobs, scheduler
+    from cron.scheduler_authority import run_canonical_job
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session_authority import initialize_session_authority
+
+    pool_size = 2
+    burst = pool_size + 1
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(pool_size))
+    running, release = [], threading.Event()
+
+    def _run_job(job, *, extra_prompt, execution_id, cancel_event):
+        running.append(job["id"])
+        release.wait(30)
+        return True, "doc", f"answer {job['id']}", None
+
+    def _fire(job_ref, extra_prompt=None):
+        ok, _doc, answer, error = run_canonical_job({"id": job_ref}, execution_id=f"fire-{job_ref}")
+        return {"claimed": True, "success": ok, "error": error, "answer": answer}
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(run, "_load_gateway_config", lambda *a: {"model": {}, "platform_toolsets": {"cli": []}})
+    monkeypatch.setattr(jobs, "get_job", lambda jid: {"id": jid, "prompt": "report", "model": "m", "name": jid})
+    monkeypatch.setattr(scheduler, "run_job", _run_job)
+    monkeypatch.setattr("tools.cronjob_tools.execute_job_for_event", _fire)
+    runner = run.GatewayRunner(GatewayConfig(multiplex_profiles=False, sessions_dir=tmp_path / "sessions"))
+    await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id="owner")
+    adapter = _make_adapter({})
+    fires = [asyncio.create_task(adapter._fire_cron_job(f"job{i}", "event", "ev", None)) for i in range(burst)]
+    try:
+        await async_wait_until(lambda: len(running) == burst, timeout=20, what="every job of the burst running")
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "chat"), 10) == "chat"
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*fires), 30)
+    finally:
+        release.set()
+    await asyncio.to_thread(runner.session_store.close_all_db_handles)
+    assert [r["answer"] for r in results] == [f"answer job{i}" for i in range(burst)]
+
+def test_closing_loop_lets_a_cut_off_fire_finish_its_bookkeeping(monkeypatch):
+    """The process hard-exits once ``asyncio.run`` returns. A fire cut off there still pauses its job
+    and records why; killed between the two, the job stayed paused after the restart. A disconnecting
+    adapter, whose loop goes on, does not wait for the fire."""
+    waiting, disconnected, booked = threading.Event(), [], []
+
+    async def _gateway():
+        loop = asyncio.get_running_loop()
+
+        def _fire(job_ref, extra_prompt=None):
+            step = asyncio.run_coroutine_threadsafe(asyncio.Event().wait(), loop)
+            waiting.set()
+            try:
+                step.result(30)
+            except BaseException:
+                threading.Event().wait(0.5)  # health: allow HX013 -- the bookkeeping writes the exit must wait for
+                booked.append(job_ref)
+                raise
+
+        monkeypatch.setattr("tools.cronjob_tools.execute_job_for_event", _fire)
+        adapter = _make_adapter({})
+        task = asyncio.create_task(adapter._fire_cron_job("job", "event", "ev", None))
+        await async_wait_until(waiting.is_set, what="the fire waiting on the loop")
+        task.cancel()
+        await asyncio.wait([task], timeout=10)
+        disconnected.append((task.cancelled(), list(booked)))
+
+    asyncio.run(_gateway())
+    assert disconnected == [(True, [])]
+    assert booked == ["job"]
 
 # ===================================================================
 # Startup validation

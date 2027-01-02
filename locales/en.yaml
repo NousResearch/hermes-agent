@@ -132,6 +132,7 @@ gateway:
     user_label:            "User: {user} (from {platform})"
     reason_label:          "Reason: {reason}"
     reply_hint:            "Reply /approve to approve | /deny to reject"
+    selector_hint:        "Request ID: {request_id} — if several delegated approvals are waiting, reply {prefix}approve <id-prefix> (or {prefix}deny <id-prefix>)."
     redirected:            "[approval-delegation] Redirected approval to admin {platform}:{chat_id}"
     admin_approved:        "✅ Admin approved. Executing..."
     admin_denied:          "❌ Administrator denied the operation."

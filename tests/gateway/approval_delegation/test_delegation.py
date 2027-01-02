@@ -125,6 +125,51 @@ class TestDelegationConfig:
             assert admins[0]["platform"] == "feishu"
             assert admins[1]["platform"] == "weixin"
 
+    def test_config_cache_is_scoped_to_profile_config_path(self):
+        """Multiplexed gateways: two profiles' policies must not overwrite each other."""
+        import gateway.approval_delegation as mod
+        mod._delegation_config = None
+        path = {"v": "/profiles/a/config.yaml"}
+        cfg_a = {"approvals": {"delegation": {"enabled": True, "admins": [
+            {"platform": "telegram", "user_id": "admin-a"}]}}}
+        cfg_b = {"approvals": {"delegation": {"enabled": True, "admins": [
+            {"platform": "slack", "user_id": "admin-b"}]}}}
+        configs = {path["v"]: cfg_a, "/profiles/b/config.yaml": cfg_b}
+        with patch("hermes_cli.config.load_config", side_effect=lambda: configs[path["v"]]), \
+             patch("hermes_cli.config.get_config_path", side_effect=lambda: path["v"]):
+            from gateway.approval_delegation import get_admins
+            assert [a["user_id"] for a in get_admins()] == ["admin-a"]
+            path["v"] = "/profiles/b/config.yaml"
+            assert [a["user_id"] for a in get_admins()] == ["admin-b"]
+            path["v"] = "/profiles/a/config.yaml"
+            assert [a["user_id"] for a in get_admins()] == ["admin-a"]
+        mod._delegation_config = None
+
+    def test_delivery_adapter_is_resolved_per_profile_and_relay(self):
+        from types import SimpleNamespace
+        from gateway.config import Platform
+        from gateway.approval_delegation import delivery_adapter_for_platform
+        primary_bot, secondary_bot, relay = object(), object(), object()
+
+        class Runner:
+            adapters = {Platform.TELEGRAM: primary_bot}
+
+            def _adapters_for_profile(self, profile):
+                return {Platform.TELEGRAM: secondary_bot} if profile == "secondary" else self.adapters
+
+            def _fronting_relay(self, platform, profile):
+                return relay if profile == "relayed" and platform is Platform.SLACK else None
+
+        r = Runner()
+        assert delivery_adapter_for_platform(r, Platform.TELEGRAM, None) is primary_bot
+        assert delivery_adapter_for_platform(r, Platform.TELEGRAM, "secondary") is secondary_bot
+        assert delivery_adapter_for_platform(r, Platform.SLACK, "relayed") is relay
+        # A profile without that platform (and no Relay fronting it) fails closed —
+        # it must never borrow the primary profile's bot.
+        assert delivery_adapter_for_platform(r, Platform.SLACK, "secondary") is None
+        bare = SimpleNamespace(adapters={Platform.TELEGRAM: primary_bot})
+        assert delivery_adapter_for_platform(bare, Platform.TELEGRAM, "any") is primary_bot
+
 
 # ── Delegation state tests ──────────────────────────────────────────────
 
@@ -801,6 +846,35 @@ class TestDelegatedTypedResolution:
         assert e1.result == "deny" and e2.result == "deny"
         assert e1.reason == "too risky" and e2.reason == "too risky"
 
+    def test_request_id_prefix_selects_the_newer_same_session_request(self, tmp_path, monkeypatch):
+        """Two delegated requests in ONE session: naming the newer id resolves it, not the oldest."""
+        import gateway.approval_delegation as ad
+        self._isolated_home(tmp_path, monkeypatch)
+        old, new = self._queue("sk_u", "rid-old-111", "rid-new-222")
+        with patch("hermes_cli.config.load_config", return_value=self.CFG):
+            for rid in ("rid-old-111", "rid-new-222"):
+                ad.register_delegation(admin_platform="telegram", admin_chat_id=self.ADMIN_CHAT,
+                                       session_key="sk_u", user_platform="telegram",
+                                       user_chat_id="u_chat", request_id=rid)
+            res = self._answer(self._runner(), "/approve rid-new")
+        assert res
+        assert new.result == "once" and new.event.is_set()
+        assert old.result is None and not old.event.is_set()
+
+    def test_typed_approve_refuses_deny_only_text_prompt(self, tmp_path, monkeypatch):
+        """A Deny-only delegated prompt keeps the shared text contract: nothing is approved."""
+        import gateway.approval_delegation as ad
+        self._isolated_home(tmp_path, monkeypatch)
+        e1, = self._queue("sk_u", "r1")
+        e1.text_deny_only = True
+        with patch("hermes_cli.config.load_config", return_value=self.CFG):
+            ad.register_delegation(admin_platform="telegram", admin_chat_id=self.ADMIN_CHAT,
+                                   session_key="sk_u", user_platform="telegram",
+                                   user_chat_id="u_chat", request_id="r1")
+            res = self._answer(self._runner(), "/approve")
+        assert res and "deny" in res.lower()
+        assert e1.result is None and not e1.event.is_set()
+
     def test_settle_releases_entry_and_timeout_schedules_admin_notice(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock
         import gateway.approval_delegation as ad
@@ -870,3 +944,66 @@ class TestDelegatedTypedResolution:
                                 choice="approve") is None
         assert approval_refusal("sk_a", "random_user", extra=extra, request_id="r1",
                                 choice="approve") is not None
+
+class TestDelegatedTextPrompt:
+    """The delegation text fallback reuses the shared renderer and names a selector."""
+
+    CFG = {"approvals": {"delegation": {"enabled": True, "admins": [
+        {"platform": "telegram", "user_id": "admin1", "chat_id": "admin-chat"}]}}}
+
+    def test_admin_text_prompt_uses_shared_renderer_prefix_and_request_id(self, tmp_path, monkeypatch):
+        import asyncio
+        from types import SimpleNamespace
+        from gateway.config import Platform
+        from gateway.run_turn_runner import TurnRunner
+        import gateway.approval_delegation as ad
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "runtime"))
+        from agent import i18n
+        i18n.reset_language_cache()
+        ad._delegation_config = None
+        ad._delegation_map.clear()
+        sent = []
+
+        class AdminAdapter:
+            typed_command_prefix = "!"
+
+            def pause_typing_for_chat(self, chat_id):
+                pass
+
+            async def send(self, chat_id, text, **kwargs):
+                sent.append((chat_id, text, kwargs))
+                return SimpleNamespace(success=True, message_id="m-admin")
+
+        class UserAdapter:
+            def pause_typing_for_chat(self, chat_id):
+                pass
+
+            async def send(self, chat_id, text, **kwargs):
+                return SimpleNamespace(success=True)
+
+        admin_adapter = AdminAdapter()
+
+        async def exercise():
+            ctx = SimpleNamespace(
+                _status_adapter=UserAdapter(), _status_chat_id="user-chat",
+                _status_thread_metadata=None, session_key="agent:main:telegram:dm:u1",
+                source=SimpleNamespace(platform=Platform.TELEGRAM, user_id="u1", user_name="U1",
+                                       chat_id="user-chat", profile=None),
+                _loop_for_step=asyncio.get_running_loop(), stream_consumer_holder=[None])
+            runner = SimpleNamespace(adapters={Platform.TELEGRAM: admin_adapter})
+            with patch("hermes_cli.config.load_config", return_value=self.CFG):
+                await asyncio.to_thread(
+                    TurnRunner(runner, ctx)._approval_notify_sync,
+                    {"command": "rm -rf /tmp/x", "description": "danger",
+                     "request_id": "req-del-1234"})
+
+        asyncio.run(exercise())
+        assert len(sent) == 1
+        chat_id, text, kwargs = sent[0]
+        assert chat_id == "admin-chat"
+        assert "!approve" in text          # the destination adapter's typed command prefix
+        assert "req-del-1234" in text      # the selector for several waiting delegations
+        assert kwargs.get("metadata", {}).get("is_approval_prompt") is True
+        ad._delegation_config = None
+        ad._delegation_map.clear()

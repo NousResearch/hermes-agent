@@ -44,23 +44,42 @@ logger = logging.getLogger(__name__)
 
 # ── Config ──────────────────────────────────────────────────────────────
 
-_delegation_config: Optional[dict] = None
+_delegation_config: Optional[dict[str, dict]] = None
 _delegation_config_lock = threading.Lock()
 
 
+def _delegation_config_key() -> str:
+    """Scope key of the config that owns this delegation policy.
+
+    A multiplexed gateway serves several profiles from one process; each profile has
+    its own ``HERMES_HOME``/``config.yaml`` (the turn runs under a context-local
+    override), so a process-wide cached policy would hand one profile another
+    profile's admins — or the primary's 'disabled'.  Key the cache by the resolved
+    config path instead.
+    """
+    try:
+        from hermes_cli.config import get_config_path
+        return str(get_config_path())
+    except Exception:
+        return ""
+
+
 def get_delegation_config() -> dict:
-    """Load ``approvals.delegation`` from config.yaml (lazy, thread-safe).
+    """Load ``approvals.delegation`` from this profile's config.yaml (lazy, thread-safe).
 
     Returns a dict with ``enabled`` (bool) and ``admins`` (list of dicts
     with ``platform``, ``user_id``, and optional ``chat_id``).
     """
     global _delegation_config
-    if _delegation_config is not None:
-        return _delegation_config
+    cache_key = _delegation_config_key()
+    cache = _delegation_config
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
 
     with _delegation_config_lock:
-        if _delegation_config is not None:
-            return _delegation_config
+        cache = _delegation_config
+        if cache is not None and cache_key in cache:
+            return cache[cache_key]
 
         cfg: dict = {"enabled": False, "admins": []}
         try:
@@ -106,7 +125,9 @@ def get_delegation_config() -> dict:
         except Exception as e:
             logger.warning("[approval-delegation] Failed to load config: %s", e)
 
-        _delegation_config = cfg
+        if _delegation_config is None:
+            _delegation_config = {}
+        _delegation_config[cache_key] = cfg
         if cfg["enabled"]:
             if cfg["admins"]:
                 logger.info(
@@ -149,6 +170,47 @@ def is_admin_user(platform: str, user_id: str) -> bool:
         a["platform"] == plat and a["user_id"] == uid
         for a in get_admins()
     )
+
+
+def delivery_adapter_for_platform(runner: Any, platform: Any, profile: Optional[str] = None) -> Any:
+    """The adapter *profile* delivers *platform* through (native first, else a fronting Relay).
+
+    A multiplexed gateway keeps one adapter map per profile and can front a platform
+    through a Relay registered under ``Platform.RELAY``.  ``runner.adapters[platform]``
+    names the primary bot only — the wrong bot (or None) for a secondary profile — so
+    resolve through the profile-aware lookup, never the flat map, when it exists.
+    Runners without the lookup (bare test doubles) fall back to the flat map.
+    """
+    lookup = getattr(runner, "_adapters_for_profile", None)
+    if not callable(lookup):
+        adapters = getattr(runner, "adapters", None)
+        return adapters.get(platform) if isinstance(adapters, dict) else None
+    try:
+        adapter = (lookup(profile) or {}).get(platform)
+    except Exception:
+        adapter = None
+    if adapter is None:
+        fronting = getattr(runner, "_fronting_relay", None)
+        if callable(fronting):
+            adapter = fronting(platform, profile)
+    return adapter
+
+
+def source_profile(source: Any) -> Optional[str]:
+    """The profile that owns *source*'s turn: live routing identity first, else ``source.profile``.
+
+    Multiplexed turns carry a context-local HERMES_HOME override for this profile, so the
+    delegation policy loaded during the turn and the bot that delivers its prompts must
+    both be resolved against it rather than the process-wide primary.
+    """
+    try:
+        from gateway.session_identity import identity_of
+        ident = identity_of(source)
+        if ident is not None and getattr(ident, "runtime_profile", None):
+            return ident.runtime_profile
+    except Exception:
+        pass
+    return getattr(source, "profile", None)
 
 
 # ── Delegation state ────────────────────────────────────────────────────

@@ -1707,6 +1707,7 @@ class GatewaySlashCommandsMixin(
         from gateway.approval_delegation import (
             is_admin_user, pending_delegations_for_admin,
             release_delegation_request, resolve_delegation,
+            delivery_adapter_for_platform, source_profile,
         )
         source = event.source
         _src_plat = source.platform.value if hasattr(source.platform, "value") else str(source.platform)
@@ -1772,13 +1773,22 @@ class GatewaySlashCommandsMixin(
         selector = extra[0] if extra else ""
         selected = None
         selector_matched = False
+        selected_ids: Optional[list[str]] = None
         if selector:
-            matches = [c for c in candidates
-                       if c[0].startswith(selector)
-                       or any(rid.startswith(selector) for rid in c[2])]
-            if len(matches) == 1:
-                selected, selector_matched = matches[0], True
-            elif len(matches) > 1:
+            # A request-id prefix is more specific than a session prefix: keep the
+            # matched request, not just its session — resolving pending_ids[:1]
+            # would settle the OLDEST request instead of the one the admin named.
+            rid_hits = [(c, rid) for c in candidates for rid in c[2] if rid.startswith(selector)]
+            session_hits = [c for c in candidates if c[0].startswith(selector)]
+            if len(rid_hits) == 1:
+                selected, selector_matched = rid_hits[0][0], True
+                selected_ids = [rid_hits[0][1]]
+            elif len(rid_hits) > 1:
+                return _reply("gateway.approval_delegation.ambiguous",
+                              "Multiple delegated approvals are pending — tap a button card, or add an id prefix.")
+            elif len(session_hits) == 1:
+                selected, selector_matched = session_hits[0], True
+            elif len(session_hits) > 1:
                 return _reply("gateway.approval_delegation.ambiguous",
                               "Multiple delegated approvals are pending — tap a button card, or add an id prefix.")
         if selected is None:
@@ -1796,15 +1806,34 @@ class GatewaySlashCommandsMixin(
         if choice == "deny":
             reason = (" ".join(extra[1:] if selector_matched else extra))[:280].strip()
 
-        from approval.gate import resolve_gateway_approval
+        from approval.gate import approve_gateway_text_requests, resolve_gateway_approval
 
-        # Resolve ONLY bound ids (oldest first, like the in-session handler) —
-        # never FIFO over the session's queue.
-        target_ids = pending_ids if resolve_all else pending_ids[:1]
-        count = sum(
-            resolve_gateway_approval(target_sk, choice, reason=reason or None, request_id=rid)
-            for rid in target_ids
-        )
+        # Resolve ONLY the selected bound ids — an id prefix settles that request;
+        # without one, oldest first like the in-session handler, never FIFO over
+        # the whole session queue.
+        if selected_ids is not None:
+            target_ids = selected_ids
+        else:
+            target_ids = pending_ids if resolve_all else pending_ids[:1]
+        if choice == "deny":
+            # Denial is always allowed (there is no Deny-only contract for denials).
+            count = sum(
+                resolve_gateway_approval(target_sk, choice, reason=reason or None, request_id=rid)
+                for rid in target_ids
+            )
+        else:
+            # Same shared contract as the in-session /approve: refuse the whole
+            # selection if a Deny-only text prompt is included, and use the tier
+            # each request was actually granted (a request that offered less than
+            # asked settles at its own widest tier — never report a wider grant).
+            settled = approve_gateway_text_requests(target_sk, choice, target_ids)
+            if settled is None:
+                notice = _reply("gateway.exec_approval.text_prompt_deny_only",
+                                "The full approval prompt is too long for this platform, so only Deny is offered. Review it in the CLI or Desktop app.")
+                return f"⛔ (0/{len(target_ids)}) — {notice}" if len(target_ids) > 1 else notice
+            count = len(settled)
+            if count:
+                choice = next((c for c in ("always", "session", "once") if c in settled), choice)
         for rid in target_ids:
             release_delegation_request(_src_plat, _src_chat_id, target_sk, rid)
 
@@ -1824,7 +1853,7 @@ class GatewaySlashCommandsMixin(
                 _user_plat_enum = _Plat(user_platform)
             except (ValueError, KeyError):
                 pass
-            _user_adapter = self.adapters.get(_user_plat_enum) if _user_plat_enum else None
+            _user_adapter = delivery_adapter_for_platform(self, _user_plat_enum, source_profile(source)) if _user_plat_enum else None
             if _user_adapter:
                 try:
                     from agent.async_utils import safe_schedule_threadsafe

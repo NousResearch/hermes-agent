@@ -129,6 +129,7 @@ gateway:
     user_label:            "用户：{user}（来自 {platform}）"
     reason_label:          "原因：{reason}"
     reply_hint:            "回复 /approve 批准 | /deny 拒绝"
+    selector_hint:        "请求 ID：{request_id} — 若有多条委派审批在等待，请回复 {prefix}approve <id 前缀>（或 {prefix}deny <id 前缀>）。"
     redirected:            "[审批委托] 已将审批转发至管理员 {platform}:{chat_id}"
     admin_approved:        "✅ 管理员已批准。正在执行…"
     admin_denied:          "❌ 管理员已拒绝该操作。"

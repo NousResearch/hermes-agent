@@ -1041,7 +1041,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         try:
             from gateway.approval_delegation import (
                 is_delegation_enabled, is_admin_user, get_admins,
-                register_delegation,
+                register_delegation, delivery_adapter_for_platform, source_profile,
             )
             if is_delegation_enabled():
                 _approval_session_key = ctx.session_key or ""
@@ -1051,6 +1051,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 if not is_admin_user(_src_plat, _src_uid):
                     from gateway.config import Platform as _Plat
                     _user_name = ctx.source.user_name or ctx.source.user_id or "unknown"
+                    # The admin's bot is the one THIS profile delivers through (native
+                    # adapter, else a Relay fronting it) — never the primary bot for a
+                    # secondary profile on a multiplexed gateway.
+                    _deleg_profile = source_profile(ctx.source)
 
                     # Try each admin until one succeeds
                     for _admin in get_admins():
@@ -1060,7 +1064,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         except (ValueError, KeyError):
                             continue
 
-                        _admin_adapter = self._runner.adapters.get(_admin_plat_enum)
+                        _admin_adapter = delivery_adapter_for_platform(
+                            self._runner, _admin_plat_enum, _deleg_profile)
                         if not _admin_adapter:
                             continue
 
@@ -1079,19 +1084,23 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         if (getattr(type(_admin_adapter), "send_exec_approval", None) is not None
                                 and self._adapter_has_admin_identity_gate(_admin_adapter)):
                             try:
+                                _deleg_desc = f"[Delegation] {_user_name} ({_src_plat}): {desc}"
                                 _admin_fut = self._schedule(
-                                    _admin_adapter.send_exec_approval(
+                                    with_approval_kind(kind, _admin_adapter.send_exec_approval(
                                         chat_id=_admin_chat_id,
                                         command=cmd,
                                         session_key=_approval_session_key,
-                                        description=f"[Delegation] {_user_name} ({_src_plat}): {desc} | {cmd[:50]}",
+                                        description=card_reason_with_why(
+                                            _admin_adapter, cmd, _deleg_desc, why,
+                                            flags["smart_denied"], audience),
                                         # Pin the card to the exact request it answers, as the
                                         # in-session path does; without it the admin's click falls
                                         # back to FIFO resolution within the session.
                                         request_id=approval_data.get("request_id"),
                                         admin_user_id=_admin.get("user_id"),
+                                        **({"audience": audience} if audience else {}),
                                         **flags,
-                                    ),
+                                    )),
                                     "Delegation button-approval send error",
                                 )
                                 _admin_outcome = _approval_send_outcome(_admin_fut, timeout=15)
@@ -1121,18 +1130,31 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                 logger.debug("[approval-delegation] Button send failed, falling back to text: %s", _btn_err)
 
                         if not _sent and not _declined:
-                            # Fallback: plain text approval prompt
-                            # Build i18n message for admin
+                            # Fallback: plain text approval prompt through the SAME
+                            # shared renderer the in-session path uses (destination
+                            # adapter's typed prefix, budget/cut rules and Deny-only
+                            # marking), plus the request id the delegated typed
+                            # handler accepts as a selector when several wait.
+                            _admin_msg = ""
                             try:
-                                from agent.i18n import t as _t
-                                _admin_msg = (
-                                    f"{_t('gateway.approval_delegation.header')}\n"
-                                    f"{_t('gateway.approval_delegation.user_label', user=_user_name, platform=_src_plat)}\n"
-                                    f"{_t('gateway.approval_delegation.reason_label', reason=desc)}\n"
-                                    f"```\n{cmd}\n```\n"
-                                    f"{_t('gateway.approval_delegation.reply_hint')}"
-                                )
-                            except Exception:
+                                _admin_prefix = getattr(_admin_adapter, "typed_command_prefix", "/")
+                                _deleg_desc = f"[Delegation] {_user_name} ({_src_plat}): {desc}"
+                                with approval_kind_scope(kind):
+                                    _admin_msg = approval_text_prompt(
+                                        _admin_adapter, _admin_chat_id, _approval_session_key,
+                                        approval_data.get("request_id"), cmd, _deleg_desc,
+                                        _admin_prefix, why, audience=audience, **flags)
+                                _rid = str(approval_data.get("request_id") or "")
+                                if _rid:
+                                    from agent.i18n import t as _t
+                                    _hint = _t("gateway.approval_delegation.selector_hint",
+                                               request_id=_rid, prefix=_admin_prefix)
+                                    if _hint and not _hint.startswith("gateway."):
+                                        _admin_msg = f"{_admin_msg}\n{_hint}"
+                            except Exception as _render_err:
+                                logger.debug(
+                                    "[approval-delegation] shared text renderer failed: %s", _render_err)
+                            if not _admin_msg:
                                 _admin_msg = (
                                     f"🔐 Approval Delegation — Dangerous command requires admin approval\n"
                                     f"User: {_user_name} (from {_src_plat})\n"
@@ -1145,6 +1167,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                     _admin_adapter.send(
                                         _admin_chat_id,
                                         _admin_msg,
+                                        metadata=_interim_metadata({"is_approval_prompt": True}),
                                     ),
                                     "Delegation text-send error",
                                 )

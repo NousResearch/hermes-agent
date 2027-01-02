@@ -211,59 +211,35 @@ describe('WakeAudioHandoff first-utterance continuity', () => {
     expect(handoff.offer()).toBeNull()
   })
 
-  it('bounds the continuation and flags truncation instead of growing without limit', () => {
-    const handoff = new WakeAudioHandoff({
-      offerTtlMs: 1,
-      retentionSamples: 10,
-      utteranceCapMs: 1
-    })
-    // Cap = (offer TTL + utterance ceiling) = 2 ms at 16 kHz = 32 samples.
-    // Synchronous test body: the TTL timer cannot fire before begin().
+  it('bounds an unconsumed offer in audio time, even when the TTL timer never fires', () => {
+    // A hidden window throttles timers: 1 ms of TTL is 16 samples at 16 kHz.
+    const onRelease = vi.fn()
+    const handoff = new WakeAudioHandoff({ offerTtlMs: 1, onRelease, retentionSamples: 10 })
+    const lease = handoff.offer()!
 
-    const lease = handoff.offer()
+    handoff.write(seq(0, 16))
+    expect(lease.state).toBe('offered')
 
-    handoff.write(seq(0, 30))
-    handoff.write(seq(30, 30)) // over the cap: dropped, flagged
-
-    expect(lease!.truncated).toBe(true)
-
-    const snapshot = lease!.begin()
-
-    expect(snapshot).toHaveLength(30)
+    handoff.write(seq(16, 1))
+    expect(lease.state).toBe('cancelled')
+    expect(onRelease).toHaveBeenCalledOnce()
+    expect(lease.begin()).toBeNull()
   })
 
-  it('enforces the hard ceiling on the active take and clips delivery after begin()', () => {
-    const handoff = new WakeAudioHandoff({
-      offerTtlMs: 5,
-      retentionSamples: 8,
-      utteranceCapMs: 5,
-      now: () => 0
-    })
-    // Active first-utterance ceiling = 5 ms at 16 kHz = 80 samples.
-    handoff.write(seq(0, 8))
-
+  it('sets no limit of its own once begun: every later sample is delivered', () => {
+    const handoff = new WakeAudioHandoff({ offerTtlMs: 5, retentionSamples: 8, now: () => 0 })
     const lease = handoff.offer()!
-    const snapshot = lease.begin()!
+    let heard = 0
 
-    expect(snapshot).toHaveLength(8)
-    expect(lease.truncated).toBe(false)
+    lease.begin()
+    lease.onSamples(chunk => (heard += chunk.length))
 
-    const heard: Int16Array[] = []
-    lease.onSamples(chunk => heard.push(chunk))
+    // 90 s in 100 ms chunks, past the 60 s ceiling this used to have.
+    for (let i = 0; i < 900; i++) {
+      handoff.write(new Int16Array(WAKE_SAMPLE_RATE / 10))
+    }
 
-    handoff.write(seq(0, 50))
-    expect(lease.truncated).toBe(false)
-
-    handoff.write(seq(50, 50)) // 30 of 50 fit; the excess clips and flags
-    expect(lease.truncated).toBe(true)
-
-    handoff.write(seq(100, 10)) // past the ceiling: dropped
-    lease.finish()
-
-    const live = concat(heard)
-
-    expect(live).toHaveLength(80)
-    expect(Array.from(live)).toEqual([...Array(80).keys()])
+    expect(heard).toBe(WAKE_SAMPLE_RATE * 90)
   })
 })
 

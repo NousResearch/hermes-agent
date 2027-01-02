@@ -55,9 +55,6 @@ export interface MicRecording {
   /** The level meter failed during this take, so `heardSpeech` is unknown
    *  rather than false. */
   meterFailed?: boolean
-  /** The hard ceiling cut this take short — samples were dropped, so the
-   *  clip must be cancelled and retried, never submitted as complete. */
-  truncated?: boolean
   /** Epoch ms the level meter first heard speech; absent when it never did
    *  (or the meter failed first). */
   speechStartedAt?: number
@@ -792,7 +789,6 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         const totalSamples = leaseAudioSamplesRef.current
         const heardSpeech = heardSpeechRef.current
         const speechStartedAt = speechStartedAtRef.current
-        const truncated = leased.take.truncated
 
         // Terminal, exactly-once release of the handoff's capture chain.
         leased.take.finish()
@@ -821,8 +817,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
           // The level is computed directly from PCM — there is no meter to
           // fail, so `heardSpeech` is known rather than blind.
           meterFailed: false,
-          speechStartedAt,
-          truncated
+          speechStartedAt
         })
 
         return

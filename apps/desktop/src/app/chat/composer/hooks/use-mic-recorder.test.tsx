@@ -688,7 +688,6 @@ describe('useMicRecorder leased first-utterance take', () => {
 
     expect(recording).not.toBeNull()
     expect(recording?.meterFailed).toBe(false)
-    expect(recording?.truncated).toBeFalsy()
     expect(recording?.durationMs).toBeCloseTo((16 / 16_000) * 1000)
 
     const wav = await decodeWav(recording!.audio)
@@ -722,7 +721,6 @@ describe('useMicRecorder leased first-utterance take', () => {
       })
     })
 
-    expect(lease.truncated).toBe(false)
     expect(result.current.recording).toBe(true)
     await flush()
 
@@ -732,7 +730,6 @@ describe('useMicRecorder leased first-utterance take', () => {
 
     // The sound is in the WAV, but it was not heard as the user's speech.
     expect(recording?.heardSpeech).toBe(false)
-    expect(recording?.truncated).toBe(false)
   })
 
   it('keeps the wake phrase audio but does not let it end the take as speech', async () => {
@@ -798,7 +795,6 @@ describe('useMicRecorder leased first-utterance take', () => {
     await flush()
 
     expect(onSilence).not.toHaveBeenCalled()
-    expect(lease.truncated).toBe(false)
 
     // The question arrives and is heard as the user's speech.
     act(() => {
@@ -811,28 +807,6 @@ describe('useMicRecorder leased first-utterance take', () => {
     const recording = await stopTake(result.current.handle)
 
     expect(recording?.heardSpeech).toBe(true)
-  })
-
-  it('flags a take clipped by the hard ceiling as truncated — retry, never submit', async () => {
-    // capSamples = (5 + 5) ms at 16 kHz = 160 samples.
-    const handoff = new WakeAudioHandoff({ offerTtlMs: 5, retentionSamples: 8, utteranceCapMs: 5, now: () => 0 })
-    handoff.write(ramp(1, 8))
-    const lease = handoff.offer()!
-    // UI startup hangs: speech accumulates past the ceiling before begin().
-    handoff.write(ramp(1, 200))
-
-    expect(lease.truncated).toBe(true)
-
-    const { result } = renderHook(() => useMicRecorder(copy))
-
-    await act(async () => {
-      await result.current.handle.start({ captureLease: lease })
-    })
-
-    const recording = await stopTake(result.current.handle)
-
-    // The clip is INCOMPLETE — the caller must cancel/retry visibly.
-    expect(recording?.truncated).toBe(true)
   })
 
   it('falls back to an ordinary stream acquisition when the lease is already terminal', async () => {
@@ -913,25 +887,36 @@ describe('useMicRecorder leased first-utterance take', () => {
     expect(recording?.heardSpeech).toBe(true)
   })
 
-  it('returns a truncated take when the active handoff ceiling clips live audio', async () => {
-    const handoff = new WakeAudioHandoff({ offerTtlMs: 5, retentionSamples: 8, utteranceCapMs: 5, now: () => 0 })
-    handoff.write(ramp(1, 8))
+  it('hears the silence that ends a first request longer than a minute', async () => {
+    // The hand-over had a 60 s ceiling of its own: past it no sample reached the
+    // recorder, so the quiet after a long request was never heard and the take ran
+    // on to the turn cap.
+    const handoff = new WakeAudioHandoff({ now: () => 0 })
     const lease = handoff.offer()!
+    const onSilence = vi.fn()
     const { result } = renderHook(() => useMicRecorder(copy))
 
     await act(async () => {
-      await result.current.handle.start({ captureLease: lease })
+      await result.current.handle.start({ captureLease: lease, onSilence, silenceLevel: 0.075, silenceMs: 1_250 })
     })
 
-    act(() => {
-      handoff.write(ramp(9, 200))
-    })
+    const write = (seconds: number, level: number) => {
+      for (let i = 0; i < seconds * 10; i++) {
+        handoff.write(new Int16Array(WAKE_SAMPLE_RATE / 10).fill(level))
+      }
+    }
+
+    act(() => write(70, 5_000))
+    await flush()
+    expect(onSilence).not.toHaveBeenCalled()
+
+    act(() => write(2, 0))
+    await flush()
+    expect(onSilence).toHaveBeenCalledOnce()
 
     const recording = await stopTake(result.current.handle)
 
-    expect(lease.truncated).toBe(true)
-    expect(recording?.truncated).toBe(true)
-    // 8-sample prefix + 80-sample active ceiling (5 ms at 16 kHz).
-    expect(recording?.durationMs).toBeCloseTo((88 / 16_000) * 1000)
+    expect(recording?.heardSpeech).toBe(true)
+    expect(recording?.durationMs).toBe(72_000)
   })
 })

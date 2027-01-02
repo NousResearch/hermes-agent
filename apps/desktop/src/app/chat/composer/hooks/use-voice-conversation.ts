@@ -52,7 +52,7 @@ import {
   useSpokenReply
 } from './voice-conversation-speech'
 import { type CallPhase, type ConversationStatus, spokenParts, useShownStatus } from './voice-conversation-status'
-import { abandonedLeaseTake, isTranscribable, markLeaseTimeout, METER_FAILURE_LIMIT, offeredWakeLease } from './voice-conversation-take'
+import { isTranscribable, METER_FAILURE_LIMIT, offeredWakeLease } from './voice-conversation-take'
 import { type QuietCount, quietOver, quietTakeMs, useQuietCount } from './wake-call-quiet'
 
 interface VoiceConversationOptions {
@@ -303,7 +303,6 @@ export function useVoiceConversation({
   const [status, setStatus] = useState<CallPhase>('idle')
   const [muted, setMuted] = useState(false)
   const cancelTurnCapRef = useRef<(() => void) | null>(null)
-  const leaseTakeRef = useRef({ leased: false, timedOut: false })
   const pendingStartRef = useRef(false)
   const turnClosingRef = useRef(false)
   const meterFailuresRef = useRef(0)
@@ -580,19 +579,11 @@ export function useVoiceConversation({
     setStatus('idle')
   }
 
-  /** Count back-to-back dead-meter takes; true once the device is given up on
-   *  (a clipped or timed-out leased take is abandoned and retried). A dead
-   *  meter also drops the shared graph so the next take opens a fresh one. */
+  /** Count back-to-back dead-meter takes; true once the device is given up
+   *  on (error shown, loop stopped). A dead meter also drops the shared graph
+   *  so the next take opens a fresh one. */
   const meterGaveUp = useCallback(
     (result: MicRecording | null): boolean => {
-      if (abandonedLeaseTake(leaseTakeRef.current, result, voiceCopy)) {
-        if (enabledRef.current && !mutedRef.current && !busyRef.current && statusRef.current !== 'speaking') {
-          pendingStartRef.current = true
-        }
-        setStatus('idle')
-        return true
-      }
-
       const meterFailed = Boolean(result?.meterFailed)
 
       meterFailuresRef.current = meterFailed ? meterFailuresRef.current + 1 : 0
@@ -613,7 +604,7 @@ export function useVoiceConversation({
 
       return true
     },
-    [listener, onFatalError, voiceCopy]
+    [listener, onFatalError, voiceCopy.microphoneFailed, voiceCopy.recordingFailed]
   )
 
   const handleTurn = useCallback(
@@ -825,7 +816,6 @@ export function useVoiceConversation({
       take = listener.beginTake(conversation.owner)
       takeRef.current = take
       const openedAt = Date.now()
-      leaseTakeRef.current = { leased: Boolean(lease), timedOut: false }
       // VAD tuning mirrors `speech.voice.mode` defaults so the browser loop matches the CLI.
       // The hold is the take's: adaptive on the live transcript while STT streams, else
       // `voice.silence_duration` (seeded by useHermesConfig) when the user set it, else the
@@ -876,12 +866,7 @@ export function useVoiceConversation({
       conversation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, conversation.owner)
       // Neither a deadline nor a late config for the previous take may end this one.
       clearTurnCap()
-      // The cap that ends a leased wake take also marks it timed out: the
-      // clipped take must be retried, never submitted as a complete transcript.
-      cancelTurnCapRef.current = armVoiceTurnCap(conversation.owner, () => {
-        markLeaseTimeout(leaseTakeRef.current)
-        void handleTurn()
-      })
+      cancelTurnCapRef.current = armVoiceTurnCap(conversation.owner, () => void handleTurn())
     } catch (error) {
       if (takeRef.current === take) {
         take?.cancel()

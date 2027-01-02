@@ -32,10 +32,9 @@
  *  - ring: `WAKE_RETENTION_SAMPLES` (the largest look-back the ring ever holds);
  *  - unconsumed offer: `WAKE_OFFER_TTL_MS` — after that the offer is
  *    cancelled and its stream released;
- *  - first-utterance capture: `WAKE_UTTERANCE_HARD_CEILING_MS`, with the
- *    continuation capped at the ceiling plus the offer TTL as a pure memory
- *    backstop. Hitting a limit marks the take `truncated` — callers must
- *    cancel/retry visibly, never submit a truncated clip as complete.
+ *  - first-utterance capture: no limit of its own. Once begun it is an
+ *    ordinary take, ended by silence or by the voice loop's turn cap
+ *    (`voice.max_recording_seconds`).
  *
  * No UI or profile orchestration lives here; the wake store owns offer
  * timing and the capture stream, the recorder owns policy.
@@ -58,10 +57,6 @@ export const WAKE_RETENTION_SAMPLES = WAKE_SAMPLE_RATE * (WAKE_LOOKBACK_MAX_MS /
 
 /** An offer nobody consumes within this window is abandoned and released. */
 export const WAKE_OFFER_TTL_MS = 10_000
-
-/** Hard ceiling for one leased first utterance (mirrors the voice loop's
- *  60 s turn cap — the "existing configured recording cap"). */
-export const WAKE_UTTERANCE_HARD_CEILING_MS = 60_000
 
 /** int16 RMS → the level meter's normalized scale. The recorder's meter reads
  *  byte-domain RMS/42 (centered bytes ≈ float × 128), so a float RMS maps to
@@ -210,9 +205,6 @@ export type WakeHandoffState = 'listening' | 'offered' | 'recording-first-uttera
 export interface WakeUtteranceLease {
   readonly generation: number
   readonly state: WakeHandoffState
-  /** Hard ceiling clipped the capture — the take is incomplete and must be
-   *  cancelled/retried visibly, never submitted as a complete transcript. */
-  readonly truncated: boolean
   /** How many leading samples of the first snapshot are the pre-wake look-back
    *  rather than the utterance. Those samples are kept in the audio but are
    *  NOT speech or silence for the recorder's VAD: the wake phrase and the
@@ -232,7 +224,6 @@ export interface WakeUtteranceLease {
 export interface WakeAudioHandoffOptions {
   retentionSamples?: number
   offerTtlMs?: number
-  utteranceCapMs?: number
   sampleRate?: number
   now?: () => number
   /** Called exactly once when the handoff reaches a terminal state — the
@@ -254,8 +245,6 @@ export class WakeAudioHandoff {
   private readonly ring: WakeAudioRing
   private readonly sampleRate: number
   private readonly offerTtlMs: number
-  private readonly capSamples: number
-  private readonly utteranceCapSamples: number
   private readonly now: () => number
   private readonly onRelease: (() => void) | undefined
 
@@ -263,7 +252,6 @@ export class WakeAudioHandoff {
   private offeredAt = 0
   private ttlTimer: ReturnType<typeof setTimeout> | undefined
   private released = false
-  private truncatedFlag = false
   private prefixSampleCount = 0
   private lookback = WAKE_LOOKBACK_BASE_MS
 
@@ -273,18 +261,12 @@ export class WakeAudioHandoff {
   private continuationSamples = 0
   private listeners = new Set<(pcm: Int16Array) => void>()
   private begun = false
-  /** Post-begin first-utterance samples delivered toward the hard ceiling. */
-  private recordedSamples = 0
   readonly lease: WakeUtteranceLease
 
   constructor(options: WakeAudioHandoffOptions = {}) {
     this.sampleRate = Math.max(1, Math.trunc(options.sampleRate ?? WAKE_SAMPLE_RATE))
     this.ring = new WakeAudioRing(options.retentionSamples ?? WAKE_RETENTION_SAMPLES)
     this.offerTtlMs = Math.max(1, Math.trunc(options.offerTtlMs ?? WAKE_OFFER_TTL_MS))
-    const utteranceCapMs = Math.max(1, Math.trunc(options.utteranceCapMs ?? WAKE_UTTERANCE_HARD_CEILING_MS))
-
-    this.capSamples = Math.trunc(((this.offerTtlMs + utteranceCapMs) / 1000) * this.sampleRate)
-    this.utteranceCapSamples = Math.max(1, Math.trunc((utteranceCapMs / 1000) * this.sampleRate))
     this.now = options.now ?? (() => Date.now())
     this.onRelease = options.onRelease
 
@@ -299,9 +281,6 @@ export class WakeAudioHandoff {
       get state() {
         return self.current
       },
-      get truncated() {
-        return self.truncatedFlag
-      },
       get prefixSamples() {
         return self.prefixSampleCount
       },
@@ -314,10 +293,6 @@ export class WakeAudioHandoff {
 
   get state(): WakeHandoffState {
     return this.current
-  }
-
-  get truncated(): boolean {
-    return this.truncatedFlag
   }
 
   /** Every resampled 16 kHz frame, silent frames included: the retained audio
@@ -335,8 +310,10 @@ export class WakeAudioHandoff {
 
     if (!this.begun) {
       // Offered but not yet consumed: hold for the eventual begin() snapshot.
-      if (this.continuationSamples + pcm.length > this.capSamples) {
-        this.truncatedFlag = true
+      // The TTL bounds this in audio time too, so a throttled timer in a
+      // hidden window cannot let it grow.
+      if (this.continuationSamples + pcm.length > (this.offerTtlMs / 1000) * this.sampleRate) {
+        this.cancel()
 
         return
       }
@@ -346,34 +323,6 @@ export class WakeAudioHandoff {
 
       return
     }
-
-    // Recording: enforce the hard ceiling on the active take. The excess is
-    // clipped (memory stays bounded) and the take is marked truncated so the
-    // caller retries instead of submitting a partial transcript as complete.
-    const remaining = this.utteranceCapSamples - this.recordedSamples
-
-    if (remaining <= 0) {
-      if (pcm.length > 0) {
-        this.truncatedFlag = true
-      }
-
-      return
-    }
-
-    if (pcm.length > remaining) {
-      this.truncatedFlag = true
-      this.recordedSamples = this.utteranceCapSamples
-
-      const clipped = pcm.subarray(0, remaining)
-
-      for (const listener of this.listeners) {
-        listener(clipped)
-      }
-
-      return
-    }
-
-    this.recordedSamples += pcm.length
 
     for (const listener of this.listeners) {
       listener(pcm)

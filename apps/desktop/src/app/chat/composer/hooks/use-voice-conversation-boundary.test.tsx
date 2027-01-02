@@ -18,8 +18,7 @@ const mocks = vi.hoisted(() => ({
     stop: vi.fn(async () => ({
       audio: new Blob(['fixture']),
       heardSpeech: true,
-      durationMs: 900,
-      truncated: false
+      durationMs: 900
     }))
   }
 }))
@@ -45,11 +44,7 @@ vi.mock('./use-mic-recorder', async () => ({
 vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: () => vi.fn() }))
 vi.mock('@/lib/thinking-sound', () => ({ startThinkingSound: vi.fn(), stopThinkingSound: vi.fn() }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
-vi.mock('@/i18n', () => ({
-  useI18n: () => ({
-    t: { notifications: { voice: { recordingFailed: 'recording failed', tryRecordingAgain: 'try again' } } }
-  })
-}))
+vi.mock('@/i18n', () => ({ useI18n: () => ({ t: { notifications: { voice: {} } } }) }))
 
 class TestAudioContext {
   static instances: TestAudioContext[] = []
@@ -255,8 +250,7 @@ it('hands the wake handoff to the first take only; the next turn records normall
     finish: vi.fn(),
     generation: 3,
     onSamples: vi.fn(() => () => undefined),
-    state: 'offered',
-    truncated: false
+    state: 'offered'
   } as unknown as WakeUtteranceLease
 
   let handed = false
@@ -309,65 +303,17 @@ it('hands the wake handoff to the first take only; the next turn records normall
   })
 })
 
-// A hard-ceiling-clipped take is incomplete by construction: cancel it visibly
-// and retry — never transcribe or submit a truncated transcript as complete.
-it('never submits a truncated wake take and re-arms for a clean retry', async () => {
-  mocks.mic.start.mockClear()
-  mocks.mic.stop.mockClear()
-  vi.mocked(notifyError).mockClear()
-  mocks.mic.stop.mockResolvedValueOnce({
-    audio: new Blob(['clip']),
-    durationMs: 400,
-    heardSpeech: true,
-    truncated: true
-  })
-  const transcribe = vi.fn(async () => 'partial words')
-  const onSubmit = vi.fn(async () => undefined)
-
-  const hook = renderHook(() =>
-    useVoiceConversation({
-      busy: false,
-      consumePendingResponse: vi.fn(),
-      enabled: true,
-      onSubmit,
-      onTranscribeAudio: transcribe,
-      pendingResponse: () => null
-    })
-  )
-
-  await act(async () => {
-    await hook.result.current.start()
-  })
-  await act(async () => {
-    hook.result.current.stopTurn()
-  })
-
-  // The failure is VISIBLE ("try again"), and the clipped audio goes nowhere.
-  await waitFor(() => expect(notifyError).toHaveBeenCalledWith(expect.any(Error), 'recording failed'))
-  expect(transcribe).not.toHaveBeenCalled()
-  expect(onSubmit).not.toHaveBeenCalled()
-
-  // The ear re-arms so the user can retry with a clean recording.
-  await waitFor(() => expect(mocks.mic.start).toHaveBeenCalledTimes(2))
-
-  await act(async () => {
-    await hook.result.current.end()
-  })
-})
-
-// The turn cap (voice.max_recording_seconds, 120 s by default — #140482) closes
-// a leased take too — it is a hard cap, not a completed utterance, so the same
-// visible retry path applies.
-it('marks a timed-out leased wake take truncated and re-arms the retry', async () => {
+// The turn cap (voice.max_recording_seconds, 120 s by default — #140482) closes a
+// wake take like any other: what was said so far is sent, not thrown away.
+it('sends a wake take that reaches the turn cap, like every other take', async () => {
   vi.useFakeTimers()
   mocks.mic.start.mockClear()
   mocks.mic.stop.mockClear()
   vi.mocked(notifyError).mockClear()
   mocks.mic.stop.mockResolvedValueOnce({
     audio: new Blob(['clip']),
-    durationMs: 60_000,
-    heardSpeech: true,
-    truncated: false
+    durationMs: 120_000,
+    heardSpeech: true
   })
 
   const lease = {
@@ -376,8 +322,7 @@ it('marks a timed-out leased wake take truncated and re-arms the retry', async (
     finish: vi.fn(),
     generation: 7,
     onSamples: vi.fn(() => () => undefined),
-    state: 'offered',
-    truncated: false
+    state: 'offered'
   } as unknown as WakeUtteranceLease
 
   let handed = false
@@ -415,15 +360,13 @@ it('marks a timed-out leased wake take truncated and re-arms the retry', async (
     await vi.advanceTimersByTimeAsync(0)
   })
 
-  expect(notifyError).toHaveBeenCalledWith(expect.any(Error), 'recording failed')
-  expect(transcribe).not.toHaveBeenCalled()
-  expect(onSubmit).not.toHaveBeenCalled()
-
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0)
   })
-  expect(mocks.mic.start).toHaveBeenCalledTimes(2)
-  expect(mocks.mic.start).toHaveBeenNthCalledWith(2, expect.objectContaining({ captureLease: undefined }))
+
+  expect(transcribe).toHaveBeenCalledOnce()
+  expect(onSubmit).toHaveBeenCalledOnce()
+  expect(notifyError).not.toHaveBeenCalled()
 
   await act(async () => {
     await hook.result.current.end()

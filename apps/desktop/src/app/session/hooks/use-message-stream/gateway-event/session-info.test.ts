@@ -261,6 +261,67 @@ describe('handleSessionInfoEvent turn end and open approvals', () => {
     clearAllPrompts()
   })
 
+  it('settles a turnLive-only state on a running=false heartbeat (#160581)', () => {
+    const ctx = sessionInfoEvent({
+      activeSessionId: 'runtime-1',
+      cwd: '/repo/mine',
+      explicitSid: 'runtime-1',
+      storedSessionId: 'stored-1'
+    })
+
+    ctx.payload = { ...ctx.payload, running: false }
+
+    const states = new Map<string, ClientSessionState>()
+    states.set('runtime-1', {
+      ...createClientSessionState('stored-1'),
+      awaitingResponse: false,
+      busy: false,
+      turnLive: true,
+      turnStartedAt: 1_000
+    })
+
+    ctx.deps.sessionStateByRuntimeIdRef = { current: states }
+    ctx.deps.updateSessionState = vi.fn(
+      (id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.get(id)!)
+        states.set(id, next)
+        return next
+      }
+    ) as unknown as typeof ctx.deps.updateSessionState
+    ctx.deps.flushQueuedDeltas = vi.fn()
+
+    handleSessionInfoEvent(ctx)
+
+    expect(states.get('runtime-1')).toMatchObject({ turnLive: false, turnStartedAt: null })
+  })
+
+  it('drops command approvals for a turnLive-only state on a running=false heartbeat (#160581)', () => {
+    // The prompt-clear edge tested only busy/awaitingResponse, so the same
+    // turnLive-only state the no-op guard now settles kept its parked
+    // approval bar.
+    const ctx = sessionInfoEvent({
+      activeSessionId: 'runtime-1',
+      cwd: '/repo/mine',
+      explicitSid: 'runtime-1',
+      storedSessionId: 'stored-1'
+    })
+
+    ctx.payload = { ...ctx.payload, running: false }
+    ctx.deps.sessionStateByRuntimeIdRef.current.set('runtime-1', {
+      ...createClientSessionState('stored-1'),
+      awaitingResponse: false,
+      busy: false,
+      turnLive: true,
+      turnStartedAt: 1_000
+    })
+    setApprovalRequest({ command: 'rm -rf build', description: 'd', requestId: 'cmd', sessionId: 'runtime-1' })
+    ctx.deps.flushQueuedDeltas = vi.fn()
+
+    handleSessionInfoEvent(ctx)
+
+    expect(sessionApprovalRequests('runtime-1').get().map(request => request.requestId)).toEqual([])
+  })
+
   it('keeps folder and site cards open when a live turn reports running=false, and drops command approvals', () => {
     // The card's sender waits on a folder or site card, so the end of the turn does not close it.
     const ctx = sessionInfoEvent({

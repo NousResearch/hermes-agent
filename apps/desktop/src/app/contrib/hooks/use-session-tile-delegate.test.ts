@@ -1644,6 +1644,31 @@ describe('useSessionTileDelegate retireBusyClaim', () => {
     expect(sessionTileDelegate()!.retireBusyClaim!('runtime-idle')).toBe(false)
     expect(updateSessionState).not.toHaveBeenCalled()
   })
+
+  it('retires a turnLive-only claim left with no busy/awaiting flag (#160581)', () => {
+    // The same guard/cleanup mismatch as reconcileBusyStatesOnReconnect: the
+    // cleanup below retires turnLive/turnStartedAt too, so the entry guard
+    // must not skip a cache entry that holds only those two.
+    const liveOnly = {
+      awaitingResponse: false,
+      busy: false,
+      messages: [{ id: 'm1' }],
+      storedSessionId: 'stored-f',
+      turnLive: true,
+      turnStartedAt: 1_000
+    }
+
+    const sessionStateByRuntimeIdRef = { current: new Map([['runtime-live-only', liveOnly]]) }
+    const updateSessionState = vi.fn()
+
+    renderTile(
+      vi.fn(async () => ({}) as never),
+      { sessionStateByRuntimeIdRef, updateSessionState }
+    )
+
+    expect(sessionTileDelegate()!.retireBusyClaim!('runtime-live-only')).toBe(true)
+    expect(updateSessionState).toHaveBeenCalledWith('runtime-live-only', expect.any(Function))
+  })
 })
 
 describe('useSessionTileDelegate interruptSession', () => {

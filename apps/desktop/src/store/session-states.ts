@@ -412,6 +412,16 @@ export function isLiveTurnAwaitingEvents(state: ClientSessionState | undefined):
   return Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
 }
 
+/** Whether a cached state still claims a turn in flight — the four fields the
+ *  reconnect reconcile retires. A guard that gates on this claim and the
+ *  cleanup that clears it must test the same predicate: a state left with only
+ *  the turnLive tail (busy/awaitingResponse already false) was skipped before
+ *  the cleanup that would have cleared it, keeping its running clock until
+ *  restart (#160581). */
+export function hasTurnClaim(state: ClientSessionState): boolean {
+  return state.busy || state.awaitingResponse || state.turnLive || state.turnStartedAt != null
+}
+
 type StateUpdate = (state: ClientSessionState) => ClientSessionState
 
 /** Write through a matching held runtime first; skip a conflicting binding. */
@@ -1010,7 +1020,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
 
   try {
     for (const [runtimeId, state] of Object.entries(states)) {
-      if (!state || (!state.busy && !state.awaitingResponse)) {
+      if (!state || !hasTurnClaim(state)) {
         continue
       }
 
@@ -1025,10 +1035,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
       sessionTileDelegate()?.retireBusyClaim?.(runtimeId)
       const published = $sessionStates.get()[runtimeId]
 
-      if (
-        published &&
-        (published.busy || published.awaitingResponse || published.turnLive || published.turnStartedAt != null)
-      ) {
+      if (published && hasTurnClaim(published)) {
         publishSessionState(runtimeId, {
           ...published,
           awaitingResponse: false,

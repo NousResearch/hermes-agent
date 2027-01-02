@@ -99,6 +99,29 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect($turnStartedAt.get()).toBeNull()
   })
 
+  it('retires a turnLive-only claim the loop guard used to skip (#160581)', () => {
+    // busy/awaitingResponse are already false — only the backend-confirmed
+    // turnLive flag and its clock are left. The guard tested the first two
+    // only, so this state never reached the cleanup below it and the sidebar
+    // row kept counting from the stale anchor.
+    publishSessionState('rt1', state({ busy: false, awaitingResponse: false, turnLive: true, turnStartedAt: 1_000 }))
+
+    reconcileBusyStatesOnReconnect()
+
+    expect($sessionStates.get()['rt1']).toMatchObject({ busy: false, turnLive: false, turnStartedAt: null })
+  })
+
+  it('retires the focused turnLive-only clock and its global mirror', () => {
+    $activeSessionId.set('rt1')
+    publishSessionState('rt1', state({ busy: false, awaitingResponse: false, turnLive: true, turnStartedAt: 1_000 }))
+    $turnStartedAt.set(1_000)
+
+    reconcileBusyStatesOnReconnect()
+
+    expect($sessionStates.get()['rt1']).toMatchObject({ turnLive: false, turnStartedAt: null })
+    expect($turnStartedAt.get()).toBeNull()
+  })
+
   it('disarms the stall watchdog with the busy claim', () => {
     publishSessionState('rt1', state({ busy: true, storedSessionId: 's1' }))
 

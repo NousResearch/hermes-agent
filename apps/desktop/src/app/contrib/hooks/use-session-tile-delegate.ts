@@ -42,6 +42,7 @@ import {
 } from '@/store/session-request-router'
 import {
   $sessionTiles,
+  hasTurnClaim,
   patchSessionTile,
   publishSessionState,
   runtimeSessionOwner,
@@ -653,7 +654,7 @@ export function useSessionTileDelegate({
       retireBusyClaim: runtimeId => {
         const cached = sessionStateByRuntimeIdRef.current.get(runtimeId)
 
-        if (!cached || (!cached.busy && !cached.awaitingResponse)) {
+        if (!cached || !hasTurnClaim(cached)) {
           return false
         }
 

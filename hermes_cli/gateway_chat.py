@@ -409,6 +409,11 @@ def launch_from_args(args) -> int:
                 return failed(f"cannot read --query-file {query_file}: {exc}", 2)
             if not args.query.strip():
                 return failed(f"--query-file {query_file} is empty", 2)
+        from hermes_cli.main_query_file import StdinPromptError, apply_stdin
+        try:
+            apply_stdin(args)
+        except StdinPromptError as exc:
+            return failed(str(exc), 2)
         if not (getattr(args, "query", None) or getattr(args, "q", None) or getattr(args, "oneshot", None) or sys.stdin.isatty()):
             raise GatewayClientError("Noninteractive chat requires --query or --oneshot")
         return asyncio.run(run_gateway_chat(args, emitter=emitter))

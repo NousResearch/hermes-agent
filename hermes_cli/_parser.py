@@ -147,6 +147,10 @@ For more help on a command:
 """
 
 
+_STDIN_HELP = ("Append piped or redirected input to the -z / -q prompt: "
+               "git diff | hermes -z \"review this\" --stdin")
+
+
 def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
     """Top-level (pre-subcommand) flags; ``-m/--provider`` pair with ``-z`` without ``chat``."""
     add, inherited = parser.add_argument, _inherited_flag
@@ -156,7 +160,8 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
         "response text to stdout. No banner, no spinner, no tool "
         "previews, no session_id line. Tools, memory, rules, and "
         "AGENTS.md in the CWD are loaded as normal; approvals are "
-        "auto-bypassed. Intended for scripts / pipes."))
+        "auto-bypassed. Intended for scripts; add --stdin to include piped input."))
+    add("--stdin", dest="read_stdin", action="store_true", default=False, help=_STDIN_HELP)
     add("--usage-file", metavar="PATH", default=None, help=(
         "One-shot mode only: after the run, write a JSON usage report "
         "(estimated cost, token counts, model, api_calls) to PATH. "
@@ -249,6 +254,7 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         "('-' reads stdin). Safe for arbitrary text: nothing is shell-"
         "interpreted, so quotes, $(...), and backticks are preserved "
         "verbatim. Mutually exclusive with -q."))
+    add("--stdin", dest="read_stdin", action="store_true", default=SUPPRESS, help=_STDIN_HELP)
     # Distinct dest: the top-level `-z/--oneshot PROMPT` is value-taking and its dispatch sites do
     # read `args.oneshot` as the prompt — a shared boolean dest would be passed as the prompt.
     add("--oneshot", dest="oneshot_exit", action="store_true", default=False, help=(

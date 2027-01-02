@@ -132,6 +132,7 @@ Common options:
 |--------|-------------|
 | `-q`, `--query "..."` | Seed the session with a prompt. On a real TTY the prompt is submitted **literally** as the first turn of a normal interactive session (it is never parsed as a slash command or `!` shell escape) and the session stays open — ideal for OS launchers and desktop integrations. With `--oneshot`, `-Q`, or non-TTY stdio it answers and exits. |
 | `--query-file PATH` | Read the query from a file (`-` = stdin). Nothing is shell-interpreted, so quotes, `$(...)`, and backticks arrive verbatim — use this for programmatic or untrusted message bodies (agent-to-agent DMs in the Agents view use it). Mutually exclusive with `-q`. |
+| `--stdin` | Append piped or redirected input to the prompt: `git diff \| hermes chat -q "review this" --stdin`. Same rules as [`hermes -z --stdin`](#including-piped-input). |
 | `--oneshot` | With `-q`/`--query-file`: answer the query and exit (the pre-0.21 single-query behavior) instead of seeding an interactive session. Implied on non-TTY stdio and by `-Q`. |
 | `-m`, `--model <model>` | Override the model for this run. |
 | `-t`, `--toolsets <csv>` | Enable a comma-separated set of toolsets. |
@@ -216,15 +217,30 @@ results in the same turn instead of running them in the background. Details and 
 
 ### `hermes -z <prompt>` — scripted one-shot
 
-For programmatic callers (shell scripts, CI, cron, parent processes piping in a prompt), `hermes -z` is the purest one-shot entry point: **single prompt in, final response text out, nothing else on stdout or stderr.** No banner, no spinner, no tool previews, no `Session:` line — just the agent's final reply as plain text.
+For programmatic callers (shell scripts, CI, cron, parent processes piping in a prompt), `hermes -z` is the purest one-shot entry point: **single prompt in, final response text out, nothing else on stdout, and nothing on stderr when the run succeeds** (except the note below about unused piped input). No banner, no spinner, no tool previews, no `Session:` line — just the agent's final reply as plain text.
 
 ```bash
 hermes -z "What's the capital of France?"
 # → Paris.
 
 # Parent scripts can cleanly capture the response:
-answer=$(hermes -z "summarize this" < /path/to/file.txt)
+answer=$(hermes -z "summarize this" --stdin < /path/to/file.txt)
 ```
+
+#### Including piped input
+
+`--stdin` reads stdin to the end and sends it after your prompt, wrapped in `<stdin>` tags:
+
+```bash
+git diff | hermes -z "Review this change" --stdin
+hermes chat -Q -q "List the errors in this log" --stdin < build.log
+```
+
+Without the flag, Hermes leaves stdin alone, so a `while read` loop that runs `hermes -z` keeps its own input. If
+input is already waiting when Hermes starts, a note on stderr says it was not sent; redirect `< /dev/null` to hide it.
+`@file:`, `@url:` and other references inside piped text are not expanded (the model sees them with a fullwidth `＠`); the
+ones in your own prompt still are.
+`--stdin` with a terminal or empty input is a usage error (exit `2`), so an empty `git diff` never runs a review of nothing.
 
 Per-run overrides (no mutation to `~/.hermes/config.yaml`):
 

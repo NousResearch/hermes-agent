@@ -1455,8 +1455,8 @@ def cmd_chat(args):
             **passthrough,
         )
 
-    from hermes_cli.main_query_file import _read_query_file
-    _read_query_file(args)
+    from hermes_cli.main_query_file import read_prompt_input
+    read_prompt_input(args)
 
     safe_mode = getattr(args, "safe_mode", False)
     kwargs = {

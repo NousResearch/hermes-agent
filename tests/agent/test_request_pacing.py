@@ -205,7 +205,7 @@ def test_stop_ends_the_wait_and_an_agent_with_a_fallback_never_waits():
 def test_max_in_flight_caps_the_requests_open_to_one_provider():
     from hermes_constants import get_hermes_home
 
-    (get_hermes_home() / "config.yaml").write_text("providers:\n  relay:\n    base_url: http://p/v1\n    max_in_flight: 2\n")
+    (get_hermes_home() / "config.yaml").write_text("providers:\n  relay:\n    base_url: http://p/v1\n    max_in_flight: 2\n", encoding="utf-8")
     sent, finish, done = [], threading.Event(), []
 
     def call(i):

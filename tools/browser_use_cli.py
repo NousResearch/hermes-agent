@@ -1226,8 +1226,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
+            exec_tab_key: Optional[tuple] = None
+            created_targets: list[str] = []
             # Only a named session's teardown reads the owners; the shared daemon would collect one per conversation.
             register_driven_daemon(daemon, harness_owner(env) if session else None)
+            exec_tab_key = session_lifecycle.enter_exec_call(
+                daemon, harness_owner(env), home=str(get_hermes_home()), bot_desktop=bot_desktop_browser)
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()
@@ -1257,13 +1261,18 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             finally:
                 env.pop(CREATED_TARGETS_ENV, None)
                 owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
-                if created := _consume_created_targets(targets_log):
+                created = _consume_created_targets(targets_log)
+                created_targets.extend(created)
+                if created:
                     record_session_created_targets(
                         session_cache_key, created,
                         cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
                     )
                 _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
         finally:
+            if exec_tab_key is not None:
+                with contextlib.suppress(Exception):
+                    session_lifecycle.exit_exec_call(exec_tab_key, created_targets)
             release_driven_daemon(daemon)
             harness_lease.release(lease)
 

@@ -10,9 +10,11 @@ real profile → shared per profile home, terminated at exit / on that profile's
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterable
@@ -473,6 +475,198 @@ def _forget_shared_browser_tabs(cache_key: str, launcher_key: str) -> None:
         _hermes_created_tabs.pop(launcher_key, None)
 
 
+# ── browser_exec tab ownership on harness-daemon browsers ───────────────────────────────────────────
+# CDP overrides, BU_CDP_*, and BU_AUTOSPAWN local-Chrome discovery attach a harness daemon to a browser
+# Hermes does not own and publish no launcher_key session record, so record_session_created_targets()
+# drops their created target IDs and neither per-turn cleanup nor the tab sweep closes them. Named
+# daemon shutdown also closes only its single dedicated tab, leaving extra new_tab() pages behind.
+# Track positively created target IDs per (daemon_identity, owner) — for unnamed calls after #178300,
+# owner is the per-conversation BH_OWNER hash — and close them through the daemon's own CDP bridge
+# once that owner is idle past its profile's inactivity timeout, or when this process exits.
+# Only target IDs created during browser_exec calls are ever closed; pre-existing pages are untouched.
+
+_exec_owned_tabs: dict[tuple[tuple[str, ...], str], dict[str, Any]] = {}
+_exec_owned_lock = threading.Lock()
+_exec_atexit_registered = False
+_EXEC_CLOSE_BUDGET_S = 15.0
+
+
+def _exec_entry(key: tuple[tuple[str, ...], str], home: str = "", bot_desktop: bool = False) -> dict[str, Any]:
+    entry = _exec_owned_tabs.get(key)
+    if entry is None:
+        entry = {"targets": set(), "in_flight": 0, "last_used": time.time(), "home": home,
+                 "bot_desktop": bool(bot_desktop), "pid": os.getpid()}
+        _exec_owned_tabs[key] = entry
+    return entry
+
+
+def _ensure_exec_atexit() -> None:
+    global _exec_atexit_registered
+    with _exec_owned_lock:
+        if _exec_atexit_registered:
+            return
+        _exec_atexit_registered = True
+    atexit.register(close_exec_owned_tabs_on_exit)
+
+
+def enter_exec_call(daemon: tuple[str, ...], owner: str, *, home: str, bot_desktop: bool = False) -> tuple:
+    """Register an in-flight ``browser_exec`` call on ``(daemon, owner)`` so its tabs stay protected
+    while the call runs, and return the key to pass back to ``exit_exec_call``."""
+    key = (tuple(daemon), owner or "default")
+    with _exec_owned_lock:
+        entry = _exec_entry(key, home, bot_desktop)
+        entry["in_flight"] += 1
+        entry["last_used"] = time.time()
+        entry["home"] = home or entry["home"]
+        entry["bot_desktop"] = bool(entry["bot_desktop"] or bot_desktop)
+        entry["pid"] = os.getpid()
+    return key
+
+
+def exit_exec_call(key: tuple[tuple[str, ...], str], target_ids: Iterable[str] = ()) -> None:
+    """Release one call's in-flight hold on ``key`` and fold in its created ``target_ids``. The idle
+    clock starts when the call ends, never when it began (a long-running call is not an idle tab).
+    Drops the entry if no tab was ever recorded so tab-less calls leave no husk behind."""
+    tids = {t for t in target_ids if isinstance(t, str) and t}
+    with _exec_owned_lock:
+        entry = _exec_entry(key)
+        entry["in_flight"] = max(0, entry["in_flight"] - 1)
+        entry["last_used"] = time.time()
+        entry["targets"].update(tids)
+        entry["pid"] = os.getpid()
+        keep = bool(entry["targets"])
+        if not keep and entry["in_flight"] == 0:
+            _exec_owned_tabs.pop(key, None)
+    if tids:
+        _ensure_exec_atexit()
+        start_cleanup_thread()
+
+
+def _exec_timeouts(homes: Iterable[str]) -> dict[str, Optional[float]]:
+    """Each profile home's ``inactivity_timeout`` (``None`` where its scope or config is unavailable)."""
+    bs = _bs()
+    out: dict[str, Optional[float]] = {}
+    for home in homes:
+        try:
+            with _session_owner_scope(None, home=home or None):
+                out[home] = float(bs._get_session_inactivity_timeout())
+        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unavailable owner config keeps that profile's tabs
+            out[home] = None
+    return out
+
+
+def _exec_human_holds(home: str) -> bool:
+    try:
+        with _session_owner_scope(None, home=home or None):
+            return _bs().human_holds_shared_browser({"features": {"local": True}})
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- fail closed when the human lease state cannot be read
+        return True  # fail closed: a profile we cannot inspect keeps its tabs
+
+
+def _exec_idle_verdict(entry: dict[str, Any], idle_s: Optional[float], now: float) -> bool:
+    if idle_s is None or entry["in_flight"] > 0 or now - entry["last_used"] <= idle_s:
+        return False
+    if entry["bot_desktop"] and _exec_human_holds(str(entry.get("home") or "")):
+        return False
+    return True
+
+
+def _exec_eligible_entries(snapshot: list[tuple[tuple, dict]], now: float) -> tuple[list[tuple], set[str]]:
+    """``(eligible_keys, protected_ids)``: keys idle past their own profile's timeout, and the tab IDs
+    protected from closing because a non-idle / in-flight entry or live session still owns them."""
+    timeouts = _exec_timeouts({str(e.get("home") or "") for _k, e in snapshot})
+    candidates: list[tuple] = []
+    protected: set[str] = set()
+    for key, entry in snapshot:
+        if _exec_idle_verdict(entry, timeouts.get(str(entry.get("home") or "")), now):
+            candidates.append(key)
+        else:
+            protected.update(entry["targets"])
+    bs = _bs()
+    with bs._cleanup_lock:
+        for info in bs._active_sessions.values():
+            protected.update(_session_explicit_targets(info))
+    return candidates, protected
+
+
+def _close_exec_targets_for(daemon: tuple[str, ...], owner: str, target_ids: set[str], *, budget_s: float) -> Optional[set[str]]:
+    if not target_ids:
+        return set()
+    env = browser_harness_dirs.daemon_env({"BH_OWNER": owner}, daemon)
+    return browser_harness_dirs.close_daemon_targets(env, target_ids, timeout=budget_s)
+
+
+def _record_exec_close_result(key: tuple, live: dict[str, Any], closed: Optional[set[str]], now: float) -> None:
+    """Apply one close pass to the live entry (if still current): remove verified-closed IDs, keep
+    unconfirmed ones for a later sweep, and drop long-unreachable husks once they are clearly stale."""
+    if closed is not None:
+        live["targets"].difference_update(closed)
+    if not live["targets"] and live["in_flight"] == 0:
+        _exec_owned_tabs.pop(key, None)
+        return
+    if (closed is None or not closed) and live["in_flight"] == 0:
+        home = str(live.get("home") or "")
+        idle_s = _exec_timeouts({home}).get(home)
+        if idle_s is not None and now - live["last_used"] > max(idle_s * 10, 3600.0):
+            _exec_owned_tabs.pop(key, None)
+
+
+def cleanup_idle_exec_tabs(now: Optional[float] = None) -> int:
+    """Close browser_exec-created tabs idle past their profile's ``inactivity_timeout`` on harness-daemon
+    browsers, protecting tabs of other live/in-flight conversations. Returns tabs confirmed closed."""
+    now = time.time() if now is None else now
+    with _exec_owned_lock:
+        snapshot = [(k, dict(e, targets=set(e["targets"]))) for k, e in _exec_owned_tabs.items()]
+    if not snapshot:
+        return 0
+    keys, protected = _exec_eligible_entries(snapshot, now)
+    by_key = dict(snapshot)
+    deadline = time.monotonic() + _EXEC_CLOSE_BUDGET_S
+    closed_total = 0
+    for key in keys:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        entry = by_key[key]
+        closed = _close_exec_targets_for(key[0], key[1], entry["targets"] - protected,
+                                         budget_s=min(4.0, remaining))
+        with _exec_owned_lock:
+            live = _exec_owned_tabs.get(key)
+            if live is None:
+                continue
+            before = set(live["targets"])
+            _record_exec_close_result(key, live, closed, now)
+            if closed:
+                closed_total += len(before & closed)
+    if closed_total:
+        logger.info("Closed %d idle browser_exec tab(s) on shared browser(s)", closed_total)
+    return closed_total
+
+
+def close_exec_owned_tabs_on_exit() -> int:
+    """Close this process's browser_exec-created tabs on shared browsers at process exit (atexit), so a
+    short-lived worker or subagent never leaves its tabs behind on a persistent browser — including
+    tabs from a call still marked in-flight as the interpreter shuts down. Entries recorded under
+    another PID (parent state seen after ``fork()``) are never touched by the child. Never raises."""
+    me = os.getpid()
+    try:
+        with _exec_owned_lock:
+            snapshot = [(k, set(e["targets"])) for k, e in _exec_owned_tabs.items()
+                        if e.get("pid") == me and e["targets"]]
+        deadline = time.monotonic() + 5.0
+        closed_total = 0
+        for key, targets in snapshot:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            closed = _close_exec_targets_for(key[0], key[1], targets, budget_s=min(1.5, remaining)) or set()
+            closed_total += len(closed)
+        return closed_total
+    except Exception:  # health: allow BLE001 -- atexit teardown must never raise into interpreter shutdown
+        logger.debug("browser_exec exit tab cleanup skipped", exc_info=True)
+        return 0
+
+
 def _session_explicit_targets(session_info: dict[str, Any]) -> set[str]:
     return {tid for tid in (session_info.get("target_ids") or ()) if isinstance(tid, str) and tid}
 
@@ -814,6 +1008,7 @@ def cleanup_inactive_sessions() -> None:
         _cleanup_one_inactive(key, elapsed)
     _best_effort("Shared browser tab sweep", _sweep_shared_browser_tabs)
     _best_effort("Idle harness daemon stop", _stop_idle_named_daemons)
+    _best_effort("Idle exec-owned tab cleanup", cleanup_idle_exec_tabs)
 
 
 def _stop_idle_named_daemons() -> None:

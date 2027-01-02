@@ -9,12 +9,21 @@ facade (siblings never form a module-level cycle) so the seam every test patches
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Callable, Dict
+from typing import Any, Callable, Dict, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from agent.auxiliary_client import _ResolveRequest, _ResolveResult
 
 logger = logging.getLogger("agent.auxiliary_client")
+
+
+def _effective_provider_for_client(client: Any, fallback: str) -> str:
+    """Return the concrete provider selected for an auto-routed client."""
+    effective_provider = getattr(client, "_hermes_aux_effective_provider", "")
+    if isinstance(effective_provider, str) and effective_provider:
+        return effective_provider
+    return str(fallback or "")
+
 
 # First occurrence surfaces for diagnostics; per-call retries stay silent (the
 # contract test_auxiliary_client_resolve_dedup.py pins for every fall-through).

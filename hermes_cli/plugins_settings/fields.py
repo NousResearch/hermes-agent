@@ -64,7 +64,12 @@ def _portable_config_schema(plugin_dir: Path) -> Any:
         return None
     import json
     from hermes_cli.agent_plugins import manifest_config_schema
-    return manifest_config_schema(json.loads(portable.read_text(encoding="utf-8-sig")))
+    try:
+        raw = json.loads(portable.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        logger.debug("plugin settings: cannot read portable plugin.json in %s: %s", plugin_dir, exc)
+        return None
+    return manifest_config_schema(raw)
 
 
 

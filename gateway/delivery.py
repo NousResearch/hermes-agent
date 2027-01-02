@@ -126,12 +126,15 @@ class DeliverySendError(RuntimeError):
     Raising a bare RuntimeError with only the error string loses the retryable bit: two rejections
     with the SAME wording can differ (Telegram's "Not connected" is retryable while the bot client
     rebuilds, permanent when the fatal is not). Downstream redelivery gates (cron's ledger queue)
-    must not re-derive that verdict from the string, so it rides the exception.
+    must not re-derive that verdict from the string, so it rides the exception. ``result`` is the
+    failed send's own receipt (acknowledged ids, ``raw_response["delivery_uncertain"]``): a send whose
+    acknowledgement was lost may be on screen, so callers never replay it elsewhere.
     """
 
-    def __init__(self, message: str, *, retryable: bool = False):
+    def __init__(self, message: str, *, retryable: bool = False, result: Any = None):
         super().__init__(message)
         self.send_retryable = retryable
+        self.result = result
 
 
 @dataclass
@@ -372,5 +375,5 @@ class DeliveryRouter:
                 raise PartialDeliveryError(error, result)
             raise DeliverySendError(
                 error or f"{target.platform.value} delivery failed",
-                retryable=_result_field(result, "retryable") is True)
+                retryable=_result_field(result, "retryable") is True, result=result)
         return result

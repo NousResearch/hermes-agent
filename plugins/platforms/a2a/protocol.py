@@ -17,7 +17,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Optional
 
-from gateway.platforms._shared import coerce_port as _coerce_int
+from gateway.platforms._shared import coerce_port as _coerce_int, get_scoped_secret as _get_scoped_secret
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
 PROTOCOL_VERSION = "1.0"
@@ -44,7 +44,8 @@ _RATE_LIMIT_DEFAULT, _RATE_WINDOW = 60, 60.0  # requests per minute, window seco
 
 
 def _env_int(name: str, default: int) -> int:
-    return _coerce_int(os.getenv(name, default), default)
+    # Scope-aware: under a multiplexed gateway os.environ is the launch profile's, not the serving one's.
+    return _coerce_int(_get_scoped_secret(name, default), default)
 
 
 def max_pingpong_turns() -> int:

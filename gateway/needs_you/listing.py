@@ -132,9 +132,11 @@ def _cards(authority, _store):
                 if task.block_kind not in _HUMAN_BLOCKS:
                     continue
                 block = next((e for e in reversed(kb.list_events(conn, task.id)) if e.kind == 'blocked'), None)
-                yield Item(_handle(board['slug'], task.id), 'card', CARD, '', float((block and block.created_at) or task.created_at or 0), task.title,
+                since = (block.created_at if block else None) or task.created_at or 0
+                reason = ((block.payload if block else None) or {}).get('reason')
+                yield Item(_handle(board['slug'], task.id), 'card', CARD, '', float(since), task.title,
                            TASK, {'task_id': task.id, 'board': board['slug']},
-                           detail=str(((block and block.payload) or {}).get('reason') or ''),
+                           detail=str(reason or ''),
                            held=len(kb.child_ids(conn, task.id)), asker=task.id)
 
 

@@ -76,8 +76,14 @@ _PartRewrite = Callable[[dict[str, Any], str], Optional[dict[str, Any]]]
 
 
 def _is_image_part(part: Any) -> bool:
-    """True if ``part`` is an image block (``image_url``, ``input_image``, or ``image``)."""
-    return isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+    """True if ``part`` is an image block (``image_url``, ``input_image``, or ``image``).
+
+    Membership is gated on ``str`` because tool results carry arbitrary JSON: a JSON-Schema union such
+    as ``{"type": ["string", "null"]}`` hashes a list here and raises ``TypeError``, which escapes
+    compression's error handling and leaves an over-limit session permanently uncompressed (#107628).
+    """
+    ptype = part.get("type") if isinstance(part, dict) else None
+    return isinstance(ptype, str) and ptype in _IMAGE_PART_TYPES
 
 
 def _image_url_field(part: dict[str, Any]) -> Any:
@@ -259,7 +265,10 @@ def _summary_part_text(part: Any) -> str:
     ptype = part.get("type")
     if ptype == "text":
         return part.get("text", "")
-    return _image_part_label(part) if ptype in _IMAGE_PART_TYPES else f"[{ptype or 'attachment'}]"
+    # Same non-scalar ``type`` hazard as ``_is_image_part``: check the value before hashing it.
+    if isinstance(ptype, str) and ptype in _IMAGE_PART_TYPES:
+        return _image_part_label(part)
+    return f"[{ptype or 'attachment'}]"
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +296,8 @@ def _source_to_data_url(source: Any) -> Optional[str]:
 def _extract_part_data_url(part: Any) -> Optional[str]:
     """Inline ``data:`` URL carried by an Anthropic or OpenAI image part, else None."""
     ptype = part.get("type") if isinstance(part, dict) else None
+    if not isinstance(ptype, str):
+        return None
     if ptype == "image":
         url = _source_to_data_url(part.get("source"))
     else:

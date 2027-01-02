@@ -2515,6 +2515,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "extra_allowed_hosts": [],
     },
     "desktop": {  # Hermes Desktop (Electron) launch options; only affect `hermes desktop`.
+        "artifacts": {"ignore": []},  # Case-insensitive regexes; explicit MEDIA and structured tool deliveries are exempt.
         # CSS font-family for the app's chat and UI text (e.g. "OpenDyslexic"). Layered in front
         # of the active theme's own sans stack so missing glyphs still fall through. Empty = the
         # theme's face. The terminal pane is terminal.font_family.

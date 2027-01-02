@@ -30,7 +30,8 @@ function toRecord(row: SessionInfo, item: StoredLibraryItem): ArtifactRecord {
     profile: row.profile,
     sessionTitle: artifactSessionTitle(row),
     timestamp: item.timestamp,
-    ...(item.on_user_device ? { onUserDevice: true } : {})
+    ...(item.on_user_device ? { onUserDevice: true } : {}),
+    ...(item.explicit ? { explicit: true } : {})
   }
 }
 
@@ -56,6 +57,7 @@ function toStored(items: readonly ArtifactRecord[]): null | StoredLibraryItem[] 
   }
 
   return capChatItems(items).map(item => ({
+    explicit: Boolean(item.explicit),
     kind: item.kind,
     label: item.label,
     on_user_device: Boolean(item.onUserDevice),

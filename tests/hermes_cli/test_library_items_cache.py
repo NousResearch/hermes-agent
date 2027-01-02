@@ -11,7 +11,14 @@ from persistence.conversation.messages import NewMessage
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 
-ITEM = {"kind": "file", "value": "/work/report.md", "label": "report.md", "timestamp": 5000.0, "on_user_device": False}
+ITEM = {
+    "kind": "file",
+    "value": "/work/report.md",
+    "label": "report.md",
+    "timestamp": 5000.0,
+    "on_user_device": False,
+    "explicit": False,
+}
 
 
 def _say(store, session_id, text):

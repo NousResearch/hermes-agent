@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $connection } from '@/store/session'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
-import { artifactImageSrc, collectArtifactsForSession, loadArtifactsForSessions } from './artifact-utils'
+import {
+  artifactImageSrc,
+  collectArtifactsForSession,
+  compileArtifactIgnoreRules,
+  isArtifactIgnored,
+  loadArtifactsForSessions
+} from './artifact-utils'
 
 function makeSession(overrides: Partial<SessionInfo> = {}): SessionInfo {
   return {
@@ -46,6 +52,71 @@ describe('collectArtifactsForSession', () => {
       kind: 'link',
       value: 'https://example.com/docs/getting-started'
     })
+  })
+
+  it('applies configured ignore rules to heuristic values but keeps explicit deliveries', () => {
+    const artifacts = collectArtifactsForSession(
+      makeSession(),
+      [
+        {
+          content: 'Noise https://example.com/loading.png and /tmp/loading.png',
+          role: 'assistant',
+          timestamp: 2000
+        },
+        {
+          content: 'MEDIA:/tmp/loading.png',
+          role: 'assistant',
+          timestamp: 2001
+        }
+      ],
+      { ignore: [/loading\.png/] }
+    )
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/tmp/loading.png'])
+  })
+
+  it('keeps structured tool deliveries that match an ignore rule', () => {
+    const artifacts = collectArtifactsForSession(
+      makeSession(),
+      [
+        {
+          content: JSON.stringify({ output_file: '/tmp/loading.png', saved_to: 'https://example.com/loading.png' }),
+          role: 'tool',
+          timestamp: 2000,
+          tool_name: 'image_generate'
+        },
+        {
+          content: 'Saved /tmp/loading.png for the reply',
+          role: 'assistant',
+          timestamp: 2001
+        }
+      ],
+      { ignore: [/loading\.png/] }
+    )
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/tmp/loading.png', 'https://example.com/loading.png'])
+    expect(artifacts.map(artifact => artifact.explicit)).toEqual([true, true])
+  })
+
+  it('marks a heuristic discovery explicit once the same value is delivered on purpose', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      { content: 'Saved /tmp/loading.png', role: 'assistant', timestamp: 2000 },
+      { content: 'MEDIA:/tmp/loading.png', role: 'assistant', timestamp: 2001 }
+    ])
+
+    expect(artifacts).toHaveLength(1)
+    expect(artifacts[0]?.explicit).toBe(true)
+  })
+
+  it('skips malformed and non-string ignore patterns', () => {
+    const rules = compileArtifactIgnoreRules(['ok', '(', '', 3, null])
+
+    expect(rules).toHaveLength(1)
+    expect(rules[0]?.source).toBe('ok')
+    expect(rules[0]?.flags).toContain('i')
+    expect(compileArtifactIgnoreRules(undefined)).toEqual([])
+    expect(isArtifactIgnored({ value: '/tmp/a.png' }, [/a\.png/])).toBe(true)
+    expect(isArtifactIgnored({ value: '/tmp/a.png', explicit: true }, [/a\.png/])).toBe(false)
   })
 
   it('stops a URL capture at a closing backtick even when punctuation follows it', () => {
@@ -882,7 +953,10 @@ describe('loadArtifactsForSessions', () => {
       const cap = Math.min(page.limit, 100)
       const slice = clampedRows.slice(page.offset, page.offset + cap)
 
-      return { messages: slice, pagination: { limit: cap, offset: page.offset, order: 'oldest', returned: slice.length } }
+      return {
+        messages: slice,
+        pagination: { limit: cap, offset: page.offset, order: 'oldest', returned: slice.length }
+      }
     })
     expect(clampedOffsets).toEqual([0, 100, 200])
     expect(clamped.failures).toEqual([])
@@ -934,7 +1008,10 @@ describe('loadArtifactsForSessions', () => {
         throw new Error('Timed out connecting to Hermes backend after 30000ms')
       }
       const slice = rows.slice(page.offset, page.offset + page.limit)
-      return { messages: slice, pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: slice.length } }
+      return {
+        messages: slice,
+        pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: slice.length }
+      }
     })
     expect(calls[0]).toEqual({ limit: 500, offset: 0 })
     expect(calls[1]).toEqual({ limit: 100, offset: 0 })
@@ -947,7 +1024,10 @@ describe('loadArtifactsForSessions', () => {
       if (page.limit > 100) {
         throw new Error('Response body exceeded maximum JSON size (33554432 bytes)')
       }
-      return { messages: [rows[499]!], pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: 1 } }
+      return {
+        messages: [rows[499]!],
+        pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: 1 }
+      }
     })
     expect(sizeCalls).toEqual([500, 100])
     expect(tooBig.failures).toEqual([])

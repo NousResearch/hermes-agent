@@ -1,5 +1,6 @@
 import './library.css'
 
+import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
   type ReactNode,
@@ -22,6 +23,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { CachedLinkTitlesOnly } from '@/lib/external-link'
 import { normalize } from '@/lib/text'
+import { $artifactIgnoreRules } from '@/store/artifact-ignore'
 import type { SavedSearch } from '@/store/library-keep'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
@@ -318,6 +320,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const copy = useLibraryCopy()
   const previewCopy = useLibraryPreviewCopy()
   const navigate = useNavigate()
+  const ignore = useStore($artifactIgnoreRules)
   const index = useItemIndex()
   const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
   const [searchText, setSearchText] = useState('')
@@ -340,7 +343,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const browseChats = browseChatsFor(keep.view, allChats, viewChats)
   // A refresh can drop the agent, machine, or chat a filter named; set it aside then.
   const filters = reconcileBrowse(browseChats, browse)
-  const ordered = useMemo(() => browseItems(items, browseChats, filters), [browseChats, filters, items])
+  const ordered = useMemo(() => browseItems(items, browseChats, filters, ignore), [browseChats, filters, ignore, items])
   const selection = useLibrarySelection(items, chats)
   const checkIndex = index.refresh
 

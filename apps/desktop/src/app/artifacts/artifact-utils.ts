@@ -32,6 +32,8 @@ export interface ArtifactRecord {
   timestamp: number
   /** An agent on another machine put this file on the user's computer (`lib/local-file.ts`). */
   onUserDevice?: boolean
+  /** A deliberate delivery (MEDIA tag or a structured tool key such as output_file / saved_to); exempt from ignore rules. */
+  explicit?: boolean
 }
 
 export interface ArtifactLoadFailure {
@@ -42,6 +44,10 @@ export interface ArtifactLoadFailure {
 export interface ArtifactLoadResult {
   artifacts: ArtifactRecord[]
   failures: ArtifactLoadFailure[]
+}
+
+export interface ArtifactCollectionOptions {
+  ignore?: readonly RegExp[]
 }
 
 // Match the backend's 500-message page cap (hermes_cli/web_routers/sessions.py,
@@ -144,6 +150,49 @@ function looksLikeArtifact(value: string, explicit = false): boolean {
 
 export function artifactSessionTitle(session: SessionInfo): string {
   return session.title?.trim() || session.preview?.trim() || 'Untitled session'
+}
+
+/** The shared no-rules value: an equal identity lets nanostores skip re-publishing "no rules" on
+ *  every ArtifactsView mount, which would otherwise replay the classic scan for nothing. */
+const EMPTY_IGNORE_RULES: readonly RegExp[] = Object.freeze([])
+
+/** Compile the configured `desktop.artifacts.ignore` patterns: entries that are not non-empty
+ *  strings and patterns that do not compile are skipped, never fatal. */
+export function compileArtifactIgnoreRules(patterns: unknown): readonly RegExp[] {
+  if (!Array.isArray(patterns)) {
+    return EMPTY_IGNORE_RULES
+  }
+
+  const rules: RegExp[] = []
+
+  for (const pattern of patterns) {
+    if (typeof pattern !== 'string' || !pattern) {
+      continue
+    }
+
+    try {
+      rules.push(new RegExp(pattern, 'i'))
+    } catch {
+      // A malformed regular expression is dropped, not an error.
+    }
+  }
+
+  return rules
+}
+
+/** Whether a record is hidden by the ignore rules: a deliberate delivery never is. */
+export function isArtifactIgnored(
+  record: Pick<ArtifactRecord, 'value' | 'explicit'>,
+  ignore: readonly RegExp[]
+): boolean {
+  return !record.explicit && ignore.some(rule => rule.test(record.value))
+}
+
+export function filterIgnoredArtifacts(
+  records: readonly ArtifactRecord[],
+  ignore: readonly RegExp[]
+): ArtifactRecord[] {
+  return records.filter(record => !isArtifactIgnored(record, ignore))
 }
 
 function normalizeValue(value: string): string {
@@ -560,7 +609,9 @@ function collectArtifactsFromMessage(stored: SessionMessage, pushValue: PushValu
       const normalized = normalizeValue(decodeMediaHrefValue(value))
 
       if (normalized && looksLikeArtifact(normalized)) {
-        pushValue(normalized)
+        // A structured tool key (output_file, saved_to, …) is the tool's own report of what it
+        // delivered, so it is exempt from ignore rules like MEDIA tags are.
+        pushValue(normalized, true)
       }
     })
   }
@@ -626,7 +677,11 @@ function storedToolCalls(messages: SessionMessage[]): ToolCallLike[] {
   return calls
 }
 
-export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
+export function collectArtifactsForSession(
+  session: SessionInfo,
+  messages: SessionMessage[],
+  options: ArtifactCollectionOptions = {}
+): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
   const calls = storedToolCalls(messages)
@@ -643,9 +698,22 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         return
       }
 
+      // Ignore rules affect heuristic discoveries only. Explicit deliveries
+      // must remain visible even when a broad rule matches them.
+      if (!explicit && options.ignore?.some(rule => rule.test(value))) {
+        return
+      }
+
       const key = `${session.id}:${artifactIdentity(value)}`
 
-      if (found.has(key)) {
+      const existing = found.get(key)
+
+      if (existing) {
+        // The same value met first as a heuristic find and later delivered on purpose: upgrade it.
+        if (explicit && !existing.explicit) {
+          found.set(key, { ...existing, explicit: true })
+        }
+
         return
       }
 
@@ -659,7 +727,8 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         profile: session.profile,
         sessionTitle: title,
         timestamp: artifactTimestamp(message, session),
-        ...(isArtifactFilePath(value) && calledOnUserDevice(calls, value) ? { onUserDevice: true } : {})
+        ...(isArtifactFilePath(value) && calledOnUserDevice(calls, value) ? { onUserDevice: true } : {}),
+        ...(explicit ? { explicit: true } : {})
       })
     })
   }
@@ -675,7 +744,11 @@ type SessionMessagePageLoader = (
 export async function loadArtifactsForSessions(
   sessions: SessionInfo[],
   loadPage: SessionMessagePageLoader,
-  options: { maxPageJsonChars?: number; onProgress?: (artifacts: ArtifactRecord[]) => void } = {}
+  options: {
+    maxPageJsonChars?: number
+    onProgress?: (artifacts: ArtifactRecord[]) => void
+    ignore?: readonly RegExp[]
+  } = {}
 ): Promise<ArtifactLoadResult> {
   const artifacts: ArtifactRecord[] = []
   const failures: ArtifactLoadFailure[] = []
@@ -686,7 +759,7 @@ export async function loadArtifactsForSessions(
   // be tens of megabytes, so retaining complete transcripts exhausts the
   // Desktop renderer even when transport requests are paginated.
   for (const [index, session] of sessions.entries()) {
-    const read = await readSessionArtifacts(session, loadPage, { maxPageJsonChars })
+    const read = await readSessionArtifacts(session, loadPage, { ignore: options.ignore, maxPageJsonChars })
 
     if (read.failures.length) {
       failures.push(...read.failures)
@@ -770,7 +843,7 @@ export async function loadArtifactPageWithFallback(
 async function scanSessionPages(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
-  options: { anchor?: { indexedCount: number; lastRowId: number }; maxPageJsonChars: number }
+  options: { anchor?: { indexedCount: number; lastRowId: number }; ignore?: readonly RegExp[]; maxPageJsonChars: number }
 ): Promise<null | SessionPageScan> {
   const { anchor, maxPageJsonChars } = options
   const found = new Map<string, ArtifactRecord>()
@@ -805,7 +878,7 @@ async function scanSessionPages(
 
     firstPage = false
 
-    for (const artifact of collectArtifactsForSession(session, page.messages)) {
+    for (const artifact of collectArtifactsForSession(session, page.messages, { ignore: options.ignore })) {
       if (!found.has(artifact.id)) {
         found.set(artifact.id, artifact)
       }
@@ -840,7 +913,7 @@ async function scanSessionPages(
 export async function readSessionArtifacts(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
-  options: { cursor?: { indexedCount?: number; lastRowId?: number }; maxPageJsonChars?: number } = {}
+  options: { cursor?: { indexedCount?: number; lastRowId?: number }; ignore?: readonly RegExp[]; maxPageJsonChars?: number } = {}
 ): Promise<SessionArtifactReadResult> {
   const maxPageJsonChars = options.maxPageJsonChars ?? MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS
   const cursor = options.cursor
@@ -856,14 +929,14 @@ export async function readSessionArtifacts(
 
   try {
     if (anchor) {
-      const tail = await scanSessionPages(session, loadPage, { anchor, maxPageJsonChars })
+      const tail = await scanSessionPages(session, loadPage, { anchor, ignore: options.ignore, maxPageJsonChars })
 
       if (tail) {
         return { ...tail, failures: [], incremental: true }
       }
     }
 
-    const full = await scanSessionPages(session, loadPage, { maxPageJsonChars })
+    const full = await scanSessionPages(session, loadPage, { ignore: options.ignore, maxPageJsonChars })
 
     return full ? { ...full, failures: [], incremental: false } : { artifacts: [], failures: [], incremental: false }
   } catch (error) {

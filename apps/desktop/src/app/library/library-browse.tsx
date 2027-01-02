@@ -116,14 +116,16 @@ export function chatsWithoutHidden(chats: Record<string, IndexedChat>, hidden: K
   )
 }
 
-export function browseItems(items: ArtifactRecord[], chats: Record<string, IndexedChat>, filters: Browse) {
+export function browseItems(items: ArtifactRecord[], chats: Record<string, IndexedChat>, filters: Browse, ignore: readonly RegExp[] = []) {
   if (filters === initialBrowse) {
     return items
   }
   const since = filters.days ? Date.now() - Number(filters.days) * 86_400_000 : 0
   // `items` keeps only the newest mention of a repeated file or link, so a source lists its own.
   const listed =
-    filters.profile || filters.connection || filters.chat ? ownerItems({ chats: sourceChats(chats, filters) }) : items
+    filters.profile || filters.connection || filters.chat
+      ? ownerItems({ chats: sourceChats(chats, filters) }, ignore)
+      : items
   const kept = listed.filter(item => !since || item.timestamp >= since)
   // The index is already newest first. Never sort the shared snapshot in place.
   if (filters.sort === 'oldest') {

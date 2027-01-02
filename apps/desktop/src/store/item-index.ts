@@ -29,6 +29,7 @@ import {
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
+  isArtifactIgnored,
   type SessionArtifactReadResult
 } from '@/app/artifacts/artifact-utils'
 import {
@@ -50,6 +51,7 @@ import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
+import { $artifactIgnoreRules } from './artifact-ignore'
 import { readChatItems } from './chat-item-read'
 import { $activeConnectionId } from './connections'
 import {
@@ -893,18 +895,25 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
 // ── Reads ──────────────────────────────────────────────────────────────────
 
 /** Every item of the owner's indexed chats, newest first, one row per file or link: a file the agent
- *  made in one chat and named again in another lists once, at its newest mention. */
-export function ownerItems(snapshot: Pick<ItemIndexSnapshot, 'chats'>): ArtifactRecord[] {
+ *  made in one chat and named again in another lists once, at its newest mention. The snapshot stays
+ *  complete, so ignore rules are applied at read time here — removing a rule reveals its items again
+ *  without a re-read, and a deliberate delivery is never hidden. */
+export function ownerItems(
+  snapshot: Pick<ItemIndexSnapshot, 'chats'>,
+  ignore: readonly RegExp[] = []
+): ArtifactRecord[] {
   const seen = new Set<string>()
 
   return Object.values(snapshot.chats)
     .flatMap(chat =>
-      chat.items.map(item => {
-        const identity = artifactIdentity(item.value)
+      chat.items
+        .filter(item => !isArtifactIgnored(item, ignore))
+        .map(item => {
+          const identity = artifactIdentity(item.value)
 
-        // The same path on two machines is two files; a web address is one page everywhere.
-        return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
-      })
+          // The same path on two machines is two files; a web address is one page everywhere.
+          return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
+        })
     )
     .sort((left, right) => right.item.timestamp - left.item.timestamp)
     .filter(({ key }) => {
@@ -930,4 +939,5 @@ export function _resetItemIndexForTests(): void {
   clearLiveBaselines()
   hydrated.clear()
   $itemIndex.set({})
+  $artifactIgnoreRules.set([])
 }

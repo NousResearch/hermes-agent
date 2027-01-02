@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -24,7 +25,8 @@ const INDEXING = { name: 'Indexing recent session artifacts' }
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
   listAllProfileSessions: (...args: unknown[]) => listAllProfileSessions(...args),
-  getSessionMessages: (...args: unknown[]) => getSessionMessages(...args)
+  getSessionMessages: (...args: unknown[]) => getSessionMessages(...args),
+  getHermesConfigRecord: async () => ({})
 }))
 
 afterEach(() => {
@@ -36,9 +38,11 @@ afterEach(() => {
 
 const mount = () =>
   render(
-    <MemoryRouter>
-      <ArtifactsView />
-    </MemoryRouter>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <ArtifactsView />
+      </MemoryRouter>
+    </QueryClientProvider>
   )
 
 it('reopens the Library on its last index in the first paint, with no indexing state', async () => {
@@ -64,8 +68,20 @@ it('keeps a chat in the classic window when newer cron runs fill it (#176078)', 
     last_active: 2000 + index
   }))
   const chat = { id: 'kept', title: 'Chat', profile: 'default', source: null as string | null, last_active: 1000 }
-  const telegram = { id: 'tg', title: 'Telegram', profile: 'default', source: 'telegram' as string | null, last_active: 999 }
-  const oneshot = { id: 'os', title: 'Oneshot', profile: 'default', source: 'oneshot' as string | null, last_active: 998 }
+  const telegram = {
+    id: 'tg',
+    title: 'Telegram',
+    profile: 'default',
+    source: 'telegram' as string | null,
+    last_active: 999
+  }
+  const oneshot = {
+    id: 'os',
+    title: 'Oneshot',
+    profile: 'default',
+    source: 'oneshot' as string | null,
+    last_active: 998
+  }
   const acp = { id: 'acp-1', title: 'ACP', profile: 'default', source: 'acp' as string | null, last_active: 997 }
   let seenExclude: string[] = []
 

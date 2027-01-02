@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -22,13 +23,15 @@ const paths = vi.hoisted(() => [
 ])
 
 const getSessionMessages = vi.hoisted(() => vi.fn())
+const getHermesConfigRecord = vi.hoisted(() => vi.fn(async () => ({})))
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
   listAllProfileSessions: async () => ({
     sessions: [{ id: 'artifact-session', title: 'Fixture', profile: 'origin-profile' }]
   }),
-  getSessionMessages
+  getSessionMessages,
+  getHermesConfigRecord
 }))
 afterEach(() => {
   cleanup()
@@ -39,6 +42,55 @@ afterEach(() => {
   vi.unstubAllGlobals()
   window.localStorage.clear()
   _resetItemIndexForTests()
+})
+
+const renderView = (route = '/') =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[route]}>
+        <ArtifactsView />
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+
+it('replays an in-flight scan with config that arrives before its transcript', async () => {
+  $shellChoice.set(false)
+  let resolveConfig!: (value: object) => void
+  let resolveMessages!: (value: object) => void
+  getHermesConfigRecord.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveConfig = resolve
+      })
+  )
+  const page = {
+    messages: [
+      { role: 'assistant', timestamp: 1000, content: 'https://example.com/scratch/draft-notes MEDIA:/tmp/keep.txt' }
+    ],
+    session_id: 'artifact-session'
+  }
+  getSessionMessages.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveMessages = resolve
+      })
+  )
+  getSessionMessages.mockResolvedValue(page)
+  renderView()
+  await waitFor(() => expect(getSessionMessages).toHaveBeenCalled())
+  // '(' is malformed and must be skipped; the first rule hides the link.
+  await act(async () => {
+    resolveConfig({ desktop: { artifacts: { ignore: ['draft-notes', '('] } } })
+  })
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  })
+  await act(async () => {
+    resolveMessages(page)
+  })
+  await waitFor(() => expect(getSessionMessages).toHaveBeenCalledTimes(2))
+  await screen.findByRole('button', { name: 'keep.txt' })
+  await waitFor(() => expect(screen.queryByRole('link', { name: /draft-notes/ })).toBeNull())
 })
 
 it.each([false, true])(
@@ -71,11 +123,7 @@ it.each([false, true])(
       wsUrl: ''
     })
     // The redesign's All view shows a short table; its Files tab lists every file.
-    render(
-      <MemoryRouter initialEntries={[enabled ? '/?tab=file' : '/']}>
-        <ArtifactsView />
-      </MemoryRouter>
-    )
+    renderView(enabled ? '/?tab=file' : '/')
 
     for (const name of [
       'USER.md',
@@ -156,11 +204,7 @@ it('opens the Classic Library URL column link and leaves file paths inert', asyn
     wsUrl: ''
   })
 
-  render(
-    <MemoryRouter initialEntries={['/']}>
-      <ArtifactsView />
-    </MemoryRouter>
-  )
+  renderView()
 
   const locationLink = await screen.findByRole('link', { name: 'example.com/report.txt' })
   expect(locationLink.getAttribute('href')).toBe('https://example.com/report.txt')

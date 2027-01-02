@@ -6,6 +6,8 @@ from agent.side_question import (
     SIDE_QUESTION_TASK,
     answer_side_question,
     render_history_for_side_question,
+    render_tail_for_side_question,
+    split_snapshot_for_fork,
     trim_snapshot_for_fork,
 )
 
@@ -114,6 +116,34 @@ class TestTrimSnapshotForFork:
         history = [{"role": "user", "content": "first message, turn running"}]
         assert trim_snapshot_for_fork(history) == []
 
+    def test_split_keeps_the_midturn_tail_as_text(self):
+        history = [
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "done first task"},
+            {"role": "user", "content": "u2 (in-flight)"},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "terminal"}}]},
+            {"role": "tool", "content": "printed token abc123"},
+        ]
+        prefix, tail = split_snapshot_for_fork(history)
+        assert prefix == history[:2]
+        assert tail == history[2:]
+        text = render_tail_for_side_question(tail)
+        assert "Mid-turn tail" in text
+        assert "ASSISTANT [called tools: terminal]" in text
+        assert "TOOL RESULT: printed token abc123" in text
+        assert render_tail_for_side_question([]) == ""
+
+    def test_tail_keeps_the_opening_request_under_a_long_tail(self):
+        """The turn-opening user request is the oldest line of the tail; a long turn full of
+        tool results (newest-biased budget) must not push it out."""
+        tail = [{"role": "user", "content": "the opening request"}]
+        for _ in range(40):
+            tail.append({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "terminal"}}]})
+            tail.append({"role": "tool", "content": "x" * 6000})
+        text = render_tail_for_side_question(tail)
+        assert "the opening request" in text
+        assert "TOOL RESULT:" in text
+
 
 class TestForkPath:
     def test_prefers_fork_when_parent_agent_given(self):
@@ -184,7 +214,47 @@ class TestForkPath:
         assert whitelists == [set()]  # every tool denied at dispatch
         assert calls["history"] == history  # full snapshot replayed verbatim
         assert "which file?" in calls["user_message"]
+        assert "Mid-turn tail" not in calls["user_message"]  # nothing dropped, no block
         assert calls["write_origin"] == "side_question"
+
+    def test_fork_shows_the_midturn_tail_to_the_side_answer(self):
+        """A /btw asked mid-turn: the dropped tail (last command + result) still reaches the
+        side answer as text while the replayed history stays the legal completed prefix."""
+        from agent.side_question import _answer_via_fork
+
+        calls = {}
+
+        class FakeFork:
+            def run_conversation(self, user_message, conversation_history):
+                calls["user_message"] = user_message
+                calls["history"] = conversation_history
+                return {"final_response": "it printed abc123"}
+
+        def fake_build(parent, task_cfg, *, max_iterations, write_origin):
+            return FakeFork(), {"model": "m"}, False
+
+        history = [
+            {"role": "user", "content": "run the command"},
+            {"role": "assistant", "content": "done earlier"},
+            {"role": "user", "content": "and then run the next command"},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "terminal"}}]},
+            {"role": "tool", "content": "printed token abc123"},
+        ]
+        with patch("agent.background_review.build_cache_parity_fork", fake_build), \
+             patch("hermes_cli.plugins.set_thread_tool_whitelist"), \
+             patch("hermes_cli.plugins.clear_thread_tool_whitelist"), \
+             patch("agent.background_review._snapshot_review_usage", return_value={}), \
+             patch("agent.background_review._record_review_usage_to_parent"):
+            answer = _answer_via_fork(object(), "what did it print?", history)
+
+        assert answer == "it printed abc123"
+        assert calls["history"] == history[:2]  # legal completed prefix only
+        assert "what did it print?" in calls["user_message"]
+        assert "Mid-turn tail" in calls["user_message"]
+        assert "ASSISTANT [called tools: terminal]" in calls["user_message"]
+        assert "TOOL RESULT: printed token abc123" in calls["user_message"]
+        # the tail sits before the question, like the one-shot transcript ("the conversation above")
+        assert calls["user_message"].index("Mid-turn tail") < calls["user_message"].index("Side question: what did it print?")
 
     def test_fork_teardown_leaves_the_sessions_terminal_environment(self):
         """The /btw fork shares the live session's id, which keys its terminal sandbox: a real

@@ -1,0 +1,20 @@
+name: icelab
+title: Ice Lab
+repo: https://github.com/icelab-research/icelab
+sha: a7f9c66da1950fe25342e36f22e50ed580007017
+subdir: integrations/hermes
+version: "1.0.0"
+description: "Search your own video library from Hermes through Ice Lab's hosted MCP server (Streamable HTTP at https://mcp.icelab.sh): find timestamped moments by text, image or reference clip, ask questions answered with cited moments, check projects, indexes and assets, and index remote videos. Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure — hosted-only connector with no local code: every tool call goes to mcp.icelab.sh, authenticated with your ICELAB_API_KEY (created in the Ice Lab console, sent as a bearer header only to that host), and acts in that key's Ice Lab organization. Searches, asks and ingests use the organization's credits; ingest_media, create_project and create_index change the account, and prepare_transfer only returns a review link. The package marks the server untrusted, so by default Hermes asks before each tool call. Tool results, including signed playback links, enter the session context and so reach the user's model provider. The tool list comes from Ice Lab's server at run time, so the pinned commit doesn't cover it. No background processes, shell commands, file writes or telemetry."
+maintainer: Ice Lab
+tier: community
+category: tools
+docs_url: https://docs.icelab.sh/docs/cli/hosted-mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ICELAB_API_KEY

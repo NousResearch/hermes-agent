@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
 from hermes_cli.catalog_reach import watch_catalog_requests
+from hermes_cli.models_catalog_static import CuratedFallbackModels, PendingCatalogModels
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
 from utils import base_url_host_matches, same_base_url_origin
 
@@ -536,9 +537,10 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
     if not model_ids:
         if incomplete is not None:
             incomplete.add(slug)
-        model_ids = _first_curated(curated, fallback_keys or (slug,))
+        suggestions = _first_curated(curated, fallback_keys or (slug,))
         if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
-            model_ids = _merge_with_models_dev(slug, model_ids)
+            suggestions = _merge_with_models_dev(slug, suggestions)
+        model_ids = type(model_ids)(suggestions)
     return without_generation_models(model_ids)
 
 
@@ -558,7 +560,7 @@ def _aws_live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str,
     us.* list; any failure falls back to the curated list."""
     try:
         return _live_or_curated_ids(slug, curated, *fallback_keys, merge_models_dev=False,
-                                    non_blocking=non_blocking, incomplete=incomplete) or []
+                                    non_blocking=non_blocking, incomplete=incomplete)
     except Exception:
         if incomplete is not None:
             incomplete.add(slug)
@@ -946,6 +948,8 @@ class _PickerBuild:
             "total_models": len(model_ids), "source": source}
         if isinstance(self.curated.get(slug), _UnreachableModelList):
             row["unreachable"] = True
+        if self.for_picker and isinstance(model_ids, (CuratedFallbackModels, PendingCatalogModels)):
+            row["catalog_status"] = model_ids.catalog_status
         if slug == "nous":
             # Free-tier identity: one row "Nous · free tier" / nous/welcome, or no row when
             # nous.guest is off. Still marks the slug seen so a later lap cannot re-emit it.
@@ -1043,7 +1047,7 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         # emit it later because this row owns the slug.
         configured = user_providers.get(hermes_id) if isinstance(user_providers, dict) else None
         configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
-        model_ids = list(dict.fromkeys([*configured_models, *model_ids]))
+        model_ids = type(model_ids)(dict.fromkeys([*configured_models, *model_ids]))
         pinfo = get_provider_info(mdev_id)
         display_name = pconfig.name if pconfig and pconfig.name else (pinfo.name if pinfo else mdev_id)
         b.add_builtin_row(
@@ -1130,7 +1134,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         # (section 1); section 3 never emits it because this row owns the slug (#27989).
         configured = user_providers.get(hermes_slug) or user_providers.get(pid) if isinstance(user_providers, dict) else None
         if isinstance(configured, dict):
-            model_ids = list(dict.fromkeys([*_declared_model_ids(configured.get("models")), *model_ids]))
+            model_ids = type(model_ids)(dict.fromkeys([*_declared_model_ids(configured.get("models")), *model_ids]))
         b.add_builtin_row(
             hermes_slug, get_label(hermes_slug), b.current_provider in (hermes_slug, pid), model_ids, "hermes")
         b.seen_slugs.add(pid.lower())

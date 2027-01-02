@@ -9,6 +9,11 @@ export const ruModelMenu = {
   refreshModelsUnchanged: 'В списке моделей нет изменений.',
   refreshModelsFailed: 'Не удалось обновить список моделей.',
   refreshModelsUnreachable: (names: string) => `Не удалось подключиться: ${names}`,
+  refreshModelsFallback: (names: string) => `Список недоступен: ${names}`,
+  catalogStatus: {
+    fallback: 'Не удалось загрузить актуальный список. Некоторые встроенные модели могут быть недоступны.',
+    pending: 'Проверяем доступные модели. Список может измениться.'
+  },
   favorites: 'Избранное',
   addFavorite: 'Добавить в избранное',
   removeFavorite: 'Убрать из избранного',

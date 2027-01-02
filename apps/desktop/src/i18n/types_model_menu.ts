@@ -10,6 +10,8 @@ export interface ModelMenuTranslations {
   refreshModelsUnchanged: string
   refreshModelsFailed: string
   refreshModelsUnreachable: (names: string) => string
+  refreshModelsFallback: (names: string) => string
+  catalogStatus: { fallback: string; pending: string }
   favorites: string
   addFavorite: string
   removeFavorite: string

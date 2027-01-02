@@ -318,6 +318,11 @@ export const zhHantChrome = {
       refreshModelsUnchanged: '模型清單沒有變更。',
       refreshModelsFailed: '無法重新整理模型清單。',
       refreshModelsUnreachable: (names: string) => `無法連線：${names}`,
+      refreshModelsFallback: (names: string) => `無法取得最新清單：${names}`,
+      catalogStatus: {
+        fallback: '無法取得最新的模型清單。部分內建模型可能無法使用。',
+        pending: '正在確認可用模型，清單可能會變動。'
+      },
       favorites: '我的最愛',
       addFavorite: '加入我的最愛',
       removeFavorite: '從我的最愛移除',

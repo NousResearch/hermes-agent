@@ -437,6 +437,11 @@ export const arChrome = {
       refreshModelsUnchanged: 'لا تغييرات في قائمة النماذج.',
       refreshModelsFailed: 'تعذّر تحديث قائمة النماذج.',
       refreshModelsUnreachable: (names: string) => `تعذّر الوصول إلى: ${names}`,
+      refreshModelsFallback: (names: string) => `القائمة الحالية غير متاحة: ${names}`,
+      catalogStatus: {
+        fallback: 'تعذّر تحميل القائمة الحالية. قد لا تتوفر بعض النماذج المدمجة.',
+        pending: 'جارٍ التحقق من النماذج المتاحة. قد تتغيّر القائمة.'
+      },
       favorites: 'المفضلة',
       addFavorite: 'إضافة إلى المفضلة',
       removeFavorite: 'إزالة من المفضلة',

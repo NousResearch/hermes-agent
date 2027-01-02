@@ -34,6 +34,7 @@ from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
 from hermes_cli.models_catalog_static import (
     CuratedFallbackModels,
+    PendingCatalogModels,
     CANONICAL_PROVIDERS,
     OPENROUTER_MODELS,
     PREFERRED_SILENT_DEFAULT_MODEL,
@@ -1972,6 +1973,12 @@ def _model_requires_account_discovery(provider: Optional[str], model: str, base_
     return is_official_openai_host(base_url.strip() or _openai_discovery_base_url(slug))
 
 
+def _cached_model_hints(provider: str, entry: dict) -> list[str]:
+    list_type = CuratedFallbackModels if entry.get("fallback") else list
+    return _chat_catalog_rows(list_type(
+        model for model in entry["models"] if not _model_requires_account_discovery(provider, model)))
+
+
 def cached_provider_model_ids(
     provider: Optional[str], *, force_refresh: bool = False,
     ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL, non_blocking: bool = False) -> list[str]:
@@ -1985,9 +1992,8 @@ def cached_provider_model_ids(
         return []
     is_ollama = normalized == "ollama"
 
-    cache = _load_provider_models_cache()
+    entry = _load_provider_models_cache().get(normalized)
     fp = _credential_fingerprint(normalized)
-    entry = cache.get(normalized)
     now = time.time()
 
     if not force_refresh:
@@ -1995,29 +2001,23 @@ def cached_provider_model_ids(
         if tier is not None and entry is not None:
             if tier == "stale":
                 _spawn_swr_refresh(normalized)
-            verified = not entry.get("fallback")  # same-fp real catalog: verified, SWR revalidates it
-            return _chat_catalog_rows([m for m in entry["models"] if verified or not _model_requires_account_discovery(normalized, m)])
-
-    if non_blocking and not force_refresh:
-        # Serve same-credential hints past the SWR window while the daemon warms the next open.
-        _spawn_swr_refresh(normalized)
-        if _cache_entry_valid(entry, fp, allow_empty=is_ollama):
-            return _chat_catalog_rows([
-                model for model in entry["models"]
-                if not _model_requires_account_discovery(normalized, model)])
-        return []
+            if entry.get("fallback"):
+                return _cached_model_hints(normalized, entry)
+            return _chat_catalog_rows(list(entry["models"]))
+        if non_blocking:
+            _spawn_swr_refresh(normalized)
+            if _cache_entry_valid(entry, fp, allow_empty=is_ollama):
+                return PendingCatalogModels(_cached_model_hints(normalized, entry))
+            return PendingCatalogModels()
 
     drop_outdated_catalog_memo(normalized, entry, fp)
     route, live = discovery_route(normalized), provider_model_ids(normalized, force_refresh=force_refresh)
     if live:
         fresh = _live_result_entry(fp, live, entry, now, route=route)
-        if fresh is None:
-            # The live fetch degraded to the curated list; the account's real catalog is on disk.
-            return _chat_catalog_rows([model for model in (entry["models"] if entry is not None else []) if not _model_requires_account_discovery(normalized, model)])
-        _store_cache_entry(normalized, fresh)
-        return _chat_catalog_rows(list(live))
-
-    if is_ollama:
+        if fresh is not None:
+            _store_cache_entry(normalized, fresh)
+            return _chat_catalog_rows(live if fresh.get("fallback") else list(live))
+    elif is_ollama:
         if _ollama_native_probe_reachable():
             # A reachable empty native catalog is authoritative; do not resurrect a stale disk catalog.
             _store_cache_entry(normalized, _cache_entry(fp, [], now))
@@ -2027,11 +2027,8 @@ def cached_provider_model_ids(
         if same_creds and isinstance(entry.get("models"), list) and entry["models"]:
             return _chat_catalog_rows(list(entry["models"]))
         return []
-    # Live returned nothing: a stale same-fingerprint entry beats an empty result — minus account-gated
-    # models, which only a successful discovery may advertise (the entry on disk keeps them).
-    if _cache_entry_valid(entry, fp):
-        return _chat_catalog_rows([model for model in entry["models"] if not _model_requires_account_discovery(normalized, model)])
-    return []
+    # Only successful discovery can advertise account-gated models, even if a previous catalog lists them.
+    return _cached_model_hints(normalized, entry) if _cache_entry_valid(entry, fp) else live
 
 
 def clear_provider_models_cache(provider: Optional[str] = None) -> None:

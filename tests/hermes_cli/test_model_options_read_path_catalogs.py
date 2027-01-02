@@ -10,18 +10,16 @@ Models" action) is allowed to block on probes.
 import threading
 import time
 
+import pytest
+
 import hermes_cli.models as models_mod
 from hermes_cli.inventory import build_model_options_payload, load_picker_context
 
 _DEAD_PROVIDER = "deepseek"
 
 
-def _picker_env(monkeypatch, tmp_path, *, hung=None):
-    """One authed provider visible to the picker, no real network, isolated model-id cache.
-
-    ``hung`` is a slug whose probe blocks on the returned event — a stand-in for a degraded
-    provider. Returns ``(live_calls, release_event)``; ``live_calls`` records every live probe.
-    """
+def _picker_env(monkeypatch, tmp_path, *, hung=None, failed=None):
+    """One authenticated provider with an isolated model cache and no network access."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     release = threading.Event()
@@ -31,6 +29,8 @@ def _picker_env(monkeypatch, tmp_path, *, hung=None):
         live_calls.append(provider)
         if provider == hung:
             release.wait(30)
+        if provider == failed and not release.is_set():
+            return models_mod.CuratedFallbackModels(["built-in-model"])
         return ["live-model"]
 
     monkeypatch.setattr(models_mod, "provider_model_ids", fake_provider_model_ids)
@@ -54,11 +54,19 @@ def _row(payload, slug):
     return next((row for row in payload["providers"] if row["slug"] == slug), None)
 
 
-def test_degraded_provider_cannot_stall_the_open(monkeypatch, tmp_path):
+@pytest.mark.parametrize("stale_live", [False, True], ids=["cold", "stale-live"])
+def test_degraded_provider_cannot_stall_the_open(monkeypatch, tmp_path, stale_live):
     """One provider whose probe hangs must not hold the picker: the payload comes back while the
-    probe is still in flight, the row still renders from its curated list, and the probe runs
+    probe is still in flight, the row renders from curated or last-known live models, and the probe runs
     off the read path. (Pre-fix this assertion only ever ran after the probe returned.)"""
     live_calls, release = _picker_env(monkeypatch, tmp_path, hung=_DEAD_PROVIDER)
+    if stale_live:
+        entry = models_mod._cache_entry(
+            models_mod._credential_fingerprint(_DEAD_PROVIDER),
+            ["previous-live-model"],
+            at=time.time() - models_mod._PROVIDER_MODELS_STALE_SERVE_MAX - 1,
+        )
+        models_mod._store_cache_entry(_DEAD_PROVIDER, entry)
     box: dict = {}
 
     def _open():
@@ -66,25 +74,49 @@ def test_degraded_provider_cannot_stall_the_open(monkeypatch, tmp_path):
 
     opener = threading.Thread(target=_open, daemon=True)
     opener.start()
-    opener.join(timeout=15)
-    returned_while_hung = "payload" in box
-    release.set()  # never leave the probe hanging, whatever the outcome
-    opener.join(timeout=15)
-    _drain_background_warms()
+    try:
+        opener.join(timeout=15)
+        returned_while_hung = "payload" in box
+    finally:
+        release.set()
+        opener.join(timeout=15)
+        _drain_background_warms()
 
     assert returned_while_hung, "the open waited on a degraded provider's catalog probe"
     row = _row(box["payload"], _DEAD_PROVIDER)
-    assert row is not None and row["models"], "the degraded row must still render from curated"
+    assert row is not None and row["models"], "the degraded row must still render"
+    if stale_live:
+        assert "previous-live-model" in row["models"]
     assert "live-model" not in row["models"]
     assert _DEAD_PROVIDER in live_calls, "the degraded provider is still probed — off the read path"
+
+    assert row.get("catalog_status") == "pending"
+    warmed = _row(build_model_options_payload(load_picker_context()), _DEAD_PROVIDER)
+    assert "live-model" in warmed["models"]
+    assert "previous-live-model" not in warmed["models"]
+    assert "catalog_status" not in warmed
 
 
 def test_explicit_refresh_still_probes_providers(monkeypatch, tmp_path):
     """``refresh=True`` is the explicit "Refresh Models" action: it is allowed to run live probes."""
-    live_calls, _ = _picker_env(monkeypatch, tmp_path)
+    live_calls, recover = _picker_env(monkeypatch, tmp_path, failed=_DEAD_PROVIDER)
+    ctx = load_picker_context()
+    failed = _row(build_model_options_payload(ctx, refresh=True), _DEAD_PROVIDER)
+    recover.set()
+    cached = _row(build_model_options_payload(ctx), _DEAD_PROVIDER)
+    assert "built-in-model" in failed["models"]
+    assert "built-in-model" in cached["models"]
+    assert (failed.get("catalog_status"), cached.get("catalog_status")) == ("fallback", "fallback")
 
-    payload = build_model_options_payload(load_picker_context(), refresh=True)
+    monkeypatch.setattr(models_mod, "_PROVIDER_MODELS_FALLBACK_TTL", 0)
+    retrying = _row(build_model_options_payload(ctx), _DEAD_PROVIDER)
+    _drain_background_warms()
+    assert retrying.get("catalog_status") == "pending"
+
+    live_calls.clear()
+    refreshed = _row(build_model_options_payload(ctx, refresh=True), _DEAD_PROVIDER)
+    _drain_background_warms()
 
     assert _DEAD_PROVIDER in live_calls, "an explicit refresh must still probe provider catalogs"
-    assert "live-model" in _row(payload, _DEAD_PROVIDER)["models"]
-    _drain_background_warms()
+    assert "live-model" in refreshed["models"]
+    assert "catalog_status" not in refreshed

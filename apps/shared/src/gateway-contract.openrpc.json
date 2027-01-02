@@ -29663,6 +29663,23 @@
             "title": "Models",
             "type": "array"
           },
+          "catalog_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "fallback"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Pending while the catalog loads in the background; fallback for a curated placeholder.",
+            "title": "Catalog Status"
+          },
           "total_models": {
             "anyOf": [
               {

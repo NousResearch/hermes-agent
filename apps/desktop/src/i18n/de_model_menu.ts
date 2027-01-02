@@ -9,6 +9,11 @@ export const deModelMenu = {
   refreshModelsUnchanged: 'Keine Änderungen an der Modellliste.',
   refreshModelsFailed: 'Die Modellliste konnte nicht aktualisiert werden.',
   refreshModelsUnreachable: (names: string) => `Nicht erreichbar: ${names}`,
+  refreshModelsFallback: (names: string) => `Live-Liste nicht verfügbar: ${names}`,
+  catalogStatus: {
+    fallback: 'Aktuelle Liste nicht abrufbar. Einige integrierte Modelle sind eventuell nicht verfügbar.',
+    pending: 'Verfügbare Modelle werden geprüft. Die Liste kann sich ändern.'
+  },
   favorites: 'Favoriten',
   addFavorite: 'Zu Favoriten hinzufügen',
   removeFavorite: 'Aus Favoriten entfernen',

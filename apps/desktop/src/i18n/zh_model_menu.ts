@@ -9,6 +9,11 @@ export const zhModelMenu = {
   refreshModelsUnchanged: '模型列表没有变化。',
   refreshModelsFailed: '无法刷新模型列表。',
   refreshModelsUnreachable: (names: string) => `无法连接：${names}`,
+  refreshModelsFallback: (names: string) => `无法获取最新列表：${names}`,
+  catalogStatus: {
+    fallback: '未能获取最新模型列表。部分内置模型可能不可用。',
+    pending: '正在检查可用模型，列表可能会变化。'
+  },
   favorites: '收藏',
   addFavorite: '添加到收藏',
   removeFavorite: '从收藏中移除',

@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 
+import { ProviderCatalogStatus } from '@/components/provider-catalog-status'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -11,6 +12,7 @@ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { RowButton } from '@/components/ui/row-button'
 import { Switch } from '@/components/ui/switch'
+import { usePickerCatchUp } from '@/components/use-picker-usage'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Plus, Search, X } from '@/lib/icons'
@@ -98,6 +100,8 @@ export function ModelVisibilityDialog({
       }),
     enabled: open
   })
+
+  usePickerCatchUp(modelOptions, { open, includeUsage: false })
 
   const providers = useMemo(
     () =>
@@ -211,6 +215,7 @@ export function ModelVisibilityDialog({
                       onCheckedChange={next => setProviderVisible(provider, next !== false)}
                     />
                   </div>
+                  <ProviderCatalogStatus className="px-3" provider={provider} />
                   {!collapsed &&
                     models.map(family => {
                       const { name, tag } = modelDisplayParts(family.id, provider.models)

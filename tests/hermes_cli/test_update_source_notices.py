@@ -139,7 +139,7 @@ def test_blank_keys_leave_the_status_unnamed(home, checkout, github):
     (3, "3 commits behind someone/fork@dev-test"), (-1, "update available from someone/fork@dev-test")])
 def test_banner_notice_names_the_source(monkeypatch, behind, expected):
     assert "someone" not in banner._format_update_notice(behind)
-    monkeypatch.setattr(banner, "_update_source", "someone/fork@dev-test")
+    monkeypatch.setattr(banner._update_check(), "source", "someone/fork@dev-test")
     assert expected in banner._format_update_notice(behind)
 
 

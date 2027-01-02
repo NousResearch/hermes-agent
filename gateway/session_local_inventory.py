@@ -27,20 +27,6 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
-_update_prefetch_started = False
-
-
-def _start_update_prefetch():
-    """Main's TUI gateway started the passive update check at import; the owner starts it once,
-    on the first snapshot, so ``update_behind`` reports like main's banner instead of staying null."""
-    global _update_prefetch_started
-    if _update_prefetch_started:
-        return
-    _update_prefetch_started = True
-    from hermes_cli.banner import prefetch_update_check
-    prefetch_update_check()
-
-
 def _grouped(tools):
     """``{toolset: [tool names]}`` exactly as main's ``_session_info`` grouped ``agent.tools``."""
     from tools.schemas import get_toolset_for_tool
@@ -248,7 +234,7 @@ def _consume_unobserved(done: asyncio.Task) -> None:
         done.exception()
 
 
-def volatile_inventory(cwd) -> dict:
+def volatile_inventory(authority, cwd) -> dict:
     """The banner fields that move without any config/tool/agent change (git branch, project,
     update notice): built fresh on every snapshot, cached inventory or not. Update fields degrade
     to main's empty values on their own; two assignments, as on main, so a failing command lookup
@@ -256,12 +242,15 @@ def volatile_inventory(cwd) -> dict:
     from tui_gateway import git_probe
     fields: dict = {"branch": git_probe.branch(cwd) if cwd else "", "project": _project(cwd)}
     with contextlib.suppress(Exception):
-        from hermes_cli.banner import get_update_result, get_update_source
+        from gateway.session_authorities import owner_scope
+        from hermes_cli.banner import get_update_result, get_update_source, prefetch_update_check
         from hermes_cli.config import recommended_update_command
-        _start_update_prefetch()
-        fields["update_behind"] = get_update_result(timeout=0.5)
-        fields["update_source"] = get_update_source() or None
-        fields["update_command"] = recommended_update_command()
+        with owner_scope(authority):  # each profile may follow its own update source
+            # Main's TUI gateway checked at import; the owner checks on a home's first snapshot.
+            prefetch_update_check()
+            fields["update_behind"] = get_update_result(timeout=0.5)
+            fields["update_source"] = get_update_source() or None
+            fields["update_command"] = recommended_update_command()
     return fields
 
 
@@ -309,7 +298,7 @@ def session_inventory(authority, policy, agent, cwd):
     with contextlib.suppress(Exception):
         from hermes_cli.version_info import get_version_info, release_date_text
         info.update(version=get_version_info().base_version, release_date=release_date_text())
-    info.update(volatile_inventory(cwd))
+    info.update(volatile_inventory(authority, cwd))
     return info
 
 
@@ -420,7 +409,7 @@ def _quick_inventory(authority, policy, agent, cwd) -> dict:
     else:
         config = policy.config(authority, secrets=False) if policy is not None else {}
         fields = {"provider": str((config.get("model") or {}).get("provider") or "")}
-    return {**fields, **volatile_inventory(cwd)}
+    return {**fields, **volatile_inventory(authority, cwd)}
 
 
 async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume: bool = False,
@@ -465,7 +454,7 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume:
             return {**quick, **info, **({'usage': usage} if usage is not None else {})}
     inventory, from_cache = await build
     if from_cache:
-        inventory.update(await asyncio.to_thread(volatile_inventory, cwd))
+        inventory.update(await asyncio.to_thread(volatile_inventory, authority, cwd))
     if info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())

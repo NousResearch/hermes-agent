@@ -113,14 +113,37 @@ def test_apply_is_noop_when_unset(repo):
     assert "NousResearch" in _git(repo, "remote", "get-url", "origin").stdout
 
 
-def test_apply_reports_failure_and_returns_none(repo, capsys):
-    def failing(gc, args):
-        if args[:2] == ["remote", "get-url"]:
-            return subprocess.CompletedProcess(args, 0, "https://github.com/a/b.git\n", "")
-        return subprocess.CompletedProcess(args, 1, "", "locked")
-    assert apply_configured_origin(["git"], repo, run=failing,
-                                   config={"updates": {"repo_url": "c/d"}}) is None
+def test_a_failed_remote_rewrite_stops_before_the_old_origin_is_used(repo, monkeypatch, capsys):
+    old = "https://github.com/a/old.git"
+    _git(repo, "remote", "add", "origin", old)
+    (repo / ".git" / "config.lock").touch()  # git itself refuses the set-url
+    monkeypatch.setattr(update_source, "configured_repo_url", lambda *a, **k: "https://github.com/c/d.git")
+    commands = []
+
+    def run(gc, args):
+        commands.append(args)
+        return _runner(repo)(gc, args)
+    with pytest.raises(SystemExit) as stop:
+        update_source.resolve_update_origin(["git"], repo, has_git=True, run=run,
+                                            read_origin=lambda *_: old, is_fork=lambda _: True)
+    assert stop.value.code == 1
+    assert not any("fetch" in args for args in commands)
+    assert _git(repo, "remote", "get-url", "origin").stdout.strip() == old
     assert "Could not point origin" in capsys.readouterr().out
+
+
+def test_paths_differing_only_in_case_are_different_repositories(repo):
+    _git(repo, "remote", "add", "origin", "https://git.example.com/Team/Repo.git")
+    url = "https://git.example.com/team/repo.git"
+    apply_configured_origin(["git"], repo, run=_runner(repo), config={"updates": {"repo_url": url}})
+    assert _git(repo, "remote", "get-url", "origin").stdout.strip() == url
+
+
+def test_github_paths_ignore_case(repo):
+    ssh = "git@github.com:Someone/Fork.git"
+    _git(repo, "remote", "add", "origin", ssh)
+    apply_configured_origin(["git"], repo, run=_runner(repo), config={"updates": {"repo_url": "someone/fork"}})
+    assert _git(repo, "remote", "get-url", "origin").stdout.strip() == ssh
 
 
 def test_source_repository_prefers_configured(monkeypatch):

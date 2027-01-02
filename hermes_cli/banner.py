@@ -1,4 +1,5 @@
 """Welcome banner, ASCII art, skills summary, and update check for the CLI."""
+import contextvars
 import json
 import logging
 import os
@@ -270,9 +271,22 @@ def format_banner_version_label() -> str:
 
 # === Non-blocking update check ===
 
-_update_result: Optional[int] = None
-_update_source: str = ""  # the configured repository and branch that check compared; "" by default
-_update_check_done = threading.Event()
+class _UpdateCheck:
+    """One Hermes home's passive check. Profiles served by one process can follow different sources."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.started = False
+        self.result: Optional[int] = None
+        self.source = ""  # the configured repository and branch compared; "" by default
+
+
+_update_checks: dict[str, _UpdateCheck] = {}
+
+
+def _update_check() -> _UpdateCheck:
+    """The check belonging to the calling context's Hermes home."""
+    return _update_checks.setdefault(str(get_hermes_home()), _UpdateCheck())
 
 
 def _daemon(name: Optional[str], target) -> None:
@@ -300,20 +314,24 @@ def _skip_background_prefetch() -> bool:
 
 
 def prefetch_update_check():
-    """Kick off update check in a background daemon thread.
+    """Start this home's update check in a background daemon thread, once per process.
 
     No-op under pytest — see ``_skip_background_prefetch``.
     """
+    check = _update_check()
     if _skip_background_prefetch():
-        _update_check_done.set()
+        check.done.set()
         return
+    if check.started:
+        return
+    check.started = True
+    context = contextvars.copy_context()  # the thread reads the owning profile's config and secrets
 
     def _run():
-        global _update_result, _update_source
         status = source_check.check_for_updates(passive=True)
-        _update_result, _update_source = status.get("behind"), status.get("source") or ""
-        _update_check_done.set()
-    _daemon(None, _run)
+        check.result, check.source = status.get("behind"), status.get("source") or ""
+        check.done.set()
+    _daemon(None, lambda: context.run(_run))
 
 
 _banner_data_prefetch_started = False
@@ -346,20 +364,21 @@ def prefetch_banner_data():
 
 def get_update_result(timeout: float = 0.5) -> Optional[int]:
     """Get result of prefetched check. Returns None if not ready."""
-    _update_check_done.wait(timeout=timeout)
-    return _update_result
+    check = _update_check()
+    check.done.wait(timeout=timeout)
+    return check.result
 
 
 def get_update_source() -> str:
     """The configured ``owner/repo@branch`` behind :func:`get_update_result`; "" when none is set."""
-    return _update_source
+    return _update_check().source
 
 
 def _format_update_notice(behind: int) -> str:
     """Render the update warning line for a non-zero ``behind`` result."""
     from hermes_cli.config import get_managed_update_command, recommended_update_command
     from rich.markup import escape
-    source = escape(_update_source)
+    source = escape(_update_check().source)
     if behind > 0:
         return (
             f"[bold yellow]⚠ {behind} {_plural(behind, 'commit')} behind{source and ' ' + source}[/]"
@@ -398,11 +417,12 @@ def _defer_update_notice(max_wait: float = 30.0) -> None:
     if _deferred_update_notice_started:
         return
     _deferred_update_notice_started = True
+    check, context = _update_check(), contextvars.copy_context()
 
     def _wait_and_print() -> None:
-        if _update_check_done.wait(timeout=max_wait) and _update_result:
-            cprint(_render_markup_to_ansi(_format_update_notice(_update_result)))
-    _daemon("update-notice", _wait_and_print)  # never break the session over an update notice
+        if check.done.wait(timeout=max_wait) and check.result:
+            cprint(_render_markup_to_ansi(_format_update_notice(check.result)))
+    _daemon("update-notice", lambda: context.run(_wait_and_print))  # never break the session over an update notice
 
 
 # === Welcome banner ===
@@ -781,7 +801,7 @@ def build_welcome_banner(
     # ready, a daemon thread prints the same notice above the prompt when it lands.
     def _update_line():
         behind = get_update_result(timeout=0.05)
-        if behind is None and not _update_check_done.is_set():
+        if behind is None and not _update_check().done.is_set():
             _defer_update_notice()
         elif behind is not None and behind != 0:
             right_lines.append(_format_update_notice(behind))

@@ -64,13 +64,10 @@ def _same_repo(a: Optional[str], b: Optional[str]) -> bool:
     if not a or not b:
         return False
 
-    def _norm(url: str) -> str:
-        return url.strip().rstrip("/").removesuffix(".git").lower()
-
     ga, gb = github_repository(a), github_repository(b)
     if ga and gb:  # https and ssh spellings of one GitHub repo are the same source
         return ga.lower() == gb.lower()
-    return _norm(a) == _norm(b)
+    return a.strip().rstrip("/") == b.strip().rstrip("/")  # other hosts' paths may be case-sensitive
 
 
 def _names_source(updates: dict) -> bool:
@@ -142,8 +139,7 @@ def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
     """Point ``origin`` at ``updates.repo_url``; return the URL when one is configured.
 
     ``run(git_cmd, args)`` defaults to a plain ``subprocess.run`` in *root*. A failure to
-    rewrite the remote is reported and the configured URL is NOT returned, so the
-    caller keeps treating the checkout by its real origin.
+    rewrite the remote exits: continuing would fetch and install from the previous origin.
     """
     url = configured_repo_url(config)
     if url is None:
@@ -160,8 +156,12 @@ def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
     verb = ["set-url", "origin", url] if current_url else ["add", "origin", url]
     result = run(git_cmd, ["remote", *verb])
     if result.returncode != 0:
-        print(f"⚠ Could not point origin at {CONFIG_KEY} ({url}): {(result.stderr or '').strip()}")
-        return None
+        from hermes_cli.update_cmd_common import _record_stop
+
+        print(f"✗ Could not point origin at {CONFIG_KEY} ({source_label(url, None)}): {(result.stderr or '').strip()}")
+        print("  No update was applied.")
+        _record_stop("fetch_failed")
+        raise SystemExit(1)
     print(f"→ Update source changed by {CONFIG_KEY}:")
     print(f"    was: {current_url or '(no origin)'}")
     print(f"    now: {url}")

@@ -499,3 +499,19 @@ it('links a configured repository instead of the official one', () => {
   )
   expect(updateNotesUrl(release, {})).toBe('https://github.com/NousResearch/hermes-agent/releases/tag/v1.2.3')
 })
+
+it('reads and caches release notes from the configured repository', async () => {
+  advanceClock()
+  const fetchMock = vi.fn(async (url: string | URL | Request) =>
+    jsonResponse({ body: `## Highlights\n- ${String(url).includes('someone/fork') ? 'Fork' : 'Official'} notes` })
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  const release = { kind: 'release', tag: 'v8.8.8' } as const
+
+  await expect(fetchItems(release, { channel: 'stable' })).resolves.toEqual(['Official notes'])
+  await expect(fetchItems(release, { channel: 'stable', repository: 'someone/fork' })).resolves.toEqual(['Fork notes'])
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    'https://api.github.com/repos/someone/fork/releases/tags/v8.8.8',
+    expect.anything()
+  )
+})

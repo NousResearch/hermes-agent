@@ -82,6 +82,23 @@ def test_recall_has_no_store_when_the_handle_cannot_open(monkeypatch):
         agent.close()
 
 
+def test_finalize_after_the_owned_handle_closed_skips_the_token_flush():
+    """close() mid-finalize clears ``persistence`` and closes the owned store handle while ``_session_db``
+    still names it: the best-effort token drain must skip that closed handle instead of raising
+    AttributeError on ``flush_token_counts`` (#181054)."""
+    agent = _agent()
+    try:
+        handle = agent._get_session_db_for_recall()
+        assert handle is not None and agent._owns_session_db is True
+        agent._session_db_created = True
+        agent._end_session_on_close = False
+        agent.close()
+        assert agent.persistence is None and agent._session_db is handle
+        assert agent._persist_session([{"role": "user", "content": "hello"}], []) is False
+    finally:
+        agent.close()
+
+
 def test_lookup_reader_yields_the_label_reader_when_its_handle_cannot_open(monkeypatch):
     import persistence_assembly
     from hermes_cli import main

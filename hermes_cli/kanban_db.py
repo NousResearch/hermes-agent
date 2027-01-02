@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from hermes_cli.kanban_review import stop as review_stop
 from hermes_cli.kanban_constants import (
     DEFAULT_CLAIM_TTL_SECONDS,
     VALID_BLOCK_KINDS,
@@ -2133,7 +2134,7 @@ def claim_task(
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
-        if restore_loop_triage(conn, task_id, "ready"):
+        if restore_loop_triage(conn, task_id, "ready") or review_stop.held(conn, task_id):
             return None
         # Single enforcement point: never ready -> running with an undone
         # parent, whichever writer set 'ready'. Demote to 'todo';
@@ -2168,7 +2169,7 @@ def claim_review_task(
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
-        if restore_loop_triage(conn, task_id, "review"):
+        if restore_loop_triage(conn, task_id, "review") or review_stop.held(conn, task_id, review=True):
             return None
         if not _parents_satisfied(conn, task_id):
             demoted = conn.execute(
@@ -2635,13 +2636,20 @@ def complete_task(
         # reopened while this task waited.
         if not _parents_satisfied(conn, task_id):
             return False
-        if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
-            return False
         trow = conn.execute(
             "SELECT status, claim_lock, worker_pid, worker_started_at FROM tasks WHERE id = ?",
             (task_id,),
         ).fetchone()
         prior_status = trow["status"] if trow else None
+        approval = prior_status == "review" or (
+            prior_status == "running" and _retry_status_for_run(conn, task_id) == "review"
+        )
+        lineage = review_stop.root(conn, task_id)
+        phase, card = review_stop.phase(conn, lineage)
+        if phase and not (approval and phase == "replacement_submitted" and card == task_id):
+            return False
+        if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
+            return False
         # Refuse to close a LIVE worker's run without proof of ownership
         # (expected_run_id) or an explicit human override (force=True); see
         # _claim_is_live for what "live" means.
@@ -2681,6 +2689,8 @@ def complete_task(
             run_id = _synthesize_ended_run(
                 conn, task_id, outcome="completed", summary=synth_summary, metadata=synth_metadata,
             )
+        if approval:
+            _append_event(conn, lineage, "review_approved", {"card": task_id})
         event_summary = handoff_summary
         if prior_status == "review" and not event_summary:
             event_summary = _REVIEW_APPROVED_NOTE
@@ -3265,6 +3275,12 @@ def request_review(
                     "(worker ownership) or force=True (explicit operator "
                     "override) instead of clearing the live run's claim",
                 )
+            lineage = review_stop.handoff_root(conn, task_id, metadata)
+            if not lineage:
+                return _ret(False, "review_for must name a direct parent and cannot change an established lineage")
+            refusal = review_stop.validate_handoff(conn, lineage, task_id, metadata)
+            if refusal:
+                return _ret(False, refusal)
             if reviewer is None:
                 reviewer = _prior_reviewer(conn, task_id)
                 if reviewer is False:
@@ -3329,6 +3345,7 @@ def request_review(
                 "reviewer": reviewer,
             }
             payload.update(_artifact_event_fields(metadata, deliver_files))
+            review_stop.record_handoff(conn, lineage, task_id)
             _append_event(conn, task_id, "review_requested", payload, run_id=run_id)
     except Exception:
         if staged_copies:
@@ -3359,72 +3376,12 @@ def _nonblank_str(value: Any) -> Optional[str]:
 
 def request_changes(
     conn: sqlite3.Connection, task_id: str, *, reason: str, expected_run_id: Optional[int] = None,
+    defect_class: Optional[str] = None,
 ) -> tuple[bool, Optional[str]]:
-    """Close an active reviewer run (claimed from ``review``) and hand the task
-    back to the implementer from the latest ``review_requested`` event, parent
-    gating reapplied. Returns ``(ok, implementer | reason)``."""
-    reason = str(redact_review_value(reason or "")).strip()
-    if not reason:
-        return False, "reason is required"
+    """Close the reviewer run and return (ok, implementer or refusal reason)."""
+    from hermes_cli.kanban_review import request_changes as verdict
 
-    with write_txn(conn):
-        task_row = conn.execute(
-            "SELECT status, assignee, current_run_id FROM tasks WHERE id = ?", (task_id,),
-        ).fetchone()
-        if task_row is None:
-            return False, "task not found"
-        current_run_id = task_row["current_run_id"]
-        if task_row["status"] != "running" or current_run_id is None:
-            return False, "task is not in an active review run"
-        if expected_run_id is not None and int(current_run_id) != int(expected_run_id):
-            return False, "run_id mismatch"
-
-        claimed_event = _latest_event(conn, task_id, "claimed", current_run_id)
-        claimed_payload = _json_dict(_row_get(claimed_event, "payload"))
-        if claimed_payload.get("source_status") != "review":
-            return False, "active run was not claimed from review"
-
-        requested_event = _latest_event(conn, task_id, "review_requested")
-        if requested_event is None:
-            return False, "no prior review_requested event"
-        implementer = _nonblank_str(_json_dict(requested_event["payload"]).get("implementer"))
-        if implementer is None:
-            return False, "review handoff has no valid implementer provenance"
-        reviewer = _canonical_assignee(_nonblank_str(task_row["assignee"]))
-
-        new_status = _landing_status_after_parents(conn, task_id)
-        # consecutive_failures deliberately PRESERVED: a review transition is
-        # not evidence the pathology cleared; only complete_task resets it.
-        cur = conn.execute(
-            """
-            UPDATE tasks
-               SET status = ?,
-                   assignee = COALESCE(?, assignee),
-                   claim_lock = NULL,
-                   claim_expires = NULL,
-                   worker_pid = NULL, worker_started_at = NULL
-             WHERE id = ? AND status = 'running' AND current_run_id = ?
-            """,
-            (new_status, implementer, task_id, int(current_run_id)),
-        )
-        if cur.rowcount != 1:
-            return False, "task changed during review handoff"
-        run_id = _end_run(
-            conn, task_id, outcome="changes_requested", status=new_status, summary=reason,
-        )
-        _append_event(
-            conn,
-            task_id,
-            "changes_requested",
-            {
-                "reason": reason,
-                "implementer": implementer,
-                "reviewer": reviewer,
-                "status": new_status,
-            },
-            run_id=run_id,
-        )
-    return True, implementer
+    return verdict(conn, task_id, reason=reason, expected_run_id=expected_run_id, defect_class=defect_class)
 
 
 def promote_task(
@@ -3444,6 +3401,8 @@ def promote_task(
             f"'todo' or 'blocked'"
         )
 
+    if review_stop.held(conn, task_id):
+        return False, review_stop.HELD
     # No override: claim_task demotes ready -> todo on an undone parent whichever
     # writer set 'ready', so a forced promotion would only report a success the
     # first claim silently reverts (#106195). The dependency itself is the knob.
@@ -3465,6 +3424,8 @@ def promote_task(
         return True, None
 
     with write_txn(conn):
+        if review_stop.held(conn, task_id):
+            return False, review_stop.HELD
         upd = conn.execute(
             "UPDATE tasks SET status = 'ready' "
             "WHERE id = ? AND status IN ('todo', 'blocked')", (task_id,),
@@ -3513,16 +3474,28 @@ def bulk_move_refusal(conn: sqlite3.Connection, task_id: str, status: str) -> Op
     return HELD_REASON if is_loop_parked(conn, task_id) else None
 
 
-def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_loop_parked: bool = False) -> bool:
+def unblock_task(
+    conn: sqlite3.Connection, task_id: str, *, allow_loop_parked: bool = False,
+    clean_replacement: Optional[str] = None, owner: Optional[str] = None,
+) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
     when that is where it left off), closing any leaked run first. A card the loop
     breaker parked (in ``triage``, or moved on by an older version) needs
-    ``allow_loop_parked``: pass it for a person."""
+    ``allow_loop_parked``: pass it for a person. A review stop additionally
+    requires an explicit single-card owner disposition in ``clean_replacement``."""
     now = int(time.time())
     with write_txn(conn):
         status = _task_status(conn, task_id)
         held = status in ("triage", "blocked", "scheduled") and is_loop_parked(conn, task_id)
         if (held and not allow_loop_parked) or (status not in ("blocked", "scheduled") and not held):
+            return False
+        lineage = review_stop.root(conn, task_id)
+        phase, card = review_stop.phase(conn, lineage)
+        disposition = redact_review_value(clean_replacement or "").strip()
+        if phase == "review_stopped":
+            if card != task_id or not (allow_loop_parked and disposition and _nonblank_str(owner)):
+                return False
+        elif clean_replacement is not None or (phase and card != task_id):
             return False
         resume_status = "ready" if status == "scheduled" else _resume_status_from_events(conn, task_id)
         _reclaim_dangling_run(
@@ -3548,6 +3521,11 @@ def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_loop_parked: b
         )
         if cur.rowcount != 1:
             return False
+        if disposition and owner:
+            _append_event(conn, lineage, "review_replacement", {
+                "card": task_id, "owner": owner, "disposition": disposition,
+            })
+            _insert_comment(conn, task_id, owner, f"One clean replacement only; preserve prior rounds. {disposition}", now)
         _append_event(
             conn, task_id, "unblocked",
             (
@@ -3566,6 +3544,8 @@ def reopen_review_task(conn: sqlite3.Connection, task_id: str) -> bool:
     not a block; only :func:`complete_task` clears them)."""
     now = int(time.time())
     with write_txn(conn):
+        if review_stop.held(conn, task_id):
+            return False
         _reclaim_dangling_run(
             conn, task_id, statuses=("review",), now=now,
             note="invariant recovery on review reopen",

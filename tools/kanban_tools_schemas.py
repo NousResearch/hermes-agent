@@ -256,8 +256,8 @@ KANBAN_REQUEST_REVIEW_SCHEMA = _schema(
         "metadata": {
             "type": "object",
             "description": (
-                "Optional structured handoff facts for the reviewer, such "
-                "as changed_files, tests_run, commit, or decisions."
+                "Optional structured handoff facts: changed_files, tests_run, commit, candidate_sha256. "
+                "On separate review cards set review_for to the implementation parent ID on first handoff."
             ),
             "additionalProperties": True,
         },
@@ -287,12 +287,13 @@ KANBAN_REQUEST_CHANGES_SCHEMA = _schema(
     "kanban_request_changes",
     (
         "Reviewer verdict: send the task back to its implementer with required changes. This closes the review "
-        "run, reapplies parent dependency gating, and requeues the task without "
-        "using block-loop accounting. Only use from a task claimed from the "
+        "run and reapplies parent gating. The third consecutive rejection stops the lineage "
+        "for an owner decision instead of requeueing. Only use from a task claimed from the "
         "review column; use kanban_block only for a genuine external blocker."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+        "defect_class": _prop("string", "Short name of the unresolved defect; defaults to the review reason."),
         "reason": _prop("string", (
                 "Specific, actionable changes the implementer must make "
                 "before requesting another review."

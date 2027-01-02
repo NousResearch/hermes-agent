@@ -504,7 +504,7 @@ off in the worker.
 | `kanban_list` | List task summaries with filters for `assignee`, `status`, `tenant`, archived visibility, and limit. Intended for orchestrators discovering board work. | — |
 | `kanban_complete` | Finish with `summary` + `metadata` structured handoff. | at least one of `summary` / `result` |
 | `kanban_request_review` | Start same-card review with a durable `summary`, optional `metadata`, and optional reviewer agent. The task moves to `review`; this is not a block. | `summary` |
-| `kanban_request_changes` | Reviewer verdict from an active review run. Closes that run, reapplies parent gating, and routes the task to its original implementer without block-loop accounting. | `reason` |
+| `kanban_request_changes` | Reviewer verdict from an active review run. Returns work to the implementer subject to parent gating and the three-rejection stop below. | `reason`, optional `defect_class` |
 | `kanban_block` | Stop work and route by why: `kind=dependency` (waits in `todo`, auto-resumes when an incomplete parent finishes; with no open parent it is recorded as `needs_input` instead, since the wait could never be satisfied), `needs_input`/`capability`/`transient` (surface to a human). Repeated same-kind re-blocks auto-escalate to `triage`. | `reason` |
 | `kanban_heartbeat` | Signal liveness during long operations. Pure side-effect. | — |
 | `kanban_comment` | Append a durable note to the task thread. | `task_id`, `body` |
@@ -563,6 +563,37 @@ Three reasons:
 **Zero schema footprint on normal sessions.** A regular `hermes chat` session has zero `kanban_*` tools in its schema unless the active agent explicitly enables the `kanban` toolset for orchestrator work. Dispatcher-spawned task workers get task-scoped tools because `HERMES_KANBAN_TASK` is set; orchestrator agents get the broader routing surface through config. No tool bloat for users who never touch kanban.
 
 The auto-injected kanban guidance teaches the model which tool to call when and in what order. It is injected only for the dispatcher-spawned worker that owns the task: an interactive session that merely has the `kanban` toolset enabled keeps the tools but is not told it "has been assigned ONE task", and a `delegate_task` child or a cron run fired from inside a worker — which inherit the worker's `HERMES_KANBAN_TASK` — neither receives the worker protocol nor records a terminal outcome against the worker's card when its own turn budget runs out.
+
+### Three rejected reviews stop rework
+
+The third consecutive `changes_requested` in a review lineage closes the
+reviewer run but **blocks** the returned card (`needs_input`) rather than
+starting another patch. The block lists the rejected hashes and the latest
+reviewer's `defect_class` (CLI: `--defect-class`), falling back to the redacted
+review reason. Comments, crashes, and repeated review requests are not votes.
+Review approval resets the streak; completing an implementation to release a
+review child does not. This is separate from the unblock-loop breaker.
+
+Same-card review needs no setup. For separate cards reviewing the **same
+package**, set `metadata.review_for` on the first `request-review` handoff
+of each review card to its direct implementation parent ID. That membership
+persists across re-reviews and unlinking. Ordinary dependencies, similarly
+named cards, and unrelated packages are not grouped. Older same-card verdicts
+count, but unrelated historical cards are not inferred from their titles.
+
+Supply `candidate_sha256`, `candidate_zip_sha256` or `commit` in handoff
+metadata. Missing identifiers appear as `unverified` and still count. To lift
+a stop, the board operator must name just the stopped card and record a decision:
+
+```sh
+hermes kanban unblock <id> --clean-replacement "Rebuild from the original input using a different design"
+```
+
+Ordinary unblock, bulk moves, cron and worker calls cannot grant this exception.
+The decision is recorded on the card. Preserve the prior candidates; the grant
+allows **one** new, identified submission, not another three attempts. A known
+rejected hash is refused. A new hash is not proof of a clean design: the reviewer
+must verify the decision was followed. A failed replacement stops again immediately.
 
 ### Recommended handoff evidence
 

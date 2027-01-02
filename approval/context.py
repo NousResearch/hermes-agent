@@ -419,11 +419,11 @@ def _get_approval_config() -> dict:
         return FailedConfigRead(error=e)
 
 
-# A ``deny`` (``approvals.deny``) or ``tools`` (``approvals.tools``) mapping key in the usual YAML spellings
+# A ``deny`` (``approvals.deny``), ``ask`` (``approvals.ask``) or ``tools`` (``approvals.tools``) mapping key in the usual YAML spellings
 # (block, flow, quoted), comments included: a parse failure leaves only the raw text, and a false hit costs a
 # block until the file is fixed. Escaped double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key
 # followed by a comment are missed.
-_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|tools)["']?\s*:""")
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|ask|tools)["']?\s*:""")
 
 
 def _deny_rules_unverifiable(config) -> bool:

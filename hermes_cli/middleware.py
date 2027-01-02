@@ -157,6 +157,16 @@ def apply_tool_request_middleware(
     )
 
 
+def llm_execution_toolsets(agent: Any) -> dict[str, tuple[str, ...] | None]:
+    """Snapshot the session selections for native middleware, keeping unset distinct from empty."""
+    enabled = getattr(agent, "enabled_toolsets", None)
+    disabled = getattr(agent, "disabled_toolsets", None)
+    return {
+        "enabled_toolsets": tuple(enabled) if enabled is not None else None,
+        "disabled_toolsets": tuple(disabled) if disabled is not None else None,
+    }
+
+
 def run_llm_execution_middleware(
     request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
     """Run provider execution through registered LLM execution middleware."""

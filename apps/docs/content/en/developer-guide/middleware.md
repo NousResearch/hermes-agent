@@ -110,6 +110,17 @@ Responses API `input`, model settings, tool definitions, stream options, and
 provider-specific options. Execution middleware receives the same effective
 request plus `next_call`.
 
+On ordinary turns and iteration-limit summaries, native `llm_execution`
+callbacks also receive `enabled_toolsets` and `disabled_toolsets` as keyword
+arguments. Each is a tuple snapshot of the session's selection, or `None`
+when unset. For `enabled_toolsets`, `None` means no explicit allowlist.
+Hermes considers all toolsets without platform restrictions, then subtracts
+disabled selections. An empty tuple `()` means an explicitly empty selection.
+
+A plugin can use these hints before proposing a deferred tool. They are
+separate from the provider request. The executor checks actual availability
+when dispatching the tool.
+
 ### Tool Calls
 
 For each tool call, Hermes applies middleware in this order:

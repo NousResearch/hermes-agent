@@ -9,7 +9,9 @@ from typing import Any
 def managed_summary_call(agent: Any, api_request_id: str, request: dict[str, Any], callback: Callable[[dict], Any],
                          *, retry_count: int) -> Any:
     from agent import relay_llm
-    from hermes_cli.middleware import _safe_copy, llm_execution_middleware_active, run_llm_execution_middleware
+    from hermes_cli.middleware import (
+        _safe_copy, llm_execution_middleware_active, llm_execution_toolsets, run_llm_execution_middleware,
+    )
 
     def send(next_request):
         return relay_llm.execute_current(
@@ -46,4 +48,5 @@ def managed_summary_call(agent: Any, api_request_id: str, request: dict[str, Any
         api_request_id=api_request_id, session_id=getattr(agent, "session_id", "") or "",
         platform=getattr(agent, "platform", "") or "", model=agent.model,
         provider=agent.provider, base_url=getattr(agent, "base_url", ""), api_mode=agent.api_mode,
+        **llm_execution_toolsets(agent),
     )

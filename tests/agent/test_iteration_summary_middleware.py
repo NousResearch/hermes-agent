@@ -282,8 +282,12 @@ def test_iteration_summary_policy_requiring_turn_context_still_runs(summary_agen
     monkeypatch.setattr(agent, "_current_turn_id", "summary-turn", raising=False)
     monkeypatch.setattr(agent, "_api_call_count", 1, raising=False)
 
-    def stop(request, next_call, task_id, turn_id, api_call_count, middleware_trace, **context):
-        seen.append((task_id, turn_id, api_call_count, middleware_trace))
+    monkeypatch.setattr(agent, "enabled_toolsets", ["web"])
+    monkeypatch.setattr(agent, "disabled_toolsets", ["browser"])
+
+    def stop(request, next_call, task_id, turn_id, api_call_count, middleware_trace, *,
+             enabled_toolsets, disabled_toolsets, **context):
+        seen.append((task_id, turn_id, api_call_count, middleware_trace, enabled_toolsets, disabled_toolsets))
         return _response(agent.api_mode, "Local stop")
 
     def provider(request):
@@ -295,7 +299,7 @@ def test_iteration_summary_policy_requiring_turn_context_still_runs(summary_agen
 
     assert agent._handle_max_iterations([{"role": "user", "content": "Continue."}], 1) == "Local stop"
     assert provider_calls == []
-    assert seen == [("summary-task", "summary-turn", 1, [])]
+    assert seen == [("summary-task", "summary-turn", 1, [], ("web",), ("browser",))]
 
 
 @pytest.mark.parametrize("summary_agent", ["codex_responses"], indirect=True)

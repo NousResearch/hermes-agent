@@ -11,6 +11,7 @@ except ModuleNotFoundError as exc:
 import logging
 import os
 import functools
+import importlib.util
 # Tests patch shutil/time/datetime through the cli facade; siblings also resolve datetime
 # lazily through it — these imports are load-bearing despite being unused in this file.
 import shutil
@@ -52,7 +53,7 @@ from hermes_cli.cli_init_mixin import CLIInitMixin
 from hermes_cli.cli_tui_runtime_mixin import CLITuiRuntimeMixin
 from hermes_cli.cli_backtrack import CLIBacktrackMixin
 from hermes_cli.gateway_side import connection_for
-from hermes_cli.mcp_picker import load_server_tools, run_mcp_picker
+from hermes_cli.mcp_picker import MCPChatMenu, load_server_tools, run_mcp_picker
 # Extracted clusters (mechanical split, #116911); re-exported here so `cli.<name>` stays the seam.
 from hermes_cli.cli_shutdown import (
     _CLEANUP_STEPS,
@@ -1143,7 +1144,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 return connection.call("mcp.servers.test", name=name, refresh=False, timeout=probe_timeout + 5)
 
             load_tools = functools.partial(load_server_tools, read_tools=read_tools)
-        run_mcp_picker(on_reload=self._reload_mcp, load_tools_fn=load_tools)
+        # Without curses (native Windows) the menus fall back to input(), which never returns while
+        # prompt_toolkit owns stdin: show them in the running composer's panel instead.
+        app = getattr(self, "_app", None)
+        no_curses = sys.platform == "win32" or importlib.util.find_spec("_curses") is None
+        menu = MCPChatMenu(self._prompt_text_input_modal) if no_curses and app and app.is_running else None
+        run_mcp_picker(
+            on_reload=self._reload_mcp, load_tools_fn=load_tools,
+            radiolist_fn=menu.radio if menu else None, checklist_fn=menu.checklist if menu else None,
+        )
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:

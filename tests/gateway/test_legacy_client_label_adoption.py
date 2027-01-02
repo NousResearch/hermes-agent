@@ -17,7 +17,7 @@ _CAPS = ['session:create', 'session:read', 'session:submit', 'session:control', 
          'session:respond']
 
 
-async def _owner(tmp_path, monkeypatch, toolsets):
+async def _owner(tmp_path, monkeypatch, toolsets, seed=None):
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.owner_identity import host_owner_subject
@@ -32,6 +32,9 @@ async def _owner(tmp_path, monkeypatch, toolsets):
                              _cached_agent_for=lambda route: None, _restored_source=lambda entry: entry.origin,
                              _delivery_adapter_for=lambda source: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    if seed is not None:
+        # Rows that predate the authority: its boot repairs run over them, as on an upgraded install.
+        seed(store.persistence, str(tmp_path))
     authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='first')
     desktop = AuthorityConnection(authority, object(), {'provider': 'local', 'user_id': host_owner_subject(),
         'profile_id': str(tmp_path), 'instance_id': 'first', 'capabilities': _CAPS})
@@ -161,3 +164,34 @@ async def test_client_app_nous_stamped_history_accepts_sidebar_patch_and_rejects
                                        'params': {'session_id': routed_sid, 'text': 'go on', 'submission_id': 's-' + routed_sid}})
         assert (sent.get('error', {}).get('data') or {}).get('reason') == 'session_read_only', (routed_sid, sent)
         assert session_row(db, routed_sid)['source'] == expected_source
+
+
+@pytest.mark.asyncio
+async def test_minted_shaped_client_label_rows_stay_keyless_and_adoptable(tmp_path, monkeypatch):
+    """Minted-shaped mobile/ios rows keep keyless adoption: boot recovery may not key a client-app
+    row, or ``client_history_row`` would stop adopting it (#149905)."""
+    def seed(db, home):
+        from gateway.config import Platform
+        Platform._add_pseudo_member('mobile')  # what the hermes-mobile plugin's platform registration yields
+        for sid, source in (('20250101_090000_aa11bb', 'mobile'), ('20250101_090001_cc22dd', 'ios')):
+            seed_session(db, sid, source, model='m', cwd=home)
+            seed_messages(db, sid, {'role': 'user', 'content': 'hi from ' + sid})
+            db.sessions.end(sid, 'ws_orphan_reap')
+
+    store, desktop = await _owner(tmp_path, monkeypatch, {'gui': []}, seed=seed)
+    db = store.persistence
+    minted = (('20250101_090000_aa11bb', 'mobile'), ('20250101_090001_cc22dd', 'ios'))
+    for sid, _source in minted:
+        assert session_row(db, sid)['session_key'] is None  # boot recovery left the client row keyless
+    sid, _source = minted[0]
+    resumed = await desktop.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': sid}})
+    assert resumed.get('result', {}).get('session_id') == sid, resumed
+    assert [m['content'] for m in resumed['result']['messages']] == ['hi from ' + sid], resumed
+    sent = await desktop.dispatch({'id': 2, 'method': 'prompt.submit',
+                                   'params': {'session_id': sid, 'text': 'go on', 'submission_id': 's-' + sid}})
+    assert 'error' not in sent, sent
+    row = session_row(db, sid)
+    assert row['source'] == 'desktop'  # adopted, it is the Desktop chat it resumes as
+    assert ':local:' in row['session_key'] and row['session_key'] != sid  # the adoption pipeline's own route
+    again = await desktop.dispatch({'id': 3, 'method': 'session.resume', 'params': {'session_id': sid}})
+    assert again.get('result', {}).get('session_id') == sid, again

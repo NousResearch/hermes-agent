@@ -1,4 +1,4 @@
-"""The legacy-history rules the store applies when it binds or authorizes unrouted pre-authority local history: the login subject parser, the login label Desktop stamps, the owner rule, the client-app label rule, the Nous account label, the login-owner test and the legacy-row check.
+"""The legacy-history rules the store applies when it binds or authorizes unrouted pre-authority local history: the login subject parser, the login label Desktop stamps, the owner rule, the client-app label rule, the Nous account label, the login-owner test, the origin-route-evidence check and the legacy-row check.
 
 The owner rule decides whether a stored owner stamp (a history binding's subject, a routeless row's ``user_id``) belongs to a caller. Hermes is single-user: every sign-in acts as the host owner's own OS subject, so the login stamps older builds stored (``auth:v1:[provider, issuer, user]`` subjects, the ``<provider>:<user>`` labels a served dashboard stamped) read as the owner's, while a ``local`` stamp names an OS user and matches this machine's account only. The host data it reads arrives as an ``OwnerRule``; without one (None) only an equal stamp or the subject's own login label is its owner, and no label is a client app's.
 
@@ -144,6 +144,24 @@ def legacy_history_row(row, rule: Optional[OwnerRule]) -> bool:
     return row.get('source') in LEGACY_LOCAL_SOURCES or client_history_row(row, rule)
 
 
+def origin_route_evidence(row, rule: Optional[OwnerRule]) -> bool:
+    """Whether the row's origin_json names a messaging chat route. Provenance-only origins
+    (no chat identity, platform outside the shipped messaging labels) record no route."""
+    origin_json = row.get('origin_json')
+    if not isinstance(origin_json, str) or not origin_json:
+        return False
+    try:
+        origin = json.loads(origin_json)
+    except ValueError:
+        return True  # unreadable data: no route can be ruled out, so it keeps its own authority
+    if not isinstance(origin, dict):
+        return True
+    for key in ('chat_id', 'thread_id'):
+        if isinstance(origin.get(key), str) and origin[key].strip():
+            return True
+    return rule is not None and origin.get('platform') in rule.messaging_labels
+
+
 def legacy_creation_source(row, rule: Optional[OwnerRule]) -> str:
     """The creation source an adopted legacy row resumes on."""
     return 'gui' if client_history_row(row, rule) else LEGACY_CREATION_SOURCES.get(row['source'], row['source'])
@@ -180,10 +198,13 @@ def validate_legacy_row(own_profile, row, *, subject=None, rule: Optional[OwnerR
     # API, messaging, delegate and canonical rows require their own authority.
     # ``subject``: the adopting caller, whose own login stamp is not a foreign identity. A ``user_id``
     # stamp equal to ``subject`` itself names that principal: it is already its history by
-    # ``authorize_history``'s rule, so it adopts like an unstamped row.
+    # ``authorize_history``'s rule, so it adopts like an unstamped row. An origin_json blocks only
+    # when it records a route (``origin_route_evidence``): the provenance origin the agent writes
+    # for a local surface's row is not one.
     user_id = row.get('user_id')
     if (not legacy_history_row(row, rule)
-            or any(row.get(k) for k in ('session_key', 'chat_id', 'origin_json'))
+            or any(row.get(k) for k in ('session_key', 'chat_id'))
+            or origin_route_evidence(row, rule)
             or (user_id and not legacy_account_label(row, rule) and not login_owned_by(row, subject, rule))
             or row.get('profile_name') not in (None, '', own_profile or 'default')):
         raise AuthorityRefusal('not_found')

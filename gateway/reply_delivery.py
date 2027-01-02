@@ -23,7 +23,17 @@ def managed_reply_kwargs(frame: dict) -> dict:
     """Trusted, validated bootstrap provenance, never an in-band prompt marker."""
     turn = json.loads(frame['policy'].get('request_json') or '{}').get('turn_v1') or {}
     kind = turn.get('automation_kind')
-    return {'hold_silence_reply': True, 'persist_user_display_kind': kind} if kind else {}
+    if not kind:
+        return {}
+    from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
+    if kind == HEARTBEAT_DISPLAY_KIND:
+        from session_rules.display_kinds import notice_presentation
+        return {
+            'hold_silence_reply': True,
+            'persist_user_display_kind': kind,
+            'persist_user_display_metadata': notice_presentation({'reply_expected': False}),
+        }
+    return {'hold_silence_reply': True, 'persist_user_display_kind': kind}
 
 
 def with_work_verdict(result, turn_ctx):
@@ -87,8 +97,10 @@ def local_silence_verdict(result: dict, kind, expected, *, candidate: bool | Non
 def settle_managed_reply(store, result: dict, automation_kind: str | None, *, session_id: str,
                          work_succeeded: bool = False) -> str:
     """The managed sibling bypasses TurnRunner, but uses the same final marker policy."""
+    from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
     from gateway.response_filters import strip_trailing_silence_marker
-    silent = local_silence_verdict({**result, 'work_succeeded': work_succeeded}, automation_kind, None)
+    expected = False if automation_kind == HEARTBEAT_DISPLAY_KIND else None
+    silent = local_silence_verdict({**result, 'work_succeeded': work_succeeded}, automation_kind, expected)
     text = '' if silent else strip_trailing_silence_marker(result.get('final_response') or '')
     settle_local_reply(store, result, silent, session_id=session_id)
     result['final_response'] = text

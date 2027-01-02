@@ -23,6 +23,7 @@ from session_rules.display_kinds import (
     PRODUCER_NOTICE_DISPLAY_KINDS,
     USER_PRESENTATION,
     identity_producer,
+    is_process_heartbeat_identities,
 )
 
 # Exact whole-response markers meaning "the agent intentionally chose not to
@@ -329,6 +330,20 @@ def is_intentional_silence_agent_result(agent_result: dict | None, response: Any
     )
 
 
+def _is_process_heartbeat_event(event: Any) -> bool:
+    """True for a pure background-process liveness tick (distinct from a scheduled session
+    heartbeat, and False if a tick was batched with a non-heartbeat automation event)."""
+    if not getattr(event, "internal", False):
+        return False
+    metadata = getattr(event, "metadata", None) or {}
+    if metadata.get(PRESENTATION_KEY) == USER_PRESENTATION:
+        return False
+    identities = metadata.get("automation_identities")
+    if isinstance(identities, (list, tuple)) and identities:
+        return is_process_heartbeat_identities(identities)
+    return is_process_heartbeat_identities([getattr(event, "message_id", None)])
+
+
 def display_kind_for_event(event: Any) -> str | None:
     """The persisted user-row kind for a gateway turn: only self-injected events are machinery.
 
@@ -340,6 +355,10 @@ def display_kind_for_event(event: Any) -> str | None:
     if kind := admission_display(event).get("kind"):
         # A canonical admission committed hidden (Desktop widget intent): never a user bubble.
         return kind
+    if _is_process_heartbeat_event(event):
+        # Process liveness ticks are model wakes, not chat messages (#178657); match CLI and TUI.
+        from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
+        return HEARTBEAT_DISPLAY_KIND
     if getattr(event, "internal", False) and _producer_card(event):
         return event.metadata["display_kind"]
     if getattr(event, "internal", False) or getattr(event, "_heartbeat_session_id", None):
@@ -362,6 +381,8 @@ def _presentation(event: Any) -> dict:
     named (``TURN_ORIGINS``), its admission identity (``NOTICE_PRODUCERS``), or a Bot Chat delivery's
     stored ``presentation`` (cron). Every other internal event (API ingress, a peer DM, a plugin's
     message, a goal, a webhook) runs a person's words: ``user``, so a missed producer never hides them."""
+    if _is_process_heartbeat_event(event):
+        return {PRESENTATION_KEY: NOTICE_PRESENTATION}
     if display_kind_for_event(event) != INTERNAL_NOTIFICATION_DISPLAY_KIND:
         return {}
     declared = (getattr(event, "metadata", None) or {}).get(PRESENTATION_KEY)

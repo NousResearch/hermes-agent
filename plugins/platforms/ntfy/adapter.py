@@ -372,6 +372,7 @@ def register(ctx) -> None:
         max_message_length=MAX_MESSAGE_LENGTH, emoji="🔔",
         pii_safe=True,  # topic names only — no phone numbers / emails to redact
         allow_update_command=True,
+        display_tier="minimal",
         platform_hint=(
             "You are communicating via ntfy push notifications. "
             "Use plain text by default — ntfy supports optional markdown "

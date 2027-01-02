@@ -129,7 +129,8 @@ def register(ctx) -> None:
             # No allowed_users_env: callers are never checked against a gateway allowlist, and naming one here
             # makes the Channels check report access from it.
             allow_all_env="A2A_ALLOW_ALL_USERS",
-            cron_deliver_env_var="A2A_HOME_CHANNEL", allow_update_command=False, platform_hint=_PLATFORM_HINT,
+            cron_deliver_env_var="A2A_HOME_CHANNEL", allow_update_command=False, display_tier="minimal",
+            platform_hint=_PLATFORM_HINT,
         )
     except Exception:
         logger.warning("A2A: failed to register platform adapter", exc_info=True)

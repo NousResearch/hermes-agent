@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import base64
 import json
+import time
 from pathlib import Path
 import tempfile
 from contextlib import ExitStack, nullcontext
@@ -504,6 +505,101 @@ class TestSlowLLMPostbackRegression:
         assert adapter._client.reply.await_args.args[1][0]["text"] == "private answer for A"
         assert adapter._cache.get(rid).state is State.DELIVERED
         assert "Uchat-a" not in adapter._pending_buttons
+
+
+    def test_tap_while_pending_still_delivers_the_answer_when_it_lands(self, adapter):
+        """A tap that arrives MID-TURN must not spend the user's one request.
+
+        The tap lands while the entry is still PENDING, so the user is told the
+        turn is "still working". That acknowledgement answers their intent and
+        they have no reason to press the button again. When the answer finally
+        arrives it used to be cached against the button and left there: nothing
+        pushed it, nothing told the user, and the chat stayed silent while every
+        status signal (including SendResult.success) reported a delivery.
+        """
+        rid = adapter._cache.register_pending("Uchat")
+        adapter._pending_buttons["Uchat"] = rid
+
+        self._tap(adapter, "Uchat", rid)
+        assert adapter._client.reply.await_args.args[1][0]["text"] == adapter.pending_text
+
+        result = asyncio.run(adapter.send("Uchat", "The answer they asked for"))
+
+        assert result.success
+        assert adapter._client.push.await_count == 1, "answer must reach a user who already asked"
+        assert adapter._client.push.await_args.args[1][0]["text"] == "The answer they asked for"
+        assert adapter._cache.get(rid).state is State.DELIVERED
+        assert "Uchat" not in adapter._pending_buttons
+
+    def test_no_push_when_nobody_asked(self, adapter):
+        """Silence stays silent: an untapped button still just caches the answer."""
+        rid = adapter._cache.register_pending("Uchat")
+        adapter._pending_buttons["Uchat"] = rid
+        result = asyncio.run(adapter.send("Uchat", "answer nobody asked for yet"))
+        assert result.success and adapter._client.push.await_count == 0
+        assert adapter._cache.get(rid).state is State.READY
+
+    def test_rescue_push_does_not_spend_a_newer_messages_reply_token(self, adapter):
+        """The rescue Push must not consume the reply token of a message that arrived later.
+
+        Tap while turn A is PENDING -> message B arrives and stashes its reply token ->
+        A's answer lands and is pushed. If the Push gobbled B's token first, B's own
+        answer would lose its free reply.
+        """
+        rid = adapter._cache.register_pending("Uchat")
+        adapter._pending_buttons["Uchat"] = rid
+        self._tap(adapter, "Uchat", rid)
+        adapter._reply_tokens["Uchat"] = ("token-from-message-B", time.time() + 60)
+
+        result = asyncio.run(adapter.send("Uchat", "answer for A"))
+        assert result.success
+        assert adapter._client.push.await_count == 1
+        assert adapter._client.reply.await_count == 1, "only the tap reply may use a reply token"
+        assert adapter._reply_tokens["Uchat"][0] == "token-from-message-B", "B's token survived A's Push"
+
+        # B's own answer still gets the free reply.
+        adapter._client.reply.reset_mock()
+        adapter._client.push.reset_mock()
+        asyncio.run(adapter.send("Uchat", "answer for B"))
+        assert adapter._client.reply.await_args.args[0] == "token-from-message-B"
+        assert adapter._client.push.await_count == 0
+
+    def test_second_tap_during_the_rescue_push_does_not_send_the_answer_twice(self, adapter):
+        """The entry is claimed before the Push is awaited: an overlapping tap sees DELIVERED."""
+        rid = adapter._cache.register_pending("Uchat")
+        adapter._pending_buttons["Uchat"] = rid
+        self._tap(adapter, "Uchat", rid)
+
+        async def push_then_tap(chat_id, messages):
+            # the user taps again while the rescue Push is on the wire
+            await adapter._handle_postback_event({
+                "replyToken": "tap-token-2", "source": {"type": "user", "userId": "Uchat"},
+                "postback": {"data": json.dumps({"action": "show_response", "request_id": rid})}})
+
+        adapter._client.push = AsyncMock(side_effect=push_then_tap)
+        result = asyncio.run(adapter.send("Uchat", "The answer"))
+        assert result.success
+        assert adapter._client.push.await_count == 1, "the answer goes on the wire once"
+        assert adapter._client.reply.await_args.args[0] == "tap-token-2"
+        assert adapter._client.reply.await_args.args[1][0]["text"] == adapter.delivered_text
+
+    def test_failed_rescue_push_restores_the_answer_to_the_button(self, adapter):
+        rid = adapter._cache.register_pending("Uchat")
+        adapter._pending_buttons["Uchat"] = rid
+        self._tap(adapter, "Uchat", rid)
+        adapter._client.push = AsyncMock(side_effect=RuntimeError("boom"))
+
+        result = asyncio.run(adapter.send("Uchat", "The answer"))
+        assert not result.success
+        entry = adapter._cache.get(rid)
+        assert entry.state is State.READY and entry.payload == "The answer"
+        assert adapter._pending_buttons.get("Uchat") == rid, "the button can still retrieve it"
+
+        # a later tap retrieves the answer
+        adapter._client.reply.reset_mock()
+        self._tap(adapter, "Uchat", rid)
+        assert adapter._client.reply.await_args.args[1][0]["text"] == "The answer"
+        assert adapter._cache.get(rid).state is State.DELIVERED
 
 
 class TestEnvEnablement:

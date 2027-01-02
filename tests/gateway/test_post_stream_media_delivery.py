@@ -18,7 +18,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from gateway.config import Platform
+from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
@@ -71,6 +71,112 @@ def _allowed_media_path(tmp_path, monkeypatch, name):
         (root,),
     )
     return media_file.resolve()
+
+
+class _FailingUploadAdapter(BasePlatformAdapter):
+    def __init__(self, runner, *, already_warned):
+        super().__init__(PlatformConfig(enabled=True), Platform.SLACK)
+        self.gateway_runner = runner
+        self.already_warned = already_warned
+        self.warnings = []
+
+    async def connect(self, *, is_reconnect=False):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id}
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.warnings.append((chat_id, content, metadata))
+        return SendResult(success=True)
+
+    async def send_document(self, chat_id, file_path, **kwargs):
+        return self._upload_result()
+
+    async def send_voice(self, chat_id, audio_path, **kwargs):
+        return self._upload_result()
+
+    async def send_video(self, chat_id, video_path, **kwargs):
+        return self._upload_result()
+
+    def _upload_result(self):
+        return SendResult(
+            success=False, error="Upload rejected", raw_response={"failure_notice_sent": self.already_warned},
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True], ids=["non-streaming", "post-stream"])
+@pytest.mark.parametrize("already_warned", [False, True], ids=["warn-user", "adapter-already-warned"])
+async def test_attachment_upload_failures_reach_the_user_and_the_next_turn(tmp_path, monkeypatch, streamed, already_warned):
+    runner = GatewayRunner.__new__(GatewayRunner)
+    adapter = _FailingUploadAdapter(runner, already_warned=already_warned)
+    event = _event()
+    paths = [
+        _allowed_media_path(tmp_path, monkeypatch, name)
+        for name in ("report.pdf", "voice.mp3", "clip.mp4")
+    ]
+    metadata = {"thread_id": "171.000000"}
+    if streamed:
+        response = "\n".join(f"MEDIA:{path}" for path in paths)
+        await runner._deliver_media_from_response(response, event, adapter, thread_metadata=metadata)
+    else:
+        await adapter._deliver_media_attachments(
+            event, [(str(path), False) for path in paths], [], force_document_attachments=False,
+            human_delay=0, metadata=metadata, record_delivery=lambda result: None,
+        )
+
+    assert len(adapter.warnings) == (0 if already_warned else 3)
+    assert all(chat_id == event.source.chat_id and meta == metadata for chat_id, _, meta in adapter.warnings)
+    session_key = adapter._event_session_key(event)
+    runner._append_pending_turn_sidecar_notes(session_key, ["[Voice channel now: test]"])
+    notes = runner._consume_pending_turn_sidecar_notes(session_key)
+    assert "[Voice channel now: test]" in notes
+    assert len(notes) == 4
+    assert all(any(path.name in note for note in notes) for path in paths)
+    assert runner._consume_pending_turn_sidecar_notes(session_key) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True], ids=["non-streaming", "post-stream"])
+@pytest.mark.parametrize(("name", "why"), [("gone.pdf", "not found on this host"), ("chart.png", "Upload rejected")],
+                         ids=["rejected-before-upload", "image-batch"])
+async def test_a_missing_file_or_refused_picture_reaches_the_user_and_the_next_turn(tmp_path, monkeypatch, streamed, name, why):
+    runner = GatewayRunner.__new__(GatewayRunner)
+    adapter = _FailingUploadAdapter(runner, already_warned=False)
+    adapter.send_multiple_images = AsyncMock(return_value=SendResult(success=False, error="Upload rejected"))
+    event, metadata = _event(), {"thread_id": "171.000000"}
+    path = _allowed_media_path(tmp_path, monkeypatch, name)
+    if name == "gone.pdf":
+        path.unlink()
+    reply = f"Here it is.\nMEDIA:{path}"
+    if streamed:
+        await runner._deliver_media_from_response(reply, event, adapter, thread_metadata=metadata)
+    else:
+        extracted = await adapter._extract_response_content(reply, event, "k", is_ephemeral_response=False)
+        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=True, record_delivery=lambda _: None)
+
+    [(_, notice, sent_to)] = adapter.warnings
+    assert name not in notice and sent_to == metadata
+    [note] = runner._consume_pending_turn_sidecar_notes(adapter._event_session_key(event))
+    assert name in note and why in note and str(tmp_path) not in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["deferred_upload", "delivery_uncertain"])
+async def test_unconfirmed_upload_does_not_ask_the_model_to_retry(tmp_path, monkeypatch, status):
+    runner = GatewayRunner.__new__(GatewayRunner)
+    adapter = _FailingUploadAdapter(runner, already_warned=True)
+    adapter.send_document = AsyncMock(return_value=SendResult(success=False, raw_response={status: True}))
+    event = _event()
+    path = _allowed_media_path(tmp_path, monkeypatch, "report.pdf")
+    await runner._deliver_media_from_response(f"MEDIA:{path}", event, adapter, thread_metadata={})
+    adapter.send_document.assert_awaited_once()
+    assert adapter.warnings == []
+    assert runner._consume_pending_turn_sidecar_notes(adapter._event_session_key(event)) == []
 
 
 @pytest.mark.asyncio

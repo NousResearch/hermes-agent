@@ -22,7 +22,8 @@ from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES, WAKE_NOTICE_KI
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
-from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
+from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata, should_send_media_as_audio
+from gateway.platforms.base_media_notes import report_image_batch_failure, report_media_delivery_failure, report_rejected_media
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.session_detached import batch_admission_route, detached_session_id, follow_detached_pin
@@ -259,9 +260,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         with _log_suppressed(logging.WARNING, "Post-stream media extraction failed: %s"), contextlib.ExitStack() as cleanup:
             # Capture [[as_document]] before extract_media strips it: images then go via send_document.
             force_document_attachments = "[[as_document]]" in response
-            from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
             media_files, cleaned = adapter.extract_media(response)
-            media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+            media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=(rejected := []))
             from gateway.platforms.docker_media_paths import stage_docker_media
             media_files, _ = await stage_docker_media(media_files, [], cleanup)
             # Strip image URLs (parity with the non-streaming chain); no extract_local_files here.
@@ -282,6 +282,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 if thread_metadata is not None
                 else self._thread_metadata_for_source(event.source, self._reply_anchor_for_event(event))
             )
+            await report_rejected_media(adapter, event, rejected, metadata=_thread_meta)
             chat_id = event.source.chat_id
             # Images go out as one batch (e.g. Signal's multi-attachment RPC) unless [[as_document]].
             def _is_photo(media_path: str, is_voice: bool) -> bool:
@@ -299,19 +300,20 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     images, _ = caption_with_footer(adapter, [*images, *url_images], footer_line)
                     result = await adapter.send_multiple_images(chat_id=chat_id, images=images, metadata=_thread_meta)
                     captioned = caption_landed(result, images)  # only once the send confirmed it
+                    await report_image_batch_failure(adapter, event, result, images, metadata=_thread_meta)
                 except Exception as e:
                     logger.warning("[%s] Post-stream image batch delivery failed: %s", adapter.name, e)
             for media_path, is_voice in non_image_media:
                 try:
                     ext = Path(media_path).suffix.lower()
                     if should_send_media_as_audio(event.source.platform, ext, is_voice=is_voice):
-                        await adapter.send_voice(
-                            chat_id=chat_id, audio_path=media_path, metadata=_thread_meta, is_voice=is_voice,
-                        )
+                        result = await adapter.send_voice(
+                            chat_id=chat_id, audio_path=media_path, metadata=_thread_meta, is_voice=is_voice)
                     elif ext in _VIDEO_EXTS:
-                        await adapter.send_video(chat_id=chat_id, video_path=media_path, metadata=_thread_meta)
+                        result = await adapter.send_video(chat_id=chat_id, video_path=media_path, metadata=_thread_meta)
                     else:
-                        await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
+                        result = await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
+                    await report_media_delivery_failure(adapter, event, result, media_path, is_voice=is_voice, metadata=_thread_meta)
                 except Exception as e:
                     logger.warning("[%s] Post-stream media delivery failed: %s", adapter.name, e)
         return captioned

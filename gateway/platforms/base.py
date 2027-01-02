@@ -24,6 +24,7 @@ from gateway.platforms.access_policy_mixin import GroupAccessGrants
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, listed_media_tags, media_link_spans, pad_inline_flags
+from gateway.platforms.base_media_notes import report_image_batch_failure, report_media_delivery_failure, report_rejected_media
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.restart_phrases import RESTART_PHRASES
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
@@ -420,7 +421,7 @@ def is_host_excluded_by_no_proxy(hostname: str, no_proxy_value: str | None = Non
 
 
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Any, Callable, Awaitable, Tuple, Union
 
@@ -1484,6 +1485,7 @@ class _ExtractedResponse:
     force_document_attachments: bool
     pre_extract: str
     staging_failed: bool = False
+    rejected_media: list = field(default_factory=list)  # MEDIA tags refused before any upload
 
 
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
@@ -1520,7 +1522,7 @@ class SendResult:
     retry_after: Optional[float] = None  # server-requested delay (Telegram FloodWait) beats our backoff
     # Extra ids (send order) of a split payload; ``message_id`` is then the LAST id (edits target the newest chunk).
     continuation_message_ids: tuple = ()
-    link_fallback: bool = False  # a media URL went out as text in place of a refused upload: not delivered media
+    link_fallback: bool = False  # a URL or a "couldn't deliver" notice went out in place of the upload: not delivered media
     # SEND_ERROR_KINDS member (failures only) via :func:`classify_send_error`: branch on it, not on ``error`` text.
     error_kind: Optional[str] = None
 
@@ -2856,6 +2858,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         result = await self.emit_warning(chat_id, f"{caption}\n{notice}" if caption else notice,
                                          reply_to=reply_to, metadata=shown_metadata)
         if result is not None:
+            result.link_fallback = True  # the text arrived, the file did not
             return result
         sent = await self.send(chat_id, caption, reply_to=reply_to, metadata=metadata) if caption else None
         return SendResult(success=False, error=notice, raw_response={"caption_sent": True} if sent and sent.success else None)
@@ -3978,11 +3981,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
                 result = await self.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
             else:
                 result = await self.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
-            if not result.success:
-                logger.warning("[%s] Failed to send %s (%s): %s", self.name,
-                               "media" if media_tag else "local file", ext, result.error)
-                if not (isinstance(result.raw_response, dict) and result.raw_response.get("failure_notice_sent")):
-                    await self._notify_media_delivery_failure(chat_id, path, is_voice=is_voice, metadata=metadata)
+            await report_media_delivery_failure(self, event, result, path, is_voice=is_voice, metadata=metadata)
             return result
         queue = [(p, v, True) for p, v in media_files if v or not _as_image(p)]
         if queue:
@@ -4009,11 +4008,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         except Exception as batch_err:
             logger.warning("[%s] Error batching images: %s", self.name, batch_err, exc_info=True)
             result = SendResult(success=False, error=str(batch_err))
-        if result is not None and not result.success:
-            logger.warning("[%s] %d image(s) not delivered: %s", self.name, len(images), result.error)
-            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
-            if not (result.link_fallback or any(raw.get(k) for k in ("failure_notice_sent", "linked", "deferred"))):
-                await self._notify_media_delivery_failure(event.source.chat_id, "", kind="image", metadata=metadata)
+        await report_image_batch_failure(self, event, result, images, metadata=metadata)
         record_delivery(result)  # a footer the captioned photo lost goes out on its own (#74547):
         await send_footer_unless_captioned(self, event.source.chat_id, images, result, metadata, record_delivery)
 
@@ -4098,6 +4093,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
+        await report_rejected_media(live, event, extracted.rejected_media, metadata=metadata)
         if extracted.staging_failed:
             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
         elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
@@ -4129,7 +4125,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key, dropped=(rejected := []))
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
@@ -4164,7 +4160,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             before_staging = len(media_files) + len(local_files)
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
-            staging_failed=len(media_files) + len(local_files) < before_staging,
+            staging_failed=len(media_files) + len(local_files) < before_staging, rejected_media=rejected,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:

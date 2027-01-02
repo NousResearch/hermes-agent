@@ -254,6 +254,17 @@ def smooth_whitespace_for_tts(text: str) -> str:
 _THINK_BLOCK_RE = re.compile(r"<think[\s>].*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _THINK_BLOCK_OPEN_RE = re.compile(r"<think[\s>].*\Z", flags=re.DOTALL | re.IGNORECASE)
 
+# Tool-call protocol markers leak into the final assistant text on some
+# OpenAI-compatible endpoints: DeepSeek emits a literal "</tool calls>" (full-width
+# bars) and the ACP bridge emits "<tool_call>". They are transport control the user
+# never asked for, and a voice reads "tool calls" aloud in the middle of a sentence.
+# Silence them exactly like think blocks. Mirrored in
+# apps/desktop/src/lib/speech-text.ts — keep both in lockstep.
+_TOOLCALL_MARKER_RE = re.compile(
+    r"<[^<>]{0,40}DSML[^<>]{0,40}>"  # <｜DSML｜tool_calls>
+    r"|</?\s*[|｜]?\s*(?:tool[\s_]?calls?|function[\s_]?calls?|tool[\s_]?use)\s*[|｜]?\s*>",
+    flags=re.IGNORECASE)
+
 # The retired turn-end file-mutation verifier footer (a ``⚠️ File-mutation verifier:`` header
 # plus indented ``•`` bullets) still sits in replies stored before its removal: never speak it.
 _VERIFIER_FOOTER_RE = re.compile(r"^\s*⚠️?\s*File-mutation verifier:.*(?:\n[ \t]+•.*)*", flags=re.MULTILINE)
@@ -267,10 +278,11 @@ _DIRECTIVE_LINE_RE = re.compile(
 
 
 def strip_nonspoken_blocks(text: str) -> str:
-    """Remove ``<think>`` reasoning blocks, the file-mutation verifier footer and directive lines."""
+    """Remove ``<think>`` reasoning blocks, tool-call markers, the file-mutation
+    verifier footer and directive lines."""
     if not text:
         return ""
-    for pattern in (_THINK_BLOCK_RE, _THINK_BLOCK_OPEN_RE, _VERIFIER_FOOTER_RE):
+    for pattern in (_THINK_BLOCK_RE, _THINK_BLOCK_OPEN_RE, _TOOLCALL_MARKER_RE, _VERIFIER_FOOTER_RE):
         text = pattern.sub(" ", text)
     return _DIRECTIVE_LINE_RE.sub(lambda m: m.group(1) or "", text)
 

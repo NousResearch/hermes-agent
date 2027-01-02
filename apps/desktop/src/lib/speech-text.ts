@@ -16,6 +16,13 @@ const LINE_FINAL_COLON_RE = /:\s*$/gm
 const THINKING_PREFIX_RE =
   /^\s*(?:\([^)\n]{1,48}\)\s*)?(?:processing|thinking|reasoning|analyzing|pondering|contemplating|musing|cogitating|ruminating|deliberating|mulling|reflecting|computing|synthesizing|formulating|brainstorming)\.\.\.\s*/i
 
+// Tool-call protocol markers leak into the final assistant text on some endpoints
+// (DeepSeek's "</tool calls>" with full-width bars, the ACP bridge's "<tool_call>").
+// A voice reads "tool calls" aloud mid-sentence; silence them like the Python
+// side does. Mirrored by speech/synthesis/text_normalize.py:_TOOLCALL_MARKER_RE.
+const TOOLCALL_MARKER_RE =
+  /<[^<>]{0,40}DSML[^<>]{0,40}>|<\/?\s*[|｜]?\s*(?:tool[\s_]?calls?|function[\s_]?calls?|tool[\s_]?use)\s*[|｜]?\s*>/gi
+
 const URL_RE = /\bhttps?:\/\/\S+/gi
 
 // --- Identifier-dense tokens (#119207) --------------------------------------
@@ -400,6 +407,7 @@ export function sanitizeTextForSpeech(text: string): string {
     normalizeLineBreaks(pre)
       .replace(FENCED_CODE_RE, '')
       .replace(THINKING_PREFIX_RE, ' ')
+      .replace(TOOLCALL_MARKER_RE, ' ')
       .replace(MARKDOWN_LINK_RE, '$1')
       .replace(INLINE_CODE_RE, '$1')
       .replace(URL_RE, '')

@@ -10,6 +10,7 @@ import binascii
 import contextlib
 import logging
 import queue
+import struct
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,25 @@ _SPEAK_MIME_BY_EXT = {
     ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
     ".flac": "audio/flac",
 }
+
+
+def _normalized_speech_text(text: str) -> str:
+    """``text`` exactly as the synthesizer would speak it ("" = nothing to say)."""
+    try:
+        from speech.synthesis.text_normalize import prepare_spoken_text
+
+        return prepare_spoken_text(text, max_chars=None)
+    except Exception:
+        return text.strip()
+
+
+def _silent_audio_wav(seconds: float = 0.2, sample_rate: int = 24000) -> tuple[str, str]:
+    """(mime, base64) of a short inaudible WAV — the spoken form of "nothing to say"."""
+    data = b"\x00\x00" * int(sample_rate * seconds)
+    header = (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt "
+              + struct.pack("<IHHIIHH", 16, 1, 1, sample_rate, sample_rate * 2, 2, 16)
+              + b"data" + struct.pack("<I", len(data)))
+    return "audio/wav", base64.b64encode(header + data).decode("ascii")
 
 
 # Said when a browser cannot play the reply and nothing here can convert it.
@@ -423,6 +443,17 @@ async def speak_text(payload: TTSSpeakRequest, profile: Optional[str] = None):
     text = (payload.text or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Text is required")
+
+    # A turn whose whole text is protocol scaffolding — tool-call markers
+    # ("</tool calls>"), think blocks — normalizes to nothing. Answer with
+    # inaudible audio instead of a synthesis failure so auto-speak stays silent
+    # rather than surfacing a read-aloud error on every such turn.
+    if not _normalized_speech_text(text):
+        mime_type, encoded = _silent_audio_wav()
+        return {
+            "ok": True, "data_url": f"data:{mime_type};base64,{encoded}",
+            "mime_type": mime_type, "provider": "silent",
+        }
 
     # _config_profile_scope raises 400/404 for a bad profile — pass it
     # through instead of masking it as a 500 synthesis failure.

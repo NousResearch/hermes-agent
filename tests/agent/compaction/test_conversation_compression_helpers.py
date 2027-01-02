@@ -70,6 +70,32 @@ def test_ensure_compressed_has_user_turn_inserts_or_preserves_anchor(user_text: 
     assert _ensure_compressed_has_user_turn(orig, compressed) == "already_present"
 
 
+def test_lcm_summary_carrier_does_not_count_as_the_user_turn():
+    prompt = "ota must handle release and dev builds"
+    original = [
+        {"role": "user", "content": "older task"},
+        {"role": "assistant", "content": "did it"},
+        {"role": "user", "content": prompt},
+    ]
+    carriers = [
+        "[Session Arc Summary (d1, node 80)]\n1. Current focus: revert the spec",
+        "[Recent Summary (d0, node 1)]\nrecent",
+        "[Durable Summary (d2, node 3)]\ndurable",
+        "[Depth-3 Summary (d3, node 4)]\ndeeper",
+        "[Current user objective preserved from compacted history]\nkeep",
+        "The only task is the user message after this summary. "
+        "If no user message appears after this summary, do nothing.\n\n"
+        "[Session Arc Summary (d1, node 80)]\nbody",
+    ]
+    for content in carriers:
+        compressed = [{"role": "user", "content": content}]
+        assert _is_real_user_message(compressed[0]) is False
+        outcome = _ensure_compressed_has_user_turn(original, compressed)
+        assert outcome == "inserted"
+        assert compressed[-1]["content"] == prompt
+        assert compressed[0]["content"] == content
+
+
 @given(
     skills=st.lists(
         st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789_-", min_size=1, max_size=20),

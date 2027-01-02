@@ -24,6 +24,7 @@ from session_rules.recovery import (
 )
 from session_rules.summary_markers import (
     _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, after_marker, before_marker, live_text_start,
+    starts_with_lcm_summary,
 )
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
@@ -539,7 +540,7 @@ def _starts_with_summary_prefix(text: str, paraphrased: bool = False) -> bool:
     """Return True if *text* begins with any known handoff prefix, or (when
     *paraphrased*) with the bracketed compaction marker followed by compaction
     vocabulary in the opening window (model-paraphrased handoff, #132934)."""
-    if text.startswith((
+    if starts_with_lcm_summary(text) or text.startswith((
         SUMMARY_PREFIX,
         LEGACY_SUMMARY_PREFIX,
         *_HISTORICAL_SUMMARY_PREFIXES,

@@ -54,3 +54,21 @@ def live_text_start(text: str) -> int | None:
         return None
     summary = max((at for at in _boundaries(text, _MERGED_SUMMARY_DELIMITER) if at < ends[-1]), default=0)
     return next(at for at in ends if at >= summary) + len(_SUMMARY_END_MARKER)
+
+
+def starts_with_lcm_summary(text: str) -> bool:
+    """True when *text* opens as an LCM summary carrier, not a human turn.
+
+    The host reinsert of the last real prompt keys off this. LCM stores the
+    fold as a user-role row, so these openings must not count as that prompt.
+    """
+    if text.startswith((
+        "[Session Arc Summary",
+        "[Recent Summary",
+        "[Durable Summary",
+        "[Current user objective preserved from compacted history]",
+        "The only task is the user message after this summary.",
+    )):
+        return True
+    first_line = text.split("\n", 1)[0]
+    return first_line.startswith("[Depth-") and " Summary" in first_line

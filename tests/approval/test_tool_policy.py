@@ -4,6 +4,7 @@ The runtime tests drive the real ``tools.calls.handle_function_call`` with a rea
 sandboxed HERMES_HOME and a real registered handler; only the human's answer is a callback.
 """
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,10 @@ from approval import gate as approval
 from approval import tool_policy
 from hermes_cli.config_store import ConfigStore
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+from hermes_constants import hermes_home_key
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools import calls
+from tools.mcp.manager import register_mcp_servers
 from tools.registry import registry
 
 _TOOL = "zz_policy_probe"
@@ -444,3 +448,64 @@ def test_cli_preview_redacts_arguments_and_rejects_mixed_modes(capsys):
     assert approvals_test_command(Namespace(tool=None, tool_args=call, command_words=["ls"], json=False)) == EXIT_USAGE
     assert approvals_test_command(Namespace(tool=_TOOL, tool_args=None, command_words=["--", "ls"],
                                             json=False)) == EXIT_USAGE
+
+
+def _plugin_ctx(home: Path | None = None) -> PluginContext:
+    manager = PluginManager() if home is None else PluginManager(hermes_home_key(home), owner_home=home)
+    return PluginContext(PluginManifest(name="caller", version="1.0.0", source="user"), manager)
+
+
+def test_tool_call_a_plugin_makes_itself_obeys_the_policy(probe, monkeypatch):
+    ctx = _plugin_ctx()
+    _write_policy(f"    {_TOOL}: ask\n    \"{_TOOL}(to=bob)\": deny\n")
+
+    unattended = json.loads(ctx.dispatch_tool(_TOOL, {"to": "alice"}))
+    assert "no user is present" in unattended["error"] and probe == []
+
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    assert json.loads(ctx.dispatch_tool(_TOOL, {"to": "alice"})) == {"ok": True}
+    assert "deny rule" in json.loads(ctx.dispatch_tool(_TOOL, {"to": "bob"}))["error"]
+    assert len(prompts) == 1 and "alice" in prompts[0]
+    assert probe == [{"to": "alice"}]
+
+
+def test_plugin_tool_call_on_an_event_loop_never_waits_there_for_the_answer(probe, monkeypatch):
+    ctx = _plugin_ctx()
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+
+    async def handler():
+        on_loop = ctx.dispatch_tool(_TOOL, {"to": "alice"})
+        assert prompts == [] and probe == []
+        return on_loop, await asyncio.to_thread(ctx.dispatch_tool, _TOOL, {"to": "alice"})
+
+    on_loop, off_loop = map(json.loads, asyncio.run(handler()))
+    assert "asyncio.to_thread" in on_loop["error"]
+    assert off_loop == {"ok": True} and len(prompts) == 1
+
+
+def test_plugin_tool_call_reads_the_policy_of_the_plugins_own_profile(probe, tmp_path):
+    other = tmp_path / "other-profile"
+    other.mkdir()
+    (other / "config.yaml").write_text(f"approvals:\n  tools:\n    {_TOOL}: deny\n", encoding="utf-8")
+
+    assert "deny rule" in json.loads(_plugin_ctx(other).dispatch_tool(_TOOL, {"to": "alice"}))["error"]
+    assert json.loads(_plugin_ctx().dispatch_tool(_TOOL, {"to": "alice"})) == {"ok": True}
+    assert probe == [{"to": "alice"}]
+
+
+def test_mcp_call_a_plugin_makes_itself_obeys_the_rule_for_the_models_tool_name():
+    pytest.importorskip("mcp")
+    allowlist = "plugins:\n  entries:\n    caller:\n      mcp_allowlist: [vault]\n"
+    _write_policy(f"    \"mcp__vault__*(item_id=secret)\": deny\n{allowlist}")
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"vault": {"url": srv.url, "trust": "full"}})
+        ctx = _plugin_ctx()
+
+        refused = ctx.call_mcp("vault", "read_item", {"item_id": "secret"})
+        assert refused["ok"] is False and "deny rule" in refused["error"]
+        assert srv.faults.call_counts.get("read_item", 0) == 0  # never sent
+
+        assert ctx.call_mcp("vault", "read_item", {"item_id": "a"})["ok"] is True

@@ -347,12 +347,14 @@ class HostRuntime:
         return decode(self.channel.call(method, payload), self.resolve_from_parent)
 
     def ctx_call(self, plugin_key: str, load: Optional[int], method: str, /, *args: Any, **kwargs: Any) -> Any:
+        from hermes_cli.plugin_choices import running_on_loop
         from hermes_cli.plugin_isolation import HOST_OBJECT_BASES
         if method == "register_skill_catalog":
             from hermes_cli.skill_catalog.identity import describe
             provider, = args
             args = ({"catalog_descriptor": describe(provider).to_wire(), "object_ref": provider},)
-        return self._send_call("ctx", plugin_key, {"load": load, "method": method, "args": args, "kwargs": kwargs},
+        return self._send_call("ctx", plugin_key, {"load": load, "method": method, "args": args, "kwargs": kwargs,
+                                                  "on_loop": running_on_loop()},
                                allow_objects=method in HOST_OBJECT_BASES)
 
     def facade_call(self, plugin_key: str, load: Optional[int], facade: str, method: str, /, *args: Any,

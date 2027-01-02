@@ -32,6 +32,8 @@ Asker = Callable[[str, list], Optional[str]]
 Choice = str | dict
 
 _ASKER: ContextVar[Optional[Asker]] = ContextVar("plugin_choice_asker", default=None)
+# Set while Hermes serves a ``ctx`` call made on the plugin host's event loop, which Hermes cannot see.
+hosted_caller_on_loop: ContextVar[bool] = ContextVar("plugin_hosted_caller_on_loop", default=False)
 
 
 @contextmanager
@@ -74,7 +76,7 @@ def _options(choices: list[Choice]) -> list[tuple[str, str, str]]:
     return options
 
 
-def _running_on_loop() -> bool:
+def running_on_loop() -> bool:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -84,11 +86,34 @@ def _running_on_loop() -> bool:
 
 def refuses_event_loop(call: str) -> bool:
     """Whether *call* was made on a running event loop, which must stay free to deliver the answer (logged)."""
-    if _running_on_loop():
+    if running_on_loop():
         logger.warning("%s blocks until the user answers, so it cannot run on an event loop; "
                        "call it from sync code or through asyncio.to_thread", call)
         return True
     return False
+
+
+@contextmanager
+def _question_of_running_call() -> Iterator[Optional[Callable]]:
+    """While a plugin's question is open it belongs to the running tool call, whatever thread asks: yields the
+    approval callback of the thread that runs the call, and the question closes when the call ends."""
+    from approval.prompt import callback_accepts
+    with asking_for_dispatched_call() as callback:
+        if callback is not None and callback_accepts(callback, "settled"):
+            # The panel closes with the call. update_wrapper keeps the mark an automated answerer carries.
+            callback = functools.update_wrapper(functools.partial(callback, settled=is_interrupted), callback)
+        yield callback
+
+
+def ask_for_plugin_tool_call(question: Callable[[Optional[Callable]], Optional[str]]) -> Optional[str]:
+    """Put an ``approvals.tools`` ask rule's *question* about a tool call a plugin makes itself
+    (``tool_policy_block(ask_through=)``): the block text, or None when a person allowed the call."""
+    if hosted_caller_on_loop.get() or refuses_event_loop("a tool call that an approvals.tools rule asks about"):
+        return ("BLOCKED: an approvals.tools ask rule matches this call, and a plugin cannot wait for the answer on an "
+                "event loop. The plugin has to make the call through asyncio.to_thread.")
+    with _question_of_running_call() as callback:
+        refusal = None if is_interrupted() else question(callback)
+        return "BLOCKED: the tool call was stopped before this call was approved." if is_interrupted() else refusal
 
 
 def request_approval(plugin_id: str, action: str, reason: str, rule_key: str = "") -> bool:
@@ -99,7 +124,6 @@ def request_approval(plugin_id: str, action: str, reason: str, rule_key: str = "
     # Loading the gate reads the profile's config and allowlist, which importing this module must not do.
     from approval.context import get_current_session_key
     from approval.gate import _run_approval_gate, is_approval_bypass_active, is_approved
-    from approval.prompt import callback_accepts
     if refuses_event_loop("request_approval"):
         return False
     rule = rule_key or hashlib.sha256(f"{action}\0{reason}".encode("utf-8", "surrogatepass")).hexdigest()[:12]
@@ -108,12 +132,9 @@ def request_approval(plugin_id: str, action: str, reason: str, rule_key: str = "
     grant = f"plugin_approval:{len(plugin_id)}:{plugin_id}:{rule}"
     if is_approval_bypass_active() and not is_approved(get_current_session_key(), grant):
         return False
-    with asking_for_dispatched_call() as callback:
+    with _question_of_running_call() as callback:
         if is_interrupted():
             return False
-        if callback is not None and callback_accepts(callback, "settled"):
-            # The panel closes with the call. update_wrapper keeps the mark an automated answerer carries.
-            callback = functools.update_wrapper(functools.partial(callback, settled=is_interrupted), callback)
         result = _run_approval_gate(
             pattern_key=grant, description=f"plugin {plugin_id} asks while its tool runs",
             # The line every surface always shows, so it names who asks and for what.
@@ -131,7 +152,7 @@ def ask_choice(question: str, choices: list[Choice]) -> Optional[str]:
     options = _options(choices)
     if asker is None or not options:
         return None
-    if _running_on_loop():
+    if running_on_loop():
         logger.warning("ask_choice needs a sync slash-command handler: an async one would block the "
                        "event loop that delivers the answer; returning None")
         return None

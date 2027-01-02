@@ -11,8 +11,10 @@ hide behind a co-recipient or a display name. A missing argument reads as its ha
 Enforced at both tool dispatch funnels (``agent.tool_executor._dispatch_authorized_once`` for the agent
 loop, the innermost ``tools.calls._execute_tool`` dispatch for direct callers: execute_code RPC, connector
 batches, Tool Search re-dispatch) on the FINAL arguments, after plugin ``modify`` hooks and
-``tool_execution`` middleware. The decision is this code's, never a model's: the smart-approval
-reviewer is not consulted and no text the model reads can change it.
+``tool_execution`` middleware. A call a plugin makes itself (``ctx.dispatch_tool``, ``ctx.call_mcp``) skips
+those funnels, hooks and middleware; ``PluginContext`` applies this policy to it. The decision is this
+code's, never a model's: the smart-approval reviewer is not consulted and no text the model reads can
+change it.
 
 Three invariants:
 
@@ -365,7 +367,7 @@ def _ask(tool_name: str, args: Any, approval_callback, rules: str) -> str | None
     return result.get("message") or f"BLOCKED: '{tool_name}' was not approved (approvals.tools rule {rules})."
 
 
-def _evaluate(tool_name: str, args: Any, approval_callback) -> str | None:
+def _evaluate(tool_name: str, args: Any, approval_callback, ask_through) -> str | None:
     try:
         verb, deciding, _ = _evaluate_or_unavailable(tool_name, args)
     except ToolPolicyUnavailable:
@@ -377,17 +379,21 @@ def _evaluate(tool_name: str, args: Any, approval_callback) -> str | None:
         return (f"BLOCKED: this '{tool_name}' call matches the user's approvals.tools deny rule {rules} "
                 "(config.yaml). It cannot run, not even with --yolo or approvals.mode: off. Do NOT retry it, "
                 "and do not reach the same target another way.")
+    if ask_through is not None:
+        return ask_through(lambda callback: _ask(tool_name, args, callback, rules))
     return _ask(tool_name, args, approval_callback, rules)
 
 
-def tool_policy_block(tool_name: str, args: Any, approval_callback=None) -> str | None:
+def tool_policy_block(tool_name: str, args: Any, approval_callback=None, *, ask_through=None) -> str | None:
     """Block message for this call under ``approvals.tools``, or None when it may run.
 
     Fails closed: any fault while reading the policy or running the ask gate blocks the call, so a
-    configured deny/ask never vanishes with the error at either dispatch funnel.
+    configured deny/ask never vanishes with the error at either dispatch funnel. ``ask_through``
+    puts an ask rule's question for a caller that is not on the thread of the tool call it belongs to: it gets
+    ``question(approval_callback) -> block message or None`` and returns the answer.
     """
     try:
-        return _evaluate(tool_name, args, approval_callback)
+        return _evaluate(tool_name, args, approval_callback, ask_through)
     except Exception as exc:
         logger.warning("approvals.tools could not be evaluated for %r: %s", tool_name, exc, exc_info=True)
         return _unavailable_message(tool_name)

@@ -2515,6 +2515,7 @@ def register(ctx):
 - **CLI mode:** `parent_agent` is resolved from the active CLI agent so workspace hints, spinner, and model selection inherit as expected.
 - **Gateway mode:** There is no CLI agent, so tools degrade gracefully — workspace is read from the configured terminal working directory and no spinner is shown.
 - **Explicit override:** If the caller passes `parent_agent=` explicitly, it is respected and not overwritten.
+- **Approval policy:** The user's [`approvals.tools`](../../user-guide/security.md#per-tool-approval-policy-approvalstools) rules apply to `ctx.dispatch_tool()` and `ctx.call_mcp()`. A refused call does not run: `dispatch_tool` returns `{"error": "..."}` and `call_mcp` returns `{"ok": False, "error": "..."}`. An `ask` rule prompts the user while an agent turn runs, and refuses when nobody can be asked: cron jobs, kanban workers, and usually a plugin slash command while the agent is idle. It also refuses on a running event loop, so an async handler makes such a call with `await asyncio.to_thread(ctx.dispatch_tool, name, args)`. `pre_tool_call` hooks and `tool_execution` middleware do not run for these calls.
 
 This is the public, stable interface for tool dispatch from plugin commands. Plugins should not reach into `ctx._cli_ref.agent` or similar private state.
 

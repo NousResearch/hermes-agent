@@ -854,6 +854,9 @@ class PluginHost:
         if method == "register_locale_dir" or (method == "register_locale" and not isinstance(
                 args[1] if len(args) > 1 else kwargs.get("source"), dict)):
             raise PluginHostUnsupported(f"ctx.{method}() takes a catalog, not a path, across the plugin host")
+        if params.get("on_loop"):  # this request has a context of its own
+            from hermes_cli.plugin_choices import hosted_caller_on_loop
+            hosted_caller_on_loop.set(True)
         with _plugin_home_scope(self._serving_home(retiring)):
             result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)

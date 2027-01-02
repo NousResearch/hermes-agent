@@ -223,3 +223,84 @@ def test_the_dispatching_threads_prompt_answers_on_any_thread(tmp_path, monkeypa
         assert results["robot"] is False and "robot" not in shown
     finally:
         plugins_mod._reset_plugin_managers_for_tests()
+
+
+_CALLER = """
+import asyncio
+
+def register(ctx):
+    def reg(name, handler, is_async=False):
+        ctx.register_tool(name=name, toolset="caller", handler=handler, is_async=is_async, schema={
+            "name": name, "description": "d", "parameters": {"type": "object", "properties": {}}})
+
+    def sync(args, **kw):
+        return ctx.dispatch_tool("zz_target", {})
+
+    async def off_loop(args, **kw):
+        return await asyncio.to_thread(ctx.dispatch_tool, "zz_target", {})
+
+    async def on_loop(args, **kw):
+        return ctx.dispatch_tool("zz_target", {})
+
+    reg("call_sync", sync)
+    reg("call_off_loop", off_loop, True)
+    reg("call_on_loop", on_loop, True)
+"""
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_an_ask_rule_for_a_plugins_own_tool_call_belongs_to_the_running_call(tmp_path, monkeypatch, isolation):
+    """``approvals.tools: ask`` on a tool that a plugin calls: the CLI prompt of the running call answers on any
+    thread, a stopped call starts nothing, and no plugin event loop is held up by the question."""
+    from hermes_cli import plugins as plugins_mod
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+    from tools.registry import registry
+    from tools.terminal_tool import set_approval_callback
+
+    home = _home_with_plugins(tmp_path, monkeypatch, {"caller": _CALLER}, isolation=isolation)
+    with (home / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write("\napprovals:\n  tools:\n    zz_target: ask\n")
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    plugins_mod._reset_plugin_managers_for_tests()
+    plugins_mod.discover_plugins()
+    ran, shown = [], []
+    registry.register("zz_target", "zz_target", {"name": "zz_target", "description": "d", "parameters": {
+        "type": "object", "properties": {}}}, handler=lambda args, **_: ran.append(args) or json.dumps({"ok": True}))
+
+    def call(tool, *, stop=None):
+        shown.clear()
+        ran.clear()
+        results = []
+
+        def worker():
+            me = threading.get_ident()
+
+            def prompt(command, description, **_kwargs):
+                shown.append(command)
+                if stop == "at_prompt":
+                    set_interrupt(True, me)
+                return "once"
+
+            set_approval_callback(prompt)
+            if stop == "before":
+                set_interrupt(True, me)
+            try:
+                results.append(json.loads(registry.dispatch(tool, {})))
+            finally:
+                set_interrupt(False, me)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        thread.join(60)
+        return results[0]
+
+    try:
+        for tool in ("call_sync", "call_off_loop"):
+            assert call(tool) == {"ok": True} and len(shown) == len(ran) == 1, tool
+        refused = call("call_on_loop")
+        assert "asyncio.to_thread" in refused["error"] and shown == ran == []
+        assert "stopped" in call("call_sync", stop="at_prompt")["error"] and len(shown) == 1 and ran == []
+        assert "stopped" in call("call_sync", stop="before")["error"] and shown == ran == []
+    finally:
+        registry.deregister("zz_target")
+        plugins_mod._reset_plugin_managers_for_tests()

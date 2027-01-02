@@ -639,7 +639,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 timeout = 30.0
             timeout = max(1.0, min(timeout, 600.0))
             from tools.mcp.handlers import _make_tool_handler
-            raw = _make_tool_handler(server, tool, timeout)(dict(arguments or {}))
+            from tools.mcp.schema import mcp_prefixed_tool_name
+            call_args = dict(arguments or {})
+            # The rule names the tool as the model sees it, so one approvals.tools entry covers both callers.
+            refusal = self._tool_policy_refusal(mcp_prefixed_tool_name(server, tool), call_args)
+            if refusal is not None:
+                return {"ok": False, "error": refusal}
+            raw = _make_tool_handler(server, tool, timeout)(call_args)
             _facade().logger.debug("Plugin %s called MCP %s/%s (timeout=%ss, %d chars returned)",
                                    self.manifest.name, server, tool, timeout, len(raw or ""))
             return self._mcp_envelope(raw)
@@ -876,14 +882,27 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> Any:
         """Dispatch a tool call through the registry with the parent agent (when available)
-        resolved automatically; returns the handler's JSON string. ``kwargs`` forward to dispatch."""
-        from tools.registry import registry
+        resolved automatically; returns the handler's JSON string. ``kwargs`` forward to dispatch.
+        A call the user's ``approvals.tools`` refuses returns ``{"error": ...}`` and runs nothing."""
+        from tools.registry import registry, tool_error
+        if (refusal := self._tool_policy_refusal(tool_name, args)) is not None:
+            return tool_error(refusal)
         # In gateway mode _cli_ref is None — tools degrade gracefully (no spinner, TERMINAL_CWD).
         if "parent_agent" not in kwargs:
             agent = getattr(self._manager._cli_ref, "agent", None)
             if agent is not None:
                 kwargs["parent_agent"] = agent
         return registry.dispatch(tool_name, args, scope=self._manager.scope_key, **kwargs)
+
+    def _tool_policy_refusal(self, tool_name: str, args: Any) -> Optional[str]:
+        """The user's ``approvals.tools`` answer for a tool call this plugin makes itself, read in the
+        plugin's own profile: the block text, or None when the call may run. Only that policy applies
+        here; ``pre_tool_call`` hooks and ``tool_execution`` middleware do not run for these calls."""
+        # health: allow PLC0415 -- pulls the approval gate into every import of hermes_cli.plugins
+        from approval.tool_policy import tool_policy_block
+        from hermes_cli.plugin_choices import ask_for_plugin_tool_call
+        with _facade()._plugin_home_scope(self._manager.owner_home):
+            return tool_policy_block(tool_name, args, ask_through=ask_for_plugin_tool_call)
 
     @_serialized_replacement
     def register_context_engine(self, engine) -> Optional[PluginRegistration]:

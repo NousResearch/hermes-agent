@@ -33,6 +33,7 @@ from agent.compaction._cut_planner import (
 FALLBACK_CONTEXT_LENGTH = 256_000  # when neither config nor the provider row knows the window
 _MIN_CONTEXT = 64_000  # trigger never sits below this unless the window is smaller
 _SMALL_WINDOW, _SMALL_WINDOW_RATIO = 512_000, 0.75
+_DEFAULT_THRESHOLD_RATIO = 0.50
 _MIN_TRIGGER_RATIO = 0.85
 _TAIL_FLOOR, _TAIL_CAP = 10_000, 25_000
 _SUMMARY_CEILING = 10_000
@@ -71,6 +72,13 @@ def _parse_number(
 def _section(config: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     section = config.get(name)
     return section if isinstance(section, Mapping) else {}
+
+
+def effective_threshold_ratio(context_length: int, ratio: float) -> float:
+    """Raise the default 50% trigger to 75% under 512K; respect explicit non-default values."""
+    if context_length and context_length < _SMALL_WINDOW and abs(ratio - _DEFAULT_THRESHOLD_RATIO) < 1e-9:
+        return _SMALL_WINDOW_RATIO
+    return ratio
 
 
 def compute_threshold(effective: int, ratio: float) -> int:
@@ -146,9 +154,8 @@ class CompactionPolicy:
         resolved_window = stated or cfg_ctx or (window if window and window > 0 else 0) or FALLBACK_CONTEXT_LENGTH
         reserve = _parse_number(int, _section(cfg, "agent").get("max_tokens"), 0, lo=0)
         effective = resolved_window - reserve if resolved_window - reserve > 0 else resolved_window
-        ratio = _parse_number(float, section.get("threshold"), 0.5, lo=0.01, hi=1.0)
-        if resolved_window < _SMALL_WINDOW:  # a smaller window would compact with half of it still free
-            ratio = max(ratio, _SMALL_WINDOW_RATIO)
+        ratio = _parse_number(float, section.get("threshold"), _DEFAULT_THRESHOLD_RATIO, lo=0.01, hi=1.0)
+        ratio = effective_threshold_ratio(resolved_window, ratio)
         threshold = compute_threshold(effective, ratio)
         cap = _parse_number(int, section.get("threshold_tokens"), 0, lo=1)
         if cap:

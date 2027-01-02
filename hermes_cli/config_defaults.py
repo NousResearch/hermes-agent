@@ -553,8 +553,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Failure notices and manual /compress feedback are always visible.
         "progress_notices": False,
         # threshold: compress when context usage exceeds this ratio. Models with windows below 512K
-        # are floored at 0.75 (raise-only) so compaction doesn't fire with half the window free; set
-        # above 0.75 to override the floor.
+        # raise the default 0.50 to 0.75 so compaction doesn't fire with half the window free;
+        # explicit non-default values are respected.
         "threshold": 0.50,
         # threshold_tokens: optional absolute token cap — when set, compression triggers at the
         # lower of the ratio threshold and this count. Clamped to the model's context length.

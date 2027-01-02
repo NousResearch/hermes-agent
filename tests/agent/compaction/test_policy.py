@@ -13,6 +13,7 @@ from agent.compaction.policy import (
     CompactionPolicy,
     compute_tail_budget,
     compute_threshold,
+    effective_threshold_ratio,
     stated_window,
 )
 
@@ -81,6 +82,18 @@ def test_compute_threshold_and_tail_budget_are_strictly_bounded(effective: int, 
     assert 1 <= th < effective
     tail = compute_tail_budget(effective, th)
     assert 1 <= tail <= th or tail == 10_000
+
+
+def test_from_config_respects_explicit_threshold_and_floors_default_under_512k():
+    assert effective_threshold_ratio(256_000, 0.50) == 0.75
+    assert effective_threshold_ratio(256_000, 0.30) == 0.30
+    assert effective_threshold_ratio(256_000, 0.60) == 0.60
+    assert effective_threshold_ratio(1_000_000, 0.50) == 0.50
+    assert CompactionPolicy.from_config({"model": {"context_length": 256_000}}).threshold == int(256_000 * 0.75)
+    assert CompactionPolicy.from_config({"model": {"context_length": 256_000}, "compression": {"threshold": 0.50}}).threshold == int(256_000 * 0.75)
+    assert CompactionPolicy.from_config({"model": {"context_length": 256_000}, "compression": {"threshold": 0.30}}).threshold == int(256_000 * 0.30)
+    assert CompactionPolicy.from_config({"model": {"context_length": 400_000}, "compression": {"threshold": 0.60}}).threshold == int(400_000 * 0.60)
+    assert CompactionPolicy.from_config({"model": {"context_length": 1_000_000}, "compression": {"threshold": 0.50}}).threshold == int(1_000_000 * 0.50)
 
 
 def test_lazy_package_import_does_not_load_heavy_engines():

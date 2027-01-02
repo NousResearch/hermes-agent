@@ -160,6 +160,8 @@ def _trigger(agent: Any) -> int:
 @given(window=st.sampled_from([400_000, 1_000_000]), percent=st.sampled_from([0.5, 0.75, 0.85]),
        share=st.floats(0.0, 1.3), tail_mode=st.sampled_from(["lean", "legacy"]))
 @example(window=1_000_000, percent=0.5, share=0.3, tail_mode="lean")  # threshold: 0.30 stays offered (>=512K)
+@example(window=400_000, percent=0.75, share=0.54, tail_mode="lean")  # threshold: 0.40 stays offered (<512K, non-default)
+@example(window=400_000, percent=0.75, share=2 / 3, tail_mode="lean")  # threshold: 0.50 omitted (<512K default floor)
 @example(window=400_000, percent=0.85, share=0.2, tail_mode="legacy")
 def test_summariser_below_the_trigger_lowers_it_durably_and_keeps_the_tail_policy(
         fake_llm, w3_second, hermes_home, window, percent, share, tail_mode):
@@ -182,8 +184,11 @@ def test_summariser_below_the_trigger_lowers_it_durably_and_keeps_the_tail_polic
         assert _trigger(agent) == engine._aux_context_ceiling == aux
         notice = agent._compression_warning or ""
         assert "Auto-lowered" in notice and _warns(agent) == [notice]
-        if window >= 512_000:  # no small-context floor: the lower-threshold suggestion survives recomputation
-            assert f"threshold: 0.{int(aux / window * 100):02d}" in notice
+        safe_pct = int(aux / window * 100)
+        if window < 512_000 and safe_pct == 50:  # default 0.50 still raises to 0.75 under 512K
+            assert "threshold:" not in notice
+        elif window >= 512_000 or aux >= 64_000:  # non-default threshold survives recomputation
+            assert f"threshold: 0.{safe_pct:02d}" in notice
         expected_tail = tail_before if tail_mode == "lean" else int(aux * engine.summary_target_ratio)
         assert engine.tail_token_budget == expected_tail
         with session_auxiliary_scope(route):

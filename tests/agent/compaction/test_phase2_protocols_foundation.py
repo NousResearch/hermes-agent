@@ -185,9 +185,10 @@ def test_apply_config_keeps_every_knob_in_bounds(model, window, config) -> None:
     assert c.proactive_prune_min_result_chars >= 200
     assert c.proactive_prune_min_reclaim_tokens >= 0
     assert c.threshold_tokens_cap is None or c.threshold_tokens_cap > 0
-    # The window was resolved before the edit, so the raise-only floor applies at once.
-    if window < 512_000:
-        assert c.threshold_percent >= 0.75
+    # The window was resolved before the edit, so the default 0.50 raises to 0.75 under 512K;
+    # explicit non-default values are respected.
+    if window < 512_000 and abs(c._base_threshold_percent - 0.50) < 1e-9:
+        assert c.threshold_percent == 0.75
     else:
         assert c.threshold_percent == c._base_threshold_percent
     threshold = c.threshold_tokens

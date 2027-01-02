@@ -82,8 +82,13 @@ def llama_swap_context(client, server_url: str, model: str) -> Optional[int]:
         running = _json_object(resp).get("running")
         states = {str(e.get("model")): e.get("state") for e in running if isinstance(e, dict) and e.get("model")} \
             if isinstance(running, list) else {}
+        if "ready" not in states.values():
+            return None  # no pin or alias can name a ready model, so skip the profile and catalog reads
         # The pin comes first: llama-swap rewrites a pinned name even when a model of that id is loaded.
-        name = _llama_swap_pin_target(client, server_url, model) or model
+        known, pin_target = _llama_swap_pin_target(client, server_url, model)
+        if not known:
+            return None  # routing is unknown, and asking for /props?model= could load the pin's target
+        name = pin_target or model
         model_id = name if name in states else _llama_swap_alias_target(client, server_url, name)
         if not model_id or states.get(model_id) != "ready":
             return None
@@ -108,17 +113,25 @@ def _llama_swap_alias_target(client, server_url: str, alias: str) -> Optional[st
     return None
 
 
-def _llama_swap_pin_target(client, server_url: str, pin: str) -> Optional[str]:
-    """The model the active profile pins *pin* to (GET /api/profiles), or None. A pin such as ``main``
-    is listed in /v1/models as its own entry with no target, and llama-swap rewrites it per request."""
+def _llama_swap_pin_target(client, server_url: str, pin: str) -> tuple[bool, Optional[str]]:
+    """``(known, target)``: the model the active profile pins *pin* to (GET /api/profiles). A pin such as
+    ``main`` is listed in /v1/models as its own entry with no target, and llama-swap rewrites it per request.
+    ``known`` is False when the mapping can't be read (an error status or a malformed body): that is not
+    proof of no pin. A 404 is: a release without the profiles endpoint has no pins."""
     resp = client.get(f"{server_url}/api/profiles")
-    if resp.status_code != 200:
-        return None
-    body = _json_object(resp)
+    if resp.status_code == 404:
+        return True, None
+    body = _json_object(resp) if resp.status_code == 200 else {}
     profiles = body.get("profiles")
-    for profile in profiles if isinstance(profiles, list) else []:
-        if isinstance(profile, dict) and body.get("active") and profile.get("id") == body["active"]:
+    if not isinstance(profiles, list):
+        return False, None
+    if not body.get("active"):
+        return True, None
+    for profile in profiles:
+        if isinstance(profile, dict) and profile.get("id") == body["active"]:
             pins = profile.get("pins")
-            target = pins.get(pin) if isinstance(pins, dict) else None
-            return target if isinstance(target, str) and target else None
-    return None
+            if pins is not None and not isinstance(pins, dict):
+                return False, None
+            target = (pins or {}).get(pin)
+            return True, target if isinstance(target, str) and target else None
+    return False, None

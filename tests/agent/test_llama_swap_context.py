@@ -27,7 +27,7 @@ def _server(running, models=(), props_ok=True, profiles=None):
         if path == "/running":
             return httpx.Response(200, json={"running": list(running)})
         if path == "/api/profiles" and profiles is not None:
-            return httpx.Response(200, json=profiles)
+            return profiles if isinstance(profiles, httpx.Response) else httpx.Response(200, json=profiles)
         if path in ("/v1/models", "/models"):
             return httpx.Response(200, json={"object": "list", "data": list(models)})
         if path.startswith("/props?model=") and props_ok:
@@ -49,6 +49,21 @@ def resolver(monkeypatch):
         return model_metadata._query_local_context_length_uncached(model, "http://llama-swap:8080/v1")
 
     return run
+
+
+def test_real_detection_leaves_llama_swap_unidentified_and_the_typed_probe_still_reads_it(monkeypatch):
+    # No stubbed detection: the bare /v1/props and /props probes 404 on llama-swap (the #165607 failure),
+    # detection returns None, and llama_swap_context still finds the loaded model's runtime window.
+    monkeypatch.setattr(model_metadata, "_endpoint_probe_path_cache", {})
+    monkeypatch.setattr(model_metadata, "_LOCAL_CTX_PROBE_CACHE", {})
+    real_client = httpx.Client
+    transport, seen = _server(running=[{"model": "main", "state": "ready"}])
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: real_client(transport=transport))
+    url = "http://llama-swap:8080/v1"
+    assert model_metadata.detect_local_server_type(url) is None
+    assert "/v1/props" in seen and "/props" in seen
+    assert model_metadata._query_local_context_length_uncached("main", url) == N_CTX
+    assert "/props?model=main&autoload=false" in seen
 
 
 def test_a_loaded_model_behind_llama_swap_gets_its_runtime_window(resolver):
@@ -116,6 +131,52 @@ def test_a_model_that_is_not_loaded_is_never_asked_for(resolver, running):
     transport, seen = _server(running=running)
     assert resolver(transport) is None
     assert not any(p.startswith("/props?") for p in seen)
+
+
+@pytest.mark.parametrize(
+    "profiles",
+    [
+        httpx.Response(500, text="internal error"),
+        httpx.Response(200, text="not json"),
+        {"active": "coding", "profiles": "oops"},
+        {"active": "coding", "profiles": [{"id": "other", "pins": {}}]},  # the active profile is not listed
+        {"active": "coding", "profiles": [{"id": "coding", "pins": ["main"]}]},
+    ],
+)
+def test_an_unreadable_profile_mapping_is_not_taken_as_no_pin(resolver, profiles):
+    # "main" is loaded, but if the active profile pins "main" elsewhere, /props?model=main would be routed
+    # there (and load it on releases that ignore autoload=false). Without a readable mapping, don't ask.
+    transport, seen = _server(running=[{"model": "main", "state": "ready"}], profiles=profiles)
+    assert resolver(transport) is None
+    assert "/api/profiles" in seen and not any(p.startswith("/props?") for p in seen)
+
+
+def test_a_profile_lookup_that_cannot_connect_is_not_taken_as_no_pin(resolver):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.raw_path.decode() == "/api/profiles":
+            raise httpx.ConnectError("refused", request=request)
+        return _server(running=[{"model": "main", "state": "ready"}])[0].handle_request(request)
+
+    seen: list[str] = []
+    transport = httpx.MockTransport(lambda r: seen.append(r.url.raw_path.decode()) or handler(r))
+    assert resolver(transport) is None
+    assert not any(p.startswith("/props?") for p in seen)
+
+
+@pytest.mark.parametrize("running", [[], [{"model": "main", "state": "starting"}]])
+def test_with_no_ready_model_only_running_is_read(running):
+    from agent.model_metadata_llamacpp import llama_swap_context
+
+    transport, seen = _server(running=running, profiles=_profiles("coding", {"main": "qwen4-35b"}))
+    with httpx.Client(transport=transport) as client:
+        assert llama_swap_context(client, "http://llama-swap:8080", "main") is None
+    assert seen == ["/running"]
+
+
+def test_with_no_ready_model_the_resolver_reads_the_model_list_once(resolver):
+    transport, seen = _server(running=[], profiles=_profiles("coding", {"main": "qwen4-35b"}))
+    assert resolver(transport) is None
+    assert "/api/profiles" not in seen and seen.count("/v1/models") <= 1
 
 
 def test_a_server_that_is_not_llama_swap_only_sees_one_extra_get(resolver):

@@ -208,3 +208,36 @@ def test_the_owner_still_owes_and_runs_its_tail(tmp_path, monkeypatch, completio
     assert venv_sync.prepare_launch(root, []) == Path(sys.executable)
     assert len(completion_tail) == 1
     assert published == [root]
+
+
+def test_an_unreachable_launcher_interpreter_is_not_a_candidate(tmp_path, monkeypatch):
+    """A shared checkout whose launcher was published by another OS user: it execs the owner's
+    store interpreter, and that store sits behind a directory this user cannot traverse (/root is
+    0700). stat() on it raises PermissionError -- unreachable is "not this candidate", the same
+    answer as a missing interpreter, so the foreign home keeps its own store instead of every PM
+    call dying on the owner lookup."""
+    import os
+
+    root = _checkout(tmp_path, monkeypatch, parent=tmp_path / "opt" / "lib")
+    _state(tmp_path / ".hermes", root)  # this user's own root holds state for the checkout
+    _home(monkeypatch, tmp_path / ".hermes")
+
+    owner_python = tmp_path / "root-home" / ".hermes" / "tools" / "python-owner" / (
+        "python.exe" if os.name == "nt" else "bin/python3")
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        (local / "hermes.cmd").write_text(f'@echo off\n"{owner_python}" -I -c "pass" %*\n', encoding="utf-8")
+    else:
+        (local / "hermes").write_text(f"#!/bin/sh\nexec '{owner_python}' -I -c 'pass'\n", encoding="utf-8")
+
+    real_is_file = Path.is_file
+
+    def is_file(self):
+        if self == owner_python:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert owning_home_root(root) is None
+    assert store_root(root) == tmp_path / ".hermes" / "tools"

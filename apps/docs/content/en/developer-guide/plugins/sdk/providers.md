@@ -860,7 +860,7 @@ See [`CaptureResult`](./providers.md#capture-result).
 
 ### ComputerUseBackend.click [#computer-use-backend-click]
 
-Click an element from a prior capture, or a point.
+Click an element from a prior capture, or a point. A backend with `zoom` also takes `from_zoom=True`: the point is a pixel of the last zoom image.
 
 Required in subclasses.
 
@@ -966,6 +966,46 @@ Sleep for up to 30 seconds.
 
 ```python
 ComputerUseBackend.wait(seconds: float) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.clipboard_read [#computer-use-backend-clipboard-read]
+
+The clipboard's `types` and plain `text`, in `meta`.
+
+```python
+ComputerUseBackend.clipboard_read() -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.clipboard_write [#computer-use-backend-clipboard-write]
+
+Replace the clipboard with exactly one value.
+
+```python
+ComputerUseBackend.clipboard_write(*, text: Optional[str] = None, image_path: Optional[str] = None, file_path: Optional[str] = None) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.zoom [#computer-use-backend-zoom]
+
+A closer image of `(x1, y1, x2, y2)` in the last capture's pixels, or the refusal.
+
+```python
+ComputerUseBackend.zoom(region: tuple[float, float, float, float]) -> CaptureResult | ActionResult
+```
+
+See [`CaptureResult`](./providers.md#capture-result), [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.invoke_menu [#computer-use-backend-invoke-menu]
+
+Run one application menu item by its exact labels, from the menu bar down.
+
+```python
+ComputerUseBackend.invoke_menu(path: list[str], *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult
 ```
 
 See [`ActionResult`](./providers.md#action-result).

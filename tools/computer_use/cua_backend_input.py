@@ -6,9 +6,9 @@ from __future__ import annotations
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from tools.computer_use.backend import ActionResult, UIElement
+from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
 from tools.computer_use.cua_backend_capture import _BTF_UNSUPPORTED_MSG, _window_elements
-from tools.computer_use.cua_backend_parse import _KEY_ALIASES, _parse_key_combo
+from tools.computer_use.cua_backend_parse import _KEY_ALIASES, _image_from_tool_result, _parse_key_combo
 
 _NO_TARGET_MSG = "No active window — call capture() first."
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
@@ -114,6 +114,8 @@ class _InputMixin:
         _session: Any
         _active_pid: Optional[int]
         _active_window_id: Optional[int]
+        _last_app: Optional[str]
+        _session_id: str
         _snapshot_tokens: dict[int, str]
         _snapshot_elements: dict[int, UIElement]
         _invalidated_indices: set[int]
@@ -310,7 +312,8 @@ class _InputMixin:
 
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
               button: str = "left", click_count: int = 1, modifiers: Optional[list[str]] = None,
-              delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
+              delivery_mode: Optional[str] = None, bring_to_front: bool = False,
+              from_zoom: bool = False) -> ActionResult:
         refusal, args = self._target_args("click")
         if refusal is not None:
             return refusal
@@ -327,7 +330,50 @@ class _InputMixin:
             ("element_index click", {"element_index": element} if element is not None else None),
             ("coordinate click", {"x": x, "y": y} if x is not None and y is not None else None),
         ), "click requires element= or x/y.")
+        if refusal is None and from_zoom and element is None:
+            if not self._session.supports_input_property(tool, "from_zoom"):  # never read as a window pixel instead
+                return _refuse(tool, "This driver cannot click from a zoom image. No input was sent.", code="unsupported_action")
+            args["from_zoom"] = True
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
+
+    def _missing_tool(self, name: str) -> Optional[ActionResult]:
+        """Refusal when the connected driver lacks *name*. Before tools/list answers, the call itself reports why."""
+        if self._session.capabilities_discovered and not self._session._has_tool(name):
+            return _refuse(name, f"The connected cua-driver has no {name}.", code="unsupported_action")
+        return None
+
+    def clipboard_read(self) -> ActionResult:
+        return self._missing_tool("clipboard_read") or self._action("clipboard_read", {"include_text": True})
+
+    def clipboard_write(self, *, text: Optional[str] = None, image_path: Optional[str] = None,
+                        file_path: Optional[str] = None) -> ActionResult:
+        value = {k: v for k, v in (("text", text), ("image_path", image_path), ("file_path", file_path)) if v is not None}
+        return self._missing_tool("clipboard_write") or self._action("clipboard_write", value)
+
+    def zoom(self, region: tuple[float, float, float, float]) -> CaptureResult | ActionResult:
+        refusal, args = self._target_args("zoom", need_window=True)
+        if refusal := refusal or self._missing_tool("zoom"):
+            return refusal
+        out = self._session.call_tool("zoom", {**args, **dict(zip(("x1", "y1", "x2", "y2"), region)),
+                                               "session": self._session_id})
+        image, mime = _image_from_tool_result(out)
+        size = out.get("structuredContent") or {}
+        if out.get("isError") or not image:
+            return _refuse("zoom", str(out.get("data") or "The driver returned no image."), code=size.get("code"))
+        return CaptureResult(mode="vision", width=int(size.get("width") or 0), height=int(size.get("height") or 0),
+                             png_b64=image, image_mime_type=mime, app=self._last_app or "", png_bytes_len=len(image) * 3 // 4,
+                             note="closer crop of the region plus a 20% margin; to click a point in it, pass that point "
+                                  "of THIS image as coordinate with from_zoom=true")
+
+    def invoke_menu(self, path: list[str], *, delivery_mode: Optional[str] = None,
+                    bring_to_front: bool = False) -> ActionResult:
+        refusal, args = self._target_args("invoke_menu", need_window=True)
+        if refusal := refusal or self._missing_tool("invoke_menu"):
+            return refusal
+        result = self._run_input_action("invoke_menu", {**args, "path": path}, delivery_mode, bring_to_front)
+        if not result.code and isinstance(detail := result.meta.get("refusal"), dict):
+            result.code = detail.get("code")  # menu_path_unavailable: no such item, so no other rung can reach it
+        return result
 
     def _gesture_supported(self, name: str, *fields: str) -> bool:
         return self._session._has_tool(name) and all(

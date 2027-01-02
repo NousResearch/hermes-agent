@@ -30,8 +30,12 @@ _PROPERTIES: dict[str, Any] = {
             "list_windows",
             "focus_app",
             "run_steps",
+            "clipboard_read",
+            "clipboard_write",
+            "zoom",
+            "invoke_menu",
         ],
-        "description": "Capture is free. Inputs require approval unless auto-approved. Use set_value for direct dropdown/slider selection without opening menus or stealing focus.",
+        "description": "Capture and zoom are free. Clipboard and inputs require approval unless auto-approved. Use set_value for direct dropdown/slider selection without opening menus or stealing focus.",
     },
     "mode": {
         "type": "string",
@@ -113,7 +117,20 @@ _PROPERTIES: dict[str, Any] = {
         "type": "string",
         "description": "set_value: option label or slider number as text.",
     },
-    "text": {"type": "string", "description": "Text to type (respects the current layout)."},
+    "text": {"type": "string", "description": "Text to type (respects the current layout) or for clipboard_write."},
+    "image_path": {"type": "string", "description": "clipboard_write: absolute path."},
+    "file_path": {"type": "string", "description": "clipboard_write: absolute path."},
+    "region": {
+        "type": "array",
+        "items": {"type": "number"},
+        "description": "zoom: [x1,y1,x2,y2] in captured pixels.",
+    },
+    "from_zoom": {"type": "boolean", "description": "single clicks: coordinate is in the last zoom image."},
+    "menu_path": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "invoke_menu: exact labels, e.g. [\"File\",\"Export\"].",
+    },
     "keys": {
         "type": "string",
         "description": "Key chord, e.g. ctrl+s, cmd+s, return.",
@@ -210,7 +227,7 @@ def program_schema() -> dict[str, Any]:
     compact["delivery_mode"].pop("default", None)
     for name, field in props.items():
         if name not in compact:
-            compact[name] = {k: v for k, v in field.items() if k != "description" or name in {"app", "steps", "bring_to_front"}}
+            compact[name] = {k: v for k, v in field.items() if k != "description" or name in {"app", "steps", "bring_to_front", "region", "from_zoom", "menu_path"}}
     return {
         "description": (
             # The first sentence is also the deferred listing in unrelated chats.

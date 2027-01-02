@@ -93,6 +93,11 @@ class ActionResult:
     code: Optional[str] = None       # refusal code, e.g. "background_unavailable", "desktop_scope_disabled"
 
 
+def _unsupported(action: str) -> ActionResult:
+    return ActionResult(ok=False, action=action, code="unsupported_action",
+                        message=f"This computer_use backend has no {action}.")
+
+
 class InputTarget(TypedDict):
     """The application and window that receive input. `None` means unknown."""
 
@@ -142,7 +147,8 @@ class ComputerUseBackend(ABC):
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
               button: str = "left", click_count: int = 1, modifiers: Optional[list[str]] = None,
               delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
-        """Click an element from a prior capture, or a point."""
+        """Click an element from a prior capture, or a point. A backend with ``zoom`` also takes ``from_zoom=True``:
+        the point is a pixel of the last zoom image."""
         ...
 
     @abstractmethod
@@ -196,6 +202,25 @@ class ComputerUseBackend(ABC):
         slept = max(0.0, min(seconds, 30.0))
         time.sleep(slept)
         return ActionResult(ok=True, action="wait", message=f"waited {slept:.2f}s")
+
+    # Optional: a backend without these keeps working, and the action reports that it is unsupported.
+    def clipboard_read(self) -> ActionResult:
+        """The clipboard's ``types`` and plain ``text``, in ``meta``."""
+        return _unsupported("clipboard_read")
+
+    def clipboard_write(self, *, text: Optional[str] = None, image_path: Optional[str] = None,
+                        file_path: Optional[str] = None) -> ActionResult:
+        """Replace the clipboard with exactly one value."""
+        return _unsupported("clipboard_write")
+
+    def zoom(self, region: tuple[float, float, float, float]) -> CaptureResult | ActionResult:
+        """A closer image of ``(x1, y1, x2, y2)`` in the last capture's pixels, or the refusal."""
+        return _unsupported("zoom")
+
+    def invoke_menu(self, path: list[str], *, delivery_mode: Optional[str] = None,
+                    bring_to_front: bool = False) -> ActionResult:
+        """Run one application menu item by its exact labels, from the menu bar down."""
+        return _unsupported("invoke_menu")
 
 
 class ComputerUseProvider(ProviderBase):

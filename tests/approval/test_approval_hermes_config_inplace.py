@@ -394,6 +394,19 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     r'find ~/.hermes -name x\) -o -name config.yaml -exec sed -i "s/a/b/" {} +',
     r'find ~/.hermes -fprintf -maxdepth 0 -execdir sed -i "s/a/b/" config.yaml \;',
     r'find ~/.hermes/config.yaml -fprintf -mindepth 1 -execdir sed -i "s/a/b/" config.yaml \;',
+    # A redirection glued to the operand does not become part of its name, and an empty `''` stays a
+    # word of its own.
+    "busybox sed -i s/a/b/ ~/.hermes/config.yaml</dev/null",
+    "xargs sed -i s/a/b/ ~/.hermes/config.yaml>/dev/null",
+    "find ~/.hermes -name config.yaml>/dev/null -exec sed -i s/a/b/ {} +",
+    "busybox sed -i '' s/a/b/ ~/.hermes/config.yaml",
+    # An action's own command keeps its words whole and arms nothing for the expression.
+    r'find ~/.hermes -exec env FOO=a\)b sed -i s/a/b/ {} +',
+    "find ~/.hermes -maxdepth 0 -exec echo -name \\; -maxdepth 1 -name config.yaml"
+    " -execdir sed -i s/a/b/ config.yaml \\;",
+    # A `(` a word carries opens nothing, so the pattern's own closers keep their command open.
+    r"(sed -i s/\(/x/ ~/.hermes/config.yaml)",
+    "echo `find ~/.hermes -exec sed -i s/a/b/ {} +`",
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -451,6 +464,10 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "find ~/.hermes -name '*.md' -printf %p\\( -exec sed -i 's/a/b/' {} +",
     # The substitution's closer ends the editor's command, so the path after it is another's.
     "cp $(sed -i s/a/b/ README.md) /tmp/notes.bak",
+    # A later substitution is a closer of its own, so this `)` is the editor's after all.
+    "echo $(sed -i s/a/b/ README.md).bak ~/.hermes/config.yaml $(true)",
+    # An action's `-name` is its command's argument, so the depth after it is the expression's.
+    "find ~/.hermes -exec echo -name \\; -maxdepth 0 -execdir sed -i s/a/b/ config.yaml \\;",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command
@@ -504,6 +521,13 @@ def test_a_mid_word_paren_keeps_the_operand_of_its_command(command):
 def test_a_mid_word_paren_only_closes_when_no_closer_is_left():
     """Two of the pattern's own `)`s stay open while the group's closer is still ahead."""
     assert _hit(r"(sed -i s/\)x\)/y/ ~/.hermes/config.yaml)") == DESCRIPTION
+
+
+def test_a_later_substitution_keeps_a_mid_word_paren_from_closing():
+    """Two parentheses must close the later substitutions, so `.bak`'s own `)` closes the editor's."""
+    _dangerous, _key, description = detect_dangerous_command(
+        "echo $(sed -i s/a/b/ README.md).bak ~/.hermes/config.yaml $(true)")
+    assert description != DESCRIPTION
 
 
 def test_a_cp_around_an_edit_does_not_become_its_operand():

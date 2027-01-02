@@ -465,29 +465,40 @@ def _find_target(expression: list[str], paths: list[str]) -> str | None:
     return None
 
 
-def _mid_word_paren(text: str, index: int, start: int) -> bool:
-    r"""Whether the `)` at *index* is a character of its word rather than a closer.
+def _mid_word_paren(text: str, index: int, start: int, opening: bool = False) -> bool:
+    r"""Whether the `(`/`)` at *index* is a character of its word rather than a group's own.
 
     Normalization un-escapes the characters an argument carries (`sed -i s/\)/x/` reaches the walk as
-    `s/)/x/`), and a word continues past such a `)`. A quote after it is not a continuation: the `)"`
-    of `echo "$(cd ~/.hermes && sed -i … config.yaml)"` closes the substitution."""
-    return (index > start and not text[index - 1].isspace() and text[index - 1] not in ";|&(<"
+    `s/)/x/`, `sed -i s/\(/x/` as `s/(/x/`), and a word continues past such a parenthesis: it opens
+    and closes nothing. A quote after a `)` is not a continuation, the `)"` of
+    `echo "$(cd ~/.hermes && sed -i … config.yaml)"` closes the substitution, and a `(` a `$` or `<`
+    precedes is a substitution's, not a word's."""
+    before, after = (";|&(<$", ";|&)'\"") if opening else (";|&(<", ";|&)>'\"")
+    return (index > start and not text[index - 1].isspace() and text[index - 1] not in before
             and index + 1 < len(text) and not text[index + 1].isspace()
-            and text[index + 1] not in ";|&)>'\"")
+            and text[index + 1] not in after)
 
 
 def _scope_closer(text: str, opener: int, outer_depth: int = 0) -> int | None:
     """Index of the `)` (or backtick) that closes the scope opened at *opener*, else ``None``.
 
     A `)` its word continues past (`(sed -i s/\\)x\\)/y/ config.yaml)`) closes this scope only when no
-    enough closers are left to close it: the ones that must still close the enclosing *outer_depth*
-    scopes, and one for every scope open inside. The scan does not take a nested `$(` as one span: a
+    parentheses left after it cannot be the ones that close it: a later `)` is a closer, a
+    later `(` of a group takes one, and the enclosing *outer_depth* scopes each need one of
+    their own (`echo $(sed -i … README.md).bak … $(true)` ends at `.bak`). The scan does not
+    take a nested `$(` as one span: a
     raw-character depth count is what finds the closer of the outer scope (`$( (a) && b )`)."""
     unquoted = [(index, text[index]) for kind, index, _next_index, quote in
                 _scan_shell(text, opener, comments=True) if kind == "char" and quote is None]
-    remaining = sum(char == ")" for _index, char in unquoted)
+    opens_after = [0] * (len(unquoted) + 1)
+    closers_after = [0] * (len(unquoted) + 1)
+    for position in range(len(unquoted) - 1, -1, -1):
+        at, char = unquoted[position]
+        opens_after[position] = opens_after[position + 1] + (
+            char == "(" and not _mid_word_paren(text, at, opener, opening=True))
+        closers_after[position] = closers_after[position + 1] + (char == ")")
     depth, backtick = 0, False
-    for index, char in unquoted:
+    for position, (index, char) in enumerate(unquoted):
         if backtick:
             if char == "`":
                 return index
@@ -496,13 +507,14 @@ def _scope_closer(text: str, opener: int, outer_depth: int = 0) -> int | None:
             backtick = True
             continue
         if char == "(":
-            depth += 1
+            if not _mid_word_paren(text, index, opener, opening=True):
+                depth += 1  # a `(` of the word (`s/(/x/`) opens nothing
             continue
         if char != ")" or not depth:
             continue
-        remaining -= 1
-        if _mid_word_paren(text, index, opener) and remaining >= depth + outer_depth:
-            continue  # this `)` is the word's own, and the scope still has closers to end on
+        if _mid_word_paren(text, index, opener) \
+                and closers_after[position + 1] - opens_after[position + 1] >= depth + outer_depth:
+            continue  # this `)` is the word's own, and the scopes still open do not need it
         depth -= 1
         if depth == 0 and index > opener:
             return index
@@ -562,14 +574,26 @@ def _shell_word(text: str, pos: int, end: int) -> tuple[str, int]:
 
     A shell word is not what its parts look like: `$(echo 1)0` is one word to `xargs`, `s/\)/x/` is
     one to `sed` (normalization un-escapes the `)`), and `'a b'` is one to both. The word reader hands
-    those back in pieces, so the word is taken from the text between its own word boundaries."""
+    those back in pieces, so the word is taken from the text between its own word boundaries - which a
+    redirection ends (`~/.hermes/config.yaml</dev/null` names the file, not its redirect)."""
     from approval.detection.shell_commands import unquoted
 
     for kind, index, _next_index, quote in _scan_shell(
             text, pos, end, subst="uq", brace=True, comments=True):
-        if kind == "char" and quote is None and (text[index].isspace() or text[index] in "\n;&|"):
+        if kind == "char" and quote is None and (
+                text[index].isspace() or text[index] in "\n;&|<>"):
             return unquoted(text[pos:index]), index
     return unquoted(text[pos:end]), end
+
+
+def _word_at(text: str, pos: int, end: int) -> tuple[str, int]:
+    """The word at *pos* and the position after it, which is never *pos* itself.
+
+    A word reader stops at a character it cannot start a word with (a `<`/`>` the redirect skipper has
+    left, a quote the scanner cannot close): that character is a word of its own, so the walk moves on
+    instead of reading it again forever."""
+    word, next_pos = _shell_word(text, pos, end)
+    return (word, next_pos) if next_pos > pos else (text[pos], pos + 1)
 
 
 def _launcher_words(segment: str) -> list[str]:
@@ -589,11 +613,8 @@ def _launcher_words(segment: str) -> list[str]:
         if segment[pos].isspace():
             pos += 1
             continue
-        word, pos = _shell_word(segment, pos, end)
-        if not word:
-            pos += 1
-            continue
-        words.append(word)
+        word, pos = _word_at(segment, pos, end)
+        words.append(word)  # an empty `''` is a word of its own (`busybox sed -i '' s/a/b/ …`)
     return words
 
 
@@ -612,35 +633,17 @@ def _find_words(text: str, start: int, cap: int | None = None) -> list[str]:
     words: list[str] = []
     pos, in_action, parens, values_left = start, False, 0, 0
     end = min(len(text), cap) if cap is not None else len(text)
+    bounded = text[:end] if end < len(text) else text  # a backtick scope ends where the cap does
     while pos < end:
-        if (after := _skip_redirects(text, pos)) != pos:
+        if (after := _skip_redirects(bounded, pos)) != pos:
             pos = after
             continue
-        char = text[pos]
+        char = bounded[pos]
         if char != "\n" and char.isspace():
             pos += 1
             continue
-        if char == "#" and _is_shell_comment_start(text, pos):
+        if char == "#" and _is_shell_comment_start(bounded, pos):
             break  # a comment runs to the end of its line: it is not one of find's words
-        if values_left > 0 and not in_action and char not in "\n;&|#":
-            # Every word a test before it takes is that test's own, whatever it spells: a `)` of its
-            # own (`-name x\)`), a group (`-regex \\(.*config.yaml\\)`) or a bare comma (`-name ,`).
-            value, pos = _shell_word(text, pos, end)
-            words.append(value)
-            values_left -= 1
-            continue
-        if char in "()":
-            # The normalized text leaves `\(`/`\)` bare, and the word reader drops a bare `(`: the
-            # grouping of an expression has to survive as a word of its own. Only the expression's own
-            # groups count — a `(`/`)` of an action's command is that command's argument — and a `)`
-            # no group here opened belongs to a substitution around this command (`diff <(find …)`).
-            if char == ")" and parens == 0 and not in_action:
-                break
-            if not in_action:
-                parens = max(0, parens + (1 if char == "(" else -1))
-            words.append(char)
-            pos += 1
-            continue
         if char in "\n;&|":
             if char == ";" and in_action:
                 words.append(char)  # the `;` that ends an -exec action, not the end of the command
@@ -648,7 +651,32 @@ def _find_words(text: str, start: int, cap: int | None = None) -> list[str]:
                 pos += 1
                 continue
             break
-        word_start, word_end, word = _read_shell_word(text, pos)
+        if in_action:
+            # An action's own command keeps its words whole (`env FOO=a)b sed -i …` hands `FOO=a)b`
+            # over as one argument), so it is read the way a launcher's segment is.
+            value, pos = _word_at(text, pos, end)
+            words.append(value)
+            if value == ";" or (value == "+" and words[-2:-1] == ["{}"]):
+                in_action = False  # a quoted `;` ends an action the way the shell hands it over
+            continue
+        if values_left > 0 and char not in "\n;&|#":
+            # Every word a test before it takes is that test's own, whatever it spells: a `)` of its
+            # own (`-name x\)`), a group (`-regex \\(.*config.yaml\\)`) or a bare comma (`-name ,`).
+            value, pos = _word_at(text, pos, end)
+            words.append(value)
+            values_left -= 1
+            continue
+        if char in "()":
+            # The normalized text leaves `\(`/`\)` bare, and the word reader drops a bare `(`: the
+            # grouping of an expression has to survive as a word of its own. A `)` no group here opened
+            # belongs to a substitution around this command (`diff <(find …)`).
+            if char == ")" and parens == 0:
+                break
+            parens = max(0, parens + (1 if char == "(" else -1))
+            words.append(char)
+            pos += 1
+            continue
+        word_start, word_end, word = _read_shell_word(bounded, pos)
         if word_start == word_end:
             pos += 1
             continue
@@ -702,15 +730,18 @@ def _find_depths(args: list[str]) -> tuple[int | None, int]:
     values_left = 0
     for index in range(_find_expression_start(args), len(args)):
         argument = args[index]
+        if in_action:
+            if argument == ";" or (argument == "+" and args[index - 1:index] == ["{}"]):
+                in_action = False
+            values_left = 0  # an action's command arms nothing, as in `_find_words`
+            continue
         is_value = values_left > 0  # a test's own word (`-fprintf -maxdepth 0`) bounds nothing
         values_left = values_left - 1 if is_value else _find_value_arity(argument)
         if is_value:
             continue
         if argument in ("-exec", "-execdir"):
             in_action = True
-        elif in_action and (argument == ";" or (argument == "+" and args[index - 1:index] == ["{}"])):
-            in_action = False
-        elif not in_action and argument in ("-maxdepth", "-mindepth") and index + 1 < len(args):
+        elif argument in ("-maxdepth", "-mindepth") and index + 1 < len(args):
             try:
                 value: int | None = max(0, int(args[index + 1]))
             except ValueError:

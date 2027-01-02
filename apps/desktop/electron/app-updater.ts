@@ -91,8 +91,10 @@ export function parseCheckOutput(code: number, stdout: string): AppInstallerChec
     }
   }
 
+  // Keep the registered source so apply() can still stage from it.
   return {
     available: null,
-    error: parsed?.error || (code !== 0 ? `checker exited ${code}` : 'checker returned no availability')
+    error: parsed?.error || (code !== 0 ? `checker exited ${code}` : 'checker returned no availability'),
+    sourceUri: parsed?.source_uri
   }
 }

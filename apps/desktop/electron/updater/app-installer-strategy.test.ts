@@ -145,6 +145,37 @@ describe('AppInstallerStrategy.apply', () => {
     expect(calls).toEqual(['relaunch-marker', 'teardown', 'quit'])
   })
 
+  it('keeps the registered source when the OS availability check fails, instead of falling back to a manual reinstall', async () => {
+    const prepared: string[] = []
+    const stdout = JSON.stringify({
+      available: null,
+      error: 'check failed: WinRT error 0x80072EFD',
+      source_uri: 'https://registered.example/channel.appinstaller'
+    })
+
+    const { deps, calls } = makeDeps({
+      feedBaseUrl: '',
+      checkPackage: async () => parseCheckOutput(1, stdout),
+      installer: {
+        prepare: async url => {
+          prepared.push(url)
+
+          return 'registered.appinstaller'
+        },
+        open: async () => ''
+      }
+    })
+
+    expect(parseCheckOutput(1, stdout)).toEqual({
+      available: null,
+      error: 'check failed: WinRT error 0x80072EFD',
+      sourceUri: 'https://registered.example/channel.appinstaller'
+    })
+    expect((await new AppInstallerStrategy(deps).apply()).manual).toBe(false)
+    expect(prepared).toEqual(['https://registered.example/channel.appinstaller'])
+    expect(calls).toEqual(['relaunch-marker', 'teardown', 'quit'])
+  })
+
   it.each([
     'http://external.example/update.appinstaller',
     'https://user:pass@registered.example/update.appinstaller',

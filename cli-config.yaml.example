@@ -432,6 +432,8 @@ model:
 # Disable this only when every review is performed manually from the dashboard.
 kanban:
   review_dispatch: true
+  # true = refuse `dir:` cards inside a git repository's main checkout (use `worktree:` instead).
+  refuse_dir_main_checkout: false
 
 # =============================================================================
 # Terminal Tool Configuration

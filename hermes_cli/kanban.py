@@ -785,7 +785,14 @@ def _cmd_claim(args: argparse.Namespace) -> int:
                             f"({existing.workspace_path})")
             return _err(f"cannot claim {args.task_id}: status={existing.status} "
                         f"lock={existing.claim_lock or '(none)'}")
-        workspace = kbw.resolve_workspace(task)
+        try:
+            workspace = kbw.resolve_workspace(task)
+        except Exception as exc:  # health: allow BLE001 -- any failure here must release the claim, as in the dispatcher
+            kbd._record_task_failure(
+                conn, task.id, f"workspace: {exc}", outcome="spawn_failed",
+                failure_limit=_kanban_config().get("failure_limit"), release_claim=True, end_run=True,
+            )
+            return _err(f"cannot claim {task.id}: {exc}")
         kbw.set_workspace_path(conn, task.id, str(workspace))
     print(f"Claimed {task.id}\nWorkspace: {workspace}")
     return 0

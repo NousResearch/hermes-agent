@@ -424,10 +424,12 @@ def _cmd_create(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         _print_json(_task_to_dict(task))
     else:
-        print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})")
+        open_to = "" if task.assignee else ", ".join(sorted(kbsc.read_pool()))
+        print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})"
+              + (f"\nOpen to the first free agent of this board's pool: {open_to}" if open_to else ""))
         # Warn only for ready+assigned tasks that would sit without a dispatcher (triage/todo idle
         # by design, unassigned can't dispatch); skipped under --json so stdout stays parseable.
-        if task.status == "ready" and task.assignee:
+        if task.status == "ready" and (task.assignee or open_to):
             running, message = _check_dispatcher_presence()
             if not running and message:
                 print(f"\n⚠  {message}", file=sys.stderr)
@@ -811,18 +813,30 @@ def _cmd_pool(args: argparse.Namespace) -> int:
             return _err(f"kanban pool {args.pool_action}: a profile name is required", 2)
         try:
             if args.pool_action == "add":
-                kbsc.set_pool_member(board, args.profile, models=args.model, skills=args.skill)
+                exists = kbd._profile_exists_fn()
+                if exists is not None and not exists(args.profile):
+                    return _err(f"kanban pool add: this Hermes cannot run an agent named {args.profile!r} "
+                                "(see `hermes profile list` and kanban.dispatch_profiles)")
+                kbsc.set_pool_member(board, args.profile, models=args.model, skills=args.skill, slots=args.slots)
             else:
                 kbsc.remove_pool_member(board, args.profile)
         except ValueError as exc:
             return _err(f"kanban pool {args.pool_action}: {exc}", 2)
     pool = kbsc.read_pool(board)
     if not pool:
-        print(f"Board {board}: self-claim off (no pool)")
+        print(f"Board {board}: no pool. Cards without an assignee stay where they are. "
+              "Add an agent with `hermes kanban pool add NAME`.")
         return 0
-    print(f"Board {board} self-claim pool:")
-    for name, caps in sorted(pool.items()):
-        print(f"  {name}  models={','.join(caps['models']) or '-'}  skills={','.join(caps['skills']) or '-'}")
+    with kbc.connect_closing(board=board) as conn:
+        print(f"Board {board} pool (cards without an assignee go to whoever is free):")
+        for name, caps in sorted(pool.items()):
+            print(f"  {name}  working on {kbsc.running_count(conn, name)} of {caps['slots']}"
+                  f"  models={','.join(caps['models']) or '-'}  skills={','.join(caps['skills']) or '-'}")
+        cards = kbsc.open_cards(conn)
+    print(f"Waiting: {len(cards)}")
+    for card in cards:
+        if not any(kbsc.card_fits(card, caps) for caps in pool.values()):
+            print(f"  {card['id']} ({card['title']}) fits nobody: no member has its pinned model and skills")
     return 0
 
 

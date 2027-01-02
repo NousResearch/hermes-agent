@@ -202,6 +202,7 @@ class _KanbanDispatcher:
         self.settings = settings
         self.disabled_corrupt_boards: dict[str, tuple[tuple[str, int | None, int | None], float]] = {}
         self._cap_read_warned = False
+        self._pool_ended_runs: dict[str, int] = {}
 
     def refresh_caps(self, load_config) -> None:
         """Re-read the concurrency caps so a config edit applies on the next tick.
@@ -315,6 +316,34 @@ class _KanbanDispatcher:
     def tick_once(self) -> list[tuple[str, Optional[object]]]:
         """Run one dispatch_once per board. Returns (slug, result) pairs."""
         return [(slug, self.tick_once_for_board(slug)) for slug in self._board_slugs()]
+
+    def pool_boards(self) -> list[str]:
+        """Boards whose unassigned cards go to a pool of agents; only these get ticks between ticks."""
+        from hermes_cli.kanban_db_self_claim import read_pool
+        return [slug for slug in self._board_slugs() if read_pool(slug)]
+
+    def tick_freed_pools(self, slugs: list[str]) -> list[tuple[str, Optional[object]]]:
+        """Tick each pool board on which a run ended since the last look, so the agent that got free
+        takes its next card now instead of after the interval. One tick per ended run, never a poll loop."""
+        freed = []
+        for slug in slugs:
+            try:
+                with self._pinned_board(slug) as conn:
+                    ended = int(conn.execute("SELECT COUNT(*) FROM task_runs WHERE ended_at IS NOT NULL").fetchone()[0])
+            except (sqlite3.Error, OSError, _kbc().KanbanDbCorruptError):  # the regular tick reports and quarantines a broken board
+                continue
+            before = self._pool_ended_runs.get(slug)
+            self._pool_ended_runs[slug] = ended
+            if before is not None and ended != before:
+                freed.append((slug, self.tick_once_for_board(slug)))
+        return freed
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _pinned_board(slug: str):
+        from hermes_cli import kanban_db as _kb
+        with _kb.pin_first_board_resolution(), contextlib.closing(_kbc().connect(board=slug)) as conn:
+            yield conn
 
     def ready_nonempty(self) -> bool:
         """Is there a ready+assigned+unclaimed task on ANY board the dispatcher would spawn for?

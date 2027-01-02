@@ -277,14 +277,15 @@ _SPECS = [
     ], help="Atomically claim a ready task (prints resolved workspace path)"),
     _cmd("claim-next", [
         _arg("--as", dest="profile", required=True, help="Pool profile claiming the card"),
-        _arg("--ttl", type=int, default=kb.DEFAULT_CLAIM_TTL_SECONDS, help="Claim TTL in seconds (default: 900)"),
-    ], help="Claim the next free ready card as a member of this board's self-claim pool"),
+        _arg("--ttl", type=int, default=kc.DEFAULT_CLAIM_TTL_SECONDS, help="Claim TTL in seconds (default: 900)"),
+    ], help="Take the next open ready card as a member of this board's pool"),
     _cmd("pool", [
         _arg("pool_action", nargs="?", choices=("list", "add", "rm"), default="list"),
         _arg("profile", nargs="?", help="Profile to add or remove"),
         _arg("--model", action="append", default=[], help="Pinned model this member may run (repeatable)"),
         _arg("--skill", action="append", default=[], help="Pinned skill this member may load (repeatable)"),
-    ], help="Show or edit this board's opt-in self-claim pool"),
+        _arg("--slots", type=int, default=1, help="Cards this member works on at once (default: 1)"),
+    ], help="Show or edit the agents that take this board's unassigned cards"),
     _cmd("comment", [
         _TASK_ID,
         _arg("text", nargs="+", help="Comment body"),

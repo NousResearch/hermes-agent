@@ -111,12 +111,16 @@ def write_board_metadata(
 
 def retarget_project_owner(old: str, new: str) -> list[str]:
     """Re-point every board whose project belongs to agent ``old`` at ``new`` (``hermes profile
-    rename`` moved that agent's ``projects.db`` with it). Only ``project_profile`` changes; returns
-    the slugs rewritten."""
+    rename`` moved that agent's ``projects.db`` with it), and keep its place in board pools. Only
+    ``project_profile`` and ``self_claim_pool`` change; returns the slugs rewritten."""
     changed = []
     for meta in list_boards(include_archived=True):
-        if meta.get("project_profile") == old:
-            write_board_metadata(meta["slug"], project_profile=new)
+        pool = meta.get("self_claim_pool")
+        renamed = ({new if name == old else name: caps for name, caps in pool.items()}
+                   if isinstance(pool, dict) and old in pool else None)
+        if meta.get("project_profile") == old or renamed is not None:
+            write_board_metadata(meta["slug"], self_claim_pool=renamed,
+                                 project_profile=new if meta.get("project_profile") == old else None)
             changed.append(meta["slug"])
     return changed
 

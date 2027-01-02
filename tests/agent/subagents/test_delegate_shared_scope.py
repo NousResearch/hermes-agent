@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -234,6 +235,43 @@ def test_parent_and_children_of_one_profile_sync_one_list_of_credentials(tmp_pat
         manager.sync(force=True)  # the parent's own next command
         after_each.append(sorted(remote))
     assert after_each == [["/root/.hermes/custom_cred.json"]] * 3
+
+
+@pytest.mark.parametrize("left", ["archive", "kept", "nothing"])
+def test_a_task_that_names_a_source_as_it_finishes_reads_what_is_left_or_is_refused(tmp_path, repo, monkeypatch, left):
+    """The source is running when the call names it, and is done with its worktree before the files are looked up."""
+    from agent.subagents import after, spawn
+    from gateway import session_context
+
+    monkeypatch.setattr(session_context, "async_delivery_supported", lambda: True)
+    go, prepare = threading.Event(), spawn._prepare_shared_start
+
+    def responder(record):
+        if _goal(record["body"]).startswith("build") and record["body"]["messages"][-1]["role"] != "tool":
+            go.wait(20)
+            if left != "nothing":
+                return ToolCall("write_file", {"path": "built.md", "content": "WRITTEN-BY-THE-BUILDER"})
+        return Text("done")
+
+    def late(shared, children, parent_agent):
+        if any(shared):
+            go.set()
+            assert after.of(children[0][2]).sources[0].outcome.settled.wait(30)
+        return prepare(shared, children, parent_agent)
+
+    monkeypatch.setattr(spawn, "_prepare_shared_start", late)
+    extra = ISOLATED + ("worktrees:\n  archive_dirty: false\n" if left == "kept" else "")
+    with _parent(responder, tmp_path, extra) as (parent, srv):
+        source, = json.loads(spawn.delegate_task(tasks=[{"goal": "build the feature now"}], background=True,
+                                                 parent_agent=parent))["subagent_ids"]
+        out = json.loads(spawn.delegate_task(tasks=[{"goal": "review what was built", "after": [source],
+                                                     "files": ["built.md"]}], background=False, parent_agent=parent))
+        reviews = [_first_turn(r) for r in srv.main_requests() if "review what was built" in _first_turn(r)]
+    if left == "nothing":
+        assert "No subagent was started" in out.get("error", "") and "built.md" in out["error"] and reviews == []
+    else:
+        assert "error" not in out and reviews and "WRITTEN-BY-THE-BUILDER" in reviews[0], out
+    assert len(list((repo / ".worktrees").iterdir())) == (left == "kept"), "nothing restored is left behind"
 
 
 @pytest.mark.parametrize("session_key", ["", "the-chat"])

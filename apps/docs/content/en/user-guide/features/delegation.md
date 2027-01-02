@@ -147,7 +147,7 @@ delegate_task(tasks=[
 - The parent still receives every result. With `delegation.independent_completions`, each group's result arrives when that group is done.
 - `action="list"` shows a waiting task as `waiting` with `waiting_for`. Stopping it, or stopping everything, cancels it. Waiting takes no slot of `delegation.max_concurrent_children`: a call whose unfinished tasks all wait gives its slot back. When a task wakes and its call has no slot, it takes a free one or keeps waiting for it, listed as waiting for `a free slot`. Waiting tasks do count toward the number of tasks one call may have.
 - A circle, an unknown name or a subagent that already finished refuses the call before anything starts.
-- Files named by a waiting task are checked when it starts, since the task before it may be the one writing them. With `delegation.worktree_isolation`, a relative path then means the worktree of the task it waited for, so a review starts with what the build wrote, committed or not. A task that waits for several such tasks must name absolute paths; a relative one refuses the call.
+- Files named by a waiting task are checked when it starts, since the task before it may be the one writing them. With `delegation.worktree_isolation`, a relative path then means the worktree of the task it waited for, so a review starts with what the build wrote, committed or not. A task that waits for several such tasks must name absolute paths; a relative one refuses the call. So does a source that finishes during the call and left nothing to read.
 - Waiting tasks live in the running process: a restart ends them like any other unfinished subagent.
 
 ### Check receipts: what the subagent actually ran

@@ -19,6 +19,8 @@ import json
 import ntpath
 import os
 import posixpath
+import subprocess
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional
@@ -26,6 +28,8 @@ from typing import Any, Callable, Iterator, Optional
 from agent.delegation_context import delegated_child_context
 from agent.subagents import after
 from agent.subagents.routes import child_profile_scope
+from agent.subagents.worktree import _run_git
+from hermes_cli.worktree_archive import ArchiveError, restore_archive
 
 _INTRO = (
     "SHARED MATERIAL:\nHermes made the tool calls below for you just now. Their results are complete and current: do not "
@@ -158,23 +162,51 @@ def _pin_files(child: Any, shared: SharedStart, parent_dir: str, isolated: bool)
         pinned.append(path)
     shared.files = tuple(dict.fromkeys(pinned))
     if waiting and shared.in_source_tree:
-        waiting.sources[0].outcome.readers.append(child)
+        outcome = waiting.sources[0].outcome
+        with outcome.tree_lock:  # held while the source gives up its worktree: before that it reads for us, after we do
+            if outcome.tree is None:
+                outcome.readers.append(child)
+                return
+            _read_what_is_left(child, shared, outcome.tree)
+        if failed := next((e for e in shared.handed_over.values() if isinstance(e, SharedStartError)), None):
+            raise SharedStartError(f"the task it waits for has just finished, and {failed}")
 
 
-def hand_over(source: Any, tree: str) -> None:
-    """*source* finished in its own worktree *tree*, which is about to be archived and removed: read there what the
-    tasks waiting for it named, as those tasks."""
-    outcome = getattr(source, "_delegate_outcome", None)
-    for child in list(outcome.readers) if isinstance(outcome, after.Outcome) else ():
-        if (shared := of(child)) is None:
-            continue
-        with _as_child(child):
-            for pinned, name in shared.in_source_tree.items():
-                path = os.path.join(tree, name)
-                try:
-                    shared.handed_over[pinned] = (path, _file(child, path))
-                except SharedStartError as exc:
-                    shared.handed_over[pinned] = exc
+def _read_what_is_left(child: Any, shared: SharedStart, left: dict[str, Any]) -> None:
+    """A finished source's files: from its worktree when that was kept, else from its archive, checked out aside."""
+    path, repo_root = left["path"], left["repo_root"]
+    if os.path.isdir(path):
+        return _read_in_tree(child, shared, path, path)
+    if not left.get("archive"):
+        raise SharedStartError(f"file '{next(iter(shared.in_source_tree.values()))}': the task it waits for has just "
+                               "finished without changes, so its worktree is gone. Leave `after` out, or give an "
+                               "absolute path")
+    with tempfile.TemporaryDirectory(prefix="hermes-finished-tree-") as aside:
+        checkout = os.path.join(aside, "tree")
+        try:
+            restore_archive(repo_root, left["archive"], checkout)
+            _read_in_tree(child, shared, checkout, path)
+        except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
+            raise SharedStartError(f"the task it waits for has just finished, and its archive is unreadable: {exc}") from exc
+        finally:
+            _run_git(["worktree", "remove", "--force", checkout], cwd=repo_root)
+
+
+def _read_in_tree(child: Any, shared: SharedStart, tree: str, shown: str) -> None:
+    for pinned, name in shared.in_source_tree.items():
+        try:
+            shared.handed_over[pinned] = (os.path.join(shown, name), _file(child, os.path.join(tree, name)))
+        except SharedStartError as exc:
+            shared.handed_over[pinned] = exc
+
+
+def hand_over(outcome: after.Outcome, tree: str) -> None:
+    """The source of *outcome* finished in its own worktree *tree*, which is about to be archived and removed: read
+    there what the tasks waiting for it named, as those tasks. The caller holds ``tree_lock``."""
+    for child in outcome.readers:
+        if (shared := of(child)) is not None:
+            with _as_child(child):
+                _read_in_tree(child, shared, tree, tree)
 
 
 def _file_for_start(child: Any, shared: SharedStart, path: str) -> tuple[str, str]:

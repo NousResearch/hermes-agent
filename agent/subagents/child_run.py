@@ -1099,17 +1099,21 @@ class _ChildRun:
         from agent.subagents import shared_start
         from agent.subagents import worktree as subagent_worktree
         from agent.subagents.resumable import keeps_worktree
-        with _quiet("Could not read a finished worktree for a waiting task: %s"):
-            shared_start.hand_over(self.child, info["path"])
-        try:
-            # A child that may be continued keeps its tree (pinned until its record expires; the sweep then archives).
-            entry_dict["worktree"] = subagent_worktree.finalize_subagent_worktree(
-                info, prune=not keeps_worktree(self, entry_dict))
-        except Exception as e:
-            # State is unknown: emit the SAME flagged schema the parent expects,
-            # via the shared factory so the two producers never drift.
-            logger.warning("worktree finalize failed: %s", e)
-            entry_dict["worktree"] = subagent_worktree.unproven_worktree_payload(info, f"finalize raised: {e}")
+        after.track(self.child)
+        outcome = self.child._delegate_outcome
+        with outcome.tree_lock:
+            with _quiet("Could not read a finished worktree for a waiting task: %s"):
+                shared_start.hand_over(outcome, info["path"])
+            try:
+                # A child that may be continued keeps its tree (pinned until its record expires; the sweep then archives).
+                entry_dict["worktree"] = subagent_worktree.finalize_subagent_worktree(
+                    info, prune=not keeps_worktree(self, entry_dict))
+            except Exception as e:
+                # State is unknown: emit the SAME flagged schema the parent expects,
+                # via the shared factory so the two producers never drift.
+                logger.warning("worktree finalize failed: %s", e)
+                entry_dict["worktree"] = subagent_worktree.unproven_worktree_payload(info, f"finalize raised: {e}")
+            outcome.tree = {**entry_dict["worktree"], "path": info["path"], "repo_root": info.get("repo_root") or info["path"]}
         return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
 
     def seed_workspace(self) -> None:

@@ -30,6 +30,8 @@ class Outcome:
     settled: threading.Event = field(default_factory=threading.Event)
     entry: dict[str, Any] = field(default_factory=dict)
     readers: list[Any] = field(default_factory=list)  # waiting children that start with files of its worktree
+    tree: Optional[dict[str, Any]] = None  # what became of that worktree, once it was given up
+    tree_lock: Any = field(default_factory=threading.RLock)  # over the two above, and while it is given up
 
 
 @dataclass

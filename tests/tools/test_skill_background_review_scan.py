@@ -243,6 +243,9 @@ def test_approved_consolidation_forwards_only_curator_jobs(skills, monkeypatch, 
     from tools.skill_usage import record_created
 
     _seed(skills)
+    # The archive lookup uses frontmatter, not the directory name.
+    (skills / "bg-skill" / "SKILL.md").write_text(
+        VALID_SKILL_CONTENT.replace("name: test-skill", "name: bg-skill"), encoding="utf-8")
     record_created("bg-skill", agent_created=True)
     job_id = jobs.create_job(prompt="Check.", schedule="every 4h", skills=["bg-skill", "other", "guide"])["id"]
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"skills": {"write_approval": True}})

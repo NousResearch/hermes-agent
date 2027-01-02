@@ -182,6 +182,27 @@ An agent built from somebody else's work is theirs, however much was rewritten.
 
 Copy the [listing template](../apps/docs/agent-marketplace-example/palette-notes.yaml.in) to start.
 
+## Format version
+
+`manifest_version` is an optional whole number at the top of `distribution.yaml` and of the listing. Leaving it
+out means `1`, the current format. **Authors: leave it out for now.** The checks fail on a number they do not
+support and on any field they do not know.
+
+**For maintainers.** An older Hermes that meets a higher number keeps the card in the catalog and asks the user
+to update Hermes. It reads only `name`, `title`, `description`, `maintainer`, `tier`, `category`, `version`,
+`repo`, `sha`, `subdir`, `bundled`, `tags` and `image`, so keep those fields as they are. An agent that is
+already installed keeps working there, with its plugins shown as unavailable. For that, also keep `source`,
+`distribution_owned`, `catalog_id`, `revision` and `installed_at` in `distribution.yaml` as they are.
+
+- Raise `manifest_version` for any change that affects what is installed, run, sent or permitted. Raise
+  `SUPPORTED_MANIFEST_VERSION` in `hermes_cli/distribution_manifest.py`, `scripts/agent_catalog_manifest.py`
+  and Desktop's `gateway-support.ts` with it.
+- A field directly under `marketplace`, or at the top of the listing, may be added without raising it only when
+  it affects display. An older Hermes ignores that field and keeps it on disk.
+- A new field in a plugin entry makes an older Hermes skip that plugin when the entry says `required: false`.
+  Otherwise it asks for an update. A new field in `mcp_servers`, `connectors`, `env_requires` or a routine, and
+  a new toolset, also make it ask for an update. The listing then stays in the catalog with the same basic card.
+
 ## Check it
 
 ```sh

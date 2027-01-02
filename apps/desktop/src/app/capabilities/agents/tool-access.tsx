@@ -48,14 +48,15 @@ export function ToolAccess({ recipe, installed, loading, granted }: ToolAccessPr
   const pack = useAppPackCopy()
   const { t } = useI18n()
   const allowed = installed ? granted : undefined
+  // A removed agent, or one in a newer format, has no readable listing to count.
+  const listed = !recipe.unlisted && !recipe.newerFormat
   return (
     <SectionCard
       info={copy.about.tools}
       title={copy.toolAccess}
       value={
         <>
-          {/* A removed agent has no listing to count. */}
-          {!recipe.unlisted && <span>{copy.listed(recipe.tools.length)}</span>}
+          {listed && <span>{copy.listed(recipe.tools.length)}</span>}
           <span>{allowed ? copy.allowed(allowed.length) : copy.accessUnknown}</span>
         </>
       }
@@ -66,7 +67,7 @@ export function ToolAccess({ recipe, installed, loading, granted }: ToolAccessPr
       ) : (
         <p>{!installed ? copy.allowedLater : loading ? t.common.loading : pack.unknown}</p>
       )}
-      {!recipe.unlisted && (
+      {listed && (
         <>
           <h4>
             {copy.listedHere} · {recipe.tools.length}

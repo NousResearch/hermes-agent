@@ -5,6 +5,7 @@
 // ("Error invoking remote method …: Error: …"), so both are read from the JSON
 // after the first "{". The user decides: create it anyway, or cancel.
 import { translateNow } from '@/i18n'
+import { formatBytes } from '@/lib/format-bytes'
 import { confirm } from '@/store/confirm'
 
 export interface WorktreeLowDisk {
@@ -49,12 +50,6 @@ export function worktreeLowDiskOf(error: unknown): null | WorktreeLowDisk {
     typeof detail.need_bytes === 'number'
     ? (detail as unknown as WorktreeLowDisk)
     : null
-}
-
-function formatBytes(bytes: number): string {
-  const gb = bytes / 1024 ** 3
-
-  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(0, Math.round(bytes / 1024 ** 2))} MB`
 }
 
 /** Ask whether to create the worktree anyway. `retry` re-sends the same request

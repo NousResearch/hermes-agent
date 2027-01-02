@@ -62,7 +62,7 @@ export const $portalGroupChatsSectionOpen = persistentAtom(
   Codecs.bool
 )
 
-const sanitizePinnedHeight = (value: unknown): null | number =>
+const sanitizeSectionHeight = (value: unknown): null | number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null
 
 /** Redesign-only Pinned height the user dragged to (px), or null for the stock cap (45% of the
@@ -70,7 +70,16 @@ const sanitizePinnedHeight = (value: unknown): null | number =>
 export const $portalPinnedSectionHeight = persistentAtom<null | number>(
   'hermes.desktop.portalSidebar.pinnedHeight.global.v1',
   null,
-  Codecs.json(sanitizePinnedHeight)
+  Codecs.json(sanitizeSectionHeight)
+)
+
+/** Redesign-only Group chats height the user dragged to (px), or null for the stock split: its rows,
+ *  shrunk as far as Agents' floor allows. The sections' own flexbox still shrinks it when the window
+ *  is shorter than what was dragged. */
+export const $portalGroupChatsSectionHeight = persistentAtom<null | number>(
+  'hermes.desktop.portalSidebar.groupChatsHeight.global.v1',
+  null,
+  Codecs.json(sanitizeSectionHeight)
 )
 
 /** Only the view follows activity. Keep the stored pin order for a switch back to Manual. */

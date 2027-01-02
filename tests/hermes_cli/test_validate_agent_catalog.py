@@ -45,7 +45,6 @@ def test_directory_report_and_malformed_yaml(tmp_path):
         {
             **ENTRY,
             "subdir": "agents/weekly-briefing",
-            "future_key": 1,
             "requires_hermes": ">=0.19, <1.0.0",
             "image": f"https://raw.githubusercontent.com/Example/briefing/{'b' * 40}/a.webp",
         },
@@ -57,7 +56,7 @@ def test_directory_report_and_malformed_yaml(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
     assert report["ok"] and len(report["files"]) == 2
-    assert "future_key" in report["files"][0]["warnings"][0]
+    assert report["files"][0]["warnings"] == []
 
     (tmp_path / "broken.yaml").write_text("name: [oops", encoding="utf-8")
     _write(tmp_path / "removed.yaml", {"removed": [{}]})

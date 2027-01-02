@@ -141,6 +141,9 @@ export interface AgentCatalogRow {
   subdir?: string
   bundled?: boolean
   version?: string
+  /** Format of the listing, when it is not 1. The hosted feed spells it `manifestVersion`. */
+  manifestVersion?: number
+  manifest_version?: number
   requiresHermes?: string
   docsUrl?: string
   image?: string
@@ -275,6 +278,8 @@ export interface CatalogSetup {
   /** The toolsets this copy, or a new copy on this machine, really gets. Older backends omit it. */
   toolsets?: string[]
   update: CatalogUpdate | null
+  /** Why the next release is held back: only a newer Hermes can apply it. */
+  update_error?: string
 }
 
 interface CatalogRoute {

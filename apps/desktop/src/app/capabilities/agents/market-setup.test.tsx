@@ -1473,3 +1473,99 @@ it('moves the focus after an update to Start chat', async () => {
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Review update' })).toBeNull())
   await waitFor(async () => expect((await button('Start chat')).matches(':focus')).toBe(true))
 })
+
+const newer = 'This agent needs a newer version of Hermes. Update Hermes first.'
+const refusal = () => new Error(`400: ${JSON.stringify({ detail: newer })}`)
+const future = { ...entry, manifestVersion: 2, job: 'From a later format' }
+
+it('keeps a card in a newer format, shows none of its setup and offers no Add', async () => {
+  mount([], setup, queryClient, connectionId, undefined, future)
+  await screen.findByText(newer)
+  expect(screen.queryByText('From a later format')).toBeNull()
+  expect(screen.queryByText('Draw scenes')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull()
+  expect(api.mock.calls.some(([call]) => call.path.startsWith(`${catalog}/setup`))).toBe(false)
+  await click('Close')
+  expect(screen.queryByRole('button', { name: `Add agent: ${paper.title}` })).toBeNull()
+  expect(screen.getAllByRole('button', { name: `Details: ${paper.title}` }).length).toBeGreaterThan(0)
+})
+
+it.each([
+  ['lists it in the newer format', { ...future, version: '2.0', bundled: true, repo: '', sha: '' }],
+  ['does not have it', { ...entry, name: 'another', title: 'Another' }]
+])('asks for a newer Hermes for a bundled card when the machine %s', async (_what, own) => {
+  const hosted = { ...future, version: '2.0', bundled: true, repo: '', sha: '' }
+  queryClient.setQueryData(['public-catalog', 'agents'], parseAgentCatalog([hosted]))
+  mount([], setup, queryClient, connectionId, undefined, own)
+  await screen.findByText(newer)
+  expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull()
+  expect(api.mock.calls.some(([call]) => call.path.startsWith(`${catalog}/setup`))).toBe(false)
+})
+
+it('reads the format number from the feed and from the machine', () => {
+  const [feed] = parseAgentCatalog([{ ...future, toolsets: 'unreadable', plugins: 'unreadable' }])
+  expect(feed).toMatchObject({ id, newerFormat: true, tools: [], plugins: [], job: '' })
+  const [machine] = parseAgentCatalog([{ ...entry, manifest_version: 2 }])
+  expect(machine.newerFormat).toBe(true)
+  const [current] = parseAgentCatalog([{ ...entry, manifestVersion: 1 }])
+  expect(current.newerFormat).toBeUndefined()
+  expect(parseAgentCatalog([{ ...tutor, manifestVersion: '2' }, entry]).map(row => row.id)).toEqual([id])
+})
+
+it('shows the machine’s reason when only its Hermes is too old for the agent', async () => {
+  mount([], () => {
+    throw refusal()
+  })
+  await screen.findByText(newer)
+  expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+})
+
+it('shows the machine’s reason when Add finds a package for a newer Hermes', async () => {
+  mount()
+  const answer = api.getMockImplementation()!
+  api.mockImplementation(async req => {
+    if (req.method === 'POST') {
+      throw refusal()
+    }
+    return answer(req)
+  })
+  await click('Add agent')
+  expect((await screen.findByRole('alert')).textContent?.trim()).toBe(newer)
+  expect(screen.queryByRole('button', { name: 'Add agent' })).toBeNull()
+})
+
+it.each([
+  ['this app', future, {}],
+  ['the machine', entry, { update_error: newer }]
+])('keeps an added copy working and holds back an update too new for %s', async (_side, item, held) => {
+  const offered = 'update_error' in held ? null : release([])
+  const read = (name: string | null) => ({ ...setup(name), version: '1.0', update: offered, ...held })
+  mount(['copy-old'], read, queryClient, connectionId, undefined, item)
+  await screen.findByText(newer)
+  expect((await button('Start chat')).disabled).toBe(false)
+  expect(await button('Review plugin')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Review update' })).toBeNull()
+})
+
+it('shows an unsupported optional plugin as unavailable and still applies the update', async () => {
+  const row = (profile: string) => ({
+    ...plugin(profile),
+    ref: '',
+    catalog_ref: '',
+    identifier: '',
+    title: 'art',
+    status: 'incompatible',
+    action: null
+  })
+  mount(['copy-old'], name => ({
+    ...setup(name),
+    version: '1.0',
+    plugins: [row('copy-old')],
+    update: release([row('copy-old')])
+  }))
+  await screen.findAllByText('Unavailable')
+  expect(screen.queryByRole('button', { name: 'Review plugin' })).toBeNull()
+  await click('Review update')
+  expect((await button('Update this copy')).disabled).toBe(false)
+})

@@ -19,7 +19,7 @@ import { useConnectionsCopy } from '../connectors/redesign/connections-copy'
 import { AddFooter, CopyFooter } from './agent-footer'
 import { useAppPackCopy } from './app-pack-copy'
 import { AgentNameTaken, type AgentRecipe, profileIdFor, suggestedName } from './catalog'
-import { refusal, unanswered } from './gateway-support'
+import { newerHermesDetail, refusal, unanswered } from './gateway-support'
 import { useMarketCopy } from './market-copy'
 import { RemovedRoutines } from './market-routines'
 import { useMarketSetup } from './market-setup'
@@ -246,6 +246,9 @@ function CopyLead({ recipe, installed, setup, review, busy, setBusy }: CopyLeadP
     )
   }
   const updateWarnings = setup.warnings.filter(warning => !isAnswered(warning, setup.items))
+  if (setup.heldUpdate) {
+    updateWarnings.unshift(setup.heldUpdate)
+  }
   const hasStatus = setup.failed || setup.items.length > 0 || Boolean(setup.pack.failure)
   return (
     <>
@@ -313,13 +316,24 @@ interface Problem {
   message: string
   retry?: () => void
   retrying?: boolean
+  /** The agent's format is too new, so there is no Add at all. */
+  noAdd?: boolean
 }
 
 /** Why nothing can be added now, and whether asking again can help. */
-function useProblem(market: Market, next: Setup, refused: boolean): Problem | undefined {
+function useProblem(
+  market: Market,
+  next: Setup,
+  refused: string | undefined,
+  newerFormat?: boolean
+): Problem | undefined {
   const copy = useMarketCopy()
-  if (next.outdated || refused) {
-    return { message: copy.outdated }
+  const newer = refused || next.newerHermes
+  if (newer) {
+    return { message: newer, noAdd: true }
+  }
+  if (next.outdated || refused === '') {
+    return { message: copy.outdated, noAdd: newerFormat }
   }
   if (market.error) {
     return { message: copy.offline, retry: market.refresh }
@@ -436,8 +450,8 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   const [created, setCreated] = useState<CatalogProfile[]>([])
   const [naming, setNaming] = useState({ open: false, taken: true })
   const [taken, setTaken] = useState<string[]>([])
-  /** The machine refused this agent for its own Hermes version. */
-  const [refused, setRefused] = useState(false)
+  /** The machine refused this agent for its own Hermes version: its reason, or '' when it gave none. */
+  const [refused, setRefused] = useState<string>()
   const [error, setError] = useState<string>()
   const [warnings, setWarnings] = useState<Record<string, string[]>>({})
   const [useKey, setUseKey] = useState(false)
@@ -465,10 +479,10 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
     active: Boolean(installed) && naming.open
   })
   const next = installed ? preview : setup
-  const blocker = useProblem(market, next, refused)
+  const blocker = useProblem(market, next, refused, recipe.newerFormat)
   useRecovery(Boolean(market.error || setup.failed || (naming.open && next.failed)), () => {
     setError(undefined)
-    setRefused(false)
+    setRefused(undefined)
   })
   const { recalled } = installed ?? {}
   const setupItems = recalled ? [] : setup.items
@@ -515,7 +529,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   }
 
   async function add({ title, id }: AgentName) {
-    if (busy || market.loading || market.error || next.blocked || refused) {
+    if (busy || market.loading || market.error || next.blocked || refused !== undefined) {
       return
     }
     setBusy(true)
@@ -540,8 +554,9 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         return
       }
       const answer = refusal(reason)
-      if (answer?.status === 400 && next.refusesMinimum) {
-        setRefused(true)
+      const newer = newerHermesDetail(reason)
+      if (newer || (answer?.status === 400 && next.refusesMinimum)) {
+        setRefused(newer ?? '')
         // A further copy says so in its dialog. The copy already here is fine.
         setNaming(old => ({ ...old, open: old.open && Boolean(installed) }))
         return
@@ -569,7 +584,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
 
   function askName(taken: boolean) {
     setError(undefined)
-    setRefused(false)
+    setRefused(undefined)
     setNaming({ open: true, taken })
     setAsking(true)
   }
@@ -609,6 +624,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
       <CopyFooter
         another={another}
         busy={busy}
+        canAdd={!recipe.newerFormat}
         canChat={!recalled && !setupItems.some(item => item.required && setup.pack.isUnset(item))}
         copies={copies}
         copyName={copyName}

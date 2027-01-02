@@ -26,7 +26,7 @@ def market_errors():
     from hermes_cli.marketplace.dependencies import ReviewChanged
     from hermes_cli.marketplace.ownership import LifecycleError
     from hermes_cli.marketplace.install import ProviderUnavailable, UnknownRecipe
-    from hermes_cli.profile_distribution import DistributionError
+    from hermes_cli.profile_distribution import DistributionError, NewerHermesRequired
     from tools.skill_revocation import SkillRevoked
 
     try:
@@ -47,6 +47,8 @@ def market_errors():
         raise HTTPException(
             409, detail="Agent setup or release changed. Review this agent again."
         ) from exc
+    except NewerHermesRequired as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
     except (ValueError, DistributionError) as exc:
         raise HTTPException(
             400, detail="Invalid agent request or distribution."
@@ -187,13 +189,20 @@ def _show_servers(
 
 
 def _plugins(
-    items: list[dict], profile: str, *, catalog_only: bool = False, verified: bool = True
+    items: list[dict],
+    profile: str,
+    *,
+    catalog_only: bool = False,
+    verified: bool = True,
+    unsupported: frozenset[str] | set[str] = frozenset(),
 ):
     from hermes_cli.marketplace.dependencies import Dependency, inspect_dependencies
 
     if verified:
         declared = [{k: p[k] for k in ("name", "required")} for p in items]
-        return inspect_dependencies(declared, profile=profile, catalog_only=catalog_only)
+        return inspect_dependencies(
+            declared, profile=profile, catalog_only=catalog_only, unsupported=unsupported
+        )
     # Without a receipt the names are disclosed, but carry no authority to install.
     return [
         Dependency(
@@ -212,15 +221,26 @@ def _browse(key: str) -> dict:
     from agent.runtime_scope import bind_profile_scope
     from hermes_cli.agent_catalog import catalog_entries_payload
     from hermes_cli.marketplace.install import _launch_settings, granted_toolsets
+    from hermes_cli.profile_distribution import NewerHermesRequired
     from hermes_constants import get_hermes_home, profile_name_for_home
 
-    entry = next((e for e in catalog_entries_payload() if e["name"] == key), None)
+    unsupported: dict[str, set[str] | None] = {}
+    cards = catalog_entries_payload(unsupported=unsupported)
+    entry = next((e for e in cards if e["name"] == key), None)
     if entry is None:
         raise HTTPException(404, detail="Agent not found.")
+    unreadable = unsupported.get(key, set())
+    if unreadable is None:
+        raise NewerHermesRequired()
     profile = profile_name_for_home(get_hermes_home())
     if not profile:
         raise HTTPException(409, detail="Could not determine the browsing profile.")
-    plugins = _plugins(entry["plugins"], profile, catalog_only=True)
+    plugins = _plugins(
+        entry["plugins"],
+        profile,
+        catalog_only=True,
+        unsupported=unreadable,
+    )
     data = {
         "env_requires": entry["envRequires"],
         "connectors": entry["connectors"],
@@ -296,26 +316,31 @@ def _installed(home: Path, key: str, version: str):
             detail="The agent distribution changed locally. Setup could not be verified.",
         )
     manifest = DistributionManifest.from_dict(
-        hermes_yaml.safe_load(raw.decode("utf-8-sig")), catalog=True
+        hermes_yaml.safe_load(raw.decode("utf-8-sig")), catalog=True, installed=True
     )
     if (
         not manifest.installed_at
         or manifest.catalog_id != key
         or baseline.catalog_id != key
         or manifest.version != baseline.version
-        or tuple(sorted(p.name for p in manifest.plugins)) != baseline.plugins
+        or not manifest.lists_plugins(baseline.plugins)
     ):
         raise ownership.LifecycleError("Receipt mismatch")
-    return baseline.version, manifest.to_dict(), True
+    data = manifest.to_dict()
+    data["unsupported"] = {p.name for p in manifest.plugins if p.unsupported}
+    return baseline.version, data, True
 
 
 def _candidate(key: str, name: str) -> dict | None:
     from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.profile_distribution import NewerHermesRequired
 
     try:
         from hermes_cli.marketplace.updates import preview_market_update
 
         preview = preview_market_update(key, name)
+    except NewerHermesRequired:
+        raise
     # health: allow BLE001 -- an optional preview; only the type is logged, messages can quote private files
     except (Exception, ConfigBackendUnavailable) as exc:
         # A missing or offline release must not erase the installed copy's setup.
@@ -324,6 +349,16 @@ def _candidate(key: str, name: str) -> dict | None:
     if preview and _managed(name):
         return {**preview, "can_apply": False}
     return preview
+
+
+def _held_or_candidate(key: str, name: str) -> dict:
+    """The update on offer, or why only a newer Hermes can apply it. The copy's setup stays."""
+    from hermes_cli.profile_distribution import NewerHermesRequired
+
+    try:
+        return {"update": _candidate(key, name)}
+    except NewerHermesRequired as exc:
+        return {"update": None, "update_error": str(exc)}
 
 
 def validate_query(request: Request, *fields: str) -> None:
@@ -362,14 +397,20 @@ def agent_setup(request: Request, id: str, name: str | None = None):
             return _browse(id)
         with _copy(id, name) as (home, legacy_version):
             version, data, verified = _installed(home, id, legacy_version)
-            plugins = _plugins(data.get("plugins", []), name, verified=verified)
+            plugins = _plugins(
+                data.get("plugins", []),
+                name,
+                verified=verified,
+                unsupported=data.get("unsupported", frozenset()),
+            )
             requirements = _requirements(data, installed=verified)
             # As written: a filled-in ${NAME} would hide which variable is sent.
             written = read_user_config_raw(home / "config.yaml")
             _show_servers(
                 requirements, data.get("mcp_servers", []), written.get("mcp_servers")
             )
-            update = _candidate(id, name)
+            offer = _held_or_candidate(id, name)
+            update = offer["update"]
             if update and isinstance(update.get("plugins"), list):
                 update = {
                     **update,
@@ -384,12 +425,13 @@ def agent_setup(request: Request, id: str, name: str | None = None):
                 "plugins": [_with_capability_descriptions(p.to_dict()) for p in plugins],
                 "requirements": requirements,
                 "toolsets": granted_toolsets(load_config_readonly()),
+                **offer,
                 "update": update,
             }
 
 
 def _review(body: ProfileCatalogSetup, home: Path, version: str):
-    from hermes_cli.marketplace.dependencies import ReviewChanged
+    from hermes_cli.marketplace.dependencies import ReviewChanged, is_unsupported
 
     if body.expected_token is not None:
         update = _candidate(body.id, body.name)
@@ -402,6 +444,7 @@ def _review(body: ProfileCatalogSetup, home: Path, version: str):
         items = update["plugins"]
         if any(p["profile"] != body.name for p in items):
             raise ReviewChanged()
+        unsupported = {p["name"] for p in items if is_unsupported(p)}
     else:
         _, data, verified = _installed(home, body.id, version)
         if not verified:
@@ -416,7 +459,8 @@ def _review(body: ProfileCatalogSetup, home: Path, version: str):
                     403, detail="This agent was removed from the catalog."
                 )
         items = data.get("plugins", [])
-    for plugin in _plugins(items, body.name):
+        unsupported = data["unsupported"]
+    for plugin in _plugins(items, body.name, unsupported=unsupported):
         if plugin.name == body.plugin:
             # Only an install is bound to the catalog's commit. Afterwards the catalog can move, and
             # approval is bound to the commit that is installed.

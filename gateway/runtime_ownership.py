@@ -183,6 +183,8 @@ class ProfileOwnership:
                     if home in self._handles:
                         continue
                     make_user_dir(home, mode=0o700, parents=True, exist_ok=True)
+                    if any(os.path.samefile(home, held) for held in self._handles):
+                        continue  # one folder spelled two ways (a case-insensitive disk): its lock is ours already
                     path = home / 'gateway.lock'
                     fd = _open_lock(path)
                     handle = os.fdopen(fd, 'r+', encoding='utf-8')  # windows-footgun: ok — write-only

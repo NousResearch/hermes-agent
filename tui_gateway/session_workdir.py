@@ -635,6 +635,9 @@ def _ensure_session_db_row(session: dict) -> bool:
             # Use the same title claim as session.title; a duplicate must not authorize this chat.
             if session.get("pending_title") == "Bot Chat" and not session.get("parent_session_id"):
                 _title_read(session, persistence, key)  # ty: ignore[unresolved-reference]  # bound by method_ctx
+            # The row exists now: REST transcript reads resolve through the DB again (the draft
+            # 200-empty window ends here — see tui_gateway/server.py::in_memory_draft_session_keys).
+            session.pop("_db_row_pending", None)
             # Born hidden (session.create hidden=true, or set_hidden before the row existed): apply the deferred intent.
             if session.get("pending_hidden"):
                 try:

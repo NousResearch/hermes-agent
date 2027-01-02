@@ -373,6 +373,36 @@ def _resolve_session_id(store, session_id: str) -> Optional[str]:
             raise
 
 
+def _draft_scope_home(profile):
+    """Profile home the live-draft lookup is scoped to, mirroring the registry's own
+    normalization (#100029): records stamp ``None`` for the profile that IS this process's
+    home, so a request resolving to this home must scope to ``None`` as well — a resolved
+    path would never match the launch profile's records."""
+    from hermes_cli.config import get_hermes_home
+
+    home = Path(_history_profile_home(profile))
+    return None if home.resolve() == Path(get_hermes_home()).resolve() else home
+
+
+def _is_in_memory_draft(session_id: str, profile_home) -> bool:
+    """True when *session_id* is a live lazy draft (in-memory session, no DB row yet).
+
+    The renderer fetches /messages + /timeline right after ``session.create``; an empty
+    draft has no row by design (anti "Untitled" litter), so answer 200-empty instead of
+    a 404 that fail-latches the transcript bind on the client. ``profile_home`` scopes the
+    live-draft lookup (same-key sessions can coexist across profiles, #100029) so another
+    profile's live draft can never mask this profile's persisted session.
+
+    ImportError here means the TUI/desktop gateway backend is not installed (dashboard-
+    only deployment); anything else propagates — a store bug must fail loudly, not masquerade
+    as "not a draft"."""
+    try:
+        from tui_gateway.server import in_memory_draft_session_keys
+        return session_id in in_memory_draft_session_keys(profile_home)
+    except ImportError:
+        return False
+
+
 # ``le=100`` on limit: an unbounded limit lets one request drag every session
 # row (plus correlated-subquery preview work) out of SQLite in a single hit.
 @list_router.get("/api/sessions")
@@ -1142,21 +1172,26 @@ async def get_session_messages(
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
+    # Always page (an omitted limit used to load whole transcripts). Explicit
+    # pagination anchors at the start; the default view is the latest page.
+    # Computed once and shared by the persisted and the live-draft read paths.
+    default_page = limit is None and parsed_cursor is None
+    latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
+    # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
+    _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
 
     def _read(store):
         sid = _resolve_session_id(store, session_id)
         if not sid:
+            if _is_in_memory_draft(session_id, _draft_scope_home(profile)):
+                if parsed_cursor is not None:
+                    raise HTTPException(status_code=400, detail="before_cursor does not match this transcript")
+                return session_id, _limit, latest_page, [], False, None, None
             return None
         # Keep the logical owner in responses while reading its current transcript.
         sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
         # This read scans an unindexed segment; once it is backfilled the next pages the index.
         heal = read_sid if include_compacted and not store.messages.display_index_complete(read_sid) else None
-        # Always page (an omitted limit used to load whole transcripts). Explicit
-        # pagination anchors at the start; the default view is the latest page.
-        default_page = limit is None and parsed_cursor is None
-        latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
-        # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
-        _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
@@ -1237,6 +1272,12 @@ async def get_session_timeline(
     owner = _serving_profile(profile)
 
     def _read(store):
+        if store.sessions.get(session_id) is None and _is_in_memory_draft(session_id, _draft_scope_home(profile)):
+            return {"session_id": session_id, "profile": owner,
+                    "entries": [],
+                    "pagination": {"limit": limit, "after_row_id": after_row_id,
+                                   "returned": 0, "total": 0, "has_more": False,
+                                   "next_cursor": None}}
         sid, read_sid = _timeline_session_id(store, session_id, owner)
         timeline = store.messages.read_session_timeline(read_sid, limit=limit, after_row_id=after_row_id)
         return {"session_id": sid, "profile": owner,

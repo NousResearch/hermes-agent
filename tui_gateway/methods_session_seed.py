@@ -4,6 +4,7 @@ Bodies are rebound onto server.py's globals at install time (``method_ctx.bind_m
 helpers bare; the parent's ``register()`` installs this module.
 """
 
+
 import contextlib
 
 from .method_ctx import bind_module
@@ -94,9 +95,13 @@ def _seed_branch_row(record: dict, key: str, parent_session_id: str, history: li
             record["pending_title"] = None
             # The first submit's _persist_branch_seed is the fallback for a failed seed, not a second copy.
             record["_branch_seed_persisted"] = True
+            record.pop("_db_row_pending", None)  # row committed: transcript reads go to the DB
     except Exception:
         logger.warning("seeded-branch persistence failed for %s; falling back to lazy row creation", key,
                        exc_info=True)
+        with contextlib.suppress(Exception), _session_db(record) as db, _persistence_for(db) as persistence:  # ty: ignore[unresolved-reference]
+            if persistence is not None and persistence.sessions.get(key) is not None:
+                record.pop("_db_row_pending", None)  # surviving row wins over the draft fallback
 
 
 def _seed_row(record: dict) -> None:
@@ -113,9 +118,17 @@ def _seed_row(record: dict) -> None:
     except Exception:
         logger.warning("seeded-session persistence failed for %s; falling back to lazy row creation", key, exc_info=True)
     if not record.get("_branch_seed_persisted"):
-        with contextlib.suppress(Exception), _session_db(record) as db, _persistence_for(db) as persistence:
-            if persistence is not None:
-                _discard_unadmitted(persistence, key)
+        cleared = False
+        try:
+            with _session_db(record) as db, _persistence_for(db) as persistence:
+                if persistence is not None:
+                    _discard_unadmitted(persistence, key)
+                    cleared = persistence.sessions.get(key) is None
+        except Exception:
+            logger.debug("seed compensation delete failed for %s; a surviving row wins over the draft fallback",  # ty: ignore[unresolved-reference]
+                         key, exc_info=True)
+        if cleared:
+            record["_db_row_pending"] = True  # confirmed absent: draft again until the first prompt
         return
     try:
         if title := record.get("pending_title"):

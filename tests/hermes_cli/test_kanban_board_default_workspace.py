@@ -37,6 +37,7 @@ if str(_WORKTREE) not in sys.path:
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_project_link as kpl
 from hermes_cli import kanban_transfer
 
 
@@ -186,6 +187,34 @@ class TestBoardMetadataKind:
         with kbc.connect_closing(board="demo") as conn:
             with pytest.raises(ValueError, match="invalid default_workspace_kind"):
                 kb.create_task(conn, title="t", board="demo")
+
+
+# ---------------------------------------------------------------------------
+# board_task_link: the create_task read of the board link + declared kind
+# ---------------------------------------------------------------------------
+
+class TestBoardTaskLink:
+    def test_declared_kind_fills_an_unspecified_one_and_explicit_wins(self):
+        meta = {"project_id": "proj", "project_profile": "main", "default_workspace_kind": " worktree "}
+        assert kpl.board_task_link(lambda board: meta, "demo", None) == ("proj", "main", "worktree")
+        assert kpl.board_task_link(lambda board: meta, "demo", "scratch") == ("proj", "main", "scratch")
+
+    def test_undeclared_board_keeps_the_kind_unspecified(self):
+        assert kpl.board_task_link(lambda board: {}, "demo", None) == (None, None, None)
+        assert kpl.board_task_link(lambda board: {"default_workspace_kind": ""}, "demo", None) == (None, None, None)
+
+    def test_garbage_declaration_fails_even_for_a_task_with_an_explicit_kind(self):
+        # The project link alone swallowed the reader's ValueError, which silently dropped
+        # the board's project for every task; a hand-edited unknown kind must surface instead.
+        def reader(board):
+            raise ValueError("invalid default_workspace_kind")
+        with pytest.raises(ValueError, match="invalid default_workspace_kind"):
+            kpl.board_task_link(reader, "demo", "worktree")
+
+    def test_unreadable_board_file_reads_as_no_link(self):
+        def reader(board):
+            raise OSError("gone")
+        assert kpl.board_task_link(reader, "demo", None) == (None, None, None)
 
 
 # ---------------------------------------------------------------------------

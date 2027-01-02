@@ -297,3 +297,53 @@ def test_tick_hands_legacy_pending_records_to_the_live_owner_once(tmp_path, monk
     assert 'Cronjob "Digest" output' in admitted[0][1] and "the report" in admitted[0][1]
     assert json.loads((root / f"{queued}.json").read_text())["status"] == "transferred"
     assert json.loads((root / f"{claimed}.json").read_text())["status"] == "claimed"
+
+
+@pytest.mark.parametrize("content, expected", [
+    ("", "suppressed"), (" \n\t", "suppressed"), ("[SILENT]", "suppressed"),
+    ("the actual result", "delivered"), ("We checked the [SILENT] marker", "delivered"),
+])
+def test_queued_bot_chat_silent_payload_is_not_wrapped(tmp_path, monkeypatch, content, expected):
+    """The durable send boundary must not turn an empty (or silent) queued output into a turn."""
+    from bots import live_delivery as mailbox
+    from cron import delivery_queue as queue
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(queue, "DELIVERY_DB", tmp_path / "deliveries.db")
+    monkeypatch.setattr(mailbox, "read_delivery_result", lambda *_args: None)
+    monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "bot"})
+    admitted = []
+
+    def fake_deliver(home, owner, message, *, delivery_id, notification_category="result", presentation=None):
+        admitted.append(message)
+        return {"status": "settled", "message": message, "delivery_id": delivery_id,
+                "notification_category": notification_category}
+
+    monkeypatch.setattr(mailbox, "deliver_to_live_owner", fake_deliver)
+    job = {"id": "j1", "name": "Digest", "execution_id": "run", "deliver": "bot-chat"}
+    queue.enqueue("run", job, content)
+    assert queue.drain(lambda queued_job, output, diagnostic: sched_delivery._deliver_result(
+        queued_job, output, for_failure=diagnostic)) == 1
+    assert queue.get_status("run")["status"] == expected
+    if expected == "suppressed":
+        assert admitted == []
+    else:
+        assert len(admitted) == 1 and content in admitted[0]
+    # Whether delivered or suppressed, the claimed row is terminal, not replayable.
+    assert queue.drain(lambda *_args: pytest.fail("terminal row replayed")) == 0
+
+
+def test_existing_bot_chat_receipt_is_not_reclassified_as_suppressed(tmp_path, monkeypatch):
+    """An already-admitted legacy blank result keeps its confirmed outcome."""
+    from bots import live_delivery as mailbox
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    job = {"id": "j1", "name": "Digest", "execution_id": "run"}
+    message = sched_delivery.bot_chat_message(job, "")
+    monkeypatch.setattr(mailbox, "read_delivery_result",
+                        lambda *_args: {"status": "settled", "message": message})
+    monkeypatch.setattr(mailbox, "find_canonical_live_owner",
+                        lambda *_args: pytest.fail("receipt must be reused"))
+    assert _deliver_to_bot_chat(job, "", "") is None
+    assert job["_bot_chat_delivery_receipts"]["bot-chat:(own)"]["status"] == "settled"
+    assert not job.get("_notification_all_targets_suppressed")

@@ -259,11 +259,22 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
     (Matrix adds ``matrix-e2ee`` when that config, the one its adapter connects with, turns E2EE on).
     """
     missing: list[tuple[str, str, str]] = []
+    dotenv_snapshot: dict[str, str | None] = {}
     try:
         from gateway.config import load_gateway_config
         from gateway.platform_registry import platform_registry
+        from hermes_cli.profile_env import load_env_file
+        from hermes_constants import get_hermes_home
         from pm.extras import available, install_hint
 
+        # The update-completion child starts without the profile's .env in its environment, so a
+        # platform whose check_fn gates on configured credentials (Email, SimpleX, ntfy) reported
+        # its "install support" hint as a missing dependency even though the gateway loads it fine
+        # (#126337). Expose the profile's own .env for the probe only, then restore os.environ.
+        for name, value in load_env_file(Path(get_hermes_home()) / ".env").items():
+            if value and not os.environ.get(name):
+                dotenv_snapshot[name] = os.environ.get(name)
+                os.environ[name] = value
         config = load_gateway_config()
         for platform in config.get_connected_platforms():
             entry = platform_registry.get(platform.value)
@@ -278,6 +289,12 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
                                 entry.name))
     except Exception as exc:
         logger.debug("configured-platform dependency check skipped: %s", exc)
+    finally:
+        for name, old in dotenv_snapshot.items():
+            if old is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = old
     try:
         import importlib.util
         from hermes_cli.config import load_config_readonly

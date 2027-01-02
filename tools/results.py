@@ -641,7 +641,8 @@ def _archive_stub_path(host_path: str) -> str | None:
     if _archive_backend() != "local":
         from terminal_backends.credential_files import to_agent_visible_cache_path
 
-        return to_agent_visible_cache_path(host_path)
+        path = to_agent_visible_cache_path(host_path)
+        return PurePath(host_path).as_posix() if path == host_path else path
     rel = Path(host_path).relative_to(get_hermes_home())
     return f"{PurePath(display_hermes_home()).as_posix()}/{rel.as_posix()}"
 

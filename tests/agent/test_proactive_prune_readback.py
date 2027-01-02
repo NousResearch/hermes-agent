@@ -23,6 +23,7 @@ def _own_archive(home):
     return archive
 
 
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("path_style", ["absolute", "tilde"])
 def test_archive_readback_reuses_the_original_pointer(tmp_path, monkeypatch, path_style):
     """A read-back of a file in this home's cache/pruned points at that file again: no second copy."""
@@ -30,6 +31,7 @@ def test_archive_readback_reuses_the_original_pointer(tmp_path, monkeypatch, pat
     home.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     archive = _own_archive(home)
     path = str(archive) if path_style == "absolute" else "~/hermes/cache/pruned/x.json"
     messages = _readback_messages(json.dumps({"path": path}))
@@ -46,6 +48,7 @@ def test_a_reused_call_id_keeps_the_older_results_own_original(tmp_path, monkeyp
     home.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     archive = _own_archive(home)
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
     messages += _round(0, json.dumps({"output": "terminal output\n" + "t" * 12_000, "exit_code": 0}), name="terminal")
@@ -68,6 +71,7 @@ def test_a_path_that_is_not_an_existing_archive_is_archived_normally(tmp_path, m
     home.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     if case == "lookalike_elsewhere":
         other = tmp_path / "work" / "cache" / "pruned" / "x.json"
         other.parent.mkdir(parents=True)

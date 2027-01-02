@@ -16,6 +16,7 @@ from hermes_platform.resolver.git import inspect_git
 from agent.secret_scope import UnscopedSecretError, get_secret
 from agent.skill_utils import is_excluded_skill_path
 from datetime import UTC
+from tools.toolsets import enabled_mcp_server_names
 
 
 def _dotenv_key_names() -> set[str]:
@@ -293,6 +294,15 @@ def _openai_version() -> str:
         return "not installed"
 
 
+def _count_mcp_servers(config: dict) -> int:
+    """Use the same enabled set as the runtime, including portable plugins."""
+    servers = config.get("mcp_servers")
+    if not isinstance(servers, dict):
+        legacy = config.get("mcp")
+        servers = legacy.get("servers") if isinstance(legacy, dict) else None
+    return len(enabled_mcp_server_names({"mcp_servers": servers if isinstance(servers, dict) else {}}))
+
+
 def run_dump(args):
     """Output a compact, copy-pasteable setup summary."""
     show_keys = getattr(args, "show_keys", False)
@@ -325,7 +335,7 @@ def run_dump(args):
         "", "api_keys:", *_api_key_lines(show_keys),
         "", "features:",
         f"  toolsets:           {', '.join(toolsets) if toolsets else '(default)'}",
-        f"  mcp_servers:        {len(config.get('mcp', {}).get('servers', {}))}",
+        f"  mcp_servers:        {_count_mcp_servers(config)}",
         f"  memory_provider:    {config.get('memory', {}).get('provider', '') or 'built-in'}",
         f"  gateway:            {_gateway_status()}",
         f"  platforms:          {', '.join(platforms) if platforms else 'none'}",

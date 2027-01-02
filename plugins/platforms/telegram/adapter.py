@@ -256,9 +256,10 @@ _FLOOD_INLINE_WAIT_CAP_SECS = 5.0
 _TELEGRAM_CHAT_OUTBOUND_BUDGET_SECS = 1.0
 
 
-def _flood_cap_result(wait: float) -> SendResult:
-    """The shared fail-closed SendResult for an over-cap flood wait."""
-    return SendResult(success=False, error=f"flood_control:{wait}", retry_after=float(wait))
+def _flood_cap_result(wait: float, *, local: bool = False) -> SendResult:
+    """Only set local when the chat window blocked the entire send before its first request."""
+    return SendResult(success=False, error=f"flood_control:{wait}", retry_after=float(wait),
+                      raw_response={"local_flood": True} if local else None)
 
 
 _TELEGRAM_IMAGE_EXT_TO_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".heic": "image/heic", ".heif": "image/heif", ".avif": "image/avif"}
@@ -3409,10 +3410,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # Re-checked under the lock: a burst queued behind a refused send must not each fire once.
         cooldown = self._send_flood_cooldown_remaining(chat_id)
         if cooldown is not None:
-            logger.warning(
-                "[%s] Telegram flood control still active for chat %s (%.0fs left); refusing locally without an API call",
-                self.name, chat_id, cooldown)
-            return _flood_cap_result(cooldown)
+            logger.warning("[%s] Telegram flood control still active (%.0fs left); refusing locally", self.name, cooldown)
+            return _flood_cap_result(cooldown, local=True)
         # Shared per-chat budget (#116312): a send WAITS for its slot (a send that waits
         # is delivered; one that is skipped would drop a message).
         slot_remaining = self._chat_outbound_slot_remaining(chat_id)

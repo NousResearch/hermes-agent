@@ -526,7 +526,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                     await self._release_runtime_claim_quiet(
                         row["obligation_id"], "failed to refund unsent relay obligation %s", error=error)
                 else:
-                    await asyncio.to_thread(mark_refused, row["obligation_id"], result, error)
+                    await asyncio.to_thread(mark_refused, row["obligation_id"], result, error,
+                                            claim=None if relay else row)
         # Whatever is still waiting on a flood penalty or a retry backoff (adopted at boot, skipped as not
         # yet due, refused again just now) gets a timer, so no rejected reply waits for the next restart.
         with _log_suppressed(logging.DEBUG, "arming flood redelivery timers failed", exc_info=True):

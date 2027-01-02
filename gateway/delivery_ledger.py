@@ -283,12 +283,29 @@ def mark_failed(obligation_id: str, error: str = "") -> None:
         store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)
 
 
-def mark_refused(obligation_id: str, result: Any, error: str = "") -> bool:
+def _local_flood(result: Any, error: str) -> bool:
+    """Only a local cooldown before dispatch is free. A 429 or a partial send spent an attempt."""
+    raw = getattr(result, "raw_response", None)
+    return (
+        isinstance(raw, dict) and raw.get("local_flood") is True and is_flood_error(error)
+        and not any(raw.get(key) for key in ("partial_overflow", "delivery_uncertain", "ambiguous", "deferred_upload"))
+        and not getattr(result, "message_id", None) and not getattr(result, "continuation_message_ids", ())
+    )
+
+
+def mark_refused(obligation_id: str, result: Any, error: str = "", *, claim: Optional[dict[str, Any]] = None) -> bool:
     """Settle a failed send from its result: ``abandoned``, which no sweep or timer sends again, when the
-    adapter says the platform refused it for good, whatever the error text; else ``failed``. Returns
-    whether the row is abandoned."""
+    adapter says the platform refused it for good, whatever the error text; else ``failed``. Only a
+    redelivery claim has an attempt to refund. Returns whether the row is abandoned."""
     if not refused_for_good(result):
-        mark_failed(obligation_id, error)
+        if claim is not None and _local_flood(result, error):
+            # Carry the effective wait through the existing flood deadline, including across boot.
+            # Double short waits up to the default flood wait; never shorten a longer server penalty.
+            previous = flood_wait_seconds(claim.get("last_error"), default=0.0)
+            wait = max(flood_wait_seconds(error), min(2 * previous, FLOOD_RETRY_DEFAULT_SECONDS))
+            release_runtime_claim(obligation_id, f"{FLOOD_ERROR_PREFIX}{wait}")
+        else:
+            mark_failed(obligation_id, error)
         return False
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)

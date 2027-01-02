@@ -237,8 +237,8 @@ def build_context_files_prompt(cwd=None, skip_soul=False):
     # Priority: first match wins — only ONE project context loaded
     project_context = (
         _load_hermes_md(cwd_path)       # 1. .hermes.md / HERMES.md (walks to git root)
-        or _load_agents_md(cwd_path)    # 2. AGENTS.md (cwd only)
-        or _load_claude_md(cwd_path)    # 3. CLAUDE.md (cwd only)
+        or _load_agents_md(cwd_path)    # 2. AGENTS.md (git root down to cwd)
+        or _load_claude_md(cwd_path)    # 3. CLAUDE.md (git root down to cwd)
         or _load_cursorrules(cwd_path)  # 4. .cursorrules / .cursor/rules/*.mdc
     )
 
@@ -268,8 +268,8 @@ def build_context_files_prompt(cwd=None, skip_soul=False):
 | Priority | Files | Search scope | Notes |
 |----------|-------|-------------|-------|
 | 1 | `.hermes.md`, `HERMES.md` | CWD up to git root | Hermes-native project config |
-| 2 | `AGENTS.md` | CWD only | Common agent instruction file |
-| 3 | `CLAUDE.md` | CWD only | Claude Code compatibility |
+| 2 | `AGENTS.md` | Git root down to CWD, merged | Common agent instruction file |
+| 3 | `CLAUDE.md` | Git root down to CWD, merged | Claude Code compatibility |
 | 4 | `.cursorrules`, `.cursor/rules/*.mdc` | CWD only | Cursor compatibility |
 
 All context files are:
@@ -299,8 +299,8 @@ Local memory and user profile data are captured in the system prompt's **volatil
 `agent/prompt_builder.py` scans and sanitizes project context files using a **priority system** — only one type is loaded (first match wins):
 
 1. `.hermes.md` / `HERMES.md` (walks to git root)
-2. `AGENTS.md` (CWD at startup; subdirectories discovered progressively during the session via `agent/subdirectory_hints.py`)
-3. `CLAUDE.md` (CWD only)
+2. `AGENTS.md` (git root down to CWD at startup; subdirectories discovered progressively during the session via `agent/subdirectory_hints.py`)
+3. `CLAUDE.md` (git root down to CWD)
 4. `.cursorrules` / `.cursor/rules/*.mdc` (CWD only)
 
 `SOUL.md` is loaded separately via `load_soul_md()` for the identity slot. When it loads successfully, `build_context_files_prompt(skip_soul=True)` prevents it from appearing twice.

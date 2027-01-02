@@ -14,8 +14,8 @@ Hermes Agent automatically discovers and loads context files that shape how it b
 |------|---------|-----------| 
 | **.hermes.md** / **HERMES.md** | Project instructions (highest priority) | Walks to git root |
 | **AGENTS.override.md** | Personal, per-directory override of AGENTS.md (typically gitignored) | CWD at startup + subdirectories progressively |
-| **AGENTS.md** | Project instructions, conventions, architecture | CWD at startup + subdirectories progressively |
-| **CLAUDE.md** | Claude Code context files (also detected) | CWD at startup + subdirectories progressively |
+| **AGENTS.md** | Project instructions, conventions, architecture | Git root down to CWD at startup + subdirectories progressively |
+| **CLAUDE.md** | Claude Code context files (also detected) | Same as AGENTS.md. If `$HOME` itself is a git repo, `~/CLAUDE.md` also applies to folders below it that are not their own repo |
 | **SOUL.md** | Global personality and tone customization for this Hermes instance | `HERMES_HOME/SOUL.md` only |
 | **.cursorrules** | Cursor IDE coding conventions | CWD only |
 | **.cursor/rules/*.mdc** | Cursor IDE rule modules | CWD only |

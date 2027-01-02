@@ -31,6 +31,7 @@ _STATUS_DISPLAY = {
     "empty": ("○", "not loaded — empty file"),
     "unreadable": ("✗", "not loaded — could not be read"),
     "skipped": ("✗", "not loaded — resolves outside the project or to a protected file"),
+    "inactive": ("○", "not loaded — not in this chat's prompt"),
     "suppressed": ("○", "not loaded — cwd fell back to the Hermes install tree"),
 }
 
@@ -109,10 +110,19 @@ def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
     launch_artifact = getattr(agent, "_context_cwd_is_launch_artifact", False)
     cwd = resolve_context_cwd(include_session_override=not launch_artifact)
     ctx_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
-    return list_context_file_sources(
+    sources = list_context_file_sources(
         cwd=str(cwd) if cwd is not None else None, context_length=ctx_len if isinstance(ctx_len, int) else None,
         allow_install_tree_fallback=getattr(agent, "platform", None) in ("cli", "tui"), home_override=_agent_home(agent),
     )
+    # A chat keeps the system prompt it started with, so a file found on disk now may not be in it (created
+    # since, or resumed after an update that reads more files).
+    prompt = getattr(agent, "_cached_system_prompt", None)
+    # A capped chain can lose a heading but keep its text, so a truncated prompt proves nothing.
+    if isinstance(prompt, str) and prompt and "[...truncated " not in prompt:
+        for src in sources:
+            if src["loaded"] and src["label"] != "SOUL.md" and f"## {src['label']}\n" not in prompt:
+                src.update(loaded=False, status="inactive")
+    return sources
 
 
 def render_context_file_lines(sources: list[dict[str, Any]]) -> list[str]:

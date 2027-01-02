@@ -1811,8 +1811,8 @@ def _hermes_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
     return [(label, path, _read_context_file(path, _project_root(cwd_path, path.parent)))]
 
 
-def _agents_md_directory_chain(cwd_path: Path) -> list[Path]:
-    """Directories to check for AGENTS.md: git root first, cwd last (deeper = precedence); cwd only without a root."""
+def _directory_chain(cwd_path: Path) -> list[Path]:
+    """Directories to check for AGENTS.md / CLAUDE.md: git root first, cwd last (deeper = precedence); cwd only without a root."""
     current = cwd_path.resolve()
     root = _find_git_root(current)
     if root is None or root == current or not current.is_relative_to(root):
@@ -1821,14 +1821,14 @@ def _agents_md_directory_chain(cwd_path: Path) -> list[Path]:
     return [root] + [root.joinpath(*parts[: i + 1]) for i in range(len(parts))]
 
 
-def _agents_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
-    """AGENTS.md chain from git root down to cwd; per directory the first NON-EMPTY of ``AGENTS.override.md`` /
-    ``AGENTS.md`` / ``agents.md`` wins (empty or unreadable files are listed but fall through)."""
+def _chain_candidates(cwd_path: Path, names: tuple[str, ...]) -> list[_ContextCandidate]:
+    """*names* on the chain from git root down to cwd; per directory the first NON-EMPTY name wins (empty or
+    unreadable files are listed but fall through)."""
     cwd_resolved = cwd_path.resolve()
     found: list[_ContextCandidate] = []
-    for directory in _agents_md_directory_chain(cwd_resolved):
+    for directory in _directory_chain(cwd_resolved):
         root = _project_root(cwd_resolved, directory)
-        for name in ("AGENTS.override.md", "AGENTS.md", "agents.md"):
+        for name in names:
             candidate = directory / name
             if not _exists_or_denied(candidate):
                 continue
@@ -1840,19 +1840,12 @@ def _agents_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
     return found
 
 
+def _agents_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
+    return _chain_candidates(cwd_path, ("AGENTS.override.md", "AGENTS.md", "agents.md"))
+
+
 def _claude_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
-    """CLAUDE.md / claude.md — cwd only, first non-empty wins."""
-    root = _project_root(cwd_path)
-    found: list[_ContextCandidate] = []
-    for name in ("CLAUDE.md", "claude.md"):
-        candidate = cwd_path / name
-        if not _exists_or_denied(candidate):
-            continue
-        content = _read_context_file(candidate, root)
-        found.append((name, candidate, content))
-        if content:
-            break
-    return found
+    return _chain_candidates(cwd_path, ("CLAUDE.md", "claude.md"))
 
 
 def _cursorrules_candidates(cwd_path: Path) -> list[_ContextCandidate]:
@@ -1914,6 +1907,22 @@ def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     return ""
 
 
+def _merge_chain(candidates: list[_ContextCandidate], cwd_path: Path, warn_name: str, context_length: Optional[int]) -> str:
+    """Render a git-root-to-cwd chain: one provenance-labelled section per directory. Identical content found
+    again further down (copied or symlinked files) is dropped; a single match renders as that one file."""
+    sections: list[str] = []
+    seen_content: set = set()
+    for label, candidate, content in candidates:
+        if content and content not in seen_content:  # else: empty, or an identical copy along the chain
+            seen_content.add(content)
+            sections.append(_context_section(content, label, label, candidate, context_length))
+    if len(sections) <= 1:
+        return sections[0] if sections else ""
+    # Per-file budgets applied above; also cap the merged chain so a deep monorepo can't multiply the budget.
+    return _truncate_content("\n\n".join(sections), f"{warn_name} (directory chain)", context_length=context_length,
+                             read_path=str(cwd_path.resolve() / warn_name))
+
+
 def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """AGENTS.md — merged directory chain from git root down to cwd.
 
@@ -1921,29 +1930,14 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     ``AGENTS.md`` / ``agents.md`` (first name wins per directory) as its own provenance-labelled section.
     ``AGENTS.override.md`` wins over ``AGENTS.md`` so a developer can keep a personal, typically-gitignored
     override next to the committed project instructions without editing the tracked file (same convention as
-    earendil-works/pi#7681). Identical content encountered again further down the chain (copied or symlinked
-    files) is deduplicated. With a single match — the common case, and always the case outside a git repo —
-    output is identical to the historical single-file behavior.
+    earendil-works/pi#7681).
     """
-    sections: list[str] = []
-    seen_content: set = set()
-    for label, candidate, content in _agents_md_candidates(cwd_path):
-        if content and content not in seen_content:  # else: empty, or an identical copy along the chain
-            seen_content.add(content)
-            sections.append(_context_section(content, label, label, candidate, context_length))
-    if len(sections) <= 1:
-        return sections[0] if sections else ""
-    # Per-file budgets applied above; also cap the merged chain so a deep monorepo can't multiply the budget.
-    return _truncate_content("\n\n".join(sections), "AGENTS.md (directory chain)", context_length=context_length,
-                             read_path=str(cwd_path.resolve() / "AGENTS.md"))
+    return _merge_chain(_agents_md_candidates(cwd_path), cwd_path, "AGENTS.md", context_length)
 
 
 def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
-    """CLAUDE.md / claude.md — cwd only."""
-    for name, path, content in _claude_md_candidates(cwd_path):
-        if content:
-            return _context_section(content, name, "CLAUDE.md", path, context_length)
-    return ""
+    """CLAUDE.md / claude.md — the same chain as AGENTS.md, read only when no AGENTS.md on it has content."""
+    return _merge_chain(_claude_md_candidates(cwd_path), cwd_path, "CLAUDE.md", context_length)
 
 
 def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
@@ -1965,7 +1959,7 @@ def build_context_files_prompt(
     """Discover and load context files for the system prompt (each capped, see ``_get_context_file_max_chars``).
 
     Only ONE project context type loads, first found wins: .hermes.md/HERMES.md (walk to git root) →
-    AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
+    AGENTS.md chain (git root → cwd) → CLAUDE.md chain (same) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
     from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
     """
     from agent.safe_worker_policy import safe_worker_enabled

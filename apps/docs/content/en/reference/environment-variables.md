@@ -875,7 +875,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_OPTIONAL_SKILLS` | Comma-separated list of optional-skill names to auto-install on first run. |
 | `HERMES_DEBUG_INTERRUPT` | Set to `1`/`true` to log detailed interrupt/cancel tracing to `agent.log`; `0`/`false`/`off` (or unset) keep it off. |
 | `HERMES_DUMP_REQUESTS` | Request dumps under `sessions/request_dump_*.json` (the whole request, with credentials masked and long base64 data such as attached media left out). Unset: only a request that failed for good is dumped (a 4xx that cannot be retried, or all retries used up). `true`: every request is also dumped before it is sent. `false`: no request dump is written at all. |
-| `HERMES_DUMP_REQUEST_STDOUT` | Dump API request payloads to stdout instead of log files. |
+| `HERMES_DUMP_REQUEST_STDOUT` | Set to `1` to also print the same redacted JSON to stdout each time Hermes saves a request dump. `HERMES_DUMP_REQUESTS=false` disables both outputs. |
 | `HERMES_OAUTH_TRACE` | Set to `1` to log OAuth token exchange and refresh attempts. Includes redacted timing info. |
 | `HERMES_AGENT_HELP_GUIDANCE` | Append additional guidance text to the system prompt for custom deployments. |
 | `HERMES_AGENT_LOGO` | Override the ASCII banner logo at CLI startup. |

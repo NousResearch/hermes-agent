@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from agent import review_targets
 from agent.review_engine import start_review
 from agent.runtime_cwd import reset_session_cwd, set_session_cwd
 from agent.subagents import spawn
@@ -66,3 +67,26 @@ def test_each_target_briefs_its_own_changes_and_never_a_secret(repo, review):
 def test_a_target_without_changes_starts_no_reviewer(repo, review, text, message):
     with pytest.raises(ValueError, match=message):
         review(text)
+
+
+def test_uncommitted_includes_new_files_within_bounds(repo, review, monkeypatch):
+    monkeypatch.setattr(review_targets, "_PATCH_CHARS", 400)
+    monkeypatch.setattr(review_targets, "_NEW_FILE_BYTES", 50)
+    (repo / "app.py").write_text("changed line\n" * 100, encoding="utf-8")
+    (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    (repo / "debug.log").write_text("ignored-text", encoding="utf-8")
+    (repo / "helper.py").write_text("def helper(): pass\n", encoding="utf-8")
+    (repo / "long.txt").write_text("x" * 50 + "past-the-cap", encoding="utf-8")
+    (repo / "blob.bin").write_bytes(b"\0binary-text")
+    (repo / ".env.local").write_text("KEY=secret-new\n", encoding="utf-8")
+    outside = repo.parent / f"{repo.name}-outside.txt"
+    outside.write_text("linked-text", encoding="utf-8")
+    (repo / "link.txt").symlink_to(outside)
+
+    briefing = review("uncommitted")
+
+    assert "+changed line" in briefing and "diff cut at 400 characters" in briefing
+    assert "def helper(): pass" in briefing  # a long tracked diff does not push it out
+    assert all(f'"{name}"' in briefing for name in ("long.txt", "blob.bin", ".env.local", "link.txt"))
+    assert not [text for text in ("ignored-text", "past-the-cap", "binary-text", "secret-new", "linked-text")
+                if text in briefing]

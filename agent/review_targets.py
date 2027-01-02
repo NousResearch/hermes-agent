@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +22,10 @@ USAGE = "Usage: /review [uncommitted | base <branch> | commit <sha>] [instructio
 _TARGET = re.compile(r"(?:(uncommitted)|(base|commit)(?:\s+(\S+))?)(?!\S)")
 
 _PATCH_CHARS = 100_000
+# New files have a budget of their own, so a large tracked diff cannot push them out.
+_NEW_FILE_BYTES = 20_000
+_NEW_FILES_BYTES = 60_000
+_NEW_FILE_NAMES = 200
 _GIT_TIMEOUT = 20
 
 
@@ -73,6 +78,39 @@ def _bounded(text: str) -> str:
     return f"{text[:_PATCH_CHARS]}\n[... diff cut at {_PATCH_CHARS} characters; read the rest with git ...]"
 
 
+def _new_file(path: Path, budget: int) -> tuple[str, str]:
+    """``(note, text)`` for one untracked path. Only a regular text file is read; a link is never followed."""
+    try:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            return "symbolic link, not followed", ""
+        if not stat.S_ISREG(info.st_mode):
+            return "not a regular file, not read", ""
+        if _secret(path):
+            return "may hold credentials, contents withheld", ""
+        with path.open("rb") as handle:
+            data = handle.read(min(_NEW_FILE_BYTES, budget))
+    except OSError as exc:
+        return f"could not be read: {exc.strerror}", ""
+    if b"\0" in data:
+        return f"binary, {info.st_size} bytes", ""
+    cut = f", first {len(data)} shown" if len(data) < info.st_size else ""
+    return f"{info.st_size} bytes{cut}", data.decode("utf-8", "replace")
+
+
+def _new_files(root: Path, names: list[str]) -> list[str]:
+    lines, budget = ["New files git does not track yet:"], _NEW_FILES_BYTES
+    for name in names[:_NEW_FILE_NAMES]:
+        note, text = _new_file(root / name, budget)
+        budget -= len(text.encode("utf-8"))
+        lines.append(f"--- {json.dumps(name, ensure_ascii=False)} ({note}) ---")
+        if text:
+            lines.append(text.rstrip("\n"))
+    if len(names) > _NEW_FILE_NAMES:
+        lines.append(f"[... {len(names) - _NEW_FILE_NAMES} more new files not listed ...]")
+    return [*lines, ""]
+
+
 def git_changes(target: tuple[str, str]) -> str:
     """The changes *target* names in the session's repository. ``ValueError`` (a message for the user) when there
     are none or they cannot be read."""
@@ -82,8 +120,10 @@ def git_changes(target: tuple[str, str]) -> str:
     kind, ref = target
     root = Path(_git_in(resolve_agent_cwd())("rev-parse", "--show-toplevel").removesuffix("\n"))
     git = _git_in(root)
+    new: list[str] = []
     if kind == "uncommitted":
         label, diff = "uncommitted changes", ["diff", "HEAD"]
+        new = [name for name in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if name]
     elif kind == "base":
         fork = git("merge-base", "HEAD", _commit(git, ref)).strip()
         label, diff = f"commits on this branch since it left {ref} at {fork}", ["diff", fork, "HEAD"]
@@ -92,7 +132,7 @@ def git_changes(target: tuple[str, str]) -> str:
         sha = _commit(git, ref)
         label, diff = f"commit {sha}", ["show", "-m", "--first-parent", "--format=", sha]
     changed = [name for name in git(*diff, "--name-only", "--no-renames", "-z").split("\0") if name]
-    if not changed:
+    if not changed and not new:
         raise ValueError(f"Nothing to review: no changes for '{' '.join(target).strip()}' in {root}.")
     withheld = [name for name in changed if _secret(root / name)]
     paths = ["--", ".", *(f":(exclude,literal){name}" for name in withheld)] if withheld else []
@@ -104,4 +144,6 @@ def git_changes(target: tuple[str, str]) -> str:
                   + ", ".join(json.dumps(name, ensure_ascii=False) for name in withheld), ""]
     if len(changed) > len(withheld):
         lines += [git(*diff, "--stat", *paths), _bounded(git(*diff, "--patch", *paths))]
+    if new:
+        lines += _new_files(root, new)
     return "\n".join(lines)

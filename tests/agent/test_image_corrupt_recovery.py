@@ -43,8 +43,10 @@ import copy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agent.error_classifier import FailoverReason, classify_api_error
-from agent.message_sanitization import _strip_images_from_messages
+from agent.message_sanitization import _looks_like_corrupt_image_rejection, _strip_images_from_messages
 
 class _FakeApiError(Exception):
     """Stand-in for an openai.BadRequestError with status_code + body."""
@@ -140,6 +142,34 @@ class TestImageCorruptClassification:
         result = classify_api_error(err, provider="xai", model="grok-5")
         assert result.reason == FailoverReason.image_corrupt
         assert result.reason != FailoverReason.image_too_large
+
+
+@pytest.mark.parametrize("status, wording", [
+    # OpenAI's Responses stream reports it in an event, so there is no HTTP status.
+    (None, "input_image image_url could not parse image: unexpected end of file"),
+    (400, "Unable to process input image. Please retry or report in "
+          "https://developers.generativeai.google/guide/troubleshooting"),
+    (400, "Could not process image"),
+    (400, "Failed to load image or audio file"),
+])
+def test_unreadable_picture_wording_recovers_in_the_turn_loop_and_the_classifier(status, wording):
+    """Both readers must agree, or a damaged picture in the history fails every later message of the chat."""
+    def reason(text):
+        return classify_api_error(_FakeApiError(status, text), provider="custom", model="m").reason
+
+    assert reason(wording) == FailoverReason.image_corrupt
+    assert _looks_like_corrupt_image_rejection(wording)
+    unrelated = wording.lower().replace("image", "schema")
+    assert reason(unrelated) != FailoverReason.image_corrupt
+
+
+def test_request_body_cap_reported_as_400_shrinks_instead_of_ending_the_turn():
+    """OpenRouter's 8 MiB cap: pictures fill it at a low token count, so only this verdict makes the body smaller."""
+    err = _FakeApiError(400, "Request body exceeds the maximum size of 8388608 bytes")
+    result = classify_api_error(err, provider="openrouter", model="m", approx_tokens=9000, context_length=200000)
+    assert result.reason == FailoverReason.payload_too_large
+    assert result.retryable and result.should_compress
+
 
 # ─── Strip helper (reused, not reimplemented) ────────────────────────────────
 

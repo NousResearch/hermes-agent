@@ -15,6 +15,7 @@ from functools import partial
 from typing import Any, Callable, Iterable, NamedTuple
 
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
+from agent.error_classifier_image_corrupt import _IMAGE_CORRUPT_PATTERNS
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
 from session_rules.recovery import tool_may_have_side_effect
@@ -506,23 +507,6 @@ _IMAGE_REJECTION_PHRASES = (
     "is not a multimodal model",
 )
 
-# Provider error bodies meaning "this particular image payload is bad" — the model CAN see, it
-# just could not decode what it was sent. Disjoint from ``_IMAGE_REJECTION_PHRASES``: the turn
-# recovers the same way (strip and retry) but must NOT remember the model as image-rejecting,
-# or the next request with a good image would be needlessly stripped for the rest of the session.
-_IMAGE_CORRUPT_PHRASES = (
-    "input_image image_url unsupported image format", "you uploaded an unsupported image. please make sure",
-    # ChatGPT-account Codex backend's wording for corrupt/unsupported native image payloads.
-    "image data you provided does not represent a valid image",
-    # Kimi/Moonshot et al. reject truncated/corrupt image bytes baked into history.
-    # Kimi / Moonshot / other OpenAI-compatible Chinese providers reject truncated or corrupt image bytes
-    # with HTTP 400 "Invalid request: prepare image failed ... failed to decode image: invalid or
-    # unsupported image format". Like the Codex case above, the bad bytes are baked into immutable
-    # conversation history and re-sent on every retry, wedging the session. Strip the images so the turn
-    # recovers instead of exhausting retries. (issue #76884; complements the proactive full-decode
-    # validation in tools/vision_tools._normalize_to_supported_image)
-    "failed to decode image",
-)
 
 def strip_request_images(agent: Any, api_messages: Any, *, only: Callable[[dict], bool] | None = None) -> bool:
     """Drop every image (or those ``only`` selects) from one outgoing request; True if any was removed.
@@ -574,9 +558,10 @@ def _looks_like_image_content_rejection(error_body: str) -> bool:
 
 
 def _looks_like_corrupt_image_rejection(error_body: str) -> bool:
-    """Return True when the rejection is about a bad image payload, not the model's capability."""
+    """Return True when the rejection is about a bad image payload, not the model's capability: the turn strips
+    and retries, but must NOT remember the model as image-rejecting, or good images would be stripped all session."""
     body = str(error_body or "").lower()
-    return any(phrase in body for phrase in _IMAGE_CORRUPT_PHRASES)
+    return any(phrase in body for phrase in _IMAGE_CORRUPT_PATTERNS)
 
 
 # Internal tool-call markup emitted in the agent's raw output stream. A closed block is replaced

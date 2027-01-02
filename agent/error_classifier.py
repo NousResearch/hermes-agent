@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
+from agent.error_classifier_image_corrupt import _IMAGE_CORRUPT_PATTERNS
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
@@ -217,6 +218,7 @@ _USAGE_LIMIT_TRANSIENT_SIGNALS = (
 _PAYLOAD_TOO_LARGE_PATTERNS = (
     "request entity too large", "payload too large", "error code: 413", "request_too_large",
     "request exceeds the maximum size",
+    "request body exceeds the maximum size",  # OpenRouter, 8 MiB: a handful of screenshots, few tokens
 )
 
 # Mask response caps, except tool/function history and shared request/response limits.
@@ -267,14 +269,6 @@ _IMAGE_TOO_LARGE_PATTERNS = (
     "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
     "patches after processing", "streamreadconstraints.getmaxstringlength",
-)
-
-# Undecodable image bytes → strip-and-retry, never shrink. xAI wordings
-# (#69078); the last is the full sentence because shorter fragments also match
-# non-image download failures.
-_IMAGE_CORRUPT_PATTERNS = (
-    "invalid png image", "invalid jpeg image", "base64 string of provided image cannot be decoded",
-    "downloaded response does not contain a valid jpg, png, webp, or ico image",
 )
 
 # 400s rejecting list-type ``content`` in tool messages (Xiaomi MiMo "text is not set", Alibaba, OpenAI-compat long

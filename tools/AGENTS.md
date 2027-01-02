@@ -138,10 +138,11 @@ ProcessTerminationMixin._terminate_host_pid` snapshots the descendants, SIGTERMs
 snapshot survivors and SIGKILLs whatever ignored both (so a supervisor that reaps its tree — a
 Chromium/Electron browser reaping its zygotes, a shell trap — exits cleanly, while a shell whose
 children ignore SIGHUP still leaves no orphan). Never SIGTERM descendants before the parent: killing
-a browser's zygote mid-shutdown turns exit 0 into a SIGTRAP core dump. `_stop_systemd_unit` (scope
-teardown, kills the worker cgroup) runs only after that PID kill in `kill()`, or on a parent already
-proven dead/recycled (`session.exited`, `_signal_kill` recycled-PID path, checkpoint recovery) —
-it is never the first signal a live parent receives.
+a browser's zygote mid-shutdown turns exit 0 into a SIGTRAP core dump. On Linux a parent that ignores
+SIGTERM (the `bash -lic` wrapper) is SIGSTOPped first, so killing `a` in `a; b` never starts `b`.
+`_stop_systemd_unit` (scope teardown, kills the worker cgroup) runs only after that PID kill in
+`kill()`, or on a parent already proven dead/recycled (`session.exited`, `_signal_kill` recycled-PID
+path, checkpoint recovery) — it is never the first signal a live parent receives.
 
 ## Delegation (`agent/subagents/`)
 

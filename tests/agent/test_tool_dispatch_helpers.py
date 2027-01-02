@@ -47,6 +47,11 @@ class TestUntrustedToolClassification:
         assert not _is_untrusted_tool("")
         assert not _is_untrusted_tool(None)
 
+    def test_stored_history_is_untrusted(self):
+        # A history search returns whatever was stored in the past, including text an attacker
+        # once sent. It is fenced like any other third-party-authored result (G2).
+        assert _is_untrusted_tool("session_search")
+
 
 # =========================================================================
 # Delimiter wrapping

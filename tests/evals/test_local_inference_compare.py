@@ -13,6 +13,7 @@ import json
 import threading
 import time
 import uuid
+from unittest.mock import Mock
 
 import pytest
 
@@ -26,6 +27,13 @@ def _sse(chunks):
     return "".join(f"data: {json.dumps({'choices': [{'delta': c}]})}\n\n" for c in chunks) + "data: [DONE]\n\n"
 
 
+class _Server(http.server.ThreadingHTTPServer):
+    def __init__(self, handler):
+        super().__init__(("127.0.0.1", 0), handler)
+        self.authorization: list[str] | None = None
+        self.requests: list[tuple[str, bool]] = []
+
+
 def _server(delay: float, tool_name: str, *, args: str = '{"city": "Paris"}', truncate_first: bool = False):
     hits = []
 
@@ -33,7 +41,16 @@ def _server(delay: float, tool_name: str, *, args: str = '{"city": "Paris"}', tr
         def log_message(self, format, *args):
             pass
 
+        def _authorized(self):
+            valid = self.headers.get_all("Authorization") == srv.authorization
+            srv.requests.append((self.path, valid))
+            if not valid:
+                self.send_error(401)
+            return valid
+
         def do_GET(self):  # /models readiness probe and llama.cpp-style /props context report
+            if not self._authorized():
+                return
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b'{"model_alias": "m", "default_generation_settings": {"n_ctx": 4096}}' if self.path == "/props"
@@ -41,6 +58,8 @@ def _server(delay: float, tool_name: str, *, args: str = '{"city": "Paris"}', tr
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if not self._authorized():
+                return
             hits.append(body)
             time.sleep(delay)  # health: allow HX013 -- the server latency difference is the behaviour under test
             if body.get("tools"):
@@ -55,7 +74,7 @@ def _server(delay: float, tool_name: str, *, args: str = '{"city": "Paris"}', tr
                 payload = payload.split("data: [DONE]")[0]  # drop the completion marker, then close
             self.wfile.write(payload.encode())
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv = _Server(Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, hits
 
@@ -202,19 +221,32 @@ _LINUX_HOST = {"system": "linux", "arch": "amd64", "cpu": "synthetic", "ram_byte
 _APPLE_HOST = {**_LINUX_HOST, "system": "darwin", "arch": "arm64", "host_id": "mac1", "apple_silicon": True}
 
 
-def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers, monkeypatch):
+@pytest.mark.parametrize("authenticated", [False, True])
+def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers, monkeypatch, capsys, authenticated):
     monkeypatch.setattr(harness, "host_info", lambda: dict(_LINUX_HOST))
     (fast, fast_hits), (slow, slow_hits) = servers
     path = tmp_path / "spec.json"
-    path.write_text(json.dumps(_spec(tmp_path, fast, slow)), encoding="utf-8")
+    spec = _spec(tmp_path, fast, slow)
+    key = "synthetic-._~+/123=="
+    monkeypatch.setenv("LOCAL_TEST_KEY", key)
+    if authenticated:
+        spec["backends"][1]["api_key_env"] = "LOCAL_TEST_KEY"
+        fast.authorization = [f"Bearer {key}"]
+    path.write_text(json.dumps(spec), encoding="utf-8")
     out = tmp_path / "results.json"
 
     # Without --run: valid plan, zero requests.
     assert harness.main(["run", str(path), "--out", str(out)]) == 2
-    assert fast_hits == [] and slow_hits == [] and not out.exists()
+    assert fast.requests == slow.requests == [] and not out.exists()
 
     assert harness.main(["run", str(path), "--run", "--out", str(out)]) == 0
     results = json.loads(out.read_text(encoding="utf-8-sig"))
+    assert all(valid for srv in (fast, slow) for _, valid in srv.requests)
+    assert {path for path, _ in fast.requests} == {"/props", "/v1/models", "/v1/chat/completions"}
+    assert key not in json.dumps([results, spec, fast_hits, slow_hits]) + str(capsys.readouterr())
+    assert "LOCAL_TEST_KEY" not in json.dumps(results)
+    monkeypatch.delenv("LOCAL_TEST_KEY")
+    assert results["backends"][1]["definition"] == harness.backend_definition(spec, spec["backends"][1])
     assert len(results["rows"]) == 2 * 2 * 3  # backends x cases x (1 cold pass + 2 warm)
     assert len(fast_hits) == len(slow_hits) == 6
     # Without restart_argv only each server's very first request is cold.
@@ -242,6 +274,39 @@ def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers,
     (tmp_path / "other.json").write_text(json.dumps(other), encoding="utf-8")
     with pytest.raises(harness.InvalidComparison, match="'matched'"):
         harness.report([str(out), str(tmp_path / "other.json")])
+
+
+@pytest.mark.parametrize("reference, value", [
+    (None, None), (4, None), ("", None), ("$KEY", None), ("1KEY", None), ("bad-name", None),
+    ("KEY\n", None), ("KÉY", None), ("KEY", None), ("KEY", ""), ("KEY", "  "),
+    ("KEY", "secret\r\nX-Hdr: injected"), ("KEY", "secret token"), ("KEY", "secret\x7f"), ("KEY", "sécret"),
+])
+def test_invalid_auth_refuses_entire_run_before_requests_or_restarts(tmp_path, servers, monkeypatch, reference, value):
+    (fast, _), (slow, _) = servers
+    spec = _spec(tmp_path, fast, slow)
+    backend = spec["backends"][1]
+    backend["api_key_env"] = reference
+    monkeypatch.delenv("KEY", raising=False)
+    if value is not None:
+        monkeypatch.setenv("KEY", value)
+    reason = "missing or empty" if not value else "bearer token"
+    if reference != "KEY":
+        reason = "environment variable name"
+    with pytest.raises(harness.InvalidComparison, match=reason) as error:
+        harness.run(spec, tmp_path)
+    assert "secret" not in str(error.value) and "sécret" not in str(error.value)
+    for b in spec["backends"]:
+        b.update(restart_argv=["restart"], server_pid_file=str(tmp_path / b["name"]))
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pytest.fail("started a restart"))
+    with pytest.raises(harness.InvalidComparison, match="api_key_env"):
+        harness.run(spec, tmp_path)
+    with pytest.raises(harness.InvalidComparison, match="api_key_env"):
+        harness._restart(backend, 5)
+    with pytest.raises(harness.InvalidComparison, match="api_key_env"):
+        harness.probe_context(backend, 5)
+    with pytest.raises(harness.InvalidComparison, match="api_key_env"):
+        harness.measure(spec, backend, harness.parse_case(spec["cases"][1], 1), {}, "warm", 5)
+    assert fast.requests == slow.requests == []
 
 
 @pytest.mark.parametrize("mutate, reason", [
@@ -278,6 +343,42 @@ def test_bad_tool_args_and_truncated_stream_are_failed_rows_not_lost_runs(tmp_pa
     assert all("expected an object" in r["error"] for r in rows if r["case"] == "tool")
 
 
+@pytest.mark.parametrize("reply, expected", [
+    ("redirect", "redirect"), ("unauthorized", "401"), ("malformed", "ValueError"), ("tool", "expected"),
+])
+def test_authenticated_failures_never_echo_credentials(tmp_path, monkeypatch, capsys, reply, expected):
+    key = "synthetic-echo-token"
+    monkeypatch.setenv("LOCAL_TEST_KEY", key)
+
+    class Echo(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            auth = self.headers["Authorization"]
+            srv.requests.append((self.path, auth == f"Bearer {key}"))
+            self.send_response({"redirect": 307, "unauthorized": 401}.get(reply, 200), auth)
+            if reply == "redirect":
+                self.send_header("Location", f"http://example.com/{auth}")
+            self.end_headers()
+            if reply == "malformed":
+                self.wfile.write(f'data: {{"error": "{auth}"}}\n\n'.encode())
+            if reply == "tool":
+                self.wfile.write(_sse([{"tool_calls": [{"function": {"name": auth}}]}]).encode())
+
+    with _Server(Echo) as srv:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            spec = _spec(tmp_path, srv, srv)
+            backend = {**spec["backends"][0], "api_key_env": "LOCAL_TEST_KEY"}
+            row = harness.measure(spec, backend, harness.parse_case(spec["cases"][1], 1), {}, "warm", 5)
+        finally:
+            srv.shutdown()
+    assert srv.requests == [("/v1/chat/completions", True)]
+    assert not row["ok"] and expected in row["error"]
+    assert key not in str(row) + str(capsys.readouterr())
+
+
 def test_redirects_off_loopback_are_refused(tmp_path):
     class Redirect(http.server.BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -308,6 +409,13 @@ def test_environment_proxies_are_ignored(servers, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     with harness._open(f"http://127.0.0.1:{fast.server_port}/props", 5) as resp:
         assert json.loads(resp.read())["default_generation_settings"]["n_ctx"] == 4096
+    fast.authorization = ["Bearer proxy-test"]
+    monkeypatch.setenv("LOCAL_TEST_KEY", "proxy-test")
+    backend = {"base_url": f"http://127.0.0.1:{fast.server_port}/v1", "model_id": "m", "api_key_env": "LOCAL_TEST_KEY"}
+    assert harness.probe_context(backend, 5) == 4096
+    assert fast.requests[-2:] == [("/props", True), ("/v1/models", True)]
+    with pytest.raises(harness.InvalidComparison, match="loopback"):
+        harness.probe_context({**backend, "base_url": "https://example.com/v1"}, 5)
 
 
 def test_image_bytes_are_frozen_once_for_prompt_and_fingerprint(tmp_path):
@@ -406,8 +514,8 @@ def test_model_context_belongs_to_selected_model(monkeypatch):
 
     replies = {}
 
-    def reply(url, timeout):
-        return io.BytesIO(json.dumps(replies[url.rsplit("/", 1)[1]]).encode())
+    def reply(req, timeout):
+        return io.BytesIO(json.dumps(replies[req.full_url.rsplit("/", 1)[1]]).encode())
 
     monkeypatch.setattr(harness, "_open", reply)
     backend = {"base_url": "http://localhost/v1", "model_id": "chosen"}
@@ -442,6 +550,28 @@ def test_merge_refuses_other_hosts_and_backend_definitions():
     with pytest.raises(harness.InvalidComparison, match="'backends'"):
         harness.merge_results([a, c])
     assert len(harness.merge_results([a, _results(_APPLE_HOST)])["rows"]) == 12
+
+
+def test_authenticated_readiness_still_checks_listener_ownership(tmp_path, servers, monkeypatch):
+    (fast, _), _ = servers
+    fast.authorization = ["Bearer restart-test"]
+    monkeypatch.setenv("LOCAL_TEST_KEY", "restart-test")
+    port, owned = _free_port(), []
+    pid_file = tmp_path / "pid"
+    backend = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "api_key_env": "LOCAL_TEST_KEY",
+               "restart_argv": ["restart"], "server_pid_file": str(pid_file)}
+    restart = Mock(side_effect=_launching(pid_file, lambda: _relay(fast.server_port, port)[0], owned))
+    serves = Mock(side_effect=[False, True])  # a successful /models alone cannot certify readiness
+    monkeypatch.setattr(harness.subprocess, "run", restart)
+    monkeypatch.setattr(harness, "_serves", serves)
+    try:
+        ident = harness._restart(backend, 5)
+        assert ident is not None and ident[0] == owned[0].pid
+        assert restart.call_args.args == (["restart"],)
+        assert fast.requests == [("/v1/models", True)] * 2
+        assert serves.call_args.args == (owned[0].pid, backend["base_url"])
+    finally:
+        _reap(owned)
 
 
 def test_readiness_survives_http_protocol_errors(tmp_path, monkeypatch):

@@ -30,6 +30,8 @@ import http.client
 import ipaddress
 import json
 import math
+import os
+import re
 import socket
 import statistics
 import subprocess
@@ -183,6 +185,22 @@ def _int_at_least(value: Any, minimum: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
 
 
+def _api_key(backend: dict) -> str | None:
+    """Resolve only an explicit reference. Never put the value on the backend or in diagnostics."""
+    if "api_key_env" not in backend:
+        return None
+    ref = backend["api_key_env"]
+    name = backend.get("name", "?")
+    if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ref):
+        raise InvalidComparison(f"{name}: 'api_key_env' must be an environment variable name")
+    key = os.environ.get(ref)
+    if not key:
+        raise InvalidComparison(f"{name}: 'api_key_env' variable {ref} is missing or empty")
+    if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", key):  # RFC 6750 §2.1 bearer token
+        raise InvalidComparison(f"{name}: 'api_key_env' must point to a valid bearer token")
+    return key
+
+
 def _restart_errors(backend: dict, name: str) -> list[str]:
     errors = []
     argv = backend.get("restart_argv")
@@ -220,6 +238,10 @@ def validate_spec(spec: dict) -> None:
             if endpoint in endpoints:
                 errors.append("backends must use distinct server endpoints")
             endpoints.add(endpoint)
+        try:
+            _api_key(backend)  # preflight all backends before the first request or restart
+        except InvalidComparison as exc:
+            errors.append(str(exc))
         errors.extend(_restart_errors(backend, name))
         view = _backend_view(spec, backend)
         errors.extend(_check_required(view, name))
@@ -309,6 +331,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 # No proxies (an environment proxy could forward prompts off the machine) and no redirects.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _request(url: str, key: str | None, data: bytes | None = None) -> urllib.request.Request:
+    if key is not None and not _is_loopback(url):
+        raise InvalidComparison("refusing non-loopback authentication")
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers)
+    if key is not None:
+        req.add_unredirected_header("Authorization", f"Bearer {key}")
+    return req
 
 
 def _open(req: urllib.request.Request | str, timeout: float):
@@ -574,8 +606,19 @@ def _bound_instance_ok(backend: dict) -> bool:
     return ident is not None and _current_pid(backend) == ident[0] and _identity(ident[0]) == ident
 
 
+def _request_failure(exc: Exception, authenticated: bool) -> str:
+    # A server can echo Authorization in a status line, redirect target or malformed stream chunk.
+    if not authenticated or isinstance(exc, IncompleteStream):
+        return f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = " (redirect refused)" if 300 <= exc.code < 400 else ""
+        return f"HTTPError: HTTP {exc.code}{detail}"
+    return f"{type(exc).__name__}: authenticated request or response failed"
+
+
 def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], phase: str, timeout: float,
             rep: int = 0) -> dict:
+    key = _api_key(backend)
     row = _row(backend, case, phase, rep)
     url = backend["base_url"].rstrip("/") + "/chat/completions"
     try:
@@ -586,7 +629,7 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
     if not _bound_instance_ok(backend):  # fail closed: never time a server the restart did not certify
         row["error"] = "server instance does not match the certified instance"
         return row
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    req = _request(url, key, data)
     owner = _owned_pid(backend)  # RSS of a process not proven to serve base_url is not evidence
     with _PeakRss(owner) as rss:
         started = time.perf_counter()  # after the body is built: encoding time is not server latency
@@ -596,11 +639,13 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
             row["total_s"] = time.perf_counter() - started
             row["ttft_s"] = ttft
             row["ok"], reason = score(case, text, calls)
+            if key:  # a wrong tool name comes from the server
+                reason = reason.replace(key, "[redacted]")
             row["error"] = reason or None
         except (http.client.HTTPException, OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             # One bad reply is a failed row, never a lost run.
             row["total_s"] = time.perf_counter() - started
-            row["error"] = f"{type(exc).__name__}: {exc}"
+            row["error"] = _request_failure(exc, key is not None)
     # A PID file that moved on mid-request no longer names the process that was sampled.
     row["peak_rss_mb"] = rss.peak_mb if owner is not None and _current_pid(backend) == owner else None
     if not _bound_instance_ok(backend):  # the instance changed under the request: none of it is evidence
@@ -623,6 +668,7 @@ def _restart(backend: dict, timeout: float) -> tuple[int, float] | None:
     argv = backend.get("restart_argv")
     if not argv:
         return None
+    models = _request(backend["base_url"].rstrip("/") + "/models", _api_key(backend))
     deadline = time.monotonic() + timeout
     old = _identity(_current_pid(backend))
     began, boot = _process_clock()
@@ -633,7 +679,6 @@ def _restart(backend: dict, timeout: float) -> tuple[int, float] | None:
     if left <= 0:
         raise TimeoutError("restart budget exhausted before launch")
     subprocess.run(argv, check=True, timeout=left, stdin=subprocess.DEVNULL)
-    models = backend["base_url"].rstrip("/") + "/models"
     while (left := deadline - time.monotonic()) > 0:
         new_pid = _current_pid(backend)
         new = _identity(new_pid)
@@ -688,13 +733,15 @@ def probe_context(backend: dict, timeout: float) -> int | None:
     On a backend bound to a restarted instance (``_INSTANCE``), None unless that same instance
     answered: checked before and after the probe.
     """
+    key = _api_key(backend)
     if not _bound_instance_ok(backend):
         return None
     base = backend["base_url"].rstrip("/")
     reports: list[int] = []
     for url in (base.removesuffix("/v1") + "/props", base + "/models"):
+        req = _request(url, key)
         try:
-            with _open(url, min(timeout, 5)) as resp:
+            with _open(req, min(timeout, 5)) as resp:
                 payload = json.loads(resp.read(1 << 20).decode("utf-8", "replace"))
         except (http.client.HTTPException, OSError, ValueError):
             continue

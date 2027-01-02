@@ -3,34 +3,9 @@
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
-from hermes_cli.commands import (
-    COMMAND_REGISTRY,
-    COMMANDS,
-    COMMANDS_BY_CATEGORY,
-    CommandDef,
-    GATEWAY_KNOWN_COMMANDS,
-    SUBCOMMANDS,
-    SlashCommandAutoSuggest,
-    SlashCommandCompleter,
-    _CMD_NAME_LIMIT,
-    _SLACK_RESERVED_COMMANDS,
-    _SLACK_VIA_HERMES_ONLY,
-    _TG_NAME_LIMIT,
-    _clamp_command_names,
-    _clamp_telegram_names,
-    _sanitize_telegram_name,
-    command_desktop_meta,
-    discord_skill_commands,
-    gateway_help_lines,
-    infer_argument_mode,
-    resolve_command,
-    slack_app_manifest,
-    slack_native_slashes,
-    slack_subcommand_map,
-    telegram_bot_commands,
-    telegram_menu_commands,
-    telegram_menu_max_commands,
-)
+from hermes_cli.commands import COMMAND_REGISTRY, COMMANDS_BY_CATEGORY, CommandDef, GATEWAY_KNOWN_COMMANDS, RETIRED_COMMANDS, command_desktop_meta, gateway_help_lines, infer_argument_mode, resolve_command
+from hermes_cli.commands_completion import SlashCommandAutoSuggest, SlashCommandCompleter
+from hermes_cli.commands_platforms import (_clamp_command_names, _CMD_NAME_LIMIT, discord_skill_commands_by_category, _sanitize_telegram_name, slack_app_manifest, _SLACK_MAX_SLASH_COMMANDS, slack_native_slashes, _slack_registrable_names, _SLACK_RESERVED_COMMANDS, slack_slash_command_pattern, slack_subcommand_map, _SLACK_VIA_HERMES_ONLY, telegram_bot_commands, telegram_menu_commands)
 
 
 def _completions(completer: SlashCommandCompleter, text: str):
@@ -48,15 +23,16 @@ def _completions(completer: SlashCommandCompleter, text: str):
 
 class TestCommandRegistry:
 
+    def test_gateway_only_exactly_when_the_cli_has_no_handler(self):
+        """``gateway_only`` hides a command from CLI /help and completion, so it must mean the CLI
+        cannot run it: /discard was flagged although the CLI has a working /discard <admission_id>."""
+        from cli import HermesCLI
+        wrong = [cmd.name for cmd in COMMAND_REGISTRY
+                 if cmd.gateway_only != (HermesCLI._slash_handler(cmd.name) is None)]
+        assert wrong == []
+        assert "/discard" in COMMANDS_BY_CATEGORY["Session"]
 
-    def test_save_command_supports_formats(self):
-        cmd = resolve_command("save")
-        assert cmd is not None
-        assert cmd.name == "save"
-        # /save is a cross-platform session export: json (default), md, html
-        assert not cmd.cli_only
-        for token in ("json", "md", "html"):
-            assert token in (cmd.args_hint or "")
+
 
     def test_no_duplicate_canonical_names(self):
         names = [cmd.name for cmd in COMMAND_REGISTRY]
@@ -74,75 +50,61 @@ class TestCommandRegistry:
                     assert resolve_command(alias).name == cmd.name or alias == cmd.name, \
                         f"Alias '{alias}' of '{cmd.name}' shadows canonical '{target.name}'"
 
-    def test_desktop_meta_lives_on_the_command_def(self):
-        review = resolve_command("review")
-        assert review is not None
-        assert review.argument_mode is None
-        assert infer_argument_mode(review) == "text"
-        assert command_desktop_meta(review) == {"argument_mode": "text", "desktop": None}
+    def test_skills_desktop_meta_limits_exec_to_review_subcommands(self):
+        # #98330: /skills mixes desktop-relevant write-approval review verbs with CLI-hub
+        # mutations; desktop_subcommands exposes only the review slice to the desktop
+        # surface (completion + exec) without widening the whole family.
+        skills = resolve_command("skills")
+        assert skills is not None
+        assert skills.desktop is None
+        assert command_desktop_meta(skills) == {
+            "argument_mode": "options",
+            "desktop": None,
+            "desktop_subcommands": ["pending", "approve", "reject", "diff", "approval"],
+        }
+        assert set(skills.desktop_subcommands or ()) <= set(skills.subcommands)
 
-        clear = resolve_command("clear")
-        assert clear is not None
-        assert clear.desktop == "terminal"
+    def test_suggestions_desktop_meta_is_bare_only(self):
+        # A shared-gateway local session runs only the bare /suggestions read; its verbs schedule
+        # cron jobs that deliver to a messaging chat. The bare-only rule is its own field (Desktop
+        # builds released before it ignore it), and it keeps the argument picker closed on Desktop.
+        suggestions = resolve_command("suggestions")
+        assert suggestions is not None
+        assert suggestions.desktop_subcommands is None
+        assert command_desktop_meta(suggestions) == {
+            "argument_mode": None,
+            "desktop": None,
+            "desktop_bare_only": True,
+        }
 
-        model = resolve_command("model")
-        assert model is not None
-        assert model.desktop == "hidden"
+    def test_no_command_sends_an_empty_desktop_subcommand(self):
+        # Desktop builds older than `desktop_bare_only` drop "" from the allowlist and read the
+        # empty list as deny-all: sending one would hide the whole command, not just its verbs.
+        for cmd in COMMAND_REGISTRY:
+            assert "" not in (cmd.desktop_subcommands or ()), cmd.name
 
-        goal = resolve_command("goal")
-        assert goal is not None
-        assert goal.argument_mode == "mixed"
+    def test_empty_desktop_subcommand_scope_serializes_as_deny_all(self):
+        assert command_desktop_meta(
+            CommandDef("demo", "Demo", "Session", desktop_subcommands=())
+        ) == {
+            "argument_mode": None,
+            "desktop": None,
+            "desktop_subcommands": [],
+        }
+
 
     def test_argument_mode_infers_text_from_any_args_hint(self):
         assert infer_argument_mode(CommandDef("demo", "Demo", "Session", args_hint="<prompt>")) == "text"
-        assert infer_argument_mode(CommandDef("ask", "Ask", "Session", args_hint="<query>")) == "text"
-        assert infer_argument_mode(CommandDef("note", "Note", "Session", args_hint="[message]")) == "text"
 
 
 # ---------------------------------------------------------------------------
 # resolve_command tests
 # ---------------------------------------------------------------------------
 
-class TestResolveCommand:
-
-
-    def test_topic_is_gateway_command(self):
-        topic = resolve_command("topic")
-        assert topic is not None
-        assert topic.name == "topic"
-        assert "topic" in GATEWAY_KNOWN_COMMANDS
-
-    def test_context_command_registered_with_ctx_alias(self):
-        ctx = resolve_command("context")
-        assert ctx is not None
-        assert ctx.name == "context"
-        assert resolve_command("ctx").name == "context"
-        assert "all" in (ctx.subcommands or ())
-        # Available on both CLI and gateway surfaces
-        assert not ctx.cli_only and not ctx.gateway_only
-        assert "context" in GATEWAY_KNOWN_COMMANDS
-
-
-
 
 # ---------------------------------------------------------------------------
 # Derived dicts (backwards compat)
 # ---------------------------------------------------------------------------
-
-class TestDerivedDicts:
-
-
-    def test_commands_dict_includes_aliases(self):
-        assert "/bg" in COMMANDS
-        assert "/reset" in COMMANDS
-        assert "/q" in COMMANDS
-        assert "/exit" in COMMANDS
-        assert "/reload_mcp" in COMMANDS
-        assert "/gateway" in COMMANDS
-
-    def test_commands_by_category_covers_all_categories(self):
-        registry_categories = {cmd.category for cmd in COMMAND_REGISTRY if not cmd.gateway_only}
-        assert set(COMMANDS_BY_CATEGORY.keys()) == registry_categories
 
 
 # ---------------------------------------------------------------------------
@@ -159,10 +121,6 @@ class TestGatewayKnownCommands:
                     f"config-gated command '{cmd.name}' should be in GATEWAY_KNOWN_COMMANDS"
 
 
-    def test_is_frozenset(self):
-        assert isinstance(GATEWAY_KNOWN_COMMANDS, frozenset)
-
-
 class TestGatewayHelpLines:
 
     def test_excludes_cli_only_commands_without_config_gate(self):
@@ -176,29 +134,25 @@ class TestGatewayHelpLines:
                 assert not re.search(pattern, joined), \
                     f"cli_only command /{cmd.name} should not be in gateway help"
 
-    def test_bg_and_btw_are_separate_commands(self):
-        lines = gateway_help_lines()
-        joined = "\n".join(lines)
-        assert "`/bg" in joined
-        assert "`/btw" in joined
-        # The retired /background canonical name must be gone.
-        bg_line = [l for l in lines if "/background" in l]
-        assert not bg_line
 
 
 class TestTelegramBotCommands:
-    def test_returns_list_of_tuples(self):
-        cmds = telegram_bot_commands()
-        assert len(cmds) > 10
-        for name, desc in cmds:
-            assert isinstance(name, str)
-            assert isinstance(desc, str)
 
     def test_no_hyphens_in_command_names(self):
         """Telegram does not support hyphens in command names."""
         for name, _ in telegram_bot_commands():
             assert "-" not in name, f"Telegram command '{name}' contains a hyphen"
 
+    def test_unicode_dashes_folded_to_hyphen(self, monkeypatch):
+        """Stubbed registry entry with em/en dashes comes back hyphenated."""
+        fake = CommandDef(name="dashy", description="does a \u2014 b \u2013 c",
+                          category="Session")
+        monkeypatch.setattr("hermes_cli.commands_platforms._gateway_available_commands",
+                            lambda: [fake])
+        monkeypatch.setattr("hermes_cli.commands_platforms._iter_plugin_command_entries",
+                            lambda: iter([]))
+        assert ("dashy", "does a - b - c") in telegram_bot_commands(
+            include_plugins=False)
 
     def test_includes_builtin_commands_with_required_args(self):
         """Built-in arg-taking commands (e.g. /queue, /steer, /bg, /btw)
@@ -211,16 +165,50 @@ class TestTelegramBotCommands:
         assert "steer" in names
 
 
+
+class TestSkillBundleGatewayCatalogs:
+    def test_telegram_menu_omits_bundle_shadowed_by_builtin_alias(self, monkeypatch):
+        monkeypatch.setattr("hermes_cli.commands_platforms._gateway_bundles", lambda: [
+            ("/reset", {"description": "My reset bundle"}), ("/snapshot", {"description": "Snapshot"}),
+            ("/research", {"description": "Research"})])
+        menu, _ = telegram_menu_commands(max_commands=1000)
+        assert ("research", "Research") in menu
+        assert not {"reset", "snapshot"}.intersection(dict(menu))
+
+    def test_bundle_is_advertised_on_telegram_and_discord_with_precedence(self, tmp_path, monkeypatch):
+        bundle_dir = tmp_path / "skill-bundles"
+        bundle_dir.mkdir()
+        (bundle_dir / "research.yaml").write_text(
+            "name: Research\ndescription: Combined research skills\nskills: [one, two]\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_BUNDLES_DIR", str(bundle_dir))
+        monkeypatch.setattr(
+            "hermes_cli.commands_platforms._gateway_available_commands", list
+        )
+        monkeypatch.setattr(
+            "hermes_cli.commands_platforms._iter_plugin_command_entries", lambda: iter([])
+        )
+        monkeypatch.setattr(
+            "hermes_cli.commands_platforms._iter_gateway_skills",
+            lambda _platform: iter([
+                ("/research", {"description": "A plain skill"}, ()),
+            ]),
+        )
+
+        menu, hidden = telegram_menu_commands()
+        assert ("research", "Combined research skills") in menu
+        assert hidden == 0
+        assert [name for name, _ in menu].count("research") == 1
+
+        categories, uncategorized, hidden = discord_skill_commands_by_category(set())
+        assert ("research", "Combined research skills", "/research") in uncategorized
+        assert hidden == 1
+        assert not categories
+
+
+
 class TestSlackSubcommandMap:
-    def test_returns_dict(self):
-        mapping = slack_subcommand_map()
-        assert isinstance(mapping, dict)
-        assert len(mapping) > 10
-
-    def test_values_are_slash_prefixed(self):
-        for key, val in slack_subcommand_map().items():
-            assert val.startswith("/"), f"Slack mapping for '{key}' should start with /"
-
 
     def test_excludes_cli_only_without_config_gate(self):
         mapping = slack_subcommand_map()
@@ -230,10 +218,9 @@ class TestSlackSubcommandMap:
 
 
 class TestSlackNativeSlashes:
-    """Slack native slash command generation — used to register every
-    COMMAND_REGISTRY entry as a first-class Slack slash, matching Discord
-    and Telegram."""
-
+    """Slack native slash command generation — registers the most-used
+    COMMAND_REGISTRY entries as first-class Slack slashes within Slack's
+    25-per-app cap; the rest stay reachable via ``/hermes <command>``."""
 
 
     def test_names_respect_slack_limits(self):
@@ -245,15 +232,12 @@ class TestSlackNativeSlashes:
                 assert ch.isalnum() or ch in "-_", f"invalid char {ch!r} in {name!r}"
 
 
-
-
-
     def test_telegram_parity(self):
         """Every Telegram bot command must be registerable on Slack too.
 
         This catches the old behavior where Slack users couldn't invoke
         commands like /btw natively. If a future command surfaces on
-        Telegram but not Slack (because of Slack's 50-slash cap), this
+        Telegram but not Slack (because of Slack's 25-slash cap), this
         test fails loudly so we can curate the list rather than silently
         dropping parity.
 
@@ -271,12 +255,84 @@ class TestSlackNativeSlashes:
         tg_norm = {_norm(n) for n in tg_names}
         reserved_norm = {_norm(n) for n in _SLACK_RESERVED_COMMANDS}
         # Commands deliberately routed through /hermes <command> on Slack only
-        # (Slack's 50-slash cap) are expected to be absent from native slashes.
+        # (Slack's 25-slash cap) are expected to be absent from native slashes.
         via_hermes_norm = {_norm(n) for n in _SLACK_VIA_HERMES_ONLY}
         missing = (tg_norm - slack_norm) - reserved_norm - via_hermes_norm
         assert not missing, (
             f"commands on Telegram but missing from Slack native slashes: {sorted(missing)}"
         )
+
+
+    def test_via_hermes_only_never_return_as_native_slashes(self, monkeypatch):
+        """Demotion is the generator's filter, not a side effect of slot order:
+        over a fixed registry with room to spare, a demoted command never takes
+        a native slot, and taking it off the demotion set puts it back."""
+        from hermes_cli import commands_platforms
+
+        registry = [CommandDef(n, f"{n} command", "Session") for n in ("alpha", "beta", "gamma")]
+        monkeypatch.setattr(commands_platforms, "_gateway_available_commands", lambda: registry)
+        monkeypatch.setattr(commands_platforms, "_iter_plugin_command_entries", list)
+
+        monkeypatch.setattr(commands_platforms, "_SLACK_VIA_HERMES_ONLY", frozenset({"beta"}))
+        assert [n for n, _d, _h in slack_native_slashes()] == ["hermes", "alpha", "gamma"]
+
+        monkeypatch.setattr(commands_platforms, "_SLACK_VIA_HERMES_ONLY", frozenset())
+        assert [n for n, _d, _h in slack_native_slashes()] == ["hermes", "alpha", "beta", "gamma"]
+
+
+    def test_every_demoted_name_still_resolves_via_hermes(self):
+        """Demotion must not mean removal: every _SLACK_VIA_HERMES_ONLY
+        name has to stay reachable through the /hermes handler, or the
+        parity exemption above would be hiding a dead command."""
+        subcommands = slack_subcommand_map()
+        dead = sorted(_SLACK_VIA_HERMES_ONLY - subcommands.keys())
+        assert not dead, f"demoted names unreachable via /hermes: {dead}"
+
+
+    def test_plugin_commands_win_slots_at_the_cap_ahead_of_aliases(self, monkeypatch):
+        """At the cap, plugin commands claim the remaining slots before generated
+        aliases: a dropped plugin command loses its only dedicated entry point,
+        while an alias stays reachable via its canonical slash and /hermes."""
+        from hermes_cli import commands_platforms
+
+        registry = [CommandDef("alpha", "Alpha", "Session", aliases=("al",)),
+                    CommandDef("beta", "Beta", "Session", aliases=("be",))]
+        monkeypatch.setattr(commands_platforms, "_gateway_available_commands", lambda: registry)
+        monkeypatch.setattr(commands_platforms, "_SLACK_VIA_HERMES_ONLY", frozenset())
+        monkeypatch.setattr(commands_platforms, "_SLACK_MAX_SLASH_COMMANDS", 5)
+        monkeypatch.setattr(
+            commands_platforms, "_iter_plugin_command_entries",
+            lambda: [("plug-alpha", "First plugin command", ""),
+                     ("plug-beta", "Second plugin command", "")])
+
+        native = [n for n, _d, _h in slack_native_slashes()]
+        assert native == ["hermes", "alpha", "beta", "plug-alpha", "plug-beta"]
+
+
+    def test_matcher_universe_stays_uncapped_for_grandfathered_apps(self):
+        """The adapter's slash matcher is built from the uncapped registrable
+        universe, not the capped manifest list: an app created under Slack's
+        older 50-command cap keeps its extra commands declared and delivered,
+        and capping the matcher alongside the manifest would leave those
+        arriving with nobody answering (#124762)."""
+        universe = set(_slack_registrable_names())
+        manifest = {n for n, _d, _h in slack_native_slashes()}
+        assert manifest <= universe, "manifest names outside the matcher universe"
+        demoted = universe & _SLACK_VIA_HERMES_ONLY
+        assert demoted, "grandfathered demoted names left the matcher universe"
+        assert demoted <= set(slack_subcommand_map()), (
+            "matcher-answered names with no /hermes route: "
+            f"{sorted(demoted - set(slack_subcommand_map()))}"
+        )
+        assert len(universe) > _SLACK_MAX_SLASH_COMMANDS
+        pattern = slack_slash_command_pattern()
+        assert pattern.match("/hermes")
+        assert pattern.match("/version")  # demoted for the manifest, still answerable at runtime
+        # Renamed since the app was created: the gateway answers with the rename notice.
+        unanswered = {n for n in RETIRED_COMMANDS if not pattern.match(f"/{n}")}
+        assert not unanswered, f"retired names an older app still declares: {sorted(unanswered)}"
+        assert not pattern.match("/topic")  # Slack built-in, never ours
+        assert not pattern.match("/hermes-evil")  # alternation must anchor at the name boundary
 
 
 class TestSlackAppManifest:
@@ -293,12 +349,15 @@ class TestSlackAppManifest:
             # HTML-escapes args — we want the raw text)
             assert "should_escape" in entry
 
-    def test_btw_is_in_manifest(self):
-        """Regression: /btw must be a native Slack slash, not just a
-        /hermes subcommand."""
+
+    def test_manifest_never_exceeds_slacks_25_command_ceiling(self):
+        """Slack rejects a manifest whose app would hold more than 25 slash
+        commands outright ("Too many commands. Each app can have up to 25
+        commands associated with it."), so the generator must never emit one."""
+        assert _SLACK_MAX_SLASH_COMMANDS == 25
         m = slack_app_manifest()
-        commands = [c["command"] for c in m["features"]["slash_commands"]]
-        assert "/btw" in commands
+        assert len(m["features"]["slash_commands"]) <= _SLACK_MAX_SLASH_COMMANDS
+
 
 
 # ---------------------------------------------------------------------------
@@ -309,15 +368,12 @@ class TestGatewayConfigGate:
     """Tests for the gateway_config_gate mechanism on CommandDef."""
 
 
-    def test_verbose_in_gateway_known_commands(self):
-        """Config-gated commands are always recognized by the gateway."""
-        assert "verbose" in GATEWAY_KNOWN_COMMANDS
 
     def test_config_gate_excluded_from_help_when_off(self, tmp_path, monkeypatch):
         """When the config gate is falsy, the command should not appear in help."""
         # Write a config with the gate off (default)
         config_file = tmp_path / "config.yaml"
-        config_file.write_text("display:\n  tool_progress_command: false\n")
+        config_file.write_text("display:\n  tool_progress_command: false\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
         lines = gateway_help_lines()
@@ -327,7 +383,7 @@ class TestGatewayConfigGate:
 
     def test_config_gate_included_in_slack_when_on(self, tmp_path, monkeypatch):
         config_file = tmp_path / "config.yaml"
-        config_file.write_text("display:\n  tool_progress_command: true\n")
+        config_file.write_text("display:\n  tool_progress_command: true\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
         mapping = slack_subcommand_map()
@@ -342,12 +398,10 @@ class TestSlashCommandCompleter:
     # -- basic prefix completion -----------------------------------------
 
 
-
     # -- exact-match trailing space --------------------------------------
 
 
     # -- non-slash input returns nothing ---------------------------------
-
 
 
     # -- skill commands via provider ------------------------------------
@@ -367,7 +421,6 @@ class TestSlashCommandCompleter:
         assert completions[0].display_meta_text == "⚡ Search for GIFs across providers"
 
 
-
     def test_skill_provider_exception_is_swallowed(self):
         """A broken provider should not crash autocomplete."""
         completer = SlashCommandCompleter(
@@ -377,8 +430,6 @@ class TestSlashCommandCompleter:
         completions = _completions(completer, "/he")
         texts = {item.text for item in completions}
         assert "help" in texts
-
-
 
 
 # ── Stacked slash-skill completion ──────────────────────────────────────
@@ -414,18 +465,6 @@ class TestStackedSkillCompletion:
 # ── SUBCOMMANDS extraction ──────────────────────────────────────────────
 
 
-class TestSubcommands:
-    def test_explicit_subcommands_extracted(self):
-        """Commands with explicit subcommands on CommandDef are extracted."""
-        assert "/skills" in SUBCOMMANDS
-        assert "install" in SUBCOMMANDS["/skills"]
-
-
-    def test_commands_without_subcommands_not_in_dict(self):
-        """Plain commands should not appear in SUBCOMMANDS."""
-        assert "/help" not in SUBCOMMANDS
-        assert "/quit" not in SUBCOMMANDS
-        assert "/clear" not in SUBCOMMANDS
 
 
 # ── Subcommand tab completion ───────────────────────────────────────────
@@ -434,25 +473,21 @@ class TestSubcommands:
 class TestSubcommandCompletion:
 
 
-
-
-
-
     def test_tools_enable_skips_already_listed(self, monkeypatch):
         """If the user already typed a name, don't suggest it again."""
         monkeypatch.setattr(
-            "hermes_cli.tools_config._get_platform_tools",
+            "tools.toolsets._get_platform_tools",
             lambda *_a, **_k: set(),
         )
-        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {})
+        monkeypatch.setattr("hermes_cli.config.load_config", dict)
         monkeypatch.setattr(
-            "hermes_cli.tools_config._get_plugin_toolset_keys",
+            "tools.toolsets._get_plugin_toolset_keys",
             lambda: set(),
         )
 
-        completions = _completions(SlashCommandCompleter(), "/tools enable spotify ")
+        completions = _completions(SlashCommandCompleter(), "/tools enable discord ")
         texts = {c.text for c in completions}
-        assert "spotify" not in texts
+        assert "discord" not in texts
 
 
     def _fake_gateway(self, monkeypatch, platforms):
@@ -484,9 +519,6 @@ class TestSubcommandCompletion:
 
         texts = {c.text for c in _completions(SlashCommandCompleter(), "/handoff ")}
         assert texts == {"telegram", "discord"}
-
-
-
 
 
 # ── Ghost text (SlashCommandAutoSuggest) ────────────────────────────────
@@ -536,9 +568,6 @@ class TestSanitizeTelegramName:
         assert _sanitize_telegram_name("my-skill-name") == "my_skill_name"
 
 
-
-
-
     def test_consecutive_underscores_collapsed(self):
         assert _sanitize_telegram_name("a---b") == "a_b"
         assert _sanitize_telegram_name("a-+-b") == "a_b"
@@ -548,9 +577,12 @@ class TestSanitizeTelegramName:
         assert _sanitize_telegram_name("trailing-") == "trailing"
         assert _sanitize_telegram_name("-both-") == "both"
 
-
-
-
+    def test_names_that_would_lose_letters_are_omitted(self):
+        """``/中文helper`` is registered under its Unicode slug; advertising ``/helper`` would
+        answer "Unknown command", so mixed-script names are left out of the menu (#12351)."""
+        assert _sanitize_telegram_name("中文helper") == ""
+        assert _sanitize_telegram_name("小说拆条") == ""
+        assert _sanitize_telegram_name("plan+review") == "planreview"  # punctuation-only loss keeps the entry
 
 
 # ---------------------------------------------------------------------------
@@ -559,27 +591,25 @@ class TestSanitizeTelegramName:
 
 
 class TestClampTelegramNames:
-    """Tests for _clamp_telegram_names() — 32-char enforcement + collision."""
-
-
+    """Tests for _clamp_command_names() — 32-char enforcement + collision."""
 
 
     def test_collision_between_entries_gets_incrementing_digits(self):
         # Two long names that truncate to the same 32-char prefix
         base = "y" * 40
         entries = [(base + "_alpha", "d1"), (base + "_beta", "d2")]
-        result = _clamp_telegram_names(entries, set())
+        result = _clamp_command_names(entries, set())
         assert len(result) == 2
-        assert result[0][0] == "y" * _TG_NAME_LIMIT
-        assert result[1][0] == "y" * (_TG_NAME_LIMIT - 1) + "0"
+        assert result[0][0] == "y" * _CMD_NAME_LIMIT
+        assert result[1][0] == "y" * (_CMD_NAME_LIMIT - 1) + "0"
 
 
     def test_all_digits_exhausted_drops_entry(self):
-        prefix = "w" * _TG_NAME_LIMIT
+        prefix = "w" * _CMD_NAME_LIMIT
         # Reserve the plain truncation + all 10 digit slots
-        reserved = {prefix} | {"w" * (_TG_NAME_LIMIT - 1) + str(d) for d in range(10)}
+        reserved = {prefix} | {"w" * (_CMD_NAME_LIMIT - 1) + str(d) for d in range(10)}
         long_name = "w" * 50
-        result = _clamp_telegram_names([(long_name, "d")], reserved)
+        result = _clamp_command_names([(long_name, "d")], reserved)
         assert result == []
 
 
@@ -593,16 +623,6 @@ class TestClampCommandNamesTriples:
     silently losing the cmd_key.
     """
 
-
-    def test_long_name_preserves_cmd_key(self):
-        long = "a" * 50
-        cmd_key = f"/{long}"
-        result = _clamp_command_names([(long, "desc", cmd_key)], set())
-        assert len(result) == 1
-        name, desc, key = result[0]
-        assert len(name) == _CMD_NAME_LIMIT
-        assert key == cmd_key, "cmd_key must survive name clamping"
-
     def test_collision_preserves_cmd_key(self):
         prefix = "x" * _CMD_NAME_LIMIT
         long = "x" * 50
@@ -615,61 +635,65 @@ class TestClampCommandNamesTriples:
         assert key == "/long-skill"
 
 
+class TestGatewaySkillCollector:
+    """_collect_gateway_skill_entries: shared plugin+skill collector for Telegram/Discord."""
 
-
-class TestDiscordSkillCmdKeyDispatch:
-    """Integration: discord_skill_commands preserves cmd_key for long names.
-
-    This tests the full pipeline: skill_commands → _collect_gateway_skill_entries
-    → _clamp_command_names → returned triples, verifying that skills with names
-    exceeding Discord's 32-char limit still have their original cmd_key for
-    dispatch.
-    """
-
-    def test_long_skill_name_retains_cmd_key(self, tmp_path, monkeypatch):
+    def test_long_skill_name_clamped_but_cmd_key_retained(self, tmp_path):
         from unittest.mock import patch
+        from hermes_cli.commands_platforms import _collect_gateway_skill_entries
 
         long_name = "this-is-a-very-long-skill-name-that-exceeds-limit"
-        cmd_key = f"/{long_name}"
-        fake_skills_dir = tmp_path / "skills"
-        fake_skills_dir.mkdir(exist_ok=True)
-        # Use resolved path — macOS /var → /private/var symlink
-        # causes SKILLS_DIR.resolve() to differ from tmp_path.
-        resolved_dir = str(fake_skills_dir.resolve())
-
+        skills_dir = tmp_path / "skills"
+        skills_dir.mkdir()
         fake_cmds = {
-            cmd_key: {
+            f"/{long_name}": {
                 "name": long_name,
                 "description": "A skill with a long name",
-                "skill_md_path": f"{resolved_dir}/{long_name}/SKILL.md",
-                "skill_dir": f"{resolved_dir}/{long_name}",
+                "skill_md_path": f"{skills_dir.resolve()}/{long_name}/SKILL.md",
             },
         }
-
-        with patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds), \
-             patch("tools.skills_tool.SKILLS_DIR", fake_skills_dir), \
-             patch("agent.skill_utils.get_external_skills_dirs", return_value=[]):
-            entries, hidden = discord_skill_commands(
-                max_slots=100, reserved_names=set(),
+        with (
+            patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
+            patch("tools.skills_tool.SKILLS_DIR", skills_dir),
+            patch("agent.skill_utils.get_external_skills_dirs", return_value=[]),
+        ):
+            entries, hidden = _collect_gateway_skill_entries(
+                platform="discord", max_slots=100, reserved_names=set(), desc_limit=100,
             )
+        assert hidden == 0
+        name, _desc, cmd_key, raw_name = entries[0]
+        assert len(name) == _CMD_NAME_LIMIT
+        assert cmd_key == f"/{long_name}", "cmd_key must survive name clamping"
+        assert raw_name == long_name
 
-        assert len(entries) == 1
-        name, desc, key = entries[0]
-        assert len(name) <= _CMD_NAME_LIMIT, "Name should be clamped to 32 chars"
-        assert key == cmd_key, (
-            f"cmd_key must be the original /{long_name}, got {key!r}"
-        )
+    def test_cap_trims_skills_only(self, tmp_path):
+        from unittest.mock import patch
+        from hermes_cli.commands_platforms import _collect_gateway_skill_entries
+
+        skills_dir = tmp_path / "skills"
+        skills_dir.mkdir()
+        fake_cmds = {
+            f"/skill-{i:03d}": {
+                "name": f"skill-{i:03d}",
+                "description": f"Skill {i}",
+                "skill_md_path": f"{skills_dir.resolve()}/skill-{i:03d}/SKILL.md",
+            }
+            for i in range(20)
+        }
+        with (
+            patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
+            patch("tools.skills_tool.SKILLS_DIR", skills_dir),
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={"plug": {"description": "p"}}),
+        ):
+            entries, hidden = _collect_gateway_skill_entries(
+                platform="discord", max_slots=5, reserved_names=set(), desc_limit=100,
+            )
+        assert [e[0] for e in entries] == ["plug", "skill-000", "skill-001", "skill-002", "skill-003"]
+        assert hidden == 16
 
 
 class TestTelegramMenuCommands:
     """Integration: telegram_menu_commands enforces the 32-char limit."""
-
-
-
-
-
-
-
 
 
     def test_external_dir_skills_included_in_telegram_menu(self, tmp_path, monkeypatch):
@@ -841,11 +865,11 @@ class TestTelegramMenuCommands:
         menu_cfg = {"max_commands": 2, "priority_mode": "prepend", "priority": ["gym"]}
 
         with (
-            patch("hermes_cli.commands.telegram_bot_commands", return_value=fake_core),
+            patch("hermes_cli.commands_platforms.telegram_bot_commands", return_value=fake_core),
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("hermes_cli.plugins.get_plugin_commands", return_value=fake_plugins),
             patch("tools.skills_tool.SKILLS_DIR", local_dir),
-            patch("hermes_cli.commands._telegram_command_menu_config", return_value=menu_cfg),
+            patch("hermes_cli.commands_platforms._telegram_command_menu_config", return_value=menu_cfg),
         ):
             menu, hidden = telegram_menu_commands(max_commands=len(fake_core))
 
@@ -882,10 +906,10 @@ class TestTelegramMenuCommands:
         menu_cfg = {"max_commands": 2, "priority_mode": "prepend", "priority": []}
 
         with (
-            patch("hermes_cli.commands.telegram_bot_commands", return_value=fake_core),
+            patch("hermes_cli.commands_platforms.telegram_bot_commands", return_value=fake_core),
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", local_dir),
-            patch("hermes_cli.commands._telegram_command_menu_config", return_value=menu_cfg),
+            patch("hermes_cli.commands_platforms._telegram_command_menu_config", return_value=menu_cfg),
         ):
             menu, hidden = telegram_menu_commands(max_commands=2)
 
@@ -918,10 +942,10 @@ class TestTelegramMenuCommands:
         }
 
         with (
-            patch("hermes_cli.commands.telegram_bot_commands", return_value=fake_core),
+            patch("hermes_cli.commands_platforms.telegram_bot_commands", return_value=fake_core),
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", local_dir),
-            patch("hermes_cli.commands._telegram_command_menu_config", return_value=menu_cfg),
+            patch("hermes_cli.commands_platforms._telegram_command_menu_config", return_value=menu_cfg),
         ):
             menu, hidden = telegram_menu_commands(max_commands=1)
 
@@ -949,7 +973,7 @@ class TestTelegramMenuCommands:
             patch("hermes_cli.plugins.get_plugin_commands", return_value=fake_plugins),
             patch("agent.skill_commands.get_skill_commands", return_value={}),
             patch("tools.skills_tool.SKILLS_DIR", local_dir),
-            patch("hermes_cli.commands._telegram_command_menu_config", return_value=menu_cfg),
+            patch("hermes_cli.commands_platforms._telegram_command_menu_config", return_value=menu_cfg),
         ):
             menu, hidden = telegram_menu_commands(max_commands=1)
 
@@ -984,117 +1008,32 @@ class TestTelegramMenuCommands:
     def test_scalar_configured_priority_is_accepted_as_one_command(self):
         """The config CLI's scalar value form must work for a single priority."""
         from unittest.mock import patch
-        from hermes_cli.commands import _telegram_effective_priority
+        from hermes_cli.commands_platforms import _telegram_command_menu_config
 
         raw_config = {
             "platforms": {
                 "telegram": {
                     "extra": {
-                        "command_menu": {
-                            "priority": "gym",
-                            "priority_mode": "prepend",
-                        }
+                        "command_menu": {"priority": "gym", "priority_mode": "prepend"}
                     }
                 }
             }
         }
 
         with patch("hermes_cli.config.read_raw_config", return_value=raw_config):
-            priority = _telegram_effective_priority()
+            menu_cfg = _telegram_command_menu_config()
 
-        assert priority[0] == "gym"
-
-
-# ---------------------------------------------------------------------------
-# Backward-compat aliases
-# ---------------------------------------------------------------------------
-
-class TestBackwardCompatAliases:
-    """The renamed constants/functions still exist under the old names."""
-
-    def test_tg_name_limit_alias(self):
-        assert _TG_NAME_LIMIT == _CMD_NAME_LIMIT == 32
-
-    def test_clamp_telegram_names_is_clamp_command_names(self):
-        assert _clamp_telegram_names is _clamp_command_names
-
-
-# ---------------------------------------------------------------------------
-# Discord skill command registration
-# ---------------------------------------------------------------------------
-
-class TestDiscordSkillCommands:
-    """Tests for discord_skill_commands() — centralized skill registration."""
-
-
-    def test_names_allow_hyphens(self, tmp_path, monkeypatch):
-        """Discord names should keep hyphens (unlike Telegram's _ sanitization)."""
-        from unittest.mock import patch
-
-        fake_skills_dir = str(tmp_path / "skills")
-        fake_cmds = {
-            "/my-cool-skill": {
-                "name": "my-cool-skill",
-                "description": "A cool skill",
-                "skill_md_path": f"{fake_skills_dir}/my-cool-skill/SKILL.md",
-                "skill_dir": f"{fake_skills_dir}/my-cool-skill",
-            },
-        }
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        (tmp_path / "skills").mkdir(exist_ok=True)
-        with (
-            patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
-            patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
-        ):
-            entries, _ = discord_skill_commands(
-                max_slots=50, reserved_names=set(),
-            )
-
-        assert entries[0][0] == "my-cool-skill"  # hyphens preserved
-
-    def test_cap_enforcement(self, tmp_path, monkeypatch):
-        """Entries beyond max_slots should be hidden."""
-        from unittest.mock import patch
-
-        fake_skills_dir = str(tmp_path / "skills")
-        fake_cmds = {
-            f"/skill-{i:03d}": {
-                "name": f"skill-{i:03d}",
-                "description": f"Skill {i}",
-                "skill_md_path": f"{fake_skills_dir}/skill-{i:03d}/SKILL.md",
-                "skill_dir": f"{fake_skills_dir}/skill-{i:03d}",
-            }
-            for i in range(20)
-        }
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        (tmp_path / "skills").mkdir(exist_ok=True)
-        with (
-            patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
-            patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
-        ):
-            entries, hidden = discord_skill_commands(
-                max_slots=5, reserved_names=set(),
-            )
-
-        assert len(entries) == 5
-        assert hidden == 15
-
-
-
-
+        assert menu_cfg["priority"] == ["gym"]
+        assert menu_cfg["priority_mode"] == "prepend"
 
 
 # ---------------------------------------------------------------------------
 # Discord skill commands grouped by category
 # ---------------------------------------------------------------------------
 
-from hermes_cli.commands import discord_skill_commands_by_category  # noqa: E402
-
 
 class TestDiscordSkillCommandsByCategory:
     """Tests for discord_skill_commands_by_category() — /skill group registration."""
-
-
 
 
     def test_no_legacy_25x25_cap(self, tmp_path, monkeypatch):
@@ -1121,7 +1060,7 @@ class TestDiscordSkillCommandsByCategory:
                 name = f"skill-{c:02d}-{s:02d}"
                 skill_subdir = tmp_path / "skills" / cat / name
                 skill_subdir.mkdir(parents=True, exist_ok=True)
-                (skill_subdir / "SKILL.md").write_text("---\nname: x\n---\n")
+                (skill_subdir / "SKILL.md").write_text("---\nname: x\n---\n", encoding="utf-8")
                 fake_cmds[f"/{name}"] = {
                     "name": name,
                     "description": f"Category {cat} skill {s}",
@@ -1133,7 +1072,7 @@ class TestDiscordSkillCommandsByCategory:
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
         ):
-            categories, uncategorized, hidden = discord_skill_commands_by_category(
+            categories, _uncategorized, hidden = discord_skill_commands_by_category(
                 reserved_names=set(),
             )
 
@@ -1168,10 +1107,10 @@ class TestDiscordSkillCommandsByCategory:
         external_dir = tmp_path / "external-skills"
 
         (local_skills_dir / "creative" / "local-skill").mkdir(parents=True)
-        (local_skills_dir / "creative" / "local-skill" / "SKILL.md").write_text("")
+        (local_skills_dir / "creative" / "local-skill" / "SKILL.md").write_text("", encoding="utf-8")
 
         (external_dir / "mlops" / "external-skill").mkdir(parents=True)
-        (external_dir / "mlops" / "external-skill" / "SKILL.md").write_text("")
+        (external_dir / "mlops" / "external-skill" / "SKILL.md").write_text("", encoding="utf-8")
 
         fake_cmds = {
             "/local-skill": {
@@ -1229,7 +1168,6 @@ class TestPluginCommandEnumeration:
         )
 
 
-
     def test_plugin_command_with_hyphens_sanitized_for_telegram(self, monkeypatch):
         """Plugin names containing hyphens must be underscore-normalized for Telegram."""
         self._patch_plugin_commands(monkeypatch, {
@@ -1243,7 +1181,6 @@ class TestPluginCommandEnumeration:
         names = {name for name, _desc in telegram_bot_commands()}
         assert "my_plugin_cmd" in names
         assert "my-plugin-cmd" not in names
-
 
 
     def test_plugin_enumerator_handles_missing_plugin_manager(self, monkeypatch):

@@ -1,0 +1,16 @@
+name: spec-driven-data-analysis
+repo: https://github.com/bmtrnavsky/spec-driven-data-analysis
+sha: e8c79023a0d271be6fd623f004460ea092dde8ae
+description: "A data analyst that shows its work: lock the question and method before the data, then prove every number can be re-run. Disclosure — runs your analysis scripts on your computer and makes git commits in the analysis repository without running its commit hooks. The optional `dda review run` sends the question, method, metric definitions, logs, data profile and draft reports, including any figures in them, to OpenAI or the address you set in `~/.hermes/dda/goldfish.yaml`, using the key stored in plain text in that file. The guard hooks only work if you add them to your Hermes config yourself; for gateway and scheduled use the plugin suggests `hooks_auto_accept`, which accepts all shell hooks without asking."
+maintainer: bmtrnavsky
+tier: community
+category: general
+version: "0.9.10"
+docs_url: https://github.com/bmtrnavsky/spec-driven-data-analysis#readme
+image: https://raw.githubusercontent.com/bmtrnavsky/spec-driven-data-analysis/e8c79023a0d271be6fd623f004460ea092dde8ae/docs/social-preview.png
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

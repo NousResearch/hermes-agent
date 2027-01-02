@@ -45,6 +45,7 @@ from cron.jobs_normalize import (
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, oneshot_retry, store_health
+from pm import filesystem as pm_filesystem
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -348,6 +349,78 @@ def _jobs_lock():
             _jobs_lock_state.load_stamp = None
 
 
+def _fire_lock_path(cron_dir: Path, job_id: str) -> Path:
+    lock_key = f"{cron_dir.resolve()}::{job_id}"
+    return cron_dir / f".fire-{uuid.uuid5(uuid.NAMESPACE_URL, lock_key).hex}.lock"
+
+
+def _names_locked_file(lock_fd, lock_path: Path) -> bool:
+    """Whether *lock_path* still is the file *lock_fd* locked: a waiter may have opened it just before
+    :func:`sweep_orphaned_fire_locks` deleted it, and the next opener would create and lock a second one.
+    Windows cannot delete a file somebody has open."""
+    if os.name == "nt":
+        return True
+    try:
+        return os.path.samestat(os.fstat(lock_fd.fileno()), os.stat(lock_path))
+    except OSError:
+        return False
+
+
+def _open_fire_lock(lock_path: Path, job_id: str):
+    """The locked fence file, or None (logged) when it cannot be locked in time."""
+    deadline = time.monotonic() + _JOBS_LOCK_TIMEOUT_SECONDS
+    lock_fd = None
+    try:
+        while True:
+            lock_fd = open(lock_path, "a+", encoding="utf-8")
+            lock_fd.seek(0)
+            result = _acquire_flock(lock_fd, max(0.0, deadline - time.monotonic()))
+            if result and _names_locked_file(lock_fd, lock_path):
+                return lock_fd
+            lock_fd.close()
+            if result is None:  # pragma: no cover - supported platforms provide one backend
+                logger.error("No cross-process lock backend for cron fire fence")
+                return None
+            if not result or time.monotonic() >= deadline:
+                logger.error("Timed out waiting for fire fence %s; failing closed", lock_path)
+                return None
+    except OSError as exc:
+        logger.error("Cron fire fence unavailable for %s: %s", job_id, exc)
+        if lock_fd is not None:
+            lock_fd.close()
+        return None
+
+
+def _delete_idle_fire_lock(lock_path: Path) -> bool:
+    """Delete a fence file nobody holds. It is deleted while locked, so a run never loses the file it holds. On
+    Windows it has to be closed first; anyone who opens it in between makes the delete fail."""
+    try:
+        with open(lock_path, "r+", encoding="utf-8") as lock_fd:
+            if not pm_filesystem.lock_fd(lock_fd.fileno(), wait=False) or not _names_locked_file(lock_fd, lock_path):
+                return False
+            if os.name != "nt":
+                lock_path.unlink()
+                return True
+        lock_path.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def sweep_orphaned_fire_locks() -> int:
+    """Delete the fence files of jobs that no longer exist (#179580) and return how many. One a run still
+    holds is left for the next sweep; an unreadable jobs file deletes nothing."""
+    with _jobs_lock():
+        jobs = _peek_jobs_unlocked()
+        if jobs is None:
+            return 0
+        cron_dir = _current_cron_store().cron_dir
+        # ``create_paused_draft`` fences on a key that is not a job.
+        ids = ["paused-drafts", *(str(job["id"]) for job in jobs if isinstance(job, dict) and job.get("id"))]
+        keep = {_fire_lock_path(cron_dir, job_id).name for job_id in ids}
+        return sum(_delete_idle_fire_lock(path) for path in cron_dir.glob(".fire-*.lock") if path.name not in keep)
+
+
 @contextlib.contextmanager
 def _fire_job_lock(job_id: str):
     """Serialize one job's owner mutations and external side effects. Unlike the global jobs lock
@@ -373,31 +446,15 @@ def _fire_job_lock(job_id: str):
 
     try:
         ensure_dirs()
-        lock_path = cron_dir / f".fire-{uuid.uuid5(uuid.NAMESPACE_URL, lock_key).hex}.lock"
-        lock_fd = None
-        acquired = False
-        try:
-            lock_fd = open(lock_path, "a+", encoding="utf-8")
-            lock_fd.seek(0)
-            result = _acquire_flock(lock_fd, _JOBS_LOCK_TIMEOUT_SECONDS)
-            if result is None:  # pragma: no cover - supported platforms provide one backend
-                logger.error("No cross-process lock backend for cron fire fence")
-            elif not result:
-                logger.error("Timed out waiting for fire fence %s; failing closed", lock_path)
-            acquired = bool(result)
-        except OSError as exc:
-            logger.error("Cron fire fence unavailable for %s: %s", job_id, exc)
-
+        lock_fd = _open_fire_lock(_fire_lock_path(cron_dir, job_id), job_id)
+        acquired = lock_fd is not None
         held_locks[lock_key] = acquired
         try:
             yield acquired
         finally:
             held_locks.pop(lock_key, None)
             if lock_fd is not None:
-                if acquired:
-                    _release_flock(lock_fd)
-                else:
-                    lock_fd.close()
+                _release_flock(lock_fd)
     finally:
         local_lock.release()
 
@@ -1650,6 +1707,8 @@ def save_jobs(
             from cron.job_definition import retire_paused_drafts
             retire_paused_drafts(_peek_jobs_unlocked(), removed_ids)
         _save_jobs_unlocked(jobs, removed_ids=removed_ids, replace=replace)
+        if removed_ids:
+            sweep_orphaned_fire_locks()  # also collects the fence of a job removed during its own run
 
 
 _MISSING = object()

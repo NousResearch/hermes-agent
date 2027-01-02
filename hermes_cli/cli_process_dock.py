@@ -8,6 +8,7 @@ when its completion notification lands.
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from agent.i18n import t
 
@@ -52,7 +53,7 @@ def process_rows(now: float | None = None) -> list:
     process_registry = _registry()  # the gateway session's processes (rewired CLI)
 
     now = time.time() if now is None else now
-    rows = []
+    rows: list[dict[str, Any]] = []
     for entry in process_registry.list_sessions():
         proc = process_registry.get(entry["session_id"])
         if proc is None:
@@ -72,6 +73,7 @@ def process_rows(now: float | None = None) -> list:
             "elapsed": max(0, int(end - proc.started_at)),
             "since_exit": max(0, int(now - exited_at)) if exited_at else 0,
             "detail": _last_output_line(proc.output_buffer),
+            "ports": entry.get("ports") or [],
         })
     rows.sort(key=lambda r: (r["status"] != "running", -int(r["elapsed"]) if r["status"] == "running" else int(r["since_exit"])))
     return rows
@@ -87,13 +89,14 @@ def process_activity(row: dict) -> str:
     """The trailing ``· …`` part of a dock line: elapsed + latest output while running, the exit
     verdict + age once finished."""
     if row["status"] == "running":
+        ports = "".join(f":{port} · " for port in row.get("ports") or ())
         if row["detail"]:
             state = t("cli.dock.last_output", detail=row["detail"])
         elif row["elapsed"] < STARTING_GRACE_SECONDS:
             state = t("cli.dock.starting")
         else:
             state = t("cli.dock.running")
-        return f"{row['elapsed']}s · {state}"
+        return f"{row['elapsed']}s · {ports}{state}"
     verdict = _VERDICT_KEYS[row["status"]]
     verdict = t(verdict, code=row["exit_code"])
     return t("cli.dock.verdict_ago", verdict=verdict, seconds=row["since_exit"])

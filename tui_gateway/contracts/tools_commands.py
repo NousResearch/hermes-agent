@@ -114,6 +114,7 @@ class ProcessEntry(_Open):
     started_epoch: float | None = None
     completion_reason: str | None = None
     detached: bool | None = None
+    ports: list[int] | None = None
 
 
 class ProcessListResult(Result):

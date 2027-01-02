@@ -19,6 +19,7 @@ export interface ProcessEntry {
   exited_at?: number | null
   completion_reason?: string | null
   output_preview?: string
+  ports?: number[] | null
   output_tail?: string | null
 }
 
@@ -28,6 +29,8 @@ export interface ProcessRow {
   detail: string
   elapsedSeconds: number
   id: string
+  /** TCP ports the running process tree listens on (`:5173`), so the dev server's URL is on the row. */
+  ports: number[]
   /** Seconds since exit; 0 while running. */
   sinceExitSeconds: number
   status: 'done' | 'failed' | 'killed' | 'lost' | 'running'
@@ -77,11 +80,11 @@ const lastOutputLine = (preview: null | string | undefined): string => {
 
 export const processVerdict = (row: ProcessRow, exitCode: number | null | undefined): string => {
   if (row.status === 'running') {
-    if (row.detail) {
-      return `last: ${row.detail}`
-    }
+    const ports = row.ports.map(port => `:${port}`).join(' ')
+    const quiet = row.elapsedSeconds < PROCESS_STARTING_GRACE_SECONDS ? 'starting' : 'running'
+    const activity = row.detail ? `last: ${row.detail}` : quiet
 
-    return row.elapsedSeconds < PROCESS_STARTING_GRACE_SECONDS ? 'starting' : 'running'
+    return ports ? `${ports} · ${activity}` : activity
   }
 
   const verdict = row.status === 'killed' || row.status === 'lost' ? row.status : `exit ${exitCode ?? '?'}`
@@ -119,6 +122,7 @@ export const buildProcessRows = (processes: readonly ProcessEntry[], nowMs: numb
       detail: lastOutputLine(entry.output_tail ?? entry.output_preview),
       elapsedSeconds: elapsedSeconds(entry, nowS, exitedAt, sinceExitSeconds),
       id: entry.session_id,
+      ports: status === 'running' ? (entry.ports ?? []) : [],
       sinceExitSeconds,
       status
     }

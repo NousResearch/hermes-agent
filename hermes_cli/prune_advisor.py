@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from persistence import STORE_FAILURES
+from session_retention import parse_retention_days
 
 logger = logging.getLogger(__name__)
 
@@ -110,13 +111,8 @@ def _effective_sessions(home: Optional[Path]) -> Optional[dict]:
     return sessions if isinstance(sessions, dict) else {}
 
 
-def _retention_days(sessions: dict) -> int:
-    """Same coercion maintenance applies (``int(...)``); an unusable value reads as the default."""
-    try:
-        days = int(sessions.get("retention_days", 90))
-    except (TypeError, ValueError):
-        return 90
-    return days if days >= 0 else 90
+def _retention_days(sessions: dict) -> Optional[int]:
+    return parse_retention_days(sessions.get("retention_days", 90))
 
 
 def undecided(home: Optional[Path] = None) -> bool:
@@ -165,6 +161,8 @@ def advise(home: Optional[Path] = None) -> Optional[Advice]:
     # profile without entering its scope. Only an explicit key differs from the defaults here.
     sessions = _effective_sessions(home) or {}
     retention = _retention_days(sessions)
+    if retention is None:
+        return None
     prunable = total = prunable_bytes = total_bytes = 0
     estimate_ok = True
     try:
@@ -238,6 +236,8 @@ def cached_advice(home: Optional[Path] = None) -> tuple[Optional[Advice], bool]:
         return None, False
     sessions = _effective_sessions(home) or {}
     retention = _retention_days(sessions)
+    if retention is None:
+        return None, False
     stored = _read_estimate(home)
     est = stored.get("advice")
     try:
@@ -358,21 +358,24 @@ def run_command(args: str, home: Optional[Path] = None) -> str:
     state = "on" if sessions.get("auto_prune") else "off"
     if arg in {"on", "off", "enable", "disable", "yes", "no", "later", "snooze"} and managed():
         return f"Auto-prune is {state}, set by your administrator; it cannot be changed here."
-    if arg in {"on", "enable", "yes"}:
-        return ("Auto-prune is on: ended sessions inactive past retention_days are deleted once a day."
-                if decide(True, home) else _SAVE_FAILED)
     if arg in {"off", "disable", "no"}:
         return ("Auto-prune is off and you will not be asked again. `hermes sessions prune` still works any time."
                 if decide(False, home) else _SAVE_FAILED)
     if arg in {"later", "snooze"}:
         snooze(home)
         return "OK, I'll ask again in a week if the disk is still low."
+    retention = _retention_days(sessions)
+    if retention is None:
+        return "Auto-prune skipped. Set sessions.retention_days to a whole number of days >= 0."
+    if arg in {"on", "enable", "yes"}:
+        return ("Auto-prune is on: ended sessions inactive past retention_days are deleted once a day."
+                if decide(True, home) else _SAVE_FAILED)
     chosen = ("set by your administrator" if managed() else
               "default" if "auto_prune" not in sessions else "your setting")
     snap = disk_snapshot(home)
     disk = (f" state.db {_gb(snap.db_bytes)}; {_gb(snap.free_bytes)} free of {_gb(snap.total_bytes)}"
             f"{' (low)' if snap.low else ''}.") if snap else ""
-    return (f"Auto-prune is {state} ({chosen}), retention {_retention_days(sessions)} days.{disk} "
+    return (f"Auto-prune is {state} ({chosen}), retention {retention} days.{disk} "
             "Usage: /autoprune on | off | later")
 
 

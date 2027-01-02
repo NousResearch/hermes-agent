@@ -1,7 +1,7 @@
 """Single resolver for every media source (data:/http(s)/file/local/container) -> bytes + mime.
 
 Everything funnels through :func:`resolve_image_source` so size and magic-byte checks run
-exactly once. Images are the default; video callers opt in via ``permitted=("video",)``.
+exactly once. Images are the default; audio/video callers opt in via ``permitted``.
 Security (GHSA-gpxw-6wxv-w3qq): under a non-local backend vision is confined like the file
 tools — host-read only inside a media cache (bind-mounted into the sandbox), anything else is
 exec-read *inside the sandbox*, so ``vision_analyze('/etc/passwd')`` never reads the host. In a
@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+from speech.audio_container import sniff_container
 
 # Raw-bytes INGEST budget for sandbox and data: sources (50 MiB). The sandbox exec-read returns
 # the file as base64 on stdout, so captured text + decoded bytes + copies peak near 4x the file
@@ -373,6 +375,11 @@ def _finalize(
         if audio_mime is not None:
             return ResolvedImage(data=data, mime=audio_mime, origin=origin)
         if "video" not in permitted:
+            container = sniff_container(data)
+            if container is not None:
+                mime = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "mp4": "audio/mp4"}.get(
+                    container, f"audio/{container}")
+                return ResolvedImage(data=data, mime=mime, origin=origin)
             raise NotAnImage("source is not a recognized audio file (mp3, wav, ogg, flac or m4a expected)",
                              src=src, origin=origin)
     if "video" in permitted:

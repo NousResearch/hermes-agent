@@ -110,7 +110,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     return None, monitor_context, prerun_script
 
 
-_MONITOR_FIELDS = ("monitor_script", "monitor_url", "interpreter", "workdir")
+_MONITOR_FIELDS = ("monitor_script", "monitor_url", "monitor_tool", "interpreter", "workdir")
 _SCRIPT_FIELDS = ("script", "interpreter", "workdir")
 
 

@@ -36,6 +36,7 @@ from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECOND
 from cron.env_settings import cron_env_setting
 from cron.output_retention import prune_job_output
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
+from cron.monitor_tool import normalize_monitor_tool
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
@@ -1731,6 +1732,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "script": _normalize_job_optional_text,
     "monitor_script": _normalize_job_optional_text,
     "monitor_url": _normalize_job_optional_text,
+    "monitor_tool": normalize_monitor_tool,
     "enabled_toolsets": _normalize_enabled_toolsets,
     "workdir": _normalize_workdir,
     "no_agent": bool,
@@ -1749,6 +1751,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "workdir": lambda v: None if v in {None, "", False} else _normalize_workdir(v),
     "monitor_script": _normalize_job_optional_text,
     "monitor_url": _normalize_job_optional_text,
+    "monitor_tool": normalize_monitor_tool,
     "interpreter": _normalize_job_optional_text,
     "reasoning_effort": _normalize_reasoning_effort,
     # ``0`` is a real grace value (never catch up), so this normalizer must never use an
@@ -1803,6 +1806,7 @@ def create_job(
     attach_to_session: Optional[bool] = None,
     monitor_script: Optional[str] = None,
     monitor_url: Optional[str] = None,
+    monitor_tool: Optional[str | dict[str, Any]] = None,
     reasoning_effort: Optional[str] = None,
     failure_deliver: Optional[str] = None,
     catch_up: Optional[bool] = None,
@@ -1823,9 +1827,11 @@ def create_job(
     deliver defaults to "origin" when ``origin`` is given, else "local"; repeat None = forever.
     script: stdout is injected as prompt context, or with ``no_agent=True`` IS the job (stdout
     delivered verbatim, requires ``script``). context_from: job id(s) whose latest output is
-    injected. workdir: absolute cwd for tools/scripts. monitor_script/monitor_url: cheap monitor
-    source run FIRST each tick; unchanged output suppresses the agent run (mutually exclusive,
-    incompatible with ``no_agent``). reasoning_effort: per-job pin; capability NOT validated.
+    injected. workdir: absolute cwd for tools/scripts. monitor_script/monitor_url/monitor_tool: cheap
+    monitor source run FIRST each tick; unchanged output suppresses the agent run (mutually
+    exclusive, incompatible with ``no_agent``). monitor_tool = one registered tool + fixed args
+    (``"tool:<name> {json}"`` or ``{"name", "args"}``), dispatched without an LLM.
+    reasoning_effort: per-job pin; capability NOT validated.
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
@@ -1849,7 +1855,8 @@ def create_job(
     normalized_attach = attach_to_session if isinstance(attach_to_session, bool) else None
     normalized_reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
 
-    _validate_job_mode_invariants(f["monitor_script"], f["monitor_url"], f["no_agent"], f["script"])
+    _validate_job_mode_invariants(f["monitor_script"], f["monitor_url"], f["no_agent"], f["script"],
+                                  f["monitor_tool"])
     validate_schedule_knobs(parsed_schedule, f["timezone"], f["grace_minutes"])
     prompt_text = _coerce_job_text(prompt).strip()
     if not prompt_text and not f["script"] and not normalized_skills:
@@ -1882,6 +1889,7 @@ def create_job(
         "no_agent": f["no_agent"],
         "monitor_script": f["monitor_script"],
         "monitor_url": f["monitor_url"],
+        "monitor_tool": f["monitor_tool"],
         "monitor_state": None,
         "context_from": f["context_from"],
         "schedule": parsed_schedule,
@@ -2117,10 +2125,10 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
-    if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
+    if {"monitor_script", "monitor_url", "monitor_tool", "no_agent", "script"}.intersection(updates):
         _validate_job_mode_invariants(
-            updated.get("monitor_script") or None, updated.get("monitor_url") or None,
-            bool(updated.get("no_agent")), _normalize_job_optional_text(updated.get("script")))
+            updated.get("monitor_script") or None, updated.get("monitor_url") or None, bool(updated.get("no_agent")),
+            _normalize_job_optional_text(updated.get("script")), updated.get("monitor_tool") or None)
     if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
         raise ValueError(EMPTY_PAYLOAD_ERROR)
     if {"timezone", "grace_minutes"}.intersection(updates):

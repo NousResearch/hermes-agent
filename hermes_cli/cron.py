@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from hermes_cli.colors import Colors, color
+from cron.monitor_tool import monitor_tool_display
 
 
 def _normalize_skills(single_skill=None, skills: Optional[Iterable[str]] = None) -> Optional[list[str]]:
@@ -256,7 +257,8 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     # would otherwise reach `", ".join(None)` and crash the whole listing (#32896).
     deliver = job.get("deliver") or ["local"]
     skills = job.get("skills") or ([job["skill"]] if job.get("skill") else [])
-    monitor_source = job.get("monitor_script") or job.get("monitor_url")
+    monitor_source = (job.get("monitor_script") or job.get("monitor_url")
+                      or monitor_tool_display(job.get("monitor_tool")))
     mon_state = job.get("monitor_state") or {}
     latest_execution = job.get("latest_execution") or {}
     optional = [
@@ -856,7 +858,8 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("repeat", "repeat"), ("script", "script"), ("workdir", "workdir"),
                    ("model", "model"), ("provider", "model_provider"), ("pinned", "pinned"),
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
-                   ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
+                   ("monitor_tool", "monitor_tool"), ("continuity", "continuity"),
+                   ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
                    ("catch_up", "catch_up"), ("wrap_response", "wrap_response"))
@@ -871,6 +874,7 @@ _JOB_DETAIL_LINES = (
     ("script", "  Script: {}"),
     ("monitor_script", "  Monitor: {} (agent runs only on output change)"),
     ("monitor_url", "  Monitor: {} (agent runs only on output change)"),
+    ("monitor_tool", "  Monitor: {} (agent runs only on output change)"),
     ("no_agent", "  Mode: no-agent (script stdout delivered directly)"),
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
@@ -882,7 +886,8 @@ def _print_job_details(job_data: dict[str, Any]) -> None:
     """Print the optional Script/Monitor/Mode/Continuity/Workdir lines of a job record."""
     for key, template in _JOB_DETAIL_LINES:
         if job_data.get(key):
-            print(template.format(job_data[key]))
+            value = monitor_tool_display(job_data[key]) if key == "monitor_tool" else job_data[key]
+            print(template.format(value))
 
 
 def cron_create(args):

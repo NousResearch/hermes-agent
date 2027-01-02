@@ -241,6 +241,7 @@ _SOURCE_FAILURE_PREFIXES = (
     "monitor_url blocked:",
     "monitor_url redirect without a location header",
     "monitor_url exceeded ",
+    "monitor_tool '",
     "monitor job has neither",
 )
 # Path diagnostics carry no captured output, but their value is whatever the operator typed into

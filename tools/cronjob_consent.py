@@ -34,6 +34,7 @@ from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.missed_runs import job_catches_up
+from cron.monitor_tool import monitor_tool_display
 from cron.routine_offer import offering
 from cron.suggestions import suggestion_policy
 from hermes_cli.config import load_config_readonly
@@ -236,6 +237,7 @@ def approval_task(job: dict[str, Any]) -> str:
         task = f"{task} (after running {_script_shown(job)})" if job.get("script") else task
     extras = [f"checks {_script_shown(job, 'monitor_script')} first each run"] if job.get("monitor_script") else []
     extras += [f"checks URL {job['monitor_url']} first each run"] if job.get("monitor_url") else []
+    extras += [f"calls {monitor_tool_display(job['monitor_tool'])} first each run"] if job.get("monitor_tool") else []
     extras += [text for text in (
         job.get("workdir") and f"runs in {job['workdir']}",
         job.get("context_from") and f"reads output of {', '.join(job['context_from'])}",
@@ -655,7 +657,7 @@ EDIT_CARD_FIELDS = (
      else str(j["attach_to_session"])),
     # The code itself, as the create card shows it: an edit adding check.py must not show only its name.
     ("monitor", "monitor", lambda j: _script_shown(j, "monitor_script") if j.get("monitor_script")
-     else j.get("monitor_url") or ""),
+     else j.get("monitor_url") or monitor_tool_display(j.get("monitor_tool"))),
     ("script", "script", lambda j: _script_shown(j) if j.get("script") else ""),
     # Exact names, not _toolsets_shown's words: a change between two read-only sets must still ask.
     ("enabled_toolsets", "tools", lambda j: "" if j.get("enabled_toolsets") is None
@@ -672,7 +674,8 @@ _EXACT_FIELDS = {"jitter_seconds": lambda j: int(j.get("jitter_seconds") or 0)}
 
 
 _FINGERPRINT_BY_PATH = {"script": lambda j: j.get("script") or "",
-                        "monitor": lambda j: (j.get("monitor_script") or "", j.get("monitor_url") or "")}
+                        "monitor": lambda j: (j.get("monitor_script") or "", j.get("monitor_url") or "",
+                                               monitor_tool_display(j.get("monitor_tool")))}
 
 
 def _edit_changed(key: str, show, job: dict[str, Any], after: dict[str, Any]) -> bool:

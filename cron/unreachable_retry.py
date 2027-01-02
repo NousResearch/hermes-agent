@@ -127,12 +127,12 @@ def flag_transient_retry_failure(
 
     * a pre-run ``script`` already ran and may have consumed its trigger (a deleted
       readiness file): the re-run sees ``wakeAgent: false`` and records an empty success;
-    * a ``monitor_script``/``monitor_url`` source stored the changed output's hash before
+    * a ``monitor_script``/``monitor_url``/``monitor_tool`` source stored the changed output's hash before
       the agent ran (``cron/monitor.py``): the re-run sees no change and stays silent;
     * a manual run-now (``extra_fire``) or a run scoped by a one-fire ``manual_run_prompt``:
       completion consumes that prompt and keeps the pending slot, so a re-run would move
       the slot and run the base prompt instead."""
-    if (job.get("script") or job.get("monitor_script") or job.get("monitor_url")
+    if (job.get("script") or job.get("monitor_script") or job.get("monitor_url") or job.get("monitor_tool")
             or job.get("manual_run_prompt") or extra_fire.is_extra(job)):
         return None
     if is_model_unreachable_failure(exc, agent):

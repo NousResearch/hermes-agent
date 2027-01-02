@@ -82,6 +82,19 @@ class TestCleanupFailedWorktreeAdd:
         )
         assert result.returncode == 0, f"retry failed: {result.stderr}"
 
+    @pytest.mark.parametrize("lost", ["folder", ".git file"])
+    def test_the_name_is_free_again_after_half_an_add(self, repo, lost):
+        from hermes_cli.worktree_ops import _cleanup_failed_worktree_add
+
+        wt = self._simulate_timed_out_add(repo)
+        (wt / ".git").unlink()
+        if lost == "folder":
+            wt.rmdir()
+        _cleanup_failed_worktree_add(str(repo), wt, "hermes/hermes-dead00")
+
+        result = _git(repo, "worktree", "add", str(wt), "-b", "hermes/hermes-dead00", check=False)
+        assert result.returncode == 0, result.stderr
+
     def test_noop_when_nothing_exists(self, repo):
         """Fail-soft on an error path where git never created anything."""
         from hermes_cli.worktree_ops import _cleanup_failed_worktree_add

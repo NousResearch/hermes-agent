@@ -5,6 +5,7 @@ Verifies worktree creation, cleanup, .worktreeinclude handling,
 """
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -195,6 +196,22 @@ class TestWorktreeIgnoreRule:
         ).splitlines()
         assert exclude_lines.count(".worktrees/") == 1
 
+    @pytest.mark.skipif(os.name == "nt", reason="shell scripts")
+    def test_a_git_that_does_not_know_path_format_leaves_no_junk_folder(self, git_repo, tmp_path, monkeypatch):
+        """Git before 2.31 prints an option it does not know back as a line of the answer."""
+        real, shim = shutil.which("git"), tmp_path / "oldgit" / "git"
+        shim.parent.mkdir()
+        shim.write_text("#!/bin/sh\nfor a; do case $a in --path-format=*) echo \"$a\"; shift; exec "
+                        f"'{real}' rev-parse --git-common-dir;; esac; done\nexec '{real}' \"$@\"\n", encoding="utf-8")
+        shim.chmod(0o755)
+        monkeypatch.setenv("PATH", str(shim.parent), prepend=os.pathsep)
+        monkeypatch.chdir(tmp_path)
+        before = sorted(os.listdir(tmp_path))
+
+        worktree_ops.ensure_worktrees_excluded(str(git_repo))
+
+        assert sorted(os.listdir(tmp_path)) == before
+        assert ".worktrees/" in (git_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8-sig").splitlines()
 
 
 class TestWorktreeLockReaping:

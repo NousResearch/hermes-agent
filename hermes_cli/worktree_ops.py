@@ -131,17 +131,21 @@ def _cleanup_failed_worktree_add(repo_root: str, wt_path: Path, branch_name: str
 
     ``worktree add`` is not transactional: killed mid-checkout it leaves the partial dir, a
     LOCKED admin entry naming the *live* pid (immune to the pruner's dead-pid unlock) and
-    sometimes the branch, so any retry of the same name fails.
+    sometimes the branch, so any retry of the same name fails. Never ``worktree prune`` here: it also
+    drops the index of every other worktree whose folder is away (an unmounted drive, a moved folder).
     """
+    def worktree(*args: str) -> None:
+        _git_quiet(["worktree", *args, str(wt_path)], repo_root, timeout=15,
+                   stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+
     try:
         # Unlock first: `worktree remove --force` refuses a locked tree.
-        _git_quiet(["worktree", "unlock", str(wt_path)], repo_root, timeout=15)
-        _git_quiet(["worktree", "remove", "--force", str(wt_path)], repo_root, timeout=15)
+        worktree("unlock")
+        worktree("remove", "--force")
         if wt_path.exists():
+            # A folder without its `.git` file is refused; once it is gone its admin entry can be removed.
             shutil.rmtree(wt_path, ignore_errors=True)
-        # `remove` needs the dir; `prune` drops the admin entry when it is already gone.
-        _git_quiet(["worktree", "prune"], repo_root, timeout=15,
-                   stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+            worktree("remove", "--force")
         # A ref update runs the repository's reference-transaction hooks (core.hooksPath, hook.*).
         git, env = workspace_git(repo_root) or (None, None)
         if env is not None:
@@ -308,21 +312,22 @@ def ensure_worktrees_excluded(repo_root: str, git_out=None) -> None:
     removes a pre-existing ``.gitignore`` entry: that would be the same tracked-file write in
     the other direction.
 
-    *git_out* is the caller's own git runner (``args, cwd -> stripped stdout | None``) so a
-    hardened invocation stays hardened; defaults to this module's :func:`_git_out`.
+    *git_out* is the caller's own hardened git runner (``args, cwd -> stripped stdout | None``). The
+    default is hardened too: ``check-ignore`` reads the index, which runs the repo's ``core.fsmonitor``.
     Fail-soft — an exclude we could not write is never worth failing worktree creation over.
     """
-    runner = git_out or _git_out
+    runner = git_out or (lambda args, cwd: _git_out(args, cwd, stdin=subprocess.DEVNULL, env=noninteractive_git_env()))
     try:
-        # Authoritative: covers .gitignore, an existing info/exclude, and core.excludesFile.
+        # Covers .gitignore and an existing info/exclude, not a personal core.excludesFile.
         # A non-zero exit (not ignored, or git failed) falls through to writing our own
         # exclude, which is harmless if redundant.
         if runner(["check-ignore", "-q", ".worktrees/"], repo_root) is not None:
             return
-        common_dir = runner(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo_root)
+        # Not --path-format: git before 2.31 echoes it. A relative answer is relative to repo_root.
+        common_dir = runner(["rev-parse", "--git-common-dir"], repo_root)
         if not common_dir:
             return
-        exclude = Path(common_dir) / "info" / "exclude"
+        exclude = Path(repo_root) / common_dir / "info" / "exclude"
         # utf-8-sig: a Notepad BOM would glue to the first line and defeat the membership check.
         existing = exclude.read_text(encoding="utf-8-sig", errors="replace") if exclude.exists() else ""
         if ".worktrees/" in existing.splitlines():

@@ -90,6 +90,7 @@ def test_fake_services_cover_the_new_members():
     with pytest.raises(ValueError):
         bound.curated_memory("soul")  # type: ignore[arg-type]
     assert bound.legacy_data_dir != bound.data_dir and not bound.legacy_data_dir.exists()
+    assert bound.shared_data_dir not in (bound.data_dir, bound.legacy_data_dir) and not bound.shared_data_dir.exists()
     assert bound.policy.protected_paths() == ("/a", "/b")
     assert bound.policy.connected_platforms() == ("discord", "telegram")
     assert bound.redaction.redact_value({"k": ("hunter2", 1)}) == {"k": ["[REDACTED]", 1]}
@@ -104,7 +105,8 @@ def test_fake_services_cover_the_new_members():
         bound.events.emit("other:event")
     assert bound.oauth.sign_in("tunes", scopes=["play"]).scopes == ("play",)
     services.dispose()
-    for call in (lambda: bound.curated_memory("user"), lambda: bound.legacy_data_dir, lambda: bound.events.emit("x")):
+    for call in (lambda: bound.curated_memory("user"), lambda: bound.legacy_data_dir, lambda: bound.shared_data_dir,
+                 lambda: bound.events.emit("x")):
         with pytest.raises(RuntimeError, match="disposed"):
             call()
 

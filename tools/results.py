@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import PurePath
+from collections.abc import Iterable
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
@@ -49,7 +50,10 @@ from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effe
 from agent.redaction.exact_stream import redact_exact_values
 import hermes_constants
 from hermes_constants import hermes_home_key
-from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
+from session_rules.media import (
+    _ARCHIVE_NAME_RES, PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text,
+)
+from session_rules.tool_result_pairing import calls_for_rows
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -179,7 +183,7 @@ def _coerce_int(value: Any, default: int, minimum: int) -> int:
     """Return ``value`` as an int >= ``minimum``, or ``default`` on any issue."""
     try:
         iv = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return default if iv < minimum else iv
 
@@ -219,6 +223,19 @@ def _reset_tool_output_limits_cache() -> None:
 def get_max_bytes() -> int: return get_tool_output_limits()["max_bytes"]
 def get_max_lines() -> int: return get_tool_output_limits()["max_lines"]
 def get_max_line_length() -> int: return get_tool_output_limits()["max_line_length"]
+
+
+# What an execute_code cell's terminal() may hold; past it the head/tail window and spill file return.
+CELL_TERMINAL_MAX_CHARS = 5_000_000
+
+
+def terminal_output_limit() -> int:
+    """Foreground terminal window. An ``execute_code`` cell gets the output whole: code parses it
+    (the notice would land inside a JSON string), and the cell's own stdout cap guards the context. A limit
+    the user changed applies there too."""
+    from tools.builtin.files.tracking import is_programmatic_read  # health: allow PLC0415 -- file tools import this module
+    limit = get_max_bytes()
+    return CELL_TERMINAL_MAX_CHARS if limit == DEFAULT_MAX_BYTES and is_programmatic_read() else limit
 
 
 # --- Truncation ---
@@ -445,7 +462,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     The write is read back and compared byte-for-byte before the caller tells the model "Full
     output saved": a partially-flushed or corrupted file (quota, ENOSPC race) fails closed to the
     bounded inline truncation instead of referencing an archive that silently lost bytes.
+
+    The file is owner-only: it holds raw tool output (``env``, a config file, an MCP reply). The folder keeps
+    its own mode, because the sandboxes mount it. The Docker backend keeps the umask: an image that runs as
+    another non-root user could not open the file through the mount. A prune original has no other copy, and
+    a spill's fallback copy is in the container's ``/tmp``, a tmpfs that a restart empties.
     """
+    mode = 0o666 if _archive_backend() == "docker" else 0o600
+
+    def create(name, flags):
+        return os.open(name, flags, mode)
+
     data = content.encode("utf-8", errors="replace")
     created = False
     try:
@@ -457,11 +484,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         # the fallback: a prior transcript may still refer to either path.
         while True:
             try:
-                stream = open(path, "xb")
+                stream = open(path, "xb", opener=create)
             except FileExistsError:
                 if exclusive:
                     raise
                 if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    if mode == 0o600 and (current := path.stat().st_mode) & 0o077:
+                        # Saved before files were owner-only, or on Docker. Only ever tightened here.
+                        try:
+                            os.chmod(path, current & mode)
+                        except OSError as exc:  # a filesystem without modes: the saved result still counts
+                            logger.debug("Could not make %s owner-only: %s", path, exc)
                     # Renew before cleanup: this turn has not recorded its reference yet.
                     os.utime(path, None)
                     _prune_spillover_once()
@@ -472,7 +505,7 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
                     # An identical retry may reach the fallback while it is still being
                     # written. Save a separate copy rather than waiting or losing the link.
                     path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
-                    stream = open(path, "xb")
+                    stream = open(path, "xb", opener=create)
                     break
             else:
                 break
@@ -529,6 +562,17 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     except Exception as exc:
         logger.debug("Spillover readability probe failed: %s", exc)
     return None
+
+
+def _path_before_sandbox_starts(host_path: str) -> str:
+    """Where the first ``read_file`` finds *host_path* when no sandbox runs yet: starting one mounts or syncs
+    ``cache/spillover``, and the host's own path does not exist there (#154749). Unchanged on the local backend."""
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- backends import tools.results
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- same cycle
+    try:
+        return to_agent_visible_cache_path(host_path) or host_path
+    except TerminalPolicyUnavailable:
+        return host_path
 
 
 def _resolve_storage_dir(env) -> str:
@@ -719,7 +763,7 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
         return None
     from pathlib import Path, PurePath
 
-    from agent.context_compressor import _json_dict
+    from agent.compaction.context_compressor import _json_dict
     from hermes_constants import display_hermes_home, get_hermes_home
 
     path = _json_dict(tool_args).get("path")
@@ -738,23 +782,6 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
     return f"{PurePath(display_hermes_home()).as_posix()}/{PRUNED_SUBDIR}/{candidate.name}"
 
 
-def _calls_for_rows(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """``(tool_name, raw_arguments)`` of the call each row answers, by row index: the nearest PRECEDING assistant
-    call with that id. A resumed history can repeat an id, and a whole-transcript map would hand an older result a
-    later call's arguments (a later archive read-back would then skip saving that result's own original)."""
-    from agent.context_compressor import _tc_get
-
-    seen: dict[str, tuple[str, str]] = {}
-    out: list[tuple[str, str]] = []
-    for msg in messages:
-        out.append(seen.get(str(msg.get("tool_call_id") or ""), ("unknown", "")) if isinstance(msg, dict) else ("unknown", ""))
-        if isinstance(msg, dict) and msg.get("role") == "assistant":
-            for tc in msg.get("tool_calls") or []:
-                fn = _tc_get(tc, "function", {})
-                seen[_tc_get(tc, "id") or ""] = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
-    return out
-
-
 def archive_pruned_originals(
     messages: list[dict[str, Any]], pruned: list[dict[str, Any]], session_id: str,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
@@ -764,7 +791,9 @@ def archive_pruned_originals(
     so the caller re-checks its reclaim gate and never commits a stub without a file behind it. A row
     that already names its archive is left as the prune made it: its original is on disk.
     """
-    call_at = _calls_for_rows(messages)
+    # One pairing rule with compaction: a repeated id must not hand an older result a later call's arguments
+    # (a read-back would then skip saving that result's own original).
+    call_at = calls_for_rows(messages)
     rows, written, reverted = list(pruned), [], 0
     for i, (original, replacement) in enumerate(zip(messages, pruned)):
         if (not isinstance(original, dict) or original.get("role") != "tool"
@@ -803,9 +832,16 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
-# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines.
+# Hard cap on one appended list (heading and overflow line included). A tool-heavy window can replace
+# hundreds of results; listing every path grew committed summaries to 40-75KB of file names.
+ARCHIVE_LIST_MAX_CHARS = 4_000
+_ARCHIVE_LIST_OVERFLOW = "- ... {count:,} older archived output(s) not listed; their originals stay in session history"
+# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines,
+# then at most one overflow line.
 _ARCHIVE_LIST_BLOCK_RE = re.compile(
-    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+(?=\n|$)")
+    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+"
+    + r"(?:\n" + re.escape(_ARCHIVE_LIST_OVERFLOW.split("{", 1)[0]) + r"\d[\d,]* older archived output\(s\) not listed"
+    + r"[^\n]*)?(?=\n|$)")
 
 
 def strip_archive_list(summary: str) -> str:
@@ -823,6 +859,19 @@ def _row_text(row: Any) -> str:
 def pruned_archive_refs(rows: Any) -> set[str]:
     """``cache/pruned/<name>`` archives the message *rows* point at."""
     return {ref for ref in archive_refs_in_text(*map(_row_text, rows)) if ref.startswith(PRUNED_SUBDIR + "/")}
+
+
+def ordered_pruned_archive_refs(rows: Any) -> list[str]:
+    """``pruned_archive_refs`` in transcript order, oldest first, each kept at its LAST mention. Archive names
+    carry a one-second timestamp then a tool name and a hash, so a batch archived in one second sorts by tool
+    and hash, not age: only the transcript knows which result is newest."""
+    last: dict[str, None] = {}
+    for text in map(_row_text, rows):
+        for name in _ARCHIVE_NAME_RES[PRUNED_SUBDIR].findall(text):  # the one pointer grammar
+            ref = f"{PRUNED_SUBDIR}/{name}"
+            last.pop(ref, None)
+            last[ref] = None
+    return list(last)
 
 
 def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
@@ -843,22 +892,50 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
     return paths
 
 
-def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
+def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
+    """The appended list block for *paths* (oldest first), never longer than *max_chars* (default
+    ``ARCHIVE_LIST_MAX_CHARS``): the newest paths that fit, then one line counting the older ones left out.
+    An unlisted archive loses only its file pointer (the retention sweep may reclaim it); the row it came
+    from stays in session history."""
+    if not paths:
+        return ""
+    max_chars = ARCHIVE_LIST_MAX_CHARS if max_chars is None else max_chars
+    lead = "\n\n" + ARCHIVE_LIST_HEADING
+    lines = [f"\n- {path}" for path in paths]
+    if len(lead) + sum(map(len, lines)) <= max_chars:
+        return lead + "".join(lines)
+    kept: list[str] = []
+    size = len(lead)
+    for line in reversed(lines):
+        overflow = "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept) - 1)
+        if size + len(line) + len(overflow) > max_chars:
+            break
+        kept.append(line)
+        size += len(line)
+    if not kept:  # not even one path fits beside the count: say nothing rather than overrun the cap
+        return ""
+    return lead + "".join(reversed(kept)) + "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept))
+
+
+def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
-    whatever the summarizer wrote."""
+    whatever the summarizer wrote. Bounded by ``bounded_archive_list``, which keeps the newest: pass *named*
+    oldest first (``ordered_pruned_archive_refs``); an unordered set is listed sorted."""
 
-    missing = named - pruned_archive_refs(kept)
+    ordered = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
+    present = pruned_archive_refs(kept)
+    missing = [ref for ref in ordered if ref not in present]
     if not missing:
         return ""
     home = hermes_constants.get_hermes_home()
     if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
         prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
-        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
     else:
-        paths = _sandbox_archive_paths(home, sorted(missing))
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
+        paths = _sandbox_archive_paths(home, missing)
+    return bounded_archive_list(paths)
 
 
 def discard_archives(paths: list[str]) -> None:
@@ -1168,27 +1245,31 @@ def spill_session_text(content: str) -> str | None:
     return path if _write_to_sandbox(content, path, env) else None
 
 
-def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
-    """Write content into the sandbox via env.execute(); True on success. Content goes through
+def _write_to_sandbox(content: str, remote_path: str, env, run=None) -> bool:
+    """Write content into the sandbox via *run* (default ``env.execute``); True on success. Content goes through
     stdin, not the command string: Linux ``MAX_ARG_STRLEN`` caps one argv element at 128 KB,
     so a heredoc-in-command silently failed for exactly the oversized results this handles.
 
     The write is round-trip verified with ``wc -c`` (one extra exec RTT per oversized result):
     a zero exit from ``cat`` does not prove the bytes landed (quota/ENOSPC races, API-body
     truncation on payload backends). A measured mismatch removes the archive and fails closed;
-    an unprobeable backend (no ``wc``, exec error, unparseable output) stays best-effort success."""
+    an unprobeable backend (no ``wc``, exec error, unparseable output) stays best-effort success.
+    With *run* the writing shell removes the file itself when the write fails, times out or is stopped."""
     storage_dir = os.path.dirname(remote_path)
     # Private dir: archived results carry tool output (can hold secrets) under a
     # shared temp root on remote backends. The umask also covers the cat redirect.
     from tools.code_execution_rpc import _private_dirs_cmd
-    cmd = (f"{_private_dirs_cmd(storage_dir)} "
-           f"&& cat > {shlex.quote(remote_path)}")
-    if env.execute(cmd, timeout=30, stdin_data=content).get("returncode", 1) != 0:
+    write = f"cat > {shlex.quote(remote_path)}"
+    if run is not None:
+        write = f"(trap {shlex.quote('rm -f ' + shlex.quote(remote_path))} EXIT; {write} && trap - EXIT)"
+    cmd = f"{_private_dirs_cmd(storage_dir)} && {write}"
+    run = run or env.execute
+    if run(cmd, timeout=30, stdin_data=content).get("returncode", 1) != 0:
         return False
 
     expected = len(content.encode("utf-8", errors="replace"))
     try:
-        probe = env.execute(f"wc -c < {shlex.quote(remote_path)}", timeout=15)
+        probe = run(f"wc -c < {shlex.quote(remote_path)}", timeout=15)
     except Exception as exc:
         logger.debug("Sandbox size probe failed for %s: %s", remote_path, exc)
         return True
@@ -1203,7 +1284,7 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     logger.warning("Sandbox spill for %s is not lossless (%d bytes in sandbox, expected %d) — discarding archive",
                    remote_path, persisted_size, expected)
     try:
-        env.execute(f"rm -f {shlex.quote(remote_path)}", timeout=15)
+        run(f"rm -f {shlex.quote(remote_path)}", timeout=15)
     except Exception:
         pass
     return False
@@ -1273,7 +1354,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)
     if host_side and host_path is not None:
-        return _persisted(host_path)
+        return _persisted(_path_before_sandbox_starts(host_path) if env is None else host_path)
     if not host_side:
         # Remote backend: reference the mounted/synced path when the sandbox can actually read
         # it, else write into the sandbox temp dir (containers without the spillover mount).
@@ -1422,6 +1503,28 @@ def is_user_decline(result: Any) -> bool:
         except ValueError:
             return False
     return isinstance(data, dict) and data.get(USER_DECLINED_KEY) is True
+
+
+# Set on a refusal by an unattended approval policy (``approvals.<ctx>_mode: deny``) once the turn's
+# denial breaker has told the model to STOP trying variations (``approval.policy_breaker``). It is
+# still a failure; only the loop guardrail's "try a different command" hint must not contradict it.
+POLICY_STOP_KEY = "policy_stop"
+
+
+def policy_stop_fields(verdict: Any) -> dict[str, bool]:
+    """The marker to copy from an approval verdict into the tool result built from it, else ``{}``."""
+    return {POLICY_STOP_KEY: True} if isinstance(verdict, dict) and verdict.get(POLICY_STOP_KEY) is True else {}
+
+
+def is_policy_stop(result: Any) -> bool:
+    """Return True when ``result`` (JSON string or parsed dict) carries the policy breaker's stop."""
+    data = result
+    if isinstance(result, str):
+        try:
+            data = json.loads(result.strip())
+        except ValueError:
+            return False
+    return isinstance(data, dict) and data.get(POLICY_STOP_KEY) is True
 
 
 # A quoted "error"/"failed" in a result's head marks it failed UNLESS it is a key whose value is

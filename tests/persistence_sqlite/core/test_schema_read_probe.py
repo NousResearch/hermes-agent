@@ -31,7 +31,7 @@ class TestSchemaReadProbeStatements:
         must be probed without anyone remembering to update a list.
         """
         expected = _parse_schema_columns(SCHEMA_SQL, tmp_path)
-        statements = schema_read_probe_statements(tmp_path)
+        statements = schema_read_probe_statements()
         by_table = {}
         for statement in statements:
             for table in expected:
@@ -44,15 +44,15 @@ class TestSchemaReadProbeStatements:
                     f"column {table}.{col} declared in SCHEMA_SQL but not probed"
                 )
 
-    def test_probes_pass_on_fresh_schema(self, tmp_path):
+    def test_probes_pass_on_fresh_schema(self):
         conn = _fresh_schema_conn()
         try:
-            for statement in schema_read_probe_statements(tmp_path):
+            for statement in schema_read_probe_statements():
                 conn.execute(statement).fetchone()
         finally:
             conn.close()
 
-    def test_probes_fail_on_missing_column(self, tmp_path):
+    def test_probes_fail_on_missing_column(self):
         """The shipped regression: a store predating sessions.last_activity_at
 
         (#72424) passed the old hand-written probe, then 500'd inside
@@ -71,7 +71,7 @@ class TestSchemaReadProbeStatements:
             # sneak through.
             sessions_probe = next(
                 s
-                for s in schema_read_probe_statements(tmp_path)
+                for s in schema_read_probe_statements()
                 if 'FROM "sessions"' in s
             )
             with pytest.raises(sqlite3.OperationalError) as excinfo:
@@ -82,14 +82,14 @@ class TestSchemaReadProbeStatements:
         finally:
             conn.close()
 
-    def test_probes_fail_on_missing_table(self, tmp_path):
+    def test_probes_fail_on_missing_table(self):
         conn = sqlite3.connect(":memory:")
         try:
             conn.executescript(SCHEMA_SQL)
             conn.executescript("DROP TABLE gateway_routing")
             gateway_probe = next(
                 s
-                for s in schema_read_probe_statements(tmp_path)
+                for s in schema_read_probe_statements()
                 if 'FROM "gateway_routing"' in s
             )
             with pytest.raises(sqlite3.OperationalError) as excinfo:

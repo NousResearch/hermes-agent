@@ -21,6 +21,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   browserNotifications: 'browser',
   /** Mouse back/forward buttons are the app's to handle; a browser tab keeps its own history. */
   appMouseHistoryButtons: 'native',
+  /** The browser's Back gesture can dismiss an overlay before navigating history. */
+  browserCloseRequests: 'browser',
   /** The browser opens its own context menu, which the app menu must cancel or let through. */
   browserContextMenu: 'browser',
   /** Shortcuts whose native chord the browser takes first (new tab, close tab) default to another chord. */
@@ -31,6 +33,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   clipboardIpc: 'native',
   /** Gateway connection management (switch, connect, recover) lives on this host. */
   gatewayManagement: 'native',
+  /** The browser may refuse sound until the user touches the page (Electron windows never do). */
+  gestureGatedSound: 'browser',
   /** Links may open in the in-app browser pane instead of the OS browser. */
   inAppLinks: 'native',
   /** A composer press keeps editor focus (iOS blurs before submit runs). */

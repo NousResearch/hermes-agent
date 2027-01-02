@@ -48,6 +48,22 @@ A refusal or failed input stops the sequence. Earlier inputs are not rolled
 back. Check the screen before continuing; never replay the whole sequence
 just because the last step failed.
 
+### When the page changed after the screenshot
+
+When Hermes detects a different page before the first input, it sends nothing
+and asks for a new capture. On local Linux X11 with `busctl` and a working
+accessibility bus, Hermes can distinguish same-title Chrome and Chromium pages
+for single inputs and sequences. A key press or click in the browser during
+capture triggers one retake. Continued input can block the action until a quiet
+capture. Switching away and back without a key or click can go unnoticed.
+
+Without page identity, only `run_steps` and programs check the window title.
+That fallback misses same-title changes and needs a readable window list.
+Start a live program with `shot()` when the page cannot be identified.
+The check runs once per capture, not after every step. It cannot detect edits
+within a page, a frame loading, or changes after the check. Recapture before
+acting if the page may have changed.
+
 ### Desktop notebook
 
 For a dedicated local session, start `hermes chat -t computer_use`. In a fresh
@@ -222,6 +238,18 @@ They cannot change after the runtime starts:
 | Manual or smart approvals (default) | `standard` | Normal Hermes approvals; Cua stops at its protected boundary |
 | `computer_use.permission_mode: bounded` + reviewed manifest | private `bounded` daemon | You review and approve the capability manifest once, at launch |
 | `--yolo`, `/yolo`, or `approvals.mode: off` | private `unrestricted` daemon | One explicit Hermes risk acceptance; no runtime Cua prompts |
+
+The permission mode never changes which machine the driver runs on. A private
+daemon is a process on the gateway host, so it is only used for a screen that
+lives there. When the screen is placed inside the terminal sandbox (see
+[Which machine it drives](#which-machine-it-drives)), the driver in the sandbox
+keeps running in `standard` mode while `--yolo`, `/yolo` or
+`approvals.mode: off` is active (Hermes still skips its own approval prompts).
+A capability manifest that would apply there (`bounded` mode, or a version 3
+manifest on an approval-bypassed session) fails at session start instead of
+moving the driver to the host: the manifest is a host file the sandbox cannot
+read. Set `bot_desktop.placement: gateway` to run the driver on the gateway
+host.
 
 Browser work — including pages in a signed-in profile — goes through the
 `browser` toolset (`browser_exec`), not `computer_use`. The former
@@ -441,8 +469,9 @@ and the agent delivers the real image as a native attachment, not just a
 description. On the CLI there is no attachment channel, so the agent gives
 you the saved file's path instead.
 
-Only the 20 most recent capture files are kept, and screenshots are never
-sent automatically — only when you ask for one.
+Only the 20 most recent capture files are kept, and a new capture removes
+those older than 24 hours. Screenshots are never sent automatically — only
+when you ask for one.
 
 ### Whole screen vs. desktop surface
 
@@ -486,6 +515,10 @@ Hermes applies multi-layer guardrails:
   (`approvals.cron_mode`), single-query, unattended platforms, or any
   headless run — the action is refused rather than auto-approved;
   `--yolo` / `/yolo` still bypass.
+- For clicks and drags, the prompt names a right or middle button and any
+  held keys, for example `drag 3 → 5 with the right button holding 'ctrl'`.
+  If the connected driver cannot do that gesture, it is refused rather than
+  sent as a plain left one.
 - Hard-blocked key combos at the tool level: empty trash, force delete,
   lock screen, log out, force log out.
 - Hard-blocked type patterns: `curl | bash`, `sudo rm -rf /`, fork
@@ -640,7 +673,8 @@ from an elevated shell — Hermes does not re-register it once
 
 Swap the driver entirely: `computer_use.backend` in `config.yaml` names the one
 active provider (`cua`, the default, or an installed provider plugin; see
-[computer-use backend plugins](../../developer-guide/plugins/index.md#computer-use-backend-plugins)).
+[`ComputerUseProvider`](../../developer-guide/plugins/sdk/providers.md#computer-use-provider) in the Python SDK,
+or the [legacy guide](../../developer-guide/plugins/index.md#computer-use-backend-plugins)).
 `hermes tools` → Computer Use lists every installed provider.
 
 ### Telemetry

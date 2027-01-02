@@ -66,6 +66,10 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
     # projects.db open per row of a payload only the body size bounds.
     if operation == 'import' and profile_dir is not None and len(payload['sessions']) <= _IMPORT_MAX_SESSIONS:
         memberships = _import_memberships(payload['sessions'], profile_dir)
+    display_check = None
+    if operation == 'compress' and isinstance(prepared, dict) and 'snapshot' in prepared:
+        from ..conversation._store.display_reconcile import check_display_keys
+        display_check = check_display_keys(holder, prepared['snapshot']['target'])
 
     def write(conn):
         _epoch(conn, epoch)
@@ -97,7 +101,8 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
                 require_branchable(holder, conn, list({session_id, snapshot['target']}))
             return {'snapshot': snapshot}, None, False
         affected, projection = apply_action(holder, conn, session_id, operation, payload, prepared=prepared,
-                                            media_root=media_root, owner=owner, memberships=memberships)
+                                            media_root=media_root, owner=owner, memberships=memberships,
+                                            display_check=display_check)
         gone = None
         if operation == 'delete':
             gone = SessionGone(tuple(projection.get('deleted_ids') or (session_id,)), 'delete')
@@ -116,10 +121,10 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
 
 
 def apply_action(holder, conn, session_id, operation, payload, *, prepared=None, media_root=None, owner=None,
-                 memberships=None):
+                 memberships=None, display_check=None):
     if operation == 'compress':
         from ._mutation_publish import compress_in_transaction
-        return compress_in_transaction(holder, conn, session_id, payload, prepared)
+        return compress_in_transaction(holder, conn, session_id, payload, prepared, display_check)
     if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'}:
         from ._runtime_picks import POLICY_HANDLERS
         return POLICY_HANDLERS[operation](holder, conn, session_id, payload, prepared)
@@ -305,7 +310,10 @@ def _mark_voice_chat(conn, session_id):
 
 def _title_voice_chat(holder, conn, session_id, title):
     """A voice-only chat's name at ``derived`` authority, through the same title rules as a rename: a later
-    turn's auto-title still replaces it, and a name another chat holds takes the lineage's next ``#N``."""
+    turn's auto-title still replaces it, and a name another chat holds takes the lineage's next ``#N``. A chat
+    that already has a name keeps it."""
+    if (conn.execute('SELECT title FROM sessions WHERE id=?', (session_id,)).fetchone() or (None,))[0]:
+        return []
     from ..conversation._store.titles import _set_session_title_in_transaction
     try:
         return _set_session_title_in_transaction(holder, conn, session_id, title, source=TITLE_SOURCE_DERIVED)

@@ -26,8 +26,8 @@ def test_empty_refusal_reports_stop_details_explanation():
         stop_details={"type": "refusal", "category": "general_harms", "explanation": "classifier halt"},
     )
     verdict = handle_content_policy_refusal(
-        _agent(), response, TurnRetryState(), thinking_spinner=None, messages=[], api_messages=[], api_kwargs={},
-        active_system_prompt=None, conversation_history=[], api_call_count=1, effective_task_id="t", turn_id="u",
+        _agent(), response, TurnRetryState(), thinking_spinner=None, messages=[], api_kwargs={},
+        conversation_history=[], api_call_count=1, effective_task_id="t", turn_id="u",
         api_request_id="r", api_start_time=0.0, retry_count=0, max_retries=0,
     )
     assert verdict.action == "return"
@@ -48,8 +48,8 @@ def test_refusal_that_falls_back_names_the_cause(caplog):
     )
     with caplog.at_level("WARNING", logger="agent.conversation_loop"):
         verdict = handle_content_policy_refusal(
-            agent, response, TurnRetryState(), thinking_spinner=None, messages=[], api_messages=[], api_kwargs={},
-            active_system_prompt=None, conversation_history=[], api_call_count=1, effective_task_id="t", turn_id="u",
+            agent, response, TurnRetryState(), thinking_spinner=None, messages=[], api_kwargs={},
+            conversation_history=[], api_call_count=1, effective_task_id="t", turn_id="u",
             api_request_id="r", api_start_time=0.0, retry_count=0, max_retries=0,
         )
     assert verdict.action == "break"
@@ -65,8 +65,8 @@ def test_refusal_log_caps_a_long_stop_details_explanation(caplog):
     )
     with caplog.at_level("WARNING", logger="agent.conversation_loop"):
         handle_content_policy_refusal(
-            agent, response, TurnRetryState(), thinking_spinner=None, messages=[], api_messages=[], api_kwargs={},
-            active_system_prompt=None, conversation_history=[], api_call_count=1, effective_task_id="t", turn_id="u",
+            agent, response, TurnRetryState(), thinking_spinner=None, messages=[], api_kwargs={},
+            conversation_history=[], api_call_count=1, effective_task_id="t", turn_id="u",
             api_request_id="r", api_start_time=0.0, retry_count=0, max_retries=0,
         )
     line = next(r.getMessage() for r in caplog.records if "native_stop_reason" in r.getMessage())

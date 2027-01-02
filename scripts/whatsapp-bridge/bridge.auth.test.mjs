@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -87,10 +88,14 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { output += chunk; });
     const base = `http://127.0.0.1:${port}`;
+    const poweredBy = new Set();
     const request = (method, route, body, headers = {}) => fetch(base + route, {
       method,
       headers: body ? { ...headers, 'content-type': 'application/json' } : headers,
       body: body ? JSON.stringify(body) : undefined,
+    }).then((response) => {
+      poweredBy.add(response.headers.get('x-powered-by'));
+      return response;
     });
 
     const challenge = { 'x-hermes-bridge-challenge': 'nonce-1' };
@@ -103,6 +108,14 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
     assert.ok(proof, output);
     assert.equal(proof.status, 200, output);
     assert.deepEqual(await proof.json(), { authProof: bridgeAuthProof(token, 'nonce-1') });
+
+    // fetch() cannot send a foreign Host header.
+    const wrongHost = await new Promise((resolve, reject) => {
+      get(`${base}/health`, { headers: { host: 'example.com' } }, resolve).once('error', reject);
+    });
+    wrongHost.resume();
+    assert.equal(wrongHost.statusCode, 400);
+    assert.equal(wrongHost.headers['x-powered-by'], undefined);
 
     const rejected = [{}, { authorization: 'Bearer wrong' }, { authorization: token }, { authorization: `Basic ${token}` }];
     for (const headers of rejected) {
@@ -119,6 +132,8 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
     assert.equal((await request('GET', '/health', undefined, bearer)).status, 200);
     assert.equal((await request('POST', '/send', ROUTES[3][2], bearer)).status, 200, output);
     assert.match(readFileSync(sentFile, 'utf8'), /send/);
+
+    assert.deepEqual([...poweredBy], [null], 'a response names the web framework');
   } finally {
     if (child && child.exitCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve));

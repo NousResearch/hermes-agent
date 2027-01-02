@@ -53,22 +53,22 @@ export interface ProfileEnsureOptions {
  * resolved by `(key, request)`. Unscopable mutating calls live in the profile
  * pool rather than on the shared primary backend (B2-15).
  */
-export function invalidateLocalGatewayRoute(deps: {
-  clearPool: (key: string) => void
-  clearPrimary: () => void
+export async function invalidateLocalGatewayRoute(deps: {
+  clearPool: (key: string) => Promise<void> | void
+  clearPrimary: () => Promise<void> | void
   key: string
   request?: ProfileApiRouteRequest
   routeOptions: (key: string, request?: ProfileApiRouteRequest) => ProfileRouteOptions
-}): 'pool' | 'primary' {
+}): Promise<'pool' | 'primary'> {
   const route = resolveProfileBackendRoute(deps.key, deps.routeOptions(deps.key, deps.request))
 
   if (route.backend === 'primary') {
-    deps.clearPrimary()
+    await deps.clearPrimary()
 
     return 'primary'
   }
 
-  deps.clearPool(deps.key)
+  await deps.clearPool(deps.key)
 
   return 'pool'
 }
@@ -87,7 +87,8 @@ export async function sendProfileApiRequest<
   body?: unknown
   ensure: (profile: TProfile, opts: ProfileEnsureOptions) => Promise<TDescriptor>
   fetch: (connection: TDescriptor, requestPath: string, opts: ProfileApiFetchOptions) => Promise<TResponse>
-  forget: (profile: TProfile, request: ProfileApiRouteRequest) => Promise<void> | void
+  /** Retires `failed`, the descriptor whose owner is gone, and nothing else. */
+  forget: (profile: TProfile, request: ProfileApiRouteRequest, failed: TDescriptor) => Promise<void> | void
   method?: string
   passive?: boolean
   rawPath?: string
@@ -119,7 +120,7 @@ export async function sendProfileApiRequest<
       throw error
     }
 
-    await deps.forget(deps.routeProfile, routeRequest)
+    await deps.forget(deps.routeProfile, routeRequest, first)
 
     const next = await deps.ensure(deps.routeProfile, ensureOpts)
 

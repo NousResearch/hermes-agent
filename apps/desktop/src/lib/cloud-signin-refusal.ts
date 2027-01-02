@@ -9,6 +9,18 @@ import type { CloudSignInRequiredError } from '@/lib/browser-transport'
 
 export const cloudSignInNoticeId = (connectionId: string) => `cloud-signin:${connectionId}`
 
+/** The refusal's text for the portal's *reason*, in the app's language. `./cloud-signin` installs it
+ *  with the app; until then (nothing is on screen yet) there is none. */
+let wording: ((reason: string) => string) | null = null
+
+export function setCloudSignInWording(next: (reason: string) => string): void {
+  wording = next
+}
+
+export function cloudSignInWording(reason: string): null | string {
+  return wording?.(reason) ?? null
+}
+
 type Listener = (refusal: CloudSignInRequiredError) => void
 
 const listeners = new Set<Listener>()

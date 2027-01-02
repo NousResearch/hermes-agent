@@ -208,8 +208,8 @@ def test_stamped_tool_result_is_resent_unchanged_across_turns_and_restore(
 @pytest.mark.parametrize("api_mode", list(_WIRES))
 def test_a_real_compaction_is_the_one_labelled_prefix_rewrite(
         monkeypatch, tmp_path, stamping_plugin, store, api_mode):
-    from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
     from agent.prompt_cache_clock import cache_window
 
     notes = tmp_path / "notes.txt"
@@ -226,7 +226,7 @@ def test_a_real_compaction_is_the_one_labelled_prefix_rewrite(
     summary = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
         content="## Goal\nRead notes.\n## Progress\nNotes read."))])
     agent.compression_enabled = True
-    monkeypatch.setattr("agent.context_compressor.call_llm", lambda **_kw: summary)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", lambda **_kw: summary)
     compacted = compress_now(agent, result["messages"], parse_compress_args("here 1"))
     finalize_context_engine_compression_notification(agent, committed=True)
     assert compacted.status == "compressed"

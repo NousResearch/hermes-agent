@@ -378,6 +378,9 @@ class SQLiteWorkerExecutionRepository:
     def set_compression_ineffective_count(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, count: int) -> None:
         self._value('compression.ineffective', {'value': count}, epoch, execution_id, session_id, generation, sequence)
 
+    def set_compression_count(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, count: int) -> None:
+        self._value('compression.count', {'value': count}, epoch, execution_id, session_id, generation, sequence)
+
     def set_compression_recovery_deadline(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, deadline: float | None) -> None:
         self._value('compression.recovery', {'value': deadline}, epoch, execution_id, session_id, generation, sequence)
 

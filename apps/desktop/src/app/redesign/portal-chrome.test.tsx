@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { $terminalTakeover } from '@/app/right-sidebar/store'
 import { $workspaceIsPage } from '@/app/routes'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
@@ -242,6 +243,31 @@ it('opens and closes the terminal from the View menu at phone width', () => {
     expect(isPaneVisible('terminal')).toBe(false)
   } finally {
     $widthClass.set('wide')
+    $hiddenTreePanes.set(new Set())
+  }
+})
+
+// The chat bar carries a dedicated terminal button, so toggling the terminal does not depend on
+// finding the View menu or knowing the Ctrl+K palette row (HADESK-1369).
+it('shows a one-click terminal toggle in the chat bar', () => {
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })]))
+  $hiddenTreePanes.set(new Set(['terminal']))
+
+  try {
+    render(
+      <MemoryRouter>
+        <PortalConversationHeader paneId="session-tile:chat" />
+      </MemoryRouter>
+    )
+
+    const toggle = screen.getByRole('button', { name: en.sidebar.terminal })
+
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(toggle)
+    expect(isPaneVisible('terminal')).toBe(true)
+    expect(screen.getByRole('button', { name: en.rightSidebar.terminalHide })).toBeTruthy()
+  } finally {
+    $terminalTakeover.set(false)
     $hiddenTreePanes.set(new Set())
   }
 })

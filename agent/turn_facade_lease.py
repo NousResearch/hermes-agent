@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.agent_init_session import agent_interface
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
 
@@ -29,6 +30,8 @@ _REASON_LEASE_LOST = "session turn lease lost"
 LEASE_TTL_SECONDS = 300.0
 LEASE_WAIT_SECONDS = 1800.0
 STOPPED_BEFORE_START = "Stopped before this turn started. Your message was not processed."
+# ``turn_exit_reason`` of such a turn: no agent wrote its user row, so its host does.
+STOPPED_BEFORE_START_EXIT = "stopped_before_start"
 # SessionDB's default write patience: a renewal waits this long for the write lock, never past the authority.
 _REFRESH_WRITE_PATIENCE_S = 20.0
 # Headroom before expiry for one BEGIN IMMEDIATE blocked in the writer's 1s busy handler, plus jitter.
@@ -153,6 +156,11 @@ class DurableTurnLease:
             return None  # still refused: the next tick tries again
         logger.info("Released session turn lease after a refused release: %s", self.session_id)
         return False
+
+    def is_owned(self) -> bool:
+        """Whether no other process can have taken the row yet: it is reclaimable only past its expiry, which the
+        deadline never overstates. True does not mean the turn may continue; an interrupt says that."""
+        return time.time() < self._authority_deadline
 
     def is_turn_active(self) -> bool:
         with self._lock:
@@ -599,8 +607,8 @@ def carry_unadmitted_user_message(
     deferred_user: dict[str, Any] = {
         "role": "user", "content": durable_content, _PERSIST_AFTER_ADMISSION_INTERRUPT: True,
     }
-    if isinstance(user_message, str) and user_message != durable_content:
-        deferred_user["api_content"] = user_message
+    if isinstance(user_message, str) and (sent := relabel_imitated_memory_block(user_message)) != durable_content:
+        deferred_user["api_content"] = sent
     if display_kind:
         deferred_user["display_kind"] = display_kind
     if display_metadata:
@@ -631,6 +639,8 @@ def _lease_not_acquired_result(agent, session_id: str, conversation_history, *, 
         }
         if hard_interrupted:
             result["_hard_interrupted"] = True
+            if not waited:  # another process's running turn owns the transcript tail: nothing goes in it
+                result.update(turn_exit_reason=STOPPED_BEFORE_START_EXIT, agent_persisted=False)
         if getattr(agent, "_interrupt_message", None):
             result["interrupt_message"] = agent._interrupt_message
         # The finalizer never runs on this early return; clear so a cached agent doesn't

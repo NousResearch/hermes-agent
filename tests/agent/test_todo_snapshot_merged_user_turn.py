@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import _fold_todo_snapshot
+from agent.compaction.conversation_compression import _fold_todo_snapshot
 from agent.message_metadata import MERGED_TURN_PREFIX
 from agent.session_persistence import durable_user_row_content
 from session_rules.turns import _merge_consecutive_users

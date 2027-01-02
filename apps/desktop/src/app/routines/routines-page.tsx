@@ -15,17 +15,20 @@ import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
 import { PageHeader } from '../redesign/page-header'
 
+import { MissingRoutinesNotice } from './missing-routines'
+import { RoutineAskField } from './routine-ask'
 import { RoutineDetail } from './routine-detail'
 import { $heldRoutine } from './routine-held-delete'
 import { neighbourInList, routinesInPanelOrder } from './routine-model'
 import { RoutineSheet } from './routine-sheet'
-import { normalizeRoutineConnectionId, type RoutineSource, useRailRoutineSource } from './routine-source'
+import { type RoutineSource, useRailRoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
   $routineSelection,
   $routineSheet,
   closeRoutineSheet,
+  normalizeRoutineConnectionId,
   openRoutineSheet,
   refOf,
   routineKey,
@@ -153,12 +156,22 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
     )
   }
 
-  if (source.jobs.length === 0 && (Boolean(source.error) || retryingHere !== null)) {
-    const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+  const empty = source.jobs.length === 0
+  const failed = empty && (Boolean(source.error) || retryingHere !== null)
+  const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+  const none = empty && !failed && !source.loading
 
-    return (
-      <div className="routines-detail">
-        <PageHeader title={t.cron.title} />
+  // One frame for every state of the list, so the field keeps its place (and its cursor) while the list loads.
+  return (
+    <div className="routines-detail">
+      <PageHeader
+        actions={empty && !source.loading ? undefined : newRoutine}
+        description={empty && !source.loading ? undefined : copy.emptyDescription}
+        title={t.cron.title}
+      />
+      <RoutineAskField showExamples={none} />
+      <MissingRoutinesNotice onRetryOwn={retryLoad} source={source} />
+      {failed ? (
         <EmptyState
           action={
             <Button disabled={retryingHere !== null} onClick={() => void retryLoad(authFailed)}>
@@ -168,23 +181,11 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
           description={authFailed ? t.boot.failure.remoteDescription : undefined}
           title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
         />
-      </div>
-    )
-  }
-
-  if (!source.loading && source.jobs.length === 0) {
-    return (
-      <div className="routines-detail">
-        <PageHeader title={t.cron.title} />
+      ) : none ? (
         <EmptyState action={newRoutine} description={copy.emptyDescription} title={t.cron.emptyTitleNew} />
-      </div>
-    )
-  }
-
-  return (
-    <div className="routines-detail">
-      <PageHeader actions={newRoutine} description={copy.emptyDescription} title={t.cron.title} />
-      <RoutineGroups actions={actions} shown={null} source={source} />
+      ) : (
+        <RoutineGroups actions={actions} shown={null} source={source} />
+      )}
     </div>
   )
 }

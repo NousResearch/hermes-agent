@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -242,6 +243,46 @@ def _strip_unmanaged_plugin_tables(toml_text: str) -> str:
     return "".join(out)
 
 
+def _permission_default_beside(user_text: str, profile: Optional[str]) -> Optional[str]:
+    """*profile*, or None when the user's own text already chooses. Codex treats ``sandbox_mode`` and
+    ``default_permissions`` as alternatives and obeys the latter, so writing ours would override either."""
+    try:
+        user_config = tomllib.loads(user_text)
+    except tomllib.TOMLDecodeError:
+        return profile  # the final TOML validation reports the actual error
+    return None if user_config.keys() & {"default_permissions", "sandbox_mode"} else profile
+
+
+_INLINE_MCP_SERVERS_RE = re.compile(r"""\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*=\s*\{""")
+
+
+def _expand_inline_mcp_servers(toml_text: str) -> str:
+    """Rewrite the user's root ``mcp_servers = { ... }`` as ``[mcp_servers.<name>]`` tables.
+
+    An inline table is closed: TOML allows no ``[mcp_servers.<name>]`` beside it, so Hermes could
+    add none of its servers. Returned unchanged unless the rewrite parses to the same config."""
+    lines = toml_text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if _INLINE_MCP_SERVERS_RE.match(line)), None)
+    if start is None:
+        return toml_text
+    for end in range(start + 1, len(lines) + 1):
+        try:
+            servers = tomllib.loads("".join(lines[start:end]))["mcp_servers"]
+        except tomllib.TOMLDecodeError:
+            continue  # the value goes on over the next line
+        try:
+            tables = "".join(
+                f"\n[mcp_servers.{_quote_key(name)}]\n"
+                + "".join(f"{_quote_key(k)} = {_format_toml_value(v)}\n" for k, v in server.items())
+                for name, server in servers.items())
+            expanded = "".join(lines[:start] + lines[end:]).rstrip("\n") + "\n" + tables
+            same = {"mcp_servers": {}, **tomllib.loads(expanded)} == tomllib.loads(toml_text)
+        except (AttributeError, ValueError):  # not a table of tables, a date, or unparsable around it
+            same = False
+        return expanded if same else toml_text
+    return toml_text
+
+
 def _unmanaged_mcp_server_names(toml_text: str) -> set[str]:
     """Names of ``[mcp_servers.<name>]`` tables the USER owns (text outside the managed block).
 
@@ -287,26 +328,42 @@ def _looks_like_table_header(stripped_line: str) -> bool:
 _LEGACY_MANAGED_HEADERS = ("[mcp_servers", "[plugins", "[permissions]", "[permissions.")
 
 
-def _strip_existing_managed_block(toml_text: str) -> str:
+def _strip_existing_managed_block(toml_text: str, hermes_servers: Optional[set[str]] = None) -> str:
     """Remove any prior managed section so re-runs idempotently replace it.
 
     The managed section spans MIGRATION_MARKER through MIGRATION_END_MARKER inclusive; user text
     outside it is preserved verbatim. If the start marker exists without an end marker (older
     writers), swallow lines until a section that is not [mcp_servers.*]/[plugins.*]/[permissions]
-    so prior-version configs still migrate.
+    so prior-version configs still migrate. Discard an orphan end marker left by Codex's
+    permissions picker without claiming the surrounding user settings.
+
+    ``codex mcp remove`` drops the end marker along with the first user table under it. With no end
+    marker, only what Hermes itself writes back or once wrote goes: the ``hermes_servers`` tables and
+    a bare ``[permissions]``. Other servers, permission profiles and plugins may be the user's.
     """
     out: list[str] = []
-    in_managed = False
+    in_managed = keep_table = False
+    unterminated = hermes_servers is not None and MIGRATION_END_MARKER not in toml_text
     for line in toml_text.splitlines(keepends=True):
         bare = line.rstrip("\n")
         if bare == MIGRATION_MARKER:
             in_managed = True
+            continue
+        if bare == MIGRATION_END_MARKER and not in_managed:
+            # Codex's permissions picker can remove the opening marker while leaving
+            # this comment behind. It no longer marks a managed section.
             continue
         if in_managed:
             if bare == MIGRATION_END_MARKER:
                 in_managed = False
                 continue
             stripped = line.lstrip()
+            if unterminated and _looks_like_table_header(stripped):
+                keep_table = stripped.startswith(_LEGACY_MANAGED_HEADERS) and not (
+                    stripped.startswith("[permissions]") or _unmanaged_mcp_server_names(line) & hermes_servers)
+            if keep_table:
+                out.append(line)
+                continue
             if not stripped.startswith("[") or stripped.startswith(_LEGACY_MANAGED_HEADERS):
                 continue
             in_managed = False  # legacy block: first non-managed section ends it
@@ -430,7 +487,8 @@ def migrate(
     ``discover_plugins`` spawns the live codex CLI (set False in tests); discovery is best-effort
     and never blocks the migration. ``default_permission_profile`` (default ":workspace"; built-ins
     carry a leading ":", user profiles do not; None leaves codex's read-only default) avoids an
-    approval prompt on every write. ``expose_hermes_tools`` registers Hermes' own tool surface
+    approval prompt on every write when the user has not set ``default_permissions`` or
+    ``sandbox_mode``. ``expose_hermes_tools`` registers Hermes' own tool surface
     (agent/transports/hermes_tools_mcp_server.py, launched on demand by codex over stdio) as an MCP
     server so the codex subprocess can call back for tools it lacks.
     """
@@ -467,8 +525,6 @@ def migrate(
         # re-render and may strip pre-existing tables outside the managed block.
         plugin_query_succeeded = not plugin_err
         report.migrated_plugins += [f"{p['name']}@{p['marketplace']}" for p in plugins]
-    if default_permission_profile:
-        report.wrote_permissions_default = default_permission_profile
     if expose_hermes_tools:
         translated[HERMES_TOOLS_MCP_SERVER_NAME] = _build_hermes_tools_mcp_entry()
         if HERMES_TOOLS_MCP_SERVER_NAME not in report.migrated:
@@ -488,15 +544,19 @@ def migrate(
                 report.plugin_query_error += (
                     "; existing config.toml was unloadable — re-run `hermes codex-runtime migrate` "
                     "to migrate plugins")
-        without_managed = _strip_existing_managed_block(existing)
+        without_managed = _strip_existing_managed_block(existing, set(translated))
         if plugin_query_succeeded:
             without_managed = _strip_unmanaged_plugin_tables(without_managed)
+        without_managed = _expand_inline_mcp_servers(without_managed)
+        default_permission_profile = _permission_default_beside(without_managed, default_permission_profile)
         # Preserve-user policy: a name the user already declares outside the managed block is
         # theirs; skip our projection for it instead of emitting a duplicate table header.
         for name in sorted(_unmanaged_mcp_server_names(without_managed) & set(translated)):
             del translated[name]
             report.migrated.remove(name)
             report.preserved_user_servers.append(name)
+    if default_permission_profile:
+        report.wrote_permissions_default = default_permission_profile
     managed_block = render_codex_toml_section(
         translated, plugins=plugins, default_permission_profile=default_permission_profile)
     new_text = _insert_managed_block_at_top_level(without_managed, managed_block)

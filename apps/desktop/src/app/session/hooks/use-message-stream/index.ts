@@ -51,7 +51,7 @@ import { $connection } from '@/store/session'
 import { runtimeSessionOwner } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
-import { upsertSubagent } from '@/store/subagents'
+import { pruneDelegateFallbackSubagents, upsertSubagent } from '@/store/subagents'
 import { $todosBySession, setSessionTodos } from '@/store/todos'
 import { broadcastTranscriptChanged } from '@/store/transcript-sync'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -71,10 +71,12 @@ import {
 import { terminalCompletionState } from './completion-terminal-state'
 import { useGatewayEventHandler } from './gateway-event'
 import { handleServerRequest as dispatchServerRequest } from './gateway-event/server-requests'
-import { bindReceiptUserRows, hasMissingReceiptUserRow } from './receipt-user-rows'
+import { bindReceiptUserRows, hasMissingReceiptUserRow, withoutRedrawnReply } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
+import { measuredTurnSeconds } from './turn-length'
 import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
+import { updateAboveWaitingSends } from './waiting-sends'
 
 function shouldHydrateCompletedTurn({
   adoptedRunningTurn,
@@ -330,8 +332,14 @@ export function useMessageStream({
   refreshHermesConfig,
   refreshSessions,
   sessionStateByRuntimeIdRef,
-  updateSessionState
+  updateSessionState: updateSession
 }: MessageStreamOptions) {
+  const updateSessionState = useCallback<MessageStreamOptions['updateSessionState']>(
+    (sessionId, updater, storedSessionId, liveDelta) =>
+      updateSession(sessionId, state => updateAboveWaitingSends(state, updater), storedSessionId, liveDelta),
+    [updateSession]
+  )
+
   const sessionInterrupted = useCallback(
     (sessionId: string) => sessionStateByRuntimeIdRef.current.get(sessionId)?.interrupted ?? false,
     [sessionStateByRuntimeIdRef]
@@ -812,7 +820,11 @@ export function useMessageStream({
       }
 
       if (!nativeSubagentSessionsRef.current.has(sessionId)) {
-        for (const subagentPayload of delegateTaskPayloads(payload, phase, sourceEventType)) {
+        const updates = delegateTaskPayloads(payload, phase, sourceEventType, toolId =>
+          pruneDelegateFallbackSubagents(sessionId, toolId)
+        )
+
+        for (const subagentPayload of updates) {
           upsertSubagent(
             sessionId,
             subagentPayload,
@@ -999,7 +1011,8 @@ export function useMessageStream({
       responseTransformed?: boolean,
       status?: string,
       responseReused?: boolean,
-      failureReason?: string
+      failureReason?: string,
+      runtimeFooter?: string
     ) => {
       let shouldHydrate = false
 
@@ -1038,9 +1051,7 @@ export function useMessageStream({
 
         // Wall-clock seconds this turn actually ran (message.start stamped
         // turnStartedAt). Read BEFORE the state return below nulls it.
-        const durationS = state.turnStartedAt
-          ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
-          : undefined
+        const durationS = measuredTurnSeconds(state)
 
         const replaceTextPart = (shown: ChatMessagePart[], interim: boolean) => {
           const parts = withStringText(shown)
@@ -1070,6 +1081,7 @@ export function useMessageStream({
             ...message,
             durableComplete: persistedTurn?.complete === true,
             persistedTurn: persistedTurn ?? undefined,
+            ...(runtimeFooter ? { runtimeFooter } : {}),
             // A folded bubble can already address its first source row. Keep
             // that address and bind the final response's exact source as well.
             ...(hasFinalRow
@@ -1295,6 +1307,7 @@ export function useMessageStream({
           message.pending ? { ...message, pending: false } : message
         )
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
+        nextMessages = withoutRedrawnReply(nextMessages, state.turnAnchorId, persistedTurn)
 
         const hasInlineError = nextMessages.some(
           (m, index) => index > lastUserIndex && m.role === 'assistant' && m.error && !m.hidden
@@ -1398,9 +1411,7 @@ export function useMessageStream({
         // its buttons like a classified turn.
         const errorSurface = surface ? { errorSurface: surface } : {}
 
-        const durationS = state.turnStartedAt
-          ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
-          : undefined
+        const durationS = measuredTurnSeconds(state)
 
         // compute_host_bridge also reports a failed manual compression through
         // the generic error channel. It isn't a turn and owns no turn slot.

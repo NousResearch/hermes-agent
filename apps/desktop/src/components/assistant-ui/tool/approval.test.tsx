@@ -1,14 +1,16 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render as renderUi, screen, waitFor } from '@testing-library/react'
+import { JsonRpcGatewayClient } from '@hermes/shared'
+import { act, cleanup, fireEvent, render as renderUi, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { canonicalPromptParams } from '@/api/canonical-protocol'
+import { HermesGateway } from '@/api/client'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
-import type { HermesGateway } from '@/hermes'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
 import { respondToApprovalAction } from '@/store/native-notifications'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import {
   $approvalRequest,
   APPROVAL_RESPOND_REQUEST_TIMEOUT_MS,
@@ -397,6 +399,73 @@ describe('PendingApprovalStack', () => {
     expect(hasOpenServerRequest('srq-approval')).toBe(false)
     expect(request).not.toHaveBeenCalledWith('approval.respond', expect.anything())
     expect($approvalRequest.get()).toBeNull()
+  })
+
+  it.each([
+    ['live', 'always', 'already_resolved'],
+    ['restored', 'always', 'already_resolved'],
+    ['live', 'once', 'already_resolved'],
+    ['live', 'always', 'resolved'],
+    ['restored', 'always', 'resolved']
+  ])('checks the %s approval receipt for %s (%s) without sending twice', async (path, choice, status) => {
+    const prompt = {
+      kind: 'approval',
+      prompt_id: 'p',
+      execution_generation: 2,
+      command: 'build',
+      choices: ['once', 'always', 'deny']
+    }
+    const client = new HermesGateway()
+    const calls = vi.spyOn(client, 'request')
+    clearNotifications()
+    onTestFinished(() => {
+      client.close()
+      vi.restoreAllMocks()
+      clearNotifications()
+    })
+    vi.spyOn(JsonRpcGatewayClient.prototype, 'connect').mockResolvedValue()
+    const wire = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockImplementation(async method => {
+      if (method === 'session.resume') {
+        return { session_id: 'sess-1', revision: 1, execution_generation: 2, prompts: [prompt] } as never
+      }
+
+      return (method === 'approval.respond' ? { status, prompt_id: 'p' } : { pending: [] }) as never
+    })
+    client.onRequest(request => {
+      if (path === 'live') {
+        rememberServerRequest(request)
+      }
+
+      setRequest('build', true, { requestId: 'p', serverRequestId: path === 'live' ? request.id : undefined })
+    })
+    $gateway.set(client)
+    await client.connect('ws://localhost/api/ws?native_dial=fixture&ticket=test')
+    await client.request('session.resume', { session_id: 'sess-1' })
+    expect(hasOpenServerRequest('p')).toBe(path === 'live')
+    render(<PendingApprovalStack />)
+
+    if (choice === 'always') {
+      fireEvent.keyDown(screen.getByRole('button', { name: /More approval options/ }), { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Always allow/ }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Always allow' }))
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: /Run/ }))
+    }
+
+    await waitFor(() => expect(sessionApprovalRequests('sess-1').get()).toHaveLength(0))
+    expect(hasOpenServerRequest('p')).toBe(false)
+    const index = calls.mock.calls.findIndex(([method]) => method === 'approval.respond')
+    await expect(calls.mock.results[index].value).resolves.toMatchObject({ status })
+    const message =
+      choice === 'always'
+        ? 'Already answered. Permanent access was not confirmed.'
+        : 'Already answered. Your choice was not confirmed.'
+    await waitFor(() =>
+      expect($notifications.get().map(item => item.message)).toEqual(status === 'already_resolved' ? [message] : [])
+    )
+    const answers = wire.mock.calls.filter(([method]) => method === 'approval.respond')
+    expect(answers).toHaveLength(1)
+    expect(answers[0][1]).toMatchObject({ choice, prompt_id: 'p', execution_generation: 2 })
   })
 
   it('offers "Always allow" in the options menu by default', async () => {

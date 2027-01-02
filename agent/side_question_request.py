@@ -17,12 +17,15 @@ from __future__ import annotations
 import contextvars
 import copy
 import logging
+import os
 import threading
 import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
 from typing import Any, Optional
+
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +71,7 @@ def capture_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> Si
         messages=copy.deepcopy(messages),
         system_prompt=agent._cached_system_prompt,
         system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
-        tools=copy.deepcopy(agent.tools or []),
+        tools=copy.deepcopy(request_tools(agent, agent.tools) or []),
         session_id=agent.session_id,
         turn_id=turn_id,
         runtime=runtime_key(agent),
@@ -85,12 +88,23 @@ class _Audit:
     usage: dict[str, Any] = field(default_factory=dict)
 
 
+def _process_runs_own_tools(provider: str) -> bool:
+    """Whether an external-process provider's CLI may execute tools itself. A user's argv override replaces the
+    whole argv, and with it whatever turned the CLI's tools off, so the profile's word no longer holds."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    args_env_var = getattr(profile, "process_args_env_var", "")
+    return getattr(profile, "process_runs_own_tools", True) or bool(args_env_var and os.getenv(args_env_var, "").strip())
+
+
 def _agent_provider_refusal(agent: Any) -> Optional[str]:
     """Why ``agent``'s runtime cannot serve a text-only side request, or None.
 
     MoA fans out to advisor models; an agent-as-provider (ACP CLI shim, external-process
     provider, codex app-server, a client declaring ``SUPPORTS_HERMES_TOOL_CALLS = False``)
-    runs its own tools on the remote side, which no client-side drop can stop."""
+    runs its own tools on the remote side, which no client-side drop can stop. An external
+    process whose profile declares ``process_runs_own_tools = False`` has none to run."""
     from agent.background_review import _parent_can_emit_tool_calls
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
 
@@ -99,7 +113,7 @@ def _agent_provider_refusal(agent: Any) -> Optional[str]:
     if (
         str(agent.base_url or "").lower().startswith(("acp://", "acp+tcp://"))
         or agent.api_mode == "codex_app_server"
-        or _is_external_process_provider(agent.provider)
+        or (_is_external_process_provider(agent.provider) and _process_runs_own_tools(agent.provider))
         or not _parent_can_emit_tool_calls(agent)
     ):
         return "agent_provider"
@@ -126,6 +140,7 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
 
 def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     """A never-routed cache-parity fork pinned to the captured request inputs."""
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.background_review import build_cache_parity_fork
 
     # task_cfg={} = never route: the side question must hit the parent's warm cache.
@@ -139,6 +154,7 @@ def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     fork.tools = capture.tools
     fork.valid_tool_names = {tool["function"]["name"] for tool in capture.tools}
     fork.session_id = capture.session_id
+    inherit_rejected_thinking(fork, parent)
     return fork
 
 
@@ -188,6 +204,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     refusal / a cancelled call."""
     from agent import relay_llm
     from agent.auxiliary_hooks import finish_aux_call_hooks, start_aux_call_hooks
+    from agent.prompt_cache_clock import sent_write_tier
     from agent.side_question import trim_snapshot_for_fork
     from agent.turn_api_call import perform_api_call
     from agent.turn_api_request import build_request_payload
@@ -252,7 +269,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
             assistant_message = normalize_response_for_agent(fork, response)
             # The reply is in the transport's native shape: observers get the normalized view.
             normalized = (assistant_message, assistant_message.finish_reason,
-                          fork._usage_summary_for_api_request_hook(response))
+                          fork._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(fork)))
     except BaseException as exc:
         finish_aux_call_hooks(hooks, error=exc)
         relay_llm.complete_logical_call(api_request_id, outcome="failed")

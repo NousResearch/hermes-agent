@@ -72,6 +72,7 @@ function mount(rpc = requestGateway) {
       getRouteToken: () => 'completion-route',
       handleSkinCommand: () => '',
       openMemoryGraph: () => undefined,
+      openPickedSession: () => undefined,
       refreshSessions: noop,
       requestGateway: rpc,
       resumeStoredSession: noop,

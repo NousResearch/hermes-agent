@@ -451,6 +451,18 @@ class TestSpillover:
         assert list(get_spillover_dir().glob("tc_local_1_*.txt"))
         env.execute.assert_not_called()
 
+    @pytest.mark.parametrize("backend, home", [("ssh", "~/.hermes"), ("docker", "/root/.hermes"), ("local", None)])
+    def test_before_the_sandbox_starts_the_path_is_the_sandboxes_own(self, monkeypatch, backend, home):
+        """A big first result (MCP, web) is saved before any sandbox runs; ``read_file`` then starts one, where
+        the host's path does not exist (#154749)."""
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
+        result = maybe_persist_tool_result(
+            content="z" * 60_000, tool_name="mcp__big__dump", tool_use_id="tc_first", env=None, threshold=30_000)
+        saved, = get_spillover_dir().glob("tc_first_*.txt")
+        expected = f"{home}/cache/spillover/{saved.name}" if home else str(saved)
+        assert extract_persisted_path(result) == expected
+
     def test_remote_env_probe_success_references_mounted_path(self):
         """Remote env: host-side write is canonical; when the sandbox can read
         the mounted/synced spillover path, the reference uses it and no
@@ -1000,3 +1012,83 @@ class TestMcpEnvelopeSpillover:
         assert "could not be saved" in result
         assert "chars elided" in result and "error: LAST_LINE" in result
         assert "spillover" not in result
+
+
+# ── host archive file modes ───────────────────────────────────────────
+
+@pytest.fixture
+def permissive_umask():
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
+
+
+@pytest.mark.platforms("posix")
+class TestHostArchiveModes:
+    """Host copies of tool output are owner-only whatever the umask, like the sandbox copies."""
+
+    def test_spilled_result_is_owner_only_under_every_name(self, permissive_umask):
+        spill_dir = get_spillover_dir()
+        spill_dir.mkdir(parents=True, exist_ok=True)
+        dir_mode = spill_dir.stat().st_mode
+        content = "token=tok-TEST\n" * 20_000
+        names = set()
+        for _ in range(3):  # the plain name, then the two fallbacks for a name that holds another result
+            path = extract_persisted_path(maybe_persist_tool_result(content, "terminal", "call_mode", threshold=1_000))
+            assert path is not None
+            names.add(path)
+            assert oct(os.stat(path).st_mode & 0o777) == oct(0o600)
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == content
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("another result")
+        assert len(names) == 3
+        assert spill_dir.stat().st_mode == dir_mode  # sandboxes mount the folder
+
+    @pytest.mark.parametrize("backend, mode", [("local", 0o600), ("ssh", 0o600), ("docker", 0o644)])
+    def test_spilled_result_is_owner_only_unless_a_container_user_must_read_it(
+            self, permissive_umask, monkeypatch, backend, mode):
+        monkeypatch.setattr("tools.results._archive_backend", lambda: backend)
+        path = extract_persisted_path(maybe_persist_tool_result("x" * 5_000, "terminal", "call_b", threshold=1_000))
+        assert path is not None
+        assert oct(os.stat(path).st_mode & 0o777) == oct(mode)
+
+    @pytest.mark.parametrize("backend, before, after", [
+        ("local", 0o644, 0o600), ("ssh", 0o644, 0o600), ("local", 0o444, 0o400),
+        ("docker", 0o644, 0o644), ("docker", 0o600, 0o600)])
+    def test_reused_result_is_tightened_and_never_widened(self, permissive_umask, monkeypatch, backend, before, after):
+        monkeypatch.setattr("tools.results._archive_backend", lambda: backend)
+
+        def save():
+            return extract_persisted_path(maybe_persist_tool_result("x" * 5_000, "terminal", "call_r", threshold=1_000))
+
+        path = save()
+        assert path is not None
+        os.chmod(path, before)
+        assert save() == path
+        assert oct(os.stat(path).st_mode & 0o777) == oct(after)
+
+    def test_reused_result_keeps_its_link_when_the_mode_cannot_change(self, permissive_umask, monkeypatch):
+        refused = []
+
+        def refuse(name, *_args, **_kwargs):
+            refused.append(str(name))
+            raise PermissionError("no modes here")
+
+        def save():
+            return extract_persisted_path(maybe_persist_tool_result("x" * 5_000, "terminal", "call_f", threshold=1_000))
+
+        path = save()
+        assert path is not None
+        os.chmod(path, 0o644)
+        monkeypatch.setattr("tools.results.os.chmod", refuse)
+        assert save() == path
+        assert path in refused
+
+    @pytest.mark.parametrize("backend, mode", [("local", 0o600), ("ssh", 0o600), ("docker", 0o644)])
+    def test_prune_original_is_owner_only_unless_a_container_user_must_read_it(
+            self, permissive_umask, monkeypatch, backend, mode):
+        monkeypatch.setattr("tools.results._archive_backend", lambda: backend)
+        written = write_pruned_original("x" * 5_000, "sess", "terminal", "call_1")
+        assert written is not None
+        assert oct(os.stat(written[0]).st_mode & 0o777) == oct(mode)

@@ -26,6 +26,7 @@ const HOSTED: HostedConnectorsView = {
   accounts: [],
   accountsLoaded: true,
   accountsStatus: 'ready',
+  listPhase: 'ready',
   listSlugs: new Set(),
   phase: 'ready',
   policy: { member: null, others: [] },

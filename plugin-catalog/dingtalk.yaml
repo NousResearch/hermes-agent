@@ -1,14 +1,14 @@
 name: dingtalk
 repo: https://github.com/NousResearch/hermes-labs-plugins
-sha: 49f0c0fa124107ab6e672dfe187ddd669f648bd6
+sha: 114e41d364297704c6da20bb7ca611fed70fe5d2
 subdir: dingtalk
-description: "DingTalk (钉钉) messaging platform: Stream Mode bot connection, DMs and group chats with @mention gating, AI Card streaming replies, media download, per-user/per-chat allowlists, cron delivery through a robot webhook, and QR-code app registration in the setup wizard. Formerly built into Hermes core; existing users are migrated automatically. A Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome. Disclosure — messages, media and sender ids travel between DingTalk's servers (Alibaba) and your Hermes gateway over DingTalk's Stream Mode WebSocket using your own app Client ID and Client Secret; replies post to DingTalk session webhooks or the AI Card API, and reactions go through DingTalk's robot API; cron deliveries post to the robot webhook URL you configure. Media download codes in inbound messages are resolved to DingTalk download URLs. The optional setup-wizard QR registration calls DingTalk's registration API (oapi.dingtalk.com), whose scan page is branded OpenClaw."
+description: "DingTalk (钉钉) messaging platform: Stream Mode bot connection, DMs and group chats with @mention gating, AI Card streaming replies, receiving media, sending pictures and files, per-user/per-chat allowlists, cron delivery to groups and direct chats, and QR-code app registration in the setup wizard. Formerly built into Hermes core; existing users are migrated automatically. A Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome. Disclosure — messages, media and sender ids travel between DingTalk's servers (Alibaba) and your Hermes gateway over DingTalk's Stream Mode WebSocket using your own app Client ID and Client Secret; replies post to DingTalk session webhooks or the AI Card API, and reactions, cron deliveries, and pictures and files the agent sends go through DingTalk's robot API; if that refuses a message to your home group, it posts to the robot webhook URL you configure. The plugin keeps the IDs of chats that wrote to the bot on this machine. Media download codes in inbound messages are resolved to DingTalk download URLs. The optional setup-wizard QR registration calls DingTalk's registration API (oapi.dingtalk.com), whose scan page is branded OpenClaw."
 maintainer: NousResearch
 tier: community
-version: "2.0.1"
+version: "2.1.0"
 category: platform
 docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/dingtalk
-image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/49f0c0fa124107ab6e672dfe187ddd669f648bd6/assets/dingtalk.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/114e41d364297704c6da20bb7ca611fed70fe5d2/assets/dingtalk.jpg
 platforms: []
 capabilities:
   provides_tools: []

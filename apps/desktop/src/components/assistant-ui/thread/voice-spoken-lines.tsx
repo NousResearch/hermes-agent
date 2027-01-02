@@ -5,6 +5,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
 import { AudioLines, Mic } from '@/lib/icons'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   $voiceSpokenLines,
@@ -71,14 +72,24 @@ export const VoiceSpokenLines = memo(function VoiceSpokenLines({
   )
 })
 
+/** The turn that holds what was said in this chat before its first prompt; null in a draft. */
+function useVoiceCallTurn(): null | string {
+  const chatId = useStore(useSessionView().$transcriptStoredId)
+
+  return chatId ? voiceTurnKey(chatId, VOICE_CALL_TURN) : null
+}
+
+/** Whether a call opens this chat: its captions are text to scroll even before the first message. */
+export function useVoiceCallSpoken(): boolean {
+  const turnId = useVoiceCallTurn()
+
+  return useStoreSelector($voiceSpokenLines, turns => turnId !== null && voiceSpokenLinesFor(turns, turnId).length > 0)
+}
+
 /** What was said in this chat before its first prompt (`VOICE_CALL_TURN`): a call the voice
  *  answered itself, which opens the chat. */
 export const VoiceCallLines = memo(function VoiceCallLines() {
-  const chatId = useStore(useSessionView().$transcriptStoredId)
+  const turnId = useVoiceCallTurn()
 
-  return chatId ? <VoiceSpokenLines
-      className="mb-(--conversation-turn-gap)"
-      placement="work"
-      turnId={voiceTurnKey(chatId, VOICE_CALL_TURN)}
-    /> : null
+  return turnId ? <VoiceSpokenLines className="mb-(--conversation-turn-gap)" placement="work" turnId={turnId} /> : null
 })

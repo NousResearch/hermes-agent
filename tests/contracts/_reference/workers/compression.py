@@ -172,6 +172,9 @@ class InMemoryWorkerCompressionVerbs:
     def set_compression_ineffective_count(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, count: int) -> None:
         self._compression_op("compression.ineffective", {"value": count}, _counter("compression_ineffective_count"), epoch, execution_id, session_id, generation, sequence)
 
+    def set_compression_count(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, count: int) -> None:
+        self._compression_op("compression.count", {"value": count}, _counter("compression_count"), epoch, execution_id, session_id, generation, sequence)
+
     def set_compression_recovery_deadline(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, deadline: float | None) -> None:
         self._compression_op("compression.recovery", {"value": deadline}, _counter("compression_recovery_deadline"), epoch, execution_id, session_id, generation, sequence)
 

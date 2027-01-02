@@ -39,8 +39,10 @@ function providerRow(status: MemoryStatusResponse | null, name: unknown): null |
   }
 
   const trimmed = name.trim()
+  const found = status?.providers.find(row => row.name === trimmed)
 
-  return { name: trimmed, status: status?.providers.find(row => row.name === trimmed)?.status }
+  // "needs setup" would be a guess for a provider the backend has not loaded: show no readiness until it is saved.
+  return { name: trimmed, status: found?.not_loaded && found.status === 'needs_config' ? undefined : found?.status }
 }
 
 /** `active` is what GET /api/memory reports (the saved provider); `selected`

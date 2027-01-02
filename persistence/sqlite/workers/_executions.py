@@ -1,6 +1,7 @@
 """Worker registration and adoption."""
 
 from persistence.core.errors import AuthorityRefusal
+from persistence.workers.vocabulary import ADMISSION_WORKER_PREFIX
 
 from ..authority._runtime import (
     _epoch, _linked_worker_execution, _secret_digest, _session, _text, _worker_assignment,
@@ -56,7 +57,7 @@ def adopt_worker_execution(holder, *, epoch: int, execution_id: str, session_id:
         # dies with them, so only its same-epoch handshake adopts it. A late handshake reaching a
         # restarted owner would re-arm the recovered `unknown` admission as `started` with nobody
         # left to settle it (and Discard refuses `started`); refuse it so recovery's verdict stands.
-        if execution_id.startswith('admission-worker:') and row['owner_epoch'] != epoch:
+        if execution_id.startswith(ADMISSION_WORKER_PREFIX) and row['owner_epoch'] != epoch:
             raise AuthorityRefusal('stale_epoch')
         # Every member of the linked execution moves together: a grouped claim is one turn.
         members = _linked_worker_execution(

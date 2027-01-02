@@ -13,7 +13,7 @@ from typing import Any
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
-from session_rules.hosted_tasks import compact_json, validate_task_input
+from session_rules.hosted_tasks import compact_json, seen_through, validate_task_input
 
 from ..backend import register_repository
 from .hosted_room_tables import HostedTables, event_from_row, find_event, read_tables, room_events, write_tables
@@ -136,7 +136,7 @@ def _apply_discussion_event(tables: HostedTables, event: Mapping[str, Any], payl
         tables.rows("hosted_room_policy_publications", room_id).setdefault((task_id, kind, execution_generation), {
             "room_id": room_id, "task_id": task_id, "kind": kind, "execution_generation": execution_generation, "seq": seq})
     member_id = _text(payload, "member_id")
-    seen_through_seq = int(payload.get("seen_through_seq") or 0)
+    seen_through_seq = seen_through(str(kind), payload)
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(tables, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
@@ -221,21 +221,15 @@ def _ensure_cursor_and_transcript(tables: HostedTables, room_id: str) -> int:
 
 
 def _published_task_events(tables: HostedTables, *, room_id: str, task_id: str | None) -> list[dict[str, Any]]:
-    """The task's ``dmessage:`` and ``dterminal:`` receipts, which must name the task."""
+    """The task's ``dassign:``, ``dmessage:`` and ``dterminal:`` receipts, which must name the task."""
     if not task_id:
         return []
     digest = task_id.removeprefix("dtask:")
-    names = {f"dmessage:{digest}", f"dterminal:{digest}"}
+    names = {f"dassign:{digest}", f"dmessage:{digest}", f"dterminal:{digest}"}
     events = [event_from_row(row) for row in room_events(tables, room_id) if row["event_id"] in names]
     if any(event["payload"].get("task_id") != task_id for event in events):
         raise PolicyProjectionError("published task receipt identity changed")
     return events
-
-
-def _latest_user_message(tables: HostedTables, room_id: str, thread_id: str) -> Row | None:
-    """The newest ``message.user`` row whose payload ``thread_id`` is ``thread_id``."""
-    rows = [row for row in room_events(tables, room_id) if row["kind"] == "message.user"]
-    return next((row for row in reversed(rows) if (payload := json.loads(row["payload_json"])) and isinstance(payload, dict) and payload.get("thread_id") == thread_id), None)
 
 
 class InMemoryHostedRoomPolicyRepository:
@@ -340,9 +334,11 @@ class InMemoryHostedRoomPolicyRepository:
             thread_id = _text(source["payload"], "thread_id")
             if source["kind"] != "message.user" or not thread_id:
                 raise PolicyProjectionError("admitted task source is not a user discussion")
-            latest = _latest_user_message(tables, room_id, thread_id)
-            if latest is not None:
-                events[int(latest["seq"])] = event_from_row(latest)
+            for row in room_events(tables, room_id):
+                if row["kind"] == "message.user" and int(row["seq"]) >= source_event_seq:
+                    later = event_from_row(row)
+                    if later["payload"].get("thread_id") == thread_id:
+                        events[int(later["seq"])] = later
             for event in published:
                 events[int(event["seq"])] = event
             return tuple(events[seq] for seq in sorted(events))

@@ -96,3 +96,52 @@ def test_completion_display_keeps_payload_separate_across_surfaces(monkeypatch, 
     assert "Failed" in async_delegation_display_text({"results": [], "error": "Worker crashed"})
     cli._print_user_message_preview("[ASYNC DELEGATION BATCH COMPLETE — user-authored]")
     assert "[ASYNC DELEGATION BATCH COMPLETE — user-authored]" in capsys.readouterr().out
+
+
+def test_incomplete_subagent_notice_warns_without_blaming_max_iterations():
+    from agent.completion_notices.rendering import async_delegation_display_text
+
+    batch = {
+        "type": "async_delegation",
+        "delegation_id": "deleg-inc",
+        "goals": ["Audit contracts"],
+        "results": [{
+            "task_index": 0,
+            "status": "completed",
+            "exit_reason": "incomplete",
+            "truncated": False,
+            "failure_reason": "loop_error",
+            "summary": "Partial answer",
+        }],
+    }
+    assert async_delegation_display_text(batch) == "Subagent Task Incomplete: Audit contracts"
+    rendered_batch = format_process_notification(batch)
+    assert "⚠ TASK 1/1" in rendered_batch
+    assert "INCOMPLETE" in rendered_batch
+    assert "hit max_iterations" not in rendered_batch
+
+    single = {
+        "type": "async_delegation",
+        "delegation_id": "deleg-inc-1",
+        "goal": "Audit contracts",
+        "status": "completed",
+        "exit_reason": "incomplete",
+        "truncated": False,
+        "summary": "Partial answer",
+    }
+    rendered_single = format_process_notification(single)
+    assert "INCOMPLETE" in rendered_single
+    assert "hit max_iterations" not in rendered_single
+
+    budget = {
+        **batch,
+        "results": [{
+            "task_index": 0,
+            "status": "completed",
+            "exit_reason": "max_iterations",
+            "truncated": True,
+            "summary": "Budget answer",
+        }],
+    }
+    assert async_delegation_display_text(budget) == "Subagent Task Incomplete: Audit contracts"
+    assert "hit max_iterations" in format_process_notification(budget)

@@ -321,6 +321,7 @@ def test_services_disposal_fence_covers_all_facades_and_state_adapter(tmp_path: 
         lambda: backends.list("delegation"),
         lambda: backends.selected("delegation"),
         lambda: backends.section("delegation"),
+        lambda: backends.task_choices(),
         lambda: backends.config("x"),
         lambda: http.request("GET", "https://example.com"),
         lambda: models.providers(),

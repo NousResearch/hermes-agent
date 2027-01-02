@@ -849,6 +849,11 @@ test('a native tree missing a piece this host could stage is incomplete; unfixab
     put('get-windows/lib/windows.js')
     assert.equal(nativeTreeComplete(tmp, 'win32', 'arm64'), false)
     put('node-pty/prebuilds/any-target/pty.node')
+    // Windows terminals load conpty.node; a tree with only the POSIX binding has no terminal there.
+    fs.mkdirSync(join(tmp, 'get-windows/lib/binding'), { recursive: true })
+    assert.equal(nativeTreeComplete(tmp, 'win32', 'arm64'), false)
+    fs.rmSync(join(tmp, 'get-windows/lib/binding'), { recursive: true })
+    put('node-pty/prebuilds/any-target/conpty.node')
     // A cross-target pack (here: win32 packed off Windows) never builds the HUD helper.
     const crossWin = (arch) => nativeTreeComplete(tmp, 'win32', arch)
     if (process.platform !== 'win32') {

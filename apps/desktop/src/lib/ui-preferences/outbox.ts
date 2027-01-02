@@ -9,6 +9,8 @@
 // the key is removed (#145536 re-review). Each change keeps the value it was
 // made on (`bases`), so whoever sends it rebases it onto the store's current
 // value instead of writing it whole. Not shared keys themselves.
+import { parseList, parseRecord, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
+
 import { isSharedPreferenceKey } from './keys'
 
 const OUTBOX_PREFIX = 'hermes:ui-preferences:outbox:'
@@ -26,12 +28,16 @@ interface OutboxDoc {
   bases: Record<string, null | string>
   beat: number
   closed?: boolean
+  /** Record entries each change fills only where the store has none (a
+   *  migration), kept so a reload still cannot overwrite a newer answer. */
+  fillFields?: Record<string, string[]>
   values: Record<string, null | string>
 }
 
-/** Unsent changes and, per change, the value it was made on. */
+/** Unsent changes, the value each was made on, and their fill-only entries. */
 export interface Outbox {
   bases: Map<string, null | string>
+  fillFields: Map<string, string[]>
   values: Map<string, null | string>
 }
 
@@ -82,11 +88,23 @@ function parseOutbox(raw: null | string): null | OutboxDoc {
         )
       )
 
+    const fillFields =
+      doc.fillFields && typeof doc.fillFields === 'object' && !Array.isArray(doc.fillFields)
+        ? Object.fromEntries(
+            Object.entries(doc.fillFields).flatMap(([name, fields]) =>
+              isSharedPreferenceKey(name) && Array.isArray(fields)
+                ? [[name, fields.filter((field): field is string => typeof field === 'string')] as const]
+                : []
+            )
+          )
+        : {}
+
     return {
       ...(typeof doc.adopter === 'string' && { adopter: doc.adopter }),
       bases: entries(doc.bases),
       beat: typeof doc.beat === 'number' ? doc.beat : 0,
       closed: doc.closed === true,
+      ...(Object.keys(fillFields).length > 0 && { fillFields }),
       values: entries(values)
     }
   } catch {
@@ -142,7 +160,7 @@ function takeOutbox(key: string): null | OutboxDoc {
  * this origin's cache still holds its value: anything since (an edit here, a
  * newer store value a live tab adopted) superseded it.
  */
-export function adoptOrphanedOutboxes(): Outbox {
+export function adoptOrphanedOutboxes(carried: null | OutboxDoc = null): Outbox {
   const now = Date.now()
   const own = outboxKey
 
@@ -152,7 +170,13 @@ export function adoptOrphanedOutboxes(): Outbox {
     .filter(({ doc }) => !doc || doc.closed || now - doc.beat > OUTBOX_DEAD_MS)
     .sort((left, right) => (left.doc?.beat ?? 0) - (right.doc?.beat ?? 0))
 
-  const adopted: Outbox = { bases: new Map(), values: new Map() }
+  const adopted: Outbox = { bases: new Map(), fillFields: new Map(), values: new Map() }
+
+  // The previous load of this tab merges first and the cache-matching orphans last, so the
+  // orphans arrive as the newer change — the order a live hand-off uses.
+  for (const name of Object.keys(carried?.values ?? {})) {
+    mergeEntry(adopted, carried as OutboxDoc, name)
+  }
 
   for (const { key } of orphans) {
     const doc = takeOutbox(key)
@@ -167,14 +191,161 @@ export function adoptOrphanedOutboxes(): Outbox {
   return adopted
 }
 
-function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
-  into.values.set(name, doc.values[name] ?? null)
+/** One window's unsent change for a key: its value, the value it was made on, and the record
+ *  entries it only fills (a migration). */
+export interface PendingChange {
+  base: null | string
+  fillFields: readonly string[]
+  value: null | string
+}
 
-  if (Object.hasOwn(doc.bases, name)) {
-    into.bases.set(name, doc.bases[name] ?? null)
-  } else {
-    into.bases.delete(name)
+/** A side's explicit edit of *field*: it moved from that side's own base and is not fill-only
+ *  there. */
+function editedField(change: PendingChange, field: string): boolean {
+  if (change.fillFields.includes(field)) {
+    return false
   }
+
+  return parseRecord(change.base)?.[field] !== parseRecord(change.value)?.[field]
+}
+
+const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+const keyOf = (value: unknown) => JSON.stringify(value)
+
+/** Records: a property the incoming change edited keeps the value IT started from, everything else
+ *  keeps this window's base. A null base reads as an empty record (a first write). */
+function mergedRecordBase(held: PendingChange, incoming: PendingChange): null | string {
+  const base = { ...(parseRecord(incoming.base) ?? {}) }
+  const value = parseRecord(incoming.value) ?? {}
+  const merged: Record<string, unknown> = { ...(parseRecord(held.base) ?? {}) }
+
+  for (const name of new Set([...Object.keys(base), ...Object.keys(value)])) {
+    if (sameJson(base[name], value[name])) {
+      continue
+    }
+
+    if (Object.hasOwn(base, name)) {
+      merged[name] = base[name]
+    } else {
+      delete merged[name]
+    }
+  }
+
+  if (held.base === null && incoming.base === null && Object.keys(merged).length === 0) {
+    return null
+  }
+
+  return JSON.stringify(merged)
+}
+
+/** Lists: items the incoming change added leave the merged base, items it removed come back. */
+function mergedListBase(held: PendingChange, incoming: PendingChange): null | string {
+  const base = parseList(incoming.base) ?? []
+  const value = parseList(incoming.value) ?? []
+  const baseKeys = new Set(base.map(keyOf))
+  const valueKeys = new Set(value.map(keyOf))
+  const merged = (parseList(held.base) ?? []).filter(item => {
+    const key = keyOf(item)
+
+    return baseKeys.has(key) || !valueKeys.has(key)
+  })
+
+  const seen = new Set(merged.map(keyOf))
+
+  for (const item of base) {
+    const key = keyOf(item)
+
+    if (!valueKeys.has(key) && !seen.has(key)) {
+      merged.push(item)
+      seen.add(key)
+    }
+  }
+
+  if (held.base === null && incoming.base === null && merged.length === 0) {
+    return null
+  }
+
+  return JSON.stringify(merged)
+}
+
+/** The base the merged change was made on. Whatever the incoming change touched keeps the value it
+ *  started from — rebasing the merge later must still see that edit — and everything else keeps
+ *  this window's base. */
+function mergeBase(held: PendingChange, incoming: PendingChange): null | string {
+  const recordBases = [held.base, incoming.base].every(raw => raw === null || parseRecord(raw) !== null)
+  const listBases = [held.base, incoming.base].every(raw => raw === null || parseList(raw) !== null)
+
+  if (parseRecord(held.value) && parseRecord(incoming.value) && recordBases) {
+    return mergedRecordBase(held, incoming)
+  }
+
+  if (parseList(held.value) && parseList(incoming.value) && listBases) {
+    return mergedListBase(held, incoming)
+  }
+
+  return incoming.base
+}
+
+/** Two unsent changes for one key, as a reload or a live hand-off joins them: an explicit delete
+ *  wins, a JSON record merges per property (the incoming change rebased from its own base onto the
+ *  held value, its fill-only entries never overwriting an explicit edit), and an entry stays
+ *  fill-only only while neither side edited it — an untouched migration survives a neighbouring
+ *  toggle (#167887 review). */
+export function mergePending(
+  held: PendingChange,
+  incoming: PendingChange
+): { base: null | string; fillFields: string[]; value: null | string } {
+  // The incoming change is the newer one: its delete wins, and its choice beats an older reset.
+  if (incoming.value === null) {
+    return { base: incoming.base, fillFields: [], value: null }
+  }
+
+  if (held.value === null) {
+    return { base: incoming.base, fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
+  }
+
+  const fillFields = [...new Set([...held.fillFields, ...incoming.fillFields])].filter(
+    field => !editedField(held, field) && !editedField(incoming, field)
+  )
+
+  const value =
+    held.value === incoming.value
+      ? incoming.value
+      : rebaseWrite(incoming.base, held.value, incoming.value, new Set(incoming.fillFields))
+
+  return { base: mergeBase(held, incoming), fillFields, value }
+}
+
+/** One key's entry from another tab or an earlier load, merged into this outbox. */
+function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
+  const incoming: PendingChange = {
+    base: doc.bases[name] ?? null,
+    fillFields: doc.fillFields?.[name] ?? [],
+    value: doc.values[name] ?? null
+  }
+
+  const merged = into.values.has(name)
+    ? mergePending(
+        {
+          base: into.bases.get(name) ?? null,
+          fillFields: into.fillFields.get(name) ?? [],
+          value: into.values.get(name) ?? null
+        },
+        incoming
+      )
+    : { base: incoming.base, fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
+
+  into.values.set(name, merged.value)
+
+  if (merged.fillFields.length > 0) {
+    into.fillFields.set(name, merged.fillFields)
+  } else {
+    into.fillFields.delete(name)
+  }
+
+  // The merged base carries the value each side's edit started from, so rebasing it onto the
+  // store later keeps both edits.
+  into.bases.set(name, merged.base)
 }
 
 /** True when this tab's unsent changes were taken over by another tab (its
@@ -223,13 +394,9 @@ export function claimOutboxKey(): string {
 
   outboxKey = `${OUTBOX_PREFIX}${id}`
   const carried = previous ? takeOutbox(`${OUTBOX_PREFIX}${previous}`) : null
-  const outbox = adoptOrphanedOutboxes()
+  const outbox = adoptOrphanedOutboxes(carried)
 
-  for (const name of Object.keys(carried?.values ?? {})) {
-    mergeEntry(outbox, carried as OutboxDoc, name)
-  }
-
-  saveOutbox(outbox.values, { bases: outbox.bases })
+  saveOutbox(outbox.values, { bases: outbox.bases, fillFields: outbox.fillFields })
 
   return outboxKey
 }
@@ -237,7 +404,11 @@ export function claimOutboxKey(): string {
 export function readOutbox(): Outbox {
   const doc = parseOutbox(readRaw(claimOutboxKey()))
 
-  return { bases: new Map(Object.entries(doc?.bases ?? {})), values: new Map(Object.entries(doc?.values ?? {})) }
+  return {
+    bases: new Map(Object.entries(doc?.bases ?? {})),
+    fillFields: new Map(Object.entries(doc?.fillFields ?? {})),
+    values: new Map(Object.entries(doc?.values ?? {}))
+  }
 }
 
 /** Store this tab's unsent changes (and the value each was made on) with a
@@ -245,14 +416,27 @@ export function readOutbox(): Outbox {
  *  tab need not wait for the stamp to age. */
 export function saveOutbox(
   pending: ReadonlyMap<string, null | string>,
-  { bases = new Map(), closed = pageClosing }: { bases?: ReadonlyMap<string, null | string>; closed?: boolean } = {}
+  {
+    bases = new Map(),
+    closed = pageClosing,
+    fillFields = new Map()
+  }: {
+    bases?: ReadonlyMap<string, null | string>
+    closed?: boolean
+    fillFields?: ReadonlyMap<string, string[]>
+  } = {}
 ) {
   const key = claimOutboxKey()
+
+  const filled = Object.fromEntries(
+    [...fillFields].filter(([name, fields]) => pending.has(name) && fields.length > 0)
+  )
 
   const doc: OutboxDoc = {
     bases: Object.fromEntries([...bases].filter(([name]) => pending.has(name))),
     beat: Date.now(),
     ...(closed && { closed }),
+    ...(Object.keys(filled).length > 0 && { fillFields: filled }),
     values: Object.fromEntries(pending)
   }
 

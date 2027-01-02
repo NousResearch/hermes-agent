@@ -23,8 +23,9 @@ export interface PluginRequest {
    *  it here would read and write the foreground profile's data, so decline. */
   windowServesProfile: boolean
   /** Aborted when the Python half stops waiting (the turn was stopped or the
-   *  deadline passed) or this window switched profile or gateway (`ctx.rest`
-   *  would reach the new one): stop the work, its answer is no longer read. */
+   *  deadline passed), another agent's chat came to the front, or this window
+   *  switched profile or gateway (`ctx.rest` would reach the new one): stop
+   *  the work, its answer is never sent. */
   signal: AbortSignal
   /** Leave the request to another window. Returns a value to `return` from the
    *  handler (`return request.decline()`). Once every window declined, the

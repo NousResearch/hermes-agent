@@ -98,7 +98,7 @@ def test_nous_sticky_key_matches_conversation_tag():
 
 def test_compress_context_preserves_ambient_context(monkeypatch):
     """In-turn compaction inherits the turn's root and restores it untouched."""
-    import agent.conversation_compression as cc
+    import agent.compaction.conversation_compression as cc
     from agent.portal_tags import (
         get_conversation_context,
         reset_conversation_context,
@@ -115,6 +115,8 @@ def test_compress_context_preserves_ambient_context(monkeypatch):
     monkeypatch.setattr(cc, "compress_context", _fake_compress)
 
     class _Agent:
+        context_compressor = None  # always set on a real AIAgent (agent_init)
+
         def _conversation_root_id(self):
             # A rotated segment id must never win over the ambient root.
             return "segment-after-compaction"

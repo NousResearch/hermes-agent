@@ -63,9 +63,12 @@ def process_arch() -> str:
     return normalize_arch(machine_name())
 
 
-def windows_native_arch(*, wow64_native: int | None, machine: str) -> str:
-    """Return the native architecture: ``IsWow64Process2``'s native machine, else ``platform.machine()``."""
-    return IMAGE_FILE_MACHINE.get(wow64_native or 0) or normalize_arch(machine)
+def windows_native_arch(*, wow64_native: int | None, machine: str | None = None) -> str:
+    """Prefer the native machine, including when Windows is emulating another architecture."""
+    if native := IMAGE_FILE_MACHINE.get(wow64_native or 0):
+        return native
+    # platform.machine() can query both the OS and CPU via WMI on every fresh PM launch.
+    return normalize_arch(machine_name() if machine is None else machine)
 
 
 def _wow64_native_machine() -> int | None:
@@ -102,7 +105,7 @@ def native_arch() -> str:
             wow64 = _wow64_native_machine()
         except (OSError, AttributeError, TypeError, ValueError):
             wow64 = None
-        return windows_native_arch(wow64_native=wow64, machine=platform.machine())
+        return windows_native_arch(wow64_native=wow64)
     if sys.platform == "darwin" and process_arch() == "amd64" and _darwin_translated():
         return "arm64"
     return process_arch()

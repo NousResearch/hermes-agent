@@ -19,6 +19,7 @@ from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picke
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
 from session_retention import prune_with_cleanup
+from session_rules.session_files import session_file_stem
 
 
 def get_hermes_home():
@@ -112,7 +113,7 @@ def _print_dry_run_preview(candidates, filters) -> None:
 _FILTER_ARGS = (
     "older_than", "newer_than", "before", "after", "source", "title", "end_reason", "cwd", "min_messages",
     "max_messages", "model", "provider", "user", "chat_id", "chat_type", "branch", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls",
+    "min_tool_calls", "max_tool_calls", "min_cost", "max_cost",  # the cost bounds only reach their refusal
 )
 
 
@@ -591,7 +592,7 @@ def _export_trace(store, args, filters):
             if not jsonl:
                 print(f"No transcript to export for session '{ids[0]}'.")
                 return 1
-            args.output = _output_file_in_dir(args.output, f"{ids[0]}.trace.jsonl")
+            args.output = _output_file_in_dir(args.output, f"{session_file_stem(ids[0])}.trace.jsonl")
             _write_output(args.output, jsonl, f"Exported 1 session trace to {args.output}")
         else:
             out_dir = _export_dir(args.output)
@@ -600,7 +601,7 @@ def _export_trace(store, args, filters):
             for sid in ids:
                 jsonl = _render_trace(sid)
                 if jsonl:
-                    (out_dir / f"{sid}.trace.jsonl").write_text(jsonl, encoding="utf-8")
+                    (out_dir / f"{session_file_stem(sid)}.trace.jsonl").write_text(jsonl, encoding="utf-8")
                     exported += 1
             print(f"Exported {exported} session trace(s) to {out_dir}")
     except TraceRedactionError:

@@ -1,8 +1,8 @@
-import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
+import { assertLocalBackendAllowed, isLightVariant, isRemoteOnly } from './install-stamp'
 
 export type LocalSetupKind = 'none' | 'installed' | 'bundled'
 
-interface FirstRunSetupBackend {
+export interface FirstRunSetupBackend {
   activeRoot?: string
   kind?: string
   platform?: string
@@ -80,7 +80,7 @@ export function createFirstRunSetupGate({
   }
 
   const wait = async (backend?: FirstRunSetupBackend | null, repairRequested = false) => {
-    if (!isLightVariant()) {
+    if (!isRemoteOnly()) {
       refuseReinstallAfterReady(backend, repairRequested)
 
       if (backend?.kind !== 'bootstrap-needed' || localBootstrapConfirmed) {
@@ -131,6 +131,18 @@ export function createFirstRunSetupGate({
     settleWaiter('continue-local')
   }
 
+  /** Light's setup added a local agent and opens it. False when no setup waits. */
+  const openAddedAgent = () => {
+    assertLocalBackendAllowed()
+    const resumed = settleWaiter('continue-local')
+
+    if (resumed) {
+      hideChoice?.()
+    }
+
+    return resumed
+  }
+
   const resetForRetry = () => {
     // Reset paths are followed by a renderer reload / fresh startHermes() call.
     // Settle the old boot explicitly so it cannot fall through into local
@@ -174,6 +186,7 @@ export function createFirstRunSetupGate({
     hasWaiter,
     isLocalBootstrapConfirmed,
     markLocalGatewayReady,
+    openAddedAgent,
     refuseReinstallAfterReady,
     resetForRepair,
     resetForRetry,

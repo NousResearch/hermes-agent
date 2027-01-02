@@ -195,11 +195,21 @@ def _skip_bundle_file(rel_path: str) -> bool:
 def _tree_members(entries: list[dict], prefix: str):
     """``(rel_path, item_path, is_regular_blob)`` for every git-tree entry under ``prefix``. Symlinks
     (mode 120000) and non-blobs report ``is_regular_blob=False`` so callers can reject a SKILL.md-linked
-    symlink instead of silently following it."""
+    symlink instead of silently following it. Directory entries (``type: tree``) are skipped: they carry
+    no content of their own (their blobs are listed as separate entries), and a SKILL.md that says
+    "see ``references/engines/``" links a directory, not an escape attempt."""
     for item in entries:
         item_path = item.get("path", "")
-        if item_path.startswith(prefix):
-            yield item_path[len(prefix):], item_path, item.get("type") == "blob" and item.get("mode") != "120000"
+        if item.get("type") == "tree" or not item_path.startswith(prefix):
+            continue
+        yield item_path[len(prefix):], item_path, item.get("type") == "blob" and item.get("mode") != "120000"
+
+
+def _tree_executables(entries: list[dict], prefix: str) -> frozenset[str]:
+    """Relative paths of the git-tree blobs under ``prefix`` committed as executable (mode 100755)."""
+    return frozenset(
+        item["path"][len(prefix):] for item in entries
+        if item.get("mode") == "100755" and item.get("path", "").startswith(prefix))
 
 
 class GitHubSource(SkillSource):
@@ -323,7 +333,9 @@ class GitHubSource(SkillSource):
         if referenced is None:
             return None
         files: dict[str, str | bytes] = {"SKILL.md": skill_md}
+        executables: frozenset[str] = frozenset()
         if tree is not None:
+            executables = _tree_executables(tree[1], f"{skill_dir}/" if skill_dir else "")
             complete = self._collect_tree_files(repo, skill_dir, tree[1], pinned_ref, referenced, files)
             if complete is None:
                 return None
@@ -339,6 +351,7 @@ class GitHubSource(SkillSource):
         return SkillBundle(
             name=skill_dir.split("/")[-1] or repo.split("/")[-1], files=files, source="github", identifier=identifier,
             trust_level=self.trust_level_for(identifier), metadata={"source_url": url, "source_revision": revision},
+            executables=frozenset(executables & files.keys()),
         )
 
     def current_revision(self, identifier: str) -> str:
@@ -397,7 +410,7 @@ class GitHubSource(SkillSource):
             if rel_path in symlinked:
                 logger.warning("Rejected non-regular referenced file in skill bundle: %s%s", prefix, rel_path)
                 return None
-            if rel_path not in files:
+            if rel_path not in files and not any(f.startswith(rel_path + "/") for f in files):
                 logger.warning(
                     "Referenced skill support file is missing; continuing without it: %s%s", prefix, rel_path)
         return complete

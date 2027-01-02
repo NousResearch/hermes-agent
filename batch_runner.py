@@ -29,7 +29,7 @@ import fire
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 
-from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
+from agent.compaction.persistence.store import checkpoint_required_from_config
 from agent.trajectory import redact_trajectory_value
 from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
@@ -262,7 +262,7 @@ def _process_single_prompt(
             # No persistent memory in batch runs, unless compression.checkpoint_required needs the
             # provider to checkpoint with (scoped as a fork: no recall, no turn writes).
             skip_memory=not checkpoint_required_from_config(), memory_agent_context="subagent",
-            **{key: config.get(key) for key in _AGENT_PASSTHROUGH if key != "platform"},
+            **{key: config.get(key) for key in _AGENT_PASSTHROUGH if key != "platform"},  # ty: ignore[invalid-argument-type] -- a mixed-value dict
             # Batch is a first-class execution surface. Defaulting here (rather than
             # relying on the caller's config dict) keeps task-run telemetry attributable
             # even for callers that build a config without it.
@@ -635,11 +635,14 @@ class BatchRunner:
         ``resolve_runtime_provider()`` from ``model.auth_mode`` in config.yaml
         (azure-identity caches in-process, so each worker gets its own short-lived cache).
         """
-        if callable(self.api_key) and not isinstance(self.api_key, str):
+        api_key = self.api_key
+        if callable(api_key) and not isinstance(api_key, str):
+            from agent.credential_source import credential_label
+
             worker_api_key = None
             print(
-                "ℹ️  Detected Entra ID bearer provider — workers will rebuild "
-                "credentials from config.yaml in each process.",
+                f"ℹ️  Detected a {credential_label(api_key)} bearer provider — workers will "
+                "rebuild credentials from config.yaml in each process.",
                 flush=True,
             )
         else:

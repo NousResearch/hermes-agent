@@ -1,10 +1,22 @@
 """Command-auth discovery is lazy, credential-scoped, and never persists bearers."""
 
 import copy
+import threading
 
 import pytest
 
 from hermes_cli import model_switch_providers as picker
+
+
+@pytest.fixture(autouse=True)
+def _background_loads_end_with_their_test(monkeypatch):
+    """A failed fast probe retries off-thread. Left running, it would call the NEXT test's fakes. Asking for
+    ``monkeypatch`` makes this wait run before the fakes are removed."""
+    yield
+    for thread in threading.enumerate():
+        if thread.name.startswith("model-cache-swr-"):
+            thread.join(timeout=30)
+            assert not thread.is_alive(), f"{thread.name} is still running"
 
 
 @pytest.mark.parametrize("route", ["providers", "custom_providers"])

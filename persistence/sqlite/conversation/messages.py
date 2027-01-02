@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from typing import Any, ContextManager, Generator, Iterator, Literal, Mapping, Optional, Sequence
+from typing import Any, ContextManager, Generator, Iterable, Iterator, Literal, Mapping, Optional, Sequence
 
 from persistence.sqlite._state.errors import classify_persistence_error
 from persistence import (
@@ -27,6 +27,7 @@ from session_rules.turns import (
 from .._backend import SQLiteStore, register_repository
 from .._holder import StoreHolder
 from ._store.api_content import set_latest_user_api_content, set_message_api_content
+from ._store.compaction_display import mark_live_replies
 from ._store.compression import (
     clear_compression_failure_cooldown, get_compression_failure_cooldown_row, record_compression_failure_cooldown,
     restore_compression_failure_cooldown_row,
@@ -377,7 +378,8 @@ class SQLiteMessageRepository:
             ).rowcount == 1
 
         with _refusals(holder, session_id):
-            return holder._execute_write(_do)
+            # A refusal here ends the turn, as for the transcript rows: wait as long as they do.
+            return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
     def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
         holder = self._store.holder()
@@ -572,10 +574,13 @@ class SQLiteMessageRepository:
                               seen=bool(r.get("seen")))
                      for r in reactions)
 
-    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user") -> tuple[UnseenReaction, ...]:
+    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user", mark: bool = True,
+                              only: Optional[Iterable[UnseenReaction]] = None) -> tuple[UnseenReaction, ...]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            pending = take_unseen_reactions(holder, session_id, author=author)
+            pending = take_unseen_reactions(
+                holder, session_id, author=author, mark=mark,
+                only=None if only is None else {(int(entry.row_id), entry.emoji) for entry in only})
         return tuple(UnseenReaction(row_id=MessageId(p["row_id"]), role=p["role"], emoji=p["emoji"], text=p["text"])
                      for p in pending)
 
@@ -599,7 +604,10 @@ class SQLiteMessageRepository:
                 include_ancestors=request.include_lineage,
                 tool_preview_chars=request.tool_preview_chars,
                 extra_whole_tool_names=request.extra_whole_tool_names,
+                omit_tool_outputs=request.omit_tool_outputs,
             )
+            if request.view is TranscriptView.DISPLAY:
+                mark_live_replies(holder, rows)
         return TranscriptPage(
             rows=tuple(_transcript_row(row) for row in rows),
             has_more=has_more,
@@ -627,10 +635,12 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return display_message_count(holder, session_id)
 
-    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False) -> ConversationRevision:
+    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False,
+                              view: TranscriptView = TranscriptView.ACTIVE) -> ConversationRevision:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            ids, count, max_id, revision = conversation_revision(holder, session_id, include_ancestors=include_lineage)
+            ids, count, max_id, revision = conversation_revision(
+                holder, session_id, include_ancestors=include_lineage, display=view is TranscriptView.DISPLAY)
         return ConversationRevision(lineage_ids=tuple(SessionId(i) for i in ids), active_count=count,
                                     max_active_id=max_id, transcript_revision=revision)
 
@@ -732,8 +742,9 @@ class SQLiteMessageRepository:
             result = timeline.get_session_messages_around(
                 holder, session_id, row_id, limit=limit,
                 tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
-        if result is None:
-            return None
+            if result is None:
+                return None
+            mark_live_replies(holder, result["messages"])
         page = result["pagination"]
         return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],

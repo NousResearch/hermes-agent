@@ -4,13 +4,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { TabDropdown } from '@/components/ui/tab-dropdown'
 import type { HermesReviewScope } from '@/global'
 import { useI18n } from '@/i18n'
-import { $reviewScope, clearReviewSelection, refreshReview } from '@/store/review'
-
-function selectScope(id: HermesReviewScope) {
-  $reviewScope.set(id)
-  clearReviewSelection()
-  void refreshReview()
-}
+import { $reviewScope, selectReviewScope } from '@/store/review'
 
 /** Scope switcher row under the Review header. Label + tabs + icons can't share
  *  the 28px header in a pane that narrows to 10rem, so the tabs get their own
@@ -31,7 +25,7 @@ export function ReviewScopeRow() {
     <div className="@container shrink-0 px-2 pb-1.5" data-suppress-pane-reveal-side="">
       <SegmentedControl<HermesReviewScope>
         className="hidden w-full auto-cols-[minmax(0,auto)] @[13.5rem]:grid [&>button]:px-2"
-        onChange={selectScope}
+        onChange={selectReviewScope}
         options={options}
         value={scope}
       />
@@ -42,7 +36,7 @@ export function ReviewScopeRow() {
             active: option.id === scope,
             id: option.id,
             label: option.label,
-            onSelect: () => selectScope(option.id)
+            onSelect: () => selectReviewScope(option.id)
           }))}
         />
       </div>

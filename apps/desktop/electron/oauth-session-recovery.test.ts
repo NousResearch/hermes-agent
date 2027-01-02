@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 
 import { httpStatusError } from './api-transport'
 import { cookiesHaveSession } from './connection-config'
-import { loginFlightKey, OauthLoginFlights } from './oauth-login-flights'
+import { loginFlightKey, OauthLoginFlights, SilentLoginSuppressedError } from './oauth-login-flights'
 import { type OauthLoginWindowLike, startOauthLoginWindow } from './oauth-login-window'
 import { requestWithSessionCookieRecovery, unreadSessionCookieNames } from './oauth-session-recovery'
 import { RemoteSessionCookieStore } from './remote-session-cookies'
@@ -394,4 +394,32 @@ test('a sign-in that landed in another partition is retried with that partition\
   expect(app.sentCookieHeaders).toEqual([null, `${fresh[0]}=new-at; ${fresh[1]}=new-rt`])
   expect(app.mirror.cookieHeaderFor(PARTITION, TICKET_URL)).toBeNull()
   expect(jarNames(app)).toEqual(['hermes_session_at', 'hermes_session_rt'])
+})
+
+test('suppressed silent re-login keeps rejecting 401 without flooding the log (#178429)', async () => {
+  const logs: string[] = []
+  const jar = fakeJar([])
+  const mirror = new RemoteSessionCookieStore()
+
+  await expect(
+    requestWithSessionCookieRecovery(
+      TICKET_URL,
+      {},
+      {
+        attempt: async () => {
+          throw refusal('no_cookie')
+        },
+        hostShared: () => false,
+        log: message => logs.push(message),
+        login: async () => {
+          throw new SilentLoginSuppressedError(Number.POSITIVE_INFINITY)
+        },
+        loginRunning: () => false,
+        mirror,
+        owner: () => ({ jar, partition: PARTITION })
+      }
+    )
+  ).rejects.toMatchObject({ statusCode: 401 })
+
+  expect(logs).toEqual([])
 })

@@ -113,7 +113,18 @@ exist in the English catalog for that surface (they are harmless but do nothing)
 
 ### Register from Python (optional)
 
-A plugin that already has Python code can register catalogs itself:
+A plugin that already has Python code can publish a folder of catalogs itself with
+[`plugin.locale_dir`](../../developer-guide/plugins/sdk/plugin.md#plugin-locale-dir). Start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md):
+
+```python
+from hermes_sdk import Plugin
+
+plugin = Plugin()
+plugin.locale_dir("locales")  # every <lang>[.tui|.desktop].yaml in the package's locales/ folder
+```
+
+Registering one file or a dict from Python is legacy only, and the SDK
+[does not cover it yet](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk):
 
 ```python
 from pathlib import Path

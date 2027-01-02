@@ -23,7 +23,7 @@ import {
   useState
 } from 'react'
 
-import { $registryVersion } from '@/contrib/registry'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { matchesQuery, useMediaQuery } from '@/hooks/use-media-query'
 import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
 import { recordFeatureUse } from '@/store/desktop-metrics'
@@ -39,7 +39,8 @@ import {
   $backendProfileSkins,
   $backendThemes,
   $pendingSkinApply,
-  localDisplaySkinProfile
+  localDisplaySkinProfile,
+  skinConnectionOnScreen
 } from './backend-sync'
 import { writeBootPalette } from './boot-palette'
 import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
@@ -53,10 +54,10 @@ import {
   RETIRED_SKINS,
   skinInShell
 } from './presets'
-import { $pendingModeApply } from './request'
+import { $pendingModeApply, $pendingThemePick } from './request'
 import { retintTheme } from './retint'
 import type { DesktopTheme, DesktopThemeColors, DesktopThemeTypography } from './types'
-import { $userThemes, listAllThemes, resolveTheme } from './user-themes'
+import { $userThemes, listAllThemes, resolveTheme, THEMES_AREA } from './user-themes'
 
 // Legacy global skin (pre per-profile themes). Still the inheritance fallback
 // for any profile without its own assignment, so single-profile users and old
@@ -130,7 +131,17 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
   return {
     /** The pick as written, un-normalized. */
     stored,
+    /** Whether `profile` has a pick of its own rather than the inherited global one. */
+    own: (profile: string): boolean => profile === 'default' || storedStringRecord(record)[profile] != null,
     resolve: (profile: string): T => normalize(stored(profile)),
+    /** Replace `profile`'s value alone, the default one's included, until its next pick. */
+    override: (profile: string, value: string): void => {
+      if (storedString(legacy) === null) {
+        persistString(legacy, '')
+      }
+
+      persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+    },
     assign: (profile: string, value: T, mirror = true): void => {
       if (profile !== 'default') {
         if (!mirror && storedString(legacy) === null) {
@@ -138,10 +149,20 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
           persistString(legacy, '')
         }
         persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+
+        if (!mirror) {
+          return
+        }
       }
-      if (profile === 'default' || mirror) {
-        persistString(legacy, value)
+
+      const { default: overridden, ...rest } = storedStringRecord(record)
+
+      if (overridden != null) {
+        // The default profile follows the global slot again.
+        persistStringRecord(record, rest)
       }
+
+      persistString(legacy, value)
     }
   }
 }
@@ -167,9 +188,35 @@ const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDispl
 // pick is provider state; the fallback is read live, so a profile without a
 // pick follows its backend skin when that changes after a switch.
 const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()): null | string =>
-  backendSkins[profile] ?? null
+  (Object.hasOwn(backendSkins, profile) ? backendSkins[profile] : null) ?? null
 
-const storedSkin = (profile: string): null | string => skinPref.stored(profile) ?? fallbackSkin(profile)
+// An agent that only INHERITS the shell's stock theme has no pick either: its own
+// skin wins. Builds that saved a gateway's stock skin as the global pick left
+// that value behind, and it hid every agent's skin.
+const pickOver = (profile: string, saved: null | string, portalShell = $portalShell.get()): null | string => {
+  // The redesign's stock theme reads as stock in classic too, which cannot paint it.
+  const stock = saved !== null && (saved === defaultSkinName(portalShell) || !skinInShell(saved, portalShell))
+
+  return stock && !skinPref.own(profile) ? null : saved
+}
+
+const effectiveSkin = (
+  profile: string,
+  saved: null | string,
+  portalShell = $portalShell.get(),
+  backendSkins = $backendProfileSkins.get()
+): null | string => pickOver(profile, saved, portalShell) ?? fallbackSkin(profile, backendSkins) ?? saved
+
+const storedSkin = (profile: string): null | string => effectiveSkin(profile, skinPref.stored(profile))
+
+/** The skin an export of `profile` on `connectionId` names: its pick, else the one its gateway
+ *  reported. That one keeps its name even before anything registered it: the archive has its file. */
+export const exportedSkin = (profile: string, connectionId?: null | string): string => {
+  const reported = skinConnectionOnScreen(connectionId) ? $backendProfileSkins.get() : {}
+  const name = effectiveSkin(profile, skinPref.stored(profile), undefined, reported)
+
+  return name && name === fallbackSkin(profile, reported) ? name : normalizeSkin(name)
+}
 
 /** The live profile's committed theme: what the ThemeProvider paints without a preview. */
 export const committedTheme = (): DesktopTheme =>
@@ -510,6 +557,9 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   let cssEl = document.getElementById(cssId) as HTMLStyleElement | null
   const customCSS = theme.customCSS?.trim()
 
+  // A custom skin's CSS may draw on the page, so a cover in the page's colour stands down (app/chat/stage.css).
+  root.toggleAttribute('data-theme-css', Boolean(customCSS))
+
   if (!customCSS) {
     if (cssEl) {
       cssEl.remove()
@@ -612,7 +662,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const backendThemes = useStore($backendThemes)
   const backendProfileSkins = useStore($backendProfileSkins)
   const backendCustomCSS = useStore($backendCustomCSS)
-  const registryVersion = useStore($registryVersion)
+  // The themes area alone: every tab that registers bumps the registry's global version, and
+  // following that rebuilt an identical theme for every reader on each chat switch.
+  const contributedThemes = useContributions(THEMES_AREA)
 
   const portalShell = usePortalShell()
 
@@ -625,9 +677,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           label,
           description
         })),
-    // userThemes + backendThemes + registryVersion ARE listAllThemes' reactivity.
+    // userThemes + backendThemes + contributedThemes ARE listAllThemes' reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [portalShell, userThemes, backendThemes, registryVersion]
+    [portalShell, userThemes, backendThemes, contributedThemes]
   )
 
   const [appearance, setAppearanceState] = useState(() => readAppearance(profileKey))
@@ -672,14 +724,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // backend skin that failed to resolve at boot paints once the gateway seeds it.
   // When no Desktop appearance is saved, follow a non-default backend skin
   // reported for this profile (e.g. from `gateway.ready.profile_skins`).
-  const effectiveThemeName = themeName ?? fallbackSkin(profileKey, backendProfileSkins)
+  const effectiveThemeName = effectiveSkin(profileKey, themeName, portalShell, backendProfileSkins)
 
   const committedName = useMemo(
     () => normalizeSkin(effectiveThemeName, portalShell),
     // normalizeSkin resolves through the merged registry and the shell's default;
     // the stores are its reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [effectiveThemeName, portalShell, userThemes, backendThemes, registryVersion]
+    [effectiveThemeName, portalShell, userThemes, backendThemes, contributedThemes]
   )
 
   const paintedName = preview ? preview.name : committedName
@@ -692,7 +744,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // skin (live theme authoring) must repaint, not just a name switch. The
     // backend CSS store matters the same way for built-in-named user skins.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, registryVersion]
+    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, contributedThemes]
   )
 
   // Unsaved accent preview (dev picker, onboarding accent card). `null` returns
@@ -739,6 +791,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // A skin the gateway switched the focused agent to is that agent's, not a pick for the window: with
+  // no pick over it the live fallback already paints it, and a saved pick is replaced for it alone.
+  const followBackendSkin = useCallback((name: string, profile: string) => {
+    setPreview(null)
+
+    if (pickOver(profile, skinPref.stored(profile)) !== null) {
+      const next = normalizeSkin(name)
+      skinPref.override(profile, next)
+      setAppearanceState(current => ({ ...current, themeName: next }))
+    }
+  }, [])
+
   // Both Marketplace pickers can finish downloading after a chat switch. Keep the
   // initiating render's owner without repainting or changing the new chat's fallback.
   const setTheme = useCallback((name: string) => commitTheme(name, focusedProfile), [commitTheme, focusedProfile])
@@ -760,8 +824,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const stopSkin = $pendingSkinApply.subscribe(name => {
       if (name) {
-        commitTheme(name, $focusedWindowProfile.get())
+        followBackendSkin(name, $focusedWindowProfile.get())
         $pendingSkinApply.set(null)
+      }
+    })
+    const stopPick = $pendingThemePick.subscribe(name => {
+      if (name) {
+        commitTheme(name, $focusedWindowProfile.get())
+        $pendingThemePick.set(null)
       }
     })
     const stopMode = $pendingModeApply.subscribe(mode => {
@@ -773,9 +843,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
     return () => {
       stopSkin()
+      stopPick()
       stopMode()
     }
-  }, [commitTheme, setMode])
+  }, [commitTheme, followBackendSkin, setMode])
 
   // The light/dark toggle (Shift+X by default) is owned by the keybind runtime
   // (`appearance.toggleMode`) so it shows up in the hotkey map and is rebindable.

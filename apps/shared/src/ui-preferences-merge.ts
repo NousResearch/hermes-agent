@@ -27,6 +27,20 @@ export function isMergeableJson(raw: null | string): boolean {
   return parse(raw) != null
 }
 
+/** A serialized list's items, or null when the value is absent or not a list. */
+export function parseList(raw: null | string): null | unknown[] {
+  const value = parse(raw)
+
+  return Array.isArray(value) ? value : null
+}
+
+/** A serialized record's properties, or null when the value is absent or not a record. */
+export function parseRecord(raw: null | string): null | Record<string, unknown> {
+  const value = parse(raw)
+
+  return value && !Array.isArray(value) ? value : null
+}
+
 const keyOf = (value: unknown) => JSON.stringify(value)
 
 const same = (left: unknown, right: unknown) => keyOf(left) === keyOf(right)
@@ -83,18 +97,29 @@ function rebaseList(base: unknown[], theirs: unknown[], mine: unknown[]): unknow
 function rebaseRecord(
   base: Record<string, unknown>,
   theirs: Record<string, unknown>,
-  mine: Record<string, unknown>
+  mine: Record<string, unknown>,
+  fillFields?: ReadonlySet<string>
 ): Record<string, unknown> {
   const result = { ...theirs }
 
   for (const name of new Set([...Object.keys(base), ...Object.keys(mine)])) {
-    if (!same(base[name], mine[name])) {
-      if (Object.hasOwn(mine, name)) {
-        result[name] = mine[name]
-      } else {
-        delete result[name]
-      }
+    if (same(base[name], mine[name])) {
+      continue
     }
+
+    if (!Object.hasOwn(mine, name)) {
+      delete result[name]
+
+      continue
+    }
+
+    // Fill-only: this property is a migration, so an answer the store already holds keeps it and
+    // the entry fills only where the store has none (#167887 review).
+    if (fillFields?.has(name) && Object.hasOwn(theirs, name)) {
+      continue
+    }
+
+    result[name] = mine[name]
   }
 
   return result
@@ -104,10 +129,19 @@ function rebaseRecord(
  * `mine` (this window's write) rebased from `base` (the value this window's
  * store last saw) onto `theirs` (the store's current value). A scalar, or any
  * value that is not a list or record on all sides, is the user's choice: mine
- * wins. An absent key reads as an empty list or record.
+ * wins. An absent key reads as an empty list or record. *fillFields* names
+ * record entries that are a migration, not an edit: each fills only where
+ * `theirs` has none, so an answer saved meanwhile keeps it.
  */
-export function rebaseWrite(base: null | string, theirs: null | string, mine: null | string): null | string {
-  if (theirs === base) {
+export function rebaseWrite(
+  base: null | string,
+  theirs: null | string,
+  mine: null | string,
+  fillFields?: ReadonlySet<string>
+): null | string {
+  // A fill-only entry still yields to the store's value, even when the store has not moved since
+  // this window's read: the entry is a migration, not an edit.
+  if (theirs === base && !(fillFields && fillFields.size > 0)) {
     return mine
   }
 
@@ -125,7 +159,12 @@ export function rebaseWrite(base: null | string, theirs: null | string, mine: nu
 
   const rebased = Array.isArray(shape)
     ? rebaseList(b as unknown[], t as unknown[], m as unknown[])
-    : rebaseRecord(b as Record<string, unknown>, t as Record<string, unknown>, m as Record<string, unknown>)
+    : rebaseRecord(
+        b as Record<string, unknown>,
+        t as Record<string, unknown>,
+        m as Record<string, unknown>,
+        fillFields
+      )
 
   const empty = Array.isArray(rebased) ? rebased.length === 0 : Object.keys(rebased).length === 0
 

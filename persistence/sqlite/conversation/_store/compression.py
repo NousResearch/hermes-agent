@@ -65,6 +65,7 @@ _CHAIN_STEP_SQL = f"""
                       child.id DESC
                     LIMIT 1
                     """
+_LINEAGE_STEP_SQL = _CHAIN_STEP_SQL.replace("parent.id = ?", "parent.id = node.id")
 # Every ``(parent, id)`` step the walks from a JSON list of ids take. UNION drops a step taken before, so walks
 # that meet share the rest and a cycle ends.
 _CHAIN_STEPS_SQL = f"""

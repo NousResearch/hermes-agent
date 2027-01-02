@@ -1,0 +1,15 @@
+name: memory-skill-board
+repo: https://github.com/ChenZeLongKnight/hermes-memory-skill-board
+sha: 9283a7dc2092c0d2a05ce7fae1127b700edda1b7
+description: Git-style review board for Hermes memory and skills. Read-only pending diffs with approve/reject baskets (tick one by one or add the whole batch) that draft copy-ready slash-command packs (decisions stay on Hermes surfaces), public-API editing with frozen base hashes and conflict checks, and typed per-target history restores that refuse incompatible records.
+maintainer: ChenZeLongKnight
+tier: community
+category: desktop
+requires_hermes: ">=1.1.2"
+version: "0.6.3"
+image: https://raw.githubusercontent.com/ChenZeLongKnight/hermes-memory-skill-board/9283a7dc2092c0d2a05ce7fae1127b700edda1b7/assets/cover.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

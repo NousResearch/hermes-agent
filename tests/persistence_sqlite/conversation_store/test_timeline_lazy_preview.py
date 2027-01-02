@@ -98,6 +98,7 @@ def test_segment_timeline_matches_full_scan_on_mixed_synthetic_and_special_rows(
             turns._CODEX_INCOMPLETE_NUDGE,
             turns._CODEX_ACK_CONTINUATION_NUDGE,
             turns._DEGENERATE_FINAL_NUDGE,
+            turns._POST_TOOL_PLACEHOLDER_NUDGE,
             turns._DROPPED_TOOLCALL_NUDGE_CONTENT,
             turns._EMPTY_TOOL_RESPONSE_NUDGE,
             turns._LENGTH_CONTINUATION_NETWORK_STUB,

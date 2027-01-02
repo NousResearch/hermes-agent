@@ -2694,6 +2694,64 @@ def looks_like_degenerate_final(text: str, user_message: Any = None) -> bool:
     return not any(ch.isalpha() and not ch.isascii() for ch in user_text)
 
 
+# Post-tool placeholder detector (#42503): after real tool work some models stop on a short
+# progress/status string ("writing...", "working on it", "好的，我来处理") instead of a
+# substantive answer. Narrowly anchored on bare acknowledgements and explicit ongoing/forward
+# progress verbs so definitive decisions ("I'll leave it as is.") and completed answers
+# ("Done.", "好的，文件已更新。") are never misclassified.
+_POST_TOOL_PLACEHOLDER_MAX_CHARS = 120
+_POST_TOOL_PLACEHOLDER_RE = re.compile(
+    r"^(?:"
+    # English: bare acknowledgements
+    r"(?:ok(?:ay)?|sure|got it|understood|alright|noted)[.,!]?"
+    # English: forward-looking intent with progress verbs only
+    r"|(?:i'?ll|let me|i will|i'?m going to|i'?m)\s+"
+    r"(?:do|handle|process|check|look|work|fix|update|write|analyze"
+    r"|review|take care|get|start|begin|go ahead|proceed"
+    r"|working on|look into|looking)\b.{0,60}"
+    r"|working on (?:it|this|that)\.{0,3}"
+    r"|writing\.{0,3}"
+    r"|processing\.{0,3}"
+    r"|on it\.{0,3}"
+    r"|(?:just a|one) (?:moment|sec|second)\.{0,3}"
+    # Chinese: bare acknowledgements
+    r"|好的[。！!.]?"
+    r"|收到[。！!.]?"
+    # Chinese: acknowledgement followed by a forward/ongoing cue + unfinished action verb
+    # (never completed answers like "好的，文件已更新。" or "好的，更新完成。")
+    r"|好的[，,。！!]?\s*"
+    r"(?:(?:我|让我|马上|现在|下面|接下来)(?:来|去|先|开始|继续|正在)?|(?:来|去|先|开始|继续|正在))"
+    r"(?:处理|写|分析|查看|查一下|检查|修改|更新|执行|整理|排查|试试|看看)"
+    r"(?!.*(?:完了|好了|完成|完毕|成功|通过)).{0,30}"
+    # Chinese: explicit in-progress markers
+    r"|正在(?:处理|写|分析|查看|检查|修改|更新|执行|整理|排查)"
+    r"(?!.*(?:完了|好了|完成|完毕|成功|通过)).{0,30}"
+    r"|继续(?:处理|写|分析|查看|检查|修改|更新|执行|整理|排查)?"
+    r"(?!.*(?:完了|好了|完成|完毕|成功|通过)).{0,30}"
+    r")$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+_POST_TOOL_PLACEHOLDER_CONDITIONAL_RE = re.compile(
+    r"(?:[?？]\s*$"
+    r"|\b(?:if|once|when|whenever|unless|as soon as|after you|before i|"
+    r"wait(?:ing)? for|let me know|would you like|do you want)\b"
+    r"|如果你|如果您|只要你|等你|等您|需要的话|如需|确认后|同意后|批准后|告诉我)",
+    re.IGNORECASE,
+)
+
+
+def is_post_tool_placeholder(text: str) -> bool:
+    """Whether ``text`` is a short progress/status placeholder rather than a real answer (#42503)."""
+    t = (text or "").strip()
+    if not t or len(t) >= _POST_TOOL_PLACEHOLDER_MAX_CHARS:
+        return False
+    if _POST_TOOL_PLACEHOLDER_CONDITIONAL_RE.search(t):
+        return False
+    return bool(_POST_TOOL_PLACEHOLDER_RE.match(t))
+
+
 def tool_results_this_turn(messages: list[dict[str, Any]]) -> int:
     """Tool-result rows after the most recent user row — whether the turn did real tool work.
 

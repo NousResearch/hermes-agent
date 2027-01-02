@@ -15,13 +15,19 @@ WRAPPERS = Path(__file__).resolve().parents[2] / "apps/desktop/src/lib/chat-mess
 def derived_wrappers() -> dict:
     from agent.completion_notices.rendering import hook_wake_display_text
     from agent.i18n import SUPPORTED_LANGUAGES, t
+    from agent.peer_messages import PeerMessage, render
     from gateway.run_notifications import INTERNAL_NOTIFICATION_FOOTER
+    from session_rules.agent_message_view import ASK_NOTE
     from session_rules.turns import HOOK_WAKE_PREFIX
 
     # The review_detail template's lines after the ``{reason}`` line address the model only.
     review = {line for lang in SUPPORTED_LANGUAGES
               for line in t("gateway.kanban.wake.review_detail", lang=lang, reason="").split("\n")[1:]}
+    label, close = render(PeerMessage("ID", "SENDER", "BODY")).split("\nBODY\n")
     return {
+        "agentMessageAskNote": ASK_NOTE,
+        "agentMessageClose": close,
+        "agentMessagePrefix": label.partition("SENDER")[0],
         "footer": INTERNAL_NOTIFICATION_FOOTER,
         "hookWakePrefix": HOOK_WAKE_PREFIX,
         "hookWakeTitle": hook_wake_display_text({}),

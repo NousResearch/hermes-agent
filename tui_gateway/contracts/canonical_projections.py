@@ -105,6 +105,30 @@ class CanonicalBotCancelResult(Result):
     receipt_status: str
 
 
+class CanonicalChatMessageParams(Params):
+    """One of the user's own chats messages another (``gateway/session_chat_messages.py``)."""
+
+    profile: str | None = None
+    id: str
+    sender: str
+    to: str
+    kind: Literal['message', 'ask', 'watch']
+    body: str
+    wake: bool
+    hops: int
+    wait_seconds: int
+
+
+class CanonicalChatMessageResult(Result):
+    """``state`` is the target's (``idle``, ``working``, ``waiting_approval``, ``waiting_clarify``, ``paused``);
+    ``woke``: a turn was started for it."""
+
+    chat: str
+    title: str
+    state: str
+    woke: bool
+
+
 for _name, _params, _result in (
     ('config.get', ConfigGetParams, CanonicalConfigGetResult),
     ('config.set', CanonicalConfigSetParams, ConfigSetResult),
@@ -120,5 +144,6 @@ for _name, _params, _result in (
     ('bot_relay.settle', CanonicalBotDeliverParams, BotRelayDeliverResult),
     # The sender's own cancel by delivery id, decided on the owner beside its one retry.
     ('bot_relay.cancel', CanonicalBotCancelParams, CanonicalBotCancelResult),
+    ('chat_message.send', CanonicalChatMessageParams, CanonicalChatMessageResult),
 ):
     canonical_method(_name, params=_params, result=_result)

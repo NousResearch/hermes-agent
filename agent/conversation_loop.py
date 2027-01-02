@@ -65,6 +65,7 @@ from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
+from bots.chat_mailbox import before_codex_prompt
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from agent.turn_surface_tools import request_tools
@@ -1577,9 +1578,9 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     """The codex app-server's result for this turn, or None when its failure activated a fallback and the
     generic loop retries the same user turn."""
-    # The codex thread takes no api_content sidecar and keeps every input, so only the spoken-reply
-    # note rides it (the reply must be brief); per-turn pre_llm_call context would pile up there.
-    user_input = s.user_message
+    # The codex thread takes no api_content sidecar and keeps every input, so only other chats' messages and
+    # the spoken-reply note ride it (the reply must be brief); per-turn pre_llm_call context would pile up there.
+    user_input = before_codex_prompt(agent, s.user_message)
     if isinstance(user_input, str) and s._spoken_reply_note:
         user_input = f"{user_input}\n\n{s._spoken_reply_note}"
     codex_result = agent._run_codex_app_server_turn(

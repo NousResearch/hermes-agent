@@ -33,6 +33,10 @@ const TRANSCRIPT_LINE_RE = /\nFull live transcript \(complete tool\/assistant tr
 // model, a blank line, the child's text. The producer defangs the tag inside that text.
 const SUBAGENT_FRAME_RE = /<subagent_result>\n[^\n]*\n\n([\s\S]*?)\n<\/subagent_result>/g
 
+// agent/peer_messages.py::render: another agent's message. The label is the whole first line, the closing
+// line the whole last one; the producer defangs both inside the message.
+const AGENT_MESSAGE_LABEL_RE = /^(.+), id \S+\. .*\]$/
+
 export interface InternalNotice {
   title: string
   body: string
@@ -135,8 +139,34 @@ function processNotice(text: string): InternalNotice {
   return { title: `${batch[1]} background process results`, body: blocks.join('\n\n').trim() }
 }
 
+/** Whether the gateway's text of a notice is another agent's message. */
+export const isAgentMessage = (text: string) => text.startsWith(WRAPPERS.agentMessagePrefix)
+
+/** Who wrote the message and its words, as session_rules/agent_message_view.py shows them elsewhere. */
+function agentMessageNotice(text: string): InternalNotice | null {
+  const { title: label, body: framed } = headAndBody(text)
+  const sender = label.slice(WRAPPERS.agentMessagePrefix.length).match(AGENT_MESSAGE_LABEL_RE)
+
+  if (!sender || !framed.endsWith(WRAPPERS.agentMessageClose)) {
+    return null
+  }
+
+  const words = framed.slice(0, -WRAPPERS.agentMessageClose.length).trim()
+
+  return {
+    title: sender[1],
+    body: words.endsWith(WRAPPERS.agentMessageAskNote)
+      ? words.slice(0, -WRAPPERS.agentMessageAskNote.length).trim()
+      : words
+  }
+}
+
 /** The notice of a producer shape this file knows, or null for a body it cannot place. */
 function noticeOf(text: string): InternalNotice | null {
+  if (isAgentMessage(text)) {
+    return agentMessageNotice(text)
+  }
+
   if (text.startsWith(WRAPPERS.hookWakePrefix) && HOOK_END_RE.test(text)) {
     // The opening frame (the first line) addresses the model; the hook's own output follows it.
     return { title: WRAPPERS.hookWakeTitle, body: headAndBody(text.replace(HOOK_END_RE, '')).body }

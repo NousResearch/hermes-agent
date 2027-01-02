@@ -1092,6 +1092,33 @@ The agent is prompted to use session search automatically:
 
 Typical triggers: "we did this before", "remember when", "last time", "as I mentioned", or any reference to a project/person/concept that isn't in the current window.
 
+## Messages Between Your Chats
+
+Turn this on and any of your own chats can message another one:
+
+```yaml
+gateway:
+  chat_messages: true
+```
+
+It is off by default. Chats you start after turning it on get the `message_agent` tool (about 250 tokens per request). A chat that was already open keeps its tool list, so it can receive messages but not send them: use `/new` for one that can.
+
+Then ask in plain words:
+
+| You say | What happens |
+|---|---|
+| "Tell my Release chat the API is v2" | A working chat reads it between two steps. An idle chat reads it at its next turn; nothing is started. |
+| "Tell my Release chat, and have it act on it now" | An idle chat starts a turn to handle it. |
+| "Ask my Release chat which port it uses, and wait" | Waits up to 300 seconds, waking the chat if needed. The question gets a turn of its own: a working chat answers it after its current turn. A later answer is still delivered to the chat that asked, with the question it answers. |
+| "Tell me when my Release chat is done" | One message, once, when that chat has nothing left to do: no turn, no queued input, no working subagent and no background command that will wake it. |
+
+- **Which chat.** Name it by title, part of a title, or id. When several fit, your agent gets the list and nothing is sent.
+- **Receipts.** The sender is told what really happened: `delivered` (a working chat has it in front of it), `queued` (not read yet), `woke` (a turn started), `answer`, `no_answer_yet`, or an error that says nothing was sent. Queued messages survive a gateway restart. A chat holds at most 50 unread messages; the next one is refused.
+- **What the other chat sees.** A notice that names the sending chat and says it is not you. It cannot approve anything, and it changes no tools or permissions: a command that needs your approval still asks you, in the chat that runs it.
+- **Loops end.** Two chats cannot wait on each other: the second question is refused. An exchange stops after `gateway.bot_loop_guard.max_hops` messages (4 by default).
+
+Only private chats opened in the CLI, TUI, Desktop or Webapp take part, all under the same profile. Messaging chats (direct messages included), group chats, hosted rooms, API, cron and Kanban sessions, and subagents can neither send nor be reached this way. A chat can still reach an agent under another profile or on a connected machine with the same tool, which goes to that agent's [Bot Chat](./bot-mode.md).
+
 ## Per-Platform Session Tracking
 
 ### Gateway Sessions

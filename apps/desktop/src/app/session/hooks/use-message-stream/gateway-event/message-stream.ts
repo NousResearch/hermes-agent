@@ -13,6 +13,7 @@ import {
   toChatMessages,
   userTurnAttachmentRefs
 } from '@/lib/chat-messages'
+import { isAgentMessage } from '@/lib/chat-messages/internal-notification'
 import { coerceGatewayText, coerceThinkingText, splitRuntimeFooter } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -245,7 +246,13 @@ function startMessages(
   { payload, occurredAt }: GatewayEventContext,
   beforeContinue: (messages: ChatMessage[]) => ChatMessage[] = messages => messages
 ) {
-  if (payload?.display_kind === 'process_complete' || payload?.display_kind === 'async_delegation_complete') {
+  // Another chat's message: the one generic notice that names its card when the turn starts.
+  const fromChat = payload?.display_kind === 'internal_notification' && isAgentMessage(payload.text ?? '')
+
+  if (
+    payload &&
+    (fromChat || payload.display_kind === 'process_complete' || payload.display_kind === 'async_delegation_complete')
+  ) {
     const notice = toChatMessages([
       {
         role: 'user',
@@ -253,7 +260,9 @@ function startMessages(
         timestamp: occurredAt,
         content: payload.text ?? '',
         display_kind: payload.display_kind,
-        display_metadata: payload.display_text ? { display_text: payload.display_text } : undefined
+        display_metadata: payload.display_text
+          ? { display_text: payload.display_text, ...(fromChat && { presentation: 'notice' as const }) }
+          : undefined
       }
     ])
     const card = notice[0]

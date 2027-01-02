@@ -2043,15 +2043,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allow_all_users": False,
         # Bot-to-bot loop guard: max_events per window before a cooldown; max_hops bot messages per exchange.
         "bot_loop_guard": {"enabled": True, "max_events": 20, "window_seconds": 300, "cooldown_seconds": 600, "max_hops": 4, "bot_replies_expect_reply": False},
+        "chat_messages": False,  # your own CLI/TUI/Desktop/Webapp chats can message each other (message_agent)
         # Startup-liveness watchdog: stdlib-only daemon thread armed at process entry that
         # hard-exits 75 if the loop isn't live within the deadline. Armed before config loads, so
         # run_gateway() bridges these to HERMES_STARTUP_WATCHDOG / HERMES_STARTUP_WATCHDOG_TIMEOUT_S
         # and re-arms the live handle; explicit env wins.
         "startup_watchdog": True,
         "startup_watchdog_timeout_seconds": 300,
-        # Keep writing the legacy ~/.hermes/sessions/sessions.json mirror of the routing index
-        # (primary copy: state.db gateway_routing table). True for external tooling and downgrade
-        # safety; False stops producing the file.
+        # Keep writing the legacy ~/.hermes/sessions/sessions.json mirror of the routing index (primary copy:
+        # state.db gateway_routing table), for external tooling and downgrade safety.
         "write_sessions_json": True,
         # One gateway for every profile on this host: the DEFAULT profile's gateway also connects
         # each named profile's bots (their own .env / config.yaml, per-profile secret scope) and

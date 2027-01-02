@@ -1238,17 +1238,15 @@ class SessionAuthority:
         return row
 
     def _settle_cancelled(self, ref, admission_id, outcome='cancelled'):
-        # The only place a queued row becomes terminal: every observer kind that waits on
-        # the admission (native delivery, API/webhook/hosted waiters, ACP and viewer streams)
-        # settles here, or a cancelled row that never reaches _drain blocks them forever.
+        # The only place a queued row becomes terminal: every observer kind that waits on it (native delivery, API,
+        # webhook, hosted, ACP, viewer) settles here, or a cancelled row that never reaches _drain blocks them forever.
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)  # the committed cancel unpinned it before the loop got here
         live = self.sessions[ref.session_id]
         self._publish_pending(ref)  # reads storage: before the lock (``persistence.core.io_guard``)
         with live.event_stream.lock:
             running = live.event_stream.execution
-            # A queued row owns no execution generation; stamp its own identity so the
-            # completion is not attributed to the turn currently running ahead of it.
+            # A queued row owns no execution generation: its own identity, not that of the turn running ahead of it.
             live.event_stream.execution = {'authority_epoch': self.epoch, 'admission_id': admission_id}
             try:
                 live.event_stream.publish(ref.session_id, {
@@ -1260,6 +1258,8 @@ class SessionAuthority:
         self.native_waiters.discard(admission_id)
         self.take_admission_raw(admission_id)
         drop_producer_turn(self, admission_id)
+        from gateway.session_chat_messages import chat_idle
+        chat_idle(self, ref)  # another chat's message whose turn this was waits again
         waiter = self.waiters.pop(admission_id, None)
         if waiter is not None and not waiter.done():
             waiter.set_result(None)

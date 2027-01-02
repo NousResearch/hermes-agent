@@ -1434,6 +1434,10 @@ class MessageRepository(Protocol):
         """Whether any row of the session, of any visibility, carries the platform message id."""
         ...
 
+    def has_agent_message(self, session_ids: Sequence[SessionId], message_id: str) -> bool:
+        """Whether an active or compaction-archived row of these sessions carries the agent message ``message_id`` (``session_rules.agent_message_view.carries_agent_message``); a rewound row does not count."""
+        ...
+
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         """Whether an unobserved active or compaction-archived ``user`` row of the session carries ``display_metadata.gateway_input_owner == owner``."""
         ...

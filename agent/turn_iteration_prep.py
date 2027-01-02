@@ -27,6 +27,7 @@ from agent.peer_messages import append_pending as append_pending_peer_messages
 from agent.route_verdicts import route_visit
 from agent.compaction.turn.preflight_flow import _reanchor
 from agent.turn_truncation import boosted_output_cap
+from bots.chat_mailbox import receive as receive_chat_messages
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -220,6 +221,7 @@ def prepare_iteration(
     # is the live tail: it is appended there as a standalone user row (never smeared onto the
     # tool row, never inserted mid-list). Otherwise it stays buffered for the post-tool drain or
     # the turn-end hand-back, so no row already sent or persisted is ever reordered.
+    receive_chat_messages(agent, messages)
     _deliver_pending_steer_at_tool_tail(agent, messages)
 
     # One-shot run-budget wrap-up notice at 80% of agent.run_budget_seconds, appended to the

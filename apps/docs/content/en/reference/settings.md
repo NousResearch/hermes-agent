@@ -732,6 +732,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `gateway.bot_loop_guard.max_events` | `20` |  |  | [Telegram](../user-guide/messaging/telegram.md) |
 | `gateway.bot_loop_guard.max_hops` | `4` |  |  | [Agents](../user-guide/bot-mode.md) |
 | `gateway.bot_loop_guard.window_seconds` | `300` |  |  | [Telegram](../user-guide/messaging/telegram.md) |
+| `gateway.chat_messages` | `false` |  |  | [Sessions](../user-guide/sessions.mdx) |
 | `gateway.delivery_ledger` | `true` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `gateway.loop_watchdog` | `true` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `gateway.loop_watchdog_max_strikes` | `3` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |

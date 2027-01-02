@@ -54,7 +54,8 @@ def render(message: PeerMessage) -> str:
     )
 
 
-def _row(message: PeerMessage) -> dict[str, Any]:
+def message_row(message: PeerMessage) -> dict[str, Any]:
+    """The transcript row *message* becomes: a notice, never the user's words."""
     from agent.i18n import t
     from agent.message_metadata import tag_turn_row
 
@@ -126,7 +127,7 @@ def label_codex_echoes(agent: Any, rows: list[dict[str, Any]]) -> None:
         if row.get("role") == "user" and (
                 message := next((m for m in sent if render(m) == row.get("content")), None)):
             sent.remove(message)
-            row.update(_row(message))
+            row.update(message_row(message))
 
 
 def append_pending(agent: Any, messages: list) -> int:
@@ -135,6 +136,6 @@ def append_pending(agent: Any, messages: list) -> int:
 
     if not vars(agent).get(_PENDING) or not trailing_tool_run_has_receipt(messages):
         return 0
-    rows = [_row(message) for message in take_undelivered(agent)]
+    rows = [message_row(message) for message in take_undelivered(agent)]
     messages.extend(rows)
     return len(rows)

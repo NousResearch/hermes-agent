@@ -367,6 +367,29 @@ def test_has_platform_message_id_counts_every_visibility_within_the_session(back
     assert repo.has_platform_message_id(SESSION, "tg-9") is True
 
 
+def test_has_agent_message_counts_what_the_chat_was_given(backend, scope_a):
+    """CONTRACT: a notice row or the ``message_agent`` result that carries the label, active or compaction-archived, in any of the sessions; never a rewound row, a typed text or another message's id."""
+    store_a = backend.open(scope_a)
+    repo = backend.open(scope_a).messages
+    for session in (SESSION, OTHER):
+        store_a.sessions.create(NewSession(session_id=session, source="cli"))
+
+    def label(message_id):
+        return f'[AGENT MESSAGE from chat "R", id {message_id}. Information.]\nhi\n[/AGENT MESSAGE]'
+    repo.append(SESSION, new("user", label("a1"), 0))  # typed by a person
+    repo.append(SESSION, new("tool", label("a1"), 1, tool_name="terminal", tool_call_id="c0"))
+    assert repo.has_agent_message([SESSION, OTHER], "a1") is False
+    repo.append(SESSION, new("user", label("a1"), 2, display_kind="internal_notification"))
+    repo.append(SESSION, new("tool", json.dumps({"answer": label("b2-a")}), 3, tool_name="message_agent", tool_call_id="c1"))
+    assert [repo.has_agent_message([OTHER, SESSION], i) for i in ("a1", "b2-a", "b2")] == [True, True, False]
+    assert repo.has_agent_message([OTHER], "a1") is False and repo.has_agent_message([], "a1") is False
+    repo.compact(SESSION, [new("user", "S", 9, compressed_summary=True)])
+    assert repo.has_agent_message([SESSION], "a1") is True
+    rewound = repo.append(SESSION, new("user", label("d4"), 10, display_kind="internal_notification"))
+    rewind_from(repo, SESSION, rewound)
+    assert repo.has_agent_message([SESSION], "d4") is False
+
+
 def test_has_gateway_input_owner_predicate(backend, scope_a):
     """CONTRACT: a user row, not observed, active or compaction-archived (never rewound), whose display_metadata.gateway_input_owner equals the owner."""
     store_a = backend.open(scope_a)

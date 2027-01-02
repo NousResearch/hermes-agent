@@ -329,11 +329,21 @@ _HANDLER_MODULES = (
 )
 
 
+def _chat_messages_on():
+    """``gateway.chat_messages``: off, its handler is not loaded."""
+    from hermes_cli.config import cfg_get, load_config_readonly
+    try:
+        return cfg_get(load_config_readonly(), 'gateway', 'chat_messages', default=False) is True
+    except Exception:  # health: allow BLE001 -- the handler loads with its first request then
+        logger.debug('gateway.chat_messages could not be read', exc_info=True)
+        return False
+
+
 def preload_handler_modules() -> None:
     """Import, on a worker thread, what the first request of a socket needs: ``handlers`` imports it all while it
     answers on the loop, about 150 ms in which no other chat or window moves. One that fails here is imported
     again by that request, which reports it."""
-    for name in _HANDLER_MODULES:
+    for name in (*_HANDLER_MODULES, *(('chat_messages',) if _chat_messages_on() else ())):
         try:
             importlib.import_module(f'gateway.session_{name}')
         except Exception:  # health: allow BLE001 -- the request that needs it imports it again and answers the error
@@ -476,7 +486,7 @@ class AuthorityConnection:
                     'bot_relay.settle': self.bot_settle, 'bot_relay.cancel': self.bot_cancel,
                     'bot_relay.roster.sync': self.bot_roster, 'bot_relay.outbox.drain': self.bot_outbox,
                     'bot_relay.reply': self.bot_reply, 'a2a.forward': self.a2a_forward,
-                    'kanban.run': self.kanban_run,
+                    'kanban.run': self.kanban_run, 'chat_message.send': self.chat_message_send,
                     'cron.submit': self.cron_submit, 'cron.status': self.cron_status,
                     'cron.cancel': self.cron_cancel, 'cron.recover': self.cron_recover,
                     'worker.register': self.worker_register, 'worker.adopt': self.worker_adopt,
@@ -724,6 +734,11 @@ class AuthorityConnection:
     async def bot_settle(self, ref, params):
         from gateway.session_bot import settle
         return await settle(self, params)
+
+    async def chat_message_send(self, ref, params):
+        """Loaded off the loop even when ``preload_handler_modules`` did not (the key was turned on since)."""
+        messages = await asyncio.to_thread(importlib.import_module, 'gateway.session_chat_messages')
+        return await messages.send(self, params)
 
     async def bot_cancel(self, ref, params):
         from gateway.session_bot_cancel import cancel

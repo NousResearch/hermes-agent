@@ -9418,6 +9418,103 @@
         "title": "CanonicalBotDeliverParams",
         "type": "object"
       },
+      "CanonicalChatMessageParams": {
+        "additionalProperties": false,
+        "description": "One of the user's own chats messages another (``gateway/session_chat_messages.py``).",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "message",
+              "ask",
+              "watch"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "wake": {
+            "title": "Wake",
+            "type": "boolean"
+          },
+          "hops": {
+            "title": "Hops",
+            "type": "integer"
+          },
+          "wait_seconds": {
+            "title": "Wait Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "sender",
+          "to",
+          "kind",
+          "body",
+          "wake",
+          "hops",
+          "wait_seconds"
+        ],
+        "title": "CanonicalChatMessageParams",
+        "type": "object"
+      },
+      "CanonicalChatMessageResult": {
+        "additionalProperties": false,
+        "description": "``state`` is the target's (``idle``, ``working``, ``waiting_approval``, ``waiting_clarify``, ``paused``);\n``woke``: a turn was started for it.",
+        "properties": {
+          "chat": {
+            "title": "Chat",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "woke": {
+            "title": "Woke",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chat",
+          "title",
+          "state",
+          "woke"
+        ],
+        "title": "CanonicalChatMessageResult",
+        "type": "object"
+      },
       "CanonicalClientIdentity": {
         "additionalProperties": false,
         "description": "A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64\nprintable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``,\n``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on\n``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello\n(``client.capabilities`` ``client``).",
@@ -58901,6 +58998,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BotRelayDeliverResult"
+        }
+      }
+    },
+    {
+      "name": "chat_message.send",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalChatMessageParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalChatMessageResult"
         }
       }
     },

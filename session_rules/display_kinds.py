@@ -27,12 +27,14 @@ USER_PRESENTATION = "user"
 AGENT_MESSAGE_KEY = "agent_message"
 
 # The producers of a delivered background result (a process exit, watch match or liveness tick, a
-# subagent result, a hook wake, a Kanban wake, a cron run, the session heartbeat), by the first element
+# subagent result, a hook wake, a Kanban wake, a cron run, the session heartbeat, another chat), by the first element
 # of the admission identity each names (``[producer, ...]``). The identity is durable, so a rebuilt
 # admission keeps the declaration with no new descriptor field (which would change the fingerprint of
 # a completion retried across an upgrade). Any other generic internal row is a person's words.
 NOTICE_PRODUCERS = frozenset({"completion", "watch_match", "watch_disabled", "heartbeat", "async_delegation",
-                              "hook_wake", "kanban-wake", "cron"})
+                              "hook_wake", "kanban-wake", "cron", "chat-message"})
+# The one of them whose row keeps the title it was given: the others' titles are the first line of their text.
+CHAT_MESSAGE_PRODUCER = "chat-message"
 
 
 def identity_producer(identity: object) -> str | None:

@@ -11,6 +11,8 @@ import { resolveSshBudgetMs } from './ssh-connection'
 export interface DesktopSshBudgets {
   connectTimeoutMs?: number
   forwardTimeoutMs?: number
+  /** `desktop.ssh_share_master: true` — profiles on one host share one ControlMaster. */
+  shareControlMaster?: boolean
 }
 
 const KEYS = {
@@ -20,16 +22,21 @@ const KEYS = {
 
 /** The raw values of the two keys under a top-level `desktop:` mapping. */
 function rawDesktopSshTimeouts(yamlText: string): Partial<Record<keyof typeof KEYS, string>> {
+  return rawDesktopKeys(yamlText, Object.keys(KEYS)) as Partial<Record<keyof typeof KEYS, string>>
+}
+
+/** Raw string values of the named keys under a top-level `desktop:` mapping. */
+function rawDesktopKeys(yamlText: string, names: string[]): Record<string, string> {
   const lines = String(yamlText ?? '').split(/\r?\n/)
   const start = lines.findIndex(line => /^desktop:\s*(#.*)?$/.test(line))
-  const raw: Partial<Record<keyof typeof KEYS, string>> = {}
+  const raw: Record<string, string> = {}
 
   for (let i = start + 1; start >= 0 && i < lines.length && !/^[^\s#]/.test(lines[i]); i += 1) {
-    const keyed = /^ {2}(ssh_connect_timeout|ssh_forward_timeout):\s*(.*?)\s*$/.exec(lines[i])
+    const keyed = /^ {2}([a-z_]+):\s*(.*?)\s*$/.exec(lines[i])
     const value = keyed?.[2].replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2')
 
-    if (keyed && value) {
-      raw[keyed[1] as keyof typeof KEYS] = value
+    if (keyed && value && names.includes(keyed[1])) {
+      raw[keyed[1]] = value
     }
   }
 
@@ -58,6 +65,17 @@ export function readDesktopSshBudgets(
     } else {
       budgets[KEYS[key as keyof typeof KEYS]] = ms
       log.log(`[hermes] desktop.${key} from config.yaml: ${ms / 1000}s`)
+    }
+  }
+
+  const share = rawDesktopKeys(yamlText, ['ssh_share_master']).ssh_share_master
+
+  if (share !== undefined) {
+    if (/^(true|yes|on)$/i.test(share)) {
+      budgets.shareControlMaster = true
+      log.log('[hermes] desktop.ssh_share_master from config.yaml: profiles on one host share one SSH connection')
+    } else if (!/^(false|no|off)$/i.test(share)) {
+      log.warn('[hermes] config.yaml: desktop.ssh_share_master was ignored. It takes true or false; keeping false.')
     }
   }
 

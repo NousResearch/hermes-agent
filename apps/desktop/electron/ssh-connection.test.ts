@@ -1938,3 +1938,29 @@ test('#178393: open() evicts a half-open master and dials fresh within muxVerify
   assert.equal(customBudget._muxVerifyTimeoutMs, 45_000)
   assert.equal(customBudget._controlSocketTimeoutMs, DEFAULT_MUX_VERIFY_TIMEOUT_MS)
 })
+
+test('shareControlMaster puts every scope on one host and key onto one control socket', () => {
+  const opts = (scope, extra = {}) => ({
+    controlDir: '/tmp/d',
+    mux: true,
+    shareControlMaster: true,
+    ownershipId: `installation-a:${scope}`,
+    scope,
+    effectiveConfigFingerprint: 'cfg',
+    ...extra
+  })
+
+  const primary = new SshConnection({ host: 'box', user: 'me', keyPath: '/keys/id' }, opts('primary'))
+  const worker = new SshConnection({ host: 'box', user: 'me', keyPath: '/keys/id' }, opts('worker'))
+  const otherKey = new SshConnection({ host: 'box', user: 'me', keyPath: '/keys/other' }, opts('worker'))
+  const unshared = new SshConnection(
+    { host: 'box', user: 'me', keyPath: '/keys/id' },
+    opts('worker', { shareControlMaster: false })
+  )
+
+  assert.equal(primary.controlPath, worker.controlPath)
+  assert.notEqual(primary.connectionKey, worker.connectionKey, 'retry state stays per scope')
+  assert.notEqual(primary.controlPath, otherKey.controlPath)
+  assert.equal(unshared.controlPath, unshared.connectionKey)
+  assert.notEqual(unshared.controlPath, primary.controlPath)
+})

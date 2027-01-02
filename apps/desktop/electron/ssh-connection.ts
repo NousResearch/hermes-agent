@@ -907,7 +907,19 @@ class SshConnection {
       scope: opts.scope,
       effectiveConfigFingerprint: opts.effectiveConfigFingerprint
     })
-    this.controlPath = this._mux ? this.connectionKey : ''
+    // desktop.ssh_share_master: every profile on one user@host:port with the same
+    // key and effective config attaches to one ControlMaster, so a hardware-backed
+    // agent (Secure Enclave, FIDO) authenticates once per host instead of once per
+    // profile. The holder count below keeps the shared master alive until the last
+    // profile closes. connectionKey keeps the per-profile identity for retry state.
+    const sharedControlPath = opts.shareControlMaster
+      ? controlSocketPath(this.user, this.host, this.port, opts.controlDir, {
+          keyPath: this.keyPath,
+          scope: 'shared-host',
+          effectiveConfigFingerprint: opts.effectiveConfigFingerprint
+        })
+      : ''
+    this.controlPath = this._mux ? sharedControlPath || this.connectionKey : ''
     this._tunnels = new Map()
     this._controlMasters = opts.controlMasterHolders || sharedControlMasterHolders
     this._forwardedSpecs = new Set()

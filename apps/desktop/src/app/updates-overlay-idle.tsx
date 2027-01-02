@@ -13,7 +13,7 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { ErrorIcon } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
-import { UpdateStatusCard, VersionHero } from '@/components/update-status'
+import { UpdateSourceLine, UpdateStatusCard, VersionHero } from '@/components/update-status'
 import { VersionDetails } from '@/components/version-details'
 import type { DesktopUpdateCommit, DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { useI18n } from '@/i18n'
@@ -569,6 +569,7 @@ export function UpdatesOverlayIdleView({
         preflight={preflight.notice}
         readyToRestart={readyToRestart}
         rollbackTag={rollbackTag}
+        source={status.source}
         title={pitch.title}
       />
     )
@@ -581,6 +582,7 @@ export function UpdatesOverlayIdleView({
 
         <DialogTitle className="text-center text-xl">{title}</DialogTitle>
         <DialogDescription className="text-center text-sm">{body}</DialogDescription>
+        <UpdateSourceLine source={status.source} />
       </div>
 
       <UpdateChangeList

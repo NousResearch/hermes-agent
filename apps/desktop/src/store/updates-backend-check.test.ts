@@ -32,6 +32,21 @@ describe('mapBackendCheck', () => {
     expect(status.targetSha).toBeUndefined()
   })
 
+  it('carries the configured repository and branch, and nothing when none is set', () => {
+    const status = mapBackendCheck(
+      response({
+        behind: 3,
+        branch: 'dev-test',
+        repository: 'someone/fork',
+        source: 'someone/fork@dev-test',
+        update_available: true
+      })
+    )
+
+    expect(status).toMatchObject({ behind: 3, repository: 'someone/fork', source: 'someone/fork@dev-test' })
+    expect(mapBackendCheck(response()).source).toBeUndefined()
+  })
+
   it('still reports an up-to-date backend when the check ran and found no gap', () => {
     const status = mapBackendCheck(response({ behind: 0, message: "You're on the latest version." }))
 

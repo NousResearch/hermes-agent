@@ -33,6 +33,7 @@ from hermes_cli import update_cmd_commit as _commit
 from hermes_cli import update_cmd_posix_pause as _posix_pause
 from hermes_cli.update_cmd_pause_gate import _checkout_move, _moves_for
 from hermes_cli import update_cmd_check as _check
+from hermes_cli.update_source import compare_repository, resolve_update_origin  # bound before the checkout moves
 
 # Re-exports: every split-module name stays reachable (and monkeypatchable) as update_cmd.<name>.
 from hermes_cli.update_abort_recovery import (
@@ -663,7 +664,7 @@ def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, ch
         _check.repair_shallow_grafts(root)
 
     if not _check.compare_ref_exists(git_cmd, root, compare_branch):
-        print(f"✗ Branch '{branch}' not found on {compare_branch.split('/', 1)[0]}.")
+        print(f"✗ Branch '{branch}' not found on {_check.compared_remote(compare_branch)}.")
         sys.exit(1)
     if is_shallow:
         _check.report_shallow_verdict(git_cmd, root, compare_branch)
@@ -1443,7 +1444,7 @@ def _prepare_checkout_for_update(
     apply_is_shallow = _is_shallow_checkout(git_cmd)
     if commit_count > 0 and apply_is_shallow:
         from hermes_cli.source_check import _github_compare_behind
-        counted = _github_compare_behind(*_tip_shas(git_cmd, target_ref, base))
+        counted = _github_compare_behind(*_tip_shas(git_cmd, target_ref, base), *compare_repository())
         # counted == 0 means local-ahead: falls through to the up-to-date path.
         commit_count = counted if counted is not None else -1
 
@@ -1621,13 +1622,9 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
     _discard_lockfile_churn(git_cmd, _m().PROJECT_ROOT, checkout_move=checkout_move)
     _normalize_managed_eol(git_cmd, _m().PROJECT_ROOT, checkout_move=checkout_move)
 
-    origin_url = _m()._get_origin_url(git_cmd, _m().PROJECT_ROOT)
-    is_fork = _is_fork(origin_url)
-
-    if is_fork:
-        print("⚠ Updating from fork:")
-        print(f"  {origin_url}")
-        print()
+    is_fork = resolve_update_origin(
+        git_cmd, _m().PROJECT_ROOT, has_git=git_dir.exists(), run=_git_run,
+        read_origin=_m()._get_origin_url, is_fork=_is_fork)
     return use_zip_update, git_cmd, is_fork
 
 

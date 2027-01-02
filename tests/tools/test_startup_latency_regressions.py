@@ -157,11 +157,11 @@ class TestBannerUpdateCheckNonBlocking:
         well under the old 500ms blocking wait."""
         from hermes_cli import banner
 
-        with patch.object(banner, "_update_check_done", threading.Event()), \
+        with patch.object(banner, "_update_checks", {}), \
              patch.object(banner, "_deferred_update_notice_started", False):
             start = time.perf_counter()
             behind = banner.get_update_result(timeout=0.05)
-            if behind is None and not banner._update_check_done.is_set():
+            if behind is None and not banner._update_check().done.is_set():
                 banner._defer_update_notice()
             elapsed = time.perf_counter() - start
         assert elapsed < 0.3, f"banner update check blocked {elapsed:.3f}s"
@@ -174,14 +174,12 @@ class TestBannerUpdateCheckNonBlocking:
         from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 
         printed = []
-        done = threading.Event()
-        with patch.object(banner, "_update_check_done", done), \
-             patch.object(banner, "_update_result", None), \
+        with patch.object(banner, "_update_checks", {}), \
              patch.object(banner, "_deferred_update_notice_started", False), \
              patch("prompt_toolkit.print_formatted_text", side_effect=lambda *a, **k: printed.append(a[0])):
             banner._defer_update_notice(max_wait=5.0)
-            banner._update_result = 3
-            done.set()
+            banner._update_check().result = 3
+            banner._update_check().done.set()
             deadline = time.time() + 5
             while not printed and time.time() < deadline:
                 time.sleep(0.02)

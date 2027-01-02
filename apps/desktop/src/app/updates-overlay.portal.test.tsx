@@ -37,8 +37,8 @@ afterEach((): void => {
   resetUpdateApplyState()
 })
 
-async function open(): Promise<void> {
-  $updateStatus.set({ behind: 2, commits, mechanism: 'posix-handoff', supported: true, targetSha: 'f00' })
+async function open(source?: string): Promise<void> {
+  $updateStatus.set({ behind: 2, commits, mechanism: 'posix-handoff', source, supported: true, targetSha: 'f00' })
   $updateOverlayTarget.set('client')
   $updateOverlayOpen.set(true)
   await act(async (): Promise<void> => {
@@ -384,4 +384,9 @@ describe('canary update notes', () => {
     await act(async (): Promise<void> => $updateStatus.set(canary(next)))
     await expect(read()).resolves.toEqual({ link: release + next, rows: ['Next build01'] })
   })
+})
+
+it('names the configured repository and branch in the redesign pitch', async () => {
+  await open('someone/fork@dev-test')
+  expect(within(screen.getByRole('dialog')).getByText('someone/fork@dev-test')).toBeTruthy()
 })

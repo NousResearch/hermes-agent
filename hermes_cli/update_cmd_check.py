@@ -147,6 +147,25 @@ def tracking_refspec(remote: str, branch: str) -> str:
     return f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
 
 
+_CONFIGURED_REF = "refs/hermes/update-check/"
+
+
+def compared_source(compare_branch: str) -> str:
+    """What a compare ref stands for in user-facing text: the configured repository, not a private ref."""
+    if not compare_branch.startswith(_CONFIGURED_REF):
+        return compare_branch
+    from hermes_cli.update_source import configured_repo_url, source_label
+    return source_label(configured_repo_url(), compare_branch.removeprefix(_CONFIGURED_REF))
+
+
+def compared_remote(compare_branch: str) -> str:
+    """The repository half of :func:`compared_source`."""
+    if not compare_branch.startswith(_CONFIGURED_REF):
+        return compare_branch.split("/", 1)[0]
+    from hermes_cli.update_source import configured_repo_url, source_label
+    return source_label(configured_repo_url(), None)
+
+
 def _fetch(git_cmd: list[str], root: Path, depth_args: list[str], remote: str, branch: str):
     print(f"→ Fetching from {remote}...")
     return _git(
@@ -161,6 +180,14 @@ def fetch_compare_branch(git_cmd: list[str], root: Path, branch: str, depth_args
     branches. ``main`` prefers upstream as the canonical reference; other branches go straight
     to origin, because a fork's branch usually has no upstream counterpart.
     """
+    from hermes_cli.update_source import configured_repo_url
+    url = configured_repo_url()
+    if url:
+        # Check the actual target without changing origin or its tracking refs.
+        ref = f"{_CONFIGURED_REF}{branch}"
+        print(f"→ Checking {compared_source(ref)} (updates.repo_url)...")
+        return _git(git_cmd, root, ["fetch", *depth_args, "--no-tags", url, f"+refs/heads/{branch}:{ref}"],
+                    **_uc()._no_prompt_git_kwargs()), ref
     if branch == "main":
         # A local probe (~6 ms) spares non-fork installs a failed network fetch (~0.3-1 s).
         if _git(git_cmd, root, ["remote", "get-url", "upstream"]).returncode == 0:
@@ -209,17 +236,18 @@ def report_shallow_verdict(git_cmd: list[str], root: Path, compare_branch: str) 
         return
     from hermes_cli.config import recommended_update_command
     from hermes_cli.source_check import _github_compare_behind
+    from hermes_cli.update_source import compare_repository
 
-    counted = _github_compare_behind(head_sha, target_sha)
+    counted = _github_compare_behind(head_sha, target_sha, *compare_repository())
     if counted == 0:
         # Local commits on top of the remote tip — not behind.
         print("✓ Already up to date.")
         return
     if counted is not None:
         commits_word = "commit" if counted == 1 else "commits"
-        print(f"⚕ Update available: {counted} {commits_word} behind {compare_branch}.")
+        print(f"⚕ Update available: {counted} {commits_word} behind {compared_source(compare_branch)}.")
     else:
-        print(f"⚕ Update available (behind {compare_branch}).")
+        print(f"⚕ Update available (behind {compared_source(compare_branch)}).")
     print(f"  Run '{recommended_update_command()}' to install.")
 
 
@@ -230,7 +258,7 @@ def report_rev_list_verdict(git_cmd: list[str], root: Path, compare_branch: str)
         print("✓ Already up to date.")
         return
     commits_word = "commit" if behind == 1 else "commits"
-    print(f"⚕ Update available: {behind} {commits_word} behind {compare_branch}.")
+    print(f"⚕ Update available: {behind} {commits_word} behind {compared_source(compare_branch)}.")
     from hermes_cli.config import recommended_update_command
 
     print(f"  Run '{recommended_update_command()}' to install.")
@@ -251,7 +279,8 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
     from hermes_cli.update_cmd_common import _record_stop
 
     if getattr(args, "branch", None):
-        return f"origin/{branch}", None, False, None
+        from hermes_cli.update_source import configured_repository
+        return f"origin/{branch}", None, False, configured_repository()
     root = _uc()._m().PROJECT_ROOT
     selected = _uc()._update_run_channel(args)
     original = deepcopy(channel_record(read_channel_config(Path(request["home"])), root))

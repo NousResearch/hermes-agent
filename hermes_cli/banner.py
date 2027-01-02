@@ -1,4 +1,5 @@
 """Welcome banner, ASCII art, skills summary, and update check for the CLI."""
+import contextvars
 import json
 import logging
 import os
@@ -178,16 +179,34 @@ def _baked_banner_state() -> Optional[dict]:
     return {"upstream": baked, "local": baked, "ahead": 0} if baked else None
 
 
+def _saved_update_branch() -> Optional[str]:
+    """``updates.branch``, the branch `hermes update` follows; None when unset or invalid."""
+    from hermes_cli.update_source import configured_branch
+    return _quiet(configured_branch)
+
+
+def _origin_is_update_source(repo_dir: Path) -> bool:
+    """False while ``updates.repo_url`` names a repository the checkout's origin does not point at yet."""
+    from hermes_cli.update_source import _same_repo, configured_repo_url
+    configured = configured_repo_url()
+    return not configured or _same_repo(source_check._git_stdout(["remote", "get-url", "origin"], cwd=repo_dir), configured)
+
+
 def _compute_git_banner_state(repo_dir: Optional[Path] = None) -> Optional[dict]:
     repo_dir = repo_dir or _resolve_repo_dir()
     if repo_dir is None:
         return _baked_banner_state()
-    upstream, local = (source_check._git_stdout(["rev-parse", "--short=8", rev], cwd=repo_dir) for rev in ("origin/main", "HEAD"))
+    branch = _saved_update_branch()
+    if not _origin_is_update_source(repo_dir):
+        return None  # origin's refs describe another repository until the next update re-points it
+    base = f"origin/{branch or 'main'}"
+    upstream, local = (source_check._git_stdout(["rev-parse", "--short=8", rev], cwd=repo_dir) for rev in (base, "HEAD"))
     if not upstream or not local:
-        # Live-git lookup failed (e.g. shallow clone without origin/main).
+        # Live-git lookup failed (e.g. shallow clone without the remote branch).
         return _baked_banner_state()
-    ahead = source_check._git_count(["rev-list", "--count", "origin/main..HEAD"], cwd=repo_dir) or 0
-    return {"upstream": upstream, "local": local, "ahead": max(ahead, 0)}
+    ahead = source_check._git_count(["rev-list", "--count", f"{base}..HEAD"], cwd=repo_dir) or 0
+    state = {"upstream": upstream, "local": local, "ahead": max(ahead, 0)}
+    return {**state, "branch": branch} if branch else state
 
 
 _RELEASE_URL_BASE = "https://github.com/NousResearch/hermes-agent/releases/tag"
@@ -236,23 +255,38 @@ def format_banner_version_label() -> str:
         channel = resolve_update_channel(read_channel_config(), get_project_root())
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- display only: no label beats a false one (the outage is a SystemExit)
         return base
-    if channel != "main":
+    if channel != "main" and not _saved_update_branch():
         head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())
         return f"{base} · {channel}" + (f" · local {head[:12]}" if head else "")
     state = get_git_banner_state()
     if not state:
         return base
     upstream, local = state["upstream"], state["local"]
+    remote = f"origin/{state['branch']}" if state.get("branch") else "upstream"
     ahead = int(state.get("ahead") or 0)
     if ahead <= 0 or upstream == local:
-        return f"{base} · upstream {upstream}"
-    return f"{base} · upstream {upstream} · local {local} (+{ahead} carried {_plural(ahead, 'commit')})"
+        return f"{base} · {remote} {upstream}"
+    return f"{base} · {remote} {upstream} · local {local} (+{ahead} carried {_plural(ahead, 'commit')})"
 
 
 # === Non-blocking update check ===
 
-_update_result: Optional[int] = None
-_update_check_done = threading.Event()
+class _UpdateCheck:
+    """One Hermes home's passive check. Profiles served by one process can follow different sources."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.started = False
+        self.result: Optional[int] = None
+        self.source = ""  # the configured repository and branch compared; "" by default
+
+
+_update_checks: dict[str, _UpdateCheck] = {}
+
+
+def _update_check() -> _UpdateCheck:
+    """The check belonging to the calling context's Hermes home."""
+    return _update_checks.setdefault(str(get_hermes_home()), _UpdateCheck())
 
 
 def _daemon(name: Optional[str], target) -> None:
@@ -280,19 +314,24 @@ def _skip_background_prefetch() -> bool:
 
 
 def prefetch_update_check():
-    """Kick off update check in a background daemon thread.
+    """Start this home's update check in a background daemon thread, once per process.
 
     No-op under pytest — see ``_skip_background_prefetch``.
     """
+    check = _update_check()
     if _skip_background_prefetch():
-        _update_check_done.set()
+        check.done.set()
         return
+    if check.started:
+        return
+    check.started = True
+    context = contextvars.copy_context()  # the thread reads the owning profile's config and secrets
 
     def _run():
-        global _update_result
-        _update_result = source_check.check_for_updates(passive=True).get("behind")
-        _update_check_done.set()
-    _daemon(None, _run)
+        status = source_check.check_for_updates(passive=True)
+        check.result, check.source = status.get("behind"), status.get("source") or ""
+        check.done.set()
+    _daemon(None, lambda: context.run(_run))
 
 
 _banner_data_prefetch_started = False
@@ -325,22 +364,30 @@ def prefetch_banner_data():
 
 def get_update_result(timeout: float = 0.5) -> Optional[int]:
     """Get result of prefetched check. Returns None if not ready."""
-    _update_check_done.wait(timeout=timeout)
-    return _update_result
+    check = _update_check()
+    check.done.wait(timeout=timeout)
+    return check.result
+
+
+def get_update_source() -> str:
+    """The configured ``owner/repo@branch`` behind :func:`get_update_result`; "" when none is set."""
+    return _update_check().source
 
 
 def _format_update_notice(behind: int) -> str:
     """Render the update warning line for a non-zero ``behind`` result."""
     from hermes_cli.config import get_managed_update_command, recommended_update_command
+    from rich.markup import escape
+    source = escape(_update_check().source)
     if behind > 0:
         return (
-            f"[bold yellow]⚠ {behind} {_plural(behind, 'commit')} behind[/]"
+            f"[bold yellow]⚠ {behind} {_plural(behind, 'commit')} behind{source and ' ' + source}[/]"
             f"[dim yellow] — run [bold]{recommended_update_command()}[/bold] to update[/]")
     # UPDATE_AVAILABLE_NO_COUNT (nix): an update exists but we don't know by how much, nor how
     # the user installed (nix run, profile, system flake, home-manager).
     managed_cmd = get_managed_update_command()
     suffix = f"[dim yellow] — run [bold]{managed_cmd}[/bold][/]" if managed_cmd else ""
-    return f"[bold yellow]⚠ update available[/]{suffix}"
+    return f"[bold yellow]⚠ update available{source and ' from ' + source}[/]{suffix}"
 
 
 _deferred_update_notice_started = False
@@ -370,11 +417,12 @@ def _defer_update_notice(max_wait: float = 30.0) -> None:
     if _deferred_update_notice_started:
         return
     _deferred_update_notice_started = True
+    check, context = _update_check(), contextvars.copy_context()
 
     def _wait_and_print() -> None:
-        if _update_check_done.wait(timeout=max_wait) and _update_result:
-            cprint(_render_markup_to_ansi(_format_update_notice(_update_result)))
-    _daemon("update-notice", _wait_and_print)  # never break the session over an update notice
+        if check.done.wait(timeout=max_wait) and check.result:
+            cprint(_render_markup_to_ansi(_format_update_notice(check.result)))
+    _daemon("update-notice", lambda: context.run(_wait_and_print))  # never break the session over an update notice
 
 
 # === Welcome banner ===
@@ -753,7 +801,7 @@ def build_welcome_banner(
     # ready, a daemon thread prints the same notice above the prompt when it lands.
     def _update_line():
         behind = get_update_result(timeout=0.05)
-        if behind is None and not _update_check_done.is_set():
+        if behind is None and not _update_check().done.is_set():
             _defer_update_notice()
         elif behind is not None and behind != 0:
             right_lines.append(_format_update_notice(behind))

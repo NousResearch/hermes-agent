@@ -36,6 +36,7 @@ from approval.detection.raw_disk import (
     DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
+from approval.detection.windows_system_paths import windows_system_write_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
@@ -940,6 +941,7 @@ DANGEROUS_PATTERNS = [
     # The hardline floor guards this machine only; powering off another one over ssh prompts. Not compiled:
     # SshRemotePowerMatcher (approval/detection/remote_power.py) runs the local power rules on the remote command.
     (r'ssh host poweroff', _SSH_REMOTE_POWER_DESCRIPTION),
+    *windows_system_write_patterns(),
 ]
 
 
@@ -989,11 +991,14 @@ _REMOVED_PATTERN_KEY_ALIASES = {
     "script execution via -e/-c flag": "(python[23]?|perl|ruby|node)\\s+-[ec]\\s+",
     "script execution via heredoc": "(python[23]?|perl|ruby|node)\\s+<<",
 }
+# Rules newer than the legacy keys below have none: `tee` would let an old `tee` entry approve the Windows folder rule.
+_RULES_WITHOUT_LEGACY_KEY = frozenset(windows_system_write_patterns())
 # description <-> legacy regex-derived key (the old approval key, kept for backwards compatibility
 # with stored allowlist/session entries), both ways.
 _PATTERN_KEY_ALIASES: dict[str, set[str]] = {}
 for _canonical_key, _legacy_key in [
     (d, p.split(r'\b')[1] if r'\b' in p else p[:20]) for p, d in ((p.replace(_GIT, r'\bgit\s+'), d) for p, d in DANGEROUS_PATTERNS)
+    if (p, d) not in _RULES_WITHOUT_LEGACY_KEY
 ] + list(_REMOVED_PATTERN_KEY_ALIASES.items()):
     _PATTERN_KEY_ALIASES.setdefault(_canonical_key, set()).update({_canonical_key, _legacy_key})
     _PATTERN_KEY_ALIASES.setdefault(_legacy_key, set()).update({_legacy_key, _canonical_key})

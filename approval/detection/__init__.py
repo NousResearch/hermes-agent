@@ -21,6 +21,7 @@
 - ``remote_vcs``: remote repository writes (merge, release, repository, secret and workflow administration, ``gh api`` write, default-branch push) refused with nobody present.
 - ``applescript``: AppleScript / JXA (``osascript``) classification.
 - ``windows_hardline``: Windows hardline rules.
+- ``windows_system_paths``: write rules for the Windows system folders.
 - ``wmic``: the ``wmic shadowcopy delete`` matcher.
 - ``sudo_stdin``: the sudo stdin guard (``sudo -S`` with no profile ``SUDO_PASSWORD``).
 - ``variation_selectors``: the hidden variation-selector matcher.

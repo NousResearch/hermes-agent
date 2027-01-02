@@ -9,9 +9,12 @@ must match regardless of host OS (a Linux-hosted Hermes can still drive a
 Windows box over SSH).
 """
 
+import re
+
 import pytest
 
 from approval import gate as approval
+from approval.detection.windows_system_paths import windows_system_write_patterns
 from approval.gate import detect_dangerous_command, detect_hardline_command
 from tests.fixtures.linear_time import assert_linear
 
@@ -448,3 +451,241 @@ class TestHardlineWindowsWipesAndDriveRootDeletes:
     ])
     def test_prose_and_non_root_targets_not_hardline(self, cmd):
         assert not _is_hardline(cmd), f"should NOT be hardline-blocked: {cmd}"
+
+
+_WIN_REDIRECT = "overwrite file in Windows system folder via redirection"
+_WIN_TEE = "overwrite file in Windows system folder via tee"
+_WIN_SED = "in-place edit in Windows system folder"
+_WIN_COPY = "copy/move file into Windows system folder"
+
+
+class TestWindowsSystemFolderWrites:
+    """A write into `C:\\Windows`, `Program Files` or `ProgramData` asks, as one into `/etc` does (#38964)."""
+
+    @pytest.mark.parametrize("cmd, description", [
+        ("echo x > C:/Windows/win.ini", _WIN_REDIRECT),
+        (r"echo x > C:\Windows\System32\x.txt", _WIN_REDIRECT),
+        (r'echo x >> "C:\Windows\win.ini"', _WIN_REDIRECT),
+        ("echo x > /c/Windows/win.ini", _WIN_REDIRECT),
+        ("echo x > /mnt/c/Windows/win.ini", _WIN_REDIRECT),
+        ("echo x > /cygdrive/c/Windows/win.ini", _WIN_REDIRECT),
+        ('echo x > "C:/Program Files/app/app.ini"', _WIN_REDIRECT),
+        (r"echo x > 'C:\Program Files (x86)\app\app.ini'", _WIN_REDIRECT),
+        (r"echo x > /c/Program\ Files\ \(x86\)/app/app.ini", _WIN_REDIRECT),
+        ("echo x 2>>D:/ProgramData/app/err.log", _WIN_REDIRECT),
+        (r'echo x > "C:\\Windows\\x.txt"', _WIN_REDIRECT),
+        ("echo x | tee C:/Windows/win.ini", _WIN_TEE),
+        (r'echo x | tee -a "C:\Program Files\app\app.ini"', _WIN_TEE),
+        ("echo x | tee /c/ProgramData/app/app.ini", _WIN_TEE),
+        ("sed -i 's/x/y/' C:/Windows/win.ini", _WIN_SED),
+        (r"sed -i.bak 's/x/y/' C:\ProgramData\app\app.ini", _WIN_SED),
+        ("sed --in-place 's/x/y/' \"/c/Program Files/app/app.ini\"", _WIN_SED),
+        ("cp x C:/Windows/System32/x.dll", _WIN_COPY),
+        (r"mv x C:\Windows\System32\x.dll", _WIN_COPY),
+        ('cp -r build "C:/Program Files (x86)/app"', _WIN_COPY),
+        (r"cp x C:/Program\ Files/app/app.exe", _WIN_COPY),
+        ("cp -t C:/ProgramData/app x", _WIN_COPY),
+        ('cp --target-directory="C:/Program Files/app" x', _WIN_COPY),
+        ("cd /tmp && mv x.dll C:/WINDOWS", _WIN_COPY),
+        # A quoted word of the same command may hold `|`, `;` or `&`.
+        ("sed -i 's|foo|bar|g' \"C:/Program Files/app/app.ini\"", _WIN_SED),
+        ("sed -i 's/a/b/;s/c/d/' C:/ProgramData/app/app.ini", _WIN_SED),
+        ("sed -i 's/foo/&bar/' /c/Windows/win.ini", _WIN_SED),
+        ('cp "a & b.txt" C:/Windows/', _WIN_COPY),
+        (r"cp it\'s.txt C:/Windows/", _WIN_COPY),
+        ('echo x | tee "a;b.txt" C:/ProgramData/app/x.txt', _WIN_TEE),
+        # Only the folder name quoted, and a name that a backtick ends.
+        ('cp x /c/"Program Files"/app/x', _WIN_COPY),
+        ("echo x > C:/'Program Files (x86)'/app/x.ini", _WIN_REDIRECT),
+        ("x=`cp x C:/Windows`", _WIN_COPY),
+        # The in-place flag anywhere among the options, `sed` behind a wrapper, by path or in a quoted script.
+        ("sed -E -i 's/a/b/' C:/ProgramData/app.ini", _WIN_SED),
+        ("sed -e 's/a/b/' -i C:/Windows/win.ini", _WIN_SED),
+        ("sed --quiet -E --in-place 's/a/b/' C:/Windows/win.ini", _WIN_SED),
+        ("sed -ni.bak 's/a/b/p' C:/Windows/win.ini", _WIN_SED),
+        ("sed 's/a/b/' C:/Windows/win.ini -i", _WIN_SED),
+        ("cd r && LC_ALL=C sed -r -i 's/a/b/' C:/Windows/win.ini", _WIN_SED),
+        ("sudo -u me /usr/bin/sed -i 's/a/b/' C:/Windows/win.ini", _WIN_SED),
+        ("sudo -n sed -i 's/a/b/' C:/Windows/win.ini", _WIN_SED),
+        (r"find . -name x -exec sed -i s/a/b/ C:/Windows/win.ini \;", _WIN_SED),
+        ("if sed -i s/a/b/ C:/ProgramData/x; then ls; fi", _WIN_SED),
+        ("for f in a b; do sed -i s/a/b/ C:/ProgramData/$f; done", _WIN_SED),
+        ('ssh host "sed -i s/a/b/ C:/ProgramData/x"', _WIN_SED),
+        ("ssh host sed -i s/a/b/ C:/ProgramData/x", _WIN_SED),
+        ('case "$OS" in Windows_NT) sed -i s/a/b/ C:/ProgramData/x ;; esac', _WIN_SED),
+        ("grep -rl a C:/ProgramData/app | xargs -I {} sed -i s/a/b/ C:/ProgramData/app/{}", _WIN_SED),
+        # A file called `sed` after a quoted script does not end the command.
+        ("sed -i 's/a/b/' sed C:/ProgramData/app.ini", _WIN_SED),
+        ("sed -i 's/a/b/' a.ini ./bin/sed sed C:/ProgramData/app.ini", _WIN_SED),
+        ("sed -i 's/a/b/' a.ini C:/ProgramData/app.ini sed x", _WIN_SED),
+        # Git Bash with both the backslashes and the blanks escaped.
+        (r"cp x C:\\Program\ Files\ \(x86\)\\app\\x.dll", _WIN_COPY),
+        (r"mv x C:\\Program\ Files\\app\\x.dll", _WIN_COPY),
+        (r"echo x | tee C:\\Program\ Files\\app\\x.ini", _WIN_TEE),
+        (r"sed -i s/a/b/ C:\\Program\ Files\\app\\x.ini", _WIN_SED),
+        (r"echo x >| C:\\Program\ Files\\app\\x.ini", _WIN_REDIRECT),
+        (r"echo x &> C:\\Program\ Files\ \(x86\)\\app\\x.ini", _WIN_REDIRECT),
+        (r"cp x C:/Program\ Files/My\ App/x.dll", _WIN_COPY),
+        (r"cp x C:/Program\ Files", _WIN_COPY),
+        # The `&` of a redirect does not end the command, and an input redirect does not hide the output file.
+        ("cp x 2>&1 C:/Windows/", _WIN_COPY),
+        ("mv x &>>/dev/null C:/Windows/", _WIN_COPY),
+        ("echo y | tee >&2 C:/ProgramData/a", _WIN_TEE),
+        ("sed -i 's/a/b/' 2>&1 C:/Windows/win.ini", _WIN_SED),
+        ("tee < input.txt C:/Windows/out", _WIN_TEE),
+        ("tee C:/Windows/out < input.txt", _WIN_TEE),
+        # What may follow the destination of `cp`, and its option forms.
+        ("cp x C:/Windows/ -v", _WIN_COPY),
+        ("cp x C:/Windows/y 2>/dev/null", _WIN_COPY),
+        ("cp x C:/Windows/y # note", _WIN_COPY),
+        ("(cp x C:/Windows/y) && ls", _WIN_COPY),
+        ("cp C:/Windows/a C:/Windows/b", _WIN_COPY),
+        ("cp x C:/ProgramData/$(basename a b)/x", _WIN_COPY),
+        (r"cp x C:/Windows/a\(1\).txt", _WIN_COPY),
+        ("cp x /c/\"Program Files/app\"/x", _WIN_COPY),
+        ('ssh host "cp x C:/Windows/y" && echo "b" c', _WIN_COPY),
+        (r'ssh host "cp x \"C:/Program Files/app/y\""', _WIN_COPY),
+        (r'ssh host "cp x \"C:/Program Files/app/y\"" && echo "all done"', _WIN_COPY),
+        ("ssh host 'cp x /c/\"Program Files/app/y\"' > log", _WIN_COPY),
+        ("cp x C:/ProgramData/app/ -S .bak", _WIN_COPY),
+        ("cp x C:/ProgramData/y -ErrorAction Stop", _WIN_COPY),
+        ("cp a >log C:/Windows/", _WIN_COPY),
+        (r"ssh host 'cp x C:/Program\ Files/app/' && echo ok", _WIN_COPY),
+        (r"ssh host 'cp x C:/ProgramData/My\ App/y'", _WIN_COPY),
+        ("cp backup-`date +%F`.zip C:/ProgramData/backups/", _WIN_COPY),
+        ("for f in a/*; do cp dist/${f##*/} C:/ProgramData/app/; done", _WIN_COPY),
+        (r"cp smile\).txt C:/ProgramData/app/", _WIN_COPY),
+        ("ssh host \"cp x C:/ProgramData/app/y\" > 'my log'", _WIN_COPY),
+        ('ssh host "cp x C:/ProgramData/app/y" > "my log"', _WIN_COPY),
+        (r'ssh host "cp x \"C:/ProgramData/app/y\"" >"my log"', _WIN_COPY),
+        (r'ssh host "cp x \"C:/ProgramData/app/y\"" 2> "my log"', _WIN_COPY),
+        ("ssh host 'cp x C:/ProgramData/app/y' > 'my log'", _WIN_COPY),
+        ("ssh host 'if (Test-Path x) { cp x C:/ProgramData/y }'", _WIN_COPY),
+        ("cp x C:/ProgramData/y *>$null", _WIN_COPY),
+        ("cp x C:/ProgramData/y {fd}>log", _WIN_COPY),
+        ("cp x C:/ProgramData/app/ --no-preserve mode", _WIN_COPY),
+        ("cp x C:/ProgramData/app/ --suffix .bak", _WIN_COPY),
+        ("parallel cp {} C:/ProgramData/app/ ::: a.dll b.dll", _WIN_COPY),
+        ("find . -name x -exec cp {} C:/ProgramData/app/ ';'", _WIN_COPY),
+        ("cp x C:/ProgramData/y\r\nls\r\n", _WIN_COPY),
+        ("cp -rt C:/ProgramData/app x", _WIN_COPY),
+        ("cp -tC:/ProgramData/app x", _WIN_COPY),
+        # `mv` out of a system folder changes that folder.
+        ("mv C:/ProgramData/app/x .", _WIN_COPY),
+        ("mv C:/ProgramData D:/old", _WIN_COPY),
+        ("mv -t C:/Windows x", _WIN_COPY),
+    ])
+    def test_write_into_a_system_folder_asks(self, cmd, description):
+        assert detect_dangerous_command(cmd) == (True, description, description)
+        assert detect_hardline_command(cmd) == (False, None)  # a prompt, never a refusal
+
+    @pytest.mark.parametrize("cmd", [
+        # Reads, and programs under Program Files named by their path.
+        "cat C:/Windows/win.ini",
+        'ls "C:/Program Files"',
+        "sed 's/x/y/' C:/Windows/win.ini",
+        '"C:/Program Files/Git/bin/git.exe" status > out.txt',
+        r'"C:\Program Files\nodejs\node.exe" build.js 2>&1 | tee build.log',
+        'mv a b && "C:/Program Files/nodejs/npm.cmd" install',
+        'cp a b; ls "C:/Program Files/app"',
+        "sed -i 's/x/y/' a.txt && cat C:/ProgramData/app/app.ini",
+        'cp a b\n"C:/Program Files/nodejs/node.exe" build.js',
+        "sed -i 's/x/y/' a.txt\n/c/Windows/System32/whoami.exe",
+        'echo x | tee out.txt\n"C:/Program Files/Git/bin/git.exe" status',
+        # `-cp` is another program's option, and a path inside a sed script is text.
+        'java -cp "C:/Program Files/H2/bin/h2.jar" org.h2.tools.Shell',
+        "sed -i 's#JAVA_HOME=.*#JAVA_HOME=C:/Program Files/Java/jdk-17#' .env",
+        "sed -i s#x#HOME=C:/Windows/y# f",
+        # Other folders whose names only start alike, and the same names below another folder.
+        "echo x > C:/Windows.old/x.txt",
+        "echo x > C:/ProgramDataBackup/x.txt",
+        'cp x "C:/Program Files Backup/x"',
+        "echo x > C:/Users/me/proj/windows/x.txt",
+        "cp x /home/me/c/windows/x",
+        "echo x > ./c/programdata/x.txt",
+        "cp x C:/Users/me/AppData/Local/Programs/app/x",
+        r"cp x C:\\Program\ Files\ Backup\\x.dll",
+        r"cp x C:\\Windows\ Backup\\x.dll",
+        r"cp x C:/Program\ Files\ Backup/x.dll",
+        r"mv x C:/Program\ Files\ Backup/x.dll",
+        r"echo x | tee C:\\Windows\ Backup\\x.dll",
+        r"echo x > C:/Windows\ Backup/x.dll",
+        # A copy out of the folders only reads them.
+        "cp C:/Windows/win.ini ./backup.ini",
+        r"cp C:\Windows\win.ini D:\backup\win.ini",
+        "cp -t . C:/Windows/win.ini",
+        "cp -T C:/Windows/win.ini b",
+        'cp "C:/Program Files/app/a b" .',
+        r"cp /c/Program\ Files\ \(x86\)/app/x .",
+        "cp C:/Windows/a b >log 2>&1",
+        "cp -r --no-clobber C:/Windows/a 'D:/my b/' || true",
+        "cp -rt D:/b C:/Windows/a",
+        "cp --target-directory=D:/b C:/Windows/a",
+        'ssh host "cp C:/Windows/a D:/b"',
+        "cp.exe C:/Windows/a b # note",
+        "cp C:/ProgramData/a#1 b#2",
+        "cp -- C:/ProgramData/a b -v",
+        r"ssh host 'cp /c/Program\ Files/app/x ./y'",
+        "x=`cp C:/Windows/a b`",
+        # `sed` that only reads, and `sed` as an argument of a search.
+        "sed --quiet -n p C:/Windows/win.ini",
+        "sed --silent -n p C:/Windows/win.ini",
+        "sed --posix p C:/Windows/win.ini",
+        "sed --line-length=5 -n l C:/Windows/win.ini",
+        "sed -n '/ -i /p' C:/Windows/win.ini",
+        "sed -n 's/a/b/p' sed C:/Windows/win.ini",
+        "sed -i 's/a/b/' $(sed -n p C:/ProgramData/list)",
+        "sed -i 's/a/b/' sed; sed -n p C:/Windows/win.ini",
+        "grep sed -in C:/Windows/win.ini",
+        "git grep -n sed -i C:/ProgramData/a",
+        "grep -e sed -e awk -i C:/ProgramData/app.log",
+        "rg sed -n -i C:/ProgramData/app.log",
+        # The operand of an input redirect, a comment, and a program started after a redirect and `&`.
+        "tee out.log < C:/ProgramData/app/in.txt",
+        'tee out.log < "C:/Program Files/app/in.txt"',
+        "cp local.ini backup.ini # compare C:/Windows/win.ini",
+        "tee out.txt # like C:/Windows/win.ini",
+        "sed -i 's/a/b/' \"$f\" # check with sed -n p C:/ProgramData/app.ini",
+        'cp a b 2>&1 & "C:/Program Files/nodejs/node.exe"',
+    ])
+    def test_reads_and_other_folders_stay_quiet(self, cmd):
+        assert detect_dangerous_command(cmd) == (False, None, None)
+
+    def test_many_operands_scan_in_linear_time(self):
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert not assert_linear(_is_dangerous, lambda n: "cp " + "x " * n + "C:/Users/me/x", 2000)
+
+    @pytest.mark.parametrize("build", [
+        lambda n: "echo " + "cp " * n + "; echo done",
+        lambda n: "echo " + "tee " * n + "; echo done",
+        lambda n: "xargs sed " * n + "; echo done",
+        lambda n: "sed -i 'a' " * n + "; echo done",
+        lambda n: "sed -i " + "'a' sed " * n + "; echo done",
+        lambda n: "cp " + "<a" * n + "; echo done",
+        lambda n: "cp " + ">&" * n + "; echo done",
+        lambda n: "cp " + '/c/"ProgramData"/a ' * n + "D:/b",
+        lambda n: "cp " + '/c/"ProgramData/app/f" ' * n + "D:/b",
+        lambda n: "cp " + "-t a " * n + "(",
+        lambda n: '"cp x" ' * n,
+        lambda n: "cp " + "-r a " * n + "(",
+        lambda n: 'x="1" ' * n + "; echo done",
+        lambda n: "cp x C:/Windows/" + "1" * n + " .",
+    ], ids=["cp", "tee", "sed", "in-place-sed", "sed-file-names", "input-redirects", "fd-redirects", "sources", "quoted-sources", "copy-targets", "quoted-cp", "options", "assignments", "digits"])
+    def test_repeated_words_scan_in_linear_time(self, build):
+        rules = [re.compile(pattern, re.IGNORECASE | re.DOTALL) for pattern, _ in windows_system_write_patterns()]
+        assert not assert_linear(lambda cmd: any(rule.search(cmd) for rule in rules), build, 8000)
+
+    def test_copy_out_of_a_system_folder_runs_in_cron(self, monkeypatch):
+        monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+        for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr("approval.context._get_cron_approval_mode", lambda: "deny")
+        assert approval.check_dangerous_command("cp C:/ProgramData/app/a.log ./a.log", "local")["approved"]
+        assert not approval.check_dangerous_command("cp a.log C:/ProgramData/app/a.log", "local")["approved"]
+
+    def test_stored_legacy_tee_key_does_not_approve_the_folder_rule(self):
+        # Entries saved before approvals were keyed by description hold the bare word `tee`.
+        approval.load_permanent({"tee"})
+        assert not approval.is_approved("s", _WIN_TEE)
+        assert approval.is_approved("s", "overwrite system file via tee")
+        assert approval.is_approved("s", "overwrite project env/config via tee")

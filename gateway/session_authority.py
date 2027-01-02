@@ -20,7 +20,7 @@ import uuid
 
 from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
-    SessionRef, Submission, SubscriptionSnapshot)
+    SessionRef, Submission, SubscriptionSnapshot, generation_refusal, stale_generation)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
@@ -120,8 +120,8 @@ class LiveSession:
     # The compacted size an off-turn compaction published (``session_usage.publish_compacted_context``):
     # what ``session.stats`` / a resume snapshot answers until an agent measures the session again.
     compacted_context: dict | None = None
-    # A viewer attached while a guarded deferred pick awaits consent: the next boundary asks again.
-    reask_pick: bool = False
+    reask_pick: bool = False  # a viewer attached while a guarded deferred pick awaits consent: ask at the next boundary
+    local_pick: tuple | None = None  # ``(payload, error)`` that stops turns (session_deferred_pick._hold_for_local)
     # (principal, effort) of a ``/reasoning`` command that arrived while a turn ran: applied in memory at
     # once, committed to the policy at the next boundary (gateway/session_setting_commands.py).
     pending_reasoning: tuple | None = None
@@ -760,10 +760,10 @@ class SessionAuthority:
 
     def _schedule(self, ref):
         cancel_turn_warmup(self.runner)
-        from gateway.session_retirement import restore_retired
-        restore_retired(self, ref.session_id)
-        live = self.sessions[ref.session_id]
-        live.rescan = True
+        from gateway import early_attach, session_retirement
+        session_retirement.restore_retired(self, ref.session_id)
+        (live := self.sessions[ref.session_id]).rescan = True
+        if early_attach.holds(self, ref): return
         if ref.session_id in self.detached_resume_slots:
             from gateway.run_runtime import _start_detached_resumes
             _start_detached_resumes(self.runner, self)
@@ -1357,7 +1357,7 @@ class SessionAuthority:
             return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped)
         handle = self._handle(ref)
         if handle.execution_generation != generation:
-            raise AuthorityRefusal('stale_generation')
+            raise stale_generation(handle)
         live, agent, parent, stopped = self.sessions[ref.session_id], None, None, False
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
@@ -1485,7 +1485,7 @@ class SessionAuthority:
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))
         if handle.execution_generation != generation or handle.execution_state != "running":
-            raise AuthorityRefusal("stale_generation")
+            raise generation_refusal(handle, generation)
 
     def with_running_generation(self, session_id, generation, apply):
         """Run *apply()* under ``live.event_stream.lock`` while *generation* is running, with no storage
@@ -1823,7 +1823,7 @@ class SessionAuthority:
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
-                if session_queue_hold.holds_head(live, first):
+                if session_queue_hold.waits(self, ref, live, first):
                     return None
                 continue
             if row != 'classic_busy':

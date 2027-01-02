@@ -72,6 +72,8 @@ docker run -d \
   nousresearch/hermes-agent gateway run
 ```
 
+A container started with no command and without `-i` or `-t` (such as `docker run -d ... nousresearch/hermes-agent`) also runs `gateway run` and stays up, because the interactive chat would quit at once without input. With `-it` you get the chat, and input piped in with `-i` still goes to it.
+
 Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
 
 :::tip[Gateway runs supervised]
@@ -746,13 +748,13 @@ On the PID-1 path, `/init`:
 2. Runs `/etc/cont-init.d/02-reconcile-profiles` (= `hermes_cli.container_boot`): walks `$HERMES_HOME/profiles/<name>/`, recreates the per-agent gateway s6 service slot under `/run/hermes-service/gateway-<profile>/`, and auto-starts only those whose recorded run intent is `running` (see [Per-agent gateway supervision](#per-profile-gateway-supervision)).
 3. Starts the static `main-hermes` and `dashboard` s6-rc services.
 4. Exec's the container's CMD as the main program (`/opt/hermes/docker/main-wrapper.sh`), which routes the arguments the user passed to `docker run`:
-   - no args → `hermes` (the default)
+   - no args → `hermes` (the default); without `-i` or `-t` (such as `-d`) the entrypoint turns this into `hermes gateway run`
    - first arg is an executable on PATH (e.g. `sleep`, `bash`) → exec it directly
    - anything else → `hermes <args>` (subcommand passthrough)
    The container exits when this main program exits, with its exit code.
 
 :::warning[Breaking change vs. pre-s6 images]
-The container ENTRYPOINT is now the `entrypoint-dispatch.sh` dispatcher (which delegates to s6-overlay's `/init` under PID 1), not `/usr/bin/tini`. All five documented `docker run` invocation patterns (no args, `chat -q "…"`, `sleep infinity`, `bash`, `--tui`) behave identically to the tini-based image. If you have a downstream wrapper that depended on tini-specific signal behavior or hard-coded `/usr/bin/tini --` invocation, pin to the previous image tag.
+The container ENTRYPOINT is now the `entrypoint-dispatch.sh` dispatcher (which delegates to s6-overlay's `/init` under PID 1), not `/usr/bin/tini`. All five documented `docker run` invocation patterns (no args, `chat -q "…"`, `sleep infinity`, `bash`, `--tui`) behave identically to the tini-based image, except that no args without `-i` or `-t` (such as `-d`) now runs the gateway instead of a chat that quits. If you have a downstream wrapper that depended on tini-specific signal behavior or hard-coded `/usr/bin/tini --` invocation, pin to the previous image tag.
 :::
 
 :::warning[Privilege model]

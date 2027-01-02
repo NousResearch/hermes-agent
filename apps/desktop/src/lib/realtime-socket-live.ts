@@ -13,6 +13,7 @@ import {
 } from './realtime-socket-vendors'
 import {
   chunkForCommentary,
+  keepFragment,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   parseAuthFallback,
@@ -195,6 +196,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     try {
       this.mic = await openRealtimeMic(this.vendor.inputSampleRate, {
         onFrame: frame => this.emitFrame(frame),
+        onSwitch: stream => this.handlers.onMicStream?.(stream),
         onTalkOver: () => this.onTalkOver(),
         voicePlaying: () => this.playback.active
       })
@@ -406,11 +408,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       ...extra,
       text: speaker === 'user' ? `${text} ` : text
     }
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     this.handlers.onTranscript?.(fragment)
   }

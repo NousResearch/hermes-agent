@@ -201,8 +201,8 @@ On an older Windows installation that still keeps its data in
 
 Download it from the [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html).
 Choose **Hermes Desktop** to run the agent on this computer. **Hermes Light** is
-a smaller app that only connects to an agent already running on another computer
-or server. To install Hermes Desktop:
+a smaller app that connects to an agent already running on another computer
+or server. On Linux you can also add a local agent to it later. To install Hermes Desktop:
 
 - **macOS (Apple Silicon, macOS 13 or later):** open the DMG and copy
   `Hermes Agent Canary.app` to Applications. In-app updates use the signed ZIP
@@ -285,6 +285,11 @@ API, ACP, cron, agent chat). What an existing install sees on its first update:
   with `/discard <admission_id>` in `hermes chat` (or the Desktop/TUI equivalent), or from a
   script with `hermes sessions discard <session> --yes`, before later inputs run. A cron delivery a gateway had claimed but not finished is likewise
   fenced `unknown` and recorded `delivery_failed`.
+- **A gateway from v2026.8.19 or older is not replaced for you.** It cannot say what it is still
+  running, so the Desktop app and `hermes chat` leave it alone and show the command to run once its
+  work is done: `hermes gateway stop`, or `hermes gateway uninstall` when a login service runs it.
+  Then open Hermes again. To start the current gateway at login, turn **Settings → System → Startup
+  → Run Hermes in the background at login** off and on again.
 - **Rolling back is unsupported once the new gateway has written `state.db`.** See
   [Rolling back to an older release](#rolling-back-to-an-older-release).
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -41,7 +42,13 @@ from agent.compaction.context_compressor import (
 )
 from session_rules.turns import is_compaction_summary_message
 from tests.fakes.fake_llm_provider import MODEL_ID, Error, FakeLLMServer, Text
-from tools.results import ARCHIVE_POINTER_SEP
+from tools.results import (
+    ARCHIVE_LIST_HEADING,
+    ARCHIVE_LIST_MAX_CHARS,
+    ARCHIVE_POINTER_SEP,
+    pruned_archive_refs,
+    strip_archive_list,
+)
 
 # Each example runs at least one real summary round trip over loopback; keep counts bounded for the file timeout.
 # No shrink phase there: shrinking replays hundreds of loopback compactions, so a regression would surface as a
@@ -151,6 +158,49 @@ def _archives(home: Path) -> set[Path]:
 
 def _pointer_paths(text: str) -> list[Path]:
     return [Path(os.path.expanduser(part.split()[0].rstrip("]"))) for part in text.split(ARCHIVE_POINTER_SEP)[1:]]
+
+
+def _unlisted_archives(files: set[Path], msgs: list[dict[str, Any]], committed: str) -> list[str]:
+    """The new archives no surviving row still names, oldest first: exactly what the appended list covers.
+    A row the prune kept points at its own archive, so its line there would be redundant, not missing."""
+    covered = pruned_archive_refs([{"content": strip_archive_list(committed)}])
+    age = {str(m.get("content")).encode("utf-8"): i for i, m in enumerate(msgs)}
+    refs = sorted((age[f.read_bytes()], f"cache/pruned/{f.name}") for f in files)
+    return [ref for _, ref in refs if ref not in covered]
+
+
+def _archive_list_block(committed: str) -> tuple[list[str], str]:
+    """The archive list a compaction appends to its summary: pointer refs oldest first, and the rendered
+    block from the heading through any overflow line. ``([], "")`` when the summary carries no list."""
+    lines = committed.split("\n")
+    if ARCHIVE_LIST_HEADING not in lines:
+        return [], ""
+    start = lines.index(ARCHIVE_LIST_HEADING)
+    names: list[str] = []
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if line.startswith("- ") and "cache/pruned/" in line:
+            names.append("cache/pruned/" + line.split("cache/pruned/", 1)[1])
+        elif "older archived output(s) not listed" in line:
+            end += 1
+            break
+        else:
+            break
+        end += 1
+    return names, "\n".join(lines[start:end])
+
+
+def _archive_list_is_bounded(committed: str, expected: list[str]) -> int:
+    """*committed* appends the newest *expected* suffix that fits ``ARCHIVE_LIST_MAX_CHARS`` and counts the rest
+    on ``bounded_archive_list``'s overflow line: a pointer the cap drops is never a lost file. Returns how many
+    pointers the cap left out."""
+    listed, block = _archive_list_block(committed)
+    assert 0 < len(listed) <= len(expected) and listed == expected[-len(listed):]
+    assert len("\n\n" + block) <= ARCHIVE_LIST_MAX_CHARS
+    missing = len(expected) - len(listed)
+    assert (f"{missing:,} older archived output(s) not listed" in block) == (missing > 0)
+    return missing
 
 
 @contextmanager
@@ -639,7 +689,9 @@ def test_summary_reads_original_results_and_archives_land_byte_exact_only_after_
     files = _archives(home) - before
     assert files and {f.read_bytes() for f in files} <= {str(b).encode("utf-8") for b in originals.values()}
     committed = _text(compressed)
-    assert all(f"cache/pruned/{f.name}" in committed for f in files)  # every archive stays reachable
+    # Every archive stays reachable: the list is the newest suffix that fits the cap, and omitted pointers are
+    # counted on its overflow line (they keep their original in session history, never their file's loss).
+    _archive_list_is_bounded(committed, _unlisted_archives(files, msgs, committed))
     for row in compressed:
         if row.get("role") == "tool" and ARCHIVE_POINTER_SEP in str(row.get("content")):
             (path,) = _pointer_paths(row["content"])
@@ -651,6 +703,43 @@ def test_summary_reads_original_results_and_archives_land_byte_exact_only_after_
     for i in window_tools:
         if msgs[i]["tool_call_id"] not in kept_ids:
             assert str(msgs[i]["content"]).encode("utf-8") in on_disk
+
+
+def _long_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The isolated home's config moved onto a deliberately long path, so ``display_hermes_home`` makes every
+    pointer long enough that ``ARCHIVE_LIST_MAX_CHARS`` -- not the temp dir's name -- decides how many fit."""
+    long_home = home / ("long-hermes-home-" + "x" * 90)
+    long_home.mkdir()
+    for name in ("config.yaml", ".env"):
+        if (home / name).exists():
+            shutil.copyfile(home / name, long_home / name)
+    monkeypatch.setenv("HERMES_HOME", str(long_home))
+    return long_home
+
+
+def test_archive_list_cap_keeps_the_newest_suffix_and_counts_the_rest(llm, hermes_home, monkeypatch):
+    """A display path long enough to push 30-plus pointers past ``ARCHIVE_LIST_MAX_CHARS``: the committed list
+    keeps the newest that fit, counts the exact number it left out, and every archive stays byte-exact."""
+    home = _long_home(Path(hermes_home), monkeypatch)
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "read them"}]
+    for i in range(40):
+        msgs += _round(f"call_{i}", "read_file", {"path": f"f{i}.py"}, f"{i}|" + chr(65 + i % 26) * 9_000)
+    msgs += [{"role": "assistant", "content": "all read"}, {"role": "user", "content": "now summarize"}]
+    compressor = _compressor(llm)
+    _script(llm)
+
+    compressed = compressor.compress(list(msgs), current_tokens=compressor.threshold_tokens + 1)
+
+    assert _flagged(compressed)
+    committed = _text(compressed)
+    files = _archives(home)
+    expected = _unlisted_archives(files, msgs, committed)
+    missing = _archive_list_is_bounded(committed, expected)
+    assert missing > 0  # the cap triggered; a short temp dir would list every pointer and prove nothing
+    by_ref = {f"cache/pruned/{f.name}": f for f in files}
+    omitted = [by_ref[ref] for ref in expected[:missing]]  # the OLDEST pointers are the ones dropped
+    assert {f.read_bytes() for f in omitted} <= {str(m["content"]).encode("utf-8") for m in msgs
+                                                 if m.get("role") == "tool"}
 
 
 @_FEW

@@ -166,6 +166,8 @@ export function SwitchCollection({
   const [bulkBusy, setBulkBusy] = useState(false)
   const appItems = appWide?.items ?? []
   const long = items.length + appItems.length > 8
+  // One switch column down the page: rows without the ⋯ menu keep its place once any row has it.
+  const menuColumn = (onRemove && items.some(item => item.removable)) || (appWide?.onRemove && appItems.some(item => item.removable))
   const needle = search.trim().toLocaleLowerCase()
   const matches = (item: CollectionItem) =>
     `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle)
@@ -282,6 +284,9 @@ export function SwitchCollection({
             disabled={pending.has(item.id) || bulkBusy}
             onCheckedChange={checked => void flip(item, checked, toggle)}
           />
+          {menuColumn && !(remove && item.removable) && (
+            <span aria-hidden className="size-6 shrink-0" data-slot="row-menu-space" />
+          )}
           {remove && item.removable && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

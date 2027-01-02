@@ -134,6 +134,32 @@ def test_a_refused_mint_prints_its_repair_command(monkeypatch, tmp_path):
         f"gateway inaccessible: {root / 'control'} has mode 0755, expected 0700; chmod 700 {root / 'control'}")
 
 
+def test_a_dead_start_bootstrap_prints_the_whole_report_as_verdict_lines(monkeypatch, tmp_path):
+    """A start that died before serving reaches Ink as verdict lines: its status line, the redacted
+    tail and ``Full log:`` each prefixed, since Ink echoes only ``gateway <state>:`` lines."""
+    import hermes_cli.gateway_runtime_attach as attach
+
+    module = _load_bootstrap()
+    receipt = SimpleNamespace(
+        state="inaccessible", reason_code="runtime_exited", endpoint=None,
+        detail=("the gateway exited with status 3 before it could serve:\n"
+                "  Traceback (most recent call last):\n\n"
+                "  RuntimeError: no credentials\n"
+                "Full log: tail -n 200 '/p/logs/gateway-stdio.log'"))
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(attach, "attach_gateway", lambda home, **kwargs: attach.GatewayAttach(receipt))
+
+    with pytest.raises(RuntimeError) as failed:
+        module.bootstrap(False)
+    assert str(failed.value).splitlines() == [
+        "gateway inaccessible: runtime_exited",
+        "gateway inaccessible: the gateway exited with status 3 before it could serve:",
+        "gateway inaccessible: Traceback (most recent call last):",
+        "gateway inaccessible: RuntimeError: no credentials",
+        "gateway inaccessible: Full log: tail -n 200 '/p/logs/gateway-stdio.log'",
+    ]
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("refusal", [None, "invalid_control_response"])
 def test_a_mint_socket_error_still_prints_only_its_class(monkeypatch, tmp_path, refusal):

@@ -36,6 +36,7 @@ import { moveWorkspaceOwner, resolveRememberedActivePane, workspaceScopeKey } fr
 import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { dropMarketSkips, migrateMarketSkips } from '@/lib/market-skip-prefs'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
 import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
@@ -1734,10 +1735,10 @@ export function isBotChatSession(sessionId: null | string | undefined): boolean 
 }
 
 /** Pane/runtime caches use bare stored IDs: never retarget an open surface to another gateway's
- * same-ID session. Only a cross-profile list asks (the redesign, or classic's All Profiles); one
- * profile's list opens as main does. A verdict only: internal opens refuse quietly, the user's says why. */
-export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute): boolean {
-  if (!owner?.connectionId || $sessionListProfileScope.get() !== ALL_PROFILES) {
+ * same-ID session. Only a cross-profile list (the redesign, classic's All Profiles) and a link (`anyList`)
+ * ask; one profile's list opens as main does. A verdict only: just the user's own open says why. */
+export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute, anyList = false): boolean {
+  if (!owner?.connectionId || (!anyList && $sessionListProfileScope.get() !== ALL_PROFILES)) {
     return true
   }
 
@@ -2457,6 +2458,7 @@ export function dropTilesForProfile(
     connectionId: route ? routeConnection || null : ambientConnection,
     profile: routeTarget || routeProfile || name
   }
+  dropMarketSkips(droppedOwner.connectionId ?? LOCAL_CONNECTION_ID, droppedOwner.profile)
   dropAgentSidebarPreferences(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
@@ -2552,13 +2554,11 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateSessionOwnerHintsForProfile(from, to)
   migratePreviewArtifactsForProfile(from, to)
   migrateStatusDrawersForProfile(from, to)
-  // Sibling family: the rail's profile-keyed buckets move with the rename, or
-  // the renamed profile opens with an empty rail and the old name keeps them.
+  // Move the rail, Marketplace setup choices and projects with their owner.
   migratePreviewTabsForProfile(from, to)
   migrateBrowserProfilePrefs(from, to)
+  migrateMarketSkips(from, to)
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
-  // Redesign projects live under the same agent key: a rename carries them, or the
-  // renamed profile opens with an empty project list while the old name keeps them.
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
   migrateComposerReasoningForProfile(from, to)

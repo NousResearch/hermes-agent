@@ -366,7 +366,8 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
     """Chat ``live`` runs a slow command; then any gateway method, a reopen and a Send in another chat, New
     chat and a session list. While the method is unfinished, none of them starts: a turn never runs under
     settings older than the user's last choice. Listed reads let the reopen and the Send pass (and the rest
-    once they started); listed harmless requests naming the chat let everything pass."""
+    once they started); listed harmless requests naming the chat, and the list of every agent's rooms, let
+    everything pass."""
     sock, _gates, log = rig
     turn, chain = {"open", "send"}, {"new", "list"}
     for method in contract_methods():
@@ -377,7 +378,8 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
             sock.inbound, sock.sent, sock.received = asyncio.Queue(), [], 0
             shell, slow = held("shell"), held("x")
             shell.clear(), slow.clear()
-            free, read = named and method in LEAVES_THE_CHAIN, method in READS
+            free = method in LEAVES_THE_CHAIN if named else method == "groups.list_all"
+            read = method in READS
             passes = turn | chain if free else turn if read or method == "session.list" else set()
             task = asyncio.create_task(ws_mod.handle_ws(sock))
             for frame in (rpc("shell", "shell.exec", session_id="live"),
@@ -404,6 +406,29 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
                 sock.inbound.put_nowait(None)
                 await asyncio.wait_for(task, 30)
 
+
+@pytest.mark.asyncio
+async def test_what_a_client_polls_of_a_chat_with_a_slow_pick_holds_no_other_chat(rig, held):
+    """#177204: the window keeps reading the chat whose provider does not answer; New chat still opens at once."""
+    sock, _gates, log = rig
+    pick = held("pick")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("pick", "session.mutate", session_id="live", operation="model"),
+                  rpc("info", "session.info", session_id="live"), rpc("read", "session.transcript", session_id="live"),
+                  rpc("new", "session.create"), rpc("open", "session.resume", session_id="other")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: {"done:new", "done:open"} <= set(log)), log
+        assert "start:info" not in log and "start:read" not in log
+        pick.set()
+        assert await settle(lambda: {"done:info", "done:read"} <= set(log)), log
+    finally:
+        pick.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:pick") < min(log.index("start:info"), log.index("start:read"))
+
+
 @pytest.mark.asyncio
 async def test_a_chats_controls_wait_only_for_their_own_changes(rig, held):
     """A goal draft in one chat waits for a model, a command runs in the other: the other's controls load, and
@@ -415,7 +440,7 @@ async def test_a_chats_controls_wait_only_for_their_own_changes(rig, held):
     for frame in (rpc("draft", "command.dispatch", session_id="live", name="goal", arg="draft tidy up"),
                   rpc("pause", "session.control", session_id="other", action="loop.pause"),
                   rpc("send", "prompt.submit", session_id="other"),
-                  rpc("model", "session.mutate", session_id="other", operation="model"),
+                  rpc("model", "session.mutate", session_id="other", operation="rename"),
                   rpc("shell", "shell.exec", session_id="other"),
                   rpc("own", "session.control.read", session_id="live"),
                   rpc("new", "session.create")):
@@ -452,6 +477,9 @@ async def test_a_chats_controls_wait_only_for_their_own_changes(rig, held):
     (("session.resume", {"title": "notes"}), False),
     (("slash.exec", {"command": "/status"}), True),
     (("command.dispatch", {"name": "usage"}), True),
+    (("session.mutate", {"operation": "rename"}), False),  # a list by title asked for next must show it
+    *((("session.mutate", {"operation": pick}), True)  # #177204: the chat's own policy, no one else's
+      for pick in ("model", "reasoning", "workspace", "editor_mcp", "edit_policy")),
 ], ids=str)
 async def test_new_chats_and_turns_wait_for_a_queued_change_but_not_for_a_harmless_command(rig, held, change, harmless):
     sock, _gates, log = rig
@@ -499,6 +527,33 @@ async def test_a_turn_waits_for_a_setting_queued_behind_a_slow_list_but_not_for_
         sock.inbound.put_nowait(None)
         await asyncio.wait_for(task, 30)
     assert log.index("done:set") < log.index("start:after")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_list_of_every_agents_rooms_holds_only_the_next_one(rig, held):
+    """#171133: with many agents the list takes seconds, and a window asks again while one runs. It shows the
+    room made just before it, runs once at a time, and the rest of the window goes on."""
+    sock, _gates, log = rig
+    made, slow = held("made"), held("list")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("made", "groups.create"), rpc("list", "groups.list_all"), rpc("again", "groups.list_all")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: sock.received == 3 and "start:made" in log), log
+        assert started(log) == ["made"]
+        made.set()
+        assert await settle(lambda: "start:list" in log), log
+        rest = (rpc("new", "session.create"), rpc("send", "prompt.submit", session_id="other"),
+                rpc("read", "session.transcript", session_id="other"), rpc("made2", "groups.create"))
+        for frame in rest:
+            sock.inbound.put_nowait(frame)
+        assert await settle(lambda: {f"done:{frame['id']}" for frame in rest} <= set(log)), log
+        assert "start:again" not in log
+    finally:
+        made.set(), slow.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:list") < log.index("start:again")
 
 
 @pytest.mark.asyncio

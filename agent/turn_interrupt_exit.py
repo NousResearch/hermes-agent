@@ -17,7 +17,6 @@ from agent.turn_retry_state import TurnRetryState
 if TYPE_CHECKING:
     from agent.interrupt_control import TurnEndSettlement
 
-COMPRESSION_RETRY_PAUSE_S = 2.0
 _SLEEP_SLICE_S = 0.2
 _TOUCH_EVERY_SLICES = 150  # ~30 s of slices between inactivity-monitor touches
 
@@ -148,17 +147,15 @@ def restart_after_compression(
     agent: Any, _retry: TurnRetryState, *, messages: list[dict[str, Any]], conversation_history: Any,
     api_call_count: int,
 ) -> Optional[dict[str, Any]]:
-    """Pause briefly, then arm the compressed-request restart. A Stop ends the pause at once with
-    the ``interrupted`` result; a pending redirect arms its own restart instead."""
-    stopped = interruptible_backoff_sleep(
-        agent, COMPRESSION_RETRY_PAUSE_S, _retry, messages=messages,
-        conversation_history=conversation_history, api_call_count=api_call_count,
-        abort_message="Interrupt detected during compression retry pause, aborting.",
-        interrupt_text="Operation interrupted: waiting to retry after context compression.",
-        activity_label="Waiting to retry after context compression",
-    )
-    if stopped is not None:
-        return stopped
-    if not _retry.restart_with_redirected_messages:
-        _retry.restart_with_compressed_messages = True
+    """Arm the compressed-request restart at once: the provider rejected the request's size, so there is
+    nothing to wait out. A pending Stop ends the turn with the ``interrupted`` result instead, and a
+    pending redirect arms its own restart."""
+    if is_interrupt_requested(agent):
+        return end_turn_on_interrupt(
+            agent, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count,
+            abort_message="Interrupt detected before retrying after context compression, aborting.",
+            interrupt_text="Operation interrupted: waiting to retry after context compression.",
+        )
+    _retry.restart_with_compressed_messages = True
     return None

@@ -534,7 +534,7 @@ _LOCAL_REFUSALS = {
     "NO_ORIGIN": "GatewayUnavailable", "not_set_up": "GatewayAuthError", "FILE_NOT_ALLOWED": "ToolGatewayError",
     "FILE_TOO_LARGE": "ToolGatewayError", "TREE_TOO_LARGE": "ToolGatewayError",
     "FILE_TYPE_NOT_ALLOWED": "ToolGatewayError", "PULL_TARGET_NOT_ALLOWED": "ToolGatewayError",
-    "PULL_TARGET_NOT_EMPTY": "ToolGatewayError",
+    "PULL_TARGET_NOT_EMPTY": "ToolGatewayError", "CHAT_NOT_SAVED": "ToolGatewayError",
 }
 
 

@@ -14,6 +14,7 @@ import {
   openSessionInNewWindow,
   openSessionInTerminal,
   reloadWithoutLaunchRoute,
+  restartInPlace,
   restartOnConnection,
   secondaryWindowOwnerRoute,
   windowConnectionOverride
@@ -315,5 +316,33 @@ describe('reloadWithoutLaunchRoute', () => {
     vi.stubGlobal('location', new URL(url))
     expect([isRestartedWindow(), windowConnectionOverride()]).toEqual([true, null])
     expect(String(restart(url).replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1#/')
+  })
+
+  it('restarts in place on the same profile, and leaves a window pinned there as it was opened', () => {
+    const route = { connectionId: 'b', profile: 'work', registryScoped: true }
+    const location = restart('file:///app/index.html?peer=1&profile=default&connectionId=a#/c', () => restartInPlace('b', 'work'), route)
+    expect(String(location.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1&restarted=1#/c')
+
+    const href = 'file:///app/index.html?peer=1&profile=work&connectionId=b&profileWindow=1#/c'
+    const pinned = { href, search: new URL(href).search, reload: vi.fn(), replace: vi.fn() }
+    vi.stubGlobal('location', pinned)
+    restartInPlace('b', 'work')
+    expect(pinned.reload).toHaveBeenCalledOnce()
+    expect(pinned.replace).not.toHaveBeenCalled()
+
+    const moved = restart(href, () => restartInPlace('b', 'home'), { ...route, profile: 'home' })
+    expect(String(moved.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1&restarted=1#/c')
+  })
+
+  it('restarts in place on a profile whose remote has no saved id', () => {
+    const href = 'file:///app/index.html?peer=1&profile=work&connectionId=&profileWindow=1#/c'
+    const pinned = { href, search: new URL(href).search, reload: vi.fn(), replace: vi.fn() }
+    vi.stubGlobal('location', pinned)
+    restartInPlace(null, 'work')
+    expect(pinned.reload).toHaveBeenCalledOnce()
+
+    const route = { connectionId: null, profile: 'home', registryScoped: false }
+    const moved = restart(href, () => restartInPlace(null, 'home'), route)
+    expect(String(moved.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1#/c')
   })
 })

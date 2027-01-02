@@ -307,8 +307,15 @@ def _preview_is_default_vault_target(agent, task_id: str) -> bool:
 
     # A plugin backend (e.g. Camofox) holding the task's live page owns the fill: browser_vault's own
     # backend selection already picks it, so an omitted target must NOT be forced to preview over it.
+    # A supervisor attached on demand by a dialog/frame probe is not a page this task drove (only
+    # browser_exec / a targeted browser_cdp sets ``has_driven_page``), so it must not steal preview either.
+    # A supervisor that closed its socket on idle still holds this task's tab (``_idle_tabs``): the fill
+    # belongs to that tab, not to preview — but only while that tab is still THERE: the browser closing,
+    # the override changing or the tab being closed must not pin the fill away from preview forever.
     # Fall to preview only when nothing else owns the page.
-    return (not session_for_task(task_id) and SUPERVISOR_REGISTRY.get(task_id) is None
+    supervisor = SUPERVISOR_REGISTRY.get(task_id)
+    return (not session_for_task(task_id) and not (supervisor is not None and supervisor.has_driven_page)
+            and not SUPERVISOR_REGISTRY.has_live_idle_tab(task_id)
             and backend_for_task(task_id) is None)
 
 

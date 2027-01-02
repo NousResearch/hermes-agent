@@ -138,12 +138,13 @@ def _reset_process_scoped_tool_state() -> None:
 def _branch_message(msg: dict):
     """/branch child row; keeps the api_content sidecar so the branch's first turn replays the
     parent's exact wire bytes (warm provider prompt cache) instead of a cold prefill."""
+    from agent.message_metadata import copied_reply_model
     from persistence.conversation.messages import NewMessage
     row: dict[str, Any] = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
     row["tool_calls"] = tuple(row["tool_calls"] or ())
     row["data_use"] = tuple(row["data_use"] or ())
     return NewMessage(role=msg.get("role", "user"), tool_name=msg.get("tool_name") or msg.get("name"),
-                      api_content=extract_api_content_sidecar(msg), **row)
+                      api_content=extract_api_content_sidecar(msg), display_metadata=copied_reply_model(msg), **row)
 
 
 def _parse_resume_args(raw: str) -> tuple[bool, bool, bool, str, str | None]:

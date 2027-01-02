@@ -329,6 +329,7 @@ class TestInlineThinkBlockExtraction(unittest.TestCase):
         """Create a minimal agent with _build_assistant_message."""
         from run_agent import AIAgent
         agent = MagicMock(spec=AIAgent)
+        agent.provider, agent.model = "custom", "m"
         agent._build_assistant_message = AIAgent._build_assistant_message.__get__(agent)
         agent._extract_reasoning = AIAgent._extract_reasoning.__get__(agent)
         agent.verbose_logging = False
@@ -394,6 +395,7 @@ class TestReasoningDeltasFiredFlag(unittest.TestCase):
     def _make_agent(self):
         from run_agent import AIAgent
         agent = AIAgent.__new__(AIAgent)
+        agent.provider, agent.model = "custom", "m"
         agent.reasoning_callback = None
         agent.stream_delta_callback = None
         agent._stream_callback = None

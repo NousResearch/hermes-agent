@@ -22,7 +22,7 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Callable, Collection, Dict, List, Optional, Union
 
-from agent.message_metadata import DATA_USE
+from agent.message_metadata import DATA_USE, REPLY_MODEL
 from agent.redact import redact_derived_text
 from agent.redaction.derived import DerivedTextCache
 from agent.runtime_scope import bind_profile_scope
@@ -388,11 +388,20 @@ def _slim_tool_calls(tool_calls: Any, cap: int) -> Any:
     return out
 
 
+def _reply_model(m: Optional[TranscriptRow | MessageRecord]) -> Optional[str]:
+    """The model recorded on an assistant row; None for other roles and rows older than the record."""
+    model = (m.display_metadata or {}).get(REPLY_MODEL) if m is not None and m.role == "assistant" else None
+    return model if isinstance(model, str) and model else None
+
+
 def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = None,
                    max_content_len: Optional[int] = None, derived: bool = False,
                    anchor_args_max: Optional[int] = _ANCHOR_TOOL_ARGS_MAX,
-                   redact: Callable[[str], str] = redact_derived_text) -> dict[str, Any]:
-    """Slim a stored row; keeps ``content`` even when empty (tool-call-only turns).
+                   redact: Callable[[str], str] = redact_derived_text,
+                   session_model: Optional[str] = None, chat_model: Optional[str] = None) -> dict[str, Any]:
+    """Slim a stored row; keeps ``content`` even when empty (tool-call-only turns). A reply written by another
+    model than *session_model*, the one the response names, carries its own ``model``;
+    a row without a record counts as the chat's current *chat_model*.
 
     ``derived`` marks rows surfaced by a discovery query rather than an explicit
     ``session_id`` read: those resurface across sessions, so they get the same
@@ -404,6 +413,9 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     if derived:
         content = _redact_derived_value(content, redact)
     entry = {"id": m.id, "role": m.role, "content": content, "timestamp": m.timestamp}
+    writer = _reply_model(m) or (chat_model if m.role == "assistant" else None)
+    if session_model and writer and writer != session_model:
+        entry["model"] = writer
     stored = (m.display_metadata or {}).get(DATA_USE)
     if isinstance(stored, list) and stored:
         entry[DATA_USE] = [r for r in stored if isinstance(r, str)]
@@ -561,7 +573,8 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     title = redact_derived_text((session_meta and session_meta.title) or title_query)
     # Same caps as FTS hits (_bookend / _hydrate_hit): a title match is a discovery entry too.
     def shape(rows, fallback, anchor=None, max_content_len=1200):
-        return [_shape_message(m, anchor_id=anchor, max_content_len=max_content_len, derived=True)
+        return [_shape_message(m, anchor_id=anchor, max_content_len=max_content_len, derived=True,
+                               session_model=session_meta.model if session_meta is not None else None)
                 for m in (rows or fallback)]
     return {**_discovery_entry(
         lineage_root, session_id=session_id,
@@ -588,8 +601,9 @@ def _discover_payload(persistence, query: str, detail: str, results: list, **ext
     return _ok(mode="discover", query=query, detail=detail, results=results, count=len(results), **extra, **rebuild)
 
 
-def _bookend(rows: tuple[MessageRecord, ...], redact: Callable[[str], str]) -> list[dict[str, Any]]:
-    return [_shape_message(m, max_content_len=1200, derived=True, redact=redact) for m in rows
+def _bookend(rows: tuple[MessageRecord, ...], redact: Callable[[str], str], model: str, chat_model: str) -> list[dict[str, Any]]:
+    return [_shape_message(m, max_content_len=1200, derived=True, redact=redact, session_model=model,
+                           chat_model=chat_model) for m in rows
             if not (isinstance(m.content, str) and _is_compaction_summary(m.content))]
 
 
@@ -668,18 +682,21 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
     # lineage's root can be months older than the matched conversation (#103184).
     session_meta = _get_session_meta(persistence, hit_sid) or _get_session_meta(persistence, lineage_root)
     anchor = next((m for m in view.window if m.id == msg_id), None)
+    chat_model = (session_meta.model if session_meta is not None else None) or hit.model or "unknown"
+    model = _reply_model(anchor) or chat_model
     return _discovery_entry(
         lineage_root, session_id=hit_sid,
         when=_format_timestamp((session_meta.started_at if session_meta is not None else None) or hit.session_started),
         source=(session_meta and session_meta.source) or hit.source,
-        model=(session_meta and session_meta.model) or hit.model or "unknown",
+        model=model,
         title=redact_derived_text(session_meta.title if session_meta else None) or None,
         matched_role=hit.role, match_message_id=msg_id,
         snippet=_derived_snippet(hit.snippet, anchor, redact),
-        bookend_start=_bookend(view.bookend_start, redact) if full else [],
-        messages=[_shape_message(m, anchor_id=msg_id, max_content_len=4000, derived=True, redact=redact)
+        bookend_start=_bookend(view.bookend_start, redact, model, chat_model) if full else [],
+        messages=[_shape_message(m, anchor_id=msg_id, max_content_len=4000, derived=True, redact=redact,
+                                 session_model=model, chat_model=chat_model)
                   for m in view.window if full or m.id == msg_id],
-        bookend_end=_bookend(view.bookend_end, redact) if full else [],
+        bookend_end=_bookend(view.bookend_end, redact, model, chat_model) if full else [],
         messages_before=view.before, messages_after=view.after,
         detail=result_detail)
 
@@ -1011,7 +1028,8 @@ def _read_session(persistence, session_id: str, head: int = 20, tail: int = 10, 
     if err:
         return err
     rows, total = page
-    shaped, truncated = [_shape_message(m, max_content_len=_READ_MAX_CONTENT) for m in rows], total > head + tail
+    shaped, truncated = [
+        _shape_message(m, max_content_len=_READ_MAX_CONTENT, session_model=meta.model) for m in rows], total > head + tail
     return _ok(mode="read", session_id=session_id, link=_session_link(session_id, link_profile),
                session_meta=_session_meta_block(meta), message_count=total, truncated=truncated,
                messages=shaped,
@@ -1160,7 +1178,7 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
         # user/assistant text keeps 8,000 (that held every answer keyword on a real recall set, #147548).
         # The anchor itself comes back whole, content and tool-call arguments: scroll is the one shape
         # that retrieves a full message, and an oversized one spills to a file the model can read.
-        messages=[_shape_message(m, anchor_id=around_message_id, anchor_args_max=None,
+        messages=[_shape_message(m, anchor_id=around_message_id, anchor_args_max=None, session_model=session_meta.model,
                                  max_content_len=None if m.id == around_message_id
                                  else _SCROLL_TOOL_ROW_MAX if m.role == "tool" else _SCROLL_TEXT_MAX)
                   for m in messages],

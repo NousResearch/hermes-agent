@@ -141,6 +141,22 @@ REPLAYED_REASONING_TOKENS = "reasoning_tokens"
 REQUEST_REASONING_TOKENS = "_replayed_reasoning_tokens"
 
 
+# The model that wrote an assistant row. A session row names only its CURRENT model, so after ``/model`` or an
+# automatic fallback nothing else says who wrote the earlier replies (#174350).
+REPLY_MODEL = "model"
+
+
+def stamp_reply_model(message: MutableMapping[str, Any], model: Any) -> None:
+    if isinstance(model, str) and model:
+        _set_display_metadata_key(message, REPLY_MODEL, model)
+
+
+def copied_reply_model(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The ``display_metadata`` a /branch copy keeps: who wrote the reply, none of the parent's other row state."""
+    model = (message.get("display_metadata") or {}).get(REPLY_MODEL)
+    return {REPLY_MODEL: model} if model else None
+
+
 def stamp_reasoning_tokens(message: MutableMapping[str, Any], tokens: Any) -> None:
     """Record *tokens* as the provider-reported reasoning size of assistant *message*. An unknown or
     zero count clears any earlier stamp: it priced reasoning the row no longer carries."""

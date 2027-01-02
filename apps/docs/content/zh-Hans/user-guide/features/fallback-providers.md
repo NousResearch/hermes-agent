@@ -198,16 +198,19 @@ Hermes 为附属任务使用独立的轻量级模型。每个任务都有自己�
 **文本任务（压缩等）：**
 
 ```text
-OpenRouter → Nous Portal → 自定义端点 → Codex OAuth →
+OpenRouter → Nous Portal → 自定义端点 →
 API 密钥提供商（z.ai、Kimi、MiniMax、Xiaomi MiMo、Hugging Face、Anthropic）→ 放弃
 ```
+
+Anthropic 仅在显式配置时进入该链。Claude Code 凭据不会被单独尝试。Codex OAuth 不在此列表中。该链仅在未选择主提供商（`auto` 或未设置）时运行。
 
 **视觉任务：**
 
 ```text
-主提供商（若支持视觉）→ OpenRouter → Nous Portal →
-Codex OAuth → Anthropic → 自定义端点 → 放弃
+支持视觉的主提供商（含 Anthropic）→ OpenRouter → Nous Portal → DeepInfra → 放弃
 ```
+
+Anthropic 不在独立视觉回退列表中。支持视觉的 Anthropic 主提供商仍会先被尝试。Codex OAuth 和自定义端点不在此列表中。选定主提供商后，若它不能处理图像，视觉自动路由仍会尝试该独立列表。
 
 若解析到的提供商在调用时失败，Hermes 还有内部重试机制：若该提供商不是 OpenRouter 且未设置显式 `base_url`，则尝试以 OpenRouter 作为最后备用。
 

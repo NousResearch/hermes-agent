@@ -385,6 +385,11 @@ def _find_tokens(expression: list[str]):
         yield token, is_value
 
 
+# Shell syntax a `-name` pattern can carry: what such a pattern matches is not in the text, so it
+# cannot be the reason a search misses a protected file (`find ~/.hermes -name ${x -exec sed -i …`).
+_OPAQUE_NAME_RE = re.compile(r"[$`(){}\\]")
+
+
 def _find_name_filters(expression: list[str]) -> list[tuple[str, bool]]:
     """The `-name`/`-iname` patterns that narrow a `find` expression, and whether each ignores case.
 
@@ -402,7 +407,10 @@ def _find_name_filters(expression: list[str]) -> list[tuple[str, bool]]:
         if index > 0 and not tokens[index - 1][1] and tokens[index - 1][0] in ("!", "-not"):
             continue  # a negated name only narrows: the branch is taken to reach anything else
         if index + 1 < len(tokens):
-            filters.append((tokens[index + 1][0], token == "-iname"))
+            pattern = tokens[index + 1][0]
+            if _OPAQUE_NAME_RE.search(pattern):
+                return []  # what it matches is not in the text, so it excludes nothing
+            filters.append((pattern, token == "-iname"))
     return filters
 
 
@@ -473,7 +481,7 @@ def _mid_word_paren(text: str, index: int, start: int, opening: bool = False) ->
     and closes nothing. A quote after a `)` is not a continuation, the `)"` of
     `echo "$(cd ~/.hermes && sed -i … config.yaml)"` closes the substitution, and a `(` a `$` or `<`
     precedes is a substitution's, not a word's."""
-    before, after = (";|&(<$", ";|&)'\"") if opening else (";|&(<", ";|&)>'\"")
+    before, after = (";|&(<>$", ";|&)'\"") if opening else (";|&(<", ";|&)>'\"")
     return (index > start and not text[index - 1].isspace() and text[index - 1] not in before
             and index + 1 < len(text) and not text[index + 1].isspace()
             and text[index + 1] not in after)
@@ -529,7 +537,8 @@ def _scope_cap(
         return None
     opener = scope[-1]
     if opener not in closers:
-        closers[opener] = _scope_closer(text, opener, len(scope) - 1)
+        closers[opener] = _scope_closer(
+            text, opener, sum(text[parent] != "`" for parent in scope[:-1]))
     cap = closers[opener]
     return cap if cap is not None and cap > word_start else None
 
@@ -545,8 +554,9 @@ def _segment(text: str, start: int, cap: int | None = None) -> str:
     backtick; a `)` inside the command belongs to a substitution or a group of it
     (`(sed -i -e $(echo s/\)/x/) ~/.hermes/config.yaml)`)."""
     end, redirect_end = min(len(text), cap) if cap is not None else len(text), -1
+    bounded = text[:end] if end < len(text) else text
     for kind, index, next_index, quote in _scan_shell(
-            text, start, cap, subst="uq", brace=True, comments=True):
+            bounded, start, end, subst="uq", brace=True, comments=True):
         if kind == "subst" or quote is not None:
             continue
         char = text[index]
@@ -575,11 +585,13 @@ def _shell_word(text: str, pos: int, end: int) -> tuple[str, int]:
     A shell word is not what its parts look like: `$(echo 1)0` is one word to `xargs`, `s/\)/x/` is
     one to `sed` (normalization un-escapes the `)`), and `'a b'` is one to both. The word reader hands
     those back in pieces, so the word is taken from the text between its own word boundaries - which a
-    redirection ends (`~/.hermes/config.yaml</dev/null` names the file, not its redirect)."""
+    redirection ends (`~/.hermes/config.yaml</dev/null` names the file, not its redirect). A `${...}`
+    is not read as a span: an unclosed one would swallow the words after it (`-name ${x -exec sed …`),
+    where a shell word ends at the whitespace no parameter expansion may contain."""
     from approval.detection.shell_commands import unquoted
 
     for kind, index, _next_index, quote in _scan_shell(
-            text, pos, end, subst="uq", brace=True, comments=True):
+            text, pos, end, subst="uq", comments=True):
         if kind == "char" and quote is None and (
                 text[index].isspace() or text[index] in "\n;&|<>"):
             return unquoted(text[pos:index]), index
@@ -654,7 +666,7 @@ def _find_words(text: str, start: int, cap: int | None = None) -> list[str]:
         if in_action:
             # An action's own command keeps its words whole (`env FOO=a)b sed -i …` hands `FOO=a)b`
             # over as one argument), so it is read the way a launcher's segment is.
-            value, pos = _word_at(text, pos, end)
+            value, pos = _word_at(bounded, pos, end)
             words.append(value)
             if value == ";" or (value == "+" and words[-2:-1] == ["{}"]):
                 in_action = False  # a quoted `;` ends an action the way the shell hands it over
@@ -662,7 +674,7 @@ def _find_words(text: str, start: int, cap: int | None = None) -> list[str]:
         if values_left > 0 and char not in "\n;&|#":
             # Every word a test before it takes is that test's own, whatever it spells: a `)` of its
             # own (`-name x\)`), a group (`-regex \\(.*config.yaml\\)`) or a bare comma (`-name ,`).
-            value, pos = _word_at(text, pos, end)
+            value, pos = _word_at(bounded, pos, end)
             words.append(value)
             values_left -= 1
             continue

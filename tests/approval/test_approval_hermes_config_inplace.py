@@ -407,6 +407,20 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     # A `(` a word carries opens nothing, so the pattern's own closers keep their command open.
     r"(sed -i s/\(/x/ ~/.hermes/config.yaml)",
     "echo `find ~/.hermes -exec sed -i s/a/b/ {} +`",
+    # The walk ends where its own scope does, so a `${` left open inside it stays plain text and the
+    # operand after the editor is the one that counts.
+    r'echo $(find /tmp -exec sed -i s/${/x/ ~/.hermes/config.yaml \;) && echo "}"',
+    # A filter that carries shell syntax matches something the text cannot show, so it excludes
+    # nothing: the search can still reach the policy file.
+    r'echo $(find ~/.hermes -name ${x -exec sed -i s/a/b/ {} +) && echo "}"',
+    # An output process substitution opens a group, so the command does not end at its `>`.
+    "(sed -i s/a/b/ > >(cat) ~/.hermes/config.yaml)",
+    "cd ~/.hermes && (sed -i s/a/b/ 2> >(cat) config.yaml)",
+    # Groups inside a backtick scope end at the backtick, which is not a `)` to count.
+    r"echo `(sed -i s/\)/x/ ~/.hermes/config.yaml)`",
+    r"echo `cd ~/.hermes && (sed -i s/\)/x/ config.yaml)`",
+    # A real empty quoted word keeps the option's value out of the command: `-I` takes `""`.
+    "xargs -I '\"\"' sed -i s/a/b/ ~/.hermes/config.yaml",
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -468,6 +482,10 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "echo $(sed -i s/a/b/ README.md).bak ~/.hermes/config.yaml $(true)",
     # An action's `-name` is its command's argument, so the depth after it is the expression's.
     "find ~/.hermes -exec echo -name \\; -maxdepth 0 -execdir sed -i s/a/b/ config.yaml \\;",
+    # The editor writes README.md, and the later command reads the policy file.
+    'echo $(sed -i s/${/x/ README.md; cat ~/.hermes/config.yaml) && echo "}"',
+    # A process substitution after the editor is not its operand either.
+    "echo $(sed -i s/a/b/ README.md).bak ~/.hermes/config.yaml >(cat)",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

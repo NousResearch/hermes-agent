@@ -162,26 +162,45 @@ it('keeps a bundled switch storage refused when the next toggle in this window l
 
 it('lets another window’s newer switch win over one this window could not store', async () => {
   const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
-  const handles = { activate: async () => undefined, deactivate: () => undefined }
+  const handles = { activate: async () => undefined, deactivate: async () => undefined }
   const restore = refuseStorageFor(bundled)
 
-  try {
-    publishPlugin({ id: 'probe', kind: 'bundled', name: 'Probe', status: 'disabled' }, handles)
-    publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }, handles)
+  publishPlugin({ id: 'probe', kind: 'bundled', name: 'Probe', status: 'disabled' }, handles)
+  publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }, handles)
 
+  try {
     // This window turns Probe off and storage refuses it.
     await setPluginEnabled('probe', false)
     expect($bundledPluginDecisions.get()).toEqual({ probe: false })
-
-    // Another window answers Probe on: their answer outranks the switch storage never took.
-    $bundledPluginDecisions.set({ probe: true })
-
-    // A later toggle here must not revive the refused `probe: false` over that answer.
-    await setPluginEnabled('radio', false)
-
-    expect($bundledPluginDecisions.get()).toEqual({ probe: true, radio: false })
   } finally {
     restore()
-    await setPluginEnabled('radio', false)
   }
+
+  // Another window answers Probe on: its write lands in shared storage, and its `storage` event
+  // updates this window's copy (`persisted.ts`'s listener).
+  window.localStorage.setItem(bundled, JSON.stringify({ probe: true }))
+  $bundledPluginDecisions.set({ probe: true })
+
+  // A later toggle here must not revive the refused `probe: false` over that answer.
+  await setPluginEnabled('radio', false)
+
+  expect($bundledPluginDecisions.get()).toEqual({ probe: true, radio: false })
+})
+
+it('keeps a switch another window stored before its storage event arrives', async () => {
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+  const handles = { activate: async () => undefined, deactivate: async () => undefined }
+
+  publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }, handles)
+
+  // This window's copy still says Kanban is on; another window has already stored it off, and its
+  // `storage` event has not reached this one yet.
+  $bundledPluginDecisions.set({ kanban: true })
+  window.localStorage.setItem(bundled, JSON.stringify({ kanban: false }))
+
+  await setPluginEnabled('radio', false)
+
+  // The stored answer outranks the older cached copy, and this window's toggle joins it.
+  expect(JSON.parse(window.localStorage.getItem(bundled) ?? 'null')).toEqual({ kanban: false, radio: false })
+  expect($bundledPluginDecisions.get()).toEqual({ kanban: false, radio: false })
 })

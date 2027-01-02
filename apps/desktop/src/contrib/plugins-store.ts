@@ -155,14 +155,14 @@ function setBundledMap(next: Record<string, boolean>): void {
   }
 }
 
-/** Every window's saved bundled switches plus the ones this window could not store yet. The
- *  atom carries a peer's live answer even when storage refused a write here, so it outranks the
- *  stored map while still keeping every id only that map has. */
+/** Every window's saved bundled switches plus the ones this window could not store yet. The stored
+ *  map outranks this window's cached copy: another window can save a switch before its `storage`
+ *  event lands here, and that answer must not be clobbered; `unsavedBundled` still overlays the
+ *  choices this window kept after storage refused them. */
 function bundledDecisions(): Record<string, boolean> {
   const stored = parseDecisions(readKey(BUNDLED_DECISIONS_KEY))
-  const held = $bundledPluginDecisions.get()
 
-  return { ...(stored ? sanitizeDecisions(stored) : held), ...held, ...unsavedBundled }
+  return { ...(stored ? sanitizeDecisions(stored) : $bundledPluginDecisions.get()), ...unsavedBundled }
 }
 
 // Another window's answer for an id outranks a switch this window could not store: keeping the

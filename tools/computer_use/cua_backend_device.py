@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import shlex
 import tempfile
@@ -43,6 +44,7 @@ logger = logging.getLogger("tools.computer_use.cua_backend")
 _DRIVER = "cua-driver"
 _SHOT_MAX_BYTES = 32 * 1024 * 1024
 _START_TIMEOUT_S = 60
+_WINDOWS_TYPE_DELAY_MS = 20
 _SOCKET_DIR_MAX = 80
 _IDLE_EXIT_MIN = 10  # a daemon no call touched for this long stops itself
 # Tools whose screenshot is routed to a file on the user's computer (a PNG inline in the exec output
@@ -143,6 +145,14 @@ class _DeviceCuaSession(_CuaDriverSession):
 
     def _call_tool_via_cli(self, name: str, args: dict[str, Any], timeout: float) -> dict[str, Any]:
         call_args, remote_shot = dict(args), None
+        # Batched Windows input can repeat the last character in non-empty fields (#171258).
+        # Pace one driver call and budget for both UTF-16 units of a supplementary character.
+        if (self._windows and name == "type_text" and "delay_ms" not in call_args
+                and isinstance(text := call_args.get("text"), str)
+                and self.supports_input_value(name, "delay_ms", _WINDOWS_TYPE_DELAY_MS)):
+            call_args["delay_ms"] = _WINDOWS_TYPE_DELAY_MS
+            units = len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+            timeout += math.ceil(units * _WINDOWS_TYPE_DELAY_MS / 1000)
 
         if name in _SHOT_TOOLS and (name == "get_window_state"
                                     or self.supports_input_property(name, "screenshot_out_file")):

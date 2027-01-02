@@ -14,7 +14,7 @@ import stat
 import time
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from terminal_backends.terminal_scope import bound_terminal_task
 from hermes_cli.config import cfg_get
@@ -300,10 +300,12 @@ def _safe_skills_path(skills_dir: Path) -> str:
     return str(safe_dir)
 
 
-def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
+def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, Any]]:
     """Per-file entries for all skills files (for backends that upload individually); ``skill_path``
-    is the file's POSIX path inside its skill root."""
-    return [{**_mount(item, f"{container_root}/{rel}"), "skill_path": rel}
+    is the file's POSIX path inside its skill root, ``upload_only`` is True outside the profile's own
+    ``skills/``: external and project skills belong to the repository or team that keeps them."""
+    own_root = f"{container_base.rstrip('/')}/skills"
+    return [{**_mount(item, f"{container_root}/{rel}"), "skill_path": rel, "upload_only": container_root != own_root}
             for host_dir, container_root in _skill_dir_roots(container_base)
             for _base, files in _walk_skill_tree(host_dir) for item in files
             for rel in (item.relative_to(host_dir).as_posix(),)]

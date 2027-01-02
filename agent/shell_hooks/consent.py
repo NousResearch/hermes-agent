@@ -149,7 +149,7 @@ def _prompt_and_record(event: str, command: str, *, accept_hooks: bool, wakes: b
     """Approve an unseen ``(event, command)`` pair, or one whose script ``changed`` since its approval;
     True iff granted and recorded."""
     if accept_hooks:
-        record_approval(event, command)
+        save_opt_in_approval(event, command)
         logger.info("shell hook auto-approved via --accept-hooks / env / config: %s -> %s", event, command)
         return True
     if not sys.stdin.isatty():
@@ -179,6 +179,16 @@ def record_approval(event: str, command: str) -> None:
              "script_mtime_at_approval": script_mtime_iso(command), "script_hash_at_approval": script_content_hash(command)}
     with _locked_update_approvals() as data:
         data["approvals"] = [e for e in data.get("approvals", []) if not _entry_matches(e, event, command)] + [entry]
+
+
+def save_opt_in_approval(event: str, command: str) -> None:
+    """Save an approval an opt-in gives. The opt-in registers the hook in this process either way, so a failure
+    (the lock file, a command with a NUL byte, a time stamp out of range) must not stop the other hooks."""
+    try:
+        record_approval(event, command)
+    except (OSError, ValueError, OverflowError) as exc:
+        logger.warning("shell hook approval for %s (%s) could not be saved in %s: %s. Processes without the opt-in, "
+                       "such as workers, do not run the hook until it is.", event, command, allowlist_path(), exc)
 
 
 def revoke(command: str) -> int:
@@ -340,7 +350,7 @@ def _unapproved_change(spec: ShellHookSpec, entry: Optional[dict[str, Any]], *, 
         return None
     if _opt_in_in_force():  # hooks_auto_accept / --accept-hooks approve every hook, the changed one too
         if saved:
-            record_approval(spec.event, spec.command)
+            save_opt_in_approval(spec.event, spec.command)
         return None
     once = (str(allowlist_path()), spec.event, spec.command, reason)
     if once not in _change_logged:
@@ -370,10 +380,12 @@ def _opt_in_in_force() -> bool:
 def _accept_in_force(cfg: dict[str, Any]) -> bool:
     """The opt-ins that count for the active home: ``--accept-hooks`` / ``HERMES_ACCEPT_HOOKS`` of a process
     started for another profile are not this profile's consent; its own ``hooks_auto_accept`` is."""
+    return _resolve_effective_accept(cfg, False) if _process_opt_in_counts() else _config_accept(cfg)
+
+
+def _process_opt_in_counts() -> bool:
     home = get_hermes_home()
-    if is_process_home(home) or hermes_home_key(home) in _process_consent_homes:
-        return _resolve_effective_accept(cfg, False)
-    return _config_accept(cfg)
+    return is_process_home(home) or hermes_home_key(home) in _process_consent_homes
 
 
 def script_is_executable(command: str) -> bool:

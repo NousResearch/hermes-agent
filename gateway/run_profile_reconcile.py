@@ -14,7 +14,7 @@ changed since its adapters were last built is re-scanned too: creators make the 
 bot token afterwards, and without this an adapter-less profile would stay adapter-less forever.
 
 The same watcher tick (on every gateway, multiplexed or not) re-syncs a home's shell hooks when its
-``shell-hooks-allowlist.json`` (or ``config.yaml``) changed: a non-TTY gateway skips unconsented hooks, so consent recorded
+``shell-hooks-allowlist.json`` (or ``config.yaml``, or ``.env``) changed: a non-TTY gateway skips unconsented hooks, so consent recorded
 afterwards must register them without a restart (#132993). That re-runs hook registration only, never
 an adapter rebuild.
 """
@@ -60,6 +60,12 @@ def _stat_signature(path: Path) -> Optional[tuple]:
         return None
 
 
+def _config_signature(home: Path) -> Optional[tuple]:
+    from hermes_cli.config_backend import config_version_or_none, supports_file_tooling
+    cfg = Path(home) / "config.yaml"
+    return _stat_signature(cfg) if supports_file_tooling() else config_version_or_none(cfg)
+
+
 def profile_serve_signature(home: Path) -> tuple:
     """Change detector for a served profile's credentials/config: the config backend's signature
     of its config layer, then ``file_cache_version`` of ``.env``. Each is hashed every time
@@ -67,9 +73,7 @@ def profile_serve_signature(home: Path) -> tuple:
     digest going empty would read as a change and reconnect the profile's adapters. A remote layer
     changes with no local file change, so its signature is the backend's version. A config backend
     outage raises ``ConfigBackendUnavailable``; the reconcile cycle contains it and retries."""
-    from hermes_cli.config_backend import config_version_or_none, supports_file_tooling
-    cfg = Path(home) / "config.yaml"
-    sig = [_stat_signature(cfg) if supports_file_tooling() else config_version_or_none(cfg)]
+    sig = [_config_signature(home)]
     for name in _PROFILE_SIGNATURE_FILES:
         try:
             sig.append(file_cache_version(Path(home) / name, always_digest=True))
@@ -212,14 +216,23 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
 
     def _resync_changed_hook_consent(self, homes, seen: dict) -> dict:
         """Blocking half of ``_sync_hooks_on_consent_change``; returns the signatures it applied. The
-        key covers ``config.yaml`` too: a sync that read an empty/unreadable config applied nothing,
-        so its recovery must re-run it. A failed sync is left unrecorded and retried next tick."""
+        key covers the config too, the home's (as its config backend reports it) and the managed one, and ``.env``: a
+        sync that read an empty/unreadable config applied nothing, so its recovery must re-run it. A
+        failed sync is left unrecorded and retried next tick."""
         from agent.shell_hooks import ALLOWLIST_FILENAME, sync_from_config
         from gateway.run import _load_gateway_config, _profile_runtime_scope
         from gateway.run_turn import GatewayTurnMixin
-        current = {}
+        from hermes_cli.managed_scope import get_managed_dir
+        current, managed = {}, get_managed_dir()
+        managed_sig = managed and _stat_signature(managed / "config.yaml")
         for home in (h.resolve() for h in homes):
-            sig = tuple(_stat_signature(home / name) for name in (ALLOWLIST_FILENAME, "config.yaml"))
+            try:
+                # .env: a hook command's ${VAR} may resolve from it.
+                sig = (_stat_signature(home / ALLOWLIST_FILENAME), _config_signature(home), managed_sig,
+                       _stat_signature(home / ".env"))
+            except ConfigBackendUnavailable:
+                logger.warning("shell-hook re-sync skipped for %s: its config is unavailable", home, exc_info=True)
+                continue
             if seen.get(str(home), ()) == sig:
                 current[str(home)] = sig
                 continue
@@ -229,7 +242,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             try:
                 with scope:
                     sync_from_config(load)
-            except Exception:  # health: allow BLE001 -- one home's failure never blocks the others
+            except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- one home's failure never blocks the others
                 logger.warning("shell-hook re-sync failed for %s; retrying next cycle", home, exc_info=True)
                 continue
             current[str(home)] = sig

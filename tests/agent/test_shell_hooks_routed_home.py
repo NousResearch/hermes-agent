@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,11 @@ def _messages():
     return [r["message"] for r in results if isinstance(r, dict) and r.get("action") == "block"]
 
 
+def _unapproved(messages):
+    """The fail-closed guard did not run: its stand-in blocked the call."""
+    return len(messages) == 1 and "not approved for this profile" in messages[0]
+
+
 def test_a_routed_homes_guard_runs_on_its_first_tool_call(guarded_home):
     assert any(m.startswith(f"guarded:{guarded_home}") for m in _messages())
 
@@ -62,9 +68,9 @@ def test_a_guard_approved_later_arms_without_a_restart(guarded_home):
     allowlist = guarded_home / "shell-hooks-allowlist.json"
     approved = allowlist.read_text(encoding="utf-8")
     allowlist.write_text('{"approvals": []}', encoding="utf-8")
-    assert _messages() == []
+    assert _unapproved(_messages())
     allowlist.write_text(approved, encoding="utf-8")
-    assert len(_messages()) == 1
+    assert _messages() == [f"guarded:{guarded_home}:unset"]
 
 
 def test_the_guard_never_sees_the_launch_profiles_name(guarded_home, monkeypatch):
@@ -141,8 +147,8 @@ def test_a_config_emptied_mid_save_keeps_the_guard(guarded_home, tmp_path, monke
 def test_a_read_error_on_the_first_call_is_retried(guarded_home, monkeypatch):
     with monkeypatch.context() as patched:
         patched.setattr(registry, "_read_allowlist", lambda: ({"approvals": []}, False))
-        assert _messages() == []
-    assert len(_messages()) == 1
+        assert _unapproved(_messages())
+    assert _messages() == [f"guarded:{guarded_home}:unset"]
 
 
 def test_a_guard_added_while_the_config_cannot_be_read_arms_on_the_next_call(guarded_home, monkeypatch):
@@ -214,12 +220,44 @@ def test_a_command_named_by_the_profiles_own_env_arms_once_that_is_bound(guarded
     monkeypatch.delenv("GUARD_DIR", raising=False)
     config = guarded_home / "config.yaml"
     config.write_text(config.read_text(encoding="utf-8-sig").replace(str(guarded_home), "${GUARD_DIR}"), encoding="utf-8")
-    assert _messages() == []  # the home alone: the command names no approved script yet
+    assert _unapproved(_messages())  # the home alone: the command names no approved script yet
     token = set_secret_scope({"GUARD_DIR": str(guarded_home)}, profile_home=str(guarded_home))
     try:
-        assert len(_messages()) == 1
+        assert _messages() == [f"guarded:{guarded_home}:unset"]
     finally:
         reset_secret_scope(token)
+
+
+@pytest.fixture
+def guard_dir(guarded_home, monkeypatch):
+    """The guard's command names its directory by a variable of the profile; ``bound(dir)`` binds it for a delivery."""
+    monkeypatch.delenv("GUARD_DIR", raising=False)
+    config = guarded_home / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8-sig").replace(str(guarded_home), "${GUARD_DIR}"), encoding="utf-8")
+
+    @contextmanager
+    def bound(directory):
+        token = set_secret_scope({"GUARD_DIR": str(directory)}, profile_home=str(guarded_home))
+        try:
+            yield
+        finally:
+            reset_secret_scope(token)
+
+    return bound
+
+
+def test_a_delivery_without_the_profiles_secrets_adds_no_block_beside_the_approved_guard(guarded_home, guard_dir):
+    with guard_dir(guarded_home):
+        assert _messages() == [f"guarded:{guarded_home}:unset"]
+        _messages()  # the first run pinned the script's hash in the allowlist
+    assert _messages() == [f"guarded:{guarded_home}:unset"]
+
+
+def test_a_changed_value_in_the_guards_command_is_noticed(guarded_home, guard_dir, tmp_path):
+    with guard_dir(tmp_path / "elsewhere"):
+        assert _unapproved(_messages())
+    with guard_dir(guarded_home):
+        assert _messages() == [f"guarded:{guarded_home}:unset"]
 
 
 def test_a_profile_created_again_under_the_same_name_is_guarded(guarded_home):
@@ -249,13 +287,13 @@ def test_the_launch_profiles_opt_in_approves_nothing_for_a_routed_home(guarded_h
     allowlist = guarded_home / "shell-hooks-allowlist.json"
     allowlist.write_text('{"approvals": []}', encoding="utf-8")
     _opt_in_of_the_launch(channel, monkeypatch)
-    assert _messages() == []
+    assert _unapproved(_messages())
     plugins.get_plugin_manager().discover_and_load(force=True)
-    assert _messages() == []
+    assert _unapproved(_messages())
     assert json.loads(allowlist.read_text(encoding="utf-8")) == {"approvals": []}
     config = guarded_home / "config.yaml"
     config.write_text(config.read_text(encoding="utf-8-sig") + "hooks_auto_accept: true\n", encoding="utf-8")
-    assert len(_messages()) == 1  # the profile's own opt-in
+    assert _messages() == [f"guarded:{guarded_home}:unset"]  # the profile's own opt-in
 
 
 @pytest.mark.parametrize("channel", ["env", "flag"])
@@ -278,9 +316,9 @@ def test_the_opt_in_of_a_process_that_serves_the_home_still_counts(guarded_home,
     (guarded_home / "shell-hooks-allowlist.json").write_text('{"approvals": []}', encoding="utf-8")
     accept_for_process()
     if armed_first:
-        assert _messages() == []
+        assert _unapproved(_messages())
     registry.sync_from_config(load_user_config_effective)
-    assert len(_messages()) == 1
+    assert _messages() == [f"guarded:{guarded_home}:unset"]
 
 
 def test_a_changed_script_of_a_home_the_process_registered_is_approved_by_its_opt_in(guarded_home, monkeypatch):
@@ -297,10 +335,11 @@ def test_a_profile_created_again_does_not_inherit_the_opt_in(guarded_home):
     (guarded_home / "shell-hooks-allowlist.json").write_text('{"approvals": []}', encoding="utf-8")
     accept_for_process()
     registry.sync_from_config(load_user_config_effective)
-    assert len(_messages()) == 1
+    assert _messages() == [f"guarded:{guarded_home}:unset"]
+    (guarded_home / "shell-hooks-allowlist.json").write_text('{"approvals": []}', encoding="utf-8")
     home_retirement.retire(guarded_home)
     assert home_retirement.release_soon(guarded_home)
-    assert _messages() == []
+    assert _unapproved(_messages())
 
 
 def test_a_reload_of_a_routed_home_keeps_its_guard_once(guarded_home, settled_files):

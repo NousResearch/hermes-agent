@@ -679,8 +679,10 @@ def _make_agent(
             importlib.import_module(_mod).wait_for_mcp_discovery()
     cfg = _load_cfg()
     # Load hooks alongside the same profile config used to construct this agent.
-    from agent.shell_hooks import register_from_config
+    from agent.shell_hooks import register_from_config, sync_from_config
     register_from_config(cfg, serves_home=False)
+    # Frees the tools of an unapproved guard that left the config. Reads it anew: ``cfg`` may be older than the last sync.
+    sync_from_config(_load_cfg, remove=False)  # ty: ignore[unresolved-reference]  # rebound from server.py
     system_prompt = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)

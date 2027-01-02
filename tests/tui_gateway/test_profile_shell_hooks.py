@@ -50,7 +50,10 @@ def test_agent_build_arms_only_consented_profile_policy(tmp_path, monkeypatch):
                 agent = server._make_agent(label, label, context_cwd_is_launch_artifact=False)
                 assert agent is not None
                 block = plugins.get_pre_tool_call_block_message('write_file', {'path': str(tmp_path / 'protected'), 'content': 'x'})
-                assert block == (None if label == 'unapproved' else label)
+                if label == 'unapproved':  # a fail_closed guard nobody approved blocks its tool, without running
+                    assert 'not approved for this profile' in block and str(tmp_path / label / 'guard.py') in block
+                else:
+                    assert block == label
                 assert plugins.get_pre_tool_call_block_message('read_file', {'path': str(tmp_path / 'protected')}) is None
             finally:
                 reset_hermes_home_override(token)
@@ -126,7 +129,7 @@ def test_the_launch_opt_in_approves_no_hook_of_another_profiles_session(build_ag
     home = add_profile('worker')
     with serving(home):
         build('worker')
-        assert blocked(home) is None
+        assert 'not approved for this profile' in blocked(home)  # its fail_closed guard blocks, unrun
     assert not (home / 'ran-worker').exists()
     assert approvals(home) == []
 
@@ -155,3 +158,47 @@ def test_a_session_build_still_records_the_opt_ins_that_count(build_agent):
             build(label)
             assert blocked(home) == label
         assert len(approvals(home)) == 1
+
+
+def test_a_later_session_build_frees_the_tools_of_a_guard_that_left_the_config(build_agent, monkeypatch):
+    """``dashboard.sessions: legacy``: no gateway re-syncs the hooks of the process's own profile."""
+    monkeypatch.delenv('HERMES_ACCEPT_HOOKS')
+    add_profile, build = build_agent
+    home = add_profile('launch')
+    config = home / 'config.yaml'
+    with_guard = yaml.safe_load(config.read_text(encoding='utf-8'))
+    without = {**with_guard, 'hooks': {}}
+    relaxed = {**with_guard, 'hooks': {'pre_tool_call': [{**with_guard['hooks']['pre_tool_call'][0], 'fail_closed': False}]}}
+    with serving(home):
+        for n, freeing in enumerate((without, relaxed)):
+            config.write_text(yaml.safe_dump(with_guard), encoding='utf-8')
+            build(f'guarded-{n}')
+            assert 'not approved for this profile' in blocked(home)
+            config.write_text(yaml.safe_dump(freeing), encoding='utf-8')
+            build(f'freed-{n}')
+            assert blocked(home) is None
+    assert not (home / 'ran-launch').exists()
+
+
+def test_a_session_build_that_read_an_older_config_keeps_a_new_guards_block(build_agent, monkeypatch):
+    """The guard is saved, and another session built, between this build's config read and its hook sync."""
+    from agent import shell_hooks
+    monkeypatch.delenv('HERMES_ACCEPT_HOOKS')
+    add_profile, build = build_agent
+    home = add_profile('launch')
+    config = home / 'config.yaml'
+    with_guard = config.read_text(encoding='utf-8')
+    config.write_text(yaml.safe_dump({**yaml.safe_load(with_guard), 'hooks': {}}), encoding='utf-8')
+    register = shell_hooks.register_from_config
+
+    def overtaken(cfg, **kwargs):
+        monkeypatch.setattr(shell_hooks, 'register_from_config', register)
+        config.write_text(with_guard, encoding='utf-8')
+        build('newer')
+        assert 'not approved for this profile' in blocked(home)
+        return register(cfg, **kwargs)
+
+    monkeypatch.setattr(shell_hooks, 'register_from_config', overtaken)
+    with serving(home):
+        build('older')
+        assert 'not approved for this profile' in blocked(home)

@@ -13,6 +13,7 @@ and it is never the fix for an import cycle.
 | `env.py` | truthy values, numeric env vars, proxy env vars |
 | `git.py` | one git command run and returned: output as UTF-8 text, stdin closed; the caller passes argv, environment and timeout |
 | `url_safety.py` | the SSRF guard: which URLs Hermes may fetch, and httpx clients that check again at connect; the stated exception to test 3, since it reads the `security.*` URL policy keys |
+| `ipv4_spellings.py` | the address a browser reads in a host written in octal, hex, integer or short IPv4 form |
 | `spill_safety.py` | files and directories a caller creates for output it saves aside: exclusive create, no symlink followed, owner-only modes unless the caller asks otherwise |
 | `atomic_rename.py` | publishing a file or directory by rename, never over an existing one |
 | `booleans.py` | parsing a boolean token, with the caller's default for anything else |

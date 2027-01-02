@@ -26,6 +26,7 @@ from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
 from hermes_constants import get_hermes_home_override
 from utils import is_truthy_value
+from utils.ipv4_spellings import whatwg_ipv4
 
 logger = logging.getLogger(__name__)
 
@@ -510,11 +511,11 @@ def is_always_blocked_url(url: str) -> bool:
         if hostname in _BLOCKED_HOSTNAMES:
             logger.warning("Blocked request to internal hostname (always-blocked floor): %s", hostname)
             return True
-        ip = _parse_ip(hostname)
-        if ip is not None:
-            if _is_always_blocked_ip(ip):
-                logger.warning("Blocked request to cloud metadata address (always-blocked floor): %s", hostname)
-                return True
+        ip = _parse_ip(whatwg_ipv4(hostname) or hostname)
+        if ip is not None and _is_always_blocked_ip(ip):
+            logger.warning("Blocked request to cloud metadata address (always-blocked floor): %s", hostname)
+            return True
+        if _parse_ip(hostname) is not None:
             return False
         try:
             addr_info = _getaddrinfo(hostname)
@@ -582,6 +583,16 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
         allow_all_private = not public_only and _global_allow_private_urls()
         allow_private_ip = not public_only and _allows_private_ip_resolution(hostname, scheme)
         allow_private = allow_all_private or allow_private_ip
+
+        def block_reason(ip: _IPAddress) -> Optional[str]:
+            return ("private/internal address" if public_only and _is_blocked_ip(ip)
+                    else _resolved_ip_block_reason(ip, allow_private))
+
+        dialed = whatwg_ipv4(hostname)
+        reason = block_reason(ipaddress.IPv4Address(dialed)) if dialed else None
+        if reason is not None:
+            logger.warning("Blocked request to %s: %s -> %s", reason, hostname, dialed)
+            return UrlVerdict.BLOCKED
         try:
             addr_info = _getaddrinfo(hostname)
         except socket.gaierror:
@@ -600,8 +611,7 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
             if ip is None:
                 logger.warning("Blocked request — unparseable IP address %r for hostname %s", raw, hostname)
                 return UrlVerdict.BLOCKED
-            reason = ("private/internal address" if public_only and _is_blocked_ip(ip)
-                      else _resolved_ip_block_reason(ip, allow_private))
+            reason = block_reason(ip)
             if reason is not None:
                 logger.warning("Blocked request to %s: %s -> %s", reason, hostname, ip_str)
                 return UrlVerdict.BLOCKED

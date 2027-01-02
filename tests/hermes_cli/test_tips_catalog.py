@@ -3,6 +3,8 @@ active language, and a partial translation falls back to English per tip."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from agent import i18n
@@ -48,3 +50,37 @@ def test_pickers_follow_active_language_with_english_fallback(tmp_path, monkeypa
     finally:
         i18n.reset_language_cache()
         tips.reset_tips_cache()
+
+
+def test_gateway_tips_never_recommend_a_command_the_gateway_rejects(tmp_path, monkeypatch):
+    """#162603: ``/new`` on a messaging platform recommended ``/statusbar``, which the gateway then
+    rejected as unknown. The gateway-safe pool must skip tips that name a ``cli_only`` command."""
+    (tmp_path / "en.yaml").write_text(
+        "tips:\n"
+        "  t001: '/statusbar toggles the context bar.'\n"
+        "  t002: '/new starts a fresh session.'\n", encoding="utf-8")
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: tmp_path)
+    i18n.reset_language_cache()
+    tips.reset_tips_cache()
+    try:
+        assert {tips.get_random_tip() for _ in range(50)} == {
+            "/statusbar toggles the context bar.", "/new starts a fresh session."}
+        assert {tips.get_random_tip(gateway_safe=True) for _ in range(50)} == {
+            "/new starts a fresh session."}
+    finally:
+        i18n.reset_language_cache()
+        tips.reset_tips_cache()
+
+
+def test_gateway_safe_tips_from_the_shipped_catalog_avoid_gateway_unknown_commands():
+    """The real catalog: no gateway-safe draw may name a command the gateway cannot dispatch."""
+    from hermes_cli.commands import COMMAND_REGISTRY, resolve_command
+
+    gateway_unknown = {c.name for c in COMMAND_REGISTRY if c.cli_only and not c.gateway_config_gate}
+    assert gateway_unknown, "the registry still has cli_only commands"
+    for _ in range(300):
+        text = tips.get_random_tip(gateway_safe=True)
+        for token in re.findall(r"/([A-Za-z][\w-]*)", text):
+            command = resolve_command(token)
+            assert (command.name if command else token) not in gateway_unknown, text
+

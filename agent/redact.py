@@ -1976,19 +1976,23 @@ class RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         # Other handlers must receive the original message and exception cache.
         safe_record = copy.copy(record)
-        safe_record.msg = _LOG_UNSAFE_CHARS.sub(" ", redact_sensitive_text(record.getMessage()))
+        safe_record.msg = redact_log_urls(_LOG_UNSAFE_CHARS.sub(" ", redact_sensitive_text(record.getMessage())))
         safe_record.args = None
-        formatted = redact_log_urls(redact_sensitive_text(super().format(safe_record)))
-        # aiohttp's access line carries the raw request target, and webhook platforms that cannot
-        # send headers authenticate in the query string (BlueBubbles ``?password=``). An adapter's
-        # own ``access_log=None`` does not reach the shared listener that serves multiplexed
-        # profiles (#143550), so credential params are masked on every Hermes log handler. Its target
-        # is relative (no ``://``), which redact_log_urls above skips.
+        if safe_record.exc_info and not safe_record.exc_text:
+            safe_record.exc_text = self.formatException(safe_record.exc_info)
+        if safe_record.exc_text:
+            safe_record.exc_text = redact_log_urls(redact_sensitive_text(safe_record.exc_text))
+            safe_record.exc_info = None
+        if safe_record.stack_info:
+            safe_record.stack_info = redact_log_urls(redact_sensitive_text(self.formatStack(safe_record.stack_info)))
+        formatted = super().format(safe_record)
+        # aiohttp.access targets are relative (no ``://``), so redact_log_urls skips them (#143550).
         if record.name == "aiohttp.access":
             formatted = _redact_strict_url_credentials(formatted)
-        first, *rest = _EXC_UNSAFE_CHARS.sub(" ", formatted).split("\n")
-        # Traceback lines carry exception text; break their stamps so `hermes logs` keeps them
-        # as continuation lines of this record.
+        cleaned = _EXC_UNSAFE_CHARS.sub(" ", formatted)
+        if "\n" not in cleaned:
+            return cleaned
+        first, *rest = cleaned.split("\n")
         return "\n".join([first, *(_LOG_LINE_STAMP.sub("_", line) for line in rest)])
 
     def formatMessage(self, record: logging.LogRecord) -> str:

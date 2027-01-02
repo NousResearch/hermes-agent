@@ -5,7 +5,7 @@
    "undecided": 406
   },
   "rpc": {
-   "authority": 135,
+   "authority": 136,
    "keep-host-wide": 1,
    "undecided": 187
   },
@@ -647,6 +647,7 @@
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.send_queued_next", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.steer_queued", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "prompt.submit", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "prompt_suggestion.feedback", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "provider.auth.refresh", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "provider.auth.status", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "reload.env", "kind": "rpc", "ref": ""},

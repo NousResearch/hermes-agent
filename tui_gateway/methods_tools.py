@@ -302,9 +302,9 @@ def _(rid, params: dict, session) -> dict:
     action, text = str(params.get("action") or ""), str(params.get("text") or "").strip()
     if action not in ("accept", "dismiss") or not text:
         return _err(rid, 4012, "action ('accept'|'dismiss') and non-empty text required")  # ty: ignore[unresolved-reference]  # bound by server.py
-    tid = params.get("turn_id")
+    tid, agent = params.get("turn_id"), (session.get("agent") if isinstance(session, dict) else getattr(session, "agent", None))
     ok = _tools_mod("agent.prompt_suggestion").note_feedback(
-        getattr(session, "agent", None), action=action, text=text, turn_id=str(tid) if tid is not None else None)
+        agent, action=action, text=text, turn_id=str(tid) if tid is not None else None)
     return _ok(rid, {"ok": bool(ok)})  # ty: ignore[unresolved-reference]  # bound by server.py
 
 

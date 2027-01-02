@@ -14,7 +14,7 @@ import tempfile
 import unicodedata
 
 from agent.file_safety import SHELL_RC_FILES
-from approval.detection import parser_budget as _parser_budget
+from approval.detection import julia_options, parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_discard import with_git_discard
@@ -1086,12 +1086,12 @@ _INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern 
     ("python", r"py(?:\.exe)?|python[23]?(?:\.\d+)*(?:\.exe)?"), ("node", r"node(?:js)?(?:\.exe)?"),
     ("perl", r"perl[0-9]*(?:\.\d+)*(?:\.exe)?"), ("ruby", r"ruby[0-9.]*(?:\.exe)?"), ("php", r"php(?:\.exe)?"),
     ("powershell", r"powershell(?:\.exe)?|pwsh(?:\.exe)?"),
-    ("bun", r"bun(?:\.exe)?"), ("deno", r"deno(?:\.exe)?"),
+    ("bun", r"bun(?:\.exe)?"), ("deno", r"deno(?:\.exe)?"), ("julia", r"julia(?:-?\d+(?:\.\d+)*|-debug)?(?:\.exe)?"),
 ))
 _INTERPRETER_EXEC_FLAGS = {
     "python": {"-c"}, "node": {"-e", "--eval", "-p", "--print"}, "perl": {"-e", "--eval"}, "ruby": {"-e"},
     "php": {"-r"}, "powershell": {"-command", "-c", "-file", "-f"},
-    "bun": {"-e", "--eval"}, "deno": {"eval", "-e", "--eval"},
+    "bun": {"-e", "--eval"}, "deno": {"eval", "-e", "--eval"}, "julia": julia_options.EXEC_FLAGS,
 }
 _INTERPRETER_WITH_ARG = {
     "python": {"-W", "-X", "--check-hash-based-pycs"},
@@ -1105,6 +1105,7 @@ _INTERPRETER_WITH_ARG = {
     # may precede it and take a separate value is `-L/--log-level <level>` (`--env-file[=v]`
     # binds with `=`; the `--unstable-*` and `--ext` flags belong after `eval`).
     "bun": {"--config", "--cwd", "--env-file", "--preload", "--require"}, "deno": {"-L", "--log-level"},
+    "julia": julia_options.OPTIONS_WITH_ARG,
 }
 _READ_TOOL_EXEC_FLAGS = {
     "sort": {"--compress-program"}, "rg": {"--pre", "--hostname-bin"}, "ag": {"--pager"},
@@ -1232,6 +1233,8 @@ def _interpreter_exec_flag(family: str, args: list[str]) -> str | None:
     """Return an execution-bearing interpreter option, if present."""
     flags, with_arg = _INTERPRETER_EXEC_FLAGS[family], _INTERPRETER_WITH_ARG[family]
     powershell = family == "powershell"
+    if family == "julia":
+        args = julia_options.plain_options(args)
     skip_value = False
     for token in args:
         if skip_value:

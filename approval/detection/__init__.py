@@ -16,6 +16,7 @@
 - ``fetch_exec``: download-then-run detection.
 - ``pipe_launchers``: the launcher option table for the pipe-to-shell rule.
 - ``git_options``: git global-option grammar for the destructive-git rules.
+- ``julia_options``: Julia's option table and spellings for the inline-code rule.
 - ``powershell_options``: the option walk that finds PowerShell's ``-EncodedCommand`` spellings.
 - ``self_repo_guard``: git operations that can rewrite the checkout backing this process.
 - ``remote_vcs``: remote repository writes (merge, release, repository, secret and workflow administration, ``gh api`` write, default-branch push) refused with nobody present.

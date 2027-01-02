@@ -1,4 +1,6 @@
 """Skills configuration for Hermes Agent. `hermes skills` enters this module."""
+import logging
+from pathlib import Path
 from typing import List, Optional, Set
 
 from hermes_cli.config import cfg_get, load_config, save_config
@@ -7,6 +9,60 @@ from hermes_cli.platforms import PLATFORMS as _PLATFORMS
 
 # {key: label} view of the messaging platforms (``PLATFORMS.items()`` / ``.get(key)`` below).
 PLATFORMS = {k: info.label for k, info in _PLATFORMS.items() if k != "api_server"}
+
+
+def resolve_session_capabilities() -> tuple[set | None, set | None]:
+    """Effective tool names and toolsets for a fresh CLI session.
+
+    Mirrors agent init: ``get_tool_definitions`` expands the profile's configured
+    toolsets to concrete tool schemas, then toolset availability is re-derived from
+    those names via ``get_toolset_for_tool`` — the inputs ``_skill_should_show``
+    consumes in the prompt builder. ``(None, None)`` means resolution failed, so
+    callers skip conditional filtering instead of judging against empty sets.
+    """
+    try:
+        from hermes_cli.tools_config import _get_platform_tools
+        from tools.schemas import get_tool_definitions, get_toolset_for_tool
+
+        cfg = load_config()
+        if not isinstance(cfg, dict):
+            cfg = {}
+        enabled_toolsets = sorted(_get_platform_tools(cfg, "cli"))
+        disabled_toolsets = (cfg.get("agent") or {}).get("disabled_toolsets") or None
+        tool_defs = get_tool_definitions(
+            enabled_toolsets=enabled_toolsets,
+            disabled_toolsets=disabled_toolsets,
+            quiet_mode=True,
+        )
+        available_tools = {t["function"]["name"] for t in tool_defs}
+        available_toolsets = {
+            ts for ts in (get_toolset_for_tool(name) for name in available_tools) if ts
+        }
+        return available_tools, available_toolsets
+    except Exception:
+        logging.getLogger(__name__).debug("Could not resolve session capabilities", exc_info=True)
+        return None, None
+
+
+def skill_conditions(skill: dict) -> dict:
+    """Conditional activation fields for a catalog row.
+
+    Newer catalog rows carry ``conditions`` directly; otherwise re-parse the
+    row's SKILL.md with the helpers the system-prompt builder uses.
+    """
+    if "conditions" in skill:
+        return skill.get("conditions") or {}
+    path = skill.get("path")
+    if not path:
+        return {}
+    try:
+        from agent.skill_utils import extract_skill_conditions, parse_frontmatter
+        text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+        frontmatter, _ = parse_frontmatter(text[:4000])
+        return extract_skill_conditions(frontmatter)
+    except Exception:
+        logging.getLogger(__name__).debug("Could not read skill conditions from %s", path, exc_info=True)
+        return {}
 
 
 def _normalize_skill_names(values) -> set[str]:

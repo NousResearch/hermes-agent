@@ -1203,6 +1203,14 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     root_labels = {TIER_PROJECT: "project", TIER_CREATE_DIR: "create_dir", TIER_EXTERNAL: "external"}
     disabled_names = get_disabled_skill_names()
 
+    # --enabled-only applies the prompt builder's tool/toolset gate as well.
+    available_tools = available_toolsets = None
+    if enabled_only:
+        from agent.prompt_builder import _skill_should_show
+        from hermes_cli.skills_config import resolve_session_capabilities, skill_conditions
+
+        available_tools, available_toolsets = resolve_session_capabilities()
+
     table = _table(("Name", {"style": "bold cyan"}), "Category", "Source", "Trust", "Status",
                    title="Installed Skills" + (" (enabled only)" if enabled_only else ""))
 
@@ -1220,6 +1228,12 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
         is_enabled = name not in disabled_names and not skill["revoked"]
         if source_filter not in ("all", source_type) or (enabled_only and not is_enabled):
             continue
+
+        # Match the prompt builder's gate (no platform: the CLI channel is unknown).
+        if enabled_only and not _skill_should_show(
+                skill_conditions(skill), available_tools, available_toolsets):
+            continue
+
         counts[source_type] += 1
         enabled_count += is_enabled
         disabled_count += not is_enabled

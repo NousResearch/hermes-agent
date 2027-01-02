@@ -15,23 +15,13 @@ from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any, Optional
 from uuid import uuid4
 
-from persistence.conversation.messages import (
-    CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
-)
+from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE
 from session_rules.prompt_commands import typed_prompt_command
-from session_rules.recovery import (
-    PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
-)
-from session_rules.summary_markers import (
-    _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, after_marker, before_marker, live_text_start,
-)
-from session_rules.replay_blocks import (
-    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
-)
+from session_rules.recovery import PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches
+from session_rules.summary_markers import _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, after_marker, before_marker, live_text_start
+from session_rules.replay_blocks import ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar
 from session_rules.timestamps import strip_leading_timestamp_prefixes
-from session_rules.tool_result_order import (
-    drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
-)
+from session_rules.tool_result_order import drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls
 from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources, unhide_merged_reply
 
 logger = logging.getLogger(__name__)
@@ -40,9 +30,7 @@ logger = logging.getLogger(__name__)
 _FENCE_TAG_RE = re.compile(r'</?\s*memory-context\s*>', re.IGNORECASE)
 _INTERNAL_CONTEXT_RE = re.compile(r'<\s*memory-context\s*>[\s\S]*?</\s*memory-context\s*>', re.IGNORECASE)
 _INTERNAL_NOTE_RE = re.compile(
-    r'\[System note:\s*The following is recalled memory context,\s*NOT new user input\.\s*Treat as (?:informational background data|authoritative reference data[^\]]*)\.\]\s*',
-    re.IGNORECASE,
-)
+    r'\[System note:\s*The following is recalled memory context,\s*NOT new user input\.\s*Treat as (?:informational background data|authoritative reference data[^\]]*)\.\]\s*', re.IGNORECASE)
 
 
 def sanitize_context(text: str) -> str:
@@ -681,6 +669,15 @@ def _is_blank_user_turn(message: Any) -> bool:
     return all(map(_blank_part, content))
 
 
+_BOT_DELEGATION_STAMP_RE = re.compile(r"^Message from 🤖 .+? \(@[A-Za-z0-9_-]+(?:@[A-Za-z0-9_-]+)?\): ", re.DOTALL)
+
+
+def _is_bot_delegation_delivery(message: Any) -> bool:
+    """Bot-to-bot task delivery (``message_agent`` stamp, relay-qualified handle allowed), not machine noise (#161347); a restated copy's replay frame is stripped so it keeps anchoring."""
+    text = _content_text_for_contains(message.get("content")).lstrip().removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).lstrip("\n") if isinstance(message, dict) else ""
+    return isinstance(message, dict) and message.get("role") == "user" and message.get("display_kind") == "internal_notification" and bool(_BOT_DELEGATION_STAMP_RE.match(text))
+
+
 def _is_actionable_user_turn(message: Any) -> bool:
     """Return whether *message* contains user input worth anchoring."""
     if not isinstance(message, dict) or message.get("role") != "user":
@@ -689,6 +686,8 @@ def _is_actionable_user_turn(message: Any) -> bool:
     # and must not anchor the tail or seed auto-focus. Mirrors is_user_originated_turn.
     # A /steer row is typed for the renderer and the alternation repair, but it IS human input.
     display_kind = message.get("display_kind")
+    if display_kind == "internal_notification" and _is_bot_delegation_delivery(message):
+        return not _is_blank_user_turn(message)
     if (display_kind and display_kind != STEER_DISPLAY_KIND) or _is_context_summary_message(message):
         return False
     return not _is_blank_user_turn(message)

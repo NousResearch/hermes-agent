@@ -252,6 +252,8 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     if msg.get("role") == "assistant" and isinstance(metadata, dict) and (
             shown := {key: metadata[key] for key in REPLY_DISPLAY_KEYS if metadata.get(key)}):
         fields["display_metadata"] = {**fields.get("display_metadata", {}), **shown}
+    if isinstance(msg.get("display_kind"), str) and msg["display_kind"]:
+        fields["display_kind"] = msg["display_kind"]
     return fields
 
 

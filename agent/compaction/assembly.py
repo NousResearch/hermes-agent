@@ -383,10 +383,12 @@ class HandoffAndInflightMixin:
 
         candidates: list[str] = []
         for msg in reversed(messages):
-            # display_kind notices are operational traffic, not user intent.
-            if msg.get("role") != "user" or cls._is_synthetic_compression_user_turn(msg) or msg.get("display_kind"):
+            # display_kind notices are operational traffic, not user intent — except a bot-delegation delivery (#161347).
+            delegation = _turns._is_bot_delegation_delivery(msg)
+            if msg.get("role") != "user" or (cls._is_synthetic_compression_user_turn(msg) and not delegation) or (msg.get("display_kind") and not delegation):
                 continue
-            text = " ".join(_redact_compaction_text(_typed_user_text(_turns.extract_human_user_text(msg)).strip()).split())
+            raw = _turns.extract_human_user_text(msg) or (_content_text_for_contains(msg.get("content")) if delegation else "")
+            text = " ".join(_redact_compaction_text(_typed_user_text(raw).strip()).split())
             if text:
                 candidates.insert(0, f"- {capped(text, _AUTO_FOCUS_TURN_MAX_CHARS)}")
             if len(candidates) >= _AUTO_FOCUS_MAX_TURNS:
@@ -502,7 +504,7 @@ class HandoffAndInflightMixin:
 
         def asks(msg: Message) -> bool:
             # is_real_user_message also rejects metadata-flagged scaffolding that _is_actionable_user_turn cannot see.
-            return (cls._is_actionable_user_turn(msg) and is_real_user_message(msg)) or cls._has_merged_inflight_replay(msg)
+            return (cls._is_actionable_user_turn(msg) and (is_real_user_message(msg) or _turns._is_bot_delegation_delivery(msg))) or cls._has_merged_inflight_replay(msg)
 
         ask_idx = next((i for i in range(len(messages) - 1, -1, -1) if asks(messages[i])), None)
         if ask_idx is None:

@@ -9,6 +9,7 @@ import json
 import logging
 import uuid
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from functools import partial
 
 from gateway.config import Platform, PlatformConfig
@@ -392,13 +393,44 @@ def staged_creation_source(authority, actor, request_id, default):
     return source if isinstance(source, str) else default
 
 
+@dataclass(frozen=True)
+class PreparedRetry:
+    """An exact retry's session, read in a worker (``_begin_staging(publish=False)``). The caller's owner
+    loop publishes it (``publish_local_session``) in its own step: publication writes the authority's
+    memory and the route."""
+    sid: str
+    prepared: tuple
+
+
+def _retry_session(authority, sid, publish):
+    """The session an exact retry resolved, by id. ``publish=False``: ``PreparedRetry`` instead, so the
+    caller's owner loop publishes it after its await; the receipt's compression catch-up is left due
+    (``_CatchUpPending``) for that caller to commit in a worker."""
+    from gateway.session_local_recovery import prepare_local_session, restore_local_session
+    if not publish:
+        return PreparedRetry(sid, prepare_local_session(authority, sid, catch_up=False))
+    return restore_local_session(authority, sid)
+
+
 async def stage_client_session(authority, actor, params, **launch):
-    """``stage_local_session`` for the RPC: the editor's MCP servers start in a worker thread. They take
-    minutes when slow, and a loop held that long stalls every chat until its watchdog exits the gateway."""
+    """``stage_local_session`` for the RPC: the reads (the profile's config, the store) and the editor's
+    MCP servers run in a worker thread. They take minutes when slow, and a loop held that long stalls every
+    chat until its watchdog exits the gateway. ``finish(policy)`` fills the authority's in-memory tables
+    and runs here, and so does an exact retry's publication: its receipt is read in the worker, and a
+    compression catch-up that receipt has due is committed in a tracked worker before it is read again."""
+    from gateway.session_local_adoption import adopt_before_restore
     from gateway.session_local_mcp import PRIVATE_KEY, attach_editor_mcp, rebind_editor_mcp
-    begun = _begin_staging(authority, actor, params, **launch)
-    if isinstance(begun, SessionRef):
-        return begun
+    from gateway.session_local_recovery import _CatchUpPending, prepare_local_session, publish_local_session
+    try:
+        begun = await asyncio.to_thread(_begin_staging, authority, actor, params, publish=False, **launch)
+    except _CatchUpPending:
+        from persistence.authority.bindings import local_session_id
+        sid = local_session_id(authority.profile_id, actor.subject, params['request_id'])
+        await adopt_before_restore(authority, sid)
+        again = await asyncio.to_thread(prepare_local_session, authority, sid, catch_up=False)
+        return publish_local_session(authority, sid, again)
+    if isinstance(begun, PreparedRetry):
+        return publish_local_session(authority, begun.sid, begun.prepared)
     sid, policy, private_secrets, finish = begun
     if servers := private_secrets.pop(PRIVATE_KEY, None):
         policy, _ = await asyncio.to_thread(rebind_editor_mcp, authority, sid, policy, servers)
@@ -419,9 +451,11 @@ def stage_local_session(authority, actor, params, **launch):
 
 
 def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                   client_local=False, desktop_local=False):
+                   client_local=False, desktop_local=False, publish=True):
     """The existing session's ref on an exact retry, else ``(sid, policy, private_secrets, finish)`` where
     ``finish(policy)`` is the receipt.
+    ``publish``: publish the session an exact retry resolved here. ``False`` (a caller staging in a worker)
+    returns it as ``PreparedRetry`` instead, so the owner loop publishes it after the await.
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
     ticket minted over the private control socket), never a value the client sends. ``desktop_local``:
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
@@ -475,7 +509,6 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
         raise AuthorityRefusal('invalid_params', field='request_id',
                                detail='must be a non-empty string of at most 256 characters')
     from persistence.authority.bindings import local_session_id
-    from gateway.session_local_recovery import restore_local_session
     authority._require_admission_open()
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     from gateway.session_policy import restore_policy, launch_key
@@ -499,7 +532,7 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
             key = launch_key(authority, original)
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
-        return restore_local_session(authority, sid)
+        return _retry_session(authority, sid, publish)
     if params.get('project_id'):
         from hermes_cli.projects_db import is_active_project_id
         if not is_active_project_id(store.scope.profile_dir, params['project_id']):

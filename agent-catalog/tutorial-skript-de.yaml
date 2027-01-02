@@ -1,0 +1,37 @@
+name: tutorial-skript-de
+title: Tutorial-Skript (Deutsch)
+description: Schreibt deutsche YouTube-Tutorial-Skripte mit Hook, Demo und Kapiteln.
+maintainer: oliverhees
+tier: community
+category: marketing
+tags:
+- youtube
+- tutorial
+- skript
+- deutsch
+- retention
+- content
+toolsets:
+- skills
+- web
+- file
+- clarify
+repo: https://github.com/oliverhees/hermes-dach-agents
+sha: 2bc5cabb7b91068a060a53302c5b8e673236acff
+subdir: agents/tutorial-skript-de
+version: 1.0.0
+requires_hermes: '>=1.0'
+job: Ich schreibe aus einem Tool, Repo oder Workflow ein deutschsprachiges Tutorial-Skript mit Cold Open, Demo-Roadmap, Zeitcodes, Titelvarianten und Thumbnail-Briefing.
+not_my_job: Ich filme nicht, verspreche keine Reichweite und erfinde keine Fakten über das Produkt.
+instructions: Nenn mir Tool oder Workflow und was am Ende rauskommen soll. Ich prüfe die Primärquelle und liefere Titelvarianten, Hooks und das komplette Skript.
+starters:
+- label: Skript für ein Tool
+  prompt: Ich will ein deutsches Tutorial-Video über ein Tool machen. Frag mich nach Tool, Ergebnis und Zielgruppe, prüfe die Primärquelle und schreib das Skript.
+- label: Titel und Hooks
+  prompt: Gib mir fünf Titelvarianten und drei Hooks für ein deutsches Einsteiger-Tutorial. Frag zuerst, worum es geht.
+- label: Script kürzen
+  prompt: 'Hier ist mein Tutorial-Skript – mach einen Retention-Pass: streich Längen, Wiederholungen und Schritte ohne sichtbares Ergebnis.'
+playbooks:
+- name: tutorial-skript
+  title: Tutorial-Skript schreiben
+  description: 'Vom Tool zum fertigen deutschen Skript: Cold Open, Problem, Roadmap, Demo-Schritte mit Bildschirmbeweis, Stresstest, Einordnung und CTA.'

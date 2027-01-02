@@ -18,8 +18,10 @@ SELECTION, the request shapes, and the fail-closed paths.
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
+import urllib.error
 
 import pytest
 
@@ -238,3 +240,122 @@ def test_ambient_via_config_yaml(monkeypatch):
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     assert relay._resolve_relay_identity_token() == _FAKE_JWT
+
+
+def test_client_credentials_non_json_200_raises_runtime_error(monkeypatch):
+    """A 200 with a non-JSON body must surface as RuntimeError, matching the
+    resolver's documented failure contract."""
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://idp.test/token")
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_ID", "c")
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_SECRET", "s")
+
+    def fake_urlopen(req, timeout=None):
+        return io.BytesIO(b"<html>error</html>")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="non-JSON"):
+        relay._resolve_relay_identity_token()
+
+
+def test_ambient_non_utf8_body_raises_runtime_error(monkeypatch):
+    """A non-UTF-8 ambient token body must surface as RuntimeError too."""
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://proxy.local/access-token")
+
+    def fake_urlopen(req, timeout=None):
+        return io.BytesIO(b"\xff\xfe\x00corrupt")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="non-UTF-8"):
+        relay._resolve_relay_identity_token()
+
+
+def test_client_credentials_bad_url_raises_runtime_error(monkeypatch):
+    """urlopen-level failures (malformed URL, socket reset) are transport
+    failures -> RuntimeError, matching the resolver's contract."""
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://idp.test/token")
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_ID", "c")
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_SECRET", "s")
+
+    def fake_urlopen(req, timeout=None):
+        raise ValueError("unknown url type: badurl")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="request failed"):
+        relay._resolve_relay_identity_token()
+
+
+class _ReadFails:
+    def __init__(self, exc):
+        self._exc = exc
+
+    def read(self):
+        raise self._exc
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+@pytest.mark.parametrize("url", ["badurl", "://x"])
+@pytest.mark.parametrize("creds", [True, False], ids=["client_credentials", "ambient_get"])
+def test_malformed_token_url_raises_runtime_error(monkeypatch, url, creds):
+    """Request construction itself rejects a malformed URL; both IdP modes must
+    translate that ValueError into RuntimeError, not leak it."""
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", url)
+    if creds:
+        monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_ID", "c")
+        monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_SECRET", "s")
+
+    with pytest.raises(RuntimeError, match="request failed"):
+        relay._resolve_relay_identity_token()
+
+
+@pytest.mark.parametrize(
+    "exc_type, args",
+    [
+        (ConnectionResetError, ("connection reset by peer",)),
+        (http.client.IncompleteRead, (b"",)),
+        (http.client.BadStatusLine, ("garbage",)),
+    ],
+)
+def test_ambient_read_failure_raises_runtime_error(monkeypatch, exc_type, args):
+    """A socket reset or broken HTTP framing while reading the ambient token
+    must surface as RuntimeError, like a decode failure."""
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://proxy.local/access-token")
+
+    def fake_urlopen(req, timeout=None):
+        return _ReadFails(exc_type(*args))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="gateway.idp.token_url request failed"):
+        relay._resolve_relay_identity_token()
+
+
+def test_ambient_open_failure_raises_runtime_error(monkeypatch):
+    """A transport error opening the ambient endpoint surfaces as RuntimeError."""
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://proxy.local/access-token")
+
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="gateway.idp.token_url request failed"):
+        relay._resolve_relay_identity_token()
+
+
+@pytest.mark.parametrize("body", ['["access_token"]', '"access_token"', "123", "null"])
+def test_client_credentials_non_object_payload_raises_runtime_error(monkeypatch, body):
+    """A JSON array/string/number/null is not an OAuth token object: fail with a
+    RuntimeError instead of AttributeError from .get()."""
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://idp.test/token")
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_ID", "c")
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_SECRET", "s")
+
+    def fake_urlopen(req, timeout=None):
+        return io.BytesIO(body.encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="was not a JSON object"):
+        relay._resolve_relay_identity_token()

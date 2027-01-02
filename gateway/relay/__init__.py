@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import http.client
 import json
 import logging
 import os
@@ -413,6 +414,8 @@ def _post_provision(
     try:
         with _json_post(provision_url, access_token, body, timeout) as resp:
             payload = json.loads(resp.read().decode())
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError("connector returned a non-JSON response") from exc
     except urllib.error.HTTPError as exc:
         from gateway.relay import http_diagnostics as diag
 
@@ -428,7 +431,11 @@ def _post_provision(
     except urllib.error.URLError as exc:
         raise RuntimeError(f"could not reach connector: {exc.reason}") from exc
     except ValueError as exc:
-        raise RuntimeError("connector returned a non-JSON response") from exc
+        # malformed URL, or another ValueError from the request layer
+        raise RuntimeError(f"connector transport failure: {exc}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # read()-time socket failure, broken HTTP framing
+        raise RuntimeError(f"connector transport failure: {exc}") from exc
 
     if not isinstance(payload, dict):
         raise RuntimeError("connector returned an unexpected response")
@@ -498,11 +505,19 @@ def _resolve_relay_identity_token() -> str:
 
     if not client_id and not client_secret:
         # Mode 1b — plain GET; the body is the token, raw or JSON-enveloped.
-        req = urllib.request.Request(
-            token_url, method="GET", headers={"Accept": "application/json, text/plain"}
-        )
-        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-            body = resp.read().decode().strip()
+        try:
+            req = urllib.request.Request(
+                token_url, method="GET", headers={"Accept": "application/json, text/plain"}
+            )
+            with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
+                body = resp.read().decode().strip()
+        except UnicodeDecodeError as exc:
+            raise RuntimeError(
+                "gateway.idp.token_url returned a non-UTF-8 body; expected a token "
+                "or a JSON envelope with access_token"
+            ) from exc
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise RuntimeError(f"gateway.idp.token_url request failed: {exc}") from exc
         token = ""
         if body.startswith("{"):
             try:
@@ -539,13 +554,20 @@ def _resolve_relay_identity_token() -> str:
     form = {"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret}
     if scope:
         form["scope"] = scope
-    req = urllib.request.Request(
-        token_url, data=urllib.parse.urlencode(form).encode("utf-8"), method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-        payload = json.loads(resp.read().decode())
-    access_token = (payload or {}).get("access_token")
+    try:
+        req = urllib.request.Request(
+            token_url, data=urllib.parse.urlencode(form).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
+            payload = json.loads(resp.read().decode())
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError("IdP token endpoint returned a non-JSON response") from exc
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise RuntimeError(f"IdP token endpoint request failed: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("IdP client_credentials response was not a JSON object")
+    access_token = payload.get("access_token")
     if not isinstance(access_token, str) or not access_token.strip():
         raise RuntimeError("IdP client_credentials response had no access_token")
     return access_token.strip()
@@ -774,6 +796,8 @@ def _post_policy(*, policy_url: str, token: str, policy: dict, timeout: float = 
         return int(exc.code)
     except urllib.error.URLError as exc:
         raise RuntimeError(f"could not reach connector: {exc.reason}") from exc
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise RuntimeError(f"connector transport failure: {exc}") from exc
 
 
 def send_relay_policy() -> bool:

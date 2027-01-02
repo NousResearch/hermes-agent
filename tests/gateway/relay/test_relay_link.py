@@ -8,6 +8,7 @@ peeked from the token, HMAC over ``payload:exp`` with the stored secret).
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -109,3 +110,42 @@ def test_portal_managed_agent_is_sent_to_the_portal_instead_of_a_code_that_binds
     assert refused["ok"] is False and refused["error"] == "managed_by_portal"
     assert [path for path, *_ in connector.seen] == ["/manage/link-status"]
     assert status["managed_by"] == "portal" and status["portal_url"].endswith("/agents")
+
+
+@pytest.mark.parametrize(
+    "exc_type, args",
+    [
+        (http.client.BadStatusLine, ("garbage",)),
+        (http.client.IncompleteRead, (b"",)),
+    ],
+)
+def test_broken_http_framing_on_post_is_connector_unreachable(connector, monkeypatch, exc_type, args):
+    """A broken HTTP framing error from the connector is translated to the link
+    helpers' RelayLinkError, not leaked raw."""
+    from gateway import relay
+    from gateway.relay.link import RelayLinkError, _post
+
+    monkeypatch.setenv("GATEWAY_RELAY_SECRET", _SECRET)
+
+    def _broken(*a, **k):
+        raise exc_type(*args)
+
+    monkeypatch.setattr(relay, "_json_post", _broken)
+    with pytest.raises(RelayLinkError) as excinfo:
+        _post("/manage/link", {"platform": "telegram"})
+    assert excinfo.value.code == "connector_unreachable"
+
+
+def test_broken_http_framing_on_get_is_connector_unreachable(connector, monkeypatch):
+    """The GET helper translates HTTPException to RelayLinkError too."""
+    from gateway.relay import link
+
+    monkeypatch.setenv("GATEWAY_RELAY_SECRET", _SECRET)
+
+    def _broken(*a, **k):
+        raise http.client.BadStatusLine("garbage")
+
+    monkeypatch.setattr(link, "open_credentialed_url", _broken)
+    with pytest.raises(link.RelayLinkError) as excinfo:
+        link._get("/manage/access/list")
+    assert excinfo.value.code == "connector_unreachable"

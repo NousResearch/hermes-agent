@@ -106,6 +106,7 @@ it('registers one contribution in every SDK area through the runtime loader', ()
     'composer.leading',
     'composer.actions',
     'composer.middleware',
+    'composer.keydown',
     'composer.attachments',
     'composer.microActions',
     'composer.atCompletions',

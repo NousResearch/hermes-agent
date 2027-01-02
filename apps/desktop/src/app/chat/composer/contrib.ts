@@ -16,6 +16,7 @@
  * restores the single-row pill.
  *
  *   data kinds (`data`):      composer.middleware    (ComposerMiddleware)
+ *                             composer.keydown      (ComposerKeydownHandler)
  *                             composer.attachments   (ComposerAttachmentProvider)
  *                             composer.microActions  (ComposerMicroActionProvider)
  *                             composer.contextMenu   (ComposerContextMenuProvider)
@@ -41,6 +42,7 @@ export const COMPOSER_AREAS = {
   leading: 'composer.leading',
   actions: 'composer.actions',
   middleware: 'composer.middleware',
+  keydown: 'composer.keydown',
   attachments: 'composer.attachments',
   microActions: 'composer.microActions',
   atCompletions: 'composer.atCompletions',
@@ -109,6 +111,50 @@ export function agentOnlyNote(draft: ComposerDraft): string {
 export interface ComposerMiddleware {
   /** Rewrite (return a draft), pass through (same draft), or cancel (null). */
   handler: (draft: ComposerDraft) => ComposerDraft | null | Promise<ComposerDraft | null>
+}
+
+/** Context handed to a `composer.keydown` handler: the composer the user is
+ *  typing in and the keydown about to be interpreted. */
+export interface ComposerKeydownContext {
+  /** The session the composer is showing, or null for a fresh draft. */
+  sessionId: null | string
+  /** The native keydown event. IME composition, overlays and focus have
+   *  already been resolved by the app before the seam runs. */
+  event: KeyboardEvent
+}
+
+/** Payload of a `composer.keydown` data contribution. Handlers run in
+ *  registration order from the composer's own keydown handler, BEFORE the
+ *  app's built-in Enter / Ctrl(Cmd)+Enter branches. Return true to claim the
+ *  key — the app then calls preventDefault() and handles nothing else; return
+ *  false to let the built-in behavior run. A throwing handler is treated as
+ *  pass-through, so a broken plugin can never eat a keystroke. */
+export interface ComposerKeydownHandler {
+  handler: (context: ComposerKeydownContext) => boolean
+}
+
+/**
+ * Offer a keydown to the `composer.keydown` contributions. The first handler
+ * returning true wins (and the caller must preventDefault). Never throws.
+ */
+export function runComposerKeydown(context: ComposerKeydownContext): boolean {
+  for (const contribution of registry.getArea(COMPOSER_AREAS.keydown)) {
+    const handler = (contribution.data as ComposerKeydownHandler | undefined)?.handler
+
+    if (typeof handler !== 'function') {
+      continue
+    }
+
+    try {
+      if (handler(context) === true) {
+        return true
+      }
+    } catch {
+      // Pass-through: a faulty handler must never swallow a keystroke.
+    }
+  }
+
+  return false
 }
 
 /** One row a `composer.atCompletions` source offers for the current query. */

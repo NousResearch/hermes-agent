@@ -69,6 +69,7 @@ import { forgetLandedWords, noteInsertedWords } from '../land-dictation'
 import {
   caretOffsetInEditor,
   composerPlainText,
+  insertComposerContentsAtCaret,
   normalizeComposerEditorDom,
   placeCaretAtOffset,
   placeCaretEnd,
@@ -381,6 +382,30 @@ export function useComposerDraft({
 
   const appendExternalText = useCallback(
     (text: string, mode: ComposerInsertMode): boolean => {
+      // 'caret' inserts raw text at the caret through the editor's own insert
+      // path (chips hydrate, the caret ends after the insert) and syncs the
+      // draft from the DOM. A lone '\n' is the newline a send-key plugin asks
+      // for, so it must not be trimmed away.
+      if (mode === 'caret') {
+        const editor = editorRef.current
+
+        if (!editor || !editor.isConnected) {
+          return false
+        }
+
+        insertComposerContentsAtCaret(editor, text)
+        normalizeComposerEditorDom(editor)
+
+        const next = sanitizeComposerInput(composerPlainText(editor))
+
+        if (next !== draftRef.current) {
+          draftRef.current = next
+          storeWriter.now(next)
+        }
+
+        return true
+      }
+
       const value = text.trim()
 
       if (!value) {
@@ -406,7 +431,7 @@ export function useComposerDraft({
 
       return true
     },
-    [paintDraft]
+    [paintDraft, storeWriter]
   )
 
   // Keep-alive tabs keep this composer mounted. A background session whose

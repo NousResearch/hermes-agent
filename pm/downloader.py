@@ -41,7 +41,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
@@ -174,6 +174,16 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
 _OPENER = urllib.request.build_opener(
     _HttpsRedirectHandler(), _HTTPHandler(), _HTTPSHandler(context=_https_context())
 )
+
+
+def _release_opener(proxies):
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler(proxies), _HttpsRedirectHandler(),
+        urllib.request.HTTPSHandler(context=_https_context()))
+
+
+_RELEASE_PROXY = _release_opener({'https': 'http://127.0.0.1:20170'})
+_RELEASE_DIRECT = _release_opener({})
 
 
 class DownloadError(RuntimeError):
@@ -393,6 +403,41 @@ class Download:
         self._owns_pause_event = pause_event is None
         self._paused = pause_event if pause_event is not None else threading.Event()
         self._durable_done = 0
+        self._direct_until = 0.0
+
+    @contextmanager
+    def _open(self, request, timeout):
+        # Only PM's GitHub release assets. No process-wide proxy changes.
+        url = urllib.parse.urlsplit(request.full_url)
+        if not (url.scheme == 'https' and url.netloc == 'github.com'
+                and '/releases/download/' in url.path):
+            with _OPENER.open(request, timeout=timeout) as response:
+                yield response
+            return
+        if time.monotonic() >= self._direct_until:
+            # urllib mutates the request when tunnelling. Keep the original clean.
+            attempt = urllib.request.Request(request.full_url, headers=dict(request.header_items()))
+            try:
+                response = _RELEASE_PROXY.open(attempt, timeout=min(15, timeout))
+            except (OSError, http.client.HTTPException) as exc:
+                if isinstance(exc, urllib.error.HTTPError):
+                    if exc.code not in {403, 407, 429, 500, 502, 503, 504}:
+                        raise
+                    exc.close()
+                self._direct_until = time.monotonic() + 300
+                logging.getLogger(__name__).warning('PM release proxy unavailable; trying direct')
+            else:
+                with response:
+                    try:
+                        yield response
+                    except (OSError, http.client.HTTPException) as exc:
+                        # Let the existing retry loop resume from verified ranges.
+                        if is_transient(exc):
+                            self._direct_until = time.monotonic() + 300
+                        raise
+                return
+        with _RELEASE_DIRECT.open(request, timeout=timeout) as response:
+            yield response
 
     def pause(self) -> None:
         """Request a stop between chunks; run() raises DownloadPaused."""
@@ -542,7 +587,7 @@ class Download:
         def request():
             self._check_pause()
             req = urllib.request.Request(url, headers={**_UA, "Range": "bytes=0-0"})
-            with _OPENER.open(req, timeout=60) as response:
+            with self._open(req, timeout=60) as response:
                 etag = _strong_etag(response)
                 if response.status == 206:
                     total = _validate_range(response, 0, 1)
@@ -650,7 +695,7 @@ class Download:
         if remote.etag:
             headers["If-Range"] = remote.etag
         request = urllib.request.Request(source.url, headers=headers)
-        with _OPENER.open(request, timeout=120) as response, part.open("r+b") as stream:
+        with self._open(request, timeout=120) as response, part.open("r+b") as stream:
             _validate_range(response, start, end, remote.total)
             if remote.etag and _strong_etag(response) != remote.etag:
                 raise _RangeError("remote representation changed during download")
@@ -763,7 +808,7 @@ class Download:
         covered: _Ranges = []
         request = urllib.request.Request(source.url, headers=_UA)
         try:
-            with _OPENER.open(request, timeout=120) as response, part.open("wb") as stream:
+            with self._open(request, timeout=120) as response, part.open("wb") as stream:
                 if response.status != 200:
                     raise DownloadError(f"unexpected download status: {response.status}")
                 if remote.etag and _strong_etag(response) != remote.etag:

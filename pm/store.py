@@ -335,6 +335,18 @@ def _zip_symlink(member: str, target: str, dest: Path) -> None:
         link.write_text(target, encoding="utf-8")
 
 
+def _ssh_runtime_metadata(path: Path, root: Path) -> bool:
+    # Desktop SSH writes PID sentinels into purelib, not Python package data.
+    import re
+    if not re.fullmatch(r'lib/python3\.\d+/site-packages/\.hermes-ssh-runtime-[0-9a-f]{16}',
+                        path.relative_to(root).as_posix()):
+        return False
+    info = path.lstat()
+    return (stat.S_ISREG(info.st_mode) and not info.st_mode & 0o111
+            and info.st_nlink == 1 and info.st_size <= 16
+            and re.fullmatch(rb'pid=[1-9][0-9]{0,9}\n', path.read_bytes()) is not None)
+
+
 def _is_os_metadata(path: Path) -> bool:
     """Only inert regular metadata files are excluded, never links or directories.
 
@@ -432,7 +444,8 @@ def _tree_digest(root: Path, *, skip_metadata: bool) -> str:
         dirnames[:] = descend
         for fname in filenames:
             path = Path(dirpath) / fname
-            if skip_metadata and _is_os_metadata(path):
+            if skip_metadata and (_is_os_metadata(path) or (
+                    fname.startswith('.hermes-ssh-runtime-') and _ssh_runtime_metadata(path, root))):
                 continue
             files.append((path.relative_to(root).as_posix(), path))
     files.sort(key=lambda item: item[0])

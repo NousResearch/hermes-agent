@@ -9,6 +9,8 @@ import sys
 from datetime import datetime, timezone, UTC
 from unittest.mock import patch
 
+import pytest
+
 from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
 from hermes_cli import main as hermes_main
 
@@ -87,6 +89,46 @@ def test_hermes_usage_names_and_logs_the_http_status_of_a_rejected_fetch(capsys,
     assert code == 1 and out == ""
     assert err.count("\n") == 1 and "the fetch failed: HTTPStatusError: HTTP 401 Unauthorized" in err
     assert any("HTTP 401" in record.getMessage() for record in caplog.records)
+
+
+_SCOPE_NOTE = "HTTP 403 Forbidden (this token is not allowed to read account usage)"
+
+
+@pytest.mark.parametrize(("body", "note"), [
+    (b'{"error":{"type":"permission_error","message":"secret-ish server text",'
+     b'"details":{"error_code":"oauth_scope_insufficient"}}}', True),
+    (b'{"error":{"type":"permission_error","message":"oauth_scope_insufficient"}}', False),
+    (b'{"error":{"details":{"error_code":"oauth_scope_insufficient_other"}}}', False),
+    (b"<html>forbidden</html>", False),
+])
+def test_hermes_usage_explains_an_oauth_scope_refusal(capsys, caplog, monkeypatch, body, note):
+    # Only the exact Anthropic error code adds the fixed note; the server's own text is never echoed.
+    import httpx
+
+    from agent import account_usage
+
+    request = httpx.Request("GET", "https://api.anthropic.com/api/oauth/usage")
+
+    def forbidden(_base_url, _api_key, _attempt):
+        response = httpx.Response(403, content=body, request=request)
+        raise httpx.HTTPStatusError("403", request=request, response=response)
+
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "anthropic", forbidden)
+    with patch.object(hermes_main, "_plugin_cli_discovery_needed", return_value=False), \
+         patch.object(sys, "argv", ["hermes", "usage", "--provider", "anthropic"]), \
+         caplog.at_level("WARNING", logger="agent.account_usage"):
+        try:
+            hermes_main.main()
+            code = 0
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+    out, err = capsys.readouterr()
+    assert code == 1 and out == ""
+    assert err.count("\n") == 1 and "the fetch failed: HTTPStatusError: HTTP 403 Forbidden" in err
+    assert (_SCOPE_NOTE in err) is note
+    logged = [r.getMessage() for r in caplog.records if "HTTP 403" in r.getMessage()]
+    assert logged and all((_SCOPE_NOTE in message) is note for message in logged)
+    assert "secret-ish" not in err and not any("secret-ish" in r.getMessage() for r in caplog.records)
 
 
 def test_hermes_usage_names_an_exhausted_codex_pool_not_a_missing_credential(tmp_path, capsys, caplog, monkeypatch):

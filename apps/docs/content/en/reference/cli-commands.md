@@ -769,6 +769,8 @@ the credential pool); the command never adds or refreshes a credential it would 
 names the cause: `no credential is configured for it`, `every configured credential is cooling down or
 disabled`, `the provider has no usage endpoint`, or `the fetch failed: <error type>` (an HTTP error adds its
 status, for example `HTTPStatusError: HTTP 401 Unauthorized`; a connect error is just `ConnectError`).
+An Anthropic token that may not read usage adds `(this token is not allowed to read account usage)` to its
+`HTTP 403 Forbidden`.
 Exception messages are never printed: they are free text a transport or plugin chose. A
 failed fetch is also logged to `agent.log` and `errors.log`. When the usage endpoint rejects a stored OAuth
 login with HTTP 401, the command refreshes that same pool entry once and retries before giving up.

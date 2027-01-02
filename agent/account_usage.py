@@ -898,11 +898,24 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: _UsageKey
     return usage_snapshot(profile.name, usage) if isinstance(usage, AccountUsage) else usage
 
 
+def _is_oauth_scope_refusal(response: httpx.Response) -> bool:
+    """Anthropic's exact refusal of a token that may not read usage (e.g. an inference-only login)."""
+    try:
+        body = response.json()
+    except (ValueError, RecursionError, httpx.StreamError):
+        return False
+    match body:
+        case {"error": {"details": {"error_code": "oauth_scope_insufficient"}}}:
+            return True
+    return False
+
+
 def describe_fetch_error(exc: BaseException) -> str:
     """Short, non-secret cause of a failed usage fetch.
 
     Only structured fields Hermes controls are spelled out: an HTTP status (with the standard
-    reason phrase) and the fixed text of ``UsageCredentialUnavailable``. Every other exception —
+    reason phrase), a fixed note for an exact OAuth scope refusal, and the fixed text of
+    ``UsageCredentialUnavailable``. Every other exception —
     a transport error (``ConnectError``, ``ReadTimeout``), a plugin hook's, an ``OSError`` —
     contributes only its class name: its message is free text a transport or plugin chose, and an
     opaque credential in it is something no redaction pattern can recognize."""
@@ -910,7 +923,10 @@ def describe_fetch_error(exc: BaseException) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         # The standard phrase, not the server's status line: a remote party controls that text.
         code = exc.response.status_code
-        return f"{name}: HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
+        cause = f"{name}: HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
+        if code == 403 and _is_oauth_scope_refusal(exc.response):
+            cause += " (this token is not allowed to read account usage)"
+        return cause
     if isinstance(exc, UsageCredentialUnavailable):
         return str(exc)
     return name

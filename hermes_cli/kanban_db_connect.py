@@ -986,6 +986,8 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     # runs and can't be attributed).
     if "run_id" not in _column_names(conn, "task_events"):
         _add_column_if_missing(conn, "task_events", "run_id", "run_id INTEGER")
+    if _table_exists(conn, "task_comments") and "origin" not in _column_names(conn, "task_comments"):
+        _add_column_if_missing(conn, "task_comments", "origin", "origin TEXT")
 
     # Same ordering rule as the ``tasks`` indexes above: index after column.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_run ON task_events(run_id, id)")
@@ -1106,7 +1108,7 @@ _REBUILD_SPECS = {
         "CREATE TABLE task_comments ("
         " id INTEGER PRIMARY KEY AUTOINCREMENT,"
         " task_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL,"
-        " created_at INTEGER NOT NULL)",
+        " created_at INTEGER NOT NULL, origin TEXT)",
         ("CREATE INDEX idx_comments_task ON task_comments(task_id, created_at)",),
     ),
     "task_runs": (

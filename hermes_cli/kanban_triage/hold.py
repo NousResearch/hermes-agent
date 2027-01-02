@@ -9,6 +9,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
+from hermes_cli.kanban_constants import BLOCK_RECURRENCE_LIMIT
+
 HELD_REASON = "held for a person after repeated blocks; a person can specify, decompose or unblock it on its own"
 
 # Automatic specified/decomposed/promoted events are NOT release decisions.
@@ -25,17 +27,19 @@ HELD_REASON = "held for a person after repeated blocks; a person can specify, de
 # done, in review, a root with children, waiting on a parent the worker named, or
 # requeued by hand. That newer outcome wins; a card merely gated by a link
 # (dependency_wait without kind) or reclaimed by the dispatcher stays held.
-_LOOP_PARKED_SQL = """COALESCE((
+# ``blocked`` with ``held`` is the same escalation on a swarm's check, which never goes to triage.
+_PARKED_KIND_SQL = """(
     SELECT kind FROM task_events
     WHERE task_id = tasks.id AND kind IN (
-        'block_loop_detected', 'triage_escalation_recovered',
+        'block_loop_detected', 'blocked', 'triage_escalation_recovered',
         'unblocked', 'status', 'promoted_manual', 'completed', 'review_requested',
         'decomposed', 'dependency_wait', 'reclaimed'
-    ) AND CASE WHEN kind IN ('status', 'unblocked', 'decomposed', 'dependency_wait', 'reclaimed') THEN CASE
+    ) AND CASE WHEN kind IN ('blocked', 'status', 'unblocked', 'decomposed', 'dependency_wait', 'reclaimed') THEN CASE
         WHEN payload IS NULL THEN kind = 'unblocked'
         WHEN NOT json_valid(payload) THEN 0
         WHEN json_type(payload) != 'object' THEN 0
         WHEN json_extract(payload, '$.automatic') = 1 THEN 0
+        WHEN kind = 'blocked' THEN COALESCE(json_extract(payload, '$.held'), 0) = 1
         WHEN kind = 'status' THEN
             json_type(payload, '$.status') = 'text'
             AND COALESCE(json_extract(payload, '$.reason'), '') != 'ancestor_reopened'
@@ -45,7 +49,48 @@ _LOOP_PARKED_SQL = """COALESCE((
         ELSE json_type(payload, '$.deadline') IS NULL
     END ELSE 1 END
     ORDER BY id DESC LIMIT 1
-) = 'block_loop_detected', 0)"""
+)"""
+_PARKED_STATUS = {"block_loop_detected": "triage", "blocked": "blocked"}
+_LOOP_PARKED_SQL = f"COALESCE({_PARKED_KIND_SQL} IN ('block_loop_detected', 'blocked'), 0)"
+
+
+def parked_status(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """The status a held card waits in for a person, or None: ``triage``, ``blocked`` for a swarm's check."""
+    row = conn.execute(f"SELECT {_PARKED_KIND_SQL} AS kind FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return _PARKED_STATUS.get(row["kind"]) if row else None
+
+
+def route_block(
+    kind: Optional[str], reason: Optional[str], source_status: str, *,
+    prev_kind: Optional[str], prev_recurrences: int, swarm_check: bool = False,
+) -> tuple[str, str, str, tuple, dict]:
+    """``(new_status, event_kind, set_sql, params, payload)`` for :func:`hermes_cli.kanban_db.block_task`.
+
+    ``dependency`` never enters the human ``blocked`` bucket: it waits in
+    ``todo`` for ``recompute_ready``, so a cron never sees a dependency-wait
+    as something to "unblock". Callers that pass ``dependency`` with no
+    incomplete parent are re-kinded to ``needs_input`` before this runs
+    (see :func:`hermes_cli.kanban_db.block_task`). Every other kind counts unblock-loop
+    recurrences: block_task only fires from running/ready (AFTER an unblock
+    returned the task to the pool), so a stored ``block_kind`` equal to the
+    incoming one means blocked -> unblocked -> re-block for the same cause
+    (un-typed None compares equal to a prior un-typed block). At
+    ``BLOCK_RECURRENCE_LIMIT`` the task routes to ``triage`` for a human. A swarm's
+    check stays ``blocked`` (``held`` the same way): nothing can be specified or
+    decomposed there, and the swarm's ways out act on a blocked card.
+    """
+    payload = {"reason": reason, "kind": kind, "source_status": source_status}
+    if kind == "dependency":
+        return "todo", "dependency_wait", "block_kind    = ?", (kind,), payload
+    recurrences = prev_recurrences + 1 if prev_kind == kind else 1
+    set_sql = "block_kind    = ?,\n                       block_recurrences = ?"
+    payload = {"reason": reason, "kind": kind, "recurrences": recurrences, "source_status": source_status}
+    if recurrences >= BLOCK_RECURRENCE_LIMIT:
+        payload["limit"] = BLOCK_RECURRENCE_LIMIT
+        if swarm_check:
+            return "blocked", "blocked", set_sql, (kind, recurrences), {**payload, "held": True}
+        return "triage", "block_loop_detected", set_sql, (kind, recurrences), payload
+    return "blocked", "blocked", set_sql, (kind, recurrences), payload
 
 
 def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -55,9 +100,7 @@ def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:
     model-generated promotions cannot release it, including pre-fix history.
     Existing operator status moves, unblock and manual promote remain releases.
     """
-    return conn.execute(
-        "SELECT 1 FROM tasks WHERE id = ? AND " + _LOOP_PARKED_SQL, (task_id,),
-    ).fetchone() is not None
+    return parked_status(conn, task_id) is not None
 
 
 def restore_loop_triage(conn: sqlite3.Connection, task_id: str, status: str) -> bool:
@@ -67,10 +110,11 @@ def restore_loop_triage(conn: sqlite3.Connection, task_id: str, status: str) -> 
     reached ready/review. Restore the targeted recovery surface without a run
     or release event. Historical, explicitly released escalations pass through.
     """
-    if not is_loop_parked(conn, task_id):
+    parked = parked_status(conn, task_id)
+    if parked is None:
         return False
     conn.execute(
-        "UPDATE tasks SET status = 'triage' WHERE id = ? AND status = ? AND claim_lock IS NULL", (task_id, status),
+        "UPDATE tasks SET status = ? WHERE id = ? AND status = ? AND claim_lock IS NULL", (parked, task_id, status),
     )
     return True
 

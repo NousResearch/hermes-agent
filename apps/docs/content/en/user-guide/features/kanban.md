@@ -1140,11 +1140,42 @@ All of these are gated by the same dashboard plugin auth as the rest of the kanb
 
 ```bash
 hermes kanban swarm "Design a multi-region failover plan" \
-  --workers researcher,architect,sre \
+  --worker researcher:"Survey regional outages" \
+  --worker architect:"Draft the failover topology" \
+  --worker sre:"Write the runbook" \
   --verifier reviewer --synthesizer writer
 ```
 
-The resulting graph is committed atomically: dispatchers and dashboard readers see either no new swarm or the complete topology, never a partially linked root/worker/verifier graph. It then dispatches normally — workers run in parallel, the verifier wakes after they all finish, and the synthesizer wakes after the verifier marks the work clean.
+The resulting graph is committed atomically: dispatchers and dashboard readers see either no new swarm or the complete topology, never a partially linked root/worker/verifier graph. It then dispatches normally — workers run in parallel, the verifier wakes after they all finish, and the synthesizer wakes only after the verifier has recorded a pass.
+
+#### The check decides [#swarm-check]
+
+The verifier ends its card with a verdict in the completion metadata. The board enforces it, whichever way the card is completed (the `kanban_complete` tool, `hermes kanban complete`, the dashboard):
+
+| Verdict | What happens |
+|---|---|
+| `{"gate": "pass"}` | The final write-up starts. |
+| `{"gate": "fail", "findings": [{"task_id": "<worker card>", "finding": "<what to fix>"}]}` | Each named worker card reopens with its finding as a comment. The other workers stay done, and follow-up cards a worker created are not run again. The check runs again when the repairs are finished. |
+| none, or anything else | Refused, and the verifier is told what a verdict looks like. Nothing changes. |
+
+`--repair-rounds N` sets how often a failed check may send work back (default 2; `0` stops at the first failure). When no rounds are left the swarm stops: the verifier card is `blocked` and a comment on the root card says what is still wrong. From there you can:
+
+- check again, with new repair rounds: `hermes kanban unblock <verifier>` (from the second stop on, only a person can do this, not an agent)
+- accept the work as it is: `hermes kanban complete <verifier> --summary "<why>" --metadata '{"gate": "pass"}'`
+
+A verdict is given by completing the card. `hermes kanban edit` on a finished check changes its result and its other metadata, never the recorded `gate`.
+
+Archiving the verifier card or unlinking it from the synthesizer also skips the check; these stay your own overrides. Swarms created before the board enforced verdicts finish the old way: any completion of their verifier starts the write-up.
+
+An older Hermes that shares the board can close the verifier card without a verdict. This version does not start the write-up then: it blocks the verifier card and says so on the root card. An older gateway still starts the write-up itself, so update every Hermes that uses the board.
+
+#### Posts on the shared card [#swarm-posts]
+
+A comment on the root card (`kanban_comment`, `hermes kanban comment <root> "..."`, or the dashboard) reaches every card of the swarm. A card that starts later reads the earlier posts in its first context; a running one receives a new post after its next tool call, at most one look every 6 seconds.
+
+The same goes for comments on a running worker's own card. A comment **you** write arrives as a message from you. A comment another agent writes arrives marked as an agent's message, which cannot approve anything or override you. Hermes records who wrote each comment, so this holds even when you and the agents share a profile name.
+
+`hermes kanban comment` counts as yours when you run it in an interactive terminal. From a script or with piped input (`... | hermes kanban comment ...`) Hermes cannot tell you from an agent: so the comment is saved without a known writer. If it is signed with a profile name, running workers receive it as an agent's message, and a worker of that same profile reads it only when its card starts again. Use a terminal, `/kanban comment` or the dashboard when a running worker must take it as your word.
 
 ## `/kanban` slash command [#kanban-slash-command]
 

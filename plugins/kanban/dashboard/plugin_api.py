@@ -892,7 +892,8 @@ def add_comment(task_id: str, payload: CommentBody, request: Request, board: Opt
         raise HTTPException(status_code=400, detail="body is required")
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
-        kanban_db.add_comment(conn, task_id, author=_dashboard_author(request, payload.author), body=payload.body)
+        kanban_db.add_comment(conn, task_id, author=_dashboard_author(request, payload.author),
+                              body=payload.body, origin="user")
         return {"ok": True}
 
 

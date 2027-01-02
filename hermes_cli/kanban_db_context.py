@@ -15,6 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any, Optional
 
 import hermes_cli.kanban_db as _kb
+from hermes_cli.kanban_comment_origin import USER
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Attachment, Comment, Task
@@ -220,15 +221,16 @@ def _ctx_role_history(lines: list[str], conn: sqlite3.Connection, task: Task, no
     lines.append("")
 
 
-def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: int, capped: bool) -> None:
+def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: int, capped: bool,
+                  heading: str = "Comment thread") -> None:
     """Newest ``_CTX_MAX_COMMENTS`` comments. The explicit "comment from
-    worker" framing stops an operator-controlled HERMES_PROFILE like
+    worker" (or "from the user", when the board recorded that) framing stops an operator-controlled HERMES_PROFILE like
     "hermes-system" being read as a system directive above an
     attacker-influenceable body (defense-in-depth)."""
     shown, omitted_note = _ctx_tail(comments, _CTX_MAX_COMMENTS, "comment")
     if not shown:
         return
-    lines.append("## Comment thread")
+    lines.append(f"## {heading}")
     if omitted_note:
         lines.append(omitted_note)
     for c in shown:
@@ -237,16 +239,19 @@ def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: 
         # directive above the (attacker-influenceable) comment body. Defense-in-depth — the LLM-controlled
         # author-forgery surface was already closed in #22435. See #22452.
         safe_author = (c.author or "").replace("`", "")
-        lines.append(f"comment from worker `{safe_author}` at {_ctx_stamp(c.created_at, now)}:")
+        writer = "the user, signed" if c.origin == USER else "worker"
+        lines.append(f"comment from {writer} `{safe_author}` at {_ctx_stamp(c.created_at, now)}:")
         lines.append(_ctx_cap(c.body, task_id, capped, _CTX_MAX_COMMENT_BYTES))
         lines.append("")
 
 
 def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False) -> str:
     """The whole context, or over the tool-result limit (or *compact*) the same sections with their fields capped."""
+    from hermes_cli.kanban_swarm import swarm_posts, swarm_root_of
     from tools.results import DEFAULT_RESULT_SIZE_CHARS
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
+    swarm_root = swarm_root_of(conn, task.id)
 
     def render(capped: bool) -> str:
         lines: list[str] = []
@@ -256,6 +261,9 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
         _ctx_parent_results(lines, conn, task.id, now, capped)
         _ctx_role_history(lines, conn, task, now)
         _ctx_comments(lines, _kb.list_comments(conn, task.id), task.id, now, capped)
+        if swarm_root:
+            _ctx_comments(lines, swarm_posts(conn, swarm_root), swarm_root, now, capped,
+                          f"Posts on the swarm's shared card {swarm_root}")
         return "\n".join(lines).rstrip() + "\n"
 
     whole = "" if compact else render(capped=False)

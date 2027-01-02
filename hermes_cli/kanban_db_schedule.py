@@ -14,6 +14,7 @@ import re
 import sqlite3
 from typing import Any, Optional
 
+from hermes_cli.kanban_triage.hold import parked_status
 from hermes_time import get_timezone
 
 # ``unblocked`` payload reason when a park's own timer woke it (an operator's unblock carries none).
@@ -144,7 +145,7 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
             conn, task_id, statuses=("scheduled",), now=now,
             note="invariant recovery on scheduled wake",
         )
-        landing = "triage" if _kb.is_loop_parked(conn, task_id) else _kb._landing_status_after_parents(conn, task_id)
+        landing = parked_status(conn, task_id) or _kb._landing_status_after_parents(conn, task_id)
         conn.execute(
             "UPDATE tasks SET status = ?, scheduled_until = NULL, current_run_id = NULL, "
             "consecutive_failures = 0, last_failure_error = NULL WHERE id = ?", (landing, task_id),

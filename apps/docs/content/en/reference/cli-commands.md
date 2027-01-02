@@ -876,7 +876,7 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `link <parent> <child>` | Add a dependency. Cycle-detected. Both tasks must be on the same board. |
 | `unlink <parent> <child>` | Remove a dependency. |
 | `claim <id>` | Atomically claim a ready task. Prints resolved workspace path. |
-| `comment <id> "<text>"` | Append a comment. The next worker that claims the task reads it as part of its `kanban_show()` response. |
+| `comment <id> "<text>"` | Append a comment. A worker running on the card receives it while it works; the next worker that claims the task reads it as part of its `kanban_show()` response. |
 | `complete <id>` | Mark task done. Flags: `--result`, `--summary`, `--metadata`. |
 | `block <id> "<reason>"` | Mark task blocked for human input. Also appends the reason as a comment. |
 | `request-review <id>` | Move a task to `review` with a reviewer handoff — NOT a block. Flags: `--summary`, `--metadata`, `--reviewer` (reassigns before review dispatch). |
@@ -897,7 +897,7 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `reclaim <id>` / `reassign <id> <profile>` | Release an active worker claim; reassign to another agent, optionally reclaiming first. |
 | `promote <id>...` | Manually move todo/blocked tasks to ready (recovery path). |
 | `attach <id> <file>` / `attachments <id>` / `attach-rm <attachment-id>` | Attach a local file to a task, list its attachments, or delete one. |
-| `swarm` | Create a swarm graph: parallel workers, then a verifier, then a synthesizer. |
+| `swarm "<goal>"` | Create a swarm graph: parallel workers (`--worker PROFILE:TITLE`, repeatable), then a verifier whose [verdict the board enforces](../user-guide/features/kanban.md#swarm-check), then a synthesizer. `--repair-rounds N` sets how often a failed check may send work back (default 2). |
 | `watch` / `stats` / `diagnostics` / `assignees` | Live-stream task events; per-status and per-assignee counts; active diagnostics on the board; known agents with task counts. |
 | `runs <id>` / `log <id>` | A task's attempt history (one row per run), or its worker log. |
 | `heartbeat <id>` | Emit a worker liveness event for a running task. |

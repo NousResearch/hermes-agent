@@ -1492,7 +1492,7 @@ it('keeps a card in a newer format, shows none of its setup and offers no Add', 
 
 it.each([
   ['lists it in the newer format', { ...future, version: '2.0', bundled: true, repo: '', sha: '' }],
-  ['does not have it', tutor]
+  ['does not have it', { ...entry, name: 'another', title: 'Another' }]
 ])('asks for a newer Hermes for a bundled card when the machine %s', async (_what, own) => {
   const hosted = { ...future, version: '2.0', bundled: true, repo: '', sha: '' }
   queryClient.setQueryData(['public-catalog', 'agents'], parseAgentCatalog([hosted]))

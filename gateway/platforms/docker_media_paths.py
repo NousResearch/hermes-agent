@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gateway.bot_peer_notices import automatic_notices_allowed
 from terminal_backends.terminal_scope import bound_terminal_task
 
 logger = logging.getLogger(__name__)
@@ -268,20 +269,17 @@ async def stage_docker_media(
 ) -> tuple[list, list]:
     """Keep validation and history on original paths; only the transport sees private copies.
     The container can relink its mounts while the final text is sent, so on Linux a path that
-    cannot be pinned where validation resolved it is dropped, not sent by name; only a file still
-    in place but unreadable (a failed handback) keeps its name."""
+    cannot be pinned where validation resolved it is dropped, not sent by name. That includes a file
+    the gateway cannot read (a failed handback): the container decides that, and can relink it later."""
     from gateway.platforms.base import BasePlatformAdapter, _docker_env_active
-    from terminal_backends.docker_ownership import regular_file_in_place
     if cleanup is None or not (media_files or local_files) or not _docker_env_active():
         return media_files, local_files
     staged, must_pin = {}, set()
     for path in dict.fromkeys([p for p, _ in media_files] + local_files):
-        readable = os.access(path, os.R_OK)
-        if sys.platform != "linux":
-            if "docker" not in Path(path).parts and readable:
-                continue
-        elif readable or not regular_file_in_place(path):
+        if sys.platform == "linux":
             must_pin.add(path)
+        elif "docker" not in Path(path).parts and os.access(path, os.R_OK):
+            continue
         try:
             # Own the directory before yielding: cancellation unlinks even an in-progress
             # copy. The worker never recreates it, and Linux permits unlink of an open file.
@@ -295,12 +293,21 @@ async def stage_docker_media(
     if unpinned := must_pin.difference(staged):
         if dropped_paths is not None:
             dropped_paths.update(unpinned)
-        logger.warning("Skipping %d attachment(s) that changed after validation", len(unpinned))
+        logger.warning("Skipping %d attachment(s) that changed after validation or cannot be read", len(unpinned))
     if staged:
         paths = BasePlatformAdapter.staged_media_paths
         cleanup.callback(_reset_staged_paths, paths, paths.set(paths.get().union(staged.values())))
     return ([(staged.get(p, p), voice) for p, voice in media_files if p not in unpinned],
             [staged.get(p, p) for p in local_files if p not in unpinned])
+
+
+async def notify_staging_losses(
+    adapter, chat_id: str, requested: list, staged: list, metadata: dict | None, source=None,
+) -> None:
+    """One generic notice for attachments staging dropped: the transport, which reports its own
+    failures to the chat, never saw them. ``source`` is the author being answered, if any."""
+    if len(staged) < len(requested) and automatic_notices_allowed(source):
+        await adapter._notify_media_delivery_failure(chat_id, "", metadata=metadata)
 
 
 def _reset_staged_paths(paths, token) -> None:
@@ -313,12 +320,14 @@ def _reset_staged_paths(paths, token) -> None:
 
 
 async def send_pinned_media(send, media: tuple[str, bool], path_kw: str, **kwargs):
-    """``send`` one validated attachment from its pinned copy, kept until the send returns."""
+    """``send`` one validated attachment from its pinned copy, kept until the send returns. Without a
+    copy nothing is sent and ``raw_response["not_staged"]`` is set: the caller owes the chat a notice."""
     from gateway.platforms.base import SendResult
     async with contextlib.AsyncExitStack() as cleanup:
         staged, _ = await stage_docker_media([media], [], cleanup)
         if not staged:
-            return SendResult(success=False, error="attachment changed after validation")
+            return SendResult(
+                success=False, error="attachment changed after validation", raw_response={"not_staged": True})
         return await send(**{path_kw: staged[0][0]}, **kwargs)
 
 

@@ -207,12 +207,12 @@ class GatewayBackgroundMixin:
 
             preview = quoted_prompt[:60] + ("..." if len(quoted_prompt) > 60 else "")
             header = t("gateway.background.complete_header", preview=preview)
-            images, media_files, text_content = [], [], ""
+            from gateway.platforms.docker_media_paths import notify_staging_losses, stage_docker_media
+            images, media_files, staged, text_content = [], [], [], ""
             if response:
                 media_files, response = adapter.extract_media(response)
                 media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
-                from gateway.platforms.docker_media_paths import stage_docker_media
-                media_files, _ = await stage_docker_media(media_files, [], cleanup)
+                staged, _ = await stage_docker_media(media_files, [], cleanup)
                 images, text_content = adapter.extract_images(response)
                 # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery
                 # path. After the extraction, so a replaced text cannot take its attachments with it. Only a
@@ -232,7 +232,7 @@ class GatewayBackgroundMixin:
             # streaming + kanban paths do.
             from gateway.platforms.base import should_send_media_as_audio as _should_send_media_as_audio
             from gateway.run_notifications import _IMAGE_EXTS, _VIDEO_EXTS
-            for media_path, _is_voice in (media_files or []):
+            for media_path, _is_voice in staged:
                 _ext = os.path.splitext(media_path)[1].lower()
                 with suppress(Exception):
                     if _should_send_media_as_audio(source.platform, _ext, _is_voice):
@@ -247,6 +247,7 @@ class GatewayBackgroundMixin:
                             else (adapter.send_document, "file_path")
                         )
                         await sender(chat_id=source.chat_id, metadata=_thread_metadata, **{key: media_path})
+            await notify_staging_losses(adapter, source.chat_id, media_files, staged, _thread_metadata, source)
 
         except Exception:
             logger.exception("Background task %s failed", task_id)

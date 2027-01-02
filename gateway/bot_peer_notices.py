@@ -81,6 +81,12 @@ class ProxyStreamEnding:
         return {"proxy_error": bool(self.cause) or not text, **kept}
 
 
+def reply_author(event: Any) -> Any:
+    """The source a turn's reply answers: a queued chain's last sender when the runner recorded one
+    (``MessageEvent._reply_author``), else the event's own."""
+    return getattr(event, "_reply_author", None) or event.source
+
+
 def is_exhausted_empty_terminal(result: dict, text: str) -> bool:
     """True when the turn exited ``empty_response_exhausted`` and ``text`` is only its runtime terminal:
     the ``(empty)`` sentinel or the canonical explainer, judged by the cron scheduler's own matcher

@@ -194,7 +194,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 if _terminal_inbound:
                     event.ledger_message_id = str(_terminal_inbound)
                 if "queued_terminal_reply_private" in agent_result:
-                    event._reply_private = agent_result["queued_terminal_reply_private"]
+                    event._reply_private, event._reply_author = agent_result["queued_terminal_reply_private"], agent_result.get("queued_terminal_source")
                 if "queued_terminal_notification_category" in agent_result:
                     event.metadata["notification_category"] = agent_result["queued_terminal_notification_category"]
                 if isinstance(agent_result.get("_notification_reply_muted"), bool):

@@ -262,8 +262,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
             media_files, cleaned = adapter.extract_media(response)
             media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
-            from gateway.platforms.docker_media_paths import stage_docker_media
-            media_files, _ = await stage_docker_media(media_files, [], cleanup)
+            from gateway.bot_peer_notices import reply_author
+            from gateway.platforms.docker_media_paths import notify_staging_losses, stage_docker_media
+            staged, _ = await stage_docker_media(media_files, [], cleanup)
             # Strip image URLs (parity with the non-streaming chain); no extract_local_files here.
             # Do NOT deduplicate explicit MEDIA tags against prior turns here (#73771). This rescan is
             # already EXPLICIT-ONLY (see docstring): a MEDIA: directive in the final streamed reply is the
@@ -288,8 +289,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 ext = Path(media_path).suffix.lower()
                 return ext in _IMAGE_EXTS and not is_voice and not force_document_attachments
 
-            image_paths = [p for p, v in media_files if _is_photo(p, v)]
-            non_image_media = [(p, v) for p, v in media_files if not _is_photo(p, v)]
+            image_paths = [p for p, v in staged if _is_photo(p, v)]
+            non_image_media = [(p, v) for p, v in staged if not _is_photo(p, v)]
             # Local images and URL images go out in one batch so a platform that bundles native
             # multi-attachment sends (Signal) still gets a single call. ``[[as_document]]`` only
             # applies to local files: a URL has no file to hand to send_document.
@@ -314,8 +315,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
                 except Exception as e:
                     logger.warning("[%s] Post-stream media delivery failed: %s", adapter.name, e)
+            await notify_staging_losses(adapter, chat_id, media_files, staged, _thread_meta, reply_author(event))
         return captioned
-
 
     async def _deliver_queued_first_response(
         self, response: str, source: SessionSource, adapter,

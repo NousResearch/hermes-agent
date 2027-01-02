@@ -2,6 +2,7 @@
 final text: the file a MEDIA path was approved for must be the one the transport uploads, even if
 a directory on that path is later replaced by a link to somewhere the delivery policy refuses."""
 
+import os
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -160,6 +161,124 @@ async def test_missing_attachment_gets_one_delivery_notice(workspace, monkeypatc
     warning.assert_awaited_once()
 
 
+async def _reply(adapter, event, reply):
+    with ExitStack() as cleanup:
+        out = await adapter._extract_response_content(reply, event, "", is_ephemeral_response=False, cleanup=cleanup)
+        assert out.text_content == ("done" if "done" in reply else "")
+        await adapter._deliver_attachments(
+            event, out, {}, anything_sent=bool(out.text_content), record_delivery=lambda _: None)
+
+
+async def _streamed_reply(adapter, event, reply):
+    from gateway.run import GatewayRunner
+    await object.__new__(GatewayRunner)._deliver_media_from_response(reply, event, adapter, {})
+
+
+async def _background_task(adapter, event, reply):
+    from unittest.mock import MagicMock, patch
+    from tests.gateway.test_background_command import _make_runner
+    runner = _make_runner()
+    runner.adapters[Platform.TELEGRAM] = adapter
+    agent = MagicMock()
+    agent.run_conversation.return_value = {"final_response": reply, "messages": []}
+    with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
+            patch("gateway.run._load_gateway_config", return_value={}), \
+            patch("run_agent.AIAgent", return_value=agent):
+        await runner._run_background_task("report", event.source, "bg_test")
+
+
+async def _kanban_artifact(adapter, event, reply):
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None, adapter=adapter, chat_id="c", metadata={}, event_payload={"artifacts": [_approved()]}, task=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads mode-0 files")
+@pytest.mark.parametrize("deliver", [_reply, _streamed_reply, _background_task, _kanban_artifact])
+async def test_attachment_the_gateway_cannot_read_is_reported_not_sent(workspace, monkeypatch, deliver):
+    """The container decides whether its file is readable, so an unreadable one must not reach the
+    transport by name either: the directory can still be replaced before the upload opens it."""
+    Path(_approved()).chmod(0)
+    adapter = _Adapter()
+    uploaded = []
+
+    async def send_document(chat_id, file_path, metadata=None, **_kw):
+        workspace()
+        uploaded.append(Path(file_path).read_text())
+        return SendResult(success=True)
+    monkeypatch.setattr(adapter, "send_document", send_document)
+    warning = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "emit_warning", warning)
+
+    event = MessageEvent(text="send it", source=SessionSource(platform=Platform.TELEGRAM, chat_id="c"))
+    await deliver(adapter, event, "done\nMEDIA:/workspace/out/report.txt")
+    assert uploaded == []
+    warning.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", [_reply, _streamed_reply, _background_task])
+@pytest.mark.parametrize("is_bot, notices", [(False, 1), (True, 0)])
+async def test_skipped_attachment_notice_is_the_only_message_and_not_for_a_bot(
+        workspace, monkeypatch, caplog, deliver, is_bot, notices):
+    """A task that answered with only an attachment did respond, and a bot peer would answer the notice."""
+    validate = BasePlatformAdapter.filter_media_delivery_paths
+
+    def remove_after_validation(*args, **kwargs):
+        kept = validate(*args, **kwargs)
+        Path(kept[0][0]).unlink()
+        return kept
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths", staticmethod(remove_after_validation))
+    adapter = _Adapter()
+    send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "send", send)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="c", is_bot=is_bot)
+    await deliver(adapter, MessageEvent(text="send it", source=source), "MEDIA:/workspace/out/report.txt")
+    assert send.await_count == notices
+    assert "response_delivery_dropped" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed, admitted", [(True, False), (False, False), (False, True)])
+@pytest.mark.parametrize("terminal_is_bot, notices", [(False, 1), (True, 0)])
+async def test_queued_chain_notice_follows_the_author_its_last_reply_answers(
+        workspace, monkeypatch, tmp_path, streamed, admitted, terminal_is_bot, notices):
+    """A reply to a queued chain answers its last message, so that author decides, not the opener.
+    An ``admitted`` turn runs on a restored copy; the adapter sends from the event it still holds."""
+    from tests.gateway.test_gateway_silence_tokens import _runner
+
+    def source(is_bot):
+        return SessionSource(platform=Platform.TELEGRAM, chat_id="c", chat_type="group", is_bot=is_bot)
+    Path(_approved()).unlink()
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths",
+                        staticmethod(lambda files, *_a, **_kw: list(files)))
+    adapter = _Adapter()
+    warning = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "emit_warning", warning)
+    runner = _runner(monkeypatch, tmp_path)
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    reply = "done\nMEDIA:/workspace/out/report.txt"
+    runner._run_agent = AsyncMock(return_value={
+        "final_response": reply, "tools": [], "history_offset": 0, "last_prompt_tokens": 0, "api_calls": 1,
+        "failed": False, "already_sent": streamed, "queued_terminal_inbound_id": "43",
+        "queued_terminal_source": source(terminal_is_bot), "queued_terminal_reply_private": False,
+        "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": reply}]})
+    opener = MessageEvent(text="send it", source=source(not terminal_is_bot), message_id="42")
+    response = await runner._handle_message_with_agent(
+        opener, opener.source, "agent:main:telegram:group:c", 1)
+    assert (response is None) == streamed
+    if response:
+        waiting = opener
+        if admitted:
+            from types import SimpleNamespace
+            from gateway.session_ingress import _hand_over_turn_marker
+            waiting = MessageEvent(text="send it", source=opener.source, message_id="42")
+            await _hand_over_turn_marker(SimpleNamespace(marker_adopters={"row": waiting}), "row", opener)
+        await _reply(adapter, waiting, response)
+    assert warning.await_count == notices
+
+
 def _approved(path="/workspace/out/report.txt"):
     [(host_path, _voice)] = BasePlatformAdapter.filter_media_delivery_paths([(path, False)])
     return host_path
@@ -264,6 +383,121 @@ def _cron_live_send(swap_before_upload):
         thread.join(timeout=5)
         loop.close()
     return errors, uploaded
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads mode-0 files")
+@pytest.mark.parametrize("suppressed", [False, True])
+@pytest.mark.parametrize("lost", [1, 2])
+def test_cron_live_adapter_tells_the_chat_once_about_skipped_attachments(workspace, monkeypatch, lost, suppressed):
+    """The platform never sees a skipped attachment, so the job itself must tell the chat: once per
+    target, on the attachments' own route, while the run status still names every file."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    import cron.scheduler_delivery as sd
+    report = Path(_approved())
+    names = ["report.txt", "second.txt"][:lost]
+    for name in [*names, "kept.txt"]:
+        report.with_name(name).write_text(name)
+        report.with_name(name).chmod(0 if name in names else 0o600)
+    media = [(str(report.with_name(name)), False) for name in [*names, "kept.txt"]]
+    monkeypatch.setattr("gateway.warning_notifications.warning_notifications_enabled", lambda *_a, **_kw: not suppressed)
+    adapter = _Adapter()
+    uploaded = []
+
+    async def send_document(chat_id, file_path, metadata=None, **_kw):
+        uploaded.append(Path(file_path).read_text())
+        return SendResult(success=True)
+    monkeypatch.setattr(adapter, "send_document", send_document)
+    send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "send", send)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    fields = {name: None for name in sd._TargetDelivery.__dataclass_fields__}
+    fields.update(job={"id": "job"}, platform=Platform.TELEGRAM, platform_name="telegram", chat_id="c",
+                  config=SimpleNamespace(get_home_channel=lambda _p: None), runtime_adapter=adapter, loop=loop)
+    errors = []
+    try:
+        sd._live_send_media(sd._TargetDelivery(**fields), {"thread_id": "7"}, media, errors, [])
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+    assert uploaded == ["kept.txt"]
+    assert len(errors) == lost and all("changed after validation" in e for e in errors)
+    assert [(c.args[0], c.kwargs["metadata"]) for c in send.await_args_list] == (
+        [] if suppressed else [("c", {"thread_id": "7"})])
+
+
+_GONE = "Bad Request: message thread not found"
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads mode-0 files")
+@pytest.mark.parametrize("names, refused, expected", [
+    # A skipped file says nothing about the topic: what was sent decides, and only that is sent again.
+    (["skipped.txt", "kept.txt"], {"kept.txt": _GONE, "notice": _GONE},
+     [("kept.txt", "7"), "recreate", ("kept.txt", "8"), ("notice", "8")]),
+    # Nothing was sent, so the notice is what finds the topic gone.
+    (["skipped.txt"], {"notice": _GONE}, [("notice", "7"), "recreate", ("notice", "8")]),
+    # A file that was sent keeps its topic, whatever becomes of the notice.
+    (["skipped.txt", "kept.txt"], {"notice": _GONE}, [("kept.txt", "7"), ("notice", "7")]),
+    # A file's own name is not the platform's answer.
+    (["thread not found.txt"], {"notice": "Forbidden"}, [("notice", "7")]),
+    (["thread not found.txt", "kept, thread not found.txt"],
+     {"kept, thread not found.txt": "Forbidden", "notice": "Forbidden"},
+     [("kept, thread not found.txt", "7"), ("notice", "7")]),
+])
+def test_cron_recreates_a_deleted_topic_although_an_attachment_was_skipped(
+        workspace, monkeypatch, names, refused, expected):
+    """A media-only job aimed at a named Telegram DM topic that was deleted: the files that can be
+    sent and one notice reach the recreated topic, once each."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from cron.scheduler import _deliver_result
+    report = Path(_approved())
+    for name in names:
+        report.with_name(name).write_text(name)
+        report.with_name(name).chmod(0o600 if name.startswith("kept") else 0)
+    monkeypatch.setattr("gateway.warning_notifications.warning_notifications_enabled", lambda *_a, **_kw: True)
+    calls = []
+
+    class Topics(_Adapter):
+        async def ensure_dm_topic(self, chat_id, name, force_create=False):
+            if force_create:
+                calls.append("recreate")
+            return "8" if force_create else "7"
+
+        def _answer(self, what, metadata):
+            calls.append((what, metadata["thread_id"]))
+            error = refused.get(what) if metadata["thread_id"] == "7" else None
+            return SendResult(success=error is None, message_id="m", error=error)
+
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
+            return self._answer("notice", metadata)
+
+        async def send_document(self, chat_id, file_path, metadata=None, **_kw):
+            return self._answer(Path(file_path).read_text(), metadata)
+
+    config = SimpleNamespace(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)},
+                             get_home_channel=lambda _p: None)
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda *_a, **_kw: config)
+    monkeypatch.setattr(BasePlatformAdapter, "extract_media", staticmethod(
+        lambda _content: ([(str(report.with_name(name)), False) for name in names], "")))
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        error = _deliver_result({"id": "job", "name": "job", "deliver": "telegram:722341991:Reports"},
+                                "MEDIA:x", adapters={Platform.TELEGRAM: Topics()}, loop=loop)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+    assert calls == expected
+    assert error.count("changed after validation") == 1
+    assert ("kept" in error) == ("Forbidden" in error)
 
 
 def test_cron_live_adapter_uploads_the_approved_file(workspace):

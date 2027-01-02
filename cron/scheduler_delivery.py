@@ -1478,17 +1478,16 @@ def _live_send_media(
                 routed_media_metadata["user_id"] = logical_home.user_id
             if logical_home.scope_id:
                 routed_media_metadata["scope_id"] = logical_home.scope_id
-    _media_errors = _send_media_via_adapter(
-        t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
-        platform=t.platform, force_document=t.force_document,
-    )
-    if (topic_name and len(media_files) == sum("thread not found" in e.lower() for e in _media_errors)
-            and _resolve_named_dm_topic(t, topic_name, routed_media_metadata, delivery_errors,
-                                        len(media_files), refresh=True)):
-        # The named topic vanished (a media-only job never runs the router's text refresh): recreate once.
-        _media_errors = _send_media_via_adapter(
-            t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
-            platform=t.platform, force_document=t.force_document)
+    _media_errors = send_media_batch(
+        media_files,
+        lambda files, batch: _send_media_via_adapter(
+            t.runtime_adapter, t.chat_id, files, routed_media_metadata or None, t.loop, t.job,
+            platform=t.platform, force_document=t.force_document, batch=batch),
+        lambda: _notify_skipped_media(
+            t.runtime_adapter, t.chat_id, routed_media_metadata or None, t.loop, t.job.get("id", "?")),
+        # A media-only job never runs the router's text refresh of a vanished named topic.
+        lambda waiting: bool(topic_name) and _resolve_named_dm_topic(
+            t, topic_name, routed_media_metadata, delivery_errors, waiting, refresh=True))
     if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
         unverified_targets.append(t.where)
     # Surface per-file failures into run status: text delivered but attachment lost is not ok.
@@ -1990,7 +1989,7 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
+from cron.scheduler_delivery_media import _notify_skipped_media, _send_media_via_adapter, send_media_batch
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (

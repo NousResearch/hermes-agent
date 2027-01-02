@@ -164,7 +164,9 @@ async def _hand_over_turn_marker(authority, admission_id, event):
 def _hand_back_delivery_choice(event, adopter):
     """The turn decided how its reply goes out on the restored copy it ran (a Grok Voice hand-off
     the voice model already spoke: ``run_turn_persistence``); the waiting adapter sends from its
-    own event, so that choice moves to it, or the answer posts to the text channel as well."""
+    own event, so that choice moves to it, or the answer posts to the text channel as well. So does
+    the author the reply answers, when a queued message made it another than the event's own."""
+    adopter._reply_author = event._reply_author or adopter._reply_author
     if event.voice_reply_consumed:
         adopter.voice_reply_consumed = True
         adopter.voice_text_mirror = event.voice_text_mirror

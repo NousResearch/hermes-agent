@@ -261,6 +261,8 @@ class MessageEvent:
     # (``base_delivery_ledger.reply_is_private``); None asks the adapter. An init field, so a copy
     # (``dataclasses.replace``) keeps it.
     _reply_private: Optional[bool] = field(default=None, kw_only=True, repr=False, compare=False)
+    # The source whose message a chain-opening event's reply answers (``bot_peer_notices.reply_author``).
+    _reply_author: Optional[SessionSource] = field(default=None, kw_only=True, repr=False, compare=False)
     # Restart recovery skips this turn (``GatewayBusySessionMixin._rotate_durable_active_turn``).
     _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)

@@ -252,7 +252,7 @@ class TestLiveDeliveryIsAFinalNotification:
         sent = []
 
         def fake_send_media(adapter, chat_id, media_files, metadata, loop, job, platform=None,
-                            force_document=False):
+                            force_document=False, batch=None):
             sent.append({"media": list(media_files), "metadata": metadata})
             return []
 
@@ -293,7 +293,7 @@ class TestNotifyIsConfigurable:
         sent = []
 
         def fake_send_media(adapter, chat_id, media_files, metadata, loop, job, platform=None,
-                            force_document=False):
+                            force_document=False, batch=None):
             sent.append(metadata)
             return []
 

@@ -205,7 +205,7 @@ def _emergency(worktree_gc, repo_root: Optional[str], args) -> int:
 
 
 def _land(_worktree_gc, _repo_root: str, args) -> int:
-    from hermes_cli.worktree_land_cmd import cmd_land
+    from hermes_cli.worktree.land_cmd import cmd_land
     return cmd_land(args)
 
 

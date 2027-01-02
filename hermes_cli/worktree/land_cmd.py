@@ -1,6 +1,6 @@
 """``hermes worktree land``: which branches to land, and the report for a person or as JSON.
 
-Design and mechanism: ``hermes_cli/worktree_land.py``.
+Design and mechanism: ``hermes_cli/worktree/land.py``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from dataclasses import asdict
 from typing import Any
 
 from agent.i18n import t
-from hermes_cli.worktree_land import Candidate, LandError, Lane, LeftOut, Report, land
+from hermes_cli.worktree.land import Candidate, LandError, Lane, LeftOut, Report, land
 
 _SHOWN_LINES = 15
 

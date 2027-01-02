@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 from hermes_constants import get_hermes_home, profile_tombstone_path
+from persistence import CorruptStoreError
 from persistence.authority.subagents import SubagentState, SubagentWrite
 from persistence.sqlite import SQLiteBackend
 from tests.contracts._scopes import profile_scope
@@ -14,6 +17,24 @@ from tests.persistence_sqlite.conftest import store_for
 
 def _columns(conn: sqlite3.Connection) -> list[tuple]:
     return [tuple(row) for row in conn.execute("PRAGMA table_info('resumable_subagents')")]
+
+
+@pytest.mark.parametrize("read", ["get", "inflight", "pinned"])
+def test_malformed_subagent_record_raises_corrupt_store(backend, scope_a, read):
+    coord = backend.open(scope_a).coordination
+    record = SubagentWrite(state=SubagentState.RUNNING, pinned=True, stop_cause=None, owner_pid=1,
+                           owner_started_at=1, document={"goal": "g"}, expires_at=None)
+    assert coord.put_subagent(subagent_id="sa", write=record, expected=None)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.execute("UPDATE resumable_subagents SET record_json=? WHERE subagent_id='sa'", ("{bad",))
+
+    with pytest.raises(CorruptStoreError):
+        if read == "get":
+            coord.get_subagent(subagent_id="sa")
+        elif read == "inflight":
+            coord.list_inflight_subagents()
+        else:
+            coord.list_pinned_subagents(max_resumable=5)
 
 
 def test_a_removed_profiles_records_are_never_created_again():

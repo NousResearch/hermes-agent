@@ -85,6 +85,7 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      # the route's user.
                      child_identity=ChildIdentity(sender_id=record.get("sender_id", route["user_id"]) or ""))
     parent._end_session_on_close = False
+    parent._borrows_session = True
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
 

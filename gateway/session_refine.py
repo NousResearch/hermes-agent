@@ -95,6 +95,7 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
             agent = holder[0] = _side_agent(authority, policy, live, task_id, session_id=target,
                                             skip_memory=True)
             agent._end_session_on_close = False
+            agent._borrows_session = True
             agent.background_review_callback = publish
             agent._print_fn = lambda *_a, **_k: None
             try:

@@ -1089,7 +1089,9 @@ class GatewaySessionCommandsMixin:
         tmp_agent.platform = _GATEWAY_HYGIENE_PLATFORM
         refresh_auto_cache_ttl(tmp_agent)
         tmp_agent._print_fn = lambda *a, **kw: None
-        # close() must not end the rotated session the gateway entry now points at.
+        # close() must not end the rotated session the gateway entry now points at. It does end the context
+        # engine's (no ``_borrows_session``): the compaction evicts the live agent, so with no further turn
+        # nothing else would ever tell the engine.
         tmp_agent._end_session_on_close = False
         return tmp_agent
 

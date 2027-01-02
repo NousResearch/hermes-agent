@@ -18,6 +18,8 @@ import itertools
 import os
 import re
 
+from approval.detection.parser_budget import _scan_shell
+
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
     "sudo", "doas", "env", "exec", "nohup", "setsid", "time",
@@ -167,16 +169,33 @@ def _program_after_double_dash(command: str, base: str, pos: int, positionals: i
     cmd`'s lock file)."""
     if base == "timeout":
         _, end, word = read_word(command, pos)
-        return end if _WRAPPER_DURATION_RE.fullmatch(word) else pos
+        return end if _operand_fits(word, _WRAPPER_DURATION_RE) else pos
     for _ in range(positionals):
         pos = read_word(command, _skip_redirects(command, pos))[1]
     return pos
 
 
-def _is_leading_positional(base: str, word: str, remaining: int) -> bool:
+def _is_leading_positional(base: str, word: str, remaining: int, read: int) -> bool:
     """Whether *word* is a positional the wrapper reads before its program: timeout's duration,
-    flock's lock file (*remaining* counts those still unread)."""
-    return remaining > 0 or (base == "timeout" and bool(_WRAPPER_DURATION_RE.fullmatch(word)))
+    flock's lock file (*remaining* counts those still unread, *read* those already read). Only the
+    first may be a value an expansion computes: in `timeout 30 "$GREP" reboot f`, `$GREP` runs."""
+    if remaining > 0:
+        return True
+    return base == "timeout" and (_operand_fits(word, _WRAPPER_DURATION_RE) if not read
+                                  else bool(_WRAPPER_DURATION_RE.fullmatch(word)))
+
+
+def _operand_fits(word: str, pattern: re.Pattern[str]) -> bool:
+    """Whether the shell can hand the wrapper a *pattern* value for *word*: its quoting is gone by
+    then (`"5"`), and a value an expansion computes (`$T`, `${T:-x}`, `$(cat f)`) is unknown here,
+    so it is taken to fit. A single-quoted or escaped `$` is a literal."""
+    literal = []
+    for kind, i, j, quote in _scan_shell(word, subst="uq", brace=True):
+        if kind == "subst" or (kind == "char" and quote != "'" and word[i] == "$"):
+            return True
+        if kind != "quote":
+            literal.append(word[j - 1])  # the char itself, or the one an escape protects
+    return bool(pattern.fullmatch("".join(literal)))
 
 
 def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = None) -> int:
@@ -213,11 +232,12 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
         seen_prefix, pos = True, we
         if wrappers is not None:
             wrappers.append(ws)
-        positionals = _WRAPPER_LEADING_POSITIONALS.get(base, 0)
+        positionals, read = _WRAPPER_LEADING_POSITIONALS.get(base, 0), 0
         while True:  # this wrapper's options / assignments / leading positional
             pos = _skip_redirects(command, pos)
-            ows, owe, oword = _read_shell_word(command, pos)
-            oword = _long_option(base, oword)
+            ows, owe, raw = _read_shell_word(command, pos)
+            # Read the word as the wrapper gets it: `nice "-n" 5 reboot` passes `-n`.
+            oword = _long_option(base, _deobfuscate_shell_word_for_detection(raw))
             if ows == owe or oword == "--":
                 pos = _program_after_double_dash(command, base, owe, positionals, _read_shell_word) if ows != owe else owe
                 break
@@ -239,15 +259,15 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
                 if vws == vwe:
                     pos = owe
                     continue
-                if kind == "num" and not _WRAPPER_NUMBER_RE.fullmatch(value):
+                if kind == "num" and not _operand_fits(value, _WRAPPER_NUMBER_RE):
                     return start  # invalid operand: the wrapper errors here
                 pos = vwe
                 continue
             if base == "env" and _ENV_ASSIGNMENT_RE.fullmatch(oword):
                 pos = owe
                 continue
-            if _is_leading_positional(base, oword, positionals):
-                positionals, pos = max(positionals - 1, 0), owe
+            if _is_leading_positional(base, raw, positionals, read):
+                positionals, pos, read = max(positionals - 1, 0), owe, read + 1
                 continue
             break
 

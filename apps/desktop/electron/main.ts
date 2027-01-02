@@ -199,7 +199,7 @@ import {
   tokenPreview
 } from './connection-config'
 import { applyConnectionConfigAtomically } from './connection-config-apply'
-import { readConnectionConfigFile, writeConnectionConfigFile } from './connection-config-file'
+import { createConnectionConfigStore } from './connection-config-file'
 import type { sanitizeConnectionProfiles } from './connection-profiles'
 import {
   adoptSshOwnerToken,
@@ -603,12 +603,11 @@ import {
 import { createRemoteOwnerCache } from './remote-owner-cache'
 import { remoteSessionCookies } from './remote-session-cookies'
 import {
-  applyRemoteRequestHeaders,
   attachRemoteRequestHeaderListener,
   collectRemoteHeaderSources,
+  createBrowserHeaderLookup,
   createRegistryGatewayWsUrlHandler,
   createRemoteWsHeaderStore,
-  type InjectedHeadersByRequest,
   oauthLoginLoadUrlOptions, refuseAutomaticDialWhileAsleep,
   resolveRemoteRequestHeaders
 } from './remote-ws-headers'
@@ -1966,8 +1965,7 @@ let bootstrapRepairRequested = false
 let bootstrapRepairAttempt = 0
 const MAX_BOOTSTRAP_REPAIR_SOFT_ATTEMPTS = 3
 type DesktopConnectionConfigCache = { mode: string; remote: any; profiles: ReturnType<typeof sanitizeConnectionProfiles>; ssh?: any }
-let connectionConfigCache: DesktopConnectionConfigCache | null = null
-let connectionConfigCacheMtime: number | null = null
+const connectionConfigStore = createConnectionConfigStore(DESKTOP_CONNECTION_CONFIG_PATH)
 
 const gatewayConnectionsStore = createDesktopGatewayConnectionsStore({
   root: uiPreferencesRoot(HERMES_HOME),
@@ -7368,10 +7366,7 @@ let remoteHeaderSourcesCache: any = null
 let remoteHeaderSourcesConfigKey: any = null
 let remoteHeaderSourcesRegistryKey: any = null
 
-function remoteHeaderSources() {
-  const config = readDesktopConnectionConfig()
-  const registry = readDesktopConnectionsRegistry()
-
+function remoteHeaderSources(config, registry) {
   if (
     remoteHeaderSourcesCache &&
     remoteHeaderSourcesConfigKey === config &&
@@ -7399,12 +7394,22 @@ function remoteHeaderSources() {
   return sources
 }
 
-function headersForRemoteRequest(requestUrl) {
+function headersForRemoteRequest(
+  requestUrl,
+  config = readDesktopConnectionConfig(),
+  registry = readDesktopConnectionsRegistry()
+) {
   return resolveRemoteRequestHeaders(requestUrl, {
     exactHeaders: remoteWsHeaderStore.headersFor(requestUrl),
-    sources: remoteHeaderSources()
+    sources: remoteHeaderSources(config, registry)
   })
 }
+
+const browserHeaderLookup = createBrowserHeaderLookup(
+  connectionConfigStore,
+  gatewayConnectionsStore,
+  headersForRemoteRequest
+)
 
 function installRemoteHeaderRulesOnSession(sess) {
   if (!sess || remoteHeaderSessions.has(sess)) {
@@ -7413,72 +7418,21 @@ function installRemoteHeaderRulesOnSession(sess) {
 
   remoteHeaderSessions.add(sess)
 
-  if (sess === session.defaultSession) {
-    // Native one-use gateway dials (renderer WebSocket) drop Origin and ride
-    // the minted ticket; every other request keeps the remote-header path,
-    // including its per-request redirect-hop strip (same bookkeeping as
-    // attachRemoteRequestHeaderListener).
-    const injectedByRequest: InjectedHeadersByRequest = new Map()
-
-    sess.webRequest.onBeforeSendHeaders((details, callback) => {
-      const nativeHeaders = localGatewayDials.headers(details)
-
-      if (nativeHeaders) {
-        callback({ requestHeaders: nativeHeaders })
-
-        return
-      }
-
-      applyRemoteRequestHeaders(details, callback, headersForRemoteRequest, injectedByRequest)
-    })
-
-    const forgetInjected = (details: { id?: number }) => {
-      if (details?.id !== undefined) {
-        injectedByRequest.delete(details.id)
-      }
-    }
-
-    sess.webRequest.onCompleted(forgetInjected)
-    sess.webRequest.onErrorOccurred(forgetInjected)
-
-    return
-  }
-
-  attachRemoteRequestHeaderListener(sess, headersForRemoteRequest)
+  // Only the default session may consume a native one-use gateway dial.
+  const nativeDial = sess === session.defaultSession ? localGatewayDials.headers : undefined
+  attachRemoteRequestHeaderListener(sess, browserHeaderLookup, nativeDial)
 }
 
 function installRemoteHeaderRules() {
   installRemoteHeaderRulesOnSession(session.defaultSession)
 }
 
-function readDesktopConnectionConfig() {
-  // Check if file changed on disk since last read (e.g. modified by another
-  // process or an external tool).  Our own writes update the cache inline
-  // via writeDesktopConnectionConfig, but external changes would be missed.
-  let mtime: number | null = null
-
-  try {
-    mtime = fs.statSync(DESKTOP_CONNECTION_CONFIG_PATH).mtimeMs
-  } catch {
-    mtime = null
-  }
-
-  if (connectionConfigCache && connectionConfigCacheMtime === mtime) {
-    return connectionConfigCache
-  }
-
-  const config = readConnectionConfigFile(DESKTOP_CONNECTION_CONFIG_PATH)
-
-  connectionConfigCache = config
-  connectionConfigCacheMtime = mtime
-
-  return config
+function readDesktopConnectionConfig(): DesktopConnectionConfigCache {
+  return connectionConfigStore.read()
 }
 
 function writeDesktopConnectionConfig(config) {
-  writeConnectionConfigFile(DESKTOP_CONNECTION_CONFIG_PATH, config)
-  connectionConfigCache = config
-  connectionConfigCacheMtime = fs.statSync(DESKTOP_CONNECTION_CONFIG_PATH).mtimeMs
+  connectionConfigStore.write(config)
 }
 
 // ── v2 connection registry (multi-source) ──────────────────────────────────

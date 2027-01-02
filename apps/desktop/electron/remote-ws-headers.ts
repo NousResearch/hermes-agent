@@ -1,4 +1,5 @@
 import { remoteRequestMatchesBaseUrl } from './connection-config'
+import { createConnectionFileObserver } from './connection-file-observer'
 import { registryGatewayWsUrl } from './plugin-profile-routes'
 
 export interface RegistryGatewayWsConnection {
@@ -24,7 +25,13 @@ interface RemoteRequestDetails {
   requestHeaders?: Record<string, string>
 }
 
-type RemoteRequestCallback = (result: { requestHeaders?: Record<string, string> }) => void
+interface BrowserRequestDetails extends RemoteRequestDetails {
+  resourceType: string
+  webContentsId?: number
+}
+
+type RemoteRequestCallback = (result: { cancel?: boolean; requestHeaders?: Record<string, string> }) => void
+type HeaderLookup = (url: string) => Record<string, string> | Promise<Record<string, string>>
 
 export interface RemoteHeaderSource {
   headers?: Record<string, string>
@@ -34,7 +41,7 @@ export interface RemoteHeaderSource {
 
 interface SessionLike {
   webRequest?: {
-    onBeforeSendHeaders?: (listener: (details: RemoteRequestDetails, callback: RemoteRequestCallback) => void) => void
+    onBeforeSendHeaders?: (listener: (details: BrowserRequestDetails, callback: RemoteRequestCallback) => void) => void
     onCompleted?: (listener: (details: { id?: number }) => void) => void
     onErrorOccurred?: (listener: (details: { id?: number }) => void) => void
   }
@@ -112,9 +119,75 @@ export function oauthLoginLoadUrlOptions(headers: Record<string, string> = {}): 
   return extraHeaders ? { extraHeaders } : {}
 }
 
+interface HeaderFile<T> {
+  file: string
+  readObserved: (stamp: string | null) => T
+}
+
+function sharingError(error: unknown): boolean {
+  const source = error as NodeJS.ErrnoException
+  const code = source?.code ?? (source?.cause as NodeJS.ErrnoException | undefined)?.code
+
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
+}
+
+export function createBrowserHeaderLookup<C, R>(
+  config: HeaderFile<C> & { localFallback: () => C },
+  registry: HeaderFile<R>,
+  resolve: (url: string, config: C, registry: R) => Record<string, string>
+) {
+  const observe = createConnectionFileObserver(config.file, registry.file)
+
+  async function snapshot(retried: boolean): Promise<[C, R]> {
+    // An external writer can replace either file while the other stat waits.
+    // Two matching samples bracket a common snapshot. On churn reload both
+    // strictly once, rather than applying a mixed pair or retrying indefinitely.
+    const [configBefore, registryBefore] = await observe()
+    const [configAfter, registryAfter] = await observe()
+    const stable = configBefore === configAfter && registryBefore === registryAfter
+
+    let current: C
+    try {
+      if (typeof configBefore !== 'string') {
+        throw configBefore
+      }
+      if (typeof configAfter !== 'string') {
+        throw configAfter
+      }
+      current = config.readObserved(stable ? configAfter : null)
+    } catch (error) {
+      // The optional local config can fall back to empty credentials. The
+      // registry remains authoritative for remote routes and must be readable.
+      if (!retried && sharingError(error)) {
+        throw error
+      }
+      current = config.localFallback()
+    }
+
+    return [current, registry.readObserved(stable ? registryAfter : null)]
+  }
+
+  return async (url: string) => {
+    const [current, saved] = await snapshot(false).catch(async error => {
+      if (!sharingError(error)) {
+        throw error
+      }
+
+      // A file replacement can briefly deny access. Retry the complete
+      // snapshot once, never the request itself or an unchecked old token.
+      await new Promise<void>(resume => setTimeout(resume, 25))
+
+      return snapshot(true)
+    })
+
+    return resolve(url, current, saved)
+  }
+}
+
 export function attachRemoteRequestHeaderListener(
   sessionLike: SessionLike,
-  headersForRequest: (requestUrl: string) => Record<string, string>
+  headersForRequest: HeaderLookup,
+  nativeDial?: (details: BrowserRequestDetails) => Record<string, string> | null
 ) {
   // Chromium carries app-set headers across redirects, so a configured secret
   // injected into one hop rides along to the next. Track the header names we
@@ -122,16 +195,24 @@ export function attachRemoteRequestHeaderListener(
   // stripped, while an unrelated request carrying the same name (even the
   // same value) is left alone.
   const injectedByRequest: InjectedHeadersByRequest = new Map()
-
-  sessionLike?.webRequest?.onBeforeSendHeaders?.((details, callback) => {
-    applyRemoteRequestHeaders(details, callback, headersForRequest, injectedByRequest)
-  })
-
   const forget = (details: { id?: number }) => {
     if (details?.id !== undefined) {
       injectedByRequest.delete(details.id)
     }
   }
+
+  sessionLike?.webRequest?.onBeforeSendHeaders?.((details, callback) => {
+    const nativeHeaders = details.resourceType === 'webSocket' && nativeDial?.(details)
+
+    if (nativeHeaders) {
+      forget(details)
+      callback({ requestHeaders: nativeHeaders })
+
+      return
+    }
+
+    applyRemoteRequestHeaders(details, callback, headersForRequest, injectedByRequest)
+  })
 
   sessionLike?.webRequest?.onCompleted?.(forget)
   sessionLike?.webRequest?.onErrorOccurred?.(forget)
@@ -141,7 +222,13 @@ export function createRemoteWsHeaderStore(limit = 100) {
   const headersByUrl = new Map<string, Record<string, string>>()
 
   const remember = (wsUrl: string, headers: Record<string, string> = {}) => {
-    if (!wsUrl || Object.keys(headers).length === 0) {
+    if (!wsUrl) {
+      return
+    }
+    if (Object.keys(headers).length === 0) {
+      // A token-based redial can reuse the exact URL after removing its headers.
+      headersByUrl.delete(String(wsUrl))
+
       return
     }
 
@@ -181,14 +268,70 @@ export type InjectedHeadersByRequest = Map<number, Set<string>>
 export function applyRemoteRequestHeaders(
   details: RemoteRequestDetails,
   callback: RemoteRequestCallback,
-  headersForRequest: (requestUrl: string) => Record<string, string>,
+  headersForRequest: HeaderLookup,
   injectedByRequest: InjectedHeadersByRequest
 ) {
-  const headers = headersForRequest(details.url)
+  const { id } = details
+  let headers: ReturnType<HeaderLookup>
+
+  try {
+    // Local assets need no credentials, but a redirect still needs its strip.
+    headers = /^(?:https?|wss?):/i.test(details.url) ? headersForRequest(details.url) : {}
+  } catch {
+    if (id !== undefined) {
+      injectedByRequest.delete(id)
+    }
+    callback({ cancel: true })
+
+    return
+  }
+
+  if (!(headers instanceof Promise)) {
+    finishRequestHeaders(details, callback, headers, injectedByRequest)
+
+    return
+  }
+
+  // The copy retains the previous hop's names and identifies this lookup.
+  // Completion, cancellation or reuse of the id invalidates that identity.
+  const pending = new Set(id === undefined ? undefined : injectedByRequest.get(id))
+
+  if (id !== undefined) {
+    injectedByRequest.set(id, pending)
+  }
+
+  void headers.then(
+    resolved => {
+      if (id !== undefined && injectedByRequest.get(id) !== pending) {
+        callback({ cancel: true })
+
+        return
+      }
+
+      finishRequestHeaders(details, callback, resolved, injectedByRequest)
+    },
+    () => {
+      if (id !== undefined && injectedByRequest.get(id) === pending) {
+        injectedByRequest.delete(id)
+      }
+      callback({ cancel: true })
+    }
+  )
+}
+
+function finishRequestHeaders(
+  details: RemoteRequestDetails,
+  callback: RemoteRequestCallback,
+  headers: Record<string, string>,
+  injectedByRequest: InjectedHeadersByRequest
+) {
   const headerEntries = Object.entries(headers)
   const tracked = details.id === undefined ? undefined : injectedByRequest.get(details.id)
 
-  if (headerEntries.length === 0 && !tracked) {
+  if (headerEntries.length === 0 && !tracked?.size) {
+    if (details.id !== undefined) {
+      injectedByRequest.delete(details.id)
+    }
     callback({})
 
     return

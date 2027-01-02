@@ -44,6 +44,7 @@ import path from 'node:path'
 
 import { cloudMachineLink, type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
 import { normalizeRemoteBaseUrl } from './connection-config'
+import { connectionFileStamp } from './connection-config-file'
 import {
   connectionIdForLabel,
   type ConnectionRegistry,
@@ -139,6 +140,15 @@ interface DocRead<T> {
   doc: null | T
 }
 
+class StoreReadError extends Error {
+  constructor(
+    readonly file: string,
+    cause: unknown
+  ) {
+    super(`gateway connections store is unreadable: ${(cause as Error).message}`, { cause })
+  }
+}
+
 // A file another writer replaced arrives with a new DACL; re-tighten when its
 // mtime moves instead of spawning icacls on every 1.5 s watch poll. POSIX chmod
 // moves ctime, not mtime, so this also avoids re-checking an unchanged file.
@@ -170,7 +180,7 @@ export function readDoc<T>(file: string): DocRead<T> {
       return { corrupt: false, doc: null }
     }
 
-    throw new Error(`gateway connections store is unreadable: ${(error as Error).message}`)
+    throw new StoreReadError(file, error)
   }
 
   // The upgrade path: a store written before Windows ACLs were tightened (or
@@ -212,11 +222,11 @@ function breakIfStale(lockDir: string): void {
 }
 
 /** The cross-process lock shared with the Python writer (ui_preferences contract). */
-export function withStoreLockSync<T>(file: string, run: (stillOurs: () => boolean) => T): T {
+export function withStoreLockSync<T>(file: string, run: (stillOurs: () => boolean) => T, waitMs = LOCK_WAIT_MS): T {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const lockDir = `${file}.lock`
   const token = `${process.pid}-${randomBytes(8).toString('hex')}`
-  const deadline = Date.now() + LOCK_WAIT_MS
+  const deadline = Date.now() + waitMs
 
   for (;;) {
     try {
@@ -230,7 +240,7 @@ export function withStoreLockSync<T>(file: string, run: (stillOurs: () => boolea
 
       breakIfStale(lockDir)
 
-      if (Date.now() > deadline) {
+      if (!waitMs || Date.now() > deadline) {
         throw new Error('gateway connections store is busy')
       }
 
@@ -247,6 +257,12 @@ export function withStoreLockSync<T>(file: string, run: (stillOurs: () => boolea
       fs.rmSync(lockDir, { force: true, recursive: true })
     }
   }
+}
+
+// A header lookup can retry maintenance on the next read. Never put
+// Chromium's request path to sleep behind another process's lock.
+function tryStoreLockSync<T>(file: string, run: (stillOurs: () => boolean) => T): T {
+  return withStoreLockSync(file, run, 0)
 }
 
 export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOurs: () => boolean): void {
@@ -779,6 +795,8 @@ export interface GatewayConnectionsStore {
   file: string
   tokensFile: string
   read(): ConnectionRegistry
+  /** Validate browser credentials, forcing a fresh read if the observation was unstable. */
+  readObserved(stamp: string | null): ConnectionRegistry
   /** `read`, but a store that cannot be read throws instead of answering a local-only list. */
   readStrict(): ConnectionRegistry
   /** The locked snapshots on either side of this write, including any rebase. */
@@ -811,19 +829,19 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
   const stampOf = () => {
     try {
-      const stat = fs.statSync(file)
-
-      return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+      return connectionFileStamp(fs.statSync(file))
     } catch {
       return 'missing'
     }
   }
 
-  const remember = (registry: ConnectionRegistry, revision: number) => {
+  // Writers and imports hold the lock. Unlocked readers must use their
+  // pre-read stamp so a concurrent replace cannot label old bytes as new.
+  const remember = (registry: ConnectionRegistry, revision: number, stamp: string | null = stampOf()) => {
     announced = announced || registry
     cache = registry
     cacheRevision = revision
-    cacheStamp = stampOf()
+    cacheStamp = stamp
 
     return registry
   }
@@ -863,12 +881,12 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     return remember(plain, revision)
   }
 
-  const importUserData = () => {
+  const importUserData = (lock: typeof tryStoreLockSync) => {
     // Keychain reads (a macOS prompt can take seconds) happen before the lock is taken.
     const legacy = plainSecrets(deps.legacyRegistry(), deps.decrypt).registry
     const legacyTokens = decryptLegacyTokens(deps.userData, deps.decrypt)
 
-    return withStoreLockSync(file, stillOurs => {
+    return lock(file, stillOurs => {
       const { corrupt, doc } = readDoc<StoreDoc>(file)
 
       if (doc?.importedFrom?.[userDataKey]) {
@@ -879,7 +897,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       const merged = current ? mergeRegistries(current, legacy) : normalizeRegistry(legacy)
       const quarantinedOverflow = current ? quarantineOverflow(current, legacy) : []
 
-      const tokens = withStoreLockSync(tokensFile, tokensOurs => {
+      const tokens = lock(tokensFile, tokensOurs => {
         const read = readDoc<TokensDoc>(tokensFile)
         const next = emptyTokens(read.doc)
 
@@ -904,47 +922,63 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     })
   }
 
-  // Whether the last fresh read parsed a real list (a missing, corrupt or malformed file is rebuilt).
-  let freshFromDisk = false
   // The last list read from a real one: a rebuilt list in between must not hide a detach.
   let verified: ConnectionRegistry | null = null
 
-  const readFresh = (): ConnectionRegistry => {
-    const { doc } = readDoc<StoreDoc>(file)
-    freshFromDisk = Array.isArray(doc?.connections)
+  function read(): ConnectionRegistry {
+    const stamp = stampOf()
 
-    if (!doc?.importedFrom?.[userDataKey]) {
-      return importUserData()
-    }
-
-    return remember(normalizeRegistry(doc), revisionOf(doc))
+    return cache && cacheStamp === stamp ? cache : refresh('normal', stamp)
   }
 
-  function read(): ConnectionRegistry {
-    if (cache && cacheStamp === stampOf()) {
-      return cache
-    }
+  function readStrict(): ConnectionRegistry {
+    const stamp = stampOf()
+
+    return cache && cacheStamp === stamp ? cache : refresh('strict', stamp)
+  }
+
+  function refresh(mode: 'browser' | 'normal' | 'strict', stamp: string | null): ConnectionRegistry {
+    let doc: StoreDoc | null = null
+    let after: ConnectionRegistry
 
     try {
-      const after = readFresh()
-
-      // A rebuilt list is not a detach: compare real lists only, across any rebuild between them.
-      if (freshFromDisk) {
-        if (verified && verified !== after) {
-          dropTokens([], verified, after)
-        }
-
-        verified = after
+      doc = readDoc<StoreDoc>(file).doc
+      after = doc?.importedFrom?.[userDataKey]
+        ? remember(normalizeRegistry(doc), revisionOf(doc), stamp)
+        : importUserData(mode === 'browser' ? tryStoreLockSync : withStoreLockSync)
+    } catch (error) {
+      cacheStamp = null
+      // This includes the second registry read taken under the import lock.
+      // A failed migration or a busy lock is not a failed route validation.
+      const unreadable = error instanceof StoreReadError && error.file === file
+      if (mode === 'strict' || (mode === 'browser' && unreadable)) {
+        throw error
       }
 
-      return after
-    } catch (error) {
-      deps.log?.(`[connections] ${(error as Error).message}; keeping the last known list`)
-      // Read again next time, so a sign-out cleanup that failed here is retried.
-      cacheStamp = null
+      deps.log?.(`[connections] ${unreadable ? 'read failed' : 'import deferred'}: ${(error as Error).message}`)
 
-      return cache || normalizeRegistry(null)
+      return Array.isArray(doc?.connections) ? normalizeRegistry(doc) : cache || normalizeRegistry(null)
     }
+
+    // A first import establishes the baseline. A rebuild must never replace
+    // an existing one until we have a real list to compare against.
+    if (!verified || Array.isArray(doc?.connections)) {
+      try {
+        if (verified && verified !== after) {
+          // Strict reads also fill the cache. They must retry deferred cleanup
+          // before the next browser lookup can trust the stamp again.
+          dropTokens([], verified, after, mode === 'normal' ? withStoreLockSync : tryStoreLockSync)
+        }
+        verified = after
+      } catch (error) {
+        // Keep the previous verified list for the retry, but use the new
+        // routes immediately, even while another writer holds the token lock.
+        cacheStamp = null
+        deps.log?.(`[connections] sign-out cleanup deferred: ${(error as Error).message}`)
+      }
+    }
+
+    return after
   }
 
   function write(
@@ -970,16 +1004,31 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
         announced = rebaseRegistry(disk, stored, known)
       }
 
-      // Cleanup can throw after the registry replacement already landed.
-      onCommitted?.()
-      dropTokens(signedInIdsGone(disk, stored), disk, stored)
+      // Only this edit's changes are cleaned here. If another writer's
+      // detach still needs cleanup, a successful rename must not hide it.
+      try {
+        onCommitted?.()
+        dropTokens(signedInIdsGone(disk, stored), disk, stored)
+        if (!verified || sameJson(verified, disk)) {
+          verified = stored
+        }
 
-      return { before: disk, after: stored }
+        return { before: disk, after: stored }
+      } finally {
+        if (verified !== stored) {
+          cacheStamp = null
+        }
+      }
     })
   }
 
   /** Forget the sign-ins kept under `ids` (store lock, then tokens lock: the import's order). */
-  function dropTokens(ids: string[], before: ConnectionRegistry, after: ConnectionRegistry): void {
+  function dropTokens(
+    ids: string[],
+    before: ConnectionRegistry,
+    after: ConnectionRegistry,
+    lock: typeof tryStoreLockSync = withStoreLockSync
+  ): void {
     const now = new Map(after.connections.map(c => [c.id, c]))
     // Only a row still listed with another link is a detach; an absent row may be a rebuild's gap.
     const detached = before.connections.filter(c =>
@@ -990,7 +1039,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       return
     }
 
-    withStoreLockSync(tokensFile, stillOurs => {
+    lock(tokensFile, stillOurs => {
       const { corrupt, doc: raw } = readDoc<TokensDoc>(tokensFile)
       const doc = emptyTokens(raw)
 
@@ -1210,7 +1259,8 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     file,
     tokensFile,
     read,
-    readStrict: () => (cache && cacheStamp === stampOf() ? cache : readFresh()),
+    readObserved: stamp => (stamp !== null && cache && cacheStamp === stamp ? cache : refresh('browser', stamp)),
+    readStrict,
     write,
     invalidate: () => {
       cache = null

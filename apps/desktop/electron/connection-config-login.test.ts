@@ -91,8 +91,10 @@ beforeAll(async () => {
     join(home, 'connection.json'),
     JSON.stringify({ mode: 'remote', remote: { url: remoteUrl, authMode: 'oauth' } })
   )
+  // Loading the real Electron entry point can take longer than Vitest's 10 s hook
+  // on a cold Windows runner. Give it the same budget as the Electron tests.
   await import('./main')
-})
+}, 30_000)
 afterAll(() => {
   vi.unstubAllEnvs()
   rmSync(home, { recursive: true, force: true })

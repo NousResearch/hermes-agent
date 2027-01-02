@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { Worker } from 'node:worker_threads'
 
 import { afterEach, test, vi } from 'vitest'
 
@@ -40,6 +41,7 @@ vi.mock('node:child_process', async importActual => {
 })
 
 import { applyConnectionConfigAtomically } from './connection-config-apply'
+import { createConnectionConfigStore } from './connection-config-file'
 import {
   mergeConnectionInput,
   normalizeConnectionInput,
@@ -60,6 +62,7 @@ import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } fro
 import { mintGatewayWsTicketWithRetries } from './oauth-rest-request'
 import { parseAgentTokenResponse } from './portal-oauth'
 import { RemoteLogins } from './remote-logins'
+import { createBrowserHeaderLookup } from './remote-ws-headers'
 
 // Desktop (this module) and the Webapp's Python server (hermes_cli/gateway_connections.py)
 // keep ONE saved-gateways list. Existing Desktop users must keep everything on the move.
@@ -118,6 +121,402 @@ function storeFor(root: string, userData: string, v1: unknown = {}) {
 
 const readJson = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'))
 const writeJson = (file: string, doc: unknown) => fs.writeFileSync(file, JSON.stringify(doc))
+
+function browserRoutes() {
+  const { root, userData } = scratch()
+  const config = createConnectionConfigStore(path.join(userData, 'connection.json'))
+  const registry = storeFor(root, userData)
+  config.write({ mode: 'local', remote: {}, profiles: {} })
+  registry.read()
+  const lookup = createBrowserHeaderLookup(config, registry, (_url, current, saved) => ({
+    mode: current.mode,
+    route: saved.connections.find(row => row.id === 'work')?.url ?? ''
+  }))
+
+  return { config, registry, lookup }
+}
+
+test('warm browser header checks start together and do not stat either file synchronously', async () => {
+  const { config, registry, lookup } = browserRoutes()
+  const hold = Promise.withResolvers<void>()
+  const original = fs.promises.stat.bind(fs.promises)
+  const stat = vi.spyOn(fs.promises, 'stat').mockImplementationOnce(async file => {
+    await hold.promise
+
+    return original(file)
+  })
+  const sync = vi.spyOn(fs, 'statSync')
+
+  try {
+    const events: string[] = []
+    const pending = lookup('https://gateway.example/login').then(result => {
+      events.push('headers')
+
+      return result
+    })
+    const observedFiles = stat.mock.calls.map(([file]) => file)
+    assert.deepEqual(observedFiles, [config.file, registry.file])
+    await new Promise<void>(resolve => setImmediate(resolve))
+    events.push('tick')
+    hold.resolve()
+    assert.deepEqual(await pending, { mode: 'local', route: '' })
+    assert.deepEqual(events, ['tick', 'headers'])
+    assert.equal(
+      sync.mock.calls.some(([file]) => file === config.file || file === registry.file),
+      false
+    )
+  } finally {
+    hold.resolve()
+    stat.mockRestore()
+    sync.mockRestore()
+  }
+})
+
+test('a settings write and registry invalidation win while a browser header check is pending', async () => {
+  const { config, registry, lookup } = browserRoutes()
+  const observed = fs.statSync(registry.file)
+  const hold = Promise.withResolvers<fs.Stats>()
+  const stat = vi
+    .spyOn(fs.promises, 'stat')
+    .mockResolvedValueOnce(fs.statSync(config.file))
+    .mockReturnValueOnce(hold.promise)
+
+  try {
+    const pending = lookup('https://gateway.example/login')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    config.write({ mode: 'ssh', remote: {}, profiles: {} })
+    const doc = readJson(registry.file)
+    doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url: 'https://work.example' })
+    doc.revision++
+    writeJson(registry.file, doc)
+    registry.invalidate()
+    hold.resolve(observed)
+    assert.deepEqual(await pending, { mode: 'ssh', route: 'https://work.example' })
+  } finally {
+    hold.resolve(observed)
+    stat.mockRestore()
+  }
+})
+
+test.each([0, 1])('an external rewrite wins while route stat %i is delayed', async delayed => {
+  const { config, registry, lookup } = browserRoutes()
+  const before = [fs.statSync(config.file), fs.statSync(registry.file)]
+  const hold = Promise.withResolvers<fs.Stats>()
+  const first = before.map(stat => Promise.resolve(stat))
+  first[delayed] = hold.promise
+  const stat = vi.spyOn(fs.promises, 'stat').mockReturnValueOnce(first[0]).mockReturnValueOnce(first[1])
+
+  try {
+    const pending = lookup('https://gateway.example/login')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    // Neither writer updates this process's cache or fires its file watcher.
+    writeJson(config.file, { mode: 'ssh', remote: {}, profiles: {} })
+    const doc = readJson(registry.file)
+    doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url: 'https://work.example' })
+    doc.revision++
+    writeJson(registry.file, doc)
+    hold.resolve(before[delayed])
+
+    assert.deepEqual(await pending, { mode: 'ssh', route: 'https://work.example' })
+  } finally {
+    hold.resolve(before[delayed])
+    stat.mockRestore()
+  }
+})
+
+test('a request after detach must recheck a shared second observation that started before detach', async () => {
+  const { config, registry } = browserRoutes()
+  const url = 'https://work.example'
+  const doc = readJson(registry.file)
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url })
+  writeJson(registry.file, doc)
+  const lookup = createBrowserHeaderLookup(config, registry, (target, _config, current) => ({
+    route: current.connections.find(row => row.id === 'work' && row.url === target)?.url ?? ''
+  }))
+  assert.deepEqual(await lookup(url), { route: url })
+
+  const ready = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<fs.Stats>()
+  const before = fs.statSync(registry.file)
+  const settings = fs.statSync(config.file)
+  const stat = vi
+    .spyOn(fs.promises, 'stat')
+    .mockResolvedValueOnce(settings)
+    .mockResolvedValueOnce(before)
+    .mockResolvedValueOnce(settings)
+    .mockImplementationOnce(() => {
+      ready.resolve()
+
+      return held.promise
+    })
+
+  try {
+    const earlier = lookup('https://other.example')
+    await ready.promise
+    // The old stat has sampled the file but hasn't delivered its result yet.
+    doc.connections.pop()
+    writeJson(registry.file, doc)
+    const later = lookup(url)
+    held.resolve(before)
+    assert.deepEqual(await Promise.all([earlier, later]), [{ route: '' }, { route: '' }])
+  } finally {
+    held.resolve(before)
+    stat.mockRestore()
+  }
+})
+
+test('a detach during a registry read cannot stamp the old credentials with the new revision', async () => {
+  const { config, registry } = browserRoutes()
+  const url = 'https://work.example'
+  const detached = registry.file + '.next'
+  const doc = readJson(registry.file)
+  writeJson(detached, { ...doc, revision: doc.revision + 2 })
+  const headers = { 'X-Access': { encoding: 'plain', value: 'before-detach' } }
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url, headers })
+  doc.revision++
+  writeJson(registry.file, doc)
+  const lookup = createBrowserHeaderLookup(config, registry, (target, _config, current) => ({
+    access: decrypt(current.connections.find(row => row.url === target)?.headers?.['X-Access'])
+  }))
+
+  // Emulate the other writer replacing the file after the read obtained its
+  // bytes, before the store can remember them. The next request starts later.
+  const readFile = fs.readFileSync.bind(fs)
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+    const raw = readFile(registry.file, 'utf8')
+    fs.renameSync(detached, registry.file)
+
+    return raw
+  })
+  try {
+    await lookup('https://other.example')
+    assert.equal(read.mock.calls[0][0], registry.file)
+  } finally {
+    read.mockRestore()
+  }
+
+  assert.deepEqual(await lookup(url), { access: '' })
+})
+
+test('a single sharing error retries both observations before using browser credentials', async () => {
+  const { registry, lookup } = browserRoutes()
+  const url = 'https://work.example'
+  const stat = vi.spyOn(fs.promises, 'stat').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EPERM' }))
+  try {
+    assert.deepEqual(await lookup(url), { mode: 'local', route: '' })
+  } finally {
+    stat.mockRestore()
+  }
+
+  const doc = readJson(registry.file)
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url })
+  doc.revision++
+  writeJson(registry.file, doc)
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('replacing'), { code: 'EBUSY' })
+  })
+  try {
+    assert.deepEqual(await lookup(url), { mode: 'local', route: url })
+    assert.equal(read.mock.calls[0][0], registry.file)
+  } finally {
+    read.mockRestore()
+  }
+})
+
+test('a sharing error during strict config reload cannot preserve the previous mode', async () => {
+  const { config, lookup } = browserRoutes()
+  writeJson(config.file, { mode: 'remote', remote: { url: 'https://work.example' }, profiles: {} })
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+  })
+  try {
+    assert.equal((await lookup('https://work.example')).mode, 'remote')
+    assert.equal(read.mock.calls[0][0], config.file)
+  } finally {
+    read.mockRestore()
+  }
+})
+
+test('a stuck worker cannot prevent two fresh samples after the async pool recovers', async () => {
+  const { config, registry, lookup } = browserRoutes()
+  const url = 'https://work.example'
+  const hold = Promise.withResolvers<fs.Stats>()
+  const stat = vi.spyOn(fs.promises, 'stat').mockReturnValue(hold.promise)
+  const post = vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(() => {})
+  vi.useFakeTimers()
+  try {
+    const first = assert.rejects(lookup(url), /timed out/)
+    // Pool deadline, worker deadline, then one turn for any queued reply.
+    await vi.advanceTimersByTimeAsync(2101)
+    await first
+    await assert.rejects(lookup(url), /still unavailable/)
+    assert.equal(stat.mock.calls.length, 2)
+    assert.equal(post.mock.calls.length, 1)
+    hold.resolve(fs.statSync(registry.file))
+    await vi.advanceTimersByTimeAsync(0)
+    stat.mockRestore()
+
+    const reads = vi.spyOn(fs.promises, 'stat').mockImplementation(async file => {
+      await new Promise<void>(resolve => setTimeout(resolve, 150))
+
+      return fs.statSync(file)
+    })
+    try {
+      const headers = { mode: 'local', route: '' }
+      const recovered = Promise.all([lookup(url), lookup(url)])
+      const checked = assert.doesNotReject(recovered)
+      await vi.advanceTimersByTimeAsync(310)
+      await checked
+      assert.deepEqual(await recovered, [headers, headers])
+      assert.deepEqual(
+        reads.mock.calls.map(([file]) => file),
+        [config.file, registry.file, config.file, registry.file]
+      )
+      assert.equal(post.mock.calls.length, 1)
+    } finally {
+      reads.mockRestore()
+    }
+  } finally {
+    vi.useRealTimers()
+    stat.mockRestore()
+    const worker = post.mock.contexts[0]
+    post.mockRestore()
+    if (worker instanceof Worker) {
+      await worker.terminate()
+    }
+  }
+})
+
+test('an unreadable config never supplies its cached token or prevents registry checks', async () => {
+  const { config, registry } = browserRoutes()
+  const url = 'https://work.example'
+  config.write({ mode: 'remote', remote: { url }, profiles: {} })
+  const lookup = createBrowserHeaderLookup(config, registry, (_url, current, saved) => ({
+    current: current.mode,
+    route: saved.connections.find(row => row.id === 'work')?.url ?? ''
+  }))
+  assert.deepEqual(await lookup(url), { current: 'remote', route: '' })
+  const doc = readJson(registry.file)
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url })
+  doc.revision++
+  writeJson(registry.file, doc)
+  const original = fs.promises.stat.bind(fs.promises)
+  const stat = vi.spyOn(fs.promises, 'stat').mockImplementation(file => {
+    if (file === config.file) {
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' })
+    }
+
+    return original(file)
+  })
+  try {
+    assert.deepEqual(await lookup(url), { current: 'local', route: url })
+    assert.deepEqual(await lookup('wss://work.example'), { current: 'local', route: url })
+    fs.unlinkSync(registry.file)
+    fs.mkdirSync(registry.file)
+    await assert.rejects(lookup(url))
+  } finally {
+    stat.mockRestore()
+  }
+  assert.equal(config.read().mode, 'remote')
+})
+
+test('a failed registry read cannot send cached browser credentials after a detach', async () => {
+  const { config, registry } = browserRoutes()
+  const doc = readJson(registry.file)
+  const url = 'https://work.example'
+  const headers = { 'X-Access': { encoding: 'plain', value: 'before-detach' } }
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url, headers })
+  doc.revision++
+  writeJson(registry.file, doc)
+  const lookup = createBrowserHeaderLookup(config, registry, (_url, _config, current) => ({
+    access: decrypt(current.connections.find(row => row.id === 'work')?.headers?.['X-Access'])
+  }))
+
+  assert.deepEqual(await lookup(url), { access: 'before-detach' })
+  doc.connections.pop()
+  doc.revision++
+  writeJson(registry.file, doc)
+  const deny = () => {
+    throw Object.assign(new Error('access denied'), { code: 'EACCES' })
+  }
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(deny).mockImplementationOnce(deny)
+  try {
+    await assert.rejects(lookup(url), /access denied/)
+    assert.deepEqual(
+      read.mock.calls.map(([file]) => file),
+      [registry.file, registry.file]
+    )
+  } finally {
+    read.mockRestore()
+  }
+  assert.deepEqual(await lookup(url), { access: '' })
+})
+
+test.each(['{', '\uFEFF{"mode":"remote"}'])(
+  'an invalid connection file clears the previous remote without canceling browser traffic: %s',
+  async text => {
+    const { config, registry } = browserRoutes()
+    const url = 'https://gateway.example'
+    const lookup = createBrowserHeaderLookup(config, registry, (_url, current) => ({
+      mode: current.mode,
+      ...current.remote
+    }))
+    config.write({ mode: 'remote', remote: { url }, profiles: {} })
+    assert.equal((await lookup(url)).url, url)
+
+    fs.writeFileSync(config.file, text)
+    assert.deepEqual(await lookup(url), { mode: 'local' })
+    assert.equal(fs.readFileSync(config.file, 'utf8'), text)
+
+    fs.unlinkSync(config.file)
+    assert.equal(config.read().mode, 'local')
+    assert.deepEqual(await lookup(url), { mode: 'local' })
+
+    fs.mkdirSync(config.file)
+    // An ordinary settings fallback cannot turn an I/O error into a cache hit.
+    assert.equal(config.read().mode, 'local')
+    assert.deepEqual(await lookup(url), { mode: 'local' })
+  }
+)
+
+test('blocked filesystem workers cannot hold up warm browser requests or hide an external edit', async () => {
+  const { config, registry, lookup } = browserRoutes()
+  const observed = fs.statSync(registry.file)
+  const hold = Promise.withResolvers<fs.Stats>()
+  const stat = vi.spyOn(fs.promises, 'stat').mockReturnValue(hold.promise)
+  const sync = vi.spyOn(fs, 'statSync')
+
+  try {
+    const http = 'https://gateway.example'
+    const socket = 'wss://gateway.example/ws'
+    const replies = await Promise.all([lookup(http), lookup(socket)])
+    assert.deepEqual(replies, [
+      { mode: 'local', route: '' },
+      { mode: 'local', route: '' }
+    ])
+    assert.equal(
+      sync.mock.calls.some(([file]) => file === config.file || file === registry.file),
+      false
+    )
+
+    const doc = readJson(registry.file)
+    doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url: http })
+    writeJson(registry.file, doc)
+    assert.deepEqual(await lookup(socket), { mode: 'local', route: http })
+    fs.unlinkSync(registry.file)
+    fs.mkdirSync(registry.file)
+    await assert.rejects(lookup(http))
+    // Neither a burst nor follow-up lookups queue extra work in the blocked pool.
+    assert.deepEqual(
+      stat.mock.calls.map(([file]) => file),
+      [config.file, registry.file]
+    )
+  } finally {
+    hold.resolve(observed)
+    stat.mockRestore()
+    sync.mockRestore()
+  }
+})
 
 const tokenSet = (access: string) => ({
   accessToken: access,
@@ -470,6 +869,101 @@ test('a sign-out cleanup that fails is retried on the next read', () => {
   assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens), [])
 })
 
+test.each(['import', 'cleanup'])(
+  'browser reads use a detached route while %s is locked and retry later',
+  async operation => {
+    const { root, userData } = scratch()
+    const registry = storeFor(root, userData)
+    const config = createConnectionConfigStore(path.join(userData, 'connection.json'))
+    const url = hand.url
+    const lookup = createBrowserHeaderLookup(config, registry, (_url, _config, current) => ({
+      machine: current.connections.find(c => c.id === hand.id)?.cloudMachineId ?? ''
+    }))
+    writeJson(registry.file, { version: 2, revision: 1, primary: 'local', connections: [hand] })
+    assert.deepEqual(await lookup(url), { machine: hand.cloudMachineId })
+    persistNativeTokenSet(url, { ...machinePass(), machinePassSource: link }, registry.nativeTokenIo())
+    const doc = readJson(registry.file)
+    const { cloudAccountId: _a, cloudMachineId: _m, ...detached } = hand
+    if (operation === 'import') {
+      delete doc.importedFrom
+    }
+    writeJson(registry.file, { ...doc, revision: doc.revision + 1, connections: [detached] })
+
+    const locked = (operation === 'import' ? registry.file : registry.tokensFile) + '.lock'
+    fs.mkdirSync(locked)
+    const sleep = vi.spyOn(Atomics, 'wait').mockImplementation(() => {
+      throw new Error('unexpected blocking lock wait')
+    })
+    try {
+      assert.deepEqual(await lookup(url), { machine: '' })
+      assert.deepEqual(await lookup(url), { machine: '' })
+      if (operation !== 'import') {
+        const detachedList = registry.readStrict()
+        registry.write({
+          ...detachedList,
+          connections: detachedList.connections.map(row => (row.id === hand.id ? { ...row, label: 'Renamed' } : row))
+        })
+      }
+      assert.ok(readJson(registry.tokensFile).tokens.hand)
+      assert.equal(sleep.mock.calls.length, 0)
+    } finally {
+      sleep.mockRestore()
+      fs.rmdirSync(locked)
+    }
+
+    registry.readStrict()
+    assert.deepEqual(await lookup(url), { machine: '' })
+    assert.deepEqual(readJson(registry.tokensFile).tokens, {})
+  }
+)
+
+test.each(['first import', 'local save'])(
+  'the first external unlink after %s retires a legacy machine pass',
+  source => {
+    const { root, userData } = scratch()
+    const store = storeFor(root, userData)
+    const linked = { version: 2, primary: 'local', connections: [hand] }
+    const pass = machinePass()
+    if (source === 'first import') {
+      writeJson(path.join(userData, 'connections.json'), linked)
+      writeJson(path.join(userData, 'native-oauth-tokens.json'), { [hand.url]: sealed(JSON.stringify(pass)) })
+      store.readObserved(null)
+    } else {
+      store.readStrict()
+      store.write(normalizeRegistry(linked))
+      persistNativeTokenSet(hand.url, pass, store.nativeTokenIo())
+    }
+    assert.deepEqual(loadNativeTokenSet(hand.url, store.nativeTokenIo()), pass)
+
+    const doc = readJson(store.file)
+    const { cloudAccountId: _a, cloudMachineId: _m, ...detached } = hand
+    writeJson(store.file, { ...doc, revision: doc.revision + 1, connections: [detached] })
+    store.readStrict()
+    assert.deepEqual(readJson(store.tokensFile).tokens, {})
+    assert.equal(loadNativeTokenSet(hand.url, store.nativeTokenIo()), null)
+  }
+)
+
+test('a failed import falls back on a first read, preserves a valid cache and leaves strict readers strict', () => {
+  const { root, userData } = scratch()
+  const registry = storeFor(root, userData)
+  const legacyFile = path.join(userData, 'connections.json')
+  fs.mkdirSync(legacyFile)
+  const ids = () => registry.readObserved(null).connections.map(row => row.id)
+
+  assert.deepEqual(ids(), ['local'])
+  assert.throws(() => registry.readStrict(), /store is unreadable/)
+  fs.rmdirSync(legacyFile)
+  writeJson(legacyFile, { version: 2, connections: [hand] })
+  assert.deepEqual(ids(), ['local', hand.id])
+
+  fs.unlinkSync(legacyFile)
+  fs.mkdirSync(legacyFile)
+  writeJson(registry.file, { version: 2, connections: null })
+  assert.deepEqual(ids(), ['local', hand.id])
+  assert.throws(() => registry.readStrict(), /store is unreadable/)
+})
+
 test.each(['cloudAccountId', 'cloudMachineId'] as const)('a changed %s retires its pass and rejects a late save', field => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)
@@ -548,6 +1042,21 @@ test('the TypeScript normalizer produces the shared fixture the Python twin is h
   })
 })
 
+function assertPrivateRegistry(root: string) {
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(path.join(root, GATEWAY_CONNECTIONS_FILE)).mode & 0o777, 0o600)
+
+    return
+  }
+
+  // Windows protects the staged file with a DACL. stat().mode cannot report it.
+  const prefix = path.join(root, `.${GATEWAY_CONNECTIONS_FILE}.`)
+  const staged = aclExec.calls.find(({ file, args }) => file === 'icacls' && String(args[0]).startsWith(prefix))
+  assert.ok(staged)
+  assert.ok(staged.args.includes('/inheritance:r'))
+  assert.ok(staged.args.includes(`*${aclExec.sid}:F`))
+}
+
 test('a v1-only user (connection.json, no connections.json) migrates with the token made plain', () => {
   const { root, userData } = scratch()
 
@@ -586,7 +1095,7 @@ test('a v1-only user (connection.json, no connections.json) migrates with the to
     remoteProfile: 'coder'
   })
   assert.equal(registry.connections.length, 3)
-  assert.equal(fs.statSync(path.join(root, GATEWAY_CONNECTIONS_FILE)).mode & 0o777, 0o600)
+  assertPrivateRegistry(root)
   assert.equal(fs.existsSync(path.join(userData, 'connections.json')), false, 'userData is never written')
 })
 

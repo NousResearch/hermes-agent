@@ -5,12 +5,75 @@ import { modeIsRemoteLike } from './connection-config'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import { tightenSecretFileMode, writeSecretFileAtomic } from './hardening'
 
+export function connectionFileStamp(stat: fs.Stats): string {
+  return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+}
+
 // connection.json on disk: the remote gateway token next to its URL and SSH
 // host/user/keyPath. Electron-free so the file's permissions can be tested on
-// real files; main.ts owns the path and the mtime cache.
+// real files. Main supplies the path and owns one cache for all its readers.
 
-export function readConnectionConfigFile(filePath: string) {
-  let config = { mode: 'local', remote: {}, profiles: {} }
+const localConfig = () => ({ mode: 'local', remote: {}, profiles: {} })
+
+export function createConnectionConfigStore(file: string) {
+  type Config = ReturnType<typeof readConnectionConfigFile>
+  let cache: Config | null = null
+  let cacheStamp: string | null = null
+
+  function read(strict = false) {
+    let stamp: string | null
+
+    try {
+      stamp = connectionFileStamp(fs.statSync(file))
+    } catch (error) {
+      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
+      if (!missing && strict) {
+        cacheStamp = null
+        throw error
+      }
+      stamp = missing ? 'missing' : null
+    }
+
+    if (!strict && stamp !== null && cache && cacheStamp === stamp) {
+      return cache
+    }
+
+    // Only cache a real read, including the documented missing/malformed
+    // fallback. A transient I/O failure must not satisfy a later strict lookup.
+    cacheStamp = null
+    try {
+      cache = readConnectionConfigFile(file, true)
+      cacheStamp = stamp
+
+      return cache
+    } catch (error) {
+      if (strict) {
+        throw error
+      }
+
+      return localConfig()
+    }
+  }
+
+  return {
+    file,
+    read: () => read(),
+    localFallback() {
+      cacheStamp = null
+
+      return localConfig()
+    },
+    readObserved: (stamp: string | null) => (stamp !== null && cache && cacheStamp === stamp ? cache : read(true)),
+    write(config: Config) {
+      writeConnectionConfigFile(file, config)
+      cache = config
+      cacheStamp = connectionFileStamp(fs.statSync(file))
+    }
+  }
+}
+
+export function readConnectionConfigFile(filePath: string, strict = false) {
+  let config = localConfig()
 
   try {
     const raw = fs.readFileSync(filePath, 'utf8')
@@ -55,7 +118,10 @@ export function readConnectionConfigFile(filePath: string) {
         profiles: sanitizeConnectionProfiles(parsed.profiles)
       }
     }
-  } catch {
+  } catch (error) {
+    if (strict && !(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
     // Missing or malformed connection settings should fall back to local.
   }
 

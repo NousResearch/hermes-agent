@@ -14,6 +14,8 @@ Hermes 工具是自注册函数，按 toolset（工具集）分组，并通过�
 - `tools/schemas.py`
 - `tools/calls.py`
 - `tools/toolsets.py`
+- `agent/tool_executor.py`
+- `approval/gate.py`
 - `tools/terminal_tool.py`
 - `terminal_backends/*`
 
@@ -25,7 +27,7 @@ Hermes 工具是自注册函数，按 toolset（工具集）分组，并通过�
 
 ### `registry.register()` 的工作原理
 
-`tools/` 中的每个工具文件在模块级别调用 `registry.register()` 来声明自身。函数签名如下：
+自注册的工具模块通常在模块级别调用 `registry.register()`。以下示例展示部分参数。
 
 ```python
 registry.register(
@@ -38,10 +40,17 @@ registry.register(
     is_async=False,                # handler 是否为异步协程
     description="Run commands",    # 可选的 ToolEntry 注册表元数据
     emoji="💻",                    # 用于 spinner/进度显示的 emoji
+    max_result_size_chars=None,    # 可选的单工具结果长度预算
+    dynamic_schema_overrides=None, # 返回运行时 schema 字段的可调用对象
+    override=False,                # 需要显式覆盖时设为 True
 )
 ```
 
-每次调用都会创建一个 `ToolEntry`，以工具名称为键存储在单例 `ToolRegistry._tools` 字典中。若不同 toolset 之间出现名称冲突，会记录警告，后注册的条目覆盖前者。
+注册成功后，注册表按名称将 `ToolEntry` 写入全局表或指定作用域的覆盖层。在同一注册表作用域内，同一 toolset 再次注册同名工具会替换原条目，例如 MCP 重连时的刷新。
+
+**不同** toolset 间的同名注册默认会被拒绝并记录错误，原条目保留。显式覆盖需传入 `override=True`，插件跨工具集覆盖（包括覆盖内置工具）还需管理员在 `config.yaml` 中设置 `plugins.entries.<plugin_id>.allow_tool_override: true`。两个不同的 MCP toolset 也遵守这条规则。
+
+注册表在比较 toolset 前会先检查作用域内的插件是否要遮蔽全局同名工具。如果全局已有同名工具而该作用域尚无此条目，即使 toolset 相同，也必须同时具备 `override=True` 和管理员授权。缺少标志时记录错误并保留原条目，插件显式请求覆盖却未获授权时会抛出 `PermissionError`。
 
 `schema["description"]` 是面向模型的权威描述。独立的 `description=` 参数用于填充 `ToolEntry.description`；省略该参数时，注册表元数据会回退到 schema 中的描述。`get_definitions()` 根据 `entry.schema` 构建 OpenAI function definition，并不会在 schema 缺少 `description` 时把 `entry.description` 复制进去。因此，只提供 `description=` 不会向模型描述该工具；如果两个值不同，模型看到的是 schema 中的值。除非某个注册表消费者确实需要不同的元数据，否则应只在 schema 中定义一次描述。
 
@@ -60,12 +69,12 @@ def discover_builtin_tools():
 
 启动时不做任何扫描。`scripts/check_tool_discovery.py`（`just check` 的一部分）会解析 `tools/` 下每个受版本控制的文件：如果某个模块在顶层调用了 `registry.register()` 却不在列表中，或者列表中的模块没有注册任何工具，检查就会失败。`tools/` 中的辅助模块不在列表中，也不会被导入。
 
-每次导入都会触发模块的 `registry.register()` 调用。可选工具中的错误（例如图像生成工具缺少 `fal_client`）会被捕获并记录——不会阻止其他工具加载。
+每次导入都会触发模块的 `registry.register()` 调用。默认发现流程会记录导入失败并继续加载其他模块。
 
-核心工具发现完成后，还会发现 MCP 工具和插件工具：
+MCP 工具和插件工具的发现时机不同。
 
-1. **MCP 工具** — `tools.mcp.client.discover_mcp_tools()` 读取 MCP 服务器配置，并注册来自外部服务器的工具。
-2. **插件工具** — `hermes_cli.plugins.discover_plugins()` 加载用户/项目/pip 插件，这些插件可能注册额外的工具。
+1. **MCP 工具** — 应用入口在启动时调用 `tools.mcp.manager.discover_mcp_tools()`，从已配置的服务器注册工具。导入 `tools/schemas.py` 不会启动 MCP 发现。
+2. **插件工具** — 导入 `tools/schemas.py` 时会调用 `hermes_cli.plugins.discover_plugins()` 加载用户/项目/pip 插件，这些插件可能注册额外的工具。
 
 ## 工具可用性检查（`check_fn`）
 
@@ -75,23 +84,11 @@ def discover_builtin_tools():
 - **服务是否运行** — 例如，检查 Honcho 服务器是否已配置
 - **依赖是否已安装** — 例如，验证 `browser_exec` 所需的 `browser-harness` 是否可导入
 
-当 `registry.get_definitions()` 为模型构建 schema 列表时，会运行每个工具的 `check_fn()`：
+`registry.get_definitions()` 会纳入没有检查函数的工具。同一轮构建中，共用同一个 `check_fn` 的工具会复用检查结果。
 
-```python
-# 简化自 registry.py
-if entry.check_fn:
-    try:
-        available = bool(entry.check_fn())
-    except Exception:
-        available = False   # 异常 = 不可用
-    if not available:
-        continue            # 完全跳过该工具
-```
-
-关键行为：
-- 检查结果**按调用缓存**——若多个工具共享同一个 `check_fn`，只运行一次。
-- `check_fn()` 中的异常被视为"不可用"（故障安全）。
-- `is_toolset_available()` 方法检查某个 toolset 的 `check_fn` 是否通过，用于 UI 显示和 toolset 解析。
+- **跨调用缓存** — `_check_fn_cached()` 通常按检查函数和缓存作用域缓存结果 30 秒。`invalidate_check_fn_cache()` 会同时清除缓存结果和最近成功记录。标记为 `no_cache_check_fn` 或无法确定配置作用域时，检查跳过跨调用缓存和宽限期。
+- **成功后的宽限期** — 距上次成功不足 60 秒时，复查返回 `False`、抛出异常或超时，仍按 `True` 处理。此次结果不写入检查缓存，也不延长宽限期。下次直接检查会重新探测。由此生成的 schema 列表最多可复用 5 秒，且不能超过宽限期。没有近期成功记录时，常规检查会缓存失败结果 `False`，该工具会被过滤。
+- **混合工具集** — 只要至少一个成员可用，`is_toolset_available()` 就返回 `True`。
 
 ## Toolset 解析
 
@@ -106,15 +103,15 @@ Toolset 是工具的命名集合。Hermes 通过以下方式解析它们：
 
 主入口点为 `tools.schemas.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`：
 
-1. **若提供了 `enabled_toolsets`** — 仅包含这些 toolset 中的工具。每个 toolset 名称通过 `resolve_toolset()` 解析，将复合 toolset 展开为单个工具名称。
+1. **显式选择** — 传入 `enabled_toolsets` 时，展开指定的工具集。空列表从空集开始。调度器直接管理的 Kanban 工作进程还可能获得 `kanban`。
 
-2. **若提供了 `disabled_toolsets`** — 从所有 toolset 开始，减去已禁用的。
+2. **默认选择** — `enabled_toolsets` 为 `None` 时，遍历 `get_all_toolsets()`，跳过 `TOOLSET_SESSION_PLATFORMS` 中仅适用于特定会话平台的工具集，再展开其余名称。
 
-3. **若两者均未提供** — 包含所有已知 toolset。
+3. **排除工具** — 两种情况下都最后扣除 `disabled_toolsets`。禁用 `hermes-` 组合工具集或带有 `posture` 标记的工具集时，只扣除其中的非核心工具。
 
 4. **注册表过滤** — 解析后的工具名称集合传递给 `registry.get_definitions()`，后者应用 `check_fn` 过滤并返回 OpenAI 格式的 schema。
 
-5. **动态 schema 修补** — 过滤后，`execute_code`、`browser_cdp` 和 `delegate_task` 等工具的 schema 会被动态调整，仅引用实际通过过滤的工具（防止模型幻觉出不可用的工具）。
+5. **动态 schema** — 注册表构建定义时，先应用可用条目的 `dynamic_schema_overrides`。随后 `tools.schemas._apply_dynamic_schemas()` 根据过滤后的工具和运行时能力调整 `execute_code`、`browser_cdp`、`delegate_task` 等工具的 schema。
 
 ### 旧版 toolset 名称
 
@@ -122,69 +119,48 @@ Toolset 是工具的命名集合。Hermes 通过以下方式解析它们：
 
 ## 调度
 
-运行时，工具通过中央注册表调度，但部分 agent 级别的工具（如 memory/todo/session-search 处理）由 agent 循环直接处理。
+`run_agent.py` 的 `AIAgent` 通过 `agent/conversation_loop.py` 中的循环将工具执行交给 `agent/tool_executor.py`。
 
 ### 调度流程：模型 tool_call → handler 执行
 
-当模型返回 `tool_call` 时，流程如下：
+Agent 管理的调用先经过请求中间件。原生执行中间件包裹 `_dispatch_authorized_once()`，后者检查作用域、运行 `pre_tool_call`，并在调用所选处理函数前执行策略检查和防护检查。SDK 执行包装器在授权检查通过后运行。
 
-```
-模型响应包含 tool_call
-    ↓
-run_agent.py agent 循环
-    ↓
-tools.calls.handle_function_call(name, args, task_id, user_task)
-    ↓
-[Agent 循环工具？] → 由 agent 循环直接处理（todo、memory、session_search、delegate_task）
-    ↓
-[插件 pre-hook] → invoke_hook("pre_tool_call", ...)
-    ↓
-registry.dispatch(name, args, **kwargs)
-    ↓
-按名称查找 ToolEntry
-    ↓
-[异步 handler？] → 通过 run_async() 桥接
-[同步 handler？]  → 直接调用
-    ↓
-返回结果字符串（或 JSON 错误）
-    ↓
-[插件 post-hook] → invoke_hook("post_tool_call", ...)
-```
+下表以正常完成的顺序调用为例。各钩子均为可选。单独调用 `registry.dispatch()` 会绕过 `tools.calls` 的中间件和钩子。
+
+| 调用路径 | 执行过程 | 结果钩子的先后顺序 |
+| --- | --- | --- |
+| Agent 管理的注册表工具 | 执行器在调用 `tools.calls.handle_function_call()` 时抑制内层后置钩子。该调用跳过请求中间件、`pre_tool_call` 和内层执行中间件（`skip_tool_execution_middleware=True`），再调用 `registry.dispatch()`。 | `handle_function_call()` 内先运行 `transform_tool_result`，再由执行器触发一次最终的 `post_tool_call`。执行器不会重复转换。 |
+| Agent 内联工具或提供方工具 | Agent 直接调用所选执行器。 | 执行器先触发 `post_tool_call`，再应用 `transform_tool_result`。 |
+| 默认参数直接调用 `handle_function_call()` | 先运行请求中间件和包含 `pre_tool_call` 的调度前检查，再由执行中间件包裹注册表调度。 | `handle_function_call()` 先触发 `post_tool_call`，再应用 `transform_tool_result`。 |
 
 ### 错误包装
 
-所有工具执行在两个层级进行错误处理：
-
-1. **`registry.dispatch()`** — 捕获 handler 抛出的任何异常，并以 JSON 形式返回 `{"error": "Tool execution failed: ExceptionType: message"}`。
-
-2. **`handle_function_call()`** — 将整个调度包裹在次级 try/except 中，返回 `{"error": "Error executing tool_name: message"}`。
-
-这确保模型始终收到格式正确的 JSON 字符串，而不会遇到未处理的异常。
+`registry.dispatch()` 接受字符串（包括纯文本），也接受 `_multimodal=True` 且 `content` 为列表的多模态字典。其他返回类型会产生 `tool_result_contract` 错误。注册表会清理处理函数的异常信息并返回 JSON 错误。`handle_function_call()` 也会将调度过程中的异常包装为 JSON 错误。
 
 ### Agent 循环工具
 
-以下四个工具在注册表调度之前被拦截，因为它们需要 agent 级别的状态（TodoStore、MemoryStore 等）：
+`agent/inline_tool_executors.py` 负责路由依赖 Agent 状态或回调的工具，以下是部分示例。
 
-- `todo` — 规划/任务跟踪
+- `todo_list` — 规划/任务跟踪
 - `memory` — 持久化 memory 写入
 - `session_search` — 跨会话召回
 - `delegate_task` — 生成子 agent 会话
 
-这些工具的 schema 仍在注册表中注册（供 `get_tool_definitions` 使用），但若调度以某种方式直接到达它们，其 handler 会返回一个存根错误。
+`tool_route()` 先检查内联工具（还包括 `clarify` 和 `read_terminal`），再检查上下文引擎的工具和记忆提供方声明的工具，最后回退到注册表。
 
 ### 异步桥接
 
 当工具 handler 为异步时，`run_async()` 将其桥接到同步调度路径：
 
 - **CLI 路径（无运行中的事件循环）** — 使用持久化事件循环以保持缓存的异步客户端存活
-- **Gateway 路径（有运行中的事件循环）** — 使用 `asyncio.run()` 启动一个一次性线程
+- **Gateway 路径（有运行中的事件循环）** — 在工作线程中新建事件循环来运行协程
 - **工作线程（并行工具）** — 使用存储在线程本地存储中的每线程持久化循环
 
 ## DANGEROUS_PATTERNS 审批流程
 
 终端工具集成了定义在 `approval/gate.py` 中的危险命令审批系统：
 
-1. **模式检测** — `DANGEROUS_PATTERNS` 是一个 `(regex, description)` 元组列表，涵盖破坏性操作：
+1. **模式检测** — `approval/detection/patterns.py` 中的 `DANGEROUS_PATTERNS` 是一个 `(regex, description)` 元组列表，涵盖破坏性操作：
    - 递归删除（`rm -rf`）
    - 文件系统格式化（`mkfs`、`dd`）
    - SQL 破坏性操作（`DROP TABLE`、不带 `WHERE` 的 `DELETE FROM`）
@@ -193,16 +169,14 @@ registry.dispatch(name, args, **kwargs)
    - 远程代码执行（`curl | sh`）
    - Fork bomb、进程终止等
 
-2. **检测** — 在执行任何终端命令之前，`detect_dangerous_command(command)` 会对所有模式进行检查。
+2. **命令检查** — `check_all_command_guards()` 在审批豁免生效前执行硬性拦截和用户拒绝规则。隔离后端在此环节只执行用户拒绝规则。绑定挂载宿主机路径的 Docker 仍执行完整检查。
 
-3. **审批提示** — 若发现匹配：
-   - **CLI 模式** — 交互式提示要求用户批准、拒绝或永久允许
-   - **Gateway 模式** — 异步审批回调将请求发送至消息平台
-   - **智能审批** — 可选地，辅助 LLM 可自动批准匹配模式但风险较低的命令（例如，`rm -rf node_modules/` 是安全的，但匹配"递归删除"模式）
+3. **风险项** — 在交互式审批路径中，`_command_findings()` 汇总 `detect_dangerous_command()` 的首个匹配项和 `detect_content_rule_keys()` 命中的其他所有内置内容规则，例如上传凭据或使用不可见 Unicode 字符。扫描未完成时需要人工单次审批。所有待审批项会合并为一次决策。
+   - **CLI 模式** — 用户可单次批准或拒绝，策略允许时还可选择会话授权或永久授权
+   - **Gateway 模式** — 网关可将审批请求转发到消息平台
+   - **智能审批** — 辅助模型可以评估符合条件的请求
 
-4. **会话状态** — 审批按会话跟踪。一旦在某个会话中批准了"递归删除"，后续的 `rm -rf` 命令不会再次提示。
-
-5. **永久允许列表** — "永久允许"选项会将该模式写入 `config.yaml` 的 `command_allowlist`，跨会话持久化。
+4. **已保存的决定** — 会话授权和永久授权按风险项的键分别匹配。例如，已批准将远程内容通过管道传给 shell，同一命令中的凭据上传仍需单独获得授权。
 
 ## 终端/运行时环境
 

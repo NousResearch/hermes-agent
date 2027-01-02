@@ -14,6 +14,8 @@ Primary files:
 - `tools/schemas.py`
 - `tools/calls.py`
 - `tools/toolsets.py`
+- `agent/tool_executor.py`
+- `approval/gate.py`
 - `tools/terminal_tool.py`
 - `terminal_backends/*`
 
@@ -25,7 +27,7 @@ Each tool module calls `registry.register(...)` at import time.
 
 ### How `registry.register()` works
 
-Every tool file in `tools/` calls `registry.register()` at module level to declare itself. The function signature is:
+A self-registering tool module typically calls `registry.register()` at module level. This example shows a subset of the arguments.
 
 ```python
 registry.register(
@@ -38,10 +40,17 @@ registry.register(
     is_async=False,                # Whether the handler is an async coroutine
     description="Run commands",    # Optional ToolEntry registry metadata
     emoji="💻",                    # Emoji for spinner/progress display
+    max_result_size_chars=None,    # Optional per-tool result budget
+    dynamic_schema_overrides=None, # Callable returning runtime schema fields
+    override=False,                # Request an explicit override when needed
 )
 ```
 
-Each call creates a `ToolEntry` stored in the singleton `ToolRegistry._tools` dict keyed by tool name. A registration that would shadow an existing tool from a **different** toolset is rejected (with an error log) unless the caller passes `override=True`; plugin overrides of built-in tools additionally require the operator opt-in `plugins.entries.<plugin_id>.allow_tool_override: true` in `config.yaml`.
+Successful registrations store a `ToolEntry` by name in the global registry or a scoped overlay. Within the same registry scope, re-registering a name in the same toolset replaces the entry, as on an MCP refresh.
+
+A registration that would shadow an existing tool from a **different** toolset is rejected (with an error log) unless the caller passes `override=True`; plugin overrides of built-in tools additionally require the operator opt-in `plugins.entries.<plugin_id>.allow_tool_override: true` in `config.yaml`. The same opt-in applies to other cross-toolset plugin overrides. Rejected registrations preserve the existing entry, even when both toolsets are MCP toolsets.
+
+Before comparing toolsets, the registry checks whether a scoped plugin would shadow a global name with no entry yet in that scope. Even for the same toolset, this requires both `override=True` and the operator opt-in. Without the flag, the registry logs an error and keeps the global entry. An unauthorized plugin override raises `PermissionError`.
 
 `schema["description"]` is the authoritative model-facing description. The separate `description=` argument populates `ToolEntry.description`; when it is omitted, the registry metadata falls back to the schema description. `get_definitions()` builds the OpenAI function definition from `entry.schema` and does not copy `entry.description` into a schema that lacks `description`. Therefore, `description=` alone does not describe the tool to the model, and when both values differ the model sees the schema value. Prefer defining the description once in the schema unless a registry consumer intentionally needs different metadata.
 
@@ -60,12 +69,12 @@ def discover_builtin_tools():
 
 Nothing is scanned at startup. `scripts/check_tool_discovery.py`, part of `just check`, parses every tracked file under `tools/` and fails when a module with a top-level `registry.register()` call is missing from the list, or a listed module registers nothing. Helper modules in `tools/` are not listed and not imported.
 
-Each import triggers the module's `registry.register()` calls. Errors in optional tools (e.g., missing `fal_client` for image generation) are caught and logged — they don't prevent other tools from loading.
+Each import triggers the module's `registry.register()` calls. The default discovery loop logs import failures and continues with the remaining modules.
 
-After core tool discovery, MCP tools and plugin tools are also discovered:
+MCP and plugin discovery run at different times.
 
-1. **MCP tools** — `tools.mcp.manager.discover_mcp_tools()` reads MCP server config and registers tools from external servers.
-2. **Plugin tools** — `hermes_cli.plugins.discover_plugins()` loads user/project/pip plugins that may register additional tools.
+1. **MCP tools** — application entry points call `tools.mcp.manager.discover_mcp_tools()` at startup to register tools from configured servers. Importing `tools/schemas.py` does not start MCP discovery.
+2. **Plugin tools** — On import, `tools/schemas.py` calls `hermes_cli.plugins.discover_plugins()` to load user/project/pip plugins that may register additional tools.
 
 ## Tool availability checking (`check_fn`)
 
@@ -75,23 +84,11 @@ Each tool can optionally provide a `check_fn` — a callable that returns `True`
 - **Service running** — e.g., checking if the Honcho server is configured
 - **Dependency installed** — e.g., verifying `browser-harness` is importable for `browser_exec`
 
-When `registry.get_definitions()` builds the schema list for the model, it runs each tool's `check_fn()`:
+`registry.get_definitions()` includes tools without a check and reuses each distinct `check_fn` verdict within a pass.
 
-```python
-# Simplified from registry.py
-if entry.check_fn:
-    try:
-        available = bool(entry.check_fn())
-    except Exception:
-        available = False   # Exceptions = unavailable
-    if not available:
-        continue            # Skip this tool entirely
-```
-
-Key behaviors:
-- Check results are **cached per-call** — if multiple tools share the same `check_fn`, it only runs once.
-- Exceptions in `check_fn()` are treated as "unavailable" (fail-safe).
-- The `is_toolset_available()` method checks whether a toolset's `check_fn` passes, used for UI display and toolset resolution.
+- **Across calls**, `_check_fn_cached()` normally caches a verdict for 30 seconds per function and cache scope. `invalidate_check_fn_cache()` clears both verdicts and recent successes. Checks marked `no_cache_check_fn` or run with an unresolved profile scope skip the TTL and grace period.
+- **After a successful probe**, a recheck that returns `False`, raises or times out less than 60 seconds after that success still yields `True`. This stores no new verdict and does not extend grace. The next direct check probes again. A derived schema list may reuse that answer for up to 5 seconds, capped at the end of grace. Without a recent success, a failed cacheable probe stores `False` and the tool is omitted.
+- **Mixed toolsets** pass `is_toolset_available()` if at least one member can be exposed.
 
 ## Toolset resolution
 
@@ -106,15 +103,15 @@ Toolsets are named bundles of tools. Hermes resolves them through:
 
 The main entry point is `tools.schemas.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`:
 
-1. **If `enabled_toolsets` is provided** — only tools from those toolsets are included. Each toolset name is resolved via `resolve_toolset()` which expands composite toolsets into individual tool names.
+1. **Explicit selection** — when `enabled_toolsets` is supplied, expand those names. An empty list starts empty. Dispatcher-owned Kanban workers can also receive `kanban`.
 
-2. **If `disabled_toolsets` is provided** — start with ALL toolsets, then subtract the disabled ones.
+2. **Default selection** — when `enabled_toolsets` is `None`, expand the names from `get_all_toolsets()` except the session-platform-specific sets in `TOOLSET_SESSION_PLATFORMS`.
 
-3. **If neither** — include all known toolsets.
+3. **Exclusions** — subtract `disabled_toolsets` last in either case. Disabling a `hermes-` bundle or a posture removes only its non-core tools.
 
 4. **Registry filtering** — the resolved tool name set is passed to `registry.get_definitions()`, which applies `check_fn` filtering and returns OpenAI-format schemas.
 
-5. **Dynamic schema patching** — after filtering, schemas such as `execute_code`, `browser_cdp` and `delegate_task` are dynamically adjusted to only reference tools that actually passed filtering (prevents model hallucination of unavailable tools).
+5. **Dynamic schemas** — the registry applies each available entry's `dynamic_schema_overrides` while building its definition. Then `tools.schemas._apply_dynamic_schemas()` adjusts schemas such as `execute_code`, `browser_cdp` and `delegate_task` using the filtered tools and runtime capabilities.
 
 ### Legacy toolset names
 
@@ -122,69 +119,48 @@ Old toolset names with `_tools` suffixes (e.g., `web_tools`, `terminal_tools`) a
 
 ## Dispatch
 
-At runtime, tools are dispatched through the central registry, with agent-loop exceptions for some agent-level tools such as memory/todo/session-search handling.
+The agent loop (`agent/conversation_loop.py`, via `run_agent.py`'s `AIAgent` facade) delegates tool execution to `agent/tool_executor.py`.
 
 ### Dispatch flow: model tool_call → handler execution
 
-When the model returns a `tool_call`, the flow is:
+On the agent path, request middleware prepares the arguments. Native execution middleware wraps `_dispatch_authorized_once()`, which checks scope, runs `pre_tool_call` and applies policy and guardrails before invoking the selected handler. SDK execution wrappers run after those checks.
 
-```
-Model response with tool_call
-    ↓
-agent loop (`agent/conversation_loop.py`, via `run_agent.py`'s `AIAgent` facade)
-    ↓
-tools.calls.handle_function_call(name, args, task_id, user_task)
-    ↓
-[Agent-loop tools?] → handled directly by agent loop (todo, memory, session_search, delegate_task)
-    ↓
-[Plugin pre-hook] → invoke_hook("pre_tool_call", ...)
-    ↓
-registry.dispatch(name, args, **kwargs)
-    ↓
-Look up ToolEntry by name
-    ↓
-[Async handler?] → bridge via run_async()
-[Sync handler?]  → call directly
-    ↓
-Return result string (or JSON error)
-    ↓
-[Plugin post-hook] → invoke_hook("post_tool_call", ...)
-```
+For normal sequential completions, the order depends on who runs the call. Hooks are optional. Calling `registry.dispatch()` alone bypasses the `tools.calls` middleware and hooks.
+
+| Path | Execution | Result hooks in order |
+| --- | --- | --- |
+| Agent, registry tool | The executor suppresses the inner post-hook around `tools.calls.handle_function_call()`. The call skips request middleware, `pre_tool_call` and inner execution middleware (`skip_tool_execution_middleware=True`) before `registry.dispatch()`. | `transform_tool_result` inside `handle_function_call()`, then one terminal `post_tool_call` from the executor. The executor skips a second transform. |
+| Agent, inline or provider tool | The agent calls the selected executor directly. | The executor emits `post_tool_call`, then applies `transform_tool_result`. |
+| Direct `handle_function_call()` with defaults | Request middleware and pre-dispatch checks (including `pre_tool_call`) run before execution middleware wraps registry dispatch. | `handle_function_call()` emits `post_tool_call`, then applies `transform_tool_result`. |
 
 ### Error wrapping
 
-All tool execution is wrapped in error handling at two levels:
-
-1. **`registry.dispatch()`** — catches any exception from the handler and returns `{"error": "Tool execution failed: ExceptionType: message"}` as JSON.
-
-2. **`handle_function_call()`** — wraps the entire dispatch in a secondary try/except that returns `{"error": "Error executing tool_name: message"}`.
-
-This ensures the model always receives a well-formed JSON string, never an unhandled exception.
+`registry.dispatch()` accepts strings (including plain text) and multimodal dictionaries with `_multimodal=True` and a `content` list. Other return types produce a `tool_result_contract` error. The registry sanitizes handler exceptions and returns JSON errors. `handle_function_call()` also wraps orchestration exceptions as JSON errors.
 
 ### Agent-loop tools
 
-Four tools are intercepted before registry dispatch because they need agent-level state (TodoStore, MemoryStore, etc.):
+Several tools use live agent state or callbacks through `agent/inline_tool_executors.py`.
 
 - `todo_list` — planning/task tracking
 - `memory` — persistent memory writes
 - `session_search` — cross-session recall
 - `delegate_task` — spawns subagent sessions
 
-These tools' schemas are still registered in the registry (for `get_tool_definitions`), but their handlers return a stub error if dispatch somehow reaches them directly.
+`tool_route()` checks inline tools (including `clarify` and `read_terminal`), then context-engine tools, then tools claimed by the memory provider, and finally falls back to the registry.
 
 ### Async bridging
 
 When a tool handler is async, `run_async()` bridges it to the sync dispatch path:
 
 - **CLI path (no running loop)** — uses a persistent event loop to keep cached async clients alive
-- **Gateway path (running loop)** — spins up a disposable thread with `asyncio.run()`
+- **Gateway path (running loop)** — runs the coroutine on a fresh event loop in a worker thread
 - **Worker threads (parallel tools)** — uses per-thread persistent loops stored in thread-local storage
 
 ## The DANGEROUS_PATTERNS approval flow
 
 The terminal tool integrates a dangerous-command approval system defined in `approval/gate.py`:
 
-1. **Pattern detection** — `DANGEROUS_PATTERNS` is a list of `(regex, description)` tuples covering destructive operations:
+1. **Pattern detection** — `DANGEROUS_PATTERNS` in `approval/detection/patterns.py` is a list of `(regex, description)` tuples covering destructive operations:
    - Recursive deletes (`rm -rf`)
    - Filesystem formatting (`mkfs`, `dd`)
    - SQL destructive operations (`DROP TABLE`, `DELETE FROM` without `WHERE`)
@@ -193,16 +169,14 @@ The terminal tool integrates a dangerous-command approval system defined in `app
    - Remote code execution (`curl | sh`)
    - Fork bombs, process kills, etc.
 
-2. **Detection** — before executing any terminal command, `detect_dangerous_command(command)` checks against all patterns.
+2. **Command guards** — `check_all_command_guards()` enforces hardline blocks and user deny rules before approval shortcuts. Isolated backends enforce only user deny rules at this gate. Docker with host bind mounts uses the full checks.
 
-3. **Approval prompt** — if a match is found:
-   - **CLI mode** — an interactive prompt asks the user to approve, deny, or allow permanently
-   - **Gateway mode** — an async approval callback sends the request to the messaging platform
-   - **Smart approval** — optionally, an auxiliary LLM can auto-approve low-risk commands that match patterns (e.g., `rm -rf node_modules/` is safe but matches "recursive delete")
+3. **Findings** — on the interactive path, `_command_findings()` combines the first `detect_dangerous_command()` match with every additional built-in content rule from `detect_content_rule_keys()` (such as credential uploads or invisible Unicode). An incomplete scan requires one-time human review. The gate groups outstanding findings into one decision.
+   - **CLI mode** — a prompt offers one-time approval or denial and, when permitted, session or permanent approval
+   - **Gateway mode** — the gateway can route a request to the messaging platform
+   - **Smart approval** — an auxiliary model can assess eligible requests
 
-4. **Session state** — approvals are tracked per-session. Once you approve "recursive delete" for a session, subsequent `rm -rf` commands don't re-prompt.
-
-5. **Permanent allowlist** — the "allow permanently" option writes the pattern to `config.yaml`'s `command_allowlist`, persisting across sessions.
+4. **Remembered decisions** — session and permanent grants cover individual finding keys. Approving a pipe to a shell does not also approve a credential upload in the same command unless the grant covers both keys.
 
 ## Terminal/runtime environments
 

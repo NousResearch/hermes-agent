@@ -20,6 +20,7 @@ from tests.fixtures.storage_seed import seed_session
 
 # Storage interface handles the tests opened; closed after each test.
 _STORAGE_HANDLES = []
+_STORE_GATES_BUSY = run_idle_exit._store_gates_busy  # ``_runner`` stubs it; one test reads real stores
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +108,90 @@ async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, m
         assert "cron jobs scheduled" in run_idle_exit.busy_reason(runner, window=0.2)
         monkeypatch.setattr("cron.jobs.load_jobs", lambda: (_ for _ in ()).throw(OSError("unreadable")))
         assert "idle probe failed" in run_idle_exit.busy_reason(runner, window=0.2)
+    finally:
+        db.close()
+
+
+def test_a_home_another_gateway_ticks_does_not_keep_this_one_up(tmp_path, monkeypatch):
+    """A standalone profile's gateway lists the default home for its cron ticker, and the ticker stands
+    down there while the host gateway runs. That home's scheduled jobs are the host's; they hold this
+    gateway only while it is the process ticking them."""
+    import os
+    from pathlib import Path
+    from cron.jobs import create_job, use_cron_store
+    from gateway.status import GatewayLiveness
+    runner, home, db, _stops = _runner(tmp_path, monkeypatch)
+    host = tmp_path / "host"
+    host.mkdir()
+    owner = {"pid": os.getpid() + 1}  # the host gateway: another live process
+
+    def liveness(*, profile_dir, **_kw):
+        pid = os.getpid() if Path(profile_dir) == home else owner["pid"]
+        return GatewayLiveness(running=pid is not None, pid=pid, source="pid" if pid else "none")
+    monkeypatch.setattr("gateway.status.resolve_gateway_liveness", liveness)
+    monkeypatch.setattr("gateway.run._cron_tick_profile_homes", lambda config: [("default", host), ("probe", home)])
+    try:
+        with use_cron_store(host):
+            create_job("ping", "every 1h", name="j")
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        owner["pid"] = None  # the host gateway stopped: this ticker fires the home's jobs now
+        assert run_idle_exit.busy_reason(runner, window=0.2) == f"cron jobs scheduled in {host}"
+        owner["pid"] = os.getpid() + 1
+        with use_cron_store(home):
+            create_job("ping", "every 1h", name="own")
+        assert run_idle_exit.busy_reason(runner, window=0.2) == f"cron jobs scheduled in {home}"
+    finally:
+        db.close()
+
+
+def _park_heartbeat(store):
+    from hermes_cli.heartbeat import HeartbeatState
+    store.state_meta.set("heartbeat:s1", HeartbeatState("ping", 3600).to_json())
+
+
+def _park_loop(store):
+    from hermes_cli.loops import LoopState
+    store.state_meta.set("loop:s1", LoopState("ping", interval_seconds=3600).to_json())
+
+
+def _park_handoff(store):
+    seed_session(store, "s1", "cli")
+    assert store.coordination.request_handoff(session_id="s1", platform="telegram")
+
+
+@pytest.mark.parametrize("label, park", [("heartbeat", _park_heartbeat), ("loop", _park_loop),
+                                         ("handoff", _park_handoff)])
+def test_only_a_store_this_gateway_polls_holds_it(tmp_path, monkeypatch, label, park):
+    """The heartbeat, loop and handoff pollers read the served profiles' stores, and the other served
+    homes only under multiplex. Work parked in a home this gateway merely ticks cron for is run by
+    nobody here, so it holds neither the idle exit nor a dependency-generation restart."""
+    from gateway import dependency_generation_exit as dge
+    from hermes_cli.goals import manager as goals
+    runner, home, db, _stops = _runner(tmp_path, monkeypatch)
+    foreign = tmp_path / "default"
+    foreign.mkdir()
+    stores = {home: db, foreign: open_persistence(profile_scope(home=foreign), eager=True)}
+    _STORAGE_HANDLES.append(stores[foreign])
+    monkeypatch.setattr(goals, "_DB_CACHE", {str(h): store for h, store in stores.items()})
+    monkeypatch.setattr(run_idle_exit, "_store_gates_busy", _STORE_GATES_BUSY)
+    homes = [("default", foreign), ("probe", home)]
+    monkeypatch.setattr("gateway.run._cron_tick_profile_homes", lambda config: homes)  # no other gateway:
+    monkeypatch.setattr("gateway.run._multiplex_profile_homes", lambda config: homes)  # this one ticks both
+    runner.config.multiplex_profiles = False
+    try:
+        park(stores[foreign])
+        assert run_idle_exit._store_gates_busy([foreign]) == f"active {label} in {foreign}"  # the row is real
+        assert run_idle_exit._served_homes(runner) == sorted([foreign, home])
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        assert dge._store_gates_busy(dge._polled_homes(runner)) is None
+        runner.config.multiplex_profiles = True  # a multiplexer polls every served home
+        assert run_idle_exit.busy_reason(runner, window=0.2) == f"active {label} in {foreign}"
+        assert dge._store_gates_busy(dge._polled_homes(runner)) == f"active {label} in {foreign}"
+        runner.config.multiplex_profiles = False
+        park(db)
+        assert run_idle_exit.busy_reason(runner, window=0.2) == f"active {label} in {home}"
+        runner.session_authorities = SessionAuthorities(home)  # the launch authority is not built: still polled
+        assert run_idle_exit.busy_reason(runner, window=0.2) == f"active {label} in {home}"
     finally:
         db.close()
 

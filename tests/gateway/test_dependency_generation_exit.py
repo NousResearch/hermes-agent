@@ -247,7 +247,7 @@ def test_pending_gateway_approval_blocks_dependency_generation_restart(monkeypat
     for fn in ("_attaching", "any_buffered_input", "background_units", "_dashboard_mount_busy",
                "_cron_running", "_ledger_busy", "_profile_start_busy", "_store_gates_busy"):
         monkeypatch.setattr(dge, fn, lambda *a, **kw: None)
-    monkeypatch.setattr(dge, "_served_homes", lambda r: ())
+    monkeypatch.setattr(dge, "_polled_homes", lambda r: ())
     monkeypatch.setattr(gate, "_gateway_queues", {})
     assert dge._approval_pending() is None
     assert dge.restart_blocker(runner) is None

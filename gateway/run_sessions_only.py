@@ -77,14 +77,19 @@ def running_gateway_is_sessions_only(home: Path | None = None, pid: int | None =
 
 def owner_is_sessions_only(home: Path, expected_pid: int | None = None) -> bool:
     """The live gateway answering for *home* runs ``--sessions-only`` (so it ticks no cron): *home*'s own
-    gateway, else the default root's, which serves a satellite that has no gateway.pid of its own."""
-    from gateway.status import get_running_pid
+    gateway, else the default root's, which serves a satellite that has no gateway.pid of its own.
+    ``get_running_pid`` proves that gateway from ``gateway.lock``'s record when ``gateway.pid`` is gone;
+    the lock record carries the same argv, so the mode is read from the record that proved it live."""
+    from gateway.status import _get_gateway_lock_path, _read_gateway_lock_record, get_running_pid
     from hermes_constants import get_default_hermes_root
     try:
         for owner in (Path(home), Path(get_default_hermes_root(home=home))):
             pid = get_running_pid(owner / "gateway.pid", cleanup_stale=False)
             if pid is not None and (expected_pid is None or pid == expected_pid):
-                return running_gateway_is_sessions_only(owner, pid)
+                lock = _read_gateway_lock_record(_get_gateway_lock_path(owner / "gateway.pid")) or {}
+                argv = lock.get("argv") if lock.get("pid") == pid else None
+                return running_gateway_is_sessions_only(owner, pid) or (
+                    isinstance(argv, list) and SESSIONS_ONLY_FLAG in argv)
     except (OSError, ValueError, TypeError):  # an unreadable owner proves nothing, as above
         return False
     return False

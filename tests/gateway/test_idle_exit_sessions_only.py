@@ -677,6 +677,33 @@ def test_the_host_ticker_keeps_a_profile_whose_own_gateway_is_sessions_only(tmp_
     assert gateway_run._cron_profile_gate("work", tmp_path) is ticked
 
 
+@pytest.mark.parametrize("flags, ticked", [((), False), (("--sessions-only",), True)])
+@pytest.mark.parametrize("pid_file", [False, True])
+def test_the_host_ticker_reads_the_owners_mode_from_the_record_that_proves_it_live(
+        tmp_path, monkeypatch, flags, ticked, pid_file):
+    """``get_running_pid`` proves a gateway from ``gateway.lock`` when its ``gateway.pid`` is gone. That
+    record carries the argv too: a ``--sessions-only`` owner found this way still ticks no cron, so this
+    process keeps ticking the home and its scheduled jobs keep an idle-exit gateway up."""
+    import os
+    from cron.jobs import create_job, use_cron_store
+    from gateway import run as gateway_run, run_idle_exit, status
+    owner = os.getppid()  # another live process: the home's own gateway
+    record = {"pid": owner, "kind": "hermes-gateway", "hermes_home": str(tmp_path),
+              "argv": ["hermes", "gateway", "run", "--quiet", *flags]}
+    for name in ("gateway.lock", *(["gateway.pid"] if pid_file else [])):
+        (tmp_path / name).write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(status, "is_gateway_runtime_lock_active", lambda *a, **k: True)  # the owner holds it
+    monkeypatch.setattr(status, "_record_matches_live_gateway_pid", lambda *a, **k: True)  # and is a gateway
+    assert status.get_running_pid(tmp_path / "gateway.pid", cleanup_stale=False) == owner
+    assert gateway_run._cron_profile_gate("default", tmp_path) is ticked
+    with use_cron_store(tmp_path):
+        create_job("ping", "every 1h", name="j")
+    monkeypatch.setattr(gateway_run, "_cron_tick_profile_homes", lambda config: [("default", tmp_path)])
+    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=False), session_authorities=None)
+    held = run_idle_exit._cron_busy(run_idle_exit._served_homes(runner))
+    assert held == (f"cron jobs scheduled in {tmp_path}" if ticked else None)
+
+
 def test_desktop_ticks_a_satellite_that_a_sessions_only_host_serves(tmp_path, monkeypatch):
     import hermes_constants
     from gateway import status

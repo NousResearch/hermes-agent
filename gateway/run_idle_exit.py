@@ -93,10 +93,28 @@ def _messaging_busy(runner) -> str | None:
 
 
 def _served_homes(runner) -> list[Path]:
-    from gateway.run import _cron_tick_profile_homes
+    """Every served profile, plus the cron homes this process's ticker visits. The ticker stands down
+    each cycle for a home whose own gateway ticks it (``_cron_profile_gate``); that home's scheduled
+    jobs are the other gateway's work and never hold this one."""
+    from gateway.run import _cron_profile_gate, _cron_tick_profile_homes
     from gateway.session_authorities import all_authorities
     homes = {Path(a.profile_id) for a in all_authorities(runner)}
-    homes.update(Path(h) for _name, h in _cron_tick_profile_homes(runner.config))
+    homes.update(Path(h) for name, h in _cron_tick_profile_homes(runner.config) if _cron_profile_gate(name, Path(h)))
+    return sorted(homes)
+
+
+def _polled_homes(runner) -> list[Path]:
+    """The homes whose stores this process's heartbeat, loop and handoff pollers read: the launch home
+    and the profiles it serves, and the whole served set only under multiplex (``_watched_homes``,
+    ``_handoff_watch_scopes``). A home it only ticks cron for is polled by nobody here, so staying up
+    runs nothing that waits there."""
+    from gateway.run import _multiplex_profile_homes
+    from gateway.session_authorities import all_authorities
+    homes = {Path(a.profile_id) for a in all_authorities(runner)}
+    if (registry := getattr(runner, "session_authorities", None)) is not None:
+        homes.add(Path(registry.launch_key))  # polled whether or not its authority is built yet
+    if getattr(getattr(runner, "config", None), "multiplex_profiles", False):
+        homes.update(Path(h) for _name, h in _multiplex_profile_homes(runner.config))
     return sorted(homes)
 
 
@@ -237,7 +255,7 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
         from gateway.run_sessions_only import runner_sessions_only
         return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
                 or _cron_busy(() if runner_sessions_only(runner) else homes) or _kanban_busy()
-                or _store_gates_busy(homes))
+                or _store_gates_busy(_polled_homes(runner)))
     except Exception as exc:
         from storage_user_copy import error_type_name
         logger.debug("idle-exit probe failed; staying up", exc_info=True)

@@ -128,10 +128,20 @@ def test_image_data_url_reaches_the_wire_as_its_own_bytes():
 
 def test_reasoning_text_and_redacted_content_go_out_as_separate_union_members():
     """#115865: ``ReasoningContentBlock`` is a tagged union, so a captured turn holding both readable and
-    redacted reasoning replays as two blocks, the signature unmodified."""
+    redacted reasoning replays as two blocks, the signature and the redacted bytes unmodified. Acceptance
+    alone also passes when a reasoning block is dropped, so the wire content is asserted first."""
     captured = {"text": "think", "signature": "sig-1", "redactedContentBase64": base64.b64encode(b"sealed").decode()}
     messages = [_U, {"role": "assistant", "content": "ok",
                      "bedrock_content_blocks": [{"reasoningContent": captured}, {"text": "ok"}]}, _U]
+    body = wire_body(build_converse_kwargs(model=CLAUDE, messages=messages, tools=TOOLS))
+
+    assistant = body["messages"][1]
+    assert assistant["role"] == "assistant"
+    reasoning = [block["reasoningContent"] for block in assistant["content"] if "reasoningContent" in block]
+    assert reasoning == [
+        {"reasoningText": {"text": "think", "signature": "sig-1"}},
+        {"redactedContent": base64.b64encode(b"sealed").decode()},  # a blob travels base64-encoded
+    ]
     assert rejection(messages, signatures={"think": "sig-1"}) is None
 
 

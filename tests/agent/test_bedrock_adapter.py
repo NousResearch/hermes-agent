@@ -1933,14 +1933,27 @@ class TestReplayedToolNameConformsToConverse:
         results = [b["toolResult"] for m in converse_msgs for b in m["content"] if "toolResult" in b]
         assert [u["toolUseId"] for u in uses] == [r["toolUseId"] for r in results] == ["tu1"]
 
-    def test_the_tool_spec_list_is_left_alone(self):
-        """Deliberate scope: the model calls back under the spec name and tools/registry.py resolves by
-        exact name, so folding a spec needs a reverse mapping. Out of scope here, asserted so a later
-        change has to say it is changing this."""
-        from agent.bedrock_adapter import convert_tools_to_converse
-        specs = convert_tools_to_converse([{"type": "function", "function": {
-            "name": MALFORMED_NAME, "description": "d", "parameters": {"type": "object", "properties": {}}}}])
-        assert specs[0]["toolSpec"]["name"] == MALFORMED_NAME
+    @pytest.mark.parametrize("advertised", ["read_file", "get-weather_2"])
+    def test_replay_normalization_leaves_the_advertised_name_unchanged(self, advertised):
+        """The fold applies to replayed history only. One request replays a malformed call next to a call
+        to a registered tool: the malformed name is folded, and the registered tool keeps the name it is
+        advertised under, in ``toolConfig`` and in its own replayed ``toolUse``."""
+        from agent.bedrock_adapter import build_converse_kwargs
+        tools = [{"type": "function", "function": {
+            "name": advertised, "description": "d", "parameters": {"type": "object", "properties": {}}}}]
+        messages = [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "ok", "tool_calls": [
+                {"id": "tu1", "type": "function", "function": {"name": MALFORMED_NAME, "arguments": "{}"}},
+                {"id": "tu2", "type": "function", "function": {"name": advertised, "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "tu1", "content": "Unknown tool"},
+            {"role": "tool", "tool_call_id": "tu2", "content": "done"},
+            {"role": "user", "content": "hi"},
+        ]
+        kwargs = build_converse_kwargs(model="zai.glm-4.7-flash", messages=messages, tools=tools)
+        assert [t["toolSpec"]["name"] for t in kwargs["toolConfig"]["tools"] if "toolSpec" in t] == [advertised]
+        replayed = [b["toolUse"]["name"] for m in kwargs["messages"] for b in m["content"] if "toolUse" in b]
+        assert replayed == ["brain__arg_value_", advertised]
 
     def test_an_inbound_name_is_recorded_verbatim(self):
         """Normalization records what the model actually said; folding happens at the wire boundary only."""

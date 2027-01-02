@@ -72,7 +72,7 @@ import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { type ReaderHold, useReaderHold } from './use-reader-hold'
 import { useScrollbackRelease } from './use-scrollback-release'
-import { useStickyPromptClip } from './use-sticky-prompt-clip'
+import { STICKY_PROMPT_CLIP_REMEASURE_EVENT, useStickyPromptClip } from './use-sticky-prompt-clip'
 import {
   applyOrDeferPrependRestore,
   estimateGroupIntrinsicHeightPx,
@@ -1323,6 +1323,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // the scroll handler already treats as "ours".
       if (Math.abs(node.scrollTop - top) > SCROLL_TARGET_EPSILON_PX) {
         node.scrollTop = top
+        node.dispatchEvent(new Event(STICKY_PROMPT_CLIP_REMEASURE_EVENT))
       }
 
       ownScrollTop = top

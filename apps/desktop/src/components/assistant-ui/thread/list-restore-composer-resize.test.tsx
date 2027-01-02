@@ -510,6 +510,8 @@ describe('list post-settle restore vs composer-only resize', () => {
       .at(-1)
     expect(restoreObserver).toBeTruthy()
 
+    // As in Electron's Chromium, where the sticky-prompt clip reads its UI scale without a box.
+    Object.defineProperty(vp, 'currentCSSZoom', { configurable: true, value: 1 })
     let clientHeightReads = 0
     let scrollHeightReads = 0
 
@@ -539,6 +541,57 @@ describe('list post-settle restore vs composer-only resize', () => {
     // state is classified from the same numbers rather than a third layout.
     expect(clientHeightReads).toBe(1)
     expect(scrollHeightReads).toBe(1)
+  })
+
+  it.each([
+    { writer: 'the bottom-follow of a running turn', isRunning: true, switchTo: null },
+    // A switch re-creates the restore observer after the clip's, so the
+    // restore moves scrollTop after the clip has measured.
+    { writer: 'the load restore after a session switch', isRunning: false, switchTo: 'next' }
+  ])('moves the sticky-prompt clip with $writer in the same resize delivery', async ({ isRunning, switchTo }) => {
+    // jsdom has no layout: mirror Tailwind's `sticky` and the styles.css prompt inset.
+    const css = window.document.createElement('style')
+    css.textContent = '.sticky { position: sticky } [data-slot="aui_user-message-root"] { top: 5px }'
+    window.document.head.append(css)
+    const box = (top: number, height: number) => ({ top, bottom: top + height, height }) as DOMRect
+
+    const boxes: Record<string, (scrollTop: number) => DOMRect> = {
+      [VIEWPORT_SLOT]: () => box(0, CLIENT_H),
+      'aui_message-group': scrollTop => box(-scrollTop, viewportScrollHeight),
+      'aui_user-message-root': () => box(5, 60),
+      'aui_response-group': scrollTop => box(100 - scrollTop, viewportScrollHeight - 100)
+    }
+
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      const scrollTop = this.closest<HTMLElement>(`[data-slot="${VIEWPORT_SLOT}"]`)?.scrollTop ?? 0
+
+      return boxes[this.dataset.slot ?? '']?.(scrollTop) ?? box(0, 0)
+    })
+
+    const { container, rerender, unmount } = render(
+      <ScrollHarness isRunning={isRunning} messages={sessionMessages('clip')} sessionKey="clip" />
+    )
+
+    try {
+      await settleScroll(10)
+
+      if (switchTo) {
+        rerender(<ScrollHarness isRunning={isRunning} messages={sessionMessages(switchTo)} sessionKey={switchTo} />)
+        await settleScroll(10)
+      }
+
+      const reply = container.querySelector<HTMLElement>('[data-slot="aui_response-group"]')!
+      viewportScrollHeight += 240
+      fireResizeOf(contentEl(container), viewportScrollHeight)
+
+      expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('4605')
+    } finally {
+      unmount()
+      geometry.mockRestore()
+      css.remove()
+    }
   })
 })
 

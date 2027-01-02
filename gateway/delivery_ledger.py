@@ -312,7 +312,7 @@ def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
 
 def _routing_snapshot(metadata: Optional[dict]) -> dict[str, str]:
     """Persist only the routing discriminators, never arbitrary outbound metadata."""
-    return {key: value for key in ("scope_id", "user_id", "profile")
+    return {key: value for key in ("scope_id", "user_id", "profile", "reply_to")
             if isinstance(value := (metadata or {}).get(key), str) and value.strip()}
 
 
@@ -335,10 +335,14 @@ def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
     if row.adopted:
         return {**head, "profile": row.profile, "attempts": row.attempts, "adopted": True,
                 "not_before": row.not_before, **({"held_since": row.held_since} if row.held_since else {})}
+    # A native reply target is a send argument, not routing metadata for the relay.
+    routing = _decode_routing_snapshot(row.routing_metadata)
+    if target := routing.pop("reply_to", None):
+        head["reply_to"] = target
     return {**head, "needs_marker": row.needs_marker, **({"marker": row.marker} if row.marker else {}),
             "profile": row.profile, **({"runtime_recovery": True} if row.runtime_recovery else {}),
             **({"last_error": row.last_error} if row.last_error else {}), "attempts": row.attempts,
-            "routing_metadata": _decode_routing_snapshot(row.routing_metadata)}
+            "routing_metadata": routing}
 
 
 def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Optional[set] = None,

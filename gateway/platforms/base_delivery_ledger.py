@@ -19,7 +19,7 @@ logger = logging.getLogger("gateway.platforms.base")
 
 async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_content: str,
                          send: Callable[[Any, Optional[str], dict[str, Any]], Awaitable[Any]], *,
-                         metadata: Optional[dict[str, Any]] = None,
+                         metadata: Optional[dict[str, Any]] = None, reply_to: Optional[str] = None,
                          is_ephemeral_response: bool = False) -> "tuple[Any, Any]":
     """Use the current delivery adapter and ledger the routing used by the same send. A row saved
     without a send (``ledger_attempted``) resolves the same routing, or a relay replay of it
@@ -28,7 +28,7 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
     send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response,
-        routing_metadata=send_metadata)
+        routing_metadata={**send_metadata, "reply_to": reply_to})
     result = await send(delivery_adapter, obligation_id, send_metadata)
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
@@ -50,7 +50,7 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
         return result
 
     return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,
-                                is_ephemeral_response=is_ephemeral_response)
+                                reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
 
 
 async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str, error: str) -> bool:

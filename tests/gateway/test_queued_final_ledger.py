@@ -21,6 +21,7 @@ keep the plain send.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from types import SimpleNamespace
@@ -53,7 +54,7 @@ def _fresh_db(tmp_path, monkeypatch):
 
 
 _COLUMNS = ("obligation_id", "session_key", "state", "attempts", "last_error", "content", "chat_id",
-            "platform")
+            "platform", "routing_metadata")
 
 
 def _holder():
@@ -146,7 +147,9 @@ async def test_forum_topic_turns_are_identified_by_their_inbound_id_not_the_repl
     await _deliver(adapter, session_key=TOPIC_SESSION_KEY, source=topic, anchor=None,
                    inbound_id="5302")
 
-    ids = sorted(r["obligation_id"] for r in _rows())
+    rows = _rows()
+    assert all("reply_to" not in json.loads(r["routing_metadata"]) for r in rows)
+    ids = sorted(r["obligation_id"] for r in rows)
     assert ids == sorted([dl.compute_obligation_id(TOPIC_SESSION_KEY, "5301", TEXT),
                           dl.compute_obligation_id(TOPIC_SESSION_KEY, "5302", TEXT)])
     assert [c.kwargs["reply_to"] for c in adapter.send.await_args_list] == [None, None]

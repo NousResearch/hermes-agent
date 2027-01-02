@@ -202,14 +202,20 @@ class TestProducerHook:
         be claimable by a later process and carry the ambiguity marker."""
         adapter = _Adapter()
 
+        event = _event()
+        event.reply_anchor_override = "redirected-77"
+        targets = []
+
         async def _dies_mid_send(chat_id, content, reply_to=None, metadata=None):
+            if content == "final answer":
+                targets.append(reply_to)
             raise ConnectionError("gateway killed mid-await")
 
         adapter.send = _dies_mid_send
         # _send_with_retry raising propagates; the background task catches
         # broadly — drive only through the send block by tolerating the error.
         try:
-            await _run(adapter, _event())
+            await _run(adapter, event)
         except Exception:
             pass
 
@@ -224,3 +230,6 @@ class TestProducerHook:
         claimed = dl.sweep_recoverable()
         assert len(claimed) == 1
         assert claimed[0]["needs_marker"] is True
+        assert targets and set(targets) == {"redirected-77"}
+        assert claimed[0]["reply_to"] == "redirected-77"
+        assert "reply_to" not in claimed[0]["routing_metadata"]

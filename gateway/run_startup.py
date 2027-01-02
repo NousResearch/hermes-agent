@@ -504,7 +504,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             try:
                 relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
                 send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
-                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
+                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata,
+                                     **({"reply_to": row["reply_to"]} if row.get("reply_to") else {})))
                 if (row.get("session_key") or "").startswith("cron:"):
                     send = recording_cron_delivery(send, partial(record_replayed_cron, row))
                 result = await send

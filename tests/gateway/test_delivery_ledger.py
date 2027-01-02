@@ -439,11 +439,24 @@ class TestGatewayRedeliverySweep:
         assert n == 1
         sent = adapter.send.call_args.kwargs
         assert sent["content"] == "the final answer"  # no marker
+        assert sent.get("reply_to") is None
         assert sent["metadata"] == {"thread_id": "171.001"}
         assert _row("ob-1")["state"] == "delivered"
         runner._async_session_store.clear_resume_pending.assert_awaited_once_with(
             "agent:main:slack:channel:C1"
         )
+
+    @pytest.mark.asyncio
+    async def test_recovery_keeps_reply_target_separate_from_thread(self):
+        _record(routing_metadata={"reply_to": "171.009"})
+        _orphan("ob-1")
+        adapter = self._adapter()
+        assert await self._runner(adapter)._redeliver_pending_obligations() == 1
+
+        sent = adapter.send.call_args.kwargs
+        assert sent["reply_to"] == "171.009"
+        assert sent["metadata"] == {"thread_id": "171.001"}
+        assert _row("ob-1")["state"] == "delivered"
 
     @pytest.mark.asyncio
     async def test_startup_redelivery_uses_persisted_transport_owner(self):
@@ -562,7 +575,7 @@ class TestGatewayRedeliverySweep:
         from tests.gateway.relay.stub_connector import StubConnector
         from tests.gateway.relay.test_relay_adapter import make_desc
 
-        _record(routing_metadata={"scope_id": "workspace", "user_id": "sender"})
+        _record(routing_metadata={"scope_id": "workspace", "user_id": "sender", "reply_to": "171.009"})
         dl.mark_failed("ob-1", "send_path_degraded")
         _orphan("ob-1")
         _record("secondary", adapter_profile="reviewer")
@@ -590,6 +603,7 @@ class TestGatewayRedeliverySweep:
         assert metadata["thread_id"] == "171.001"
         assert metadata["scope_id"] == "workspace"
         assert metadata["user_id"] == "sender"
+        assert "reply_to" not in metadata
 
         runner.config = GatewayConfig(platforms={Platform.SLACK: PlatformConfig(enabled=True)})
         _record("offline-native")

@@ -78,6 +78,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     from hermes_cli.plugins import get_plugin_manager  # lazy: avoids import cycle
     manager, home_key = get_plugin_manager(), _home_key()
     with _registered_lock:  # an already-wired hook is never re-asked for (main checked this first)
+        _refresh_event_names(manager, home_key, specs)
         specs = [spec for spec in specs if _key(home_key, spec) not in _registered]
     accept, allowed = accept_hooks or _accept_in_force(cfg or {}), allowlisted_pairs()
     # TTY prompt outside the lock; _wire takes the lock and re-checks.
@@ -131,6 +132,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
                                "hooks_auto_accept: true.", spec.event, spec.command, allowlist_path())
         manager = get_plugin_manager()
         with _registered_lock:
+            _refresh_event_names(manager, home_key, wanted)
             _wire(manager, home_key, wanted)
             if not remove:
                 return readable
@@ -256,6 +258,16 @@ def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], s
     return (home_key, spec.event, spec.matcher, spec.command, spec.async_rewake)
 
 
+def _refresh_event_names(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> None:
+    """Give hooks already wired their current ``event_name``, in place: an edited one keeps its position and its
+    background runs, and never fires twice. Of duplicate entries the first counts, as in ``_wire``."""
+    names = {_key(home_key, spec): spec.event_name for spec in reversed(specs)}
+    for event in {spec.event for spec in specs}:
+        for callback in manager._hooks.get(event, []):
+            if (key := getattr(callback, "shell_hook_key", None)) in names:
+                callback.shell_hook_spec.event_name = names[key]
+
+
 def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:
     """Register ``specs`` not yet wired for this home; caller holds ``_registered_lock``."""
     registered = []
@@ -265,6 +277,7 @@ def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[Shell
             continue
         callback = _make_callback(spec)
         callback.shell_hook_key = key  # type: ignore[attr-defined]  # identifies it for sync_from_config
+        callback.shell_hook_spec = spec  # ty: ignore[missing-attribute] -- what _refresh_event_names updates
         manager._hooks.setdefault(spec.event, []).append(callback)
         _registered.add(key)
         registered.append(spec)

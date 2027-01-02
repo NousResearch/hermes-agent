@@ -2,11 +2,22 @@
 
 from unittest.mock import patch
 
+import pytest
 from rich.console import Console
 
 from hermes_cli import banner
+from hermes_cli.config_store import ConfigStore
 from tools import schemas as tool_schemas
 import tools.mcp.manager
+
+
+@pytest.fixture(autouse=True)
+def _clean_config_caches(monkeypatch):
+    ConfigStore.clear_all_caches()
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
+    yield
+    ConfigStore.clear_all_caches()
 
 def test_banner_snapshot_accepts_bom_without_weakening_freshness(tmp_path, monkeypatch):
     import json
@@ -81,6 +92,61 @@ def test_baked_banner_uses_live_identity(monkeypatch):
 
     monkeypatch.setattr(version_info, "get_code_identity", lambda: {"short_sha": "a1b2c3d4"})
     assert banner._baked_banner_state() == {"upstream": "a1b2c3d4", "local": "a1b2c3d4", "ahead": 0}
+
+
+def _render_banner_with_release_link(monkeypatch) -> str:
+    """Render the full banner with a fixed release tag, terminal-mode rich, and return raw output."""
+    import io
+
+    buf = io.StringIO()
+    with (
+        patch.object(tool_schemas, "check_tool_availability", return_value=([], [])),
+        patch.object(banner, "get_available_skills", return_value={}),
+        patch.object(banner, "get_update_result", return_value=None),
+        patch.object(banner, "get_latest_release_tag",
+                     return_value=("v9.9.9", "https://github.com/NousResearch/hermes-agent/releases/tag/v9.9.9")),
+        patch.object(tools.mcp.manager, "get_mcp_status", return_value=[]),
+        patch.object(banner, "_active_skin", return_value=None),
+    ):
+        console = Console(file=buf, force_terminal=True, color_system="truecolor", width=100)
+        banner.build_welcome_banner(console=console, model="m", cwd="/tmp", tools=[],
+                                    get_toolset_for_tool=lambda _: None)
+    return buf.getvalue()
+
+
+def test_banner_title_hyperlinks_by_default(tmp_path, monkeypatch):
+    """No config.yaml: the DEFAULT_CONFIG default links the version label (OSC 8, id param included)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    out = _render_banner_with_release_link(monkeypatch)
+    assert "\x1b]8;id=" in out
+    assert "releases/tag/v9.9.9\x1b\\" in out
+
+
+def test_banner_hyperlinks_config_flag_strips_osc8(tmp_path, monkeypatch):
+    """display.banner_hyperlinks: false in config.yaml removes the OSC 8 bytes entirely, keeps the label."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("display:\n  banner_hyperlinks: false\n", encoding="utf-8")
+    out = _render_banner_with_release_link(monkeypatch)
+    assert "\x1b]8;" not in out
+    assert "Hermes Agent v" in out
+
+
+def test_banner_hyperlinks_reads_display_config(tmp_path, monkeypatch):
+    """The flag reads display.banner_hyperlinks through the real loader, defaults true, and survives backend outages."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert banner._banner_hyperlinks_enabled() is True
+
+    (tmp_path / "config.yaml").write_text("display:\n  banner_hyperlinks: false\n", encoding="utf-8")
+    ConfigStore.clear_all_caches()
+    assert banner._banner_hyperlinks_enabled() is False
+
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def _backend_down():
+        raise ConfigBackendUnavailable("backend unavailable")
+
+    monkeypatch.setattr("hermes_cli.config.load_config", _backend_down)
+    assert banner._banner_hyperlinks_enabled() is True
 
 
 def test_format_context_length_rolls_rounded_thousands_into_millions():

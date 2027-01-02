@@ -346,8 +346,9 @@ class GatewayTopicThreadsMixin:
 
     def _recover_telegram_lobby_thread_id(self, source: SessionSource) -> Optional[str]:
         """Pin lobby-shaped topic-mode DM replies (missing ``message_thread_id`` or General) to the
-        user's most-recent bound topic. Never rewrite a non-lobby, unbound thread id: a brand-new DM
-        topic is also "unknown" until its first message is recorded. None = leave the source alone."""
+        ``dm_root_topic`` when one is set, else to the user's most-recent bound topic. Never rewrite a
+        non-lobby, unbound thread id: a brand-new DM topic is also "unknown" until its first message
+        is recorded. None = leave the source alone."""
         if (
             not self._is_telegram_dm(source) or not source.chat_id or not source.user_id
             or not self._telegram_topic_mode_enabled(source)
@@ -356,6 +357,8 @@ class GatewayTopicThreadsMixin:
         inbound = str(source.thread_id or "")
         if inbound and inbound not in self._TELEGRAM_GENERAL_TOPIC_IDS:
             return None
+        if pinned := self._telegram_dm_root_topic(source):
+            return pinned if pinned != inbound else None
         session_db = self._sync_session_db()
         if session_db is None:
             return None
@@ -370,6 +373,27 @@ class GatewayTopicThreadsMixin:
             if str(b.user_id or "") == str(source.user_id):
                 recovered = str(b.thread_id or "")
                 return recovered if recovered and recovered != inbound else None
+        return None
+
+    def _telegram_dm_root_topic(self, source: SessionSource) -> Optional[str]:
+        """The RECEIVING bot's ``extra.dm_root_topic``: the topic a root-DM message is answered in
+        instead of the most recently bound one, given as a thread id or as a topic name declared in
+        ``extra.dm_topics`` for this chat. None = unset, or a name with no thread id yet (the topic
+        has not been created), so lobby recovery keeps its default."""
+        adapter = self._delivery_adapter_for(source)
+        extra = getattr(getattr(adapter, "config", None), "extra", None) or {}
+        target = str(extra.get("dm_root_topic") or "").strip()
+        if not target or target in self._TELEGRAM_GENERAL_TOPIC_IDS:
+            return None
+        if target.isdigit():
+            return target
+        for chat in extra.get("dm_topics") or ():
+            if not isinstance(chat, dict) or str(chat.get("chat_id")) != str(source.chat_id):
+                continue
+            for topic in chat.get("topics") or ():
+                if isinstance(topic, dict) and topic.get("name") == target and topic.get("thread_id"):
+                    return str(topic["thread_id"])
+        logger.debug("topic-recover: dm_root_topic %r names no created topic in this chat", target)
         return None
 
     def _telegram_dm_topic_auto_transfer_configured(self, source: SessionSource) -> bool:

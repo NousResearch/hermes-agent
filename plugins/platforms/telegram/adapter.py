@@ -6610,7 +6610,7 @@ def _apply_yaml_config(yaml_cfg: dict, telegram_cfg: dict) -> dict | None:
             extras.setdefault(key, value)
         _set_env(env, value)
 
-    for _topic_key in ("disable_topic_auto_rename", "dm_topic_auto_transfer"):
+    for _topic_key in ("disable_topic_auto_rename", "dm_topic_auto_transfer", "dm_root_topic"):
         if _topic_key in telegram_cfg:
             extras.setdefault(_topic_key, telegram_cfg[_topic_key])
     _effective_rm = telegram_cfg.get("require_mention", yaml_cfg.get("require_mention"))

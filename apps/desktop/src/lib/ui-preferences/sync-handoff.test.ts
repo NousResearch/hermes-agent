@@ -299,6 +299,83 @@ it('merges two unsent edits onto the base each of them was made on', async () =>
   expect(JSON.parse(readUiPreferences(file).values[BUNDLED] ?? 'null')).toEqual({ kanban: false, radio: false })
 })
 
+it('merges a first record write (no base) with a listed one without losing either switch', async () => {
+  const BUNDLED = 'hermes.desktop.bundledPluginDecisions.v1'
+  const outbox = (id: string) => `${OUTBOX_PREFIX}${id}`
+
+  vi.resetModules()
+
+  // A tab that closed while its first write of the record was still pending: no base at all.
+  window.localStorage.setItem(BUNDLED, JSON.stringify({ kanban: false }))
+  window.localStorage.setItem(
+    outbox('gone'),
+    JSON.stringify({
+      bases: { [BUNDLED]: null },
+      beat: Date.now() - 60_000,
+      closed: true,
+      values: { [BUNDLED]: JSON.stringify({ kanban: false }) }
+    })
+  )
+
+  // This tab's previous load turned Radio off from a base that already had Kanban off.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    outbox('mine'),
+    JSON.stringify({
+      bases: { [BUNDLED]: JSON.stringify({ kanban: false }) },
+      beat: Date.now(),
+      values: { [BUNDLED]: JSON.stringify({ kanban: false, radio: false }) }
+    })
+  )
+
+  const { claimOutboxKey, readOutbox } = await import('./outbox')
+  claimOutboxKey()
+
+  const held = readOutbox()
+
+  // A null base reads as an empty record: the two switches combine instead of one replacing all.
+  expect(JSON.parse(held.values.get(BUNDLED) ?? 'null')).toEqual({ kanban: false, radio: false })
+  expect(held.bases.get(BUNDLED)).toBe(JSON.stringify({}))
+})
+
+it('merges a listed record’s items onto the base each side added them from', async () => {
+  const FAVORITES = 'hermes.desktop.favorite-models'
+  const outbox = (id: string) => `${OUTBOX_PREFIX}${id}`
+
+  vi.resetModules()
+
+  // A tab that closed after starring B, from a base holding A only.
+  window.localStorage.setItem(FAVORITES, JSON.stringify(['a', 'b']))
+  window.localStorage.setItem(
+    outbox('gone'),
+    JSON.stringify({
+      bases: { [FAVORITES]: JSON.stringify(['a']) },
+      beat: Date.now() - 60_000,
+      closed: true,
+      values: { [FAVORITES]: JSON.stringify(['a', 'b']) }
+    })
+  )
+
+  // This tab's previous load starred C from a base holding A and B.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    outbox('mine'),
+    JSON.stringify({
+      bases: { [FAVORITES]: JSON.stringify(['a', 'b']) },
+      beat: Date.now(),
+      values: { [FAVORITES]: JSON.stringify(['a', 'b', 'c']) }
+    })
+  )
+
+  const { claimOutboxKey, readOutbox } = await import('./outbox')
+  claimOutboxKey()
+
+  const held = readOutbox()
+
+  expect(JSON.parse(held.values.get(FAVORITES) ?? 'null')).toEqual(['a', 'b', 'c'])
+  expect(JSON.parse(held.bases.get(FAVORITES) ?? 'null')).toEqual(['a'])
+})
+
 it('a first snapshot that lands after the app read its cache never drops the store’s favorites on the next star', async () => {
   const file = storeFile()
   await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['host::kept']) } })

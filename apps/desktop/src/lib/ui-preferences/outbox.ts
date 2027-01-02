@@ -9,7 +9,7 @@
 // the key is removed (#145536 re-review). Each change keeps the value it was
 // made on (`bases`), so whoever sends it rebases it onto the store's current
 // value instead of writing it whole. Not shared keys themselves.
-import { parseRecord, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
+import { parseList, parseRecord, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
 
 import { isSharedPreferenceKey } from './keys'
 
@@ -204,34 +204,77 @@ function editedField(change: PendingChange, field: string): boolean {
 }
 
 const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+const keyOf = (value: unknown) => JSON.stringify(value)
 
-/** The base the merged change was made on. A property the incoming change edited keeps the value
- *  IT started from — otherwise rebasing the merge later would read its edit as unchanged and undo
- *  it — and every other property keeps this window's base. */
-function mergeBase(held: PendingChange, incoming: PendingChange): null | string {
-  const heldBase = parseRecord(held.base)
-  const incomingBase = parseRecord(incoming.base)
-  const incomingValue = parseRecord(incoming.value)
+/** Records: a property the incoming change edited keeps the value IT started from, everything else
+ *  keeps this window's base. A null base reads as an empty record (a first write). */
+function mergedRecordBase(held: PendingChange, incoming: PendingChange): null | string {
+  const base = { ...(parseRecord(incoming.base) ?? {}) }
+  const value = parseRecord(incoming.value) ?? {}
+  const merged: Record<string, unknown> = { ...(parseRecord(held.base) ?? {}) }
 
-  if (!heldBase || !incomingBase || !incomingValue) {
-    return incoming.base
-  }
-
-  const merged: Record<string, unknown> = { ...heldBase }
-
-  for (const name of new Set([...Object.keys(incomingBase), ...Object.keys(incomingValue)])) {
-    if (sameJson(incomingBase[name], incomingValue[name])) {
+  for (const name of new Set([...Object.keys(base), ...Object.keys(value)])) {
+    if (sameJson(base[name], value[name])) {
       continue
     }
 
-    if (Object.hasOwn(incomingBase, name)) {
-      merged[name] = incomingBase[name]
+    if (Object.hasOwn(base, name)) {
+      merged[name] = base[name]
     } else {
       delete merged[name]
     }
   }
 
+  if (held.base === null && incoming.base === null && Object.keys(merged).length === 0) {
+    return null
+  }
+
   return JSON.stringify(merged)
+}
+
+/** Lists: items the incoming change added leave the merged base, items it removed come back. */
+function mergedListBase(held: PendingChange, incoming: PendingChange): null | string {
+  const base = parseList(incoming.base) ?? []
+  const value = parseList(incoming.value) ?? []
+  const baseKeys = new Set(base.map(keyOf))
+  const valueKeys = new Set(value.map(keyOf))
+  const merged = (parseList(held.base) ?? []).filter(item => {
+    const key = keyOf(item)
+
+    return baseKeys.has(key) || !valueKeys.has(key)
+  })
+
+  for (const item of base) {
+    const key = keyOf(item)
+
+    if (!valueKeys.has(key) && !merged.some(entry => keyOf(entry) === key)) {
+      merged.push(item)
+    }
+  }
+
+  if (held.base === null && incoming.base === null && merged.length === 0) {
+    return null
+  }
+
+  return JSON.stringify(merged)
+}
+
+/** The base the merged change was made on. Whatever the incoming change touched keeps the value it
+ *  started from — rebasing the merge later must still see that edit — and everything else keeps
+ *  this window's base. */
+function mergeBase(held: PendingChange, incoming: PendingChange): null | string {
+  const recordBases = [held.base, incoming.base].every(raw => raw === null || parseRecord(raw) !== null)
+  const listBases = [held.base, incoming.base].every(raw => raw === null || parseList(raw) !== null)
+
+  if (parseRecord(held.value) && parseRecord(incoming.value) && recordBases) {
+    return mergedRecordBase(held, incoming)
+  }
+
+  if (parseList(held.value) && parseList(incoming.value) && listBases) {
+    return mergedListBase(held, incoming)
+  }
+
+  return incoming.base
 }
 
 /** Two unsent changes for one key, as a reload or a live hand-off joins them: an explicit delete
@@ -270,6 +313,13 @@ function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
     base: doc.bases[name] ?? null,
     fillFields: doc.fillFields?.[name] ?? [],
     value: doc.values[name] ?? null
+  }
+
+  // The adopted entry matched the shared cache, so it is what this origin last showed. The previous
+  // load is merged last, not necessarily written last, and a reset and a choice have no fields to
+  // combine: keep the entry the cache agrees with.
+  if (into.values.has(name) && (into.values.get(name) === null || incoming.value === null)) {
+    return
   }
 
   const merged = into.values.has(name)

@@ -20,6 +20,7 @@ import type { UiPreferencesBridge } from './sync'
 // whose unsent edit another tab already took over.
 const MODE = 'hermes-desktop-mode-v1'
 const FAVORITES = 'hermes.desktop.favorite-models'
+const OUTBOX_PREFIX = 'hermes:ui-preferences:outbox:'
 
 const dirs: string[] = []
 const stops: (() => void)[] = []
@@ -89,6 +90,40 @@ afterEach(() => {
     fs.rmSync(dir, { force: true, recursive: true })
   }
 })
+
+it.each([true, false])('a reload keeps the last visible edit when a reset and a choice collide (reset first: %s)', async resetFirst => {
+  const file = storeFile()
+  // The key itself is absent from the store, so hydration leaves the origin cache alone.
+  await writeUiPreferences(file, { values: { 'hermes.desktop.hapticsMuted': 'true' } })
+
+  vi.resetModules()
+
+  const carried = resetFirst ? null : 'dark'
+  const adopted = resetFirst ? 'dark' : null
+
+  // This tab's previous load still holds the other edit, unsent.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}mine`,
+    JSON.stringify({ bases: { [MODE]: null }, beat: Date.now(), values: { [MODE]: carried } })
+  )
+
+  // A tab that closed with the edit this origin last showed: the cache agrees with it.
+  if (adopted === null) {
+    window.localStorage.removeItem(MODE)
+  } else {
+    window.localStorage.setItem(MODE, adopted)
+  }
+
+  window.localStorage.setItem(
+    `${OUTBOX_PREFIX}gone`,
+    JSON.stringify({ bases: { [MODE]: null }, beat: Date.now() - 60_000, closed: true, values: { [MODE]: adopted } })
+  )
+
+  await pageLoad(file, { favoritesStore: false })
+
+  expect(stored(file, MODE)).toBe(adopted)
+}, 15_000)
 
 it('a favorite another client removed stays removed when a tab that still lists it stars another', async () => {
   const file = storeFile()

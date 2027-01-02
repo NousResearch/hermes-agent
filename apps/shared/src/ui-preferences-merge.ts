@@ -27,6 +27,13 @@ export function isMergeableJson(raw: null | string): boolean {
   return parse(raw) != null
 }
 
+/** A serialized list's items, or null when the value is absent or not a list. */
+export function parseList(raw: null | string): null | unknown[] {
+  const value = parse(raw)
+
+  return Array.isArray(value) ? value : null
+}
+
 /** A serialized record's properties, or null when the value is absent or not a record. */
 export function parseRecord(raw: null | string): null | Record<string, unknown> {
   const value = parse(raw)

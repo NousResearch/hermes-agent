@@ -183,10 +183,10 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
         # agent surface (desktop). Stamp the same created_surface the insert uses.
         from session_rules.surfaces import created_surface
         from ..conversation._store.compression import _UNSET_CREATED_SQL, stamp_compression_ancestors
-        from ..conversation._store.list_journal import journaled, row_state
+        from ..conversation._store.list_journal import journaled_row
         surfaced = created_surface(source)
         if surfaced:
-            with journaled(conn, session_id, row_state):
+            with journaled_row(conn, session_id):
                 conn.execute(
                     "UPDATE sessions SET created_source=? WHERE id=? AND "
                     + _UNSET_CREATED_SQL.format(col="created_source"),

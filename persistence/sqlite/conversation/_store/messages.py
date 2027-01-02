@@ -29,7 +29,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
     prepare_repaired_replies, retire_pre_compaction_rows,
 )
 from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
-from persistence.sqlite.conversation._store.list_journal import journaled, journals_messages, message_state
+from persistence.sqlite.conversation._store.list_journal import journaled_message, journaled_transcript, journals_transcript
 from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
@@ -452,7 +452,7 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
             (session_id, role, _encode_content(content))).fetchone()
         if row is None:
             return False
-        with journaled(conn, session_id, message_state):
+        with journaled_message(conn, session_id, row[0]):
             if display_kind:
                 conn.execute("UPDATE messages SET display_kind = ?, display_metadata = ? WHERE id = ?",
                     (_scrub_surrogates(display_kind), _encode_display_metadata(display_metadata), row[0]))
@@ -688,13 +688,13 @@ def replace_messages(holder: StoreHolder, session_id: str, messages: list[dict[s
 def clear_messages(holder: StoreHolder, session_id: str) -> None:
     """Delete every row of a session and zero its message and tool-call counters; no write guard applies."""
     def _do(conn):
-        with journaled(conn, session_id, message_state):
+        with journaled_transcript(conn, session_id):
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute(_RESET_COUNTERS_SQL, (session_id,))
     holder._execute_write(_do)
 
 
-@journals_messages
+@journals_transcript
 def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, messages: list[dict[str, Any]], *,
                                     active_only: bool = False, archive_dropped: bool = False,
                                     reject_active_turn_lease: bool = False,
@@ -896,7 +896,7 @@ def archive_and_compact(holder: StoreHolder, session_id: str, compacted_messages
         display_check=display_check), compacted_messages)
 
 
-@journals_messages
+@journals_transcript
 def _archive_and_compact_on_conn(
         holder: StoreHolder, conn, session_id: str, compacted_messages: list[dict[str, Any]], *,
         model_config_patch: Optional[dict[str, Any]] = None, watermark: Optional[int] = None,
@@ -1019,7 +1019,7 @@ def set_user_message_content(holder: StoreHolder, session_id: str, row_id: int, 
         params = (*params, _encode_display_metadata(display_metadata))
 
     def _do(conn) -> int:
-        with journaled(conn, session_id, message_state):
+        with journaled_message(conn, session_id, row_id):
             return conn.execute(sql + "WHERE id = ? AND session_id = ? AND role = 'user' AND active = 1",
                                 (*params, row_id, session_id)).rowcount
     return holder._execute_write(_do)

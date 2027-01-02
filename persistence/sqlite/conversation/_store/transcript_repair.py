@@ -10,7 +10,7 @@ from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, MESSAGE_UID, TOOL_CALL_UIDS, TYPED_ASK, _DB_PERSISTED_MARKER, message_uid_or_none, is_content_blank,
 )
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
-from persistence.sqlite.conversation._store.list_journal import journaled, message_state
+from persistence.sqlite.conversation._store.list_journal import journaled_message
 from persistence.sqlite.conversation._store.identity import _fill_missing_tool_call_uids, _restore_row_identity
 from persistence.sqlite.conversation._store.messages import _loaded_view_content, _reasoning_json_text
 from persistence.sqlite.conversation._store.messages_sql import _MESSAGE_WRITE_COLUMNS
@@ -278,7 +278,7 @@ def resolve_and_repair_transcript_batch(
                     # "unknown", not NULL.
                     serialized = {**serialized, "token_count": target_row["token_count"]}
                 if any(target_row[column] != serialized[column] for column in _OWNED_COLUMNS):
-                    with journaled(conn, session_id, message_state) if role == "user" else nullcontext():
+                    with journaled_message(conn, session_id, target_id) if role == "user" else nullcontext():
                         _rewrite_row(conn, session_id, target_row, serialized)
                     wrote = True
                 hand_back = True

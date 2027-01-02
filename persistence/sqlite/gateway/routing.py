@@ -22,7 +22,7 @@ from persistence.gateway.routing import (
 
 from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.core import _session_row_dict
-from ..conversation._store.list_journal import journal_difference, row_state
+from ..conversation._store.list_journal import journal_row_difference, row_state
 from ..conversation._store.local import owned_lineage_ids
 from ..conversation._store.sessions import _own_profile_name
 from ..conversation.sessions import session_record
@@ -194,7 +194,7 @@ class SQLiteRoutingRepository:
                    {"WHERE id IN (SELECT id FROM compression_lineage)" if ancestors else "WHERE id = ?"}""",
                 query_params,
             )
-            journal_difference(conn, session_id, row_state, before)
+            journal_row_difference(conn, session_id, before)
             if ancestors:
                 # An explicit repoint to a messaging lane moved these rows: the local conversation whose receipt
                 # names one of them goes with it in the same write, or it would match neither lane.

@@ -215,15 +215,20 @@ _SESSION_DIFF_BYTES = 4 * 1024 * 1024
 def checkpoint_access(authority, live, ref):
     """What a checkpoint verb works on, as a callable for its worker thread: the manager under the
     session's frozen policy, the frozen launch cwd, and why host checkpoints are off limits (or None)."""
-    from gateway.session_policy import policy_for_source
+    from gateway.session_policy import _policy_refused, policy_for_source
     policy = policy_for_source(authority.runner, live.source)
     if policy is None:
         raise AuthorityRefusal('permission_denied')
+    try:
+        terminal = json.loads(policy.terminal_json)
+    except (TypeError, ValueError) as exc:
+        raise _policy_refused('terminal_json', 'the stored policy object is not valid JSON') from exc
+    if not isinstance(terminal, dict):
+        raise _policy_refused('terminal_json', 'the stored policy object is not a JSON object')
     from gateway.session_ancillary import physical_target
     task_id = physical_target(authority, ref)
     from gateway.run import _checkpoint_agent_kwargs
     kwargs = _checkpoint_agent_kwargs(policy.config(authority, secrets=False))
-    terminal = json.loads(policy.terminal_json)
 
     def access():
         from agent.checkpoints.manager import CheckpointManager

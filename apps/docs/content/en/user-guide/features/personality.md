@@ -235,7 +235,7 @@ Then switch to it with:
 
 In the desktop app you can do the same without editing the file: open an agent's **Settings › Chat**, pick **Custom…** in the Personality menu, and give it a name and a system prompt (a description is optional). It is saved to that agent's `config.yaml` under `personalities:` and selected for new chats. While a custom personality is selected, **Edit** and **Delete** appear next to the setting.
 
-Your selection is stored as a name in `display.personality`. Personalities never touch `agent.system_prompt` — that field is reserved for a manual system prompt you write yourself, and it applies only when no personality is selected.
+Your selection is stored as a name in `display.personality`. Personalities never overwrite `agent.system_prompt`. When both are set, Hermes includes your manual prompt first, then the selected personality. Clearing the personality keeps your manual prompt. Explicit environment or channel-level prompt overrides retain their existing precedence.
 
 ## Resetting to the default
 

@@ -918,8 +918,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         """Handle /personality [name] — list or set a predefined personality. All resolution and
         persistence goes through hermes_cli.personality, the single owner of personality state."""
         from hermes_cli.personality import (
-            describe_personality, normalize_personality_name, persist_personality, prompt_text,
-            resolve_personality)
+            compose_personality_prompt, describe_personality, normalize_personality_name,
+            persist_personality, prompt_text, resolve_personality)
         personality_name = _command_arg(cmd)
         if not personality_name:
             try:
@@ -947,14 +947,15 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             # Neutral reset — fall back to the user-owned manual prompt.
             try:
                 from hermes_cli.config import cfg_get, read_raw_config
-                self.system_prompt = prompt_text(
+                self.system_prompt = os.getenv("HERMES_EPHEMERAL_SYSTEM_PROMPT", "") or prompt_text(
                     cfg_get(read_raw_config(), "agent", "system_prompt", default=""))
             except Exception:
                 self.system_prompt = ""
             _retire_agent(self)  # Force re-init
             _pr(_t("personality.cleared", face=face, scope=scope), f"  {_t('personality.cleared_note')}")
         else:
-            self.system_prompt = personality_prompt
+            self.system_prompt = os.getenv("HERMES_EPHEMERAL_SYSTEM_PROMPT", "") or compose_personality_prompt(
+                getattr(self, "config", None), personality_prompt)
             _retire_agent(self)  # Force re-init
             _pr(_t("personality.set_to", face=face, name=name, scope=scope),
                 f"  \"{_ellipsize(personality_prompt, 60)}\"")

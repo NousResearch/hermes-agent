@@ -114,13 +114,18 @@ def active_personality_name(cfg: Optional[dict[str, Any]]) -> str:
     return name if name and name in available_personalities(cfg) else ""
 
 
+def compose_personality_prompt(cfg: Optional[dict[str, Any]], personality_prompt: str) -> str:
+    """Keep the user's standing instructions when applying a personality."""
+    manual = prompt_text(_get(cfg, "agent", "system_prompt", default=""))
+    return "\n\n".join(part for part in (manual, personality_prompt) if part)
+
+
 def resolve_ephemeral_system_prompt(cfg: Optional[dict[str, Any]]) -> str:
-    """Session overlay: ``display.personality`` when it names a known personality, else the
-    user-owned ``agent.system_prompt``. Callers still prefer ``HERMES_EPHEMERAL_SYSTEM_PROMPT``."""
+    """Compose the user's manual prompt and selected personality in one overlay.
+    Callers still prefer explicit ``HERMES_EPHEMERAL_SYSTEM_PROMPT`` overrides."""
     name = active_personality_name(cfg)
-    if name:
-        return render_personality_prompt(available_personalities(cfg)[name])
-    return prompt_text(_get(cfg, "agent", "system_prompt", default=""))
+    personality = render_personality_prompt(available_personalities(cfg)[name]) if name else ""
+    return compose_personality_prompt(cfg, personality)
 
 
 def persist_personality(value: Any) -> bool:

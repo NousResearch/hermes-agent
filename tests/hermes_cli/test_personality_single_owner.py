@@ -67,12 +67,12 @@ def test_resolve_personality_unknown_raises():
         resolve_personality("doesnotexist", {})
 
 
-def test_resolve_overlay_personality_wins_over_manual_prompt():
+def test_resolve_overlay_composes_manual_prompt_and_personality():
     cfg = {
         "display": {"personality": "kawaii"},
         "agent": {"system_prompt": "manual forever"},
     }
-    assert resolve_ephemeral_system_prompt(cfg) == KAWAII
+    assert resolve_ephemeral_system_prompt(cfg) == "manual forever\n\n" + KAWAII
 
 
 def test_resolve_overlay_falls_back_to_manual_prompt():

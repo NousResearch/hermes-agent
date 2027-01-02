@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
 import urllib.error
+from collections.abc import Iterator
 from pathlib import Path
 
 from pm import termux_libs
@@ -524,6 +527,260 @@ def cmd_doctor(args) -> int:
     return 1 if bad else 0
 
 
+def _gc_resolve(path: Path) -> Path:
+    """Only genuine absence can make a launcher path irrelevant to a sweep."""
+    from pm.filesystem import native
+
+    try:
+        return Path(native(path.resolve(strict=True)))
+    except (FileNotFoundError, NotADirectoryError):
+        return Path(native(path.absolute()))
+
+
+def _gc_store_homes(store_root: Path, inventory_link: Path | None) -> tuple[Path, set[Path]]:
+    """Find publisher homes along the path to the selected store."""
+    from pm import paths
+    from pm.filesystem import native
+
+    # Resolving a linked tools directory loses the home beside the link.
+    # PM may already have resolved the override before constructing Store.
+    spellings = {Path(native(store_root)).absolute()}
+    store_root = _gc_resolve(store_root)
+    if inventory_link is not None:
+        selected = Path(native(paths.store_root()))
+        if not inventory_link.is_absolute() or Path(native(inventory_link.resolve(strict=True))) != selected:
+            raise OSError(f"Cannot verify linked store: {inventory_link}")
+        if selected == store_root:
+            spellings.add(inventory_link)
+    override = os.environ.get("HERMES_RUNTIME_DIR")
+    if override and _gc_resolve(Path(override)) == store_root:
+        spellings.add(Path(native(Path(override).absolute())))
+    homes = {store_root.parent}
+    for spelling in spellings:
+        homes.add(spelling.parent)
+        if spelling != store_root:
+            # A borrowed store may itself have been moved to another volume.
+            homes.update(path.parent for path, _, last in _gc_components(spelling) if last)
+    return store_root, homes
+
+
+def _gc_launcher_entries(store_root: Path, inventory_link: Path | None = None) -> set[str]:
+    """Inventory known publishers, then the siblings of launchers they reveal."""
+    from hermes_cli._launchers import (
+        FHS_BIN, POSIX_CONVENIENCES, WINDOWS_BIN_LAUNCHERS, _command_link_dir, _is_windows,
+    )
+    from hermes_constants import get_default_hermes_root
+    from pm import paths
+
+    root = _gc_resolve(paths.install_root())
+    store_root, homes = _gc_store_homes(store_root, inventory_link)
+    names = tuple(f"{name}{suffix}" for name in WINDOWS_BIN_LAUNCHERS for suffix in ("", ".cmd", ".exe"))
+    managed = (get_default_hermes_root() / "bin", *(home / "bin" for home in sorted(homes)))
+    candidates = dict.fromkeys((*managed, _command_link_dir()), names)
+    if not _is_windows():
+        # expose_cli uses ~/.local/bin even when doctor uses Termux's prefix.
+        for directory in (*managed, Path.home() / ".local" / "bin", FHS_BIN):
+            candidates[directory] = (*candidates.get(directory, ()), *POSIX_CONVENIENCES)
+
+    known = {root, *_live_checkout_roots(root, homes)}
+    discovered = set()
+    scanned = set()
+    components = set()
+    # Only the initial inventory can add roots. In the second pass each
+    # sibling can hold its own pin, but cannot extend a forwarder chain.
+    for discover, checkouts in ((True, known), (False, discovered)):
+        for checkout in sorted(checkouts):
+            for directory in (checkout / ".hermes/bin", checkout / "bin"):
+                candidates[directory] = (*candidates.get(directory, ()), *names)
+        for target in _gc_launcher_targets(candidates):
+            if target in scanned:
+                continue
+            scanned.add(target)
+            reference = _gc_launcher_reference(target, root, discover=discover)
+            if reference is None:
+                continue
+            checkout, referenced = reference
+            if discover and checkout not in known:
+                discovered.add(checkout)
+            components.update(referenced)
+        candidates.clear()
+    # Match the directory entries GC actually removes, not their spelling in
+    # a launcher (case, Unicode normalization, or a POSIX // anchor can differ).
+    # Don't follow an unrelated store link to a shared external destination.
+    if not components:
+        return set()
+    return {item.name for item in store_root.iterdir() if _file_id(item.lstat()) in components}
+
+
+def _file_id(info: os.stat_result) -> tuple[int, int]:
+    return info.st_dev, info.st_ino
+
+
+def _gc_launcher_targets(candidates: dict[Path, tuple[str, ...]]) -> Iterator[Path]:
+    """Probe only published names. Shared directories can hold unrelated unreadable tools."""
+    for directory, commands in candidates.items():
+        try:
+            if _is_a(directory, stat.S_ISDIR):
+                yield from (directory / name for name in commands)
+        except OSError as exc:
+            raise OSError(f"Cannot scan launcher directory: {directory}") from exc
+
+
+def _is_a(path: Path, kind) -> bool:
+    """Whether *path* exists and is of *kind* (``stat.S_ISDIR``, ``stat.S_ISREG``). A missing
+    one is not: an optional directory was never created, and a removed launcher keeps nothing."""
+    try:
+        return kind(path.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _checkout_is_dir(checkout: Path) -> bool:
+    """Whether a recorded checkout still exists as a directory.
+
+    ``Path.is_dir`` answers False as well when it cannot look, and a checkout this process cannot
+    look at is not thereby gone: its launcher may still start on an entry of this store, so that
+    raises instead of letting the sweep reclaim the entry. A path that cannot be looked up at all
+    (one with an embedded NUL, as a hand-edited record may name) raises the same refusal.
+    """
+    try:
+        return _is_a(checkout, stat.S_ISDIR)
+    except (OSError, ValueError) as exc:
+        raise OSError(f"Cannot inspect checkout: {checkout}") from exc
+
+
+def _gc_launcher_reference(
+    target: Path, root: Path, *, discover: bool,
+) -> tuple[Path, set[tuple[int, int]]] | None:
+    """A live checkout and, independently, the path components used by this command."""
+    from hermes_cli._launchers import (
+        _launcher_checkout, _launcher_forwards_to, _launcher_python, _owns_launcher, _shell_launcher_checkout,
+    )
+    from pm.filesystem import native
+
+    try:
+        if not _is_a(target, stat.S_ISREG):
+            return None
+        data = target.read_bytes()
+        suffix = target.suffix.lower()
+        if suffix != ".exe":
+            try:
+                target.read_text(encoding="utf-8-sig")
+            except UnicodeError:
+                return None
+        python = _launcher_python(target, strict_io=True)
+        if python is None:
+            return None
+        forwarded = _launcher_forwards_to(target, strict_io=True) if not suffix else None
+        if forwarded is not None:
+            if not discover:
+                return None
+            # The validated destination is <checkout>/.hermes/bin/<command>.
+            checkout = forwarded.parents[2]
+            python = None
+        else:
+            owned = _owns_launcher(target, root, strict_io=True)
+            if suffix in (".cmd", ".exe"):
+                checkout = _launcher_checkout(target, strict_io=True, data=data)
+            else:
+                checkout = _shell_launcher_checkout(target, strict_io=True)
+            if checkout is None and owned:
+                checkout = root  # Historical launchers without a bootstrap script.
+    except OSError as exc:
+        raise OSError(f"Cannot inspect launcher: {target}") from exc
+    if checkout is None or not checkout.is_absolute():
+        return None
+    checkout = Path(native(checkout))
+    if checkout != root and not _checkout_is_dir(checkout):
+        return None
+    return checkout, {_file_id(info) for _, info, _ in _gc_components(python)} if python is not None else set()
+
+
+def _gc_components(source: Path) -> Iterator[tuple[Path, os.stat_result, bool]]:
+    """Yield each component and whether it ends a spelling of the path.
+
+    A venv can link into the store, and the Python there can itself be a
+    link to a different entry or to an external interpreter. Resolving the
+    whole path at once would lose the intermediate entries.
+    """
+    from pm.filesystem import native
+
+    path = Path(native(source))
+    if not path.is_absolute():
+        return
+    # Bound even a changing or self-expanding link. Above the supported
+    # hosts' normal link traversal limits, refuse rather than lose a pin.
+    links_left = 64
+    pending = list(reversed(path.parts[1:]))
+    directory = Path(path.anchor)
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            directory = directory.parent
+            continue
+        current = directory / part
+        try:
+            info = current.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        yield current, info, not pending
+        if stat.S_ISLNK(info.st_mode) or (
+            os.name == "nt" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+        ):
+            if not links_left:
+                raise OSError(f"Too many links while inspecting path: {source}")
+            links_left -= 1
+            link = Path(native(current.readlink()))
+            if link.is_absolute():
+                directory = Path(link.anchor)
+                link = link.relative_to(link.anchor)
+            pending.extend(reversed(link.parts))
+        else:
+            directory = _gc_resolve(current) if os.name == "nt" else current
+
+
+def _live_checkout_roots(root: Path, homes: set[Path]) -> list[Path]:
+    """Other checkouts that still exist and record their tool pins on a data root this sweep
+    reads.
+
+    Each names itself in ``installs/<key>/inputs/.project-root`` (``pm.lock._record_install_state``)
+    under the invoking data root or a home alongside the store, including its linked spelling.
+    A records root that does not exist holds none, as does an entry that carries no
+    record. One that exists and cannot be listed, a record that exists and cannot be read, and a
+    recorded checkout that cannot be looked at leave the inventory incomplete, and an incomplete
+    one must not authorize a destructive sweep: OSError is raised, and the sweep ends before it
+    removes anything. *root* is left out: the sweep reads its launcher directories regardless.
+    """
+    from pm.environments import installs_root
+    from pm.filesystem import native
+    from pm.install_states import read_project_root
+
+    checkouts = set()
+    for records in {installs_root(), *(home / "installs" for home in homes)}:
+        try:
+            states = sorted(records.iterdir())
+        except FileNotFoundError:
+            continue  # No install state on this data root.
+        except OSError as exc:
+            raise OSError(f"Cannot list install records: {records}") from exc
+        for state in states:
+            record = state / "inputs" / ".project-root"
+            try:
+                if not _is_a(record, stat.S_ISREG):
+                    continue
+                recorded = native(read_project_root(record))
+            except NotADirectoryError:
+                continue  # An entry that is no directory holds no record either.
+            except (OSError, UnicodeError) as exc:
+                raise OSError(f"Cannot read install record: {record}") from exc
+            checkout = Path(recorded)
+            if not checkout.is_absolute():
+                raise OSError(f"Cannot inspect checkout: invalid path in {record}")
+            if checkout != root and _checkout_is_dir(checkout):
+                checkouts.add(checkout)
+    return sorted(checkouts)
+
+
 def _doctor_uv_cache(*, repair: bool) -> int:
     """Report (and with --repair, remove) uv cache entries an interrupted install corrupted.
 
@@ -583,7 +840,7 @@ def _live_pin(store, lockfile):
     return live
 
 
-def _gc_store(store, facts) -> tuple[int, int]:
+def _gc_store(store, facts, *, inventory_link: Path | None = None) -> tuple[int, int]:
     """The sweep core shared by `pm gc` and `pm bundle`.
 
     Removes every store entry nothing references: fetch-<sha> download-cache
@@ -606,6 +863,7 @@ def _gc_store(store, facts) -> tuple[int, int]:
         facts.forget(RETIRED_DEFAULTS)
         facts.drop_dead_pins(_live_pin(store, _lockfile()))
         keep = facts.entries_in_use()
+        keep.update(_gc_launcher_entries(store.root, inventory_link))
         collect_partials(partials_dir)
         removed += _reclaim_set_aside(store)
         for item in sorted(store.root.iterdir()):
@@ -635,7 +893,7 @@ def cmd_gc(args) -> int:
     from pm.install_states import collect_orphan_install_states
     # Orphans first: a deleted checkout's tool pins are released in this same pass.
     orphans = collect_orphan_install_states(installs_root())
-    removed, kept = _gc_store(store, facts)
+    removed, kept = _gc_store(store, facts, inventory_link=getattr(args, "_inventory_link", None))
     from hermes_cli.runtime_state import collect_generations
     from pm.environments import install_state_dir
     from pm.paths import repo_root
@@ -1116,6 +1374,7 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_environment)
 
     p = sub.add_parser("gc", help="remove store entries nothing references")
+    p.add_argument("--_inventory-link", type=Path, help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_gc)
 
     p = sub.add_parser("bundle", help="stage a payload (repo+store+facts+relocatable venv) into --out")
@@ -1154,6 +1413,8 @@ def main(argv=None) -> int:
             # sync this command ends in is refused for a process whose launcher named its state.
             refuse_dependency_change()
         if not is_runtime():
+            if args.cmd == "gc" and args._inventory_link is not None:
+                parser.error("--_inventory-link is reserved for the PM runtime")
             return run_cli(list(sys.argv[1:] if argv is None else argv))
         return args.func(args)
     except InstallError as exc:

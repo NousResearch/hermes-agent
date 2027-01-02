@@ -12,6 +12,7 @@ interpreter before it publishes either command.
 from __future__ import annotations
 
 from contextlib import suppress
+from io import BytesIO
 import json
 import ntpath
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from hermes_constants import is_termux
 from pm.environments import owning_home_root, payload_command_dir, store_root
 
 # ``sys`` attribute a launcher sets before ``import hermes_bootstrap``: pin HERMES_HOME to the
@@ -139,6 +141,8 @@ def publishes_service_launcher(repo_root: Path) -> bool:
 #: Launcher command names — keep in lockstep with scripts/install.ps1
 #: Publish-UserCommand and hermes_cli/_install_repair.py.
 WINDOWS_BIN_LAUNCHERS = ("hermes", "hermes-acp")
+POSIX_CONVENIENCES = (*WINDOWS_BIN_LAUNCHERS, "hermes-agent")
+FHS_BIN = Path("/usr/local/bin")
 
 #: command name -> (entry module, callable) — mirrors pyproject.toml
 #: [project.scripts].
@@ -823,14 +827,29 @@ def _mint_shell_launcher(name: str, out_dir: Path, python_exe: Path, script: str
     return _write_shell(out_dir / name, [str(python_exe), "-I", "-c", script])
 
 
-def _owns_launcher(target: Path, root: Path) -> bool:
-    """Recognize our old source/venv launchers, never a mere mention in a comment."""
+def _shell_tokens(target: Path, *, strict_io: bool) -> list[str]:
+    # _write_shell quotes literal paths. Translating CR or CRLF inside quotes
+    # would point the forwarder at a different checkout.
+    try:
+        with target.open(encoding="utf-8-sig", newline="") as stream:
+            return shlex.split(stream.read(), comments=True)
+    except OSError:
+        if strict_io:
+            raise
+        return []
+    except (UnicodeError, ValueError):
+        return []
+
+
+def _owns_launcher(target: Path, root: Path, *, strict_io: bool = False) -> bool:
+    """Recognize our old source/venv launchers, never a mere mention in a comment.
+
+    Destructive GC opts into I/O errors instead of silently treating a live
+    launcher as absent; the default preserves legacy publication behavior.
+    """
     if target.is_symlink():
         return target.resolve().is_relative_to(root)
-    try:
-        tokens = shlex.split(target.read_text(encoding="utf-8-sig"), comments=True)
-    except (OSError, UnicodeError, ValueError):
-        return False
+    tokens = _shell_tokens(target, strict_io=strict_io)
     paths = {str(root / p) for p in (
         "hermes", "run_agent.py", "venv/bin/python", "venv/bin/python3",
         "venv/bin/hermes",
@@ -842,7 +861,8 @@ def _owns_launcher(target: Path, root: Path) -> bool:
         return True
     # The historical updater wrote ACP as a sibling-hermes forwarder. Adopt
     # it only when that sibling demonstrably belongs to this installation.
-    if target.name == "hermes-acp":
+    # GC probes the sibling independently, including its type and absence.
+    if target.name == "hermes-acp" and not strict_io:
         sibling = target.with_name("hermes")
         return (tokens == ["exec", str(sibling), "acp", "$@"]
                 and _owns_launcher(sibling, root))
@@ -915,6 +935,16 @@ def stage_launcher(name: str, repo_root: Path, out_dir: Path) -> Path | None:
     return None
 
 
+def _command_link_dir() -> Path:
+    """The shared directory ``hermes doctor --fix`` publishes a store launcher into directly
+    (``hermes_cli.doctor_platform._check_command_installation`` resolves it the same way):
+    ``$PREFIX/bin`` on Termux, elsewhere the user's ``~/.local/bin``."""
+    prefix = os.environ.get("PREFIX", "")
+    if prefix and is_termux():
+        return Path(prefix) / "bin"
+    return Path.home() / ".local" / "bin"
+
+
 def _collect_retired(exe: Path) -> None:
     """Delete aside copies of ``exe`` whose process has since exited: ours
     (``.<pid>.deleteme``) and distlib's own (``.deleteme``)."""
@@ -983,13 +1013,16 @@ def _first_token(line: str) -> Path | None:
     return Path(text.split(None, 1)[0])
 
 
-def _launcher_python(target: Path) -> Path | None:
+def _launcher_python(target: Path, *, strict_io: bool = False) -> Path | None:
     """Embedded interpreter of an existing launcher, else None.
 
-    Fail-open: an unrecognized layout republishes exactly as before."""
+    Fail-open by default for republishing; destructive GC requests strict I/O.
+    """
     try:
         data = Path(target).read_bytes()
     except OSError:
+        if strict_io:
+            raise
         return None
     line: str | None = None
     suffix = Path(target).suffix.lower()
@@ -1000,9 +1033,15 @@ def _launcher_python(target: Path) -> Path | None:
         # or "#!", so take the whole line up to " -I".
         from zipfile import BadZipFile, ZipFile
         try:
-            with ZipFile(target) as archive:
+            # ZipFile can translate a failed end-of-directory seek into
+            # BadZipFile. GC must distinguish disk errors from foreign files.
+            with ZipFile(BytesIO(data) if strict_io else target) as archive:
                 prefix = data[:archive.infolist()[0].header_offset]
-        except (BadZipFile, IndexError, OSError):
+        except OSError:
+            if strict_io:
+                raise
+            return None
+        except (BadZipFile, IndexError):
             return None
         start = prefix.find(b"#!", prefix.rfind(b"\0") + 1)
         shebang = prefix[start + 2:].rstrip(b"\r\n") if start != -1 else b""
@@ -1017,8 +1056,8 @@ def _launcher_python(target: Path) -> Path | None:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             return None
-        lines = text.splitlines()
         if suffix == ".cmd":
+            lines = text.splitlines()
             # "@echo off", then '"<python>" -I -c "<code>" %*'. The file's
             # own \r\n pair gains a translated extra \r on Windows writes,
             # so the command may sit past a blank line — never assume its index.
@@ -1031,14 +1070,17 @@ def _launcher_python(target: Path) -> Path | None:
             if relative is not None:
                 return Path(os.path.normpath(os.path.join(os.path.dirname(target), relative)))
         else:
-            # POSIX shell wrapper: "#!/bin/sh", then "exec <python> -I -c ...".
-            line = next((entry for entry in lines if entry.startswith("exec ")), None)
-            if line is None:
+            import re
+
+            # A quoted POSIX filename can contain any line separator. Keep the
+            # complete command so splitting lines cannot truncate its first token.
+            command = re.search(r"^exec (.*)", text, re.MULTILINE | re.DOTALL)
+            if command is None:
                 return None
             # The writer quotes with shlex.join, which splices an apostrophe in as
             # '"'"', so read the first token the way sh does. Only the first: the
-            # rest of the line opens a multi-line -c argument.
-            lexer = shlex.shlex(line.removeprefix("exec "), posix=True)
+            # rest of the command opens a multi-line -c argument.
+            lexer = shlex.shlex(command[1], posix=True)
             lexer.whitespace_split = True
             try:
                 token = lexer.get_token()
@@ -1047,11 +1089,36 @@ def _launcher_python(target: Path) -> Path | None:
             return Path(token) if token else None
     try:
         return _first_token(line)
-    except (ValueError, OSError):
+    except OSError:
+        if strict_io:
+            raise
+        return None
+    except ValueError:
         return None
 
 
-def _launcher_checkout(target: Path) -> Path | None:
+def _launcher_forwards_to(target: Path, *, strict_io: bool = False) -> Path | None:
+    """The launcher a POSIX forwarder hands off to, else None.
+
+    Only the form ``_write_shell`` gives the convenience commands of ``_publish_conveniences``
+    counts: ``exec <absolute path> ...``. Anything else, a command found on PATH included,
+    names no file to follow. The form ``_mint_shell_launcher`` writes through it, ``exec
+    <python> -I -c <script>``, names an interpreter, which is no launcher to follow. Fail-open
+    by default; destructive GC requests strict I/O.
+    """
+    tokens = _shell_tokens(Path(target), strict_io=strict_io)
+    if target.name not in POSIX_CONVENIENCES or tokens[:1] != ["exec"] or len(tokens) < 3:
+        return None
+    launcher = Path(tokens[1])
+    agent = target.name == "hermes-agent"
+    name = "hermes" if agent else target.name
+    args = ["--run-module", "run_agent", "$@"] if agent else ["$@"]
+    if launcher.is_absolute() and launcher.parts[-3:] == (".hermes", "bin", name) and tokens[2:] == args:
+        return launcher
+    return None
+
+
+def _launcher_checkout(target: Path, *, strict_io: bool = False, data: bytes | None = None) -> Path | None:
     """Checkout an existing Windows launcher starts, else None.
 
     Reads the script ``_launcher_script`` wrote: the ``__main__.py`` of the
@@ -1065,7 +1132,8 @@ def _launcher_checkout(target: Path) -> Path | None:
 
     try:
         if Path(target).suffix.lower() == ".exe":
-            with ZipFile(target) as archive:
+            source = BytesIO(data if data is not None else target.read_bytes()) if strict_io else target
+            with ZipFile(source) as archive:
                 script = archive.read("__main__.py").decode("utf-8")
         else:
             encoded = re.search(r"exec\(base64\.b64decode\('([A-Za-z0-9+/=]+)'\)\)",
@@ -1076,9 +1144,37 @@ def _launcher_checkout(target: Path) -> Path | None:
         inserted = re.search(r"""^sys\.path\.insert\(0, ('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\)\r?$""",
                              script, re.MULTILINE)
         return Path(ast.literal_eval(inserted[1])) if inserted else None
-    except (OSError, BadZipFile, KeyError, ValueError, SyntaxError):
+    except OSError:
+        if strict_io:
+            raise
+        return None
+    except (BadZipFile, KeyError, ValueError, SyntaxError):
         # binascii.Error and UnicodeDecodeError are ValueErrors.
         return None
+
+
+def _shell_launcher_checkout(target: Path, *, strict_io: bool = False) -> Path | None:
+    """Checkout an existing POSIX shell launcher starts, else None.
+
+    The wrapper ``_mint_shell_launcher`` wrote carries the bootstrap script as one ``-c``
+    argument of its ``exec`` line; its ``sys.path.insert(0, '<checkout>')`` names the checkout
+    the way ``_launcher_checkout`` reads it from the Windows forms.
+    """
+    import ast
+
+    tokens = _shell_tokens(Path(target), strict_io=strict_io)
+    inserted = "sys.path.insert(0, "
+    if len(tokens) != 6 or tokens[0] != "exec" or tokens[2:4] != ["-I", "-c"] or tokens[5] != "$@":
+        return None
+    script = tokens[4]
+    line = next((entry for entry in script.splitlines() if entry.startswith(inserted)), None)
+    if line is None or not line.endswith(")"):
+        return None
+    try:
+        checkout = ast.literal_eval(line[len(inserted):-1])
+    except (ValueError, SyntaxError):
+        return None
+    return Path(checkout) if isinstance(checkout, str) else None
 
 
 def _launcher_of_another_checkout(directory: Path, root: Path) -> Path | None:
@@ -1247,14 +1343,14 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
         # Repair existing FHS/custom-home exposure, but never create new global
         # entries or reclaim a convenience that was repointed to another root.
         from hermes_constants import get_default_hermes_root
-        for directory in (get_default_hermes_root() / "bin", Path("/usr/local/bin")):
+        for directory in (get_default_hermes_root() / "bin", FHS_BIN):
             hermes = directory / "hermes"
             if directory not in dirs and (not create or _owns_launcher(hermes, root)):
                 # Beside another account's hermes, repair the commands that are ours but add none.
                 dirs[directory] = create and _may_replace_launcher(hermes)
         written = []
         for directory, add in dirs.items():
-            published = _publish_conveniences(root, directory, (*WINDOWS_BIN_LAUNCHERS, "hermes-agent"), create=add)
+            published = _publish_conveniences(root, directory, POSIX_CONVENIENCES, create=add)
             written.extend(path.name for path, changed in published.items() if changed)
         return {"ok": True, "written": written}
     except OSError as exc:

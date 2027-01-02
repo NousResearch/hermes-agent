@@ -381,6 +381,13 @@ def start_runtime(command: list[str], start: Callable[[list[str]], Any], *,
 
 def run_cli(argv: list[str]) -> int:
     environment = runtime_environment()
+    # The selected store must stay canonical even if a link changes during
+    # bootstrap. Pass its other spelling only to the child's GC inventory.
+    override = os.environ.get("HERMES_RUNTIME_DIR")
+    if argv == ["gc"] and override:
+        linked = Path(override).absolute()
+        if native(linked) != environment["HERMES_RUNTIME_DIR"]:
+            argv = [*argv, f"--_inventory-link={native(linked)}"]
     # The user typed this command, so every one that does more than report may make the copy.
     deliberate = "--repair" in argv or not ("--check" in argv or argv[:1] in (["status"], ["env"], ["doctor"]))
     result = start_runtime(

@@ -4,6 +4,34 @@ import os
 import subprocess
 import sys
 
+import pytest
+
+
+def test_gc_help_and_dispatch_with_invalid_runtime(monkeypatch, capsys):
+    from pm import cli, runtime
+    from pm.package import InstallError
+
+    def invalid_runtime():
+        raise InstallError("pm-runtime", "invalid package install stamp")
+
+    monkeypatch.setattr(runtime, "is_runtime", invalid_runtime)
+    with pytest.raises(SystemExit) as help_exit:
+        cli.main(["gc", "--help"])
+    assert help_exit.value.code == 0
+    assert "_inventory-link" not in capsys.readouterr().out
+    assert cli.main(["gc"]) == 1
+    assert "invalid package install stamp" in capsys.readouterr().err
+
+
+def test_gc_rejects_inventory_hint_before_runtime(monkeypatch, tmp_path):
+    from pm import cli, runtime
+
+    monkeypatch.setattr(runtime, "is_runtime", lambda: False)
+    monkeypatch.setattr(runtime, "run_cli", lambda argv: pytest.fail("unexpected bootstrap"))
+    with pytest.raises(SystemExit) as invalid:
+        cli.main(["gc", f"--_inventory-link={tmp_path}"])
+    assert invalid.value.code == 2
+
 
 def test_bootstrap_lease_survives_selection_change(tmp_path, monkeypatch):
     from pm.environments import install_state_dir, runtime_facts_path, site_packages
@@ -121,7 +149,7 @@ def test_cmd_gc_prints_leased_generation_skips(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("hermes_cli.runtime_state.collect_generations", fake_collect)
     monkeypatch.setattr("pm.runtime.collect_runtime_generations", lambda root: [object()])
     monkeypatch.setattr("pm.install_states.collect_orphan_install_states", lambda root: [])
-    monkeypatch.setattr(pm_cli, "_gc_store", lambda store, facts: (1, 2))
+    monkeypatch.setattr(pm_cli, "_gc_store", lambda store, facts, *, inventory_link=None: (1, 2))
     monkeypatch.setattr("pm.paths.writable_store_root", lambda: tmp_path / "store")
     monkeypatch.setattr("pm.lock.Facts", lambda root: None)
     monkeypatch.setattr("pm.paths.repo_root", lambda: tmp_path)

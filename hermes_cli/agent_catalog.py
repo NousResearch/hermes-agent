@@ -445,13 +445,14 @@ def _listing(data: Any, found: UnknownFields) -> AgentCatalogEntry:
 
 
 def entry_from_mapping(
-    data: Any, label: str = "entry", *, strict: bool = False
+    data: Any, label: str = "entry", *, strict: bool = False, newer: bool = False
 ) -> AgentCatalogEntry | None:
     """A bad card should not make the rest of the catalog unavailable. One that is fine apart from
     what only a newer Hermes knows keeps its basic card.
 
-    ``strict`` is for authors: an unknown field or a newer format raises and says which."""
-    found = UnknownFields(strict)
+    ``strict`` is for authors: an unknown field or a newer format raises and says which.
+    ``newer`` says the package behind the listing already turned out to need a newer Hermes."""
+    found = UnknownFields(strict, newer)
     try:
         entry = _listing(data, found)
         if entry.plugins:
@@ -828,8 +829,9 @@ def _market_playbooks(root: Path, market: dict[str, Any]) -> list[PlaybookDecl]:
 
 
 def _distribution_package(
-    root: Path, *, strict: bool = False, installing: bool = False
+    root: Path, *, strict: bool = False, installing: bool = False, partial: bool = False
 ) -> AgentPackage:
+    """``partial`` leaves out what only a newer Hermes reads, to check the rest. Never to install."""
     if _inside(root, "agent.yaml").exists() or _inside(root, "plugins").exists():
         raise ValueError(
             "An agent distribution cannot include agent.yaml or vendored plugins"
@@ -837,7 +839,7 @@ def _distribution_package(
     try:
         profile_distribution._reject_distribution_symlinks(root)
         manifest = profile_distribution.read_manifest(
-            root, catalog=True, strict=strict, installing=installing
+            root, catalog=True, strict=strict, installing=installing, installed=partial
         )
     except profile_distribution.NewerHermesRequired:
         raise
@@ -882,7 +884,8 @@ def _distribution_package(
         plugin._extra, plugin._unsupported = declared.extra, declared.unsupported
     if installing:
         _check_toolsets(package.toolsets, found)
-    found.settle()
+    if not partial:
+        found.settle()
     return package
 
 
@@ -917,14 +920,15 @@ def _listed_entry(
             thin = {*mirrored, "maintainer", "tier", "bundled", "manifest_version"}
             if data.keys() - thin and not newer_format(listed):
                 raise ValueError("Bundled agent does not match its catalog listing")
+            newer = False
             try:
                 package = _distribution_package(root)
             except profile_distribution.NewerHermesRequired:
                 version = manifest_version(_manifest_data(path))
-                if not newer_format(version):
-                    raise
-                # Only the number of a newer package can be read, so its listing is the card.
-                return entry_from_mapping({**data, "manifest_version": version}, label)
+                if newer_format(version):
+                    # Only the number of a newer package can be read, so its listing is the card.
+                    return entry_from_mapping({**data, "manifest_version": version}, label)
+                newer, package = True, _distribution_package(root, partial=True)
             review = _review(package)
             review["plugins"] = [
                 {**p.model_dump(include={"name", "ref", "required"}), **p.extra}
@@ -934,7 +938,7 @@ def _listed_entry(
                 data.get(key, []) != review[key] for key in mirrored
             ):
                 raise ValueError("Bundled agent does not match its catalog listing")
-            data = {**data, **review}
+            return entry_from_mapping({**data, **review}, label, newer=newer)
     except (OSError, ValueError, RecursionError):
         logger.warning("Agent catalog: invalid bundled distribution in %s", label)
         return None

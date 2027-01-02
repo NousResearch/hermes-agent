@@ -180,7 +180,7 @@ def _candidate(
 
 def _new_env(home: Path, manifest: dist.DistributionManifest) -> tuple[str, ...]:
     try:
-        current = dist.read_manifest(home, catalog=True)
+        current = dist.read_manifest(home, catalog=True, installed=True)
     except dist.DistributionError:  # edited locally: every required key is worth naming
         current = None
     known = {var.name for var in current.env_requires if var.required} if current else set()

@@ -726,7 +726,7 @@ def _profile_update(args):
         # A locally edited or missing distribution.yaml must never select the generic updater.
         if os.path.lexists(home / RECEIPT) or _has_catalog_receipt(home):
             return _profile_market_update(args, canon, home)
-        current = read_manifest(home)
+        current = read_manifest(home, installed=True)
         if current and current.catalog_id:
             _die("Cannot verify this agent's installation. Review it in Agents Marketplace.")
         if current is None:

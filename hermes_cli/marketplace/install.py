@@ -147,7 +147,7 @@ def _installed_starters(home: Path) -> list[dict[str, str]]:
         if not text or _has_yaml_alias(text):
             return []
         manifest = DistributionManifest.from_dict(
-            hermes_yaml.safe_load(text) or {}, catalog=True
+            hermes_yaml.safe_load(text) or {}, catalog=True, installed=True
         )
     except (
         *profile_distribution.YAML_READ_ERRORS,

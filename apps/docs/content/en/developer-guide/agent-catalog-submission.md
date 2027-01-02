@@ -601,7 +601,9 @@ support and on any field they do not know.
 
 **For maintainers.** An older Hermes that meets a higher number keeps the card in the catalog and asks the user
 to update Hermes. It reads only `name`, `title`, `description`, `maintainer`, `tier`, `category`, `version`,
-`repo`, `sha`, `subdir`, `bundled`, `tags` and `image`, so keep those fields as they are.
+`repo`, `sha`, `subdir`, `bundled`, `tags` and `image`, so keep those fields as they are. An agent that is
+already installed keeps working there, with its plugins shown as unavailable. For that, also keep `source`,
+`distribution_owned`, `catalog_id`, `revision` and `installed_at` in `distribution.yaml` as they are.
 
 - Raise `manifest_version` for any change that affects what is installed, run, sent or permitted. Raise
   `SUPPORTED_MANIFEST_VERSION` in `hermes_cli/distribution_manifest.py`, `scripts/agent_catalog_manifest.py`

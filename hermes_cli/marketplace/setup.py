@@ -73,13 +73,13 @@ def _reviewed_manifest(home: Path) -> distribution.DistributionManifest:
         != ownership.file_print(descriptor, raw)
     ):
         raise SetupError(_MISMATCH)
-    mf = distribution.read_manifest(home, catalog=True)
+    mf = distribution.read_manifest(home, catalog=True, installed=True)
     if (
         not mf
         or not mf.installed_at
         or baseline.catalog_id != mf.catalog_id
         or baseline.version != mf.version
-        or baseline.plugins != tuple(sorted(item.name for item in mf.plugins))
+        or not mf.lists_plugins(baseline.plugins)
     ):
         raise SetupError(_MISMATCH)
     # A renamed, cloned or imported copy keeps the manifest's original name, which the receipt covers.
@@ -265,7 +265,9 @@ def setup_agent_plugins(profile: str) -> list[Dependency]:
             print(
                 f"Marketplace plugins for {profile} (agent only; readiness is not a live connection test)."
             )
-            if not rows:
+            if target.manifest.unread_plugins:
+                print(distribution.NewerHermesRequired())
+            elif not rows:
                 print("No plugin dependencies.")
             results = [_review(target, row) for row in rows]
     except distribution.NewerHermesRequired as exc:

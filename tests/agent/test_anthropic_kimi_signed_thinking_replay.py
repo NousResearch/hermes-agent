@@ -48,6 +48,12 @@ def test_moonshot_keeps_signed_thinking():
     assert thinking and thinking[0].get("signature") == SIG
 
 
+def test_openrouter_kimi_keeps_empty_signature():
+    """#171843: OpenRouter returns Kimi thinking with signature "" and rejects a replay without it."""
+    thinking = _thinking_on_replay("https://openrouter.ai/api", signature="", model="moonshotai/kimi-k3.1-pro")
+    assert thinking and thinking[0].get("signature") == ""
+
+
 
 
 def test_kimi_model_name_on_foreign_gateway_keeps_thinking():

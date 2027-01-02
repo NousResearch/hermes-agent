@@ -15,6 +15,10 @@ const AEC_PARTITIONS = 40
 export interface PartitionedAec {
   /** False: nothing has been playing, and the microphone went through as it came. */
   processBlock: (mic128: Float32Array, ref128: Float32Array, output128: Float32Array) => boolean
+  /** How much of the speakers reaches this microphone at most (a power ratio). */
+  coupling: () => number
+  /** The same for the microphone in the room that hears most of them. */
+  hearRoom: (coupling: number) => void
 }
 
 interface Radix2Fft {
@@ -37,6 +41,8 @@ const REF_RMS_THRESHOLD = 0.0008
 const FULL_COUPLING = 0.4
 /** The coupling estimate may rise again by ~6 dB a second (a louder speaker, another microphone). */
 const COUPLING_RISE = 1.011
+/** Another microphone raises the estimate to this at most: a softly spoken word still gets through. */
+const ROOM_COUPLING = 0.01
 
 function createRadix2Fft(size: number): Radix2Fft {
   const bits = Math.round(Math.log2(size))
@@ -204,6 +210,9 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
   // The quietest the microphone has been against what plays: no more of the speakers than that reaches it.
   // Over headphones it drops to nothing, and softly spoken words are not taken for residual echo.
   let coupling = Infinity
+  // The browser's canceller makes speakers look like headphones too, until it lets some of the voice slip:
+  // a capture without it knows better.
+  let roomCoupling = 0
 
   function constrainPartition(wReArr: Float32Array[], wImArr: Float32Array[], partIdx: number): void {
     fft.inverseHalfSpectrum(wReArr[partIdx], wImArr[partIdx], tmpRe, tmpIm)
@@ -459,7 +468,9 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
     const activeYIm = useShadowErr ? yShadIm : yMainIm
     const floor = doubleTalk ? MIN_DOUBLE_TALK_GAIN : ECHO_ONLY_FLOOR
     const coldWarmup = !echoConverged && !doubleTalk
-    const leakCoeff = (coldWarmup ? Math.max(LEAK_BETA, 2.5) : LEAK_BETA) * Math.min(1, coupling / FULL_COUPLING)
+    const leakCoeff =
+      (coldWarmup ? Math.max(LEAK_BETA, 2.5) : LEAK_BETA) *
+      Math.min(1, Math.max(coupling, roomCoupling) / FULL_COUPLING)
     const activePartitions = coldWarmup ? Math.max(1, refRunFrames) : partitions
 
     for (let k = 0; k < AEC_BINS; k += 1) {
@@ -493,5 +504,9 @@ export function createPartitionedAec(partitions = AEC_PARTITIONS): PartitionedAe
     return true
   }
 
-  return { processBlock }
+  return {
+    coupling: () => coupling,
+    hearRoom: heard => void (roomCoupling = Math.min(ROOM_COUPLING, heard)),
+    processBlock
+  }
 }

@@ -36,6 +36,9 @@ function stretch(input: Float32Array, output: Float32Array, previous: number): v
   }
 }
 
+/** Blocks with the voice playing between two reports of the coupling: ~100 ms. */
+const REPORT_BLOCKS = 12
+
 /**
  * Input 0 is the microphone, input 1 what the speakers play. Both are cut into the same blocks at the
  * context's rate, so they cannot drift apart, whatever that rate is. The output runs one block (8 ms) late.
@@ -49,11 +52,13 @@ class VoiceReferenceAecProcessor extends AudioWorkletProcessor {
   private readonly reference16k = new Float32Array(AEC_BLOCK_SIZE)
   private readonly cleaned16k = new Float32Array(AEC_BLOCK_SIZE)
   private cursor = 0
+  private filtered = 0
   private stopped = false
 
   constructor() {
     super()
-    this.port.onmessage = () => (this.stopped = true)
+    this.port.onmessage = ({ data }: MessageEvent<'stop' | number>) =>
+      data === 'stop' ? (this.stopped = true) : this.aec.hearRoom(data)
   }
 
   private cancel(): void {
@@ -63,6 +68,11 @@ class VoiceReferenceAecProcessor extends AudioWorkletProcessor {
 
     if (this.aec.processBlock(this.mic16k, this.reference16k, this.cleaned16k)) {
       stretch(this.cleaned16k, this.cleaned, previous)
+      this.filtered += 1
+
+      if (this.filtered % REPORT_BLOCKS === 0) {
+        this.port.postMessage(this.aec.coupling())
+      }
     } else {
       this.cleaned.set(this.mic)
     }

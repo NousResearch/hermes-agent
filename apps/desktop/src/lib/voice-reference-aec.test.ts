@@ -61,9 +61,9 @@ afterEach(() => {
 
 describe('Voice Chat over open speakers', () => {
   /** A conversation whose reply has begun, on microphones that hear the speakers. */
-  async function replying() {
+  async function replying(capture: Parameters<World['microphone']>[0] = {}) {
     const world = await World.open()
-    const microphone = world.microphone()
+    const microphone = world.microphone(capture)
     plugIn(world, 0.5)
     const uncancelled = Promise.resolve(world.microphone({ echoCancellation: false }))
     const mic = await createSharedMic(microphone, { uncancelled, voiceAudible: isVoiceReplyAudible })
@@ -116,6 +116,15 @@ describe('Voice Chat over open speakers', () => {
 
     silenceVoicePlayback(false)
     expect(await transcribed(3)).toBeLessThan(-45)
+    mic.release()
+  })
+
+  // Cancelled, the microphone is as quiet as over headphones: only the uncancelled one tells them apart.
+  it('filters what the browser lets slip after seconds without an echo', async () => {
+    const { mic, transcribed, world } = await replying({ echo: 0.05, slip: [5, 5.3] })
+    await world.advance(4.4)
+
+    expect(await transcribed(0.6)).toBeLessThan(-75)
     mic.release()
   })
 

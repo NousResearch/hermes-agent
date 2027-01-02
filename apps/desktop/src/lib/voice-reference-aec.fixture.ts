@@ -176,7 +176,10 @@ class Context extends EventTarget {
 
     this.roots.push(node)
 
-    return Object.assign(node, { stream: { read: (frame: number) => (at === frame ? before : now) } })
+    // A world that no longer runs is silent.
+    const read = (frame: number) => (at === frame ? before : at === frame - 1 ? now : new Float32Array(QUANTUM))
+
+    return Object.assign(node, { stream: { read } })
   }
 
   createChannelMerger(channels: number) {
@@ -318,8 +321,9 @@ export class World {
     )
   }
 
-  /** A capture the browser's own echo canceller does nothing for. */
-  microphone({ echo = 1, echoCancellation = true } = {}) {
+  /** A capture the browser's own echo canceller does nothing for, or (`slip`) one it keeps free of the
+   *  voice except from one second to another, when a garbled rest of it comes through. */
+  microphone({ echo = 1, echoCancellation = true, slip = null as [number, number] | null } = {}) {
     const track = Object.assign(new EventTarget(), {
       enabled: true,
       getSettings: () => ({ echoCancellation }),
@@ -327,10 +331,16 @@ export class World {
       stop: () => void (track.readyState = 'ended')
     })
 
-    const read = (frame: number) =>
-      Float32Array.from({ length: QUANTUM }, (_, i) =>
-        track.readyState === 'live' ? this.hear(frame * QUANTUM + i, echo) : 0
+    const read = (frame: number) => {
+      const second = (frame * QUANTUM) / this.rate
+      const heard = slip && (second < slip[0] || second >= slip[1]) ? 0 : echo
+
+      return Float32Array.from({ length: QUANTUM }, (_, i) =>
+        track.readyState === 'live'
+          ? this.hear(frame * QUANTUM + i, heard) * (slip && Math.sin((frame * QUANTUM + i) ** 2) < 0 ? -1 : 1)
+          : 0
       )
+    }
 
     return { getAudioTracks: () => [track], getTracks: () => [track], read } as unknown as MediaStream
   }

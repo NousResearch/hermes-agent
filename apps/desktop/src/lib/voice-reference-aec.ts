@@ -16,6 +16,15 @@ interface Voice {
 
 const voices = new Map<AudioNode, Voice>()
 const microphones = new Set<() => void>()
+/** How much of the speakers each running filter's microphone hears. */
+const couplings = new Map<AudioWorkletNode, number>()
+
+/** One capture that hears the speakers settles it for all: they share a room. */
+function shareCoupling(filter: AudioWorkletNode, coupling: number): void {
+  couplings.set(filter, coupling)
+  const room = Math.max(...couplings.values())
+  couplings.forEach((_, other) => other.port.postMessage(room))
+}
 
 /** `output` carries the voice to the speakers of `context`. It stays known until that context closes. */
 export function publishEchoReference(context: AudioContext, output: AudioNode): void {
@@ -66,6 +75,8 @@ export function openEchoFilter(context: AudioContext): EchoFilter {
       input.disconnect()
       input.connect(output)
       node.onprocessorerror = null
+      node.port.onmessage = null
+      couplings.delete(node)
       node.port.postMessage('stop')
       node.disconnect()
       node = null
@@ -81,6 +92,7 @@ export function openEchoFilter(context: AudioContext): EchoFilter {
     })
 
     filter.onprocessorerror = stop
+    filter.port.onmessage = ({ data }: MessageEvent<number>) => shareCoupling(filter, data)
     input.disconnect()
     input.connect(filter)
     filter.connect(output)

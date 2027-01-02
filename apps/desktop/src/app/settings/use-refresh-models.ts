@@ -9,6 +9,16 @@ import { notifyError } from '@/store/notifications'
 // Every cached copy of a provider catalog: the pickers' own reads and the agent page's model sheet.
 const CATALOG_ROOTS = new Set<unknown>(['model-options', 'agent-model-options'])
 
+export function useInvalidateModelLists(own = '') {
+  const queryClient = useQueryClient()
+
+  return useCallback(() => {
+    void queryClient.invalidateQueries({
+      predicate: query => CATALOG_ROOTS.has(query.queryKey[0]) && query.queryHash !== own
+    })
+  }, [own, queryClient])
+}
+
 /**
  * The composer menu's "Refresh models" for a Settings model list: the backend drops its hour-long
  * model-id cache and asks each provider again, so a short built-in list becomes the provider's real
@@ -25,6 +35,7 @@ export function useRefreshModels(
   const queryClient = useQueryClient()
   const failed = t.settings.model.loadFailed
   const own = ownKey ? hashKey(ownKey) : ''
+  const invalidate = useInvalidateModelLists(own)
 
   return useCallback(async () => {
     const asked = epoch?.current
@@ -39,11 +50,9 @@ export function useRefreshModels(
       }
 
       apply(options)
-      void queryClient.invalidateQueries({
-        predicate: query => CATALOG_ROOTS.has(query.queryKey[0]) && query.queryHash !== own
-      })
+      invalidate()
     } catch (err) {
       notifyError(err, failed)
     }
-  }, [apply, epoch, failed, own, queryClient, scope])
+  }, [apply, epoch, failed, invalidate, own, queryClient, scope])
 }

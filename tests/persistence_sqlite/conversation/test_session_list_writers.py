@@ -6,7 +6,7 @@ from contextlib import closing, suppress
 
 import pytest
 
-from persistence import CompressionClosed
+from persistence import CompressionClosed, RewindRefused
 from persistence.core.errors import PermanentStoreError
 from persistence.conversation.messages import NewMessage, ReplaceMode, RewindTargetUnavailable
 from persistence.conversation.sessions import (
@@ -58,6 +58,11 @@ def _differences(held, fresh):
             for sid in {**held, **fresh} if (a := held.get(sid)) != (b := fresh.get(sid))}
 
 
+#: A list shows none of these as text, and yet the first prompt is the one it takes.
+IMAGE = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+BLANKS = ["", "   ", "\n\t ", IMAGE]
+
+
 class Writers:
     """One method per public writer. Each picks its own target, and may find nothing to do."""
 
@@ -73,9 +78,9 @@ class Writers:
         self.at += 10
         return self.at
 
-    def _chat(self, sid, source="cli", **kw):
+    def _chat(self, sid, source="cli", opener="plan a", **kw):
         self.store.sessions.create(NewSession(session_id=sid, source=source, **kw))
-        for text in ("plan a", "hello b"):
+        for text in (opener, "hello b"):
             self.store.messages.append(sid, _user(text, self._tick()))
             self.store.messages.append(sid, NewMessage(role="assistant", content="ok", timestamp=T + self._tick()))
 
@@ -88,7 +93,15 @@ class Writers:
         rows = [r for r in self.store.messages.read_transcript(sid) if r.role == role]
         return rows[0].id if rows else None
 
+    def _prompt(self):
+        """A chat and one of its first prompts."""
+        sid = self._any()
+        rows = [r.id for r in self.store.messages.read_transcript(sid) if r.role == "user"][:3]
+        return sid, self.rng.choice(rows) if rows else None
+
     def _text(self):
+        if self.rng.random() < 0.4:
+            return self.rng.choice(BLANKS)
         return self.rng.choice(["plan", "hello", "other"]) + f" {self._tick()}"
 
     def new(self):
@@ -96,23 +109,52 @@ class Writers:
         self._chat(sid)
         self.ids.append(sid)
 
+    def new_with_a_blank_opener(self):
+        self._chat(f"c{self._tick()}", opener=self.rng.choice(BLANKS))
+
     def append(self):
         self.store.messages.append(self._any(), _user(self._text(), self._tick()))
 
-    def edit_first_message(self):
-        sid = self._any()
-        if (row := self._row(sid)) is not None:
+    def edit_message(self):
+        sid, row = self._prompt()
+        if row is not None:
             self.store.messages.set_user_message_content(sid, row, self._text())
 
     def edit_with_metadata(self):
-        sid = self._any()
-        if (row := self._row(sid)) is not None:
-            self.store.messages.set_user_message_content(sid, row, self._text(), {"job_prompt": "plan from a job"})
+        sid, row = self._prompt()
+        if row is not None:
+            self.store.messages.set_user_message_content(sid, row, self._text(), {"job_prompt": self.rng.choice(["a job", " ", None])})
+
+    def worker_edit(self):
+        from persistence.sqlite.workers._lifecycle import worker_user_content
+        sid, row = self._prompt()
+        if row is not None:
+            payload = {"row_id": row, "content": self._text()}
+            if self.rng.random() < 0.5:
+                payload["display_metadata"] = {"job_prompt": self.rng.choice(["a job", " ", None])}
+            holder = self.store.sessions._store.holder()
+            holder._execute_write(lambda conn: worker_user_content(holder, conn, sid, payload))
+
+    def flushed_edit(self):
+        sid = f"f{self._tick()}"
+        self.store.sessions.create(NewSession(session_id=sid, source="cli"))
+        mine = self.store.messages.append_batch(sid, [_user(self._text(), self.at)]).outcomes[0]
+        self.store.messages.append(sid, _user("hello next", self._tick()))
+        yield
+        self.store.messages.append_batch(
+            sid, [_user(self._text(), self.at, repair_target=mine.id, db_row_snapshot=mine.db_row_snapshot)])
 
     def hide_message(self):
-        sid = self._any()
-        if (row := self._row(sid)) is not None:
-            self.store.messages.merge_message_display_metadata(sid, row, display_kind="hidden")
+        """Or show it again."""
+        sid, row = self._prompt()
+        if row is not None:
+            self.store.messages.merge_message_display_metadata(sid, row, display_kind=self.rng.choice(["hidden", "hidden", "note"]))
+
+    def merge_metadata(self):
+        sid, row = self._prompt()
+        if row is not None:
+            self.store.messages.merge_message_display_metadata(
+                sid, row, display_kind=None, display_metadata={"job_prompt": self.rng.choice(["a job", " ", None]), "k": self.at})
 
     def display_kind_by_content(self):
         sid = self._any()
@@ -280,7 +322,7 @@ def test_every_writer_then_changes_equals_a_fresh_list(home, seed):
 
         for _ in range(2):  # every writer meets the state the others leave, in two orders
             for op in rng.sample(OPS, len(OPS)):
-                with suppress(CompressionClosed, RewindTargetUnavailable):  # the target refuses this write
+                with suppress(CompressionClosed, RewindRefused, RewindTargetUnavailable):  # the target refuses this write
                     for _ in getattr(world, op)() or ():
                         check(op)
                 check(op)
@@ -462,3 +504,48 @@ def test_only_damaged_text_is_forgiven(home):
                 pass
         with pytest.raises(sqlite3.OperationalError, match="display_kind"):
             holder._execute_write(write)
+
+
+@pytest.mark.parametrize("opener", [*BLANKS, "plan a"], ids=["empty", "spaces", "lines", "image", "text"])
+@pytest.mark.parametrize("branch", [False, True])
+def test_every_change_of_the_first_prompt_is_recorded(home, opener, branch):
+    """Hidden, shown, edited and annotated, by the chat itself and by a worker, from and to a prompt without text."""
+    from persistence.sqlite.workers._lifecycle import worker_user_content
+    with open_persistence(profile_scope(home=home)) as store:
+        w, messages, holder = Writers(store, home, random.Random(0)), store.messages, store.sessions._store.holder()
+        kw = {"parent_session_id": "c110", "lineage_kind": SessionLineageKind.BRANCH} if branch else {}
+        w._chat("c", opener=opener, **kw)
+        row = w._row("c")
+
+        def worker(content, **payload):
+            holder._execute_write(lambda conn: worker_user_content(holder, conn, "c", {"row_id": row, "content": content, **payload}))
+
+        def show(kind, metadata=None):
+            messages.merge_message_display_metadata("c", row, display_kind=kind, display_metadata=metadata)
+        writes = [lambda: show("hidden"), lambda: show("note"), lambda: show(None, {"job_prompt": "a job"}),
+                  lambda: show(None, {"job_prompt": None}), lambda: show("hidden")]
+        for content in (*BLANKS, "plan b"):
+            writes += [lambda c=content: messages.set_user_message_content("c", row, c), lambda: show("note"),
+                       lambda c=content: worker(c, display_metadata={"job_prompt": "a job"}), lambda: show("hidden"),
+                       lambda c=content: worker(c, display_metadata={"job_prompt": None}), lambda: show("note"),
+                       lambda c=content: worker(c), lambda: show("hidden")]
+        held, mark = [_listed(store, q) for q in QUERIES], store.sessions.session_change_mark()
+        for n, write in enumerate(writes):
+            write()
+            marks = [_catch_up(store, q, rows, mark, 50) for q, rows in zip(QUERIES, held, strict=True)]
+            for query, rows in zip(QUERIES, held, strict=True):
+                assert _differences(rows, _listed(store, query)) == {}, n
+            mark = marks[0]
+
+
+def test_a_peer_refresh_passes_a_damaged_ancestor_id(home):
+    with open_persistence(profile_scope(home=home)) as store:
+        w = Writers(store, home, random.Random(0))
+        _compressed(w, "c110", "next")
+        _raw(home, ("UPDATE sessions SET id = CAST(X'ff' AS TEXT) WHERE id = 'c110'",),
+             ("UPDATE sessions SET parent_session_id = CAST(X'ff' AS TEXT) WHERE id = 'next'",))
+        mark = store.sessions.session_change_mark()
+        store.routing.record_session_peer("next", include_compression_ancestors=True, **_PEER)
+        with closing(sqlite3.connect(home / "state.db")) as conn:
+            assert conn.execute("SELECT DISTINCT user_id FROM sessions WHERE end_reason = 'compression' OR id = 'next'").fetchall() == [("7",)]
+            assert conn.execute("SELECT 1 FROM sessions_change_journal WHERE revision > ? AND session_id = 'next'", (mark.revision,)).fetchone()

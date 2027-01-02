@@ -13,6 +13,7 @@ from persistence.conversation.sessions import (
     NewSession, ReplaceSessionConfig, SessionChangeMark, SessionLineageKind, SessionListKey, SessionOrder, SessionQuery, SessionWindow,
 )
 from tests.contracts._scopes import MEDIA_ROOT
+from tests.contracts.workers._support import SESSION, ident, worker
 from tests.fixtures.storage_seed import seed_admission, seed_session
 
 RECENT = SessionQuery(order=SessionOrder.LAST_ACTIVE, include_pinned=True)
@@ -193,6 +194,49 @@ def test_changes_see_a_listing_marker(backend, scope_a):
         mark = store.sessions.session_change_mark()
         write(sid)
         assert _ids(store.sessions.session_list_changes(query, mark, limit=5).entries) == [sid]
+
+
+IMAGE = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+OPENERS = {"empty": "", "spaces": "   ", "lines": "\n\t ", "image": IMAGE, "text": "plan"}
+
+
+@pytest.mark.parametrize("opener", OPENERS.values(), ids=OPENERS)
+@pytest.mark.parametrize("write", ["hide", "hide_by_content", "edit", "edit_with_metadata", "merge", "worker", "worker_with_metadata"])
+def test_changes_see_each_write_to_the_opening_prompt(backend, scope_a, opener, write):
+    """CONTRACT: the first prompt gives the preview even without text, and a hidden one leaves it to the next."""
+    store, epoch = worker(backend, scope_a)
+    row = store.messages.append(SESSION, NewMessage(role="user", content=opener, timestamp=T + 1))
+    _say(store, SESSION, 2)
+    held, mark = store.sessions.list_sessions_page(RECENT, limit=5).entries, store.sessions.session_change_mark()
+    contents = ["edited", *OPENERS.values()]
+    edit, metadata = store.messages.set_user_message_content, {"job_prompt": "a job"}
+    sequence = iter(range(1, 99))
+
+    def by_worker(content, **kw):
+        store.worker_executions.set_user_message_content(
+            **ident(epoch, sequence=next(sequence)), row_id=row, content=content, **kw)
+
+    def hidden(after):
+        return [after, lambda: store.messages.merge_message_display_metadata(SESSION, row, display_kind="hidden"),
+                lambda: store.messages.merge_message_display_metadata(SESSION, row, display_kind="note")]
+    steps = {
+        "hide": [lambda: None],
+        "hide_by_content": [lambda: store.messages.set_latest_matching_message_display_kind(
+            SESSION, role="user", content=opener, display_kind="hidden")],
+        "edit": [lambda c=c: edit(SESSION, row, c) for c in contents],
+        "edit_with_metadata": [lambda c=c: edit(SESSION, row, c, metadata) for c in contents],
+        "merge": [lambda m=m: store.messages.merge_message_display_metadata(SESSION, row, display_kind=None, display_metadata={"job_prompt": m})
+                  for m in ("a job", " ", None)],
+        "worker": [lambda c=c: by_worker(c) for c in contents],
+        "worker_with_metadata": [lambda c=c: by_worker(c, display_metadata=metadata) for c in contents],
+    }[write]
+    for step in (s for after in steps for s in hidden(after)):
+        step()
+        changes = store.sessions.session_list_changes(RECENT, mark, limit=5)
+        assert not changes.removed
+        held, mark = changes.entries or held, changes.mark
+        fresh = store.sessions.list_sessions_page(RECENT, limit=5).entries
+        assert [(str(e.session.session_id), e.preview) for e in held] == [(str(e.session.session_id), e.preview) for e in fresh]
 
 
 def _returned_claim(store):

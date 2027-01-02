@@ -60,6 +60,11 @@
 /* Desktop widths (wide docked sidebar and medium >= 640px sheet): below 640px the compact top
    band carries the window controls and the sidebar lives inside a mobile drawer. */
 @media (min-width: 640px) {
+  /* A lone Chats pane has no tab strip to clear the caption buttons when docked on the right. */
+  :root[data-shell='portal'] [data-window-controls-reach='part']:not([data-zone-header]) .portal-sidebar-head {
+    padding-block-start: var(--portal-chat-bar-height);
+  }
+
   :root[data-shell='portal'] .portal-sidebar-head {
     -webkit-app-region: drag;
     user-select: none;

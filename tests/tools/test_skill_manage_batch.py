@@ -45,6 +45,42 @@ class TestSkillManageBatch(unittest.TestCase):
         for op in ops:
             op.setdefault("name", name)
         return json.loads(self.smt.skill_manage(action="", name="", operations=ops))
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires POSIX permissions")
+    def test_batch_removes_read_only_snapshot(self):
+        self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
+        skill = Path(self.home, "skills", "probe")
+        refs = skill / "references"
+        refs.mkdir()
+        note = refs / "note.md"
+        note.write_text("keep")
+        note.chmod(0o444)
+        target = Path(self.home, "outside")
+        target.mkdir()
+        (refs / "link").symlink_to(target, target_is_directory=True)
+        refs.chmod(0o555)
+        target.chmod(0o555)
+        try:
+            with tempfile.TemporaryDirectory() as scratch, patch.object(tempfile, "tempdir", scratch):
+                result = self._call("probe", [{"action": "patch", "old_string": "Step 1.",
+                                               "new_string": "Step 2."}])
+                self.assertTrue(result["success"], result)
+                self.assertEqual(list(Path(scratch).glob("skill_batch_*")), [])
+                result = self._call("probe", [
+                    {"action": "patch", "old_string": "Step 2.", "new_string": "Step 3."},
+                    {"action": "write_file", "file_path": "bad/nope.md", "file_content": "x"},
+                ])
+                self.assertFalse(result["success"], result)
+                self.assertEqual(result["failed_index"], 1)
+                self.assertIn("Step 2.", (skill / "SKILL.md").read_text())
+                self.assertEqual(list(skill.parent.glob(".probe.rollback-*")), [])
+                self.assertEqual(list(Path(scratch).glob("skill_batch_*")), [])
+            self.assertEqual(refs.stat().st_mode & 0o777, 0o555)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o555)
+            self.assertEqual(note.read_text(), "keep")
+        finally:
+            refs.chmod(0o755)
+            target.chmod(0o755)
+
 
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [

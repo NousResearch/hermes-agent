@@ -212,6 +212,21 @@ def _unclear_name(smt, operations, names):
                  and (unclear := smt._find_orphan_skill_dir(name)[1])), None)
 
 
+def _discard_snapshot(snap_root):
+    """Discard private rollback copies, including read-only directories from copytree."""
+    try:
+        try:
+            shutil.rmtree(snap_root)
+        except PermissionError:
+            # On POSIX unlink needs write access to the parent, not the file.
+            # Only change directories in our disposable copy, never symlink targets.
+            for directory, _, _ in os.walk(snap_root, followlinks=False):
+                os.chmod(directory, 0o700)
+            shutil.rmtree(snap_root)
+    except OSError:
+        logger.warning("Could not remove skill batch snapshot %s", snap_root, exc_info=True)
+
+
 def _snapshot_skills(names, snap_root, find_skill, create_targets):
     """Copy every touched skill aside. Returns (snapshots, None) or (None, error_text).
 
@@ -304,7 +319,7 @@ def _restore_existing(directory, claim, snap, external):
     finally:
         # Never discard the previous directory when even the recovery rename failed.
         if published or not aside.exists():
-            shutil.rmtree(holder, ignore_errors=True)
+            _discard_snapshot(holder)
 
 
 def _provider_claim(directory):
@@ -428,7 +443,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                           for i, op in enumerate(operations) if op.get("action") == "create"}
         snapshots, snap_err = _snapshot_skills(names, snap_root, find, create_targets)
         if snap_err is not None:
-            shutil.rmtree(snap_root, ignore_errors=True)
+            _discard_snapshot(snap_root)
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
@@ -480,7 +495,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # Keep the snapshots so the operator can still recover by hand.
                 logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)
             else:
-                shutil.rmtree(snap_root, ignore_errors=True)
+                _discard_snapshot(snap_root)
     # utf-8-sig + errors="replace": SKILL.md files are user-authored and sometimes carry a Notepad BOM or
     # stray non-UTF-8 bytes. Pinning UTF-8 with replacement keeps skill_view deterministic across platforms
     # — falling back to the machine locale (cp1252/GBK) would make the same skill render differently per

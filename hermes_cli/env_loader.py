@@ -89,6 +89,26 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # several hot modules, so without this the Bitwarden status line prints 3-5x per startup and the config
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
+# Homes whose last source pass completed with every source ok, but stayed OUT of the retry cache
+# (_APPLIED_HOMES) only because a warning-only command helper returned no KEY=VALUE map (#166299).
+# Loop-side callers treat them as settled (``secret_sources_ready``), while a later in-process apply or
+# hydrate still retries the helper because ``_loaded_snapshot`` and the apply guard read only
+# _APPLIED_HOMES.
+_ATTEMPTED_HOMES: set[str] = set()
+# Homes whose secret-source hydration is RUNNING in this process right now (under the record lock).
+# In-flight ownership, kept apart from the completed-report exemption above: a pass clears the
+# attempted marker before its I/O, so without this a loop-side scope read made during the fetch would
+# see (ready=False, retry_pending=False) and pull a synchronous hydrate back onto the event loop.
+# A reset does not clear it (ownership follows the running call, not the cache). Counted per home:
+# independent owners (a profile hydrate's lock-held retry loop and a process-global apply) can
+# overlap, and a completed owner must release only its own share, so the last one out removes the key.
+_HYDRATING_HOMES: dict[str, int] = {}
+# The running hydrations (same counted owners) that are RETRYING an attempted-but-unloaded home
+# (#166299): only those make a loop-side scope read report retry_pending while they run. A plain
+# reload of a healthy home (reset + worker pull, #152902) is not a retry: an unawaited entry must
+# still wait for that pull inline exactly as main did. A home that was attempted when the operation
+# began stays marked for its whole lock-held retry lifetime, including a stale-attempt gap.
+_RETRYING_HOMES: dict[str, int] = {}
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
 # pull for one home never blocks another home's hydration (#152902).
@@ -316,31 +336,90 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     with _SECRET_SOURCE_RECORD_LOCK:
         home_lock = _HYDRATE_HOME_LOCKS.setdefault(home_key, threading.RLock())
     with home_lock:
-        result: object = _STALE
-        for _attempt in range(_STALE_RETRIES):
-            result = _hydrate_profile_secret_sources(home, home_key)
-            if result is not _STALE:
-                break
-        return {} if result is _STALE else result  # type: ignore[return-value]
+        # Ownership spans the complete lock-held retry lifetime, not one attempt: a stale attempt's
+        # retry gap is still this operation, and a loop-side scope read in that gap must see it
+        # in flight (#170910 F1). Retry ownership is registered only when this operation retries an
+        # attempted-but-unloaded (#166299) home: its pass clears the attempted marker, so the count
+        # is what keeps the home retry-pending for the whole window. A plain reload of a healthy
+        # home is not a retry (an unawaited entry still waits for that pull as main did, #152902).
+        with _SECRET_SOURCE_RECORD_LOCK:
+            retry = home_key in _ATTEMPTED_HOMES and home_key not in _APPLIED_HOMES
+            _increment_hydration_ownership_locked(home_key, retry=retry)
+        try:
+            result: object = _STALE
+            for _attempt in range(_STALE_RETRIES):
+                result = _hydrate_profile_secret_sources(home, home_key)
+                if result is not _STALE:
+                    break
+            return {} if result is _STALE else result  # type: ignore[return-value]
+        finally:
+            _end_hydration_ownership(home_key, retry=retry)
 
 
 def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
-    """Whether a hydrate of *hermes_home* would pull no source now: it is loaded, or its current config has
-    no ``secrets:`` section (read through the signature-cached loader, so one added later is seen at once).
-    A section whose sources are all inactive still counts as not ready: activation is each source's own
-    rule (``SecretSource.is_enabled``), so preparing it is the safe answer. A gateway check that cannot
-    await reads this before binding the profile on the loop (#152902)."""
+    """Whether loop-side callers may treat *hermes_home* as settled now: it is loaded, its last source
+    pass was fully attempted and only a warning-only command helper kept it retryable (#166299; a later
+    in-process apply/hydrate still retries the helper), or its current config has no ``secrets:`` section
+    (read through the signature-cached loader, so one added later is seen at once). A section whose
+    sources are all inactive still counts as not ready: activation is each source's own rule
+    (``SecretSource.is_enabled``), so preparing it is the safe answer. A gateway check that cannot await
+    reads this before binding the profile on the loop (#152902)."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
 
     home = Path(hermes_home)
+    home_key = hermes_home_key(home)
     with _SECRET_SOURCE_RECORD_LOCK:
-        if hermes_home_key(home) in _APPLIED_HOMES:
+        if home_key in _APPLIED_HOMES or home_key in _ATTEMPTED_HOMES:
             return True
     try:
         cfg = _load_secrets_config(home)
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable: a hydrate would retry it
         return False
     return not cfg
+
+
+def secret_sources_retry_pending(hermes_home: str | os.PathLike) -> bool:
+    """Whether a hydrate of *hermes_home* would retry a warning-only command helper (#166299): the
+    home is attempted-but-unloaded, or a retry of it is running right now. Async callers must retry
+    such a home off the loop instead of letting a loop-side scope hydrate it inline (#170910). A
+    plain reload of a healthy home (attempted marker absent, no retry running) is not pending."""
+    home_key = hermes_home_key(Path(hermes_home))
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if home_key in _RETRYING_HOMES:
+            return True
+        return home_key in _ATTEMPTED_HOMES and home_key not in _APPLIED_HOMES
+
+
+def secret_sources_scope_state(hermes_home: str | os.PathLike) -> tuple[bool, bool]:
+    """Atomic ``(ready, retry_pending)`` for a loop-side scope decision (#170910 F11).
+
+    *ready* is True when a bind pulls no source: the home is loaded (``_APPLIED_HOMES``), or its
+    current config has no ``secrets:`` section and it is not an attempted-but-unloaded home.
+    *retry_pending* is True for an attempted-but-unloaded home (a warning-only command helper kept
+    retryable in-process, #166299) or while a retry of one runs: it is NOT ready because a hydrate
+    still runs that helper. A plain in-flight reload of a healthy home is neither ready (its loaded
+    marker was reset) nor retry_pending, so an unawaited entry waits for that pull as main did.
+
+    Both marker reads happen under one acquisition of the record lock, so a concurrent hydrate
+    clearing ``_ATTEMPTED_HOMES`` between two separate calls can never make an attempted home look
+    settled (``secret_sources_ready`` True, ``secret_sources_retry_pending`` False) while its
+    retry is in flight."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = Path(hermes_home)
+    home_key = hermes_home_key(home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if home_key in _APPLIED_HOMES:
+            return True, False
+        retrying = home_key in _RETRYING_HOMES
+        attempted = home_key in _ATTEMPTED_HOMES
+    if retrying or attempted:
+        return False, True
+    try:
+        cfg = _load_secrets_config(home)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable: a hydrate would retry it
+        return False, False
+    return not cfg, False
 
 
 def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
@@ -353,6 +432,44 @@ def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
 
 def _generation(home_key: str) -> tuple[int, int]:
     return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
+
+
+def _increment_hydration_ownership_locked(home_key: str, *, retry: bool = False) -> None:
+    """Count one running secret-source operation; the caller holds ``_SECRET_SOURCE_RECORD_LOCK``
+    (#170910 P1 delta). The record lock is non-reentrant, so every state transition that must be
+    published together uses this lock-held primitive inside ONE acquisition."""
+    _HYDRATING_HOMES[home_key] = _HYDRATING_HOMES.get(home_key, 0) + 1
+    if retry:
+        _RETRYING_HOMES[home_key] = _RETRYING_HOMES.get(home_key, 0) + 1
+
+
+def _retire_attempted_marker_for_retry(home_key: str) -> bool:
+    """Retire the completed-attempt marker AND publish this pass's retry ownership in ONE record-lock
+    acquisition (#170910 P1 delta). Two separate acquisitions left a window where
+    ``secret_sources_scope_state`` saw neither marker, treated the retryable home as ordinary pending
+    policy and let the loop-side fallback hydrate it inline. Returns whether this pass retries an
+    attempted home."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        retry = home_key in _ATTEMPTED_HOMES
+        _ATTEMPTED_HOMES.discard(home_key)
+        _increment_hydration_ownership_locked(home_key, retry=retry)
+    return retry
+
+
+def _end_hydration_ownership(home_key: str, *, retry: bool = False) -> None:
+    """Release one operation's share; a key leaves only when no other owner still runs (#170910 F1)."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        remaining = _HYDRATING_HOMES.get(home_key, 0) - 1
+        if remaining > 0:
+            _HYDRATING_HOMES[home_key] = remaining
+        else:
+            _HYDRATING_HOMES.pop(home_key, None)
+        if retry:
+            remaining = _RETRYING_HOMES.get(home_key, 0) - 1
+            if remaining > 0:
+                _RETRYING_HOMES[home_key] = remaining
+            else:
+                _RETRYING_HOMES.pop(home_key, None)
 
 
 def _hydrate_profile_secret_sources(home: Path, home_key: str):
@@ -368,11 +485,20 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
     with _SECRET_SOURCE_RECORD_LOCK:
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+        # A new pass supersedes any earlier #166299 retry marker: the latch below re-adds it only when
+        # THIS report was all ok and only the command helper's empty map blocked latching, so early
+        # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
+        _ATTEMPTED_HOMES.discard(home_key)
         generation = _generation(home_key)
+    return _hydrate_profile_secret_sources_attempt(home, home_key, generation)
 
+
+def _hydrate_profile_secret_sources_attempt(home: Path, home_key: str, generation: tuple[int, int]):
+    """The fetch and record half of one registered hydration pass
+    (see :func:`_hydrate_profile_secret_sources`; the caller owns the in-flight marker)."""
     try:
         cfg = _load_secrets_config(home)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-open secret-source boundary: an unreadable config must not block startup
         return {}
     if not cfg:  # removed: its earlier values are no longer applied, so stop masking them
         from agent.redact_secret_sources import publish_secret_source_values
@@ -398,7 +524,7 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
         local_env["HERMES_HOME"] = str(home)
         env_before = dict(local_env)
         report = apply_all(cfg, home, environ=local_env)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-open secret-source boundary: one failing source must not break a profile scope
         return {}
 
     from hermes_cli.config_backend import get_config_backend
@@ -447,8 +573,18 @@ def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict,
             return _STALE
         _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
         _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
-        if all(src.result.ok for src in report.sources):
+        # A warning-only command helper result is ok=True, so the all-ok check alone would latch it and
+        # defeat the process-global retry exemption (#166299). If the helper was the ONLY blocker, mark
+        # the home settled for loop-side callers without latching the retry cache; a later hydrate
+        # still retries the helper because _loaded_snapshot reads only _APPLIED_HOMES.
+        all_ok = all(src.result.ok for src in report.sources)
+        if all_ok and _should_latch(report):
             _APPLIED_HOMES.add(home_key)
+            _ATTEMPTED_HOMES.discard(home_key)
+        elif all_ok:
+            _ATTEMPTED_HOMES.add(home_key)
+        else:
+            _ATTEMPTED_HOMES.discard(home_key)
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
@@ -468,6 +604,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         with _SECRET_SOURCE_RECORD_LOCK:
             _GLOBAL_GENERATION[0] += 1
             _APPLIED_HOMES.clear()
+            _ATTEMPTED_HOMES.clear()
             _SECRET_SOURCE_VALUES_BY_HOME.clear()
             _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
@@ -478,6 +615,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     with _SECRET_SOURCE_RECORD_LOCK:
         _HOME_GENERATIONS[home_key] = _HOME_GENERATIONS.get(home_key, 0) + 1
         _APPLIED_HOMES.discard(home_key)
+        _ATTEMPTED_HOMES.discard(home_key)
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
 
@@ -1474,12 +1612,29 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     if home_key in _APPLIED_HOMES:
         return
 
+    # A new pass supersedes any earlier #166299 retry marker: the latch below re-adds it only when
+    # THIS report was all ok and only the command helper's empty map blocked latching, so early
+    # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
+    # An apply that starts on an attempted home is a retry: its ownership reports retry_pending
+    # for as long as it runs (#170910 F1).
+    # ... and the retry ownership is published in the SAME record-lock acquisition that retires the
+    # marker (#170910 P1 delta): a loop-side scope read between two acquisitions saw neither marker
+    # and hydrated the retryable home inline on the loop.
+    retry = _retire_attempted_marker_for_retry(home_key)
+    try:
+        _apply_external_secret_sources_attempt(home_path, home_key)
+    finally:
+        _end_hydration_ownership(home_key, retry=retry)
+
+
+def _apply_external_secret_sources_attempt(home_path: Path, home_key: str) -> None:
+    """One registered process-global apply pass (see :func:`_apply_external_secret_sources`)."""
     # Neither early return marks the home applied: a malformed config.yaml would otherwise permanently
     # disable secret loading for this process, and an unmarked home picks up a config change on the next
     # load (the signature-cached read is cheap).
     try:
         cfg = _load_secrets_config(home_path)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-open secret-source boundary: an unreadable config must not block startup
         # See #40597.
         return
     # No source configured / enabled any more: whatever one wrote earlier is no longer backed (#126982
@@ -1507,7 +1662,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # a still-enabled source that supplies the same name skip it as pre-existing (``skipped_existing``).
     try:
         active = enabled_source_names(cfg, home_path)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-open secret-source boundary: unknown active set revokes nothing
         active = None
     if active is not None:
         _revoke_secret_source_writes(home_path, keep=lambda _name, source: source in active)
@@ -1527,7 +1682,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     staged = dict(environ_before)
     try:
         report = apply_all(cfg, home_path, environ=staged)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-open secret-source boundary: one failing source must not block startup
         return
 
     if not report.sources:  # no source enabled: keep retrying cheaply so flipping one on takes effect
@@ -1538,8 +1693,22 @@ def _apply_external_secret_sources(home_path: Path) -> None:
 
     # A real fetch attempt happened (success OR error): mark the home so the 3-5 import-time calls per
     # startup don't re-fetch / re-print (error retries are opt-in via reset_secret_source_cache()).
-    # Marking AFTER the attempt keeps the earlier failure paths retryable.
-    _APPLIED_HOMES.add(home_key)
+    # The command helper answering ok with nothing that parses as a KEY=VALUE map is a misconfiguration
+    # the user can fix in-process: leave that home unmarked so the fix applies without a restart
+    # (#166299). Only the command source's case is exempt; an ok source whose warnings are failed reads
+    # (1Password, Bitwarden) still latches. A successful other source in the same report must not latch
+    # it either, or fixing the helper would still be skipped until restart. Marking AFTER the attempt
+    # keeps the earlier failure paths retryable. When every source was ok and only the command helper's
+    # empty map blocked latching, record the home as settled for loop-side callers without putting it
+    # in the retry cache, so secret_sources_ready() is True while the next in-process apply retries.
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if _should_latch(report):
+            _APPLIED_HOMES.add(home_key)
+            _ATTEMPTED_HOMES.discard(home_key)
+        elif all(src.result.ok for src in report.sources):
+            _ATTEMPTED_HOMES.add(home_key)
+        else:
+            _ATTEMPTED_HOMES.discard(home_key)
 
     if report.applied_any:
         _sanitize_loaded_credentials()  # vault values carry the same copy-paste corruption risk as .env
@@ -1566,7 +1735,32 @@ def _apply_external_secret_sources(home_path: Path) -> None:
             _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
         _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
     _publish_live_source_values(home_key, home_path, values, report.sources)
+    _print_secret_source_report(report, cfg, home_key)
 
+
+def _command_helper_returned_no_map(src) -> bool:
+    """The command source answered ok but its output parsed to no KEY=VALUE binding (#166299)."""
+    return (
+        src.name == "command"
+        and src.result.ok
+        and not src.result.secrets
+        and not src.applied
+        and any("not a KEY=VALUE map" in warning for warning in src.result.warnings)
+    )
+
+
+def _should_latch(report) -> bool:
+    """Whether a finished report with sources may mark its home applied (not left retryable for #166299).
+
+    Independent of whether another source in the same mixed report applied a secret: the command helper's
+    empty-map warning is a misconfiguration the user can fix in-process, so the home must stay unlatched
+    until the helper produces a map.
+    """
+    return not any(_command_helper_returned_no_map(src) for src in report.sources)
+
+
+def _print_secret_source_report(report, cfg: dict, home_key: str) -> None:
+    """Status lines for one apply pass (stderr), including the per-source remediation hint."""
     for src in report.sources:
         if src.applied:
             print(f"  {src.label}: applied {len(src.applied)} "

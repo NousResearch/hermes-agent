@@ -22,6 +22,8 @@ import asyncio
 import contextlib
 import logging
 import threading
+import weakref
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -38,6 +40,12 @@ _LAST_PREPARED: dict[str, tuple] = {}
 _LAST_EPOCH: dict[str, int] = {}
 _REFRESHING: dict[str, asyncio.Task] = {}
 _LAST_LOCK = threading.Lock()
+# Per-request preparation receipts: a preparation THIS task awaited (await_authorization_ready),
+# bound to the owning task and to the scope generation it was built from. The home-global
+# ``_LAST_PREPARED`` is a cache for the non-final snapshot bind; a new request's snapshot-less deny
+# fallback must re-pull instead of consuming an earlier request's result as its own receipt
+# (#170910 F2). Entries: (home key, generation, weakref to the owning task, (secrets, terminal)).
+_REQUEST_RECEIPTS: ContextVar[tuple] = ContextVar("profile_scope_request_receipts", default=())
 
 
 def _clear_last_prepared(profile_home: Any) -> None:
@@ -84,18 +92,57 @@ def _last_prepared(profile_home: Path) -> Optional[tuple]:
         return _LAST_PREPARED.get(hermes_home_key(profile_home))
 
 
+def _current_task() -> Optional[asyncio.Task]:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:  # no running event loop on this thread
+        return None
+
+
+def _remember_request_receipt(profile_home: Any, prepared: tuple) -> None:
+    """Record the preparation this task awaited as its request receipt: bound to the owning task and
+    to the scope generation it was built from, so only this request's own synchronous re-entries
+    bind it (#170910 F2)."""
+    task = _current_task()
+    if task is None:
+        return
+    secrets, terminal, generation = prepared
+    key = hermes_home_key(Path(profile_home))
+    kept = tuple(e for e in _REQUEST_RECEIPTS.get() if e[0] != key and e[2] is not None and e[2]() is task)
+    _REQUEST_RECEIPTS.set((*kept, (key, generation, weakref.ref(task), (secrets, terminal))))
+
+
+def _request_receipt(profile_home: Path) -> Optional[tuple]:
+    """``(secrets, terminal policy)`` this task awaited a preparation for, or ``None``: nothing was
+    awaited for *profile_home* in this task (another task's receipt, a cache hit or a record a task
+    this one spawned inherited matches nothing), or a Hermes ``.env``/config write retired it."""
+    entries = _REQUEST_RECEIPTS.get()
+    if not entries:
+        return None
+    task = _current_task()
+    if task is None:
+        return None
+    key, generation = hermes_home_key(profile_home), scope_generation()
+    for entry_key, entry_generation, owner, prepared in reversed(entries):
+        if entry_key == key and owner is not None and owner() is task:
+            return prepared if entry_generation == generation else None
+    return None
+
+
 def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
-    """The off-loop preparation of *profile_home* in flight, started if none is."""
+    """The off-loop preparation of *profile_home* in flight, started if none is. Resolves to the
+    ``(secrets, terminal policy, generation)`` it prepared (``None`` when it failed)."""
     key = hermes_home_key(profile_home)
 
-    async def _run_refresh() -> None:
+    async def _run_refresh() -> Optional[tuple]:
         # Contain ConfigBackendUnavailable (SystemExit) inside the task so it never terminates the
         # shared gateway event loop, and drop the stale fallback snapshot on failure.
         try:
-            await prepare_profile_scope(Path(profile_home), fresh=True)
+            return await prepare_profile_scope(Path(profile_home), fresh=True)
         except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- background refresh must never crash the shared loop
             _clear_last_prepared(profile_home)
             logger.debug("Off-loop refresh of %s failed; cleared stale policy", profile_home, exc_info=True)
+            return None
 
     with _LAST_LOCK:
         if (running := _REFRESHING.get(key)) is not None:
@@ -110,20 +157,58 @@ def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
     return task
 
 
+def _retire_request_receipt(profile_home: Any) -> None:
+    """Drop THIS task's receipt for *profile_home* (#170910 F2 delta). A fresh preparation that
+    failed must not leave the earlier request's receipt authoritative: the synchronous checks that
+    follow then see no awaited result for this home, exactly like a request that never awaited."""
+    task = _current_task()
+    if task is None:
+        return
+    key = hermes_home_key(Path(profile_home))
+    entries = _REQUEST_RECEIPTS.get()
+    kept = tuple(e for e in entries if not (e[0] == key and e[2] is not None and e[2]() is task))
+    if len(kept) != len(entries):
+        _REQUEST_RECEIPTS.set(kept)
+
+
+def _settle_awaited_preparation(profile_home: Any, prepared: Optional[tuple]) -> None:
+    """Settle what a task awaited as its request receipt (#170910 F2 delta): success records the
+    preparation (replacing any earlier receipt for the home); failure retires the earlier receipt
+    instead of carrying its custody forward as this request's completed result. The outcomes stay
+    distinct: a failed fresh preparation is pending policy answered as main, never a final deny
+    judged on the previous request's snapshot."""
+    if prepared is None:
+        _retire_request_receipt(profile_home)
+    else:
+        _remember_request_receipt(profile_home, prepared)
+
+
 async def await_authorization_ready(profile_home: Any) -> None:
     """For an async adapter entry about to call a synchronous authorization predicate (a button tap, an
     inline query, message intake): wait, off the loop, for *profile_home*'s current secret-source pull
-    (starting one if it is cold), so the predicate then reads the loaded policy. A failed pull (contained
-    by ``_run_refresh``, which drops the stale snapshot) leaves the predicate to answer as main would."""
+    (starting one if it is cold), so the predicate then reads the loaded policy. The awaited result
+    settles this task's request receipt explicitly (#170910 F2 delta): a successful preparation is
+    this request's receipt, a failed one retires the earlier receipt (``_run_refresh`` already dropped
+    the stale snapshot) so the predicate answers as main would instead of binding the earlier result."""
     if profile_home is None or authorization_scope_ready(profile_home):
         return
     with contextlib.suppress(Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the predicate meets it
-        await asyncio.shield(_refresh_off_loop(Path(profile_home)))
+        prepared = await asyncio.shield(_refresh_off_loop(Path(profile_home)))
+        _settle_awaited_preparation(profile_home, prepared)
 
 
 def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
     """Give an adapter authorization predicate its ``prepare()`` coroutine: the off-loop wait for
-    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``)."""
+    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``).
+
+    Fresh-prepare contract (#170910 F2): the preparation awaited here is recorded as a receipt for
+    THIS task and its scope generation, and the synchronous checks that follow in the same task bind
+    it without pulling again. A receipt belongs to the task, not to one logical action: an adapter
+    that handles an independent request for the same profile in the same task must await
+    ``prepare()`` again for it, so the new request re-pulls instead of reusing the earlier answer
+    (a task that did not await for a new request keeps its existing receipt until the scope
+    generation moves). A prepare whose fresh preparation fails retires the task's earlier receipt
+    instead of leaving it authoritative as this request's result."""
     async def prepare() -> None:
         await await_authorization_ready(profile_home)
     check.prepare = prepare
@@ -136,20 +221,36 @@ def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True, sna
     outside a body that prepared *profile_home*, while its secret-source pull is still needed: bind the
     newest loaded snapshot for it and refresh it off the loop. ``snapshot=False`` (or no snapshot): bind
     as main did, a pending home pulled inline (waiting for a pull already in flight); see
-    :func:`authorize_under` for when each is the answer. Every bind of loaded policy records it, unless a
-    failure invalidated the home meanwhile (its epoch moved)."""
+    :func:`authorize_under` for when each is the answer. A home whose helper retry is in flight or
+    pending (#166299) never pulls inline here: its retry runs off the loop (#170910). A request that
+    awaited its preparation binds that request's own generation-bound receipt even on the
+    snapshot-less deny fallback, so a deny after an awaited preparation cannot trigger a synchronous
+    fetch; a bare cache hit (``_LAST_PREPARED``) is only a snapshot for a non-final bind. Every bind
+    of loaded policy records it, unless a failure invalidated the home meanwhile (its epoch moved)."""
     from gateway.run import _profile_runtime_scope
     from hermes_scope import current_state
     home = Path(profile_home)
     key = hermes_home_key(home)
     with _LAST_LOCK:
         epoch = _LAST_EPOCH.get(key, 0)
-    ready = authorization_scope_ready(home)
-    last = None if ready or not snapshot else _last_prepared(home)
+    ready, retry_pending = _authorization_scope_state(home)
+    # The preparation THIS request awaited (a generation-bound receipt, #170910 F2) is this request's
+    # policy: bind it even when *snapshot* is False, so a deny after an awaited preparation never
+    # falls back to a synchronous external fetch on the loop. A cached `_LAST_PREPARED` from another
+    # request is only the non-final snapshot bind; the snapshot-less deny fallback re-pulls instead
+    # of calling an earlier request's result final.
+    receipt = None if ready else _request_receipt(home)
+    last = receipt if receipt is not None else (None if ready or not snapshot else _last_prepared(home))
     if last is not None:
         _refresh_off_loop(home)
+    elif retry_pending and _on_loop():
+        # An unawaited sync path cannot wait for the retry: hand it to the off-loop preparation so
+        # the helper runs in a worker and the next check binds its snapshot.
+        _refresh_off_loop(home)
     secrets, terminal = last if last is not None else (None, None)
-    pull = hydrate_secrets or not (ready or snapshot)
+    # An attempted-but-unloaded home's helper retry runs off the loop only (#170910): never pull it
+    # inline here, on the deny fallback or a snapshot-less bind; its loaded values/.env still bind.
+    pull = (hydrate_secrets or not (ready or snapshot)) and not retry_pending
     with _profile_runtime_scope(home, secrets, hydrate_secrets=pull, prepared_terminal_scope=terminal):
         if last is None and (ready or pull) and _on_loop() and (bound := current_state()).secrets is not None:
             with _LAST_LOCK:  # the newest loaded policy, e.g. after a reload a worker finished
@@ -177,24 +278,40 @@ def authorize_under(profile_home: Path, check: Any, *, hydrate_secrets: bool = T
     the refresh runs off the loop; a deny, or no snapshot (none yet, or dropped by a failed refresh, so a
     failed refresh never authorizes from a stale one), blocks for the pull exactly as main did and is
     answered from the loaded policy. An entry that awaited ``await_authorization_ready`` first is fast;
-    one that did not behaves like main (correct, possibly slow). A falsy result is a deny."""
+    one that did not behaves like main (correct, possibly slow). A deny judged on a snapshot is never
+    final; one judged on this request's own awaited preparation (its receipt) is. A falsy result is a
+    deny."""
     home = Path(profile_home)
-    if (ready := authorization_scope_ready(home)) or _last_prepared(home) is not None:
+    ready = authorization_scope_ready(home)
+    receipt = None if ready else _request_receipt(home)
+    if ready or receipt is not None or _last_prepared(home) is not None:
         with authorization_scope(home, hydrate_secrets=hydrate_secrets):
-            if (verdict := check()) or ready:  # a deny judged on a snapshot is never final
+            if (verdict := check()) or ready or receipt is not None:
                 return verdict
     with authorization_scope(home, snapshot=False):
         return check()
 
 
+def _authorization_scope_state(profile_home: Path) -> tuple[bool, bool]:
+    """``(ready, retry_pending)`` for *profile_home* as one decision: no home, off the loop or prepared
+    by the enclosing body is ready; on the loop the loader's atomic state decides (one locked read,
+    #170910 F11). An attempted-but-unloaded home is not ready and reports *retry_pending* so a bind
+    never hydrates its warning-only command helper inline on the event loop."""
+    if not _on_loop() or prepared_for(profile_home) is not None:
+        return True, False
+    from hermes_cli.env_loader import secret_sources_scope_state
+    return secret_sources_scope_state(profile_home)
+
+
 def authorization_scope_ready(profile_home: Any) -> bool:
     """Whether a synchronous bind of *profile_home* pulls no source: no home, off the loop, prepared by the
-    enclosing body, or loaded (or needing no pull) in the loader."""
-    if profile_home is None or not _on_loop():
+    enclosing body, or loaded (or needing no pull) in the loader. An attempted-but-unloaded home (a
+    warning-only command helper kept retryable in-process, #166299) still runs its helper on hydrate, so
+    it is NOT settled here: the async entries prepare it off the loop first and the sync authorize path
+    binds that prepared snapshot instead of hydrating inline on the event loop (#170910)."""
+    if profile_home is None:
         return True
-    from hermes_cli.env_loader import secret_sources_ready
-    home = Path(profile_home)
-    return prepared_for(home) is not None or secret_sources_ready(home)
+    return _authorization_scope_state(Path(profile_home))[0]
 
 
 def _on_loop() -> bool:

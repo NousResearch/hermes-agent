@@ -17,6 +17,8 @@ import logging
 import time
 from typing import Any, Optional
 
+from plugins.platforms.telegram.telegram_intake import is_bot_chat
+
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
 
@@ -67,6 +69,9 @@ class TelegramTopicRoutingMixin:
         root update still holds the creation's own handler)."""
         message_id = getattr(message, "message_id", None)
         if self._chat_type_str(getattr(message, "chat", None)) != "private" or message_id is None:
+            return None
+        # Topic admission runs before the message handlers, including for topic creation.
+        if is_bot_chat(self, message):
             return None
         decided = self.__dict__.setdefault("_topic_follow_decisions", {})
         ident = (self._chat_id_str(message), message_id)  # an edit keeps its message's decision

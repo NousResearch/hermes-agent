@@ -5,12 +5,15 @@ event building, or response generation occurs.
 """
 import asyncio
 import os
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from gateway.config import Platform, PlatformConfig
+
+BOT_ID = 888  # Distinct from the unknown user (999) in the DM pairing tests.
 
 
 def _make_adapter(allow_from=None, allowed_chats=None, group_allowed_chats=None, callback_auth=None, **extra_overrides):
@@ -31,7 +34,7 @@ def _make_adapter(allow_from=None, allowed_chats=None, group_allowed_chats=None,
     adapter = object.__new__(TelegramAdapter)
     adapter.platform = Platform.TELEGRAM
     adapter.config = PlatformConfig(enabled=True, token="fake-token", extra=extra)
-    adapter._bot = SimpleNamespace(id=999, username="test_bot")
+    adapter._bot = SimpleNamespace(id=BOT_ID, username="test_bot")
     adapter._message_handler = AsyncMock()
     adapter._pending_text_batches = {}
     adapter._pending_text_batch_tasks = {}
@@ -98,8 +101,8 @@ async def test_unauthorized_user_blocked_before_event_building():
 
 
 @pytest.mark.parametrize("from_user_id, chat_id, expected", [
-    (999, 111, True),  # The bot's own outbound echo.
-    (111, 999, True),  # Owner-authored private-topic mirror into the bot's chat.
+    (BOT_ID, 111, True),  # The bot's own outbound echo.
+    (111, BOT_ID, True),  # Owner-authored private-topic mirror into the bot's chat.
     (111, 111, False),  # Canonical owner DM, including topic messages.
     (111, -100, False),  # Ordinary group message.
 ])
@@ -115,21 +118,55 @@ def test_self_message_guard_rejects_bot_chat_mirrors(from_user_id, chat_id, expe
         assert adapter._should_process_message(msg) is True
 
 
+@pytest.mark.parametrize(("handler", "payload"), [
+    ("_handle_text_message", {"text": "hello"}),
+    ("_handle_command", {"text": "/start"}),
+    ("_handle_location_message", {"location": SimpleNamespace(latitude=53.35, longitude=-6.26)}),
+    ("_handle_media_message", {"photo": [SimpleNamespace(file_id="photo")]}),
+    ("_handle_contact_message", {"contact": SimpleNamespace(first_name="Test", phone_number="123")}),
+    ("handle_dice_message", {"dice": SimpleNamespace(emoji="🎲", value=4)}),
+    ("_handle_forum_topic_created", {"forum_topic_created": SimpleNamespace(name="Topic")}),
+])
 @pytest.mark.asyncio
-async def test_owner_message_mirrored_into_bot_chat_is_ignored():
+async def test_owner_message_mirrored_into_bot_chat_is_ignored(handler, payload):
+    from plugins.platforms.telegram.telegram_dice import handle_dice_message
+
     adapter = _make_adapter(allow_from=["111"])
+
+    def unexpected_auth(*args, **kwargs):
+        pytest.fail("Bot-chat mirror reached authorization")
 
     def unexpected_event(*args, **kwargs):
         pytest.fail("Bot-chat mirror must not construct an agent event")
 
+    adapter._is_user_authorized_from_message = unexpected_auth
     adapter._build_message_event = unexpected_event
-    update = SimpleNamespace(
-        update_id=2,
-        message=_make_message(from_user_id=111, chat_id=999, chat_type="private"),
-        effective_message=None,
-    )
-    await adapter._handle_text_message(update, SimpleNamespace())
+    msg = _make_message(text=None, chat_id=BOT_ID, chat_type="private")
+    vars(msg).update(payload, message_thread_id=123, is_topic_message=True, date=datetime.now(UTC))
+    update = SimpleNamespace(update_id=2, message=msg, effective_message=msg)
+    if handler == "handle_dice_message":
+        await handle_dice_message(adapter, update, None)
+    else:
+        await getattr(adapter, handler)(update, None)
     assert not adapter._pending_text_batches
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_ids", [(111, BOT_ID), (BOT_ID, 111)])
+async def test_only_canonical_private_topic_message_reaches_batching(chat_ids):
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token", extra={"allow_from": ["111"]}))
+    adapter._bot = SimpleNamespace(id=BOT_ID, username="test_bot")
+    events = []
+    adapter._enqueue_text_event = events.append
+    for update_id, chat_id in enumerate(chat_ids, start=1):
+        msg = _make_message(chat_id=chat_id, chat_type="private")
+        msg.message_thread_id = 123
+        msg.is_topic_message = True
+        await adapter._handle_text_message(SimpleNamespace(update_id=update_id, message=msg, effective_message=msg), None)
+
+    assert [(e.source.chat_id, e.source.thread_id, e.text) for e in events] == [("111", "123", "hello")]
 
 
 @pytest.mark.asyncio
@@ -295,7 +332,6 @@ async def test_unauthorized_dm_with_pair_behavior_builds_event(monkeypatch):
     adapter._cache_replied_media = AsyncMock()
     adapter._apply_telegram_group_observe_attribution = lambda event: event
     adapter._clean_bot_trigger_text = lambda text: text
-    adapter._should_process_message = lambda *a, **kw: True
 
     update = SimpleNamespace(
         update_id=1,

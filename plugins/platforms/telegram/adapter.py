@@ -199,7 +199,7 @@ from plugins.platforms.telegram.telegram_held_inbound import TelegramHeldInbound
 from plugins.platforms.telegram.telegram_ingress import TelegramContactMixin, venue_lines
 from plugins.platforms.telegram.telegram_replacement import TelegramReplacementMixin
 from plugins.platforms.telegram.telegram_polling_probe import TelegramPendingProbeMixin
-from plugins.platforms.telegram.telegram_intake import effective_update_message
+from plugins.platforms.telegram.telegram_intake import effective_update_message, is_bot_chat
 from plugins.platforms.telegram.telegram_live_gates import authorization_ready, env_allowlist_decision, refresh_telegram_gates
 from plugins.platforms.telegram.telegram_media_group import (
     add_item_note, append_note, flush_media_group_event, inline_item_text, queue_media_group_event)
@@ -5781,18 +5781,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.warning("[%s] Failed to observe Telegram group message: %s", adapter_name, exc)
 
     def _is_own_message(self, message: Message) -> bool:
-        """Reject outbound echoes and private-topic mirrors addressed to this bot's own chat."""
-        if not self._bot:
-            return False
+        """Ignore both outbound echoes and private-topic mirrors."""
         bot_id = getattr(self._bot, "id", None)
-        # Private-topic mode also mirrors owner-authored messages into the bot's own DM chat.
-        if bot_id is not None and getattr(getattr(message, "chat", None), "id", None) == bot_id:
-            return True
-        from_user = getattr(message, "from_user", None)
-        if from_user is None:
-            return False
-        user_id = getattr(from_user, "id", None)
-        return bot_id is not None and user_id is not None and bot_id == user_id
+        sender_id = getattr(getattr(message, "from_user", None), "id", None)
+        return (bot_id is not None and sender_id == bot_id) or is_bot_chat(self, message)
 
     def _sender_is_other_bot(self, message: Message) -> bool:
         """True when the sender is a bot other than this one (this bot's own echoes are already
@@ -5866,7 +5858,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             except Exception as e:
                 logger.warning("[%s] Forum command lazy-registration failed: %s", self.name, _redact_telegram_error_text(e))
 
-    _effective_update_message = staticmethod(effective_update_message)
+    def _effective_update_message(self, update: Update) -> Optional[Message]:
+        msg = effective_update_message(update)
+        return None if msg is not None and is_bot_chat(self, msg) else msg
 
     def _log_blocked_user(self, msg, *, level=logging.WARNING, what: str = "unauthorized user") -> None:
         logger.log(

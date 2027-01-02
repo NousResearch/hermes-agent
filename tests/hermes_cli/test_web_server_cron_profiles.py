@@ -1315,15 +1315,11 @@ class TestCronRunHistoryFallback:
         server's (review of #61403: a fixed-offset snapshot was off by hours
         when HERMES_TIMEZONE differs from the server zone)."""
         from zoneinfo import ZoneInfo
-        from hermes_time import _tz_cache
 
         job_id = "job-tz"
         home = isolated_profiles["default"]
         # Wall time 2026-07-10_00-14-10 in Asia/Taipei (+08:00) = 2026-07-09 16:14:10 UTC.
         self._write_output_doc(monkeypatch, home, job_id, "2026-07-10_00-14-10.md", "tz output\n")
-
-        monkeypatch.setenv("HERMES_TIMEZONE", "Asia/Taipei")
-        _tz_cache.clear()
 
         monkeypatch.setattr(_rt_cron, "_job_owner_profile", lambda _job_id, _profile: "default")
         monkeypatch.setattr(
@@ -1333,11 +1329,11 @@ class TestCronRunHistoryFallback:
             } if cmd == "get_job" else None,
         )
 
-        try:
+        # Discovery alone does not make the output owner the process's launch home.
+        with monkeypatch.context() as launch:
+            launch.setenv("HERMES_HOME", str(home))
+            launch.setenv("HERMES_TIMEZONE", "Asia/Taipei")
             result = _rt_cron._list_cron_job_runs_sync(job_id, limit=5)
-        finally:
-            monkeypatch.delenv("HERMES_TIMEZONE", raising=False)
-            _tz_cache.clear()
 
         started = result["runs"][0]["started_at"]
         naive = datetime.strptime("2026-07-10_00-14-10", "%Y-%m-%d_%H-%M-%S")

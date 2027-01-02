@@ -180,7 +180,7 @@ const SIMPLE_POLICY: PolicyTable = {
   // A quiet "Thought for Ns" row instead of a live reasoning stream.
   reasoningCollapsedByDefault: true,
   reviewOpen: false,
-  // What was said and when — cost, tokens, PR and profile chips are readouts.
+  // What was said and when — tokens, PR and profile chips are readouts.
   sidebarRowMeta: ['preview', 'updated'],
   // The bar carries the free tier's Sign in chip, the one standing way in to a
   // sign-in, and onboarding's account progress. It rests hidden otherwise.

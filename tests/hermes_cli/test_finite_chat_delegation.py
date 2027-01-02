@@ -215,6 +215,8 @@ def test_tty_seeded_chat_keeps_background_delegation(monkeypatch, query, image):
 
     @contextmanager
     def registration(units, **_kwargs):
+        # All tasks admitted; no subset to persist.
+        assert all(unit.get("call_task_indexes") is None for unit in units)
         dispatched.extend(units)
         yield lambda delegation_id, _runner: {"status": "dispatched", "delegation_id": delegation_id}
 

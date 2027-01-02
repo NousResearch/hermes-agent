@@ -36,3 +36,17 @@ async def clarify_lock(connection, ref, params):
         # The wait already ended (timeout / cancel) while the card was still visible: not an error.
         return {'status': 'expired'}
     return {'status': 'ok', 'remaining': remaining}
+
+
+async def clarify_activity(connection, ref, params):
+    """``clarify.activity {session_id, request_id}``: a card someone is filling in (a pick, a keystroke)
+    starts its question's timeout again, so it is not skipped under their hands. Covers a batch
+    (``srq-`` id) and a single question (its prompt id), from the viewers who may answer it."""
+    from gateway.session_prompt_restore import renew_clarify
+    from gateway.session_server_requests import may_settle, renew
+    authority, request_id = connection.authority, params['request_id']
+    live = authority.sessions.get(ref.session_id)
+    if live is None or not may_settle(authority, connection.actor, ref.session_id, live.event_stream):
+        return {'status': 'expired'}
+    renewed = renew(request_id, live.event_stream) or await renew_clarify(authority, ref.session_id, request_id)
+    return {'status': 'ok' if renewed else 'expired'}

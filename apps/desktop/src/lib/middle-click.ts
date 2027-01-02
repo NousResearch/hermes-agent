@@ -14,6 +14,27 @@ export const isMetaClose = (event: { button: number; metaKey: boolean }) => even
  *  the pointerup right after — a value left behind by a press released
  *  elsewhere is inert, not stale. */
 let pressedOn: EventTarget | null = null
+let resetListenerInstalled = false
+
+function ensureMiddlePressReset(): void {
+  if (resetListenerInstalled || typeof window === 'undefined') {
+    return
+  }
+
+  resetListenerInstalled = true
+  // A press that started on a row and released on a portaled tooltip skips the
+  // row's pointerup. Clearing on every capture-phase middle press guarantees a
+  // later press on empty space followed by a release on that row never fires it.
+  window.addEventListener(
+    'pointerdown',
+    event => {
+      if (event.button === MIDDLE_BUTTON) {
+        pressedOn = null
+      }
+    },
+    true
+  )
+}
 
 /**
  * Middle-click as a gesture that survives a real three-button mouse.
@@ -35,6 +56,8 @@ let pressedOn: EventTarget | null = null
  * A plain factory, not a hook: tab strips call it inside `map()`.
  */
 export function middleClickHandlers(action: (() => void) | undefined) {
+  ensureMiddlePressReset()
+
   return {
     onMouseDown: (event: React.MouseEvent) => {
       if (event.button === MIDDLE_BUTTON) {

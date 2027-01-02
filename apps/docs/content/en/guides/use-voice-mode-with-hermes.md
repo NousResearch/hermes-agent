@@ -188,7 +188,7 @@ voice:
 stt:
   provider: "local"
   local:
-    model: "base"
+    model: "tinyasr"
 
 tts:
   provider: "edge"

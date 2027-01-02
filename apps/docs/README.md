@@ -135,14 +135,40 @@ current checkout to generate and validate the feeds in `.cache/catalogs`.
 Both copies in the Pages export must match those files before publication.
 Keep the existing catalog and OAuth URLs available for released clients.
 
-To check a local snapshot, place `skills-index.json` and `plugin-stars.json`
-in `.cache/catalog-inputs` and run these commands from `apps/docs`:
+To check a local snapshot, place fresh copies of `skills-index.json` and `plugin-stars.json`
+in `.cache/catalog-inputs` and run this command from `apps/docs`:
 
 ```sh
 uv run --no-project --with ruamel.yaml node scripts/prepare-catalogs.mjs --input-dir .cache/catalog-inputs
 ```
 
-It writes `.cache/catalogs` only when all nine feeds pass `scripts/validate-feeds.mjs`.
+It writes `.cache/catalogs` only when all feeds pass `scripts/validate-feeds.mjs`.
+The index builder, deploy gate, feed check and freshness watchdog share
+`scripts/ci/skills-index-policy.json`. Hermes refuses skills.sh and ClawHub completely, so the
+index builder does not crawl them, and publication removes their rows from a reused snapshot
+before generating any feeds, including the `skills-index.json` mirrored for clients.
+
+`prepare-catalogs.mjs` validates the agent listings before extraction, then
+checks the generated entries against the admitted names. It runs
+`validate-feeds.mjs` before replacing `.cache/catalogs`. To check an existing
+snapshot, run `node scripts/validate-feeds.mjs .cache/catalogs`. This checks
+feed consistency, including plugin pins and artwork, but doesn’t compare the
+snapshot to the source inventory. Use the preparation command for that.
+
+For an [Agents Marketplace submission](../../agent-catalog/README.md), check
+the source first, from the repository root:
+
+```sh
+uv run --no-project --with ruamel.yaml python scripts/validate_agent_catalog.py agent-catalog/
+```
+
+Keep the sibling `plugin-catalog/` for dependency checks. The agent extractor
+produces `agents.json`, `agents-meta.json`, `agent-catalog.json` and bundled
+artwork under `agent-art/`. Keep the whole validated directory together.
+Feed validation checks consistency of the generated snapshot, not the contents
+of a remote package. Don’t commit generated feeds or art. The
+[copyable example](agent-marketplace-example/palette-notes/) is source
+material, not a catalog entry.
 
 `public/api` also contains machine-consumed catalogs. The repository retains
 `website/static/api/model-catalog.json` for released clients whose fallback URL

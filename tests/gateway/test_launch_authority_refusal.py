@@ -6,12 +6,15 @@ refusal, not with the registry's ``RuntimeError('the launch session authority ca
 """
 import logging
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from gateway import run_runtime
 from gateway.session_authorities import SessionAuthorities
+from hermes_cli.gateway_start_refusal import start_refusal_since
+from hermes_cli.update_downgrade_guard import ROLLBACK_DOCS_URL
 from session_rules.state_compat import FEATURE_MARKER_PREFIX, WRITER_KEY, IncompatibleSavedState
 
 # A newer build's marker for a feature this build cannot read.
@@ -68,3 +71,51 @@ async def test_a_launch_boot_refused_over_an_unreadable_stamp_points_only_at_the
     assert len(warnings) == 1
     assert WRITER_KEY in warnings[0] and "rolling-back-to-an-older-release" in warnings[0]
     assert "release that wrote" not in warnings[0]
+
+
+async def _boot_with_refused(refused, tmp_path, monkeypatch, meta=_UNKNOWN_MARKER):
+    """Boot a gateway holding its launch profile and ``work``; the store of the one at index *refused* is unreadable."""
+    from gateway.runtime_ownership import process_ownership
+    from persistence_assembly import close_stores_under, open_persistence, profile_scope
+    from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+    root, named = _reserve_homes(tmp_path, monkeypatch, names=("work",))
+    homes = [home for _name, home in named]
+    open_persistence(profile_scope(home=homes[refused]), eager=True).close()
+    with sqlite3.connect(homes[refused] / "state.db") as conn:
+        conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES(?, ?)", meta)
+    process_ownership.reserve(homes)
+    try:
+        runner = _runner(root, named)
+        try:
+            await run_runtime.initialize_gateway_runtime(runner)
+        except IncompatibleSavedState:
+            return runner, homes, True
+        return runner, homes, False
+    finally:
+        for home in homes:
+            close_stores_under(home / "state.db")
+            process_ownership.release(home)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meta,named,release_helps", [(_UNKNOWN_MARKER, "pending_wait", True),
+                                                      ((WRITER_KEY, "{torn"), WRITER_KEY, False)])
+async def test_a_refused_boot_leaves_its_reason_in_every_home_it_held(tmp_path, monkeypatch, meta, named, release_helps):
+    """A client of any of them saw that profile's gateway starting, and asks there."""
+    asked_at = time.time()
+    _runner, homes, boot_refused = await _boot_with_refused(0, tmp_path, monkeypatch, meta=meta)
+    assert boot_refused
+    left = start_refusal_since(homes[0], asked_at)
+    assert left == start_refusal_since(homes[1], asked_at)
+    assert left.reason_code == "incompatible_saved_state"
+    assert named in left.detail and ROLLBACK_DOCS_URL in left.detail and str(homes[0] / "state.db") in left.detail
+    assert ("release that wrote" in left.detail) is release_helps
+    assert "\n" not in left.detail  # Desktop shows the first line only
+    assert start_refusal_since(homes[0], time.time() + 1) is None  # a later start is not explained by it
+
+
+@pytest.mark.asyncio
+async def test_a_served_profile_that_is_refused_is_parked_not_a_refused_start(tmp_path, monkeypatch):
+    runner, homes, boot_refused = await _boot_with_refused(1, tmp_path, monkeypatch)
+    assert not boot_refused and run_runtime.profile_parked(runner, "work")
+    assert [start_refusal_since(home, 0.0) for home in homes] == [None, None]

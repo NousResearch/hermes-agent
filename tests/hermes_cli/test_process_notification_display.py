@@ -148,3 +148,32 @@ def test_hook_wake_lands_titled_even_when_process_notifications_are_off(monkeypa
     assert cli._pending_input.empty()
     assert queued == format_process_notification(wake) and "ping from lex" in queued
     assert (queued.display_kind, queued.display_text) == ("internal_notification", hook_wake_display_text(wake))
+
+
+def test_a_single_watch_match_is_declared_a_notice_on_the_tui_and_cli_paths(monkeypatch):
+    """A lone watch match took the untyped dispatch on a released standalone TUI and the CLI queue, so
+    Desktop showed it as the user's own words. Both now type it and declare notice presentation."""
+    match = {"type": "watch_match", "session_id": "proc_w", "session_key": "display-session", "command": "build",
+             "pattern": "READY", "output": "READY: <!-- build_id=1742; failed=3 -->"}
+    monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
+    monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
+    submitted = []
+    monkeypatch.setattr(server, "_emit", lambda *args: None)
+    monkeypatch.setattr(server, "_notif_submit", lambda *args, **kw: submitted.append(kw) or True)
+    monkeypatch.setattr(server, "_notif_claim_turn", lambda session: True)
+    session = {"session_key": "display-session", "history_lock": threading.RLock()}
+    server._notif_handle_ready("ui-session", session, [match], set(), _registry([match]), format_process_notification,
+                               None, owned=True)
+    assert [(kw["display_kind"], kw["display_metadata"]) for kw in submitted] == [
+        ("internal_notification", {"presentation": "notice"})]
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli.session_id = "display-session"
+    cli._pending_input = queue.Queue()
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _registry([match]))
+    cli._drain_process_notifications("cli-idle")
+    queued = cli._pending_input.get_nowait()
+    assert queued == format_process_notification(match) and queued.display_kind == "internal_notification"
+    cli.conversation_history = []
+    cli._chat_stage_user_message(SimpleNamespace(run_conversation=Mock(return_value={})), queued)
+    assert cli.conversation_history[-1]["display_metadata"] == {"presentation": "notice", "notification_category": "result"}

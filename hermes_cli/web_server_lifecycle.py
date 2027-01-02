@@ -283,6 +283,7 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
 
     from agent.memory_provider import spawn_context_thread
     from gateway.webapp_listener import _one_use_links_work
+    from hermes_cli.gateway_runtime_discovery import login_session_uid
     from hermes_cli.url_utils import format_url_host
     from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
     from hermes_cli.webapp_launcher import _open, _open_privately
@@ -291,6 +292,7 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
     origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
     query = f"?profile={quote(initial_profile)}" if initial_profile else ""
     checked = _one_use_links_work()
+    login_uid = login_session_uid(os.getpid())
     out = _terminal_stdout()
     # Optional output: a closed or failing stream never aborts the start.
     with contextlib.suppress(OSError, ValueError):
@@ -301,9 +303,9 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
         else:
             print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
                   "run `hermes dashboard` again for a new one):", file=out, flush=True)
-            print(f"  {launch_url(state, origin, query, checked=checked)}", file=out, flush=True)
+            print(f"  {launch_url(state, origin, query, checked=checked, login_uid=login_uid)}", file=out, flush=True)
     if open_browser:
-        url = launch_url(state, origin, query, checked=checked)
+        url = launch_url(state, origin, query, checked=checked, login_uid=login_uid)
         spawn_context_thread(lambda: _open(url) if checked else _open_privately(get_hermes_home(), url),
                              name="dashboard-launch-open").start()
 
@@ -539,6 +541,36 @@ def _report_port_in_use(host: str, port: int, *, headless: Optional[bool] = None
 _DEFAULT_DASHBOARD_FORWARDED_ALLOW_IPS = ("127.0.0.1", "::1")
 
 
+def hsts_app(served_app, dashboard_config: dict[str, Any]):
+    """*served_app*, sending ``Strict-Transport-Security: max-age=86400`` when ``dashboard.hsts`` is true.
+
+    Off unless asked for: a browser applies the header to the host NAME on every port, so for a day it
+    stops opening any other service it reached at plain ``http://`` under that name. Sent only on a
+    request uvicorn resolved to ``https``. Hermes serves no TLS itself, so that is ``X-Forwarded-Proto``
+    from a trusted proxy on a listener behind the sign-in gate, and never a plain-HTTP response
+    (RFC 6797 section 7.2). The wrapper sits outside the app, so redirects and the 500 Starlette builds
+    for an unhandled error carry the header too; a value the app set itself is kept.
+    """
+    if dashboard_config.get("hsts") is not True:
+        return served_app
+
+    async def app(scope, receive, send):
+        if scope.get("type") != "http" or scope.get("scheme") != "https":
+            await served_app(scope, receive, send)
+            return
+
+        async def send_with_hsts(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                if not any(name.lower() == b"strict-transport-security" for name, _value in headers):
+                    message = {**message, "headers": [*headers, (b"strict-transport-security", b"max-age=86400")]}
+            await send(message)
+
+        await served_app(scope, receive, send_with_hsts)
+
+    return app
+
+
 def _dashboard_forwarded_allow_ips(dashboard_config: dict[str, Any]) -> list[str]:
     """Return the bounded proxy addresses uvicorn may trust: loopback plus valid config entries.
 
@@ -656,6 +688,8 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         dash_cfg = load_config().get("dashboard") or {}
     except Exception:  # health: allow BLE001 -- same fail-open read as web_server._build_uvicorn_server: a broken config.yaml must not stop the listener
         dash_cfg = {}
+    from tui_gateway import event_replay
+    event_replay.configure(coalesce_deltas=dash_cfg.get("replay_coalesce_deltas") is not False)
 
     # permessage-deflate runs zlib on the event loop for every outbound frame, and the gateway sends
     # one frame per streamed token of every running session: under load it was the largest single
@@ -666,7 +700,7 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         ws_ping = listener_ws_ping(host, dash_cfg)
     _uvicorn_console_logging()
     config = uvicorn.Config(
-        served_app, host=host, port=port, log_level="warning", log_config=None,
+        hsts_app(served_app, dash_cfg), host=host, port=port, log_level="warning", log_config=None,
         # Off by default so _ws_client_is_allowed sees the real peer, not
         # X-Forwarded-For. Gated mode runs behind a TLS terminator and needs
         # X-Forwarded-Proto for cookie Secure flags.
@@ -690,4 +724,5 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         timeout_graceful_shutdown=timeout_graceful_shutdown,
         lifespan=lifespan,
     )
-    return config, uvicorn.Server(config)
+    from hermes_cli.web_server_idle_loop import quiet_when_idle
+    return config, quiet_when_idle(uvicorn.Server(config))

@@ -30,9 +30,9 @@ runs:
         printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
         if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
         "$bootstrap" -S "$source/scripts/ci/setup_toolchain.py" prepare \
-          --toolchain python --home "$source/.build/pm"
+          --toolchain python --packages node --home "$source/.build/pm"
 
-    - name: Prepare the locked Python toolchain
+    - name: Install the locked Python and Node toolchain
       shell: bash
       env:
         _SOURCE: ${{ steps.source.outputs.source }}
@@ -40,7 +40,7 @@ runs:
         set -euo pipefail
         if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
         "$bootstrap" -S "$_SOURCE/scripts/ci/setup_toolchain.py" install \
-          --toolchain python --home "$_SOURCE/.build/pm"
+          --toolchain python --packages node --home "$_SOURCE/.build/pm"
 
     - name: Build the isolated validator runtime
       id: runtime

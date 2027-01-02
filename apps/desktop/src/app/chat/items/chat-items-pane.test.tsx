@@ -126,7 +126,7 @@ it('lists the routines of the chat’s agent first, and opens one on the Routine
   expect(screen.queryByRole('button', { name: /Someone else/ })).toBeNull()
 
   fireEvent.click(screen.getByRole('button', { name: /Morning brief/ }))
-  expect($routineSelection.get()).toEqual({ id: 'brief', profile: 'default' })
+  expect($routineSelection.get()).toEqual({ connectionId: null, id: 'brief', profile: 'default' })
 })
 
 function SimpleButton({ sessionId }: { sessionId: string }) {

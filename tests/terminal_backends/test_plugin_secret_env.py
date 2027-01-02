@@ -8,6 +8,7 @@ names reached foreground and background commands and the session's captured shel
 ``required_environment_variables``) is the opt-in that still lets a command see one.
 """
 
+import builtins
 import os
 from pathlib import Path
 
@@ -110,7 +111,7 @@ def test_retry_incomplete_plugin_scan(isolated_home, monkeypatch):
     other.mkdir(parents=True)
     target = other / "plugin.yaml"
     target.write_text("name: other\nconfig_schema:\n  token: {type: secret, env: OTHER_KEY}\n", encoding="utf-8")
-    read_text = Path.read_text
+    real_open = builtins.open
     reads = 0
 
     def read(path, *args, **kwargs):
@@ -119,9 +120,9 @@ def test_retry_incomplete_plugin_scan(isolated_home, monkeypatch):
             reads += 1
             if reads == 1:
                 raise OSError("temporary read failure")
-        return read_text(path, *args, **kwargs)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(builtins, "open", read)
     for expected in ({"OTHER_KEY": VALUE}, {}, {}):
         out = {}
         local._filter_secret_env({PLUGIN_SECRETS[0]: VALUE, "OTHER_KEY": VALUE}, out, unwrap_force=False)

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -352,6 +353,43 @@ class TestGenerate:
         assert result["error_type"] == "invalid_image_url"
         mock_post.assert_not_called()
 
+    @pytest.mark.parametrize("count,sent", [(5, True), (6, False)])
+    def test_edit_source_cap_matches_api(self, count, sent):
+        """/v1/images/edits takes up to 5 sources (live: 6 → 400 "at most 5")."""
+        from plugins.image_gen.xai import XAIImageGenProvider
+
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"data": [{"url": "https://xai.image/edited.png"}]}
+        urls = [f"https://example.com/{i}.png" for i in range(count)]
+        with patch("plugins.image_gen.xai.requests.post", return_value=mock_resp) as mock_post, \
+             patch("plugins.image_gen._common.save_url_image", return_value="edited.png"):
+            result = XAIImageGenProvider().generate(
+                prompt="collage", image_url=urls[0], reference_image_urls=urls[1:])
+
+        assert result["success"] is sent
+        if sent:
+            assert len(mock_post.call_args.kwargs["json"]["images"]) == 5
+        else:
+            assert result["error_type"] == "too_many_references"
+            mock_post.assert_not_called()
+
+    def test_storage_disabled_saves_the_inline_jpeg_as_a_jpeg(self, tmp_path):
+        """Storage off asks for inline bytes (xAI 400s URL output for Zero Data Retention teams), and xAI
+        answers in JPEG: a ``.png`` name would serve it under the wrong type."""
+        import base64
+        from plugins.image_gen.xai import XAIImageGenProvider
+
+        (tmp_path / "config.yaml").write_text("image_gen:\n  xai:\n    storage:\n      enabled: false\n")
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"data": [{"b64_json": base64.b64encode(jpeg).decode()}]}
+        with patch("plugins.image_gen.xai.requests.post", return_value=mock_resp) as mock_post:
+            result = XAIImageGenProvider().generate(prompt="test")
+
+        payload = mock_post.call_args.kwargs["json"]
+        assert payload["response_format"] == "b64_json" and "storage_options" not in payload
+        saved = Path(result["image"])
+        assert saved.suffix == ".jpg" and saved.read_bytes() == jpeg
 
     def test_storage_options_are_sent_by_default(self):
         from plugins.image_gen.xai import XAIImageGenProvider

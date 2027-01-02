@@ -31,6 +31,7 @@ import {
   endCliAttempt,
   isCurrentCliAttempt
 } from '@/store/cli-sign-in-attempt'
+import { otherMachineName } from '@/store/connection-names'
 import {
   $freeTierStatus,
   ackFreeTierNotice,
@@ -41,14 +42,20 @@ import {
 import { followHandoff, handoffStillMoving } from '@/store/free-tier-sign-in'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewayBootGeneration } from '@/store/live-sync'
-import { $localModelsEnabled } from '@/store/local-models-flag'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
-import { captureOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
-import { requestRoute } from '@/store/recovery-requests'
-import { setModelPickerOpen } from '@/store/session'
+import { captureOnboardingScope, chatOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
+import {
+  dismissReadinessNotices,
+  isLocalRuntimeUnavailable,
+  notifyLocalRuntimeDown,
+  settleReadinessNotices,
+  withdrawReadinessNotices
+} from '@/store/readiness-notices'
+import { $connection } from '@/store/session'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
 
@@ -103,6 +110,9 @@ export type OnboardingFlow =
       // ModelPickerDialog, which fetches its own model list from
       // /api/model/options — no need to cache the list here.
       currentModel: string
+      // Re-login or adding a secondary provider while a default already exists:
+      // never overwrite config.yaml unless the user explicitly clicks Change.
+      keepExistingDefault?: boolean
       label: string
       providerSlug: string
       // The pair came from the config a `saved_model` command (`hermes model`) just wrote: Begin
@@ -237,8 +247,13 @@ function signInDidNotFinish(provider: OAuthProvider, raw: unknown): { message: s
   return { message: translateNow('onboarding.signInDidNotFinish', provider.name), detail: detail || undefined }
 }
 
-const patch = (update: Partial<DesktopOnboardingState>) =>
+const patch = (update: Partial<DesktopOnboardingState>) => {
+  if (update.requested) {
+    withdrawReadinessNotices()
+  }
+
   $desktopOnboarding.set({ ...$desktopOnboarding.get(), ...update })
+}
 
 const setFlow = (flow: OnboardingFlow) => patch(flow.status === 'idle' ? { flow } : { flow, reason: null })
 
@@ -339,56 +354,14 @@ function shouldPreserveConfiguredOnBootRace(runtime: RuntimeReadinessResult, sta
   )
 }
 
-// The selected model is the managed local runtime and its server is down (Desktop closed and took
-// its server with it, still loading, or switched off). The provider IS set up, and provider sign-in
-// cannot start a local server, so this never opens onboarding: the app stays usable, the status bar
-// reads "inference unavailable", and a notice names the cause with the way forward.
-const LOCAL_RUNTIME_UNAVAILABLE = 'local_runtime_unavailable'
-const LOCAL_MODELS_ROUTE = '/settings?tab=providers&pview=local'
-
-const LOCAL_RUNTIME_NOTICE_ID = 'local-runtime-unavailable'
-
 function isLocalRuntimeDown(runtime: RuntimeReadinessResult, state: DesktopOnboardingState): boolean {
-  return runtime.source === 'runtime_check' && runtime.errorCode === LOCAL_RUNTIME_UNAVAILABLE && !state.requested
+  return runtime.source === 'runtime_check' && isLocalRuntimeUnavailable(runtime) && !state.requested
 }
 
-/** True while the verdict is "the local model server is down": a server that is starting or being
- *  switched back on announces nothing to this window, so the readiness tracker keeps re-checking. */
-export function isLocalRuntimeUnavailable(runtime: RuntimeReadinessResult | null): boolean {
-  return runtime?.ready === false && runtime.errorCode === LOCAL_RUNTIME_UNAVAILABLE
-}
-
-/** Readiness answered ready: the server came up, so the notice raised while it was down goes. The
- *  onboarding exemption means no onboarding round runs on recovery to clear it there. */
-export function settleLocalRuntimeNotice(runtime: RuntimeReadinessResult) {
-  if (runtime.ready) {
-    dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
-  }
-}
-
-// The Webapp has no Local models pane (the flag is Electron-only), so there the way forward it can
-// offer is another model, and the sentence must not send the user to a pane they cannot open.
-const WEBAPP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't running. Install or start the runtime in the Hermes desktop app or run `hermes model` in a terminal, or choose another model."
-
-// Desktop has the pane, so its notice names it next to the button that opens it.
-const DESKTOP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't running. Check Settings → Providers → Local models. If the runtime is missing, choose Install runtime."
-
-function keepConfiguredWithLocalRuntimeDown(reason: string) {
-  const pane = $localModelsEnabled.get()
-
+/** The app stays open: a notice carries the way forward, not first-time setup. */
+function keepConfigured(reason: string) {
   writeCachedConfigured(true)
   patch({ configured: true, reason })
-  notify({
-    action: pane
-      ? { label: 'Open Local models', onClick: () => requestRoute(LOCAL_MODELS_ROUTE) }
-      : { label: 'Choose another model', onClick: () => setModelPickerOpen(true) },
-    id: LOCAL_RUNTIME_NOTICE_ID,
-    kind: 'warning',
-    message: pane ? DESKTOP_LOCAL_RUNTIME_DOWN : WEBAPP_LOCAL_RUNTIME_DOWN,
-    title: 'Local model unavailable'
-  })
 }
 
 function notifyReady(provider: string) {
@@ -433,9 +406,10 @@ const SAVED_MODEL = 'saved_model'
 
 /** A provider/model pair for the confirm card; `label` names the provider when it is not the card's own. */
 interface ModelDefaults {
-  providerSlug: string
   defaultModel: string
+  keepExistingDefault?: boolean
   label?: string
+  providerSlug: string
 }
 
 /** The provider/model the config names now, verbatim (a `hermes model` run just saved it), plus the
@@ -462,9 +436,62 @@ async function fetchSavedModel(profile?: ProfileScope): Promise<ModelDefaults | 
 // card — the user gets the undefined-model auto-selection behaviour
 // we had before, which works but is surprising. The confirm step is
 // opportunistic polish, not a hard requirement for onboarding.
+function preservedDefaultFromOptions(
+  options: Awaited<ReturnType<typeof getGlobalModelOptions>>,
+  matched: ModelOptionProvider,
+  preserveExistingDefault: boolean
+): ModelDefaults | null {
+  const existingProvider = String(options?.provider ?? '').trim()
+  const existingModel = String(options?.model ?? '').trim()
+  const matchedSlug = String(matched.slug)
+
+  if (!existingModel) {
+    return null
+  }
+
+  if (existingProvider && existingProvider.toLowerCase() === matchedSlug.toLowerCase()) {
+    // A settled tier restriction marks paid models in `unavailable_models` (leaving at least one
+    // available model) or restricts a free-tier account to its free catalog. While entitlement or
+    // pricing is still pending, inventory marks EVERY model unavailable — ignore that unsettled state.
+    const catalogModels = (matched.models ?? []).map(String)
+    const unavailable = new Set((matched.unavailable_models ?? []).map(String))
+    const settledRestrictions = catalogModels.some(m => !unavailable.has(m))
+
+    if (
+      settledRestrictions &&
+      (unavailable.has(existingModel) || (matched.free_tier === true && !catalogModels.includes(existingModel)))
+    ) {
+      return null
+    }
+
+    return { providerSlug: existingProvider, defaultModel: existingModel, keepExistingDefault: true }
+  }
+
+  if (!preserveExistingDefault) {
+    return null
+  }
+
+  const existingSlug =
+    existingProvider && existingProvider.toLowerCase() !== 'auto'
+      ? existingProvider
+      : String(options?.providers?.find((p: ModelOptionProvider) => p.is_current)?.slug ?? matchedSlug)
+  const existingRow =
+    options?.providers?.find((p: ModelOptionProvider) => String(p.slug).toLowerCase() === existingSlug.toLowerCase()) ??
+    options?.providers?.find((p: ModelOptionProvider) => p.is_current)
+
+  // If the previously configured default provider was disconnected/unauthenticated,
+  // let the replacement provider supply a working default instead of leaving chat broken.
+  if (existingRow?.authenticated === false) {
+    return null
+  }
+
+  return { providerSlug: existingSlug, defaultModel: existingModel, keepExistingDefault: true }
+}
+
 async function fetchProviderDefaultModel(
   preferredSlugs: string[],
-  profile?: ProfileScope
+  profile?: ProfileScope,
+  optionsConfig: { preserveExistingDefault?: boolean } = {}
 ): Promise<ModelDefaults | null> {
   let options
 
@@ -494,19 +521,18 @@ async function fetchProviderDefaultModel(
     return null
   }
 
-  // Re-login to the provider already in use (expired OAuth grant): keep the
-  // model the user was on. Swapping in the provider's recommended default
-  // would silently change what they're chatting with.
-  const currentModel = String(options?.model ?? '')
+  // Re-login to the provider already in use (expired OAuth grant), or adding/re-authing
+  // any provider on an already-configured install: keep the user's current default model
+  // untouched instead of swapping in the newly connected provider's recommended default.
+  const preserved = preservedDefaultFromOptions(
+    options,
+    matched,
+    Boolean(optionsConfig.preserveExistingDefault)
+  )
 
-  if (
-    currentModel &&
-    String(options?.provider ?? '').toLowerCase() === String(matched.slug).toLowerCase() &&
-    models.map(String).includes(currentModel)
-  ) {
-    return { providerSlug: String(matched.slug), defaultModel: currentModel }
+  if (preserved) {
+    return preserved
   }
-
   // Prefer the backend's recommended default — it mirrors the curation
   // `hermes model` does (for Nous it honors the user's free/paid tier, so a
   // free user gets a free model rather than a paid default like opus). Fall
@@ -568,30 +594,24 @@ async function completeWithModelConfirm(
   }
 
   const preferredSlugs = defaultsFrom === SAVED_MODEL ? [] : defaultsFrom
+  const { manual } = $desktopOnboarding.get()
 
   const defaults =
     defaultsFrom === SAVED_MODEL
       ? await fetchSavedModel(ctx.scope)
-      : await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
-
+      : await fetchProviderDefaultModel(preferredSlugs, ctx.scope, {
+          preserveExistingDefault: manual
+        })
   if (generation !== flowGeneration) {
     return
   }
 
-  // Manual connect (Settings / model picker "Add provider" on an already-
-  // configured install): the global default must NOT change until the user
-  // explicitly confirms a model on the confirm card. checkRuntime below
-  // already passes preferredSlugs[0] as requestedProvider, so the runtime
-  // gate can validate the just-connected provider without persisting first.
-  // confirmOnboardingModel persists on Begin instead.
-  const manual = $desktopOnboarding.get().manual
-
-  // A saved model is already the config's own pair: writing it back could only lose detail.
-  if (defaults && !manual && defaultsFrom !== SAVED_MODEL) {
-    // First-run only: persist the chosen provider/model before the runtime
-    // gate so a stale config provider (e.g. anthropic from a prior failed
-    // setup) cannot make setup.runtime_check validate the wrong backend
-    // after a fresh OAuth login. There's no prior default to protect here.
+  // First-run only (and not when preserving an existing default or saved_model):
+  // persist the chosen provider/model before the runtime gate so a stale config
+  // provider cannot make setup.runtime_check validate the wrong backend.
+  // Manual connect and re-login preserve the existing default until the user
+  // explicitly picks a different model via Change.
+  if (defaults && !manual && !defaults.keepExistingDefault && defaultsFrom !== SAVED_MODEL) {
     try {
       const res = await setMainModelAssignment(
         {
@@ -645,6 +665,7 @@ async function completeWithModelConfirm(
     status: 'confirming_model',
     providerSlug: defaults.providerSlug,
     currentModel: defaults.defaultModel,
+    keepExistingDefault: Boolean(defaults.keepExistingDefault),
     // A saved model names its own provider: the card's provider may be the login it replaced.
     label: defaults.label ?? providerLabel,
     savedModel: defaultsFrom === SAVED_MODEL,
@@ -729,12 +750,14 @@ async function refreshProviders() {
   await providersRefreshPromise
 }
 
-export function requestDesktopOnboarding(reason = DEFAULT_ONBOARDING_REASON) {
+export function requestDesktopOnboarding(reason = DEFAULT_ONBOARDING_REASON, owner?: SessionOwnerScope) {
   // Not over first-run onboarding. The free account may still be in
   // the making, and a credential probe that fires meanwhile would drop the
   // provider picker over it; onboarding hands over to the picker
   // itself when the account fails.
-  afterOnboardingSurfaceClear(() => patch({ reason: reason.trim() || DEFAULT_ONBOARDING_REASON, requested: true }))
+  afterOnboardingSurfaceClear(() =>
+    patch({ reason: reason.trim() || DEFAULT_ONBOARDING_REASON, requested: true, targetScope: chatOnboardingScope(owner) })
+  )
 }
 
 /** Credential warning delivered passively (session create/activate/resume
@@ -899,7 +922,7 @@ export function closeManualOnboarding() {
 export function completeDesktopOnboarding(connected = false) {
   clearPoll()
   dismissNotification('runtime-not-ready')
-  dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
+  dismissReadinessNotices()
   writeCachedConfigured(true)
 
   if (connected) {
@@ -914,6 +937,7 @@ export function completeDesktopOnboarding(connected = false) {
     reason: null,
     requested: false,
     firstRunSkipped: connected ? false : readCachedSkipped(),
+    targetScope: undefined,
     manual: false,
     localEndpoint: false,
     freeTierReady: false
@@ -931,6 +955,7 @@ export function dismissFirstRunOnboarding() {
   writeCachedSkipped(true)
   patch({
     firstRunSkipped: true,
+    targetScope: undefined,
     requested: false,
     manual: false,
     localEndpoint: false,
@@ -1000,10 +1025,12 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
+  settleReadinessNotices(runtime, !state.requested)
   const reason = runtime.reason || state.reason || DEFAULT_ONBOARDING_REASON
 
   if (isLocalRuntimeDown(runtime, state)) {
-    keepConfiguredWithLocalRuntimeDown(reason)
+    keepConfigured(reason)
+    notifyLocalRuntimeDown()
 
     return false
   }
@@ -1016,6 +1043,14 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
+  if (runtime.otherProvider && runtime.provider && !state.requested) {
+    // First-time setup would hide a working provider and every chat behind a sign-in (#176266).
+    keepConfigured(reason)
+
+    return false
+  }
+
+  dismissReadinessNotices()
   writeCachedConfigured(false)
   patch({ configured: false, reason })
 
@@ -1615,13 +1650,14 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
   // confirm that choice instead of writing this card's provider back as the default (#161244).
   const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]
+  const machine = otherMachineName(ctx.scope?.connectionId || $connection.get()?.connectionId)
   await completeWithModelConfirm(ctx, provider.name, target, reason =>
     setFlow({
       status: 'error',
       provider,
       message:
         reason?.trim() ||
-        `Hermes still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal first.`
+        `Hermes still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal${machine ? ` on ${machine}` : ''} first.`
     })
   )
 }
@@ -1863,7 +1899,15 @@ export async function setOnboardingModel(model: string, providerSlug: string, la
     const current = $desktopOnboarding.get().flow
 
     if (current.status === 'confirming_model') {
-      setFlow({ ...current, currentModel: model, providerSlug, label: displayLabel, saving: false })
+      setFlow({
+        ...current,
+        currentModel: model,
+        providerSlug,
+        label: displayLabel,
+        keepExistingDefault: false,
+        savedModel: true,
+        saving: false
+      })
     }
   } catch (error) {
     if (generation !== flowGeneration) {
@@ -1888,17 +1932,18 @@ export async function setOnboardingModel(model: string, providerSlug: string, la
 export async function confirmOnboardingModel(ctx: OnboardingContext) {
   const { flow, manual } = $desktopOnboarding.get()
 
-  if (flow.status !== 'confirming_model') {
+  if (flow.status !== 'confirming_model' || flow.saving) {
     return
   }
 
-  // A saved model is already on disk (and a pick from the picker was saved by setOnboardingModel).
-  if (manual && !flow.savedModel) {
-    // Best-effort: the overlay is already on its way out (cinematic exit
-    // choreography in the caller isn't gated on this), so a failure here is
-    // reported and swallowed rather than left blocking — same as the rest of
-    // this file's non-blocking gateway calls. The alternative (silently
-    // keeping the previous default) is still safer than the bug this fixes.
+  const generation = flowGeneration
+
+  // A saved model, preserved existing default, or explicit Change pick is already settled on disk.
+  if (manual && !flow.savedModel && !flow.keepExistingDefault) {
+    setFlow({ ...flow, saving: true })
+
+    // Best-effort: report and swallow a write failure rather than leaving the dialog
+    // stuck open; if the user cancels/reopens mid-save, the generation guard stands down.
     try {
       const res = await setMainModelAssignment(
         { provider: flow.providerSlug, model: flow.currentModel },
@@ -1907,10 +1952,22 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
         { skipConfirmPrompt: true }
       )
 
+      if (generation !== flowGeneration) {
+        return
+      }
+
       notifyGatewayTools(res.gateway_tools)
     } catch (error) {
-      notifyError(error, 'Could not save the selected model.')
+      if (generation !== flowGeneration) {
+        return
+      }
+
+      notifyError(error, 'Could not save the selected model.', { durationMs: 0 })
     }
+  }
+
+  if (generation !== flowGeneration) {
+    return
   }
 
   // No success toast here: the confirm-model screen already showed "<provider>

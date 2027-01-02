@@ -66,14 +66,14 @@ function makeFakeUnixTerminal(srcRoot) {
 
 // ─── optional native helper tests ───────────────────────────────────
 
-test('a missing Linux HUD toolchain leaves no empty package directories', () => {
+test.skipIf(process.platform !== 'linux')('a missing Linux HUD toolchain leaves no empty package directories', () => {
   const tmp = fs.mkdtempSync(join(os.tmpdir(), 'hermes-hud-'))
   const warnings = []
   const originalWarn = console.warn
   console.warn = message => warnings.push(String(message))
   try {
     const distDir = join(tmp, 'dist')
-    assert.equal(buildHudModifierMonitor({ source: join(tmp, 'missing-source'), distDir, platform: 'linux', arch: 'x64' }), null)
+    assert.equal(buildHudModifierMonitor({ source: join(tmp, 'missing-source'), distDir }), null)
     assert.equal(existsSync(join(distDir, 'native')), false)
     assert.match(warnings.join('\n'), /desktop packaging continues/)
   } finally {
@@ -849,6 +849,11 @@ test('a native tree missing a piece this host could stage is incomplete; unfixab
     put('get-windows/lib/windows.js')
     assert.equal(nativeTreeComplete(tmp, 'win32', 'arm64'), false)
     put('node-pty/prebuilds/any-target/pty.node')
+    // Windows terminals load conpty.node; a tree with only the POSIX binding has no terminal there.
+    fs.mkdirSync(join(tmp, 'get-windows/lib/binding'), { recursive: true })
+    assert.equal(nativeTreeComplete(tmp, 'win32', 'arm64'), false)
+    fs.rmSync(join(tmp, 'get-windows/lib/binding'), { recursive: true })
+    put('node-pty/prebuilds/any-target/conpty.node')
     // A cross-target pack (here: win32 packed off Windows) never builds the HUD helper.
     const crossWin = (arch) => nativeTreeComplete(tmp, 'win32', arch)
     if (process.platform !== 'win32') {
@@ -856,6 +861,11 @@ test('a native tree missing a piece this host could stage is incomplete; unfixab
       assert.equal(crossWin('arm64'), true) // arm64 has no prebuild: nothing a host fix adds
       fs.mkdirSync(join(tmp, 'get-windows/lib/binding'), { recursive: true })
       assert.equal(crossWin('x64'), true)
+    } else {
+      put('native/win32-arm64/hud-modifier-monitor.exe')
+      assert.equal(crossWin('arm64'), false)
+      put('native/win32-arm64/device-exec-host.exe')
+      assert.equal(crossWin('arm64'), true)
     }
     if (process.platform === 'darwin') {
       assert.equal(nativeTreeComplete(tmp, 'darwin', process.arch), false) // no get-windows helper

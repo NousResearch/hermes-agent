@@ -62,3 +62,53 @@ async def test_entry_default_named_like_the_trial_model_is_not_an_adopted_trial(
                                                              'cwd': str(home), 'toolsets': [], 'provider': 'guest-proxy'})
     policy = restore_policy(authority.persistence.bindings.receipt(ref.session_id).policy)
     assert (policy.model, policy.follows_profile) == ('nous/welcome', False)
+
+
+@pytest.fixture
+def trial(owner, monkeypatch):
+    """The owner's profile on a claimed trial, with no default model; returns ``create(**pick)``'s policy."""
+    from gateway.session_local import create_local_session
+    from gateway.session_policy import restore_policy
+    from hermes_cli import anon_auth, runtime_provider
+    home, authority, connection = owner
+    monkeypatch.setattr(anon_auth, 'free_inference_active', lambda state=None: True)
+    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
+    monkeypatch.setattr(runtime_provider, 'load_pool', lambda _: None)
+    (home / 'config.yaml').write_text(
+        'platform_toolsets: {cli: []}\n'
+        'providers:\n'
+        '  saved: {base_url: http://saved.invalid/v1, model: model-saved}\n'
+        '  bare: {base_url: http://bare.invalid/v1}\n', encoding='utf-8')
+
+    def create(**pick):
+        ref = create_local_session(authority, connection.actor, {
+            'request_id': repr(pick), 'source': 'cli', 'cwd': str(home), 'toolsets': [], **pick})
+        return restore_policy(authority.persistence.bindings.receipt(ref.session_id).policy)
+    return create
+
+
+@pytest.mark.asyncio
+async def test_a_provider_or_endpoint_named_on_the_trial_runs_there_on_its_own_model(trial):
+    from hermes_cli.models import get_default_model_for_provider
+
+    def route(**pick):
+        policy = trial(**pick)
+        return policy.model, policy.provider, policy.follows_profile
+    assert route(provider='saved') == ('model-saved', 'saved', False)
+    assert route(base_url='http://saved.invalid/v1') == ('model-saved', 'custom:saved', False)
+    assert route(provider='deepseek') == (get_default_model_for_provider('deepseek'), 'deepseek', False)
+    assert route(base_url='http://typed.invalid/v1', model='typed') == ('typed', 'custom', False)
+    # Nothing named, or only Nous: still the trial's chat.
+    assert route() == ('nous/welcome', None, True)
+    assert route(provider='nous') == ('nous/welcome', 'nous', True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pick', [{'provider': 'bare'}, {'base_url': 'http://typed.invalid/sk-in-path/v1'},
+                                  {'provider': 'nous', 'base_url': 'http://typed.invalid/sk-in-path/v1'}])
+async def test_a_route_with_no_known_model_is_refused_on_the_trial(trial, pick):
+    from persistence.core.errors import AuthorityRefusal
+    with pytest.raises(AuthorityRefusal) as refused:
+        trial(**pick)
+    assert refused.value.field == 'model' and 'add -m' in refused.value.detail
+    assert 'sk-in-path' not in refused.value.detail

@@ -2,9 +2,12 @@ import { useStore } from '@nanostores/react'
 import { useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { TranscriptVideo } from '@/components/chat/transcript-video'
+import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
 import { openExternalLink } from '@/lib/external-link'
+import { isUserDeviceFile, userDevicePath } from '@/lib/local-file'
 import { downloadGatewayMediaFile, isRemoteGateway, mediaExternalUrl, mediaName } from '@/lib/media'
 
 /** Open a transcript file the way the OS would: locally through the system
@@ -15,8 +18,17 @@ export function useOpenMediaFile(path: string) {
   const runtimeId = useStore(view.$runtimeId)
   const sessionId = storedId || runtimeId || ''
   const [openFailed, setOpenFailed] = useState(false)
+  const origin = useTranscriptOrigin()
 
   const open = () => {
+    if (isUserDeviceFile(path, origin)) {
+      void userDevicePath(path, origin).then(here => (here ? openExternalLink(here) : openFromAgent()))
+    } else {
+      openFromAgent()
+    }
+  }
+
+  const openFromAgent = () => {
     if (window.hermesDesktop && isRemoteGateway()) {
       setOpenFailed(false)
       void downloadGatewayMediaFile(path, sessionId ? { sessionId } : undefined).catch(() => setOpenFailed(true))
@@ -71,7 +83,17 @@ export function OpenMediaAttachmentLink({ path }: { path: string }) {
       >
         Open {name}
       </a>
+      <ShowInFolder className="ms-1 inline-grid align-middle" path={path} />
       {openFailed && <OpenMediaFailedNote name={name} />}
+    </span>
+  )
+}
+
+function MediaName({ name, path }: { name: string; path: string }) {
+  return (
+    <span className="mb-2 flex min-h-6 items-center gap-2 text-xs font-medium text-muted-foreground">
+      <span className="min-w-0 flex-1 truncate">{name}</span>
+      <ShowInFolder path={path} />
     </span>
   )
 }
@@ -86,7 +108,7 @@ export function MediaPlaybackAttachment({ path }: { path: string }) {
   if (kind === 'audio' && src) {
     return (
       <span className="my-3 block max-w-md rounded-xl border border-(--ui-stroke-tertiary) bg-muted/35 p-3">
-        <span className="mb-2 block truncate text-xs font-medium text-muted-foreground">{name}</span>
+        <MediaName name={name} path={path} />
         <audio
           className="block w-full"
           controls
@@ -103,7 +125,7 @@ export function MediaPlaybackAttachment({ path }: { path: string }) {
   if (kind === 'video' && src) {
     return (
       <span className="my-3 block max-w-2xl rounded-xl border border-(--ui-stroke-tertiary) bg-muted/35 p-3">
-        <span className="mb-2 block truncate text-xs font-medium text-muted-foreground">{name}</span>
+        <MediaName name={name} path={path} />
         <TranscriptVideo
           className="block max-h-112 w-full rounded-lg bg-black"
           controls
@@ -128,6 +150,7 @@ export function MediaPlaybackAttachment({ path }: { path: string }) {
       >
         {failed ? `Open ${name}` : `Loading ${name}...`}
       </a>
+      <ShowInFolder className="ms-1 inline-grid align-middle" path={path} />
       {openFailed && <OpenMediaFailedNote name={name} />}
     </span>
   )

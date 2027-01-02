@@ -3,9 +3,15 @@ import path from 'node:path'
 
 import type { AppUpdater, UpdateInfo } from 'electron-updater'
 
+import {
+  formatStateCompatBlockSummary,
+  type StateCompatCheckResult,
+  unverifiedStateCompat
+} from '../state-compat-guard'
+
 import { applyPackagedHandoff } from './packaged-handoff'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export interface AppImageStrategyDeps {
   updater: Pick<AppUpdater, 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall' | 'on' | 'removeListener'>
@@ -16,6 +22,14 @@ export interface AppImageStrategyDeps {
   /** The feed directory, to name the new AppImage when this one cannot be replaced. */
   feedUrl: string | null
   canReplace?: (appImage: string) => boolean
+  /** Unpack the downloaded AppImage's payload ahead of the restart. Never rejects: its first launch can do it. */
+  unpackDownload?: (file: string) => Promise<void>
+  /** Light carries no agent and owns no saved state, so its update skips the saved-state check. */
+  light?: boolean
+  /** Fetch what must be in place before `version` is installed. Rejects to keep the running app. */
+  prepareCompanion?: (version: string, onProgress: (percent: number) => void) => Promise<void>
+  /** Fail-closed D7b saved-state compatibility check on the downloaded AppImage before teardown/swap. */
+  verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   beforeInstall: () => Promise<void>
   onInstallFailure: () => Promise<void>
   emitProgress: (payload: { stage: string; message: string; percent: number | null }) => void
@@ -50,8 +64,11 @@ export class AppImageStrategy implements UpdaterStrategy {
   readonly mechanism = 'electron-updater' as const
   readonly canPrestage = true
   private applying = false
-  private prepared: { version: string } | null = null
+  private prepared: { version: string; files: string[] } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  /** Step of the running preparation, sent to the current `apply()` even when it joined a background one. */
+  private step: 'fetch' | 'prepare' = 'fetch'
+  private onStep: UpdaterApplyOptions['onStep']
 
   constructor(private readonly deps: AppImageStrategyDeps) {}
 
@@ -78,6 +95,8 @@ export class AppImageStrategy implements UpdaterStrategy {
       return this.preparing
     }
 
+    this.step = 'fetch'
+
     const run = (async (): Promise<{ version: string } | null> => {
       const outcome = await this.prepareRelease()
 
@@ -96,7 +115,9 @@ export class AppImageStrategy implements UpdaterStrategy {
   }
 
   private async prepareRelease(): Promise<
-    { kind: 'ready'; version: string } | { kind: 'up-to-date' } | { kind: 'not-replaceable'; info: UpdateInfo }
+    | { kind: 'ready'; version: string; files: string[] }
+    | { kind: 'up-to-date' }
+    | { kind: 'not-replaceable'; info: UpdateInfo }
   > {
     const { info, status } = await this.checkRelease()
 
@@ -112,11 +133,27 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== info.version) {
       this.prepared = null
-      await this.deps.updater.downloadUpdate()
-      this.prepared = { version: info.version }
+      this.enter('fetch')
+      const files = await this.deps.updater.downloadUpdate()
+      this.enter('prepare')
+
+      if (files.length === 1 && this.deps.unpackDownload) {
+        if (this.applying) {
+          this.deps.emitProgress({ stage: 'prepare', message: 'Unpacking the update.', percent: null })
+        }
+
+        await this.deps.unpackDownload(files[0])
+      }
+
+      this.prepared = { version: info.version, files }
     }
 
-    return { kind: 'ready', version: info.version }
+    return { kind: 'ready', version: info.version, files: this.prepared.files }
+  }
+
+  private enter(step: 'fetch' | 'prepare'): void {
+    this.step = step
+    this.onStep?.(step)
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; info: UpdateInfo }> {
@@ -150,12 +187,13 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     if (this.applying) {
       throw new Error('An update is already in progress.')
     }
 
     this.applying = true
+    this.onStep = opts?.onStep
 
     const progress = ({ percent }: { percent: number }): void => {
       this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
@@ -165,6 +203,8 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
+        this.deps.emitProgress({ stage: 'prepare', message: 'Preparing the update.', percent: null })
+        this.onStep?.(this.step)
         await this.preparing.catch(() => null)
       }
 
@@ -172,6 +212,7 @@ export class AppImageStrategy implements UpdaterStrategy {
         {
           teardown: this.deps.beforeInstall,
           restore: this.deps.onInstallFailure,
+          onStep: opts?.onStep,
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
@@ -184,6 +225,30 @@ export class AppImageStrategy implements UpdaterStrategy {
 
           if (outcome.kind === 'not-replaceable') {
             return this.notReplaceable(outcome.info)
+          }
+
+          await this.deps.prepareCompanion?.(outcome.version, percent =>
+            this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update for this computer.', percent })
+          )
+
+          const compat = this.deps.light ? null : await this.checkStateCompat(outcome.files)
+
+          if (compat && !compat.ok) {
+            if (
+              compat.stopClass === 'state_compat_unverified' &&
+              outcome.files.length > 0 &&
+              outcome.files.some(file => !fs.existsSync(file))
+            ) {
+              this.prepared = null
+            }
+
+            return {
+              ok: false,
+              mechanism: this.mechanism,
+              error: compat.stopClass,
+              stopClass: compat.stopClass,
+              message: formatStateCompatBlockSummary(compat)
+            }
           }
 
           await stop()
@@ -199,7 +264,22 @@ export class AppImageStrategy implements UpdaterStrategy {
       )
     } finally {
       this.deps.updater.removeListener('download-progress', progress)
+      this.onStep = undefined
       this.applying = false
+    }
+  }
+
+  private async checkStateCompat(files: readonly string[]): Promise<StateCompatCheckResult> {
+    this.deps.emitProgress({ stage: 'prepare', message: 'Checking saved-state compatibility.', percent: null })
+
+    try {
+      return this.deps.verifyStateCompat
+        ? await this.deps.verifyStateCompat(files)
+        : unverifiedStateCompat('saved-state compatibility check is not configured')
+    } catch (error) {
+      return unverifiedStateCompat(
+        `saved-state compatibility check failed: ${error instanceof Error ? error.message : String(error)}`
+      )
     }
   }
 
@@ -215,11 +295,15 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     try {
       this.deps.updater.quitAndInstall()
+    } catch (error) {
+      this.prepared = null
+      throw error
     } finally {
       this.deps.updater.removeListener('error', failed)
     }
 
     if (failure) {
+      this.prepared = null
       throw failure
     }
   }

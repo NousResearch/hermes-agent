@@ -164,7 +164,7 @@
    generic strip are matched so the fixed-width rule cannot win. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact]),
 :root[data-shell='portal']
-  [data-tree-group][data-zone-pane='workspace']
+  [data-tree-group][data-workspace-tabs]
   > [data-panel-header]
   [role='tab']:has(.chat-agent-tab-avatar[data-compact]) {
   flex: 0 0 auto;

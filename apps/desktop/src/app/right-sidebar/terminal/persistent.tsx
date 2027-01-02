@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import { type CSSProperties, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { isElementInHiddenPane, PANE_HIDDEN_ATTR } from '@/components/pane-shell/pane-visibility'
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { markRightPanePerf } from '@/debug/right-pane-events'
 import { browserUiScale } from '@/lib/browser-zoom'
@@ -338,6 +339,19 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
     }
   }, [slot])
 
+  // This overlay lives outside the pane tree, so a page grown over the workspace does not make it
+  // inert by itself: a shell nobody sees must not take a key, not even after its own `focus()`.
+  const covered = useStore($expandedPane) !== null
+  const overlayRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const active = document.activeElement
+
+    if (covered && active instanceof HTMLElement && overlayRef.current?.contains(active)) {
+      active.blur()
+    }
+  }, [covered])
+
   const visible = Boolean(terminalTakeover && rect && !rect.hidden && rect.width > 0 && rect.height > 0)
 
   const style: CSSProperties = {
@@ -365,7 +379,13 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
   // booting xterm/node-pty at 0×0 starts the shell at 80×24 and spawns a visible
   // conhost on Windows. After that `mounted` latches: shells persist while hidden.
   return (
-    <div aria-hidden={!visible} data-persistent-terminal="" inert={!visible} style={style}>
+    <div
+      aria-hidden={!visible || covered}
+      data-persistent-terminal=""
+      inert={!visible || covered}
+      ref={overlayRef}
+      style={style}
+    >
       {mounted && (
         <Suspense fallback={null}>
           <TerminalWorkspaceView onAddSelectionToChat={onAddSelectionToChat} />

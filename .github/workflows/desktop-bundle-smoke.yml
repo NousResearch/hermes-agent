@@ -68,8 +68,13 @@ on:
         required: false
         default: ''
         type: string
+      variant:
+        description: 'Desktop variant to smoke: bundled, or light against a gateway from this checkout.'
+        required: false
+        default: 'bundled'
+        type: string
       diagnostic:
-        description: 'Diagnostic-only smoke (non-gating; continue-on-error on Linux).'
+        description: 'Diagnostic-only smoke (non-gating; continue-on-error).'
         required: false
         default: false
         type: boolean
@@ -118,6 +123,14 @@ on:
         required: false
         default: false
         type: boolean
+      variant:
+        description: 'Desktop variant to smoke: bundled, or light against a gateway from this checkout.'
+        required: false
+        default: 'bundled'
+        type: choice
+        options:
+          - bundled
+          - light
       public-base:
         description: 'Public base URL for the staged artifact handoff.'
         required: true
@@ -140,13 +153,14 @@ jobs:
     # the MSIX leg exceeds 30 total); x64 legs complete in ~14.
     timeout-minutes: ${{ inputs.platform == 'win32' && 45 || 30 }}
     cache-mode: read
-    continue-on-error: ${{ inputs.platform == 'linux' && inputs.diagnostic == true }}
+    continue-on-error: ${{ inputs.diagnostic == true }}
     outputs:
       smoke-passed: ${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}
     env:
       PLATFORM: ${{ inputs.platform }}
       ARCH: ${{ inputs.arch }}
       FORMAT: ${{ inputs.format }}
+      VARIANT: ${{ inputs.variant || 'bundled' }}
       RELEASE_COMMIT: ${{ inputs.sha }}
       RELEASE_TAG: ${{ inputs.tag }}
       ARCHIVE_TAG: ${{ inputs.archive-tag || inputs.tag }}
@@ -188,14 +202,20 @@ jobs:
       # its step here instead of holding the job to its 30-45 minute limit.
       - name: Set up driver tools only
         id: tools
-        timeout-minutes: 15
+        # Windows ARM64 may have to compile the Light gateway's few source-only wheels.
+        timeout-minutes: ${{ inputs.variant == 'light' && 25 || 15 }}
         uses: ./.github/actions/setup-pm
         with:
           toolchain: all
           packages: ffmpeg
           cache: false
-          cache-python: false
           cache-node: false
+          # Light brings no agent, so its gateway runs from this checkout's own environment.
+          extras: ${{ inputs.variant == 'light' && '[]' || '' }}
+          test-environment: ${{ inputs.variant == 'light' }}
+          cache-python: ${{ inputs.variant == 'light' }}
+          save-python-cache: false
+          python-cache-contents: ${{ inputs.platform == 'win32' && inputs.arch == 'arm64' && 'built' || 'lock' }}
 
       - name: Install locked chat driver dependencies
         id: dependencies
@@ -210,7 +230,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$SMOKE_ROOT/out"
-          product=HermesBundled
+          product=HermesBundled prefix=
+          if [ "${VARIANT:-bundled}" = light ]; then product=HermesLight prefix=light-; fi
           if [ -n "${CHANNEL_BUILD:-}" ]; then
             test "$COMMIT_BUILD" = false
             test -z "$RELEASE_TAG"
@@ -232,6 +253,7 @@ jobs:
               name="linux-arm64"; pattern="$product-*-linux-arm64.AppImage" ;;
             *) echo '::error::unsupported native smoke target'; exit 1 ;;
           esac
+          name="$prefix$name"
           args=(--tag "${ARCHIVE_TAG:-$RELEASE_TAG}" --commit "$RELEASE_COMMIT")
           if [ "$COMMIT_BUILD" = true ]; then
             test -z "$RELEASE_TAG"
@@ -287,10 +309,12 @@ jobs:
         shell: bash
         env:
           ARTIFACT: ${{ steps.artifact.outputs.path }}
+          GATEWAY_PYTHON: ${{ steps.tools.outputs.python-path }}
         run: |
           args=()
           if [ -n "$RELEASE_TAG" ] && [ "${LEGACY_COMMIT_BUILD:-false}" != true ]; then args+=(--tag "$RELEASE_TAG"); fi
           if [ -n "${CHANNEL_BUILD:-}" ]; then args+=(--channel-request "$SMOKE_ROOT/request.json"); fi
+          if [ "$VARIANT" = light ]; then args+=(--variant light --python "$GATEWAY_PYTHON"); fi
           bash tests/install/macos-bundle-smoke.sh --artifact "$ARTIFACT" --arch "$ARCH" \
             --commit "$RELEASE_COMMIT" "${args[@]}" --work "$SMOKE_ROOT/work" --out "$SMOKE_ROOT/out"
 
@@ -300,10 +324,12 @@ jobs:
         shell: bash
         env:
           ARTIFACT: ${{ steps.artifact.outputs.path }}
+          GATEWAY_PYTHON: ${{ steps.tools.outputs.python-path }}
         run: |
           args=()
           if [ -n "$RELEASE_TAG" ] && [ "${LEGACY_COMMIT_BUILD:-false}" != true ]; then args+=(--tag "$RELEASE_TAG"); fi
           if [ -n "${CHANNEL_BUILD:-}" ]; then args+=(--channel-request "$SMOKE_ROOT/request.json"); fi
+          if [ "$VARIANT" = light ]; then args+=(--variant light --python "$GATEWAY_PYTHON"); fi
           bash tests/install/linux-bundle-smoke.sh --artifact "$ARTIFACT" --arch "$ARCH" \
             --commit "$RELEASE_COMMIT" "${args[@]}" --work "$SMOKE_ROOT/work" --out "$SMOKE_ROOT/out"
 
@@ -313,10 +339,12 @@ jobs:
         shell: powershell
         env:
           ARTIFACT: ${{ steps.artifact.outputs.path }}
+          GATEWAY_PYTHON: ${{ steps.tools.outputs.python-path }}
         run: |
           $tagArgs = @()
           if ($env:RELEASE_TAG -and $env:LEGACY_COMMIT_BUILD -ne 'true') { $tagArgs = @('-Tag', $env:RELEASE_TAG) }
           if ($env:CHANNEL_BUILD) { $tagArgs = @('-ChannelRequest', "$env:SMOKE_ROOT/request.json") }
+          if ($env:VARIANT -eq 'light') { $tagArgs += @('-Variant', 'light', '-Python', $env:GATEWAY_PYTHON) }
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/install/windows-bundle-smoke.ps1 -Artifact $env:ARTIFACT -Arch $env:ARCH -Commit $env:RELEASE_COMMIT @tagArgs -Work "$env:SMOKE_ROOT/work" -Out "$env:SMOKE_ROOT/out"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -355,7 +383,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: desktop-smoke-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.format }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.variant == 'light' && 'light' || 'desktop' }}-smoke-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.format }}-${{ github.run_id }}-${{ github.run_attempt }}
           # Only evidence, never the isolated profile or installed application.
           path: ${{ env.SMOKE_ROOT }}/out
           if-no-files-found: warn

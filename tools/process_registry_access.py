@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from contextlib import suppress
 
+from terminal_backends.process_owner import started_in_this_profile
+
 
 def caller_session_key() -> str:
     """The current gateway/CLI session key, or "" outside one (#29177)."""
@@ -28,7 +30,11 @@ def session_action_allowed(session, task_id: str, session_key: str) -> bool:
     A caller carrying no identity at all is trusted internal plumbing rather
     than a model call (model calls always pass task_id); a session carrying no
     identity (unowned/detached) has no owner to violate.
+
+    The ids only count within the profile that started the process (``process_owner``).
     """
+    if (task_id or session_key) and not started_in_this_profile(session):
+        return False
     owner = session.owner_task_id or session.task_id
     if task_id and task_id == owner:
         return True

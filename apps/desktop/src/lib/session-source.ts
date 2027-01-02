@@ -180,6 +180,50 @@ export function allMessagingSessionSourceIds(): string[] {
     : [...MESSAGING_SESSION_SOURCE_IDS]
 }
 
+/** The rows that are nobody's chat, on any platform. */
+export const AUTOMATION_SESSION_SOURCE_IDS = ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool']
+
+/** Sources a chat listing leaves out — pass as `excludeSources` to a session
+ *  page: cron runs, kanban dispatcher workers, finite one-shot runs
+ *  (`hermes -z`, `chat -q`), subagent/tool rows, editor-driven ACP sessions
+ *  (every editor wake mints an auto-titled row), and each messaging platform,
+ *  which is fetched into its own sidebar section. They are always the newest
+ *  rows, so an unfiltered page lets them starve real conversations out of the
+ *  window. */
+export function chatExcludedSessionSourceIds(): string[] {
+  return [...AUTOMATION_SESSION_SOURCE_IDS, ...allMessagingSessionSourceIds()]
+}
+
+/** Sources Library and classic Artifacts leave out of their 30-session window:
+ *  automation runs that otherwise starve real chats out. Intentionally keeps
+ *  messaging platforms (neither page fetches messaging chats separately),
+ *  `oneshot` / `acp` (resuming one in Desktop retains its original source),
+ *  and omits `subagent` (`subagent_listing_scope` treats naming `subagent` as
+ *  the sidebar recents request and re-admits delegate runs when
+ *  `sessions.show_subagents` is on; omitting it keeps them hidden). */
+export function libraryExcludedSessionSourceIds(): string[] {
+  return ['cron', 'kanban', 'tool']
+}
+
+// Surfaces a person starts a chat on at their own machine (`HOME_SURFACES` in session_rules/surfaces.py).
+const HOME_SOURCE_IDS = new Set(['cli', 'desktop', 'tui'])
+
+/** The source a chat is filed and badged under. `/handoff` or `/resume` moves a chat started here to a
+ *  messaging app: `source` then names that app, and replies, permissions and unread follow it, but the
+ *  redesigned sidebar keeps the chat where it was (#173114); the classic one files by `source`, as its
+ *  platform sections, totals and paging do. A row that does not say where it was started is filed by
+ *  `source`. */
+export function filedSource(row: {
+  created_source?: null | string
+  source?: null | string
+}): null | string {
+  const created = normalizeSessionSource(row.created_source)
+
+  return created && HOME_SOURCE_IDS.has(created) && isMessagingSource(row.source)
+    ? created
+    : normalizeSessionSource(row.source)
+}
+
 /** True when a source id is an external messaging platform (gets its own
  *  sidebar section) rather than a local/CLI/desktop session. */
 export function isMessagingSource(source: null | string | undefined): boolean {

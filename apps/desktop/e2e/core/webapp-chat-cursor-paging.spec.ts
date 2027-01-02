@@ -128,14 +128,36 @@ function isBeforeCursorMessageUrl(url: string): boolean {
   return url.includes(`/api/sessions/${SEG3_ID}/messages?`) && url.includes('before_cursor=')
 }
 
+/**
+ * Wheel up like a reader, until the transcript's start or `done`. Only reader input moves a transcript
+ * that follows its live end: the scroll a Playwright click does by itself is layout to the app, which
+ * may put the view back while the click is still aiming, for as long as the click retries.
+ */
+async function wheelUp(page: Page, transcript: Locator, done: () => boolean = () => false): Promise<void> {
+  await transcript.hover()
+
+  for (let notch = 0; notch < 200 && !done(); notch += 1) {
+    if ((await transcript.evaluate(el => el.scrollTop)) === 0) {
+      return
+    }
+
+    await page.mouse.wheel(0, -1200)
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+}
+
 async function pageBackToCursorCount(
   page: Page,
+  transcript: Locator,
   showEarlier: Locator,
   targetCount: number,
   getStartedCount: () => number,
   getCompletedCount: () => number
 ): Promise<void> {
   for (let attempt = 0; attempt < 10 && getCompletedCount() < targetCount; attempt += 1) {
+    // Reaching the top can page by itself; stop there, so the next page waits for its own step.
+    await wheelUp(page, transcript, () => getStartedCount() >= targetCount)
+
     // Once a before_cursor request for this page is already in flight (or awaiting body parse),
     // wait for its response instead of clicking Show earlier again while the landing page may
     // retire and detach the button mid-click.
@@ -148,9 +170,9 @@ async function pageBackToCursorCount(
     await expect(showEarlier).toBeVisible({ timeout: 15_000 })
     const startedBeforeClick = getStartedCount()
 
-    // Bounded click timeout: scrolling Show earlier into view can trigger top-edge auto-paging
-    // and retire the button before the pointer click finishes; if a cursor request fired, that
-    // detachment is the expected completion, not a hang.
+    // Bounded click timeout: reaching Show earlier can trigger top-edge auto-paging and retire
+    // the button before the pointer click finishes; if a cursor request fired, that detachment
+    // is the expected completion, not a hang.
     await showEarlier.click({ timeout: 5_000 }).catch(() => false)
 
     if (getStartedCount() > startedBeforeClick || getStartedCount() >= targetCount) {
@@ -175,10 +197,11 @@ async function pageBackToCursorCount(
   await expect.poll(getCompletedCount, { timeout: 15_000 }).toBeGreaterThanOrEqual(targetCount)
 }
 
-async function revealMessageByText(page: Page, showEarlier: Locator, text: string): Promise<void> {
+async function revealMessageByText(page: Page, transcript: Locator, showEarlier: Locator, text: string): Promise<void> {
   const target = page.getByText(text)
 
   for (let clicks = 0; clicks < 10; clicks += 1) {
+    await wheelUp(page, transcript)
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
     if (await target.isVisible().catch(() => false)) {
@@ -269,6 +292,7 @@ test('Webapp pages older messages by before_cursor without drift under live appe
 
       await pageBackToCursorCount(
         page,
+        transcript,
         showEarlier,
         1,
         () => cursorRequestsStarted,
@@ -294,6 +318,7 @@ test('Webapp pages older messages by before_cursor without drift under live appe
 
       await pageBackToCursorCount(
         page,
+        transcript,
         showEarlier,
         2,
         () => cursorRequestsStarted,
@@ -322,7 +347,7 @@ test('Webapp pages older messages by before_cursor without drift under live appe
       expect(String(olderToolMsg?.content ?? '')).not.toContain(OLDER_TERMINAL_TAIL)
 
       // Reveal remaining in-memory DOM window slices until SEG1_MSG_000 is mounted and Show earlier retires.
-      await revealMessageByText(page, showEarlier, 'SEG1_MSG_000 first prompt')
+      await revealMessageByText(page, transcript, showEarlier, 'SEG1_MSG_000 first prompt')
 
       await expect(page.getByText('SEG1_MSG_000 first prompt')).toBeVisible({ timeout: 15_000 })
       // Once has_more: false landed and DOM window reached the start, Show earlier is retired with no 3rd cursor call.
@@ -335,6 +360,8 @@ test('Webapp pages older messages by before_cursor without drift under live appe
         .locator('[data-slot="disclosure-row-toggle"]')
         .filter({ hasText: 'older-page-check' })
         .first()
+
+      await wheelUp(page, transcript)
 
       if (!(await terminalToggle.isVisible().catch(() => false))) {
         const runToggle = page
@@ -355,6 +382,103 @@ test('Webapp pages older messages by before_cursor without drift under live appe
       await expect(page.getByText(new RegExp(OLDER_TERMINAL_TAIL))).toBeVisible({ timeout: 15_000 })
     } finally {
       await context.close()
+    }
+  })
+})
+
+test('an open chat keeps both parallel tool outputs when a refresh starts at the last result', async () => {
+  await withWebapp('chat-parallel-results', async (sandbox, _provider, browser) => {
+    const seed = (phase: string) =>
+      runPython(
+        `
+import json, sys
+from pathlib import Path
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence, profile_scope
+
+sid = SessionId("e2e-parallel-results")
+def call(key):
+    return {"id": key, "type": "function", "function": {
+        "name": "terminal", "arguments": json.dumps({"command": "echo " + key})}}
+
+def result(key, output="ok"):
+    return NewMessage(role="tool", tool_name="terminal", tool_call_id=key,
+                      content=json.dumps({"output": output, "exit_code": 0}))
+
+with open_persistence(profile_scope(home=Path(sys.argv[1]))) as db:
+    if sys.argv[2] == "start":
+        db.sessions.create(NewSession(session_id=sid, source="desktop", model="mock-model"))
+        db.sessions.set_title(sid, "Parallel history")
+        db.messages.append_batch(sid, [
+            NewMessage(role="user", content="Run both"),
+            NewMessage(role="assistant", content="", tool_calls=(call("alpha"), call("beta"))),
+            result("beta", "beta line\\n" * 400 + "END OF BETA"), result("alpha"),
+            NewMessage(role="assistant", content="Both finished"),
+            NewMessage(role="user", content="Check status"), NewMessage(role="assistant", content="All clear")])
+    else:
+        summary = NewMessage(role="assistant", content="[CONTEXT COMPACTION] Summary", compressed_summary=True)
+        db.messages.compact(sid, [summary], carried_tail_count=0)
+        rows = [NewMessage(role="user", content="Run more")]
+        for i in range(56):
+            keys = [str(i)] if i else ["first", "second"]
+            rows.append(NewMessage(role="assistant", content="", tool_calls=tuple(map(call, keys))))
+            rows.extend(map(result, keys))
+        db.messages.append_batch(sid, [*rows, NewMessage(role="assistant", content="More finished")])
+`,
+        [sandbox.hermesHome, phase],
+        coreAppEnv(sandbox)
+      )
+
+    seed('start')
+    const page = await browser.newPage()
+    try {
+      await page.goto(webappLaunchLink(sandbox))
+      await page
+        .getByRole('button', { name: /Parallel history/ })
+        .first()
+        .click()
+      const transcript = page.locator('[data-slot="aui_thread-viewport"]').first()
+      await expect(transcript.getByText('All clear')).toBeVisible()
+      const beta = transcript.locator('[data-slot="disclosure-row-toggle"]').filter({ hasText: 'echo beta' })
+      const run = transcript.getByRole('button', { name: /Worked for|Ran \d+ command/ }).first()
+      await run.click()
+      await expect(beta).toBeVisible({ timeout: 5000 })
+      await run.click()
+      seed('compact')
+      const refreshed = page.waitForResponse(
+        async r =>
+          r.url().includes('/e2e-parallel-results/messages?') &&
+          r.url().includes('order=latest') &&
+          (await r.json()).messages.at(-1)?.content === 'More finished'
+      )
+      await expect
+        .poll(
+          async () => {
+            await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+            return transcript.getByText('More finished').isVisible()
+          },
+          { timeout: 15000 }
+        )
+        .toBe(true)
+      expect((await (await refreshed).json()).messages[0].tool_call_id).toBe('alpha')
+      await wheelUp(page, transcript)
+      await run.click()
+      const commands = transcript
+        .locator('[data-slot="disclosure-row-toggle"]')
+        .filter({ hasText: /echo (alpha|beta)/ })
+      await expect(commands).toHaveText([/echo alpha/, /echo beta/], { timeout: 5000 })
+      await beta.click()
+      const previewBar = transcript.locator('[data-slot="tool-output-preview-bar"]').first()
+      await expect(previewBar).toBeVisible()
+      await expect(
+        previewBar.locator('xpath=ancestor::*[@data-drawer-phase and @data-drawer-phase!="open"]')
+      ).toHaveCount(0)
+      await previewBar.getByRole('button', { name: 'Show all', exact: true }).click()
+      await expect(transcript.getByText(/END OF BETA/)).toBeVisible()
+    } finally {
+      await page.close()
     }
   })
 })

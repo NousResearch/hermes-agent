@@ -186,21 +186,10 @@ def head_sha(root: Path) -> str | None:
 
 def tracked_changes(root: Path) -> list[str] | None:
     """Tracked paths that differ from HEAD (index or worktree); ``None`` when git cannot say."""
-    result = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no")
+    result = _git(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no")
     if result is None or result.returncode != 0:
         return None
-    paths = set()
-    entries = result.stdout.split("\0")
-    index = 0
-    while index < len(entries):
-        entry = entries[index]
-        index += 1
-        if len(entry) < 4:
-            continue
-        paths.add(entry[3:])
-        if entry[0] in "RC":  # rename/copy: the source path follows as its own entry
-            index += 1
-    return sorted(paths)
+    return sorted({entry[3:] for entry in result.stdout.split("\0") if len(entry) > 3})
 
 
 def stamp_tree(token: dict, root: Path | None = None) -> dict:
@@ -465,6 +454,17 @@ def read(path: Path | None = None) -> dict | None:
 UNOWNED = {"pid": 0, "ct": None}
 
 
+_TRANSIENT_LISTENER_KEYS = (
+    "swap_committed",
+    "pre_update_runtime",
+    "kept_isolated_owners",
+    "kept_live_isolated",
+    "listener_switch_results",
+    "target_root",
+)
+_TRANSIENT_TOKEN_KEYS = ("resume_deferred", "resume_deferred_keys", *_TRANSIENT_LISTENER_KEYS)
+
+
 def write(token: dict, *, owner: dict | None = None, path: Path | None = None) -> None:
     """Persist *token*. The owner of the same pause is kept; another pause's orphaned set is merged
     into *token* (in place, so this run's resume brings it back); a live one refuses."""
@@ -480,7 +480,8 @@ def write(token: dict, *, owner: dict | None = None, path: Path | None = None) -
             merge_into(token, drop_never_stopped(dict(existing["token"])))
         if owner is None:
             owner = existing["owner"] if same and existing is not None else identity()
-        _atomic_write(path, {"schema": 1, "owner": owner, "install_root": str(install_root()), "token": token})
+        persisted = {key: value for key, value in token.items() if key not in _TRANSIENT_LISTENER_KEYS}
+        _atomic_write(path, {"schema": 1, "owner": owner, "install_root": str(install_root()), "token": persisted})
 
 
 def mark_stop_requested(token: dict, pids, markers: dict | None = None) -> None:
@@ -579,13 +580,41 @@ def sync(token: dict) -> None:
     try:
         if token.get("resume_needed") or token.get("resume_deferred"):
             owed = {**token, "resume_needed": True}
-            owed.pop("resume_deferred", None)
-            owed.pop("resume_deferred_keys", None)
+            for key in _TRANSIENT_TOKEN_KEYS:
+                owed.pop(key, None)
             write(owed)
         else:
             discharge(token)
     except OSError as exc:
         print(f"  ⚠ Could not update the paused-gateway record {record_path()}: {exc}")
+
+
+def mark_waiting(token: dict, entries: list[dict], deadline: float) -> None:
+    """Record the gateways this update waits for, until the wait's own ``time.monotonic()``
+    *deadline* (one clock for every process of this boot): they still serve and no file moves
+    meanwhile, so clients may attach (:func:`waiting_for_gateway`). An empty list withdraws it.
+    Its own key, never inherited (:func:`merge_into`): ``stop_sent`` outlives the wait. Best effort:
+    unrecorded, clients stay refused; not withdrawn, it still ends at its deadline."""
+    if entries:
+        token["waiting"] = {"until": deadline, "gateways": [
+            {"pid": e["pid"], "ct": token["identities"][str(e["pid"])], "home": str(e["home"])} for e in entries]}
+    elif token.pop("waiting", None) is None:
+        return
+    with suppress(OSError):
+        write(token, owner=identity())
+
+
+def waiting_for_gateway(home: Path) -> bool:
+    """True while a live update waits for the gateway on *home* to go idle, before any file moves."""
+    from gateway.status import _same_hermes_home
+    try:
+        body = read()
+    except RecordUnknown:
+        return False
+    waiting = body["token"].get("waiting") if body is not None else None
+    if body is None or not waiting or time.monotonic() >= waiting["until"] or not identity_is_live(body.get("owner")):
+        return False
+    return any(identity_is_live(entry) and _same_hermes_home(entry["home"], home) for entry in waiting["gateways"])
 
 
 def _live_update_elsewhere() -> bool:
@@ -1022,8 +1051,18 @@ def _resume_fenced(claim_path: Path, body: dict) -> None:
         # A live consumer may have checkpointed after claim() returned its snapshot.
         body = read(claim_path) or body
         token = drop_never_stopped(dict(body["token"]))
+        live_pids = _live_pids(token)
         draining = split_draining(token)
+    iso_draining = [
+        entry for entry in [*(draining.get("posix_units") or []), *(draining.get("unmapped") or [])]
+        if isinstance(entry, dict) and entry.get("_isolated_owner") and str(entry.get("pid")) in live_pids
+    ]
     _hold_backing_off(token, draining)
+    if iso_draining:
+        from hermes_cli.update_listener_switch import format_listener_switch_status, make_deferred_listener_result
+        for entry in iso_draining:
+            res = make_deferred_listener_result(entry, reason="startup recovery does not perform automatic listener switching")
+            print(format_listener_switch_status(res), file=sys.stderr)
     attempted = _relaunch_keys(token)
     token.pop("resume_deferred", None)
     token.pop("resume_deferred_keys", None)
@@ -1116,7 +1155,7 @@ def _hand_back(claim_path: Path, body: dict, token: dict, draining: dict) -> Non
     with suppress(OSError), _mutex():
         if owed:
             kept = {key: value for key, value in token.items()
-                    if key not in ("recovery", "resume_deferred", "resume_deferred_keys")}
+                    if key != "recovery" and key not in _TRANSIENT_TOKEN_KEYS}
             _atomic_write(claim_path, {**body, "token": {**kept, "resume_needed": True}, "claimer": UNOWNED})
         else:
             _retire(record_path(), [(claim_path, read(claim_path) or body)])

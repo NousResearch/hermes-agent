@@ -82,6 +82,39 @@ def _stored_close(db, sid):
 
 
 @pytest.mark.asyncio
+async def test_goal_wake_after_orphan_and_viewer_decision(tmp_path, monkeypatch):
+    """A reaped chat stays wakeable (nobody closed it); a viewer's own close then names the end, so the
+    parked goal goes dormant and the close is not finalized a second time."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from hermes_cli.goals import manager as goals, store_has_parked_goal
+    from gateway.session_acp_lifecycle import end_idle_viewer_session
+    from persistence.core.identity import SessionId
+
+    token = set_hermes_home_override(str(tmp_path))
+    goals._DB_CACHE.clear()
+    try:
+        authority, finalized = await _owner(tmp_path, monkeypatch)
+        db, ref = authority.persistence, _create(authority)
+        sid = ref.session_id
+        mgr = goals.GoalManager(sid)
+        mgr.set("ship it")
+        mgr.wait_for_seconds(3600, reason="waiting on CI")
+        assert db.bindings.end_idle(epoch=authority.epoch, session_id=SessionId(sid),
+                                    target_id=SessionId(sid), reason='ws_orphan_reap') == 1
+        ended_at = session_row(db, sid)['ended_at']
+        assert store_has_parked_goal(db, live_sessions_only=True) is True
+
+        assert end_idle_viewer_session(authority, sid, 'cli_close') is False  # the close is not a second end
+        row = session_row(db, sid)
+        assert (row['end_reason'], row['ended_at']) == ('cli_close', ended_at)
+        assert finalized == []
+        assert store_has_parked_goal(db, live_sessions_only=True) is False  # now dormant, resumed by hand
+    finally:
+        goals._DB_CACHE.clear()
+        reset_hermes_home_override(token)
+
+
+@pytest.mark.asyncio
 async def test_a_dropped_viewer_ends_the_session_after_its_turn_settles(tmp_path, monkeypatch):
     import gateway.session_finite as finite
     import agent.subagents.background as delegation

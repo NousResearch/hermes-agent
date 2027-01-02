@@ -74,7 +74,7 @@ def _ask_viewers(live, session_id, question, labels, owner=None) -> Optional[str
     from gateway.session_server_requests import ask_viewer_result
     from approval.clarify_gateway import get_clarify_timeout
     timeout = get_clarify_timeout()
-    result = ask_viewer_result(live.event_stream, session_id, "clarify",
+    result, _outcome = ask_viewer_result(live.event_stream, session_id, "clarify",
                                {"questions": [{"qid": "q0", "question": question, "choices": labels,
                                                "multi_select": False}],
                                 **({"owner": owner} if owner else {})},

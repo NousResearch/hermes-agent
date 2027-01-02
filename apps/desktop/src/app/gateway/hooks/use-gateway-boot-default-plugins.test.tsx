@@ -141,6 +141,34 @@ afterEach(() => {
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })
 
+it('waits for a first-run choice across the reminder but still bounds the selected remote dial', async () => {
+  const desktop = fakeDesktop(() => new Promise<typeof primaryConn>(() => undefined))
+  const choice = { ...(await desktop.getBootProgress()), phase: 'bootstrap.choice', progress: 12 }
+  desktop.getBootProgress.mockResolvedValue(choice)
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+  render(<Harness />)
+  await flushAsync()
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120_000)
+    desktop.emitBootProgress({ ...choice, timestamp: Date.now() })
+    await vi.advanceTimersByTimeAsync(BACKEND_BOOT_WAIT_TIMEOUT_MS + 1)
+  })
+  expect($desktopBoot.get().error).toBeNull()
+  expect($desktopBoot.get().phase).toBe('bootstrap.choice')
+
+  await act(async () => {
+    desktop.emitBootProgress({ ...choice, phase: 'backend.resolve', timestamp: Date.now() })
+    await vi.advanceTimersByTimeAsync(BACKEND_BOOT_WAIT_TIMEOUT_MS - 1)
+  })
+  expect($desktopBoot.get().error).toBeNull()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2)
+  })
+  expect($desktopBoot.get().error).toContain('Timed out connecting to Hermes backend')
+})
+
 it('pauses the backend boot connect timer during backend.default-plugins and connects once preflight finishes', async () => {
   const pending = deferred<typeof primaryConn>()
 

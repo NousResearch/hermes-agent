@@ -13,12 +13,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from agent.provider_base import ProviderBase
 
 
-# Exact capture note for a local macOS window that yielded no pixels and no elements (no probe ran).
-MAC_EMPTY_CAPTURE_HINT = ("macOS returned no pixels or elements for this window; CuaDriver may be missing Accessibility "
-                          "or Screen Recording permission. Check CuaDriver under System Settings > Privacy & Security "
-                          "> Accessibility and Screen Recording, then run `hermes computer-use doctor`")
-
-
 @dataclass
 class UIElement:
     """One interactable element on the current screen."""
@@ -61,6 +55,15 @@ class CaptureResult:
     # ``max_elements`` the backend asked the driver's AX walk to stop at (0 = unbounded / not applicable);
     # ``len(elements) >= ax_max_elements > 0`` means the tree may be truncated.
     ax_max_elements: int = 0
+    ax_truncated: bool = False  # the driver said its walk stopped early (its own time or size limit)
+
+    @property
+    def walk_note(self) -> str:
+        """Why ``elements`` may not be every control; empty when the walk finished."""
+        if len(self.elements) >= self.ax_max_elements > 0:
+            return f"accessibility walk capped at {self.ax_max_elements} elements; pass app= to narrow"
+        return ("accessibility walk stopped early; some controls may be missing from this list, so check a "
+                "screenshot before assuming one does not exist" if self.ax_truncated else "")
 
 
 @dataclass

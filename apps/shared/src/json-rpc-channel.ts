@@ -6,10 +6,11 @@ import type { GatewayEvent } from './gateway-events.js'
 import { GatewayTransportError, requestTimedOutText } from './gateway-failure.js'
 import {
   decideLivenessForceClose,
+  LIVENESS_PROBE_TIMEOUT_MS,
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness
 } from './gateway-liveness-policy.js'
-import { DEVICE_NOT_THIS, type UserDeviceDeclaration } from './user-device.js'
+import { DEVICE_NOT_THIS, type UserDeviceDescriptor } from './user-device.js'
 
 export type GatewayRequestId = number | string
 
@@ -112,6 +113,9 @@ export const JSON_RPC_INTERNAL_ERROR = -32603
 /** A window-owned request's session is not shown by any window of this client (tui_gateway/server_requests.py::NOT_SHOWN_CODE). */
 export const JSON_RPC_SESSION_NOT_SHOWN = 4404
 
+/** The window took a plugin request and gave it up: unanswered, and no other window may run it (gateway/session_plugin_rpc.py::ABANDONED_CODE). */
+export const JSON_RPC_REQUEST_ABANDONED = 4409
+
 /** Map a raw `error` member of a response frame to the typed error every surface inspects. */
 export function jsonRpcErrorFromFrame(raw: unknown, fallbackMessage = 'Hermes RPC failed'): JsonRpcGatewayError {
   const err = (raw && typeof raw === 'object' ? raw : {}) as JsonRpcErrorPayload
@@ -182,6 +186,12 @@ export interface JsonRpcRequestChannelOptions {
    * Ink TUI over stdio) keeps exactly today's behaviour.
    */
   workingSessionCount?: () => number
+  /**
+   * The owner's own liveness probe: it rejects only once this SOCKET is proven dead, and stays pending
+   * while the gateway answers nobody (`probeGatewayLiveness`). With it the heartbeat deadline is no
+   * longer a verdict of its own: silence that long starts this probe instead of dropping the transport.
+   */
+  probeLiveness?: () => Promise<unknown>
   /** `setTimeout`/`setInterval` handles are `unref`'d when the runtime supports it (Node) so a pending call cannot pin the process. */
   unrefTimers?: boolean
   /**
@@ -199,10 +209,10 @@ export interface JsonRpcRequestChannelOptions {
   /**
    * Read after each generation's capabilities answer, and again on `redeclareDevice()`: the user's
    * own computer this client lets a backend on ANOTHER machine act on (`client.capabilities`
-   * `device`; mode `off` when the setting is Off), or null to stop declaring. Sent only to a backend
+   * `device`), or null to stop declaring. Sent only to a backend
    * that answered `device_bridge`; null is sent only to withdraw a device this generation declared. A host that names none (the default) sends nothing.
    */
-  userDevice?: () => UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null>
+  userDevice?: () => UserDeviceDescriptor | null | Promise<UserDeviceDescriptor | null>
   /**
    * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
    * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to
@@ -235,6 +245,7 @@ export interface HelloHandshakeResult {
 export type HeartbeatLiveness = 'any-inbound' | 'response'
 
 interface PendingCall {
+  method: string
   reject: (error: Error) => void
   resolve: (value: unknown) => void
   timer?: ReturnType<typeof setTimeout>
@@ -249,10 +260,15 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
 export const DEFAULT_HEARTBEAT_DEADLINE_MS = 45_000
 const MAX_OUTSTANDING_PINGS = 8
+/** How long after connecting `waitForCapabilities` still waits for the ready frame; a backend that never sends one has
+ *  nothing to report. */
+const READY_FRAME_WAIT_MS = 5_000
 // A tick that lands this many intervals late ran behind a local stall (frozen
 // renderer, intensive throttling, OS suspend): the gap says nothing about the
 // peer, so the deadline is not judged on it alone.
 const LATE_TICK_INTERVALS = 1.5
+// A free gateway answers a ping well within this.
+const STUCK_ANSWER_MS = 250
 
 // Hoisted decoder: attach mode can drive high-frequency binary frames (tool
 // deltas, reasoning streams) and a fresh TextDecoder per message is avoidable
@@ -307,6 +323,7 @@ export class JsonRpcRequestChannel {
   /** The bound generation's backend counts `decline` as one client abstaining (see `ServerRequest.decline`). */
   private backendCountsDeclines = false
   private backendReplySurface = false
+  private backendHudOrigin = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
@@ -322,12 +339,26 @@ export class JsonRpcRequestChannel {
   /** ...and reads its per-agent `off_profiles` (`device_bridge_profiles`); an older one refuses the key. */
   private backendDeviceProfiles = false
   private backendDeviceConnections = false
+  private backendDeviceHardware = false
+  /** The bound generation's backend withholds a refused turn control's generation from older builds (`client.capabilities` `control_refusal_generation`). */
+  private backendControlRefusalGeneration = false
+  /** The generation this build declared that it keeps a control refusal's generation out of its cache. */
+  private controlRefusalDeclaredTo: JsonRpcTransport | null = null
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
   private deviceDeclarations: Promise<void> = Promise.resolve()
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
+  /** `waitForCapabilities` callers still waiting for a ready frame; a replacement connection's counts too. */
+  private readonly readyWaiters = new Set<() => void>()
+  private attachedAt = 0
+  private backendReplayPaging = false
+  private readonly answeredRequests = new Set<string>()
+  /** Requests handed out on this transport. */
+  private readonly deliveredRequests = new Set<string>()
+  /** Sessions being read on a connection that never dropped: what was handed out on it is still on screen. */
+  readonly liveReads = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -339,6 +370,7 @@ export class JsonRpcRequestChannel {
       | 'onRequestHandlerError'
       | 'onUncorrelatedError'
       | 'onUnhandledRequest'
+      | 'probeLiveness'
       | 'userDevice'
       | 'workingSessionCount'
     >
@@ -352,6 +384,7 @@ export class JsonRpcRequestChannel {
       | 'onRequestHandlerError'
       | 'onUncorrelatedError'
       | 'onUnhandledRequest'
+      | 'probeLiveness'
       | 'userDevice'
       | 'workingSessionCount'
     >
@@ -372,6 +405,7 @@ export class JsonRpcRequestChannel {
       onRequestHandlerError: options.onRequestHandlerError,
       onUncorrelatedError: options.onUncorrelatedError,
       onUnhandledRequest: options.onUnhandledRequest,
+      probeLiveness: options.probeLiveness,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       unrefTimers: options.unrefTimers ?? false,
@@ -407,7 +441,33 @@ export class JsonRpcRequestChannel {
 
   /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
   waitForCapabilities(): Promise<void> {
-    return this.capabilitiesReady ?? Promise.resolve()
+    const readyWaitLeft = this.attachedAt + READY_FRAME_WAIT_MS - Date.now()
+
+    if (this.capabilitiesReady || !this.transport || readyWaitLeft <= 0) {
+      return this.capabilitiesReady ?? Promise.resolve()
+    }
+
+    // The question goes out with the ready frame, so a caller this early has to wait for that first.
+    return new Promise(resolve => {
+      const settle = () => {
+        clearTimeout(timer)
+        this.readyWaiters.delete(settle)
+        resolve(this.capabilitiesReady ?? undefined)
+      }
+
+      const timer = setTimeout(() => {
+        this.readyWaiters.delete(settle)
+        // A replacement connection has its own time left.
+        resolve(this.waitForCapabilities())
+      }, readyWaitLeft)
+      this.readyWaiters.add(settle)
+    })
+  }
+
+  private settleReadyWaiters(): void {
+    for (const settle of [...this.readyWaiters]) {
+      settle()
+    }
   }
 
   get connected(): boolean {
@@ -427,9 +487,11 @@ export class JsonRpcRequestChannel {
   attach(transport: JsonRpcTransport): void {
     this.stopHeartbeat()
     this.transport = transport
-    this.lastLivenessAt = Date.now()
+    this.attachedAt = Date.now()
+    this.lastLivenessAt = this.attachedAt
     this.backendCountsDeclines = false
     this.backendReplySurface = false
+    this.backendHudOrigin = false
     this.backendClarifyBatch = false
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
@@ -437,6 +499,10 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
+    this.backendReplayPaging = false
+    this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -459,8 +525,18 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
     this.announcedTo = null
+    this.backendReplayPaging = false
+    this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
+    this.settleReadyWaiters()
     this.rejectAllPending(error)
+  }
+
+  /** The bound backend takes a size limit on a reconnect replay (`gateway.ready.replay_paging`). */
+  get replayPaging(): boolean {
+    return this.backendReplayPaging
   }
 
   /** True while `transport` is the bound generation (owners gate stale socket callbacks on this). */
@@ -473,6 +549,12 @@ export class JsonRpcRequestChannel {
     if (method !== 'prompt.submit' && method !== 'prompt.replace_queued') {
       return params
     }
+    // An older gateway refuses the unknown key; without it the live-voice turn runs as before.
+    if ('hud_origin' in params && !this.backendHudOrigin) {
+      const { hud_origin: _unsupported, ...rest } = params
+      params = rest
+    }
+
     if (!this.backendReplySurface || !this.options.replySurface || params.surface != null) {
       return params
     }
@@ -509,6 +591,7 @@ export class JsonRpcRequestChannel {
       }
 
       const pending: PendingCall = {
+        method,
         resolve: value => {
           detachAbort()
           resolve(value as T)
@@ -520,20 +603,14 @@ export class JsonRpcRequestChannel {
       }
 
       if (timeoutMs > 0) {
-        pending.timer = setTimeout(() => {
-          if (this.pending.delete(id)) {
-            detachAbort()
-            // Include the configured timeout so a caller (or a user looking
-            // at an error toast) can tell whether the default window fired
-            // or a per-call override — e.g. /compress opts into 120s.
-            const seconds = Math.round(timeoutMs / 1000)
-            reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
-          }
-        }, timeoutMs)
-
-        if (this.options.unrefTimers) {
-          unrefTimer(pending.timer)
-        }
+        this.armDeadline(id, pending, timeoutMs, () => {
+          detachAbort()
+          // Include the configured timeout so a caller (or a user looking
+          // at an error toast) can tell whether the default window fired
+          // or a per-call override — e.g. /compress opts into 120s.
+          const seconds = Math.round(timeoutMs / 1000)
+          reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
+        })
       }
 
       // Abort drops the pending call immediately (no dangling resolver/timer);
@@ -561,6 +638,55 @@ export class JsonRpcRequestChannel {
   }
 
   /**
+   * Run *expire* once the call went unanswered for *timeoutMs*. For an owner with `probeLiveness`, time in
+   * which the gateway answered nobody does not count: the call is waiting there and is answered when the
+   * gateway goes on, so giving up on it only loses that answer. A caller that chose a deadline well under
+   * the ordinary budget has its own fallback and keeps it exactly.
+   */
+  private armDeadline(id: GatewayRequestId, call: PendingCall, timeoutMs: number, expire: () => void): void {
+    const probe = timeoutMs * 2 > this.options.requestTimeoutMs ? this.options.probeLiveness : undefined
+
+    const fire = async () => {
+      const startedAt = Date.now()
+      const silentSince = this.lastLivenessAt
+
+      if (probe && startedAt - silentSince >= LIVENESS_PROBE_TIMEOUT_MS) {
+        const alive = await probe().then(() => true, () => false)
+
+        if (this.pending.get(id) !== call) {
+          return
+        }
+
+        // Longer than a heartbeat allows, and the probe had to wait: the gateway was stuck and is back,
+        // and only now gets to work on this call.
+        const stuck =
+          Date.now() - silentSince >= this.options.heartbeatIntervalMs * LATE_TICK_INTERVALS &&
+          Date.now() - startedAt >= STUCK_ANSWER_MS
+
+        if (alive && stuck) {
+          arm()
+
+          return
+        }
+      }
+
+      if (this.pending.delete(id)) {
+        expire()
+      }
+    }
+
+    const arm = () => {
+      call.timer = setTimeout(() => void fire(), timeoutMs)
+
+      if (this.options.unrefTimers) {
+        unrefTimer(call.timer)
+      }
+    }
+
+    arm()
+  }
+
+  /**
    * Register a handler for server→client requests (clarify, approval, sudo,
    * …). Handlers are tried in registration order until one accepts (returns
    * anything but `false`); an unhandled request is answered `-32601` so the
@@ -585,11 +711,17 @@ export class JsonRpcRequestChannel {
    * dropped socket.
    */
   deliverRequest(id: string, method: string, params: ServerRequestParams, replayed = false): boolean {
+    if (this.answeredRequests.has(id)) {
+      return true
+    }
+
+    this.deliveredRequests.add(id)
+
     let settled = false
 
     // Settles only once a frame reached a transport. With none bound (or a send that throws) the
     // generation is gone and the backend still waits: report it so the caller keeps the card up.
-    const send = (frame: Record<string, unknown>): boolean => {
+    const send = (frame: Record<string, unknown>, markAnswered: boolean): boolean => {
       if (settled) {
         return true
       }
@@ -608,6 +740,10 @@ export class JsonRpcRequestChannel {
 
       settled = true
 
+      if (markAnswered) {
+        this.answeredRequests.add(id)
+      }
+
       return true
     }
 
@@ -616,11 +752,11 @@ export class JsonRpcRequestChannel {
       method,
       params,
       replayed,
-      respond: result => send({ result }),
-      fail: (code, message) => send({ error: { code, message } }),
+      respond: result => send({ result }, true),
+      fail: (code, message) => send({ error: { code, message } }, true),
       decline: message => {
         if (this.backendCountsDeclines) {
-          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
+          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } }, false)
         }
       }
     }
@@ -663,7 +799,7 @@ export class JsonRpcRequestChannel {
     return false
   }
 
-  private deliverOpenRequests(result: unknown): void {
+  private deliverOpenRequests(result: unknown, authoritative = false): void {
     const open = (result as { open_requests?: unknown } | null)?.open_requests
 
     if (!Array.isArray(open)) {
@@ -672,7 +808,17 @@ export class JsonRpcRequestChannel {
 
     for (const entry of open as Array<{ id?: unknown; method?: unknown; params?: unknown }>) {
       if (typeof entry?.id === 'string' && typeof entry.method === 'string') {
+        if (authoritative) {
+          // A socket write is not acceptance: when attach still lists a request open, allow re-delivery.
+          this.answeredRequests.delete(entry.id)
+        }
+
         const params = entry.params && typeof entry.params === 'object' ? (entry.params as ServerRequestParams) : {}
+
+        if (!authoritative && this.deliveredRequests.has(entry.id) && this.liveReads.has(String(params.session_id))) {
+          continue
+        }
+
         this.deliverRequest(entry.id, entry.method, params, true)
       }
     }
@@ -722,7 +868,7 @@ export class JsonRpcRequestChannel {
     // the event replay ring (they are not events), so they are re-
     // delivered here, before the caller sees the result, over the very
     // socket that owns them.
-    this.deliverOpenRequests(frame.result)
+    this.deliverOpenRequests(frame.result, call.method === 'session.resume' || call.method === 'session.activate')
     call.resolve(frame.result)
   }
 
@@ -773,6 +919,7 @@ export class JsonRpcRequestChannel {
     if (frame.method === 'event' && frame.params && typeof (frame.params as GatewayEvent).type === 'string') {
       if ((frame.params as GatewayEvent).type === 'gateway.ready') {
         this.handshake(frame.params as GatewayEvent<'gateway.ready'>)
+        this.settleReadyWaiters()
       }
 
       this.options.onEvent?.(frame.params as GatewayEvent)
@@ -791,6 +938,8 @@ export class JsonRpcRequestChannel {
    */
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
     this.backendReplySurface = ready.payload?.reply_surface === true
+    this.backendHudOrigin = ready.payload?.hud_origin === true
+    this.backendReplayPaging = (ready.payload as { replay_paging?: boolean | null } | undefined)?.replay_paging === true
     const transport = this.transport
     const hello = this.options.helloHandshake
 
@@ -855,10 +1004,14 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = result?.device_bridge === true
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true
+    this.backendDeviceHardware = result?.device_bridge_hardware === true
+    this.backendControlRefusalGeneration = result?.control_refusal_generation === true
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
     }
+
+    this.declareControlRefusalGeneration()
 
     if (
       (!hadClientActivity && this.backendClientActivity) ||
@@ -866,6 +1019,23 @@ export class JsonRpcRequestChannel {
     ) {
       this.options.onCapabilitiesChange?.()
     }
+  }
+
+  /**
+   * Tell the owner this build keeps a refused turn control's `execution_generation` out of its cached
+   * generation, so a Stop/steer refusal may carry the fence it lost to. A Desktop older than that
+   * extra fence adopts it from any refusal and never declares this, so it is answered without it.
+   * Sent once per connection in a call of its own, so an older owner refusing the key costs only this.
+   */
+  private declareControlRefusalGeneration(): void {
+    const transport = this.transport
+
+    if (!this.backendControlRefusalGeneration || !transport || this.controlRefusalDeclaredTo === transport) {
+      return
+    }
+
+    this.controlRefusalDeclaredTo = transport
+    void this.request('client.capabilities', { control_refusal_generation: true }).catch(() => undefined)
   }
 
   /** (Re)send the bound generation's user device declaration — on its capabilities answer and on a setting change. */
@@ -882,7 +1052,7 @@ export class JsonRpcRequestChannel {
       return
     }
 
-    const device = await Promise.resolve(read()).catch(() => null)
+    const device = this.deviceForBackend(await Promise.resolve(read()).catch(() => null))
 
     // Nothing to withdraw on a generation that never declared.
     if (this.transport !== transport || (!device && this.deviceDeclaredTo !== transport)) {
@@ -890,12 +1060,20 @@ export class JsonRpcRequestChannel {
     }
 
     this.deviceDeclaredTo = device ? transport : null
-    await this.request('client.capabilities', { device: this.deviceForBackend(device) }).catch(() => undefined)
+    await this.request('client.capabilities', { device }).catch(() => undefined)
   }
 
-  /** An older backend refuses the keys it does not advertise (`off_profiles`, `connection_id`): it gets the
+  /** An older backend refuses the keys it does not advertise (`hardware`, `off_profiles`, `connection_id`): it gets the
    *  computer without them (the app still refuses those agents). */
-  private deviceForBackend(device: UserDeviceDeclaration | null): UserDeviceDeclaration | null {
+  private deviceForBackend(declared: UserDeviceDescriptor | null): UserDeviceDescriptor | null {
+    let device = declared
+
+    if (device && 'hardware' in device && !this.backendDeviceHardware) {
+      const { hardware: _unread, ...rest } = device
+
+      device = rest
+    }
+
     if (!device || !('off_profiles' in device)) {
       return device
     }
@@ -980,7 +1158,9 @@ export class JsonRpcRequestChannel {
         this.endStallProbeEpisode()
       }
 
-      if (unanswered && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
+      const silence = now - this.lastLivenessAt
+
+      if (unanswered && silence >= this.options.heartbeatDeadlineMs && !this.options.probeLiveness) {
         if (!stalled || graceProbeSent) {
           this.failHeartbeat(new GatewayTransportError('disconnected', 'WebSocket heartbeat acknowledgement timed out'))
 
@@ -1002,10 +1182,13 @@ export class JsonRpcRequestChannel {
       if (
         this.options.workingSessionCount !== undefined &&
         unanswered &&
-        this.pending.size > 0 &&
         this.activeStallProbe === null &&
         !this.stallProbeEpisodeProbed &&
-        now - this.lastLivenessAt >= this.options.heartbeatIntervalMs
+        silence >= this.options.heartbeatIntervalMs &&
+        // An idle socket has nobody waiting: a probing owner starts one interval before the deadline,
+        // so its verdict comes no later than the deadline did.
+        (this.pending.size > 0 ||
+          (this.options.probeLiveness && silence >= this.options.heartbeatDeadlineMs - this.options.heartbeatIntervalMs))
       ) {
         this.runStallProbe()
       }
@@ -1069,7 +1252,7 @@ export class JsonRpcRequestChannel {
     this.activeStallProbe = probeId
     this.stallProbeEpisodeProbed = true
 
-    probeGatewayLiveness(this).then(
+    ;(this.options.probeLiveness?.() ?? probeGatewayLiveness(this)).then(
       () => {
         if (this.transport !== transport || this.activeStallProbe !== probeId) {
           return

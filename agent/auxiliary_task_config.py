@@ -29,6 +29,15 @@ def session_auxiliary_scope(auxiliary):
         _SESSION_AUXILIARY.reset(token)
 
 
+class PinnedRouteTimeout(float):
+    """A stall retry's entry timeout, not a caller override for subsequent routes."""
+
+    @classmethod
+    def from_entry(cls, entry: dict) -> PinnedRouteTimeout | None:
+        timeout = _coerce_positive_timeout(entry.get("timeout"))
+        return cls(timeout) if timeout is not None else None
+
+
 class AuthoritativeAuxiliaryTask(str):
     """A task name that keeps the task's non-route policy (timeout, concurrency, extra_body, fallback
     chain) but strips its route fields, so a one-shot fallback naming a complete route never inherits
@@ -140,3 +149,41 @@ def _layer_over_inherited(inherited: dict[str, Any], user: dict[str, Any]) -> di
             continue
         merged[key] = value
     return merged
+
+def _coerce_positive_timeout(raw: Any) -> float | None:
+    """Coerce a config ``timeout`` to a positive float, or None (rejects bools, which are ints)."""
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    return None
+
+
+def no_progress_timeout(task: str, raw: Any, default: float) -> float | None:
+    """Validate the separate stream watchdog, not the overall request timeout (#108104)."""
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (ValueError, TypeError):
+        value = 0.0
+    if isinstance(raw, bool) or value <= 0:
+        # Fail clearly: a typo here silently leaving the 60s default is exactly the
+        # "why did my 600s request abort after 60s" confusion the key exists to remove.
+        logger.warning(
+            "auxiliary.%s.no_progress_timeout=%r is not a positive number of seconds; "
+            "using the built-in %.0fs default", task, raw, default)
+        return None
+    return value
+
+
+def compression_budget(effective: float, floor: float, base_url: str | None) -> float:
+    """Retain explicit local task settings, or use the model-aware floor for remote calls."""
+    if effective >= floor:
+        return effective
+    if effective > 0 and base_url:
+        from agent.proxy_bypass import is_loopback_host
+        from utils import base_url_hostname
+        with contextlib.suppress(ValueError):  # malformed hosts keep the remote floor
+            host = base_url_hostname(str(base_url))
+            if host == "0.0.0.0" or is_loopback_host(host):
+                return effective
+    return floor

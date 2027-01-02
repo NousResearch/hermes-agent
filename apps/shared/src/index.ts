@@ -51,6 +51,7 @@ export {
   type Rgb,
   toHex
 } from './color'
+export { isAgentToolsOnlyConnection } from './connection-role'
 export {
   createCronTriggerController,
   type CronTriggerController,
@@ -64,11 +65,19 @@ export {
 } from './data-url-read-max'
 export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
 export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
-export { fileUrlToNativePath, pathToFileUrl } from './file-url'
+export { fileUrlToNativePath, isRootedPosixPath, pathToFileUrl, withoutLineReference } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
-export { type GatewayFailureKind, gatewayFailureKind, GatewayTransportError, requestTimedOutText } from './gateway-failure'
+export {
+  type GatewayFailureKind,
+  gatewayFailureKind,
+  GatewayTransportError,
+  isRelayGatewayCloseCode,
+  requestTimedOutText,
+  WS_CLOSE_GATEWAY_LOST,
+  WS_CLOSE_GATEWAY_UNAVAILABLE
+} from './gateway-failure'
 export {
   decideLivenessForceClose,
   LIVENESS_PROBE_FAILURE_STREAK,
@@ -77,6 +86,7 @@ export {
   type LivenessForceCloseDecision,
   type LivenessForceCloseInput,
   type LivenessForceCloseReason,
+  type LivenessTarget,
   probeGatewayLiveness
 } from './gateway-liveness-policy'
 export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
@@ -96,6 +106,7 @@ export {
   isUndeliveredCorrectionRefusal,
   JSON_RPC_INTERNAL_ERROR,
   JSON_RPC_METHOD_NOT_FOUND,
+  JSON_RPC_REQUEST_ABANDONED,
   jsonRpcErrorFromFrame,
   type JsonRpcErrorPayload,
   jsonRpcErrorReason,
@@ -115,13 +126,11 @@ export {
   type GatewayClientOptions,
   GatewayEventHub,
   isGatewayWebSocketUrl,
-  isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
   type SocketCloseInfo,
-  type WebSocketLike,
-  WS_CLOSE_GATEWAY_LOST,
-  WS_CLOSE_GATEWAY_UNAVAILABLE
+  type WebSocketLike
 } from './json-rpc-gateway'
+export { updatingMachine } from './machine-updating'
 export { modelSearchText } from './model-search-text'
 export {
   formatUsageMultiplier,
@@ -182,6 +191,7 @@ export {
   type SkinColors,
   type SkinColorToken
 } from './skin'
+
 export {
   type AliasCommandDispatchResponse,
   type CommandDispatchResponse,
@@ -198,13 +208,14 @@ export {
   type SkillCommandDispatchResponse,
   SLASH_COMMAND_RE
 } from './slash'
-
+export { macOptionComposedText, type OptionKeyEventLike } from './terminal-option-text'
 export {
   THEME_PRESET_PALETTES,
   type ThemePresetColors,
   type ThemePresetName,
   type ThemePresetPalette
 } from './theme-presets'
+
 export {
   backgroundMaterialFor,
   clampIntensity,
@@ -237,7 +248,6 @@ export {
   WINDOWS_GLASS_MIN_BUILD,
   type WindowsBackgroundMaterial
 } from './translucency'
-
 export { type UpdateDebt, updateDebt, type UpdateDebtReceipt, type UpdateDebtStep } from './update-debt'
 export {
   mergeUsage,
@@ -251,6 +261,7 @@ export * from './user-device'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,
+  errorMessageOf,
   type GatewayAuthMode,
   GatewayReauthRequiredError,
   type GatewayWsConnection,

@@ -122,10 +122,16 @@ def snapshot_display_links(conn, sid):
     reset shared slots. The target's UID survives a rewind of its physical row;
     the source may still lack a UID or have received a different one at backfill.
     """
+    # Before the first archive, a single session/active probe avoids scanning the live conversation.
+    if conn.execute("SELECT 1 FROM messages WHERE session_id = ? AND active = 0 LIMIT 1", (sid,)).fetchone() is None:
+        return {}
     targets = {}
+    # The display index contains only visible rows, so its inactive entries are exactly the archives.
+    # Test the forward link there: reading compacted from each source row walks past the message body.
     for origin, target, uid in conn.execute(
-            "SELECT a.id, t.id, t.message_uid FROM messages a JOIN messages t ON t.id = a.display_order "
-            "AND t.session_id = a.session_id WHERE a.session_id = ? AND a.active = 0 AND a.compacted = 1 "
+            "SELECT a.id, t.id, t.message_uid FROM messages a INDEXED BY idx_messages_display_page "
+            "JOIN messages t ON t.id = a.display_order AND t.session_id = a.session_id "
+            "WHERE a.session_id = ? AND a.active = 0 AND (a.active = 1 OR a.compacted = 1) "
             "AND a.display_order > a.id AND (t.active = 1 OR t.compacted = 1)", (sid,)):
         targets.setdefault(target, (uid, []))[1].append(origin)
     return targets

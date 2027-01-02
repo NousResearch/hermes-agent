@@ -114,6 +114,24 @@ describe('contributed @ completion sources', () => {
     expect(rows.some(label => label.toLowerCase() === '@default')).toBe(true)
   })
 
+  it('asks again for the same query once the composer shows another chat', async () => {
+    vi.useFakeTimers()
+    let mentionable = '@atlas'
+    addSource('bots', () => [{ insert: mentionable }])
+    const gateway = gatewayStub() as never
+
+    const { rerender, result } = renderHook(
+      ({ sessionId }) => useAtCompletions({ gateway, sessionId, cwd: '/repo' }),
+      { initialProps: { sessionId: 's1' } }
+    )
+
+    expect((await searchAndRead(result, ''))[0]).toBe('@atlas')
+
+    mentionable = '@nova'
+    rerender({ sessionId: 's2' })
+    expect((await searchAndRead(result, ''))[0]).toBe('@nova')
+  })
+
   it('keeps a contributed row that declares its own text as a handle', async () => {
     vi.useFakeTimers()
     // A bot whose mention tag IS its profile name claims that same name. The

@@ -222,8 +222,12 @@ def refusal_from(data: dict) -> Optional[Exception]:
         return None
     return kind(message_from(data) or "the gateway refused the create; nothing was created")
 
-def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
+def provision_profile(request: ProfileCreateRequest, *,
+                      prepare: Optional[Callable[[Path], None]] = None) -> ProvisionResult:
     """Create the profile, then apply every requested step in order.
+
+    A packaged profile's ``prepare`` replaces automatic skill/plugin seeding. It runs on the
+    hidden tree under the create lock; failure aborts creation before publication or notification.
 
     Raises what ``create_profile`` raises (``ValueError`` / ``FileExistsError`` /
     ``FileNotFoundError`` for a bad request); nothing after the core create raises.
@@ -236,6 +240,7 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             clone_config=request.clone_config, no_skills=request.no_skills,
             description=request.description, clone_channels=request.clone_channels,
             sync_imports=request.sync_imports, soul=request.soul, seed_model=request.mirror_credentials,
+            prepare=prepare,
         )
     result = ProvisionResult(path=path)
 
@@ -247,7 +252,7 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             result.warnings.append(f"{label}: {exc}")
             return default
 
-    if request.fresh:
+    if request.fresh and prepare is None:
         problems: list[str] = []
         result.skills_seeded = step("bundled skills", lambda: profiles.seed_profile_skills(
             path, quiet=request.quiet, problems=problems))
@@ -287,7 +292,8 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             # A named source's own subscription logins can't be copied (single-use refresh tokens). The copy
             # reads the default profile's for a provider it has no row left for; a kept pool row shadows it.
             keyed = _pool_providers_with_rows(path / "auth.json", kept_root)
-            for names, uses in ((tuple(p for p in kept_root if p not in keyed), "the default profile's login"),
+            unkeyed = "the default profile's login" if _inherits_logins(path) else "no login for them"
+            for names, uses in ((tuple(p for p in kept_root if p not in keyed), unkeyed),
                                 (keyed, "the credential copied with it")):
                 if names:
                     result.warnings.append(
@@ -306,7 +312,7 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
     if result.mirrored["auth"] is not True:
         # From the outcome, not the flags: a profile with no auth.json of its own reads the root's
         # (``--clone-all`` brings its own copy; ``mirror_credentials=False`` still reads the root's).
-        result.mirrored["auth"] = "shared" if not (path / "auth.json").exists() else False
+        result.mirrored["auth"] = "shared" if not (path / "auth.json").exists() and _inherits_logins(path) else False
     return result
 
 
@@ -456,9 +462,16 @@ def _mirror_voice_sections(path: Path) -> bool:
     from hermes_cli.config import read_user_config_raw, save_config
     from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
     from tui_gateway.launch_profile_policy import profile_config_scope
+    from hermes_cli.config_migrations import drop_seeded_nous_stt, drop_seeded_whisper
+    from hermes_cli.config_version_stamp import (
+        holds_seeded_nous_stt, holds_seeded_whisper, record_nous_stt_choice, record_whisper_choice)
     # RAW reads: the launch side keeps its ${VAR} refs (never its secrets), and load_config() on the
     # profile side would merge DEFAULT_CONFIG so every section would look present.
     launch_raw = read_user_config_raw()
+    if holds_seeded_whisper(launch_raw):  # under the new profile's stamp it would read as a choice
+        drop_seeded_whisper(launch_raw)
+    if holds_seeded_nous_stt(launch_raw):
+        drop_seeded_nous_stt(launch_raw)
     sections = {k: launch_raw[k] for k in ("stt", "tts", "voice") if launch_raw.get(k)}
     if not sections:
         return False
@@ -466,7 +479,11 @@ def _mirror_voice_sections(path: Path) -> bool:
         profile_raw = read_user_config_raw()
         missing = {k: v for k, v in sections.items() if k not in profile_raw}
         if missing:
+            before = dict(profile_raw)
+            record_whisper_choice(profile_raw, missing, before)
             profile_raw.update(missing)
+            if "stt" in missing:
+                record_nous_stt_choice(profile_raw, before)
             save_config(profile_raw)
     return bool(missing)
 
@@ -515,12 +532,20 @@ def _is_root(home: Optional[Path]) -> bool:
     return _same_path(home or get_hermes_home(), get_default_hermes_root())
 
 
+def _inherits_logins(home: Path) -> bool:
+    """Whether the profile at *home* reads the root's logins (its own ``auth.inherit_default_logins``)."""
+    from hermes_cli.login_inheritance import inherits_default_logins
+    from tui_gateway.launch_profile_policy import profile_config_scope
+    with profile_config_scope(home):
+        return inherits_default_logins()
+
+
 def _logins_home(home: Optional[Path]) -> Path:
     """The home whose auth.json *home* (default: the launch profile) signs in with: its own, else the
     root's through the auth fallback, so ``--isolated-auth`` copies the logins the source actually uses."""
     from hermes_constants import get_default_hermes_root, get_hermes_home
     home = home or get_hermes_home()
-    return home if (home / "auth.json").exists() else get_default_hermes_root()
+    return home if (home / "auth.json").exists() or not _inherits_logins(home) else get_default_hermes_root()
 
 
 def _pool_providers_with_rows(auth_path: Path, providers: tuple[str, ...]) -> tuple[str, ...]:

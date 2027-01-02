@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ProfileInfo } from '@/types/hermes'
+
 import { ChoiceSheet, ModelSheet, NameColorSheet } from './overview-sheets'
 
 const persistAppearance = vi.hoisted(() => vi.fn())
@@ -238,6 +240,37 @@ describe('name and color sheet', () => {
     expect(before.getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(persistAppearance).toHaveBeenCalledTimes(2)
+  })
+
+  // A rename writes the default agent's display name and any other agent's id; the title stays as it was.
+  it('shows the new name after a rename, whatever title the agent had', () => {
+    const sheet = (name: string, extra: Partial<ProfileInfo>) => (
+      <NameColorSheet
+        onClose={() => {}}
+        owner={{ connectionId: 'local', profile: name }}
+        profile={{
+          has_env: false,
+          is_default: name === 'default',
+          model: null,
+          name,
+          path: `/t/${name}`,
+          provider: null,
+          skill_count: 0,
+          ...extra
+        }}
+      />
+    )
+
+    const shown = () => window.document.querySelector('.agent-name-row .agent-choice-title')?.textContent
+
+    const { rerender } = render(sheet('default', { bot_title: 'Concierge', display_name: 'Home' }))
+    rerender(sheet('default', { bot_title: 'Concierge', display_name: 'Nova' }))
+    expect(shown()).toBe('Nova')
+
+    rerender(sheet('u5c0f-u52a9-u624b', { bot_title: '小助手' }))
+    expect(shown()).toBe('小助手')
+    rerender(sheet('ranger', { bot_title: '小助手' }))
+    expect(shown()).toBe('ranger')
   })
 
   it('keeps the 256-artwork avatar picker beside the name and colour', () => {

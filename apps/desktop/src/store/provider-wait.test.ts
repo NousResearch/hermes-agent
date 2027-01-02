@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseModelLoadWait, providerWaitText } from './provider-wait'
+import {
+  $providerWaitSessions,
+  adoptSnapshotWait,
+  parseModelLoadWait,
+  parseNetworkWait,
+  providerWaitText
+} from './provider-wait'
 
 // The load-notice string is minted by the backend
 // (agent/chat_completion_helpers._managed_local_load_notice) and parsed
@@ -38,6 +44,40 @@ describe('providerWaitText accepts retry and auto-recovery frames', () => {
     '⏳ Provider temporarily unavailable — retrying automatically in 18s (cycle 1/5); press Esc to stop'
   ])('%s', frame => {
     expect(providerWaitText(frame)).toBe(frame)
+  })
+})
+
+describe('providerWaitText accepts the offline frame', () => {
+  // Minted by agent/turn_recovery_autorecover._announce_wait, with and without the stop hint. Rejecting
+  // it made an unreachable server read as a slow model for as long as the turn waited (hours).
+  it.each([
+    "🌐 Waiting for network — can't reach localhost:11434. The turn continues by itself when it's back (up to 360 min)",
+    "🌐 Waiting for network — can't reach localhost:11434. The turn continues by itself when it's back (up to 360 min); press Esc to stop"
+  ])('%s', frame => {
+    expect(providerWaitText(frame)).toBe(frame)
+  })
+})
+
+describe('parseNetworkWait', () => {
+  it('names the host of a network wait, and of no other wait', () => {
+    expect(parseNetworkWait("🌐 Waiting for network — can't reach api.example.com:443. The turn continues")).toBe(
+      'api.example.com:443'
+    )
+    expect(parseNetworkWait('⏳ waiting on qwen3-coder — 30s with no output yet')).toBeNull()
+  })
+})
+
+describe('adoptSnapshotWait', () => {
+  it('takes the wait of the attached turn, ends a stale one, and keeps ours for a gateway that does not say', () => {
+    const line = "🌐 Waiting for network — can't reach localhost:11434."
+    $providerWaitSessions.set({})
+
+    adoptSnapshotWait('s1', line)
+    adoptSnapshotWait('s1', undefined)
+    expect($providerWaitSessions.get()).toEqual({ s1: line })
+
+    adoptSnapshotWait('s1', null)
+    expect($providerWaitSessions.get()).toEqual({})
   })
 })
 

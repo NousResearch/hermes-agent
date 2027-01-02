@@ -27,4 +27,44 @@ export interface MemoryLayersTranslations {
   off: string
   onlyFile: (file: string) => string
   builtinDesc: string
+  pendingMemory: {
+    /** Dialog and Settings row title. */
+    title: string
+    description: string
+    loading: string
+    emptyTitle: string
+    emptyDescription: string
+    originBackground: string
+    originForeground: string
+    /** Origin token the list does not recognize. */
+    originUnknown: string
+    targetMemory: string
+    targetUser: string
+    actionAdd: string
+    actionEdit: string
+    actionRemove: string
+    before: string
+    after: string
+    stale: string
+    unpinned: string
+    staleWhy: string
+    unpinnedWhy: string
+    approve: string
+    discard: string
+    approveAll: string
+    discardAll: string
+    done: string
+    retry: string
+    approvalGateOn: string
+    approvalGateOff: string
+    loadFailed: string
+    approveFailed: string
+    discardFailed: string
+    /** How many changes the server refused; they stay in the list. */
+    partialFailure: (count: number) => string
+    /** Settings row: how many changes wait for review. */
+    pendingRowDesc: (count: number) => string
+    pendingRowAction: string
+    reviewChanges: string
+  }
 }

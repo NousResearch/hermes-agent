@@ -37,9 +37,10 @@ from agent.acp_openai_bridge import (
     extract_tool_calls_from_text as _extract_tool_calls_from_text,
     render_tool_bridge_sections as _render_tool_bridge_sections,
 )
+from agent.api_error_summary import ReportedCauseError
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_write_approval_required)
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_for_egress, redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
 
 logger = logging.getLogger(__name__)
@@ -120,6 +121,28 @@ def _build_subprocess_env() -> dict[str, str]:
 
 def _jsonrpc_result(message_id: Any, result: Any) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": message_id, "result": result}
+
+
+_RPC_ERROR_DATA_MAX_CHARS = 1000
+
+
+def _rpc_error_message(err: Any) -> str:
+    return str((err.get("message") if isinstance(err, dict) else None) or err)
+
+
+def _rpc_error_detail(err: Any) -> str:
+    """The cause an agent put in its JSON-RPC error's ``data`` ("" when it adds nothing to ``message``).
+    Agents commonly answer a generic ``Internal error`` and put the real cause (usage limit, bad key, model
+    refused) only there. Secrets are masked before the cut, so half a key cannot slip past the masking; the
+    bound keeps a backtrace or a whole upstream response from flooding the error."""
+    data = err.get("data") if isinstance(err, dict) else None
+    if data is None:
+        return ""
+    detail = data.strip() if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str)
+    if detail == str(err.get("message") or "").strip():
+        return ""
+    detail = redact_for_egress(detail, urls=True)
+    return detail if len(detail) <= _RPC_ERROR_DATA_MAX_CHARS else detail[:_RPC_ERROR_DATA_MAX_CHARS] + "…"
 
 
 def _jsonrpc_error(message_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -329,10 +352,12 @@ class ACPClient:
         override = os.getenv(self.args_env_var, "").strip() if self.args_env_var else ""
         return shlex.split(override) or list(self.default_args)
 
-    def _request_error(self, method: str, err: Any) -> str:
-        text = f"{self.label} {method} failed: {(err.get('message') if isinstance(err, dict) else None) or err}"
+    def _request_error(self, method: str, err: Any) -> ReportedCauseError:
+        text = f"{self.label} {method} failed: {_rpc_error_message(err)}"
+        detail = _rpc_error_detail(err)
         auth_required = isinstance(err, dict) and err.get("code") == _ACP_AUTH_REQUIRED
-        return f"{text} {self.auth_required_hint}" if auth_required and self.auth_required_hint else text
+        hint = f" {self.auth_required_hint}" if auth_required and self.auth_required_hint else ""
+        return ReportedCauseError(f"{text}{hint}", display_text=f"{text}: {detail}{hint}" if detail else f"{text}{hint}")
 
     def _missing_command_hint(self) -> str:
         if self.missing_command_hint:
@@ -499,7 +524,7 @@ class ACPClient:
                 ) or msg.get("id") != request_id:
                     continue
                 if "error" in msg:
-                    raise RuntimeError(self._request_error(method, msg.get("error") or {}))
+                    raise self._request_error(method, msg.get("error") or {})
                 return msg.get("result")
             if proc.poll() is not None:
                 # The pump can still hold the crash text when poll() first sees the exit; reading
@@ -544,7 +569,8 @@ class ACPClient:
                 # Either way model choice degrades to the session default instead of failing the turn.
                 except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
                     logger.warning("%s model selection for %r failed; continuing with the session default: %s",
-                                   self.label, requested_model, exc)
+                                   self.label, requested_model,
+                                   exc.display_text if isinstance(exc, ReportedCauseError) else exc)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}

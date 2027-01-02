@@ -88,6 +88,7 @@ def test_unexpected_profile_lookup_failure_exits_nonzero(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(profiles_mod, "resolve_profile_env", _broken_lookup)
+    monkeypatch.setattr("hermes_cli._startup_fast.live_profile_home", _broken_lookup)
     with pytest.raises(SystemExit) as exc:
         _run_apply_profile_override(
             tmp_path, monkeypatch, hermes_home=None, active_profile="work", argv=argv,

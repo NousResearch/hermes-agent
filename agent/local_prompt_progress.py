@@ -6,7 +6,7 @@ chunks as signs of life: the stall timers stay quiet while the server works, and
 notices a client hang-up within seconds (it only checks the client socket when it writes).
 
 Compression also leaves the time the server spends reading the prompt out of its total time
-limit (``conversation_compression_deadline``).
+limit (``agent.compaction.persistence.locks``).
 """
 
 from __future__ import annotations

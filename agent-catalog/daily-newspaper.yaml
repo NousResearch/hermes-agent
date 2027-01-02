@@ -1,0 +1,8 @@
+name: daily-newspaper
+title: Daily Newspaper
+description: "Read a short edition of the news you care about, with sources. Adapted by Nous Research."
+maintainer: Dgardenhire
+tier: community
+category: everyday
+bundled: true
+version: "1.0.1"

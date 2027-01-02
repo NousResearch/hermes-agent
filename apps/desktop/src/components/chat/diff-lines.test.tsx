@@ -54,6 +54,19 @@ function renderQuietly(node: Parameters<typeof render>[0]) {
   }
 }
 
+it('draws a removed rule and an added ++ line as changes, and a second file’s headers as neither', () => {
+  const diff = '--- a/A.md\n+++ b/A.md\n@@ -1,2 +1,2 @@\n----\n keep\n+++ new\n--- a/B.md\n+++ b/B.md\n@@ -1 +1 @@\n-x\n+y'
+  const { container } = render(<FileDiffPanel diff={diff} path="A.unknown" />)
+
+  const rows = [...container.querySelectorAll('[data-find-row]')].map(row =>
+    `${row.className.includes('diff-remove') ? '-' : row.className.includes('diff-add') ? '+' : ' '}${row.textContent}`
+  )
+
+  expect(rows.slice(0, 3)).toEqual(['----', ' keep', '+++ new'])
+  expect(rows.filter(row => row.includes('B.md')).every(row => row.startsWith(' '))).toBe(true)
+  expect(rows.slice(-2)).toEqual(['-x', '+y'])
+})
+
 describe('FileDiffPanel survives a failed lazy syntax-diff chunk', () => {
   it('degrades to the plain colored diff instead of taking down the surrounding boundary', async () => {
     // Highlighting waits until the card is on screen, and the test setup's inert IntersectionObserver

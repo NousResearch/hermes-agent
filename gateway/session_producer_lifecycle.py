@@ -21,6 +21,13 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from gateway.platforms.event import ProcessingOutcome
+from gateway.session_results import settled_outcome
+
+_HOOK_OUTCOMES = {
+    'interrupted': ProcessingOutcome.CANCELLED,
+    'failed': ProcessingOutcome.FAILURE,
+    'completed': ProcessingOutcome.SUCCESS,
+}
 
 
 def _turns(authority):
@@ -112,13 +119,8 @@ async def _open(authority, row, event):
 
 
 def _executed_outcome(captured):
-    """The outcome settlement will commit (``session_results.prepare_result``), as a hook outcome."""
-    result = captured.get('terminal_result', captured.get('result')) or {}
-    if result.get('interrupted'):
-        return ProcessingOutcome.CANCELLED
-    if result.get('failed') or result.get('error'):
-        return ProcessingOutcome.FAILURE
-    return ProcessingOutcome.SUCCESS
+    """The outcome settlement will commit, as a hook outcome."""
+    return _HOOK_OUTCOMES[settled_outcome(captured.get('terminal_result', captured.get('result')) or {})]
 
 
 @asynccontextmanager

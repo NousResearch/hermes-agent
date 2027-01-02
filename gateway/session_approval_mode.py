@@ -6,6 +6,9 @@ config layer is the only shared signal: the change watcher polls each served pro
 signature, re-reads the mode only when the signature moved, and re-publishes ``session.info`` only
 when the mode itself changed. The owner's own write publishes at once and records the mode here, so
 the watcher does not publish it a second time.
+
+A chat's own ``/yolo`` rides the same frame: ``session_yolo`` is what it reports, and a toggle
+re-publishes that one chat.
 """
 from __future__ import annotations
 
@@ -43,11 +46,15 @@ def publish_approval_mode(authority) -> None:
 
     The whole publish runs in the owning profile's scope: the watcher queues it as a bare loop
     callback, and a session whose agent is not built yet reads its model route from config."""
+    _repaint(authority, list(authority.sessions.items()))
+
+
+def _repaint(authority, sessions) -> None:
     from gateway.session_authorities import owner_scope
     from gateway.session_contract import SessionRef
     from gateway.session_local import publish_local_session_info
     with owner_scope(authority):
-        for session_id, live in list(authority.sessions.items()):
+        for session_id, live in sessions:
             if not live.subscribers:  # a later attach reads the current mode in its snapshot
                 continue
             try:
@@ -56,17 +63,48 @@ def publish_approval_mode(authority) -> None:
                 logger.warning('Approval mode repaint failed for %s', session_id, exc_info=True)
 
 
+def session_yolo(runner, route, policy) -> bool:
+    """Whether *route*'s next turn bypasses approvals: its stored ``/yolo``, else its ``--yolo`` launch,
+    by the precedence turn preparation arms them with."""
+    from approval.yolo import gateway_yolo_enabled
+    store = getattr(runner, 'session_store', None)
+    entry = store.lookup_by_session_key(route) if store is not None else None
+    return gateway_yolo_enabled(route, getattr(entry, 'yolo', None), launch=bool(policy is not None and policy.yolo))
+
+
+def publish_session_yolo(runner, route) -> None:
+    """``/yolo`` changed on *route*: every window showing that chat repaints. Off the loop."""
+    from gateway.session_authorities import serving_authorities
+    for authority in serving_authorities(runner):
+        shown = [(sid, live) for sid, live in list(authority.sessions.items()) if live.route == route]
+        if shown:
+            _repaint(authority, shown)
+
+
+def _managed_config_signature():
+    """The administrator's config lies over every profile's own; None while there is none."""
+    from hermes_cli.managed_scope import get_managed_dir
+    from utils import file_cache_version
+    folder = get_managed_dir()
+    try:
+        return None if folder is None else file_cache_version(folder / 'config.yaml')
+    except OSError:
+        return None
+
+
 def poll_approval_modes(runner) -> None:
-    """One change-watcher pass (its thread): for each served profile, one config signature read; the
-    mode is read only when that moved, and published only when the mode changed. First sight seeds."""
+    """One change-watcher pass (its thread): for each served profile, one config signature read (its own
+    and the administrator's); the mode is read only when that moved, and published only when the mode
+    changed. First sight seeds."""
     from gateway.session_authorities import serving_authorities
     from hermes_cli.config_backend import config_cache_version_or_none
+    managed = _managed_config_signature()
     served = set()
     for authority in serving_authorities(runner):
         key = str(authority.profile_id)
         served.add(key)
         try:
-            signature = config_cache_version_or_none(Path(key) / 'config.yaml')
+            signature = (config_cache_version_or_none(Path(key) / 'config.yaml'), managed)
             with _lock:
                 seen = _seen.get(key)
             if seen is not None and seen[0] == signature:

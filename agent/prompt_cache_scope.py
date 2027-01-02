@@ -23,8 +23,9 @@ _DECLARED_SCOPE_PREFIX = "gwk_"
 _SIBLING_SCOPE_PREFIX = "sub_"
 
 
-def _lineage_root(session_id: str, session_db: Any, *, persistence: Any = None) -> Optional[str]:
-    """Compression-lineage root of *session_id*, or None (tolerates test-double results)."""
+def compression_lineage(session_id: str, session_db: Any, *, persistence: Any = None) -> Optional[list[str]]:
+    """Root-first ids of *session_id*'s compression lineage, or None (tolerates test-double results). A branch,
+    delegate or ``/new`` child starts its own."""
     if session_db is None:
         return None
     try:
@@ -33,11 +34,15 @@ def _lineage_root(session_id: str, session_db: Any, *, persistence: Any = None) 
     except Exception:
         logger.debug("prompt-cache scope lineage walk failed", exc_info=True)
         return None
-    if isinstance(lineage, (list, tuple)) and lineage:
-        root = lineage[0]
-        if isinstance(root, str) and root:
-            return root
+    if isinstance(lineage, (list, tuple)) and lineage and all(isinstance(sid, str) and sid for sid in lineage):
+        return list(lineage)
     return None
+
+
+def _lineage_root(session_id: str, session_db: Any, *, persistence: Any = None) -> Optional[str]:
+    """Compression-lineage root of *session_id*, or None."""
+    lineage = compression_lineage(session_id, session_db, persistence=persistence)
+    return lineage[0] if lineage else None
 
 
 def conversation_id(agent: Any) -> str:

@@ -64,14 +64,10 @@ def _echo(path):
 
 
 @pytest.mark.parametrize(("legacy", "expected"), [(_WRAPPER, "wrapped"), (_IN_PLACE_EDIT, "edited")])
-def test_an_sdk_observer_does_not_disable_an_older_plugins_edit(load, legacy, expected):
-    load(legacy=legacy, observer=_OBSERVER)
+@pytest.mark.parametrize("sdk", [{"observer": _OBSERVER}, {"observer": _OBSERVER, "policy": _POLICY}])
+def test_an_sdk_hook_does_not_disable_an_older_plugins_edit(load, legacy, expected, sdk):
+    load(legacy=legacy, **sdk)
     assert _echo("original") == {"path": expected}
-
-
-def test_an_sdk_policy_still_refuses_an_older_wrappers_late_edit(load):
-    load(legacy=_WRAPPER, observer=_OBSERVER, policy=_POLICY)
-    assert "changed after authorization" in _echo("original")["error"]
 
 
 @pytest.mark.parametrize("message", ["", None])

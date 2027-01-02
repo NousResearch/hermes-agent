@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from gateway.telegram_identity import known_chat_ids
 from hermes_cli.config import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -86,13 +87,17 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
     thread channels store ``chat_id == thread_id``); none → None. An unfiltered scan returned
     the newest-started room of a threaded chat instead. Every probe runs against state.db
     before the sessions.json fallback, so a stale JSON entry never beats a live row.
+
+    A Telegram group that moved is one chat with several ids: each probe weighs the sessions under all
+    of them together, or a lone member under one id would hide the right one under the other.
     """
+    chat_ids = known_chat_ids(platform, str(chat_id))
     probes = (str(thread_id),) if thread_id is not None else ("1", "", str(chat_id))
     try:
         from persistence_assembly import open_persistence, profile_scope
         with open_persistence(profile_scope()) as store:
             for probe in probes:
-                session_id = store.routing.session_for_origin(platform=platform, chat_id=chat_id, thread_id=probe, user_id=user_id)
+                session_id = store.routing.session_for_origin(platform=platform, chat_id=chat_ids, thread_id=probe, user_id=user_id)
                 if session_id:
                     return str(session_id)
     except Exception as e:
@@ -106,19 +111,19 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
     except Exception:
         return None
     for probe in probes:
-        session_id = _find_in_sessions_index(data, platform, chat_id, probe, user_id)
+        session_id = _find_in_sessions_index(data, platform, chat_ids, probe, user_id)
         if session_id:
             return session_id
     return None
 
 
-def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: str,
+def _find_in_sessions_index(data: dict, platform: str, chat_ids: tuple, thread_id: str,
                             user_id: Optional[str]) -> Optional[str]:
     """One exact-thread lookup in the pre-migration ``sessions.json`` index."""
     def _matches(entry: dict) -> bool:
         origin = entry.get("origin") or {}
         return ((origin.get("platform") or entry.get("platform", "")).lower() == platform.lower()
-                and str(origin.get("chat_id", "")) == str(chat_id)
+                and str(origin.get("chat_id", "")) in chat_ids
                 and str(origin.get("thread_id") or "") == thread_id)
 
     # Keys starting with "_" (e.g. the gateway's "_README") are metadata sentinels.

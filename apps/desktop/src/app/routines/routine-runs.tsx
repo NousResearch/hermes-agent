@@ -13,11 +13,13 @@ import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 
 import { plainRunError } from './routine-error'
+import { automaticScope } from './routine-machines'
 import { outputRunStatus, RUN_TONE, runChip, runDurationSeconds } from './routine-model'
 import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
+import { routineKey } from './routines-store'
 
 // Runs come from the scheduler's tick: events re-read at once on backends that send them, so the poll
 // is a slow backstop there; while a run is live it polls fast (the classic page's cadences).
@@ -57,10 +59,10 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
     // The routine row is the authority that an attempt happened: a run the scheduler refuses up front
     // records a failed attempt without a cron.changed event, so a new attempt is a new read. A bigger
     // batch keeps the shorter list on screen while it loads; another routine's never stands in.
-    queryKey: ['routine-runs', source.connectionId ?? '', job.profile ?? '', job.id, runAttemptKey(job), limit],
-    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[3] === job.id ? previous : undefined),
+    queryKey: ['routine-runs', routineKey(job), runAttemptKey(job), limit],
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === routineKey(job) ? previous : undefined),
     queryFn: async () => {
-      const result = await getCronJobRuns(job.id, limit, scope)
+      const result = await getCronJobRuns(job.id, limit, automaticScope(scope))
       // A fresh read re-evaluates every run already opened (#88443).
       reconcileCronRunVerdicts(result)
 
@@ -191,7 +193,7 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   // A run with no chat behind it says what went wrong in place.
   const reason =
     failed && !opens
-      ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? ''))
+      ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? '', job.connection_id))
       : ''
 
   const action = opens ? (

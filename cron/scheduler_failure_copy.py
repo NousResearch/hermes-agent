@@ -270,6 +270,13 @@ def _vetted_detail(text: str) -> str:
 
 # Leading runner shapes whose text up to here is fixed; anything after is captured output or a path.
 _RUNNER_HEAD = re.compile(r"^(Script exited with code -?\d+|Script timed out after \d+s|Script cancelled)")
+# The runner's free-text failures, whole, in its own punctuation. An agent's own failure report is
+# stored in the same field and may open with the same words, followed by its prose.
+_RUNNER_FREE_TEXT_HEADS = (
+    "script exited with code", "script timed out", "script cancelled", "script execution failed")
+_RUNNER_FREE_TEXT = re.compile(
+    r"Script exited with code -?\d+(?:\n(?:stderr|stdout):\n.*)?|Script timed out after \d+s: .*"
+    r"|Script cancelled:.*|Script execution failed:.*", re.DOTALL)
 
 
 def script_failure_summary(text: str) -> str:
@@ -279,6 +286,22 @@ def script_failure_summary(text: str) -> str:
         return detail
     head = _RUNNER_HEAD.match(text.strip())
     return head.group(1) if head else "The script did not finish successfully."
+
+
+def source_failure_for_model(job_id: str, text: str) -> Optional[str]:
+    """What the model may read of a stored script/monitor runner failure, or None when ``text`` is
+    not one. A job listing or a manual-run result reaches the model, and through its reply a chat,
+    so the captured output stays behind; `hermes cron list` and the run log keep the full text."""
+    text = text.strip()
+    lower = text.lower()
+    if not lower.startswith(("script timed out", *_SOURCE_FAILURE_PREFIXES)):
+        return None
+    if lower.startswith(_RUNNER_FREE_TEXT_HEADS) and not _RUNNER_FREE_TEXT.fullmatch(text):
+        return None
+    head = _RUNNER_HEAD.match(text)
+    summary = _vetted_detail(text) or (
+        head.group(1) if head else "The script or monitor source did not finish successfully")
+    return f"{summary.rstrip('.')}. Details stay on the host: `hermes cron runs {job_id}`."
 
 
 def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str]:
@@ -301,3 +324,11 @@ def blocked_config_notice(job_name: str, reason: str) -> str:
         "the next scheduled time and will not repeat this alert; check with "
         "`hermes cron doctor`."
     )
+
+
+_NOTICE_PREFIXES = ("⚠️ Cron ", "⛔ Cron ")
+
+
+def is_failure_notice(text: str) -> bool:
+    """Whether *text* is one of this module's cron notices rather than a run's own result."""
+    return str(text or "").lstrip().startswith(_NOTICE_PREFIXES)

@@ -373,11 +373,17 @@ def _set_approval_mode(connection, value):
     with _profile_runtime_scope(Path(connection.authority.profile_id)), _WRITE_LOCK:
         result = run_approval_mode_command(_word(value) or None)
     if not result.ok:
+        if _word(value) not in ('manual', 'smart', 'off'):
+            raise AuthorityRefusal('invalid_params')
+        from hermes_cli.config_store import locked_config_keys
         from hermes_cli.managed_scope import is_key_managed
-        if _word(value) in ('manual', 'smart', 'off') and is_key_managed('approvals.mode'):
+        if is_key_managed('approvals.mode'):
             raise _managed_refusal('approvals.mode')  # set_config_value refused it: name the key
-        raise AuthorityRefusal('invalid_params' if _word(value) not in ('manual', 'smart', 'off')
-                                else 'storage_unavailable')
+        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            locked = locked_config_keys(Path(connection.authority.profile_id), ('approvals.mode',))
+        if 'approvals.mode' in locked:  # a package-managed install, or a Remote Config lock
+            raise AuthorityRefusal('permission_denied', field='approvals.mode', detail=result.message)
+        raise AuthorityRefusal('storage_unavailable', detail=result.message)
     return {'key': 'approvals.mode', 'value': result.mode}
 
 

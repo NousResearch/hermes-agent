@@ -86,26 +86,37 @@ def _clarify_window(authority):
 def open_approval(authority, session_id, generation, route, data, *, timeout_s=None):
     """Publishes first, then records (see the module docstring for durability)."""
     from approval.gate import observe_gateway_settle
+    from gateway.config import Platform
+    from gateway.session_busy_controls import dismiss_if_input_waits
+    from gateway.session_contract import SessionRef
     from gateway.session_prompt_hooks import control_opened
     live = authority.sessions[session_id]
     created_at = time.time()
     deadline_at = _deadline(created_at, timeout_s if timeout_s is not None else data.get('timeout_s'))
+    apps_only = getattr(live.source, 'platform', None) == Platform.LOCAL
     shown = {}
 
     def register():
         shown.update(live.controls.register(session_id, route, generation, data, timeout_s=timeout_s,
-                                            created_at=created_at, deadline_at=deadline_at))
+                                            created_at=created_at, deadline_at=deadline_at, apps_only=apps_only))
         control_opened(authority, session_id, live.controls, data['request_id'])
 
     authority.with_running_generation(session_id, generation, register)
     prompt_id = data['request_id']
+    # Viewers hear the end of the wait from the wait itself, whether or not the ledger can be written.
+    observe_gateway_settle(route, prompt_id, lambda reason: live.controls.close(session_id, prompt_id, reason))
 
     def write():
         ledger.record_open(_state_meta(authority), session_id=session_id, kind='approval', prompt_id=prompt_id,
                            generation=generation, epoch=authority.epoch, choices=shown.get('choices'),
                            created_at=created_at, deadline_at=deadline_at)
         observe_gateway_settle(route, prompt_id, lambda _reason: settle_prompt(authority, session_id, prompt_id))
-    _write(write)
+
+    def opened():  # in one job: a withdrawal settles the record only once it is written
+        _quietly(write)
+        if shown.get('optional'):
+            dismiss_if_input_waits(authority, SessionRef(authority.profile_id, session_id))
+    _write(opened)
 
 
 def open_clarify(authority, session_id, generation, entry, *, timeout_s=None):
@@ -145,6 +156,16 @@ def open_clarify(authority, session_id, generation, entry, *, timeout_s=None):
             generation=generation, epoch=authority.epoch, choices=shown.get('choices'), created_at=created_at,
             deadline_at=recorded, question=shown.get('question', ''), multi_select=bool(shown.get('multi_select')))
     _write(write)
+
+
+async def renew_clarify(authority, session_id, prompt_id) -> bool:
+    """Someone is filling in a card for the live question *prompt_id*: its wait starts over, in memory
+    and in the record that refuses late answers."""
+    deadline_at = authority.sessions[session_id].controls.renew_clarify(prompt_id)
+    if deadline_at is None:
+        return False
+    await _ledger_call(lambda: ledger.renew(_state_meta(authority), session_id, prompt_id, deadline_at=deadline_at))
+    return True
 
 
 def settle_prompt(authority, session_id, prompt_id):
@@ -218,12 +239,24 @@ def _settle_shown(authority, session_id, generation, prompt_id):
         live.controls.settle_restored(session_id, generation, prompt_id)
 
 
+def _answer_value(kind, response):
+    """The text of a well-formed answer (a clarify ``answer``, an approval ``choice``), or None. A batched
+    schedule card's approval also names the jobs it keeps (``include``); *live_answer* carries that
+    selection, and ``PendingControls.respond`` checks it against the card's rows."""
+    if not isinstance(response, dict):
+        return None
+    field = 'answer' if kind == 'clarify' else 'choice'
+    keys = set(response)
+    if kind == 'approval' and isinstance(response.get('include'), list):
+        keys.discard('include')
+    return response[field] if keys == {field} and isinstance(response[field], str) else None
+
+
 async def gate_answer(authority, actor, ref, generation, prompt_id, response, kind, live_answer):
     """``respond`` past authorization: the reply to one answer. *live_answer* is the in-memory
     waiter's path (``PendingControls.respond`` under the running generation)."""
-    field = 'answer' if kind == 'clarify' else 'choice'
-    if (not isinstance(prompt_id, str) or not prompt_id or not isinstance(response, dict)
-            or set(response) != {field} or not isinstance(response[field], str)):
+    value = _answer_value(kind, response)
+    if not isinstance(prompt_id, str) or not prompt_id or value is None:
         return await live_answer()  # malformed: the live path owns the refusal
     if prompt_id in authority.sessions[ref.session_id].controls.pending:
         await _ledger_call(lambda: ledger.check_live_answer(
@@ -237,7 +270,7 @@ async def gate_answer(authority, actor, ref, generation, prompt_id, response, ki
     # A tracked task owns the answer, shielded: a cancelled caller frees neither the prompt's turn nor
     # its retry before a failed answer's reopen ran (``keyed_turn`` alone would let the retry commit first).
     return await asyncio.shield(track_mutation(authority, _answer_restored(
-        authority, actor, ref, generation, prompt_id, response[field], kind, live_answer)))
+        authority, actor, ref, generation, prompt_id, value, kind, live_answer)))
 
 
 async def _answer_restored(authority, actor, ref, generation, prompt_id, value, kind, live_answer):

@@ -116,6 +116,7 @@ function hostedView(overrides: Partial<HostedConnectorsView> = {}): HostedConnec
     accounts: [],
     accountsLoaded: true,
     accountsStatus: 'ready',
+    listPhase: 'ready',
     listSlugs: new Set(),
     phase: 'ready',
     policy: {
@@ -246,6 +247,86 @@ afterEach(() => {
 })
 
 describe('ConnectionsView directory', () => {
+  it('distinguishes an empty directory from an unmatched search', () => {
+    renderDirectory({ cards: [] })
+
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+    expect(screen.getByText('No apps available yet')).toBeTruthy()
+
+    const search = screen.getByRole('textbox', { name: 'Search for apps and keywords' })
+    fireEvent.change(search, { target: { value: 'slack' } })
+
+    expect(screen.queryByText('No apps available yet')).toBeNull()
+    expect(screen.getByText(/Nothing matches “slack”/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+
+    expect(screen.getByText('No apps available yet')).toBeTruthy()
+    expect(screen.queryByText('No connections match')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+  })
+
+  it.each([
+    ['signedOut', false, 'Sign in to see your apps', 'Sign in'],
+    ['unavailable', false, 'No apps available yet', 'Add MCP server'],
+    ['failed', false, 'Connections could not load', 'Try again'],
+    ['failed', true, 'Hermes is offline', 'Try again']
+  ] as const)('says why a %s catalog (offline: %s) has no apps, with its next step', (phase, offline, title, step) => {
+    render(
+      <I18nProvider>
+        <ConnectionsView
+          {...baseViewProps({
+            cards: [],
+            hosted: hostedView({ phase }),
+            offline,
+            onAddServer: vi.fn(),
+            onRetryHosted: vi.fn()
+          })}
+        />
+      </I18nProvider>
+    )
+
+    expect(screen.getByText(title)).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: step }).length).toBeGreaterThan(0)
+    expect(screen.queryByText('No connections match')).toBeNull()
+  })
+
+  it('does not blame filters when the last app leaves an open category', () => {
+    const view = renderDirectory()
+    fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))
+
+    view.rerender(
+      <I18nProvider>
+        <DirectoryHarness cards={[FIGMA]} />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+    expect(screen.getByText('No apps available yet')).toBeTruthy()
+  })
+
+  it.each([
+    [false, 'Connections could not load'],
+    [true, 'Hermes is offline']
+  ])('an open category whose last app leaves after a failed read (offline: %s) says so', (offline, title) => {
+    const onRetryHosted = vi.fn()
+
+    const page = (cards: readonly ConnectorCardModel[]) => (
+      <I18nProvider>
+        <ConnectionsView {...baseViewProps({ cards, hosted: hostedView({ phase: 'failed' }), offline, onRetryHosted })} />
+      </I18nProvider>
+    )
+
+    const view = render(page(DIRECTORY_CARDS))
+    fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))
+    view.rerender(page([FIGMA]))
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
+    expect(screen.getByText(title)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetryHosted).toHaveBeenCalledOnce()
+  })
+
   it('puts Engineering first in Advanced', () => {
     previewInterfaceMode('advanced')
     renderDirectory()
@@ -488,6 +569,32 @@ describe('ConnectionSheet', () => {
 
     fireEvent.click(toggle)
     expect(CONTROLLER.setServerEnabled).toHaveBeenCalledWith('everything', false)
+  })
+
+  it('opens a turned-off server without testing it, and reads its tools once it is on', () => {
+    vi.mocked(CONTROLLER.runProbe).mockClear()
+    const target = 'npx -y notes-server@1.2.3 --folder /home/me/notes'
+    const local = (enabled: boolean) =>
+      mergeCard({
+        inCatalog: false,
+        name: 'notes',
+        slug: 'notes',
+        ways: { hosted: null, local: localWay({ enabled, name: 'notes', status: 'off', target }) }
+      })
+    const sheet = (enabled: boolean) => (
+      <I18nProvider>
+        <ConnectionSheet {...baseSheetProps({ card: local(enabled), hosted: hostedView() })} />
+      </I18nProvider>
+    )
+    const { rerender } = render(sheet(false))
+
+    expect(screen.getByText(target)).toBeTruthy()
+    expect(CONTROLLER.runProbe).not.toHaveBeenCalled()
+    expect(screen.queryByText('Connected')).toBeNull()
+
+    rerender(sheet(true))
+    expect(screen.getByText('Connected')).toBeTruthy()
+    expect(CONTROLLER.runProbe).toHaveBeenCalledWith('notes')
   })
 
   it('portals out of the covered layout', () => {
@@ -1301,7 +1408,7 @@ describe('ConnectorAppRow MCP connection state', () => {
   it('puts a broken or unauthenticated server reason on its row', () => {
     renderRows([localCard('error-server', 'error'), localCard('auth-server', 'needs-auth')])
 
-    expect(screen.getByText('The server refused the connection.')).toBeTruthy()
+    expect(screen.getByText('Hermes could not connect to this server.')).toBeTruthy()
     expect(screen.getByText('Sign in to let this server answer.')).toBeTruthy()
   })
 

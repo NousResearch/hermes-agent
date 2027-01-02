@@ -14,6 +14,7 @@ import contextlib
 import logging
 import threading
 import uuid
+from typing import Any
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
@@ -22,12 +23,23 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 _RUNTIME_KEYS = ('api_key', 'base_url', 'provider', 'requested_provider', 'api_mode', 'command', 'args',
-                 'credential_pool', 'max_tokens', 'capabilities')
+                 'credential_pool', 'credential_source', 'max_tokens', 'capabilities')
 
 
 def handlers(connection):
     return {'prompt.background': partial(background, connection), 'prompt.btw': partial(btw, connection),
             'preview.restart': partial(preview_restart, connection)}
+
+
+def _refuse_owned_elsewhere(authority, live, prefix):
+    """No launch policy: this runtime did not launch the session. ``/bg`` and ``/btw`` of a messaging
+    chat name that chat, as ``slash.exec`` does (gateway/session_commands.py); the rest stay bare."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    from gateway.session_local import refuse_unless_local_command
+    platform = getattr(getattr(live.source, 'platform', None), 'value', None)
+    if prefix in ('bg', 'btw') and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        refuse_unless_local_command(authority.runner, live.source, command=prefix)
+    raise AuthorityRefusal('permission_denied')
 
 
 def _admit(connection, ref, params, prefix, required='text', optional=(), attachments=False):
@@ -50,7 +62,7 @@ def _admit(connection, ref, params, prefix, required='text', optional=(), attach
     live = authority.sessions[ref.session_id]
     policy = policy_for_source(authority.runner, live.source)
     if policy is None:
-        raise AuthorityRefusal('permission_denied')
+        _refuse_owned_elsewhere(authority, live, prefix)
     return live, policy, text, f'{prefix}_{uuid.uuid4().hex[:6]}'
 
 
@@ -109,8 +121,10 @@ def _side_scope(authority, policy, task_id):
             clear_session_vars(tokens)
 
 
-def _resolve_runtime(authority, policy):
+def _resolve_runtime(authority, policy, live):
     """``(model, runtime)`` the session's next turn would use: its frozen policy route."""
+    from gateway.session_deferred_pick import refuse_local_pick_pending
+    refuse_local_pick_pending(authority, live)
     from gateway.run_turn_prepare import _resolve_policy_agent_runtime
     return _resolve_policy_agent_runtime(authority.runner, policy)
 
@@ -119,14 +133,15 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     """A fresh ``AIAgent`` on the session's frozen route (call inside ``_side_scope``)."""
     from agent.skill_utils import parse_config_string_list
     from gateway.run import _checkpoint_agent_kwargs
+    from gateway.session_execution import coding_score_floor
     from run_agent import AIAgent
     runner = authority.runner
-    model, runtime = _resolve_runtime(authority, policy)
+    model, runtime = _resolve_runtime(authority, policy, live)
     config = policy.config(authority)
     from gateway.session_worker_construct import session_routing
     pr = session_routing(authority, policy)
     refresh_fallback = getattr(runner, '_refresh_fallback_model', None)
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         model=model, **{key: runtime.get(key) for key in _RUNTIME_KEYS if key in runtime},
         **_checkpoint_agent_kwargs(config),
         max_iterations=policy.max_turns, quiet_mode=True, verbose_logging=False,
@@ -138,13 +153,15 @@ def _side_agent(authority, policy, live, task_id, **overrides):
         providers_allowed=pr.get('only'), providers_ignored=pr.get('ignore'), providers_order=pr.get('order'),
         provider_sort=pr.get('sort'), provider_require_parameters=pr.get('require_parameters', False),
         provider_data_collection=pr.get('data_collection'),
+        openrouter_min_coding_score=coding_score_floor(None, config, policy),
         # Its own session in the owning profile's store, like the sidecar's ``bg_*`` rows.
         session_id=task_id, platform=policy.platform, persistence=authority.persistence,
         fallback_model=refresh_fallback() if callable(refresh_fallback) else None,
         load_soul_identity=not policy.ignore_rules, skip_memory=policy.ignore_rules,
+        skip_memory_prompt=policy.ignore_rules,
         side_agent=True)
     kwargs.update(overrides)
-    return AIAgent(**kwargs)
+    return AIAgent(**kwargs)  # ty: ignore[invalid-argument-type] -- a mixed-value dict
 
 
 def _abandoned(holder):
@@ -153,7 +170,7 @@ def _abandoned(holder):
 
 
 def _spawn(authority, ref, task_id, event_type, body, extra=None, holder=None):
-    """Run ``body()`` on a daemon thread; publish its text (or ``error: <exc>``) on the session.
+    """Run ``body()`` on a daemon thread; publish its text or fields (or ``error: <exc>``).
 
     The thread is owner work until it unwinds: the authority's ``_side_agents`` ledger is counted by
     the restart wait, the shutdown drain, the SessionDB close gate and idle exit
@@ -174,17 +191,17 @@ def _spawn(authority, ref, task_id, event_type, body, extra=None, holder=None):
         # leave a dead thread counted as owner work.
         try:
             try:
-                text = body()
+                answer = body()
             except Exception as exc:
                 logger.warning('Side agent %s failed', task_id, exc_info=True)
                 # A refusal names the check that fired (``workspace_unavailable (cwd: <path>)``).
                 field, detail = getattr(exc, 'field', None), getattr(exc, 'detail', None)
                 named = f' ({field}: {detail})' if field and detail else ''
-                text = f'error: {getattr(exc, "reason", None) or exc}{named}'
+                answer = f'error: {getattr(exc, "reason", None) or exc}{named}'
             live = authority.sessions.get(ref.session_id)
             if live is not None and not _abandoned(holder):
-                live.event_stream.publish(ref.session_id, {'task_id': task_id, **extra, 'text': str(text or '')},
-                                          event_type=event_type)
+                fields = answer if isinstance(answer, dict) else {'text': str(answer or '')}
+                live.event_stream.publish(ref.session_id, {'task_id': task_id, **extra, **fields}, event_type=event_type)
         finally:
             ledger.pop(thread, None)
             if loop is not None:
@@ -212,7 +229,7 @@ async def background(connection, ref, params):
     holder = [None]
 
     def body():
-        from tui_gateway.methods_prompt import _final_response_text
+        from tui_gateway.methods_prompt import _background_answer
         from tui_gateway.side_attachments import side_run_message
         with _side_scope(authority, policy, task_id):
             agent = holder[0] = _side_agent(authority, policy, live, task_id)
@@ -222,7 +239,7 @@ async def background(connection, ref, params):
                 # AIAgent.close() is the owner boundary (memory, tool subprocesses, clients).
                 with contextlib.suppress(Exception):
                     agent.close()
-        return _final_response_text(result)
+        return _background_answer(result)
 
     return _spawn(authority, ref, task_id, 'background.complete', body, holder=holder)
 
@@ -249,7 +266,7 @@ async def btw(connection, ref, params):
         history = snapshot or [m.as_openai_message() for m in
                                authority_persistence(authority).messages.read_conversation(target)]
         with _side_scope(authority, policy, task_id):
-            model, runtime = _resolve_runtime(authority, policy)
+            model, runtime = _resolve_runtime(authority, policy, _live)
             main_runtime = {'model': model, 'session_id': ref.session_id,
                             **{key: runtime.get(key) for key in ('provider', 'base_url', 'api_key', 'api_mode')}}
             # A fresh or evicted chat has no warm parent. Give its attachments a media-capable

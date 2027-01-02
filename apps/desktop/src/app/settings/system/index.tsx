@@ -321,7 +321,7 @@ function SystemLogs({ open }: { open: boolean }) {
       </div>
       {error && <p className="text-[length:var(--portal-type-caption-size)] text-destructive">{error}</p>}
       <LogTail
-        className="min-h-56 flex-1 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary)"
+        className="max-h-[min(32rem,60vh)] min-h-56 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary)"
         emptyLabel={cc.noLogs}
         lines={loading && logs.length === 0 ? null : logs}
         search={logSearch}

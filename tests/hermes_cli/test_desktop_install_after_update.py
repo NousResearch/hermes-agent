@@ -50,8 +50,7 @@ def test_stale_and_missing_bundles_are_installed_current_and_running_are_left_al
 
     assert installed == [stale, missing]
     assert _asar(stale) == b"rebuilt" and _asar(missing) == b"rebuilt"
-    assert not (stale.parent / "Hermes.app.hermes-update-old").exists()
-    assert not (stale.parent / "Hermes.app.hermes-update-new").exists()
+    assert list(stale.parent.iterdir()) == [stale]
     assert current_marker.read_text(encoding="utf-8") == "untouched"
     # A live app is reported, never swapped under.
     assert _asar(running) == b"older"
@@ -87,8 +86,7 @@ def test_publisher_signed_install_is_never_replaced_by_local_build(rebuilt, tmp_
     assert "publisher-signed app (Team ID TEAM0123)" in problems[0]
     assert "kept the existing app" in problems[0]
     assert _asar(stale) == b"stale"
-    assert not (stale.parent / "Hermes.app.hermes-update-new").exists()
-    assert not (stale.parent / "Hermes.app.hermes-update-old").exists()
+    assert list(stale.parent.iterdir()) == [stale]
 
 
 def test_team_id_mismatch_refuses_swap(rebuilt, tmp_path, monkeypatch):
@@ -162,7 +160,7 @@ def test_failed_swap_keeps_the_previous_bundle_launchable(rebuilt, tmp_path, mon
     real_rename = Path.rename
 
     def fail_final_rename(self, target):
-        if self.name.endswith(".hermes-update-new"):
+        if Path(target) == stale and _asar(self) == b"rebuilt":
             raise OSError("simulated rename failure")
         return real_rename(self, target)
     monkeypatch.setattr(Path, "rename", fail_final_rename)
@@ -172,7 +170,77 @@ def test_failed_swap_keeps_the_previous_bundle_launchable(rebuilt, tmp_path, mon
     assert installed == []
     assert len(problems) == 1
     assert stale.is_dir() and _asar(stale) == b"stale"
-    assert not (stale.parent / "Hermes.app.hermes-update-new").exists()
+    assert list(stale.parent.iterdir()) == [stale]
+
+
+def test_new_bundle_is_staged_under_its_final_name(rebuilt, tmp_path, monkeypatch):
+    """Spotlight can keep the name a bundle was copied under after it is renamed into place."""
+    stale = _bundle(tmp_path / "Applications", b"stale")
+    staged = []
+
+    def copy(src, dst):
+        staged.append(dst.name)
+        shutil.copytree(src, dst, symlinks=True)
+    monkeypatch.setattr(main_desktop, "_stage_macos_bundle_copy", copy)
+
+    installed, problems = main_desktop._install_rebuilt_macos_bundles(rebuilt, [stale], running=set())
+
+    assert installed == [stale] and problems == []
+    assert staged == ["Hermes.app"]
+    assert list(stale.parent.iterdir()) == [stale]
+
+
+def test_copy_left_by_an_interrupted_swap_does_not_block_the_next(rebuilt, tmp_path, monkeypatch):
+    stale = _bundle(tmp_path / "Applications", b"stale")
+    wreck = tmp_path / "wreck"
+
+    def copy_then_die(src, dst):
+        (dst / "Contents").mkdir(parents=True)
+        shutil.copytree(stale.parent, wreck)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(main_desktop, "_stage_macos_bundle_copy", copy_then_die)
+    with pytest.raises(KeyboardInterrupt):
+        main_desktop._install_rebuilt_macos_bundles(rebuilt, [stale], running=set())
+    monkeypatch.setattr(main_desktop, "_stage_macos_bundle_copy", shutil.copytree)
+
+    installed, problems = main_desktop._install_rebuilt_macos_bundles(rebuilt, [wreck / "Hermes.app"], running=set())
+
+    assert installed == [wreck / "Hermes.app"] and problems == []
+    assert _asar(wreck / "Hermes.app") == b"rebuilt"
+    assert list(wreck.iterdir()) == [wreck / "Hermes.app"]
+
+
+def test_staging_left_after_the_final_rename_is_removed_by_the_next_run(rebuilt, tmp_path, monkeypatch):
+    stale = _bundle(tmp_path / "Applications", b"stale")
+    wreck = tmp_path / "wreck"
+    real_rename = Path.rename
+
+    def rename_then_die(self, target):
+        real_rename(self, target)
+        if Path(target) == stale:
+            shutil.copytree(stale.parent, wreck)
+            raise KeyboardInterrupt
+    monkeypatch.setattr(Path, "rename", rename_then_die)
+    with pytest.raises(KeyboardInterrupt):
+        main_desktop._install_rebuilt_macos_bundles(rebuilt, [stale], running=set())
+    monkeypatch.setattr(Path, "rename", real_rename)
+
+    assert main_desktop._install_rebuilt_macos_bundles(rebuilt, [wreck / "Hermes.app"], running=set()) == ([], [])
+    assert list(wreck.iterdir()) == [wreck / "Hermes.app"]
+
+
+def test_staging_left_by_the_in_app_updater_is_removed(rebuilt, tmp_path):
+    """scripts/desktop-update/swap-selftest.sh pins the same folder on the hand-off's side."""
+    app = _bundle(tmp_path / "Applications", b"rebuilt")
+    staging = app.parent / ".Hermes.app.update-new"
+    (staging / "Hermes.app").mkdir(parents=True)
+
+    main_desktop._install_rebuilt_macos_bundles(rebuilt, [app], running=set())
+    assert (staging / "Hermes.app").is_dir()  # a copy in progress stays
+
+    (staging / "Hermes.app").rmdir()
+    assert main_desktop._install_rebuilt_macos_bundles(rebuilt, [app], running=set()) == ([], [])
+    assert list(app.parent.iterdir()) == [app]
 
 
 @pytest.mark.platforms("macos")
@@ -212,3 +280,19 @@ def test_recorded_app_that_went_missing_comes_back_until_gui_uninstall(rebuilt, 
     main_desktop._refresh_installed_desktop_apps(tmp_path)
     assert not user_app.exists()
     assert not gui_uninstall.desktop_install_record().exists()
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("waiting", [True, False])
+def test_a_launch_does_not_refresh_the_installed_app_while_a_build_waits(rebuilt, tmp_path, monkeypatch, waiting):
+    """``release/`` still holds the older app then, also when the waiting build is out of date itself."""
+    from hermes_cli import desktop_parked_update
+    if waiting:
+        desktop_parked_update.parked_dir(tmp_path).mkdir()
+        (desktop_parked_update.parked_dir(tmp_path) / "ready").touch()
+    refreshed = []
+    monkeypatch.setattr(main_desktop, "_refresh_installed_desktop_apps", refreshed.append)
+    monkeypatch.setattr(main_desktop, "_installed_desktop_apps", list)
+    executable = rebuilt / "Contents" / "MacOS" / "Hermes"
+    assert main_desktop._installed_desktop_launch_target(tmp_path, executable) == executable
+    assert refreshed == ([] if waiting else [tmp_path])

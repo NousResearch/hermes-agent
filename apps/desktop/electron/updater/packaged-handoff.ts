@@ -1,11 +1,12 @@
 import type { RelaunchRegistration } from './relaunch'
 
-import type { UpdaterApplyResultWire } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire } from './index'
 
 interface PackagedHandoffDeps {
   teardown: () => void | Promise<void>
   restore: () => Promise<void>
   emitProgress: (progress: { stage: string; message: string; percent: number | null }) => void
+  onStep?: UpdaterApplyOptions['onStep']
   relaunch?: {
     register: () => Promise<RelaunchRegistration>
     onManual: () => void
@@ -31,6 +32,7 @@ export async function applyPackagedHandoff(
 
     teardownStarted = true
     await deps.teardown()
+    deps.onStep?.('install')
   }
 
   try {

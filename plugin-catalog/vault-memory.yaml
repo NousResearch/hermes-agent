@@ -1,6 +1,6 @@
 name: vault-memory
 repo: https://github.com/roborick/hermes-vault-memory
-sha: f45298c5bb0531964678f59759cf734390833c0b
+sha: fd68fb0ec7cb4fe9dd04bfec07e495ecfe49eec0
 subdir: plugin
 version: "0.1.0"
 title: "Vault Memory"

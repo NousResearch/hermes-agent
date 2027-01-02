@@ -1,14 +1,14 @@
 name: global-business-culture
 repo: https://github.com/pswong661-eng/hermes-global-business-culture
-sha: "f0ae35f6188800734aae788388543dbdf3bb728f"
-version: "1.0.1"
+sha: "0cba6c9659882914ab275955061c9bf37b58b370"
+version: "1.1.0"
 title: Global Business Culture
-description: "Cross-cultural business intelligence: country culture briefs and home-vs-host gap analysis computed from bundled Meyer, Hofstede, GLOBE and Lewis data. Three deterministic tools (culture_brief, culture_gap_analysis, culture_countries), a /culture command and a bundled practitioner-playbook skill. 57 economies offline, no dependencies, no network, no env vars — the gap analysis ranks the exact scale distances between two cultures, names the misread each gap produces and prescribes adaptation moves. Deep ASEAN/frontier coverage (Laos, Cambodia, Myanmar flagged as extrapolated from GLOBE-cluster neighbours)."
+description: "Cross-cultural business intelligence: country culture briefs and home-vs-host gap analysis computed from bundled, author-estimated culture data (Culture Map-style scales, value-orientation bands, GLOBE clusters, Lewis types). Three deterministic tools (culture_brief, culture_gap_analysis, culture_countries), /culture and /culture-gap commands and a practitioner-playbook skill. 57 economies offline, no dependencies, no network, no env vars. The gap analysis leads with top actions, ranks scale distances, names the misread each gap produces and prescribes adaptation moves. Country names in English, ISO codes and local scripts (Lao, Thai, Khmer, Burmese, CJK). Deep ASEAN/frontier coverage (Laos, Cambodia, Myanmar flagged as extrapolated)."
 maintainer: pswong661-eng
 tier: community
 category: tools
 requires_hermes: ">=0.21.0"
-image: https://raw.githubusercontent.com/pswong661-eng/hermes-global-business-culture/f0ae35f6188800734aae788388543dbdf3bb728f/assets/banner.png
+image: https://raw.githubusercontent.com/pswong661-eng/hermes-global-business-culture/0cba6c9659882914ab275955061c9bf37b58b370/assets/banner.png
 readme: true
 platforms: [linux, macos, windows]
 capabilities:
@@ -17,4 +17,4 @@ capabilities:
   provides_middleware: []
   requires_env: []
 known_issues:
-  - "Scale positions are approximations distilled from the published frameworks (Meyer, Hofstede, GLOBE, Lewis), not measurements; countries not in the original datasets are extrapolated from cluster neighbours and flagged in tool output."
+  - "Scale positions and value bands are the authors' own directional estimates, not measurements; countries not in the original published datasets are extrapolated from cluster neighbours and flagged in tool output."

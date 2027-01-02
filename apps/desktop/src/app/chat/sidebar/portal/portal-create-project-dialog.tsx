@@ -49,7 +49,7 @@ export function PortalCreateProjectDialog() {
 
   useEffect(() => {
     if (request) {
-      setName('')
+      setName(request.name ?? '')
       setFolder(null)
       setPickingFolder(false)
       setSubmitting(false)
@@ -132,6 +132,7 @@ export function PortalCreateProjectDialog() {
     }
 
     closePortalCreateProjectDialog()
+    activeRequest.onCreated?.(created.project)
 
     notify({
       action: {

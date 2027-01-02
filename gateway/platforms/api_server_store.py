@@ -16,6 +16,19 @@ def selected_session_db(adapter, home):
     return authority.persistence
 
 
+def forked_messages(rows):
+    """The live *rows* as a fork writes them. The fork has no archived originals to show in place of a
+    model-only join of replies, so it shows the join."""
+    from persistence.conversation.messages import NewMessage
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+    messages = [row.as_wire_row() for row in rows]
+    for message in messages:
+        if message.get("role") == "assistant" and isinstance(metadata := message.get("display_metadata"), dict):
+            message["display_metadata"] = {
+                key: value for key, value in metadata.items() if key != MODEL_ONLY_DISPLAY_METADATA_KEY} or None
+    return [NewMessage.from_live(message) for message in messages]
+
+
 def adapter_persistence(adapter, home=None):
     """The storage interface handle for the store ``_ensure_store`` answers for ``home`` (the active profile home
     when None): the reserving authority's under a runtime, else the adapter's cached handle, or its explicit
@@ -63,6 +76,26 @@ def delete_session(store, session_id, sessions_dir) -> bool:
     after_sessions_removed(store, store.scope.profile_dir, removed, reason="delete", primary=session_id,
                            sessions_dir=sessions_dir)
     return bool(removed)
+
+
+async def set_session_archived(adapter, store, session_id, archived) -> None:
+    """Archive or restore *session_id*'s lineage. An archive parks the viewers attached to the live
+    conversation (``park_viewers``; a restore unparks them), then runs the ``on_session_delete`` hook
+    over the rows it hid."""
+    from gateway.platforms.api_server_drain import drain_gate
+    from gateway.session_authorities import authority_for_home
+    from gateway.session_viewer_close import park_viewers, unpark_viewers
+    from session_retention import emit_session_deleted
+    gate = drain_gate(adapter)
+    authority = authority_for_home(adapter.gateway_runner, store.scope.profile_dir)
+    owner = None if authority is None else await gate.to_thread(store.bindings.lineage_owner, session_id)
+    change = await store.aio.sessions.set_archived(session_id, archived)
+    if authority is not None and archived:
+        park_viewers(authority, owner, announce=True)
+    elif authority is not None:
+        unpark_viewers(authority, owner)
+    await gate.to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids, reason="archive",
+                         primary=session_id)
 
 
 def close_cached_stores(adapter) -> None:

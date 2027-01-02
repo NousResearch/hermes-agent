@@ -390,12 +390,12 @@ def register(ctx):
 
 | 提供商 | 质量 | 费用 | API 密钥 |
 |----------|---------|------|---------| 
-| **本地 Whisper**（默认） | 良好 | 免费 | 无需 |
+| **本地转录**（默认） | 良好 | 免费 | 无需 |
 | **Groq Whisper API** | 良好至最佳 | 免费额度 | `GROQ_API_KEY` |
 | **OpenAI Whisper API** | 良好至最佳 | 付费 | `VOICE_TOOLS_OPENAI_KEY` 或 `OPENAI_API_KEY` |
 
 :::info[零配置]
-安装了 `faster-whisper` 后，本地转录即可开箱即用。若不可用，Hermes 也可使用常见安装位置（如 `/opt/homebrew/bin`）的本地 `whisper` CLI，或通过 `HERMES_LOCAL_STT_COMMAND` 指定的自定义命令。
+本地转录开箱即用：引擎随 Hermes 提供，所需语言的模型（约 35 MB）在首次使用时下载。若不可用，Hermes 也可使用常见安装位置（如 `/opt/homebrew/bin`）的本地 `whisper` CLI，或通过 `HERMES_LOCAL_STT_COMMAND` 指定的自定义命令。
 :::
 
 ### 配置
@@ -416,7 +416,9 @@ stt:
 
 ### 提供商详情
 
-**本地（faster-whisper）** — 通过 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 在本地运行 Whisper。默认使用 CPU，有 GPU 时使用 GPU。模型大小：
+**本地（TinyASR，默认）** — 在您的机器上运行，支持 75 种语言，并自动检测每段语音所用的语言。要固定语言，请设置 `stt.local.language`。
+
+**本地（Whisper，可选）** — 将 `stt.local.model` 设为 Whisper 尺寸后，通过 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 在本地运行 Whisper。默认使用 CPU，有 GPU 时使用 GPU。模型大小：
 
 | 模型 | 大小 | 速度 | 质量 |
 |-------|------|-------|---------|
@@ -460,7 +462,7 @@ Hermes 将传入的语音消息写入 `{input_path}`，运行命令，并读取 
 ### 回退行为
 
 若配置的提供商不可用，Hermes 会自动回退：
-- **本地 faster-whisper 不可用** → 在云端提供商之前尝试本地 `whisper` CLI 或 `HERMES_LOCAL_STT_COMMAND`
+- **本地引擎不可用** → 在云端提供商之前尝试本地 `whisper` CLI 或 `HERMES_LOCAL_STT_COMMAND`
 - **未设置 Groq 密钥** → 回退至本地转录，然后是 OpenAI
 - **未设置 OpenAI 密钥** → 回退至本地转录，然后是 Groq
 - **未设置 Mistral 密钥/SDK** → 在自动检测中跳过；回退至下一个可用提供商

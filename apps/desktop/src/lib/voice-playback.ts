@@ -3,12 +3,14 @@ import { resolveGatewayWsUrl } from '@hermes/shared'
 import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { OwnerScope } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/hermes'
+import { hostHas } from '@/lib/host-capabilities'
 import { fadeGain, openPcmContext, pcm16ToFloat32, PcmPlayer } from '@/lib/pcm-player'
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct'
 import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
+import { sharedSpeechContext, soundAllowed, speechElement, waitForSound } from '@/lib/voice-sound-gate'
 import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
   $voicePlayback,
   setVoicePlaybackState,
@@ -32,6 +34,7 @@ let currentAudio: HTMLAudioElement | null = null
 // its audio resurfaces on a later turn (#91991). Draining the whole set keeps
 // stopVoicePlayback() deterministic no matter how playbacks overlap.
 const liveStops = new Set<() => void>()
+const liveDismissals = new Set<() => void>()
 let sequence = 0
 // Talk-over silence (voice-barge-in): the mic heard the user over the reply before the barge-in
 // confirmed. Every live output mutes at once, and one that starts meanwhile (the next sentence)
@@ -103,6 +106,10 @@ export interface VoicePlaybackOptions extends OwnerScope {
   turnKey?: string
   /** This playback's first audio is sounding (any rung): the voice turn's timing mark. */
   onFirstAudio?: () => void
+  /** The browser refused sound: this playback now waits for the user's tap. Return false to drop it. */
+  onBlocked?: () => boolean
+  /** An earlier part of this reply was heard: cutting this part, even one still waiting, interrupts it. */
+  heardBefore?: boolean
   /** Audio already synthesized for this text (lib/voice-ack-cache.ts); null → synthesize as usual. */
   prerendered?: () => Promise<AudioBuffer | null>
 }
@@ -113,33 +120,81 @@ function firstAudible(options: VoicePlaybackOptions | undefined) {
   options?.onFirstAudio?.()
 }
 
-// One long-lived context for prerendered clips: a fresh context per clip costs a device
-// spin-up before the first sample, which is the delay the cache exists to remove.
-let clipCtx: AudioContext | null = null
+// The playback the browser has not allowed yet, when nothing of its reply was heard.
+let unheardSequence: null | number = null
+
+/** Hold this playback until the browser lets it be heard. False: stopped, or the page changed. */
+async function audible(options: VoicePlaybackOptions): Promise<boolean> {
+  const ownSequence = sequence
+  unheardSequence = options.heardBefore ? null : ownSequence
+
+  try {
+    return await permitted(options, ownSequence)
+  } finally {
+    if (unheardSequence === ownSequence) {
+      unheardSequence = null
+    }
+  }
+}
+
+async function permitted(options: VoicePlaybackOptions, ownSequence: number): Promise<boolean> {
+  if (await soundAllowed()) {
+    return ownSequence === sequence
+  }
+
+  if (ownSequence !== sequence) {
+    return false
+  }
+
+  if (options.onBlocked?.() === false) {
+    setVoicePlaybackState(currentState('idle'))
+
+    return false
+  }
+
+  const { cancel, heard } = waitForSound()
+  liveStops.add(cancel)
+  setVoicePlaybackState(currentState('blocked', options))
+  const allowed = await heard
+  liveStops.delete(cancel)
+
+  if (ownSequence !== sequence) {
+    return false
+  }
+
+  setVoicePlaybackState(currentState(allowed ? 'preparing' : 'idle', allowed ? options : undefined))
+
+  return allowed
+}
+
+/** A streamed reply's context. The Webapp speaks through the one a gesture unlocked. */
+const openSpeechContext = (rate?: number) =>
+  hostHas('gestureGatedSound') ? sharedSpeechContext() : rate ? openPcmContext(rate) : new AudioContext()
+
+/** Cut a streamed reply now. The shared context lives on: only this reply's sound is stopped. */
+function closeSpeechPlayer(player: PcmPlayer, context: AudioContext) {
+  soundingUntil.delete(context)
+
+  if (hostHas('gestureGatedSound')) {
+    player.release()
+  } else {
+    player.close()
+  }
+}
 
 /** `context` plays speech from now until `until` (its clock, seconds). */
 function markSounding(context: AudioContext, until: number) {
   soundingUntil.set(context, Math.max(soundingUntil.get(context) ?? 0, until))
 }
 
-function clipContext(): AudioContext {
-  clipCtx ??= new AudioContext()
-
-  if (clipCtx.state === 'suspended') {
-    void clipCtx.resume().catch(() => undefined)
-  }
-
-  return clipCtx
-}
-
 /** Decode synthesized audio bytes (mp3, wav, ...) for later `prerendered` playback. */
 export function decodeSpeechAudio(bytes: ArrayBuffer): Promise<AudioBuffer> {
-  return clipContext().decodeAudioData(bytes)
+  return sharedSpeechContext().decodeAudioData(bytes)
 }
 
 /** Play an already-decoded clip; resolves when it ended or was stopped. */
 function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: VoicePlaybackOptions): Promise<void> {
-  const context = clipContext()
+  const context = sharedSpeechContext()
   const source = context.createBufferSource()
   source.buffer = buffer
   source.connect(speechOutput(context))
@@ -227,6 +282,12 @@ export function isVoicePlaybackSounding(): boolean {
 /** The reply is audible: sounding and not muted by a talk-over. The mic's echo evidence reads this. */
 export function isVoiceReplyAudible(): boolean {
   return isVoicePlaybackSounding() && !silenced
+}
+
+/** The Stop button: unlike other stops, it also drops a client-direct reply that has made no sound yet. */
+export function dismissVoicePlayback() {
+  liveDismissals.forEach(dismiss => dismiss())
+  stopVoicePlayback()
 }
 
 export function stopVoicePlayback() {
@@ -324,7 +385,7 @@ export async function resolveSpeakStreamUrl(owner?: OwnerScope): Promise<null | 
 
     const wsUrl = await withTimeout(
       resolveGatewayWsUrl(wsDeps, conn),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
+      RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
       `Timed out re-minting the gateway WebSocket URL for profile "${profile}"`
     )
 
@@ -372,6 +433,8 @@ export interface SpeechStreamSession {
 function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions): SpeechStreamSession {
   return openClientDirectSpeechSession(tts, {
     onFailure: reportVoiceSpeechFailure,
+    closePlayer: closeSpeechPlayer,
+    openContext: openSpeechContext,
     output: speechOutput,
     sounding: markSounding,
     onFirstAudio: () => {
@@ -379,9 +442,14 @@ function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions):
       firstAudible(options)
     },
     track: stop => {
+      const dismiss = () => stop(true)
       liveStops.add(stop)
+      liveDismissals.add(dismiss)
 
-      return () => liveStops.delete(stop)
+      return () => {
+        liveStops.delete(stop)
+        liveDismissals.delete(dismiss)
+      }
     }
   })
 }
@@ -429,11 +497,10 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
         // already closed
       }
 
-      if (context) {
-        soundingUntil.delete(context)
+      if (player && context) {
+        closeSpeechPlayer(player, context)
       }
 
-      player?.close()
       player = null
       context = null
       resolve(value)
@@ -524,7 +591,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
     if (frame.type === 'start') {
       streamRate = frame.sample_rate || 24_000
-      context = openPcmContext(streamRate)
+      context = openSpeechContext(streamRate)
       player = new PcmPlayer(context, speechOutput(context))
 
       // Autoplay policy can hand back a suspended context when playback wasn't
@@ -582,6 +649,10 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
  */
 export async function startSpeechStream(options: VoicePlaybackOptions): Promise<null | SpeechStreamSession> {
   const startSequence = sequence
+
+  if (!(await audible(options))) {
+    return null
+  }
 
   const direct = await directTtsConfig(options).catch(() => null)
 
@@ -660,7 +731,7 @@ async function playSpeechDataUrl(
     return false
   }
 
-  const audio = new Audio(response.data_url)
+  const audio = speechElement(response.data_url)
   audio.muted = silenced
   currentAudio = audio
   let endAudible = (): void => undefined
@@ -819,6 +890,10 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
   setVoicePlaybackState(currentState('preparing', options))
 
   try {
+    if (!(await audible(options))) {
+      return false
+    }
+
     // Ladder: prerendered clip → client-direct synthesis (profile's own TTS,
     // no gateway audio hop) → streaming WS relay → POST data-URL fallback.
     const prerendered = await playPrerendered(speakableText, options, isCurrent)
@@ -905,6 +980,11 @@ const INTERRUPT_TTL_MS = 120_000
 let interruptedAt: null | number = null
 
 export function markVoicePlaybackInterrupted() {
+  // A reply still waiting for the browser's permission was never heard, so nothing was cut off.
+  if (unheardSequence === sequence) {
+    return
+  }
+
   interruptedAt = Date.now()
 }
 

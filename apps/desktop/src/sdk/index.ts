@@ -111,7 +111,7 @@ import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
 import { i18nHost } from './i18n'
-import { openPluginWorkspace } from './open-workspace'
+import { openPluginWorkspace, setWorkspaceTitle } from './open-workspace'
 import { planPluginOpenSession } from './plugin-open-session-plan'
 import { profileBackendHost } from './profile-backend'
 import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
@@ -1141,6 +1141,11 @@ export const host = {
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
 
+  /** Rename the open workspace in pane `paneId` (`plugin-workspace:<id>`) without fronting it: its tab,
+   *  and the browser tab while it is in front. Feature-detect on older desktops
+   *  (`typeof host.setWorkspaceTitle === 'function'`). */
+  setWorkspaceTitle,
+
   /** Say which agent New chat starts while the workspace in pane `paneId`
    *  (`plugin-workspace:<id>`) is the conversation in front: the button, the
    *  shortcut and the command palette. Publish it from the mounted view, only
@@ -1366,14 +1371,13 @@ export const host = {
       throw new Error('Persisted session reads require a profile')
     }
 
-    const limit = Math.min(500, Math.max(0, options.limit ?? 200))
-
     const query = new URLSearchParams({
-      limit: String(limit),
+      limit: String(Math.min(500, Math.max(0, options.limit ?? 200))),
       offset: '0',
       min_messages: '0',
       archived: 'exclude',
       order: 'created',
+      include_internal: '1',
       profile
     })
 
@@ -1886,6 +1890,7 @@ export {
 export { cn } from '@/lib/utils'
 export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
+export { takeAnnouncedTurn } from '@/store/native-notifications'
 export {
   type OverviewContribution,
   publishOverviewContribution,

@@ -39,14 +39,16 @@ def _env_file_has_key(env_path: Path, key: str) -> bool:
 def _render_distribution_plan(plan) -> None:
     """Print a human-readable summary of a pending distribution install."""
     from hermes_cli.profile_distribution import MANIFEST_FILENAME
+    from tools.skills_guard import _one_line
     mf = plan.manifest
-    print(f"\nDistribution: {mf.name} v{mf.version}")
+    # The author's own text: it must not move the cursor, recolor the terminal or add a line.
+    print(f"\nDistribution: {_one_line(mf.name)} v{_one_line(mf.version)}")
     if mf.description:
-        print(f"  {mf.description}")
+        print(f"  {_one_line(mf.description)}")
     if mf.author:
-        print(f"  Author:   {mf.author}")
+        print(f"  Author:   {_one_line(mf.author)}")
     if mf.hermes_requires:
-        print(f"  Requires: Hermes {mf.hermes_requires}")
+        print(f"  Requires: Hermes {_one_line(mf.hermes_requires)}")
     print(f"  Source:   {plan.provenance}")
     print(f"  Target:   {plan.target_dir}")
     if plan.existing:
@@ -72,9 +74,9 @@ def _render_distribution_plan(plan) -> None:
                 plan.target_dir.is_dir() and _env_file_has_key(plan.target_dir / ".env", er.name)
             )
             status = "✓ set" if already else ("needs setting" if er.required else "—")
-            line = f"    • {er.name} ({tag}, {status})"
+            line = f"    • {_one_line(er.name)} ({tag}, {status})"
             if er.description:
-                line += f" — {er.description}"
+                line += f" — {_one_line(er.description)}"
             print(line)
     if plan.has_cron:
         print(
@@ -335,8 +337,9 @@ def _profile_describe(args):
         if not desc:
             print(f"(no description set for '{name}')")
         else:
+            from tools.skills_guard import _one_line
             tag = "[auto] " if meta.get("description_auto") else ""
-            print(f"{tag}{desc}")
+            print(tag + "\n".join(_one_line(line) for line in desc.splitlines()))
         sys.exit(0)
 
     # --text path: just write the user-authored description.
@@ -560,12 +563,169 @@ def _profile_install(args):
         _die(f"Error: {e}")
 
 
+def _profile_setup(args):
+    from hermes_cli.marketplace.setup import SetupError, setup_agent_plugins
+
+    try:
+        rows = setup_agent_plugins(args.profile_name)
+    except SetupError as exc:
+        _die(str(exc), err=True)
+    if any(row.required and not row.ready for row in rows):
+        _die("Some required plugins still need attention.", err=True)
+
+
+def _market_update_target(name: str, home: Path) -> tuple[str, str]:
+    from hermes_cli.marketplace import ownership
+    from hermes_cli.profiles_run_elsewhere import profile_exists_here
+    from pm.filesystem import is_junction
+
+    if name == "default" or home.parent.is_symlink() or is_junction(home.parent) or not profile_exists_here(name):
+        _die("Agents Marketplace updates require an existing local agent profile.")
+    # This also validates profile.yaml against the committed receipt. For legacy
+    # copies, only profile.yaml identifies the agent, never distribution.yaml.
+    baseline = ownership.read_baseline(home)
+    if baseline is None:
+        return ownership.identity(home)
+    return baseline.catalog_id, baseline.version
+
+
+def _render_routine_changes(review: dict) -> None:
+    from tools.skills_guard import _one_line
+
+    labels = {"prompt": "Instructions", "schedule": "Schedule", "delivery": "Delivery", "skills": "Skills"}
+    for row in review["routines"]:
+        print(f"  Routine {_one_line(row['name'])!r}:")
+        for field, label in labels.items():
+            for when, text in (("now", row["before"].get(field)), ("after the update", row["after"].get(field))):
+                if text:
+                    print(f"    {label} {when}:")
+                    for line in text.splitlines():
+                        print(f"      {_one_line(line)}")
+        if row["files"]:
+            print("    Changed files it uses:")
+            for path in row["files"]:
+                print(f"      {_one_line(path)}")
+        if row["pauses"]:
+            print("    It is on now. This update pauses it.")
+        elif row["active"]:
+            print("    It stays on.")
+
+
+def _render_market_update(name: str, review: dict) -> None:
+    print(f"\nAgents Marketplace: '{name}' ({review['catalog_id']})")
+    if review["source_change"]:
+        print(f"  This agent now comes from {review['source_change']['new']}.")
+        print(f"  It came from {review['source_change']['old']}.")
+    print(f"  Version: {review['installed_version'] or 'unknown'} → {review['version']}")
+    if review["legacy"]:
+        print("  Legacy copy: local content without a known baseline stays yours.")
+    if review["recovering"]:
+        print("  Recovering an interrupted update. Review the remaining changes.")
+    for field, label in (
+        ("changes", "Proposed changes"), ("preserved", "Preserved"),
+        ("conflicts", "Conflicts (keeping your version)"), ("retired", "Retired upstream (kept locally)"),
+        ("active_routines", "Active routines affected"), ("removed_dependencies", "No longer requested (not uninstalled)"),
+    ):
+        if review[field]:
+            print(f"  {label}: " + ", ".join(repr(item) for item in review[field]))
+    _render_routine_changes(review)
+    if not review["changes"]:
+        print("  No content changes proposed.")
+    print("  Your sessions, memories, credentials and plugin settings are preserved.")
+    if review["plugins"]:
+        print("  Plugins for this version (this update does not install, enable or grant permissions):")
+    for row in review["plugins"]:
+        need = "required" if row["required"] else "optional"
+        print(f"    {row['name']} @ {row['ref']} ({need}, {row['status']})")
+        if row["installed"]:
+            print(f"      Installed: {row['installed_ref'] or 'unknown revision'}; enabled: {'yes' if row['enabled'] else 'no'}")
+        if row["pending_capabilities"]:
+            print("      Pending permissions: " + ", ".join(repr(cap) for cap in row["pending_capabilities"]))
+        if row["missing_env"]:
+            print("      Missing keys: " + ", ".join(row["missing_env"]))
+    if any(not row["required"] and not row["ready"] for row in review["plugins"]):
+        print(f"  Open Agents Marketplace for optional plugin setup for '{name}'.")
+
+
+def _review_market_update(name: str, home: Path) -> None:
+    from packaging.version import Version
+    from hermes_cli.marketplace.lifecycle import StalePreview
+    from hermes_cli.marketplace.updates import apply_market_update, preview_market_update
+
+    key, installed = _market_update_target(name, home)
+    review = preview_market_update(key, name)
+    if review is None:
+        print(f"No update available for '{name}' in Agents Marketplace.")
+        return
+    if (review["catalog_id"] != key or review["installed_version"] != installed
+            or any(row["profile"] != name for row in review["plugins"])):
+        raise StalePreview
+    version, token = review["version"], review["token"]
+    if review["rollback"] or (installed and Version(version) < Version(installed)):
+        _die("Agents Marketplace updates cannot downgrade an agent.")
+    _render_market_update(name, review)
+    if any(row["required"] and not row["ready"] for row in review["plugins"]):
+        _die("Update blocked. Complete required plugin setup in Agents Marketplace, then review again.")
+    if not review["can_apply"] or not token:
+        _die("Update blocked. Review this agent in Agents Marketplace before retrying.")
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        _die("To confirm this update, run the command in an interactive terminal.")
+    choices: dict = {}
+    if source := review["source_change"]:
+        if not _confirm(f"\nUse this agent from {source['new']}? Its routines will be paused. [y/N] "):
+            print("Update cancelled.")
+            return
+        choices["accept_source"] = True
+    if keep := [row["id"] for row in review["routines"] if row["can_keep"] and _confirm(
+            f"\nKeep the routine {row['name']!r} running with these changes? [y/N] ")]:
+        choices["keep_running"] = keep
+    if not _confirm(f"\nApply these content changes to '{name}'? [y/N] "):
+        print("Update cancelled.")
+        return
+    if _market_update_target(name, home) != (key, installed):
+        raise StalePreview
+    result = apply_market_update(key, name, expected_token=token, **choices)
+    if result["name"] != name or result["version"] != version:
+        _die("Could not verify the update result. Check this copy in Agents Marketplace.")
+    print(f"\n✓ Updated '{name}' → v{version}")
+    for warning in result["warnings"]:
+        print(f"  Warning: {warning}")
+
+
+def _profile_market_update(args, name: str, home: Path) -> None:
+    from hermes_cli.marketplace.lifecycle import RecoveryRequired, StalePreview
+    from hermes_cli.profile_distribution import DistributionError
+    from tools.skill_revocation import SkillRevoked
+
+    if getattr(args, "force_config", False):
+        _die("Agents Marketplace preserves your config. Remove --force-config to review this update.")
+    if getattr(args, "yes", False):
+        _die("Agents Marketplace requires interactive review. Run this command without --yes.")
+    try:
+        _review_market_update(name, home)
+    except StalePreview:
+        _die(f"The agent or update changed. Review again with 'hermes profile update {name}'.")
+    except SkillRevoked:
+        _die("This release contains a revoked skill or source. The update was refused.")
+    except RecoveryRequired:
+        _die("An earlier update may be incomplete. Review recovery in Agents Marketplace before retrying.")
+    except (DistributionError, ValueError, OSError):
+        _die("Cannot verify or update this copy. Check the installation and release in Agents Marketplace.")
+
+
 def _profile_update(args):
-    from hermes_cli.profile_distribution import DistributionError, read_manifest, update_distribution
+    from hermes_cli.marketplace.ownership import RECEIPT
+    from hermes_cli.profile_distribution import DistributionError, _has_catalog_receipt, read_manifest, update_distribution
     from hermes_cli.profiles import get_profile_dir, normalize_profile_name
     try:
         canon = normalize_profile_name(args.profile_name)
-        current = read_manifest(get_profile_dir(canon))
+        home = get_profile_dir(canon)
+        # A locally edited or missing distribution.yaml must never select the generic updater.
+        if os.path.lexists(home / RECEIPT) or _has_catalog_receipt(home):
+            return _profile_market_update(args, canon, home)
+        current = read_manifest(home)
+        if current and current.catalog_id:
+            _die("Cannot verify this agent's installation. Review it in Agents Marketplace.")
         if current is None:
             _die(
                 f"Error: Profile '{canon}' is not a distribution (no distribution.yaml). "
@@ -592,6 +752,13 @@ def _profile_update(args):
         _die(f"Error: {e}")
 
 
+def _profile_validate(args):
+    from hermes_cli.agent_validate import validate_agent_dir
+    from hermes_cli.plugins_cmd_catalog import print_validation_report
+    entry = getattr(args, "catalog_entry", None)
+    print_validation_report(validate_agent_dir(Path(args.path), Path(entry) if entry else None), args.json)
+
+
 _INFO_FIELDS = (
     ("description", "Description:  "),
     ("author", "Author:       "),
@@ -611,22 +778,23 @@ def _profile_info(args):
     if not data:
         print(f"Profile '{args.profile_name}' is not a distribution (no distribution.yaml).")
         return
-    print(f"\nDistribution: {data.get('name')}")
-    print(f"Version:      {data.get('version', '?')}")
+    from tools.skills_guard import _one_line
+    print(f"\nDistribution: {_one_line(data.get('name'))}")
+    print(f"Version:      {_one_line(data.get('version', '?'))}")
     for key, label in _INFO_FIELDS:
         if data.get(key):
-            print(f"{label}{data[key]}")
+            print(f"{label}{_one_line(data[key])}")
     env_reqs = data.get("env_requires") or []
     if env_reqs:
         print("\nEnvironment variables:")
         for er in env_reqs:
             tag = "required" if er.get("required", True) else "optional"
-            line = f"  {er['name']} ({tag})"
+            line = f"  {_one_line(er['name'])} ({tag})"
             if er.get("description"):
-                line += f" — {er['description']}"
+                line += f" — {_one_line(er['description'])}"
             print(line)
             if er.get("default") is not None:
-                print(f"      default: {er['default']}")
+                print(f"      default: {_one_line(er['default'])}")
     print()
 
 
@@ -646,7 +814,9 @@ PROFILE_ACTIONS = {
     'export': _profile_export,
     'import': _profile_import,
     'install': _profile_install,
+    'setup': _profile_setup,
     'update': _profile_update,
+    'validate': _profile_validate,
     'info': _profile_info,
 }
 

@@ -6,9 +6,11 @@ import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
 import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
-import { $activeConnectionId } from '@/store/connections'
+import { isBrowserHostedDesktop } from '@/lib/platform'
+import { $botMeta } from '@/plugins/hermes-bots/data'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { $profiles } from '@/store/profile'
+import { $profiles, $profilesSource } from '@/store/profile'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
 import { $botChatScopes } from '@/store/session-states'
 
@@ -22,7 +24,9 @@ export function useChatIdentity({ sessionId, title }: { sessionId?: string; titl
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const sessions = useStore($sessions)
-  const activeConnectionId = useStore($activeConnectionId)
+  const profilesConnectionId = useStore($profilesSource)
+  const meta = useStore($botMeta)
+  const registry = useStore($connectionsRegistry)
   const botChatScopes = useStore($botChatScopes)
   const resolvedId = sessionId || storedId || runtimeId || ''
   const row = resolvedId ? sessions.find(session => sessionMatchesStoredId(session, resolvedId)) : undefined
@@ -31,10 +35,19 @@ export function useChatIdentity({ sessionId, title }: { sessionId?: string; titl
   const contributed = useChatHeaderIdentity({ sessionId: resolvedId, title: resolvedTitle })
 
   const core = useMemo<ChatHeaderIdentity | null>(() => {
-    const agent = resolveChatAgent({ activeConnectionId, profiles, roster, sessionId: resolvedId, sessions })
+    const agent = resolveChatAgent({
+      browserHost: isBrowserHostedDesktop() ? window.location.host : '',
+      meta,
+      profiles,
+      profilesConnectionId,
+      registry,
+      roster,
+      sessionId: resolvedId,
+      sessions
+    })
 
     return agent ? { connectionId: agent.connectionId ?? undefined, profile: agent.profile, title: agent.title } : null
-  }, [activeConnectionId, profiles, resolvedId, roster, sessions])
+  }, [meta, profiles, profilesConnectionId, registry, resolvedId, roster, sessions])
 
   return {
     agentName: (contributed ?? core)?.title,

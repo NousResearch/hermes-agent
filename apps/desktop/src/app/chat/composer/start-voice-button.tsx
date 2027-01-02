@@ -9,6 +9,7 @@ import { recordAction } from '@/store/desktop-metrics'
 
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
 import { useVoiceLivePrewarm } from './hooks/use-voice-live-prewarm'
+import { useTouchTapClick } from './touch-text-entry'
 import { useVoiceEngineName, VoiceEngineRows } from './voice-engine-rows'
 
 /**
@@ -34,11 +35,13 @@ export function StartVoiceButton({
   const engine = useVoiceEngineName()
   // Mint the live engine's session grant while the user reaches for the button.
   const prewarm = useVoiceLivePrewarm(!disabled)
+  const tap = useTouchTapClick()
 
   return (
     <span className="flex items-center">
       <Tip label={engine ? `${label} — ${engine}` : label} placement="control">
         <Button
+          {...tap}
           aria-label={label}
           className={cn(PRIMARY_ICON_BTN, engine && 'rounded-r-none')}
           disabled={disabled}

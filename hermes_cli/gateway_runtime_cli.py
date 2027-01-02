@@ -23,6 +23,7 @@ def ensure_exit_code(result) -> int:
 
 def _verdict_payload(result) -> dict:
     payload = asdict(result)
+    del payload["early"]
     if result.endpoint:
         from hermes_cli.gateway_runtime import endpoint_payload
         payload["endpoint"] = endpoint_payload(result.endpoint)
@@ -46,8 +47,11 @@ def cmd_gateway_ensure(args) -> None:
     try:
         # Legacy imported utilities can print; protocol stdout belongs only to us.
         with redirect_stdout(sys.stderr):
+            replace = not getattr(args, "no_replace", False)
+            # Desktop asks by variable: an older Hermes would refuse an unknown flag. Not for a gateway we start.
+            early = os.environ.pop("HERMES_GATEWAY_EARLY_ATTACH", "") == "1" and replace
             result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout),
-                                            replace_existing=not getattr(args, "no_replace", False))
+                                            replace_existing=replace, **({"early": True} if early else {}))
         payload, code = _verdict_payload(result), ensure_exit_code(result)
     except (ValueError, TypeError):
         payload, code = INVALID_INVOCATION, 2
@@ -63,7 +67,7 @@ def cmd_gateway_attach(args) -> None:
     from hermes_cli.gateway_runtime import GatewayDiscovery
     from hermes_cli.gateway_runtime_attach import (SERVICE_SESSION_START_WARNING, GatewayAttach, TicketUnavailable,
                                                    attach_gateway, failure_message, scrub_client_launch_env,
-                                                   windows_service_session)
+                                                   stopped_on_purpose, windows_service_session)
 
     # Where a gateway THIS call starts would run, so a remote client can decide not to ask for one.
     service_session = windows_service_session()
@@ -84,6 +88,11 @@ def cmd_gateway_attach(args) -> None:
             # Attachable at discovery, then no ticket (the owner went away or refused the grant).
             attached = GatewayAttach(GatewayDiscovery("inaccessible", reason_code="ticket_unavailable",
                                                       detail=exc.detail or exc.reason))
+        if (not (args.start or args.recover) and attached.receipt.state == "absent"
+                and stopped_on_purpose(get_hermes_home())):
+            # A client that reconnects by itself asks without --start, and must not undo this.
+            attached = GatewayAttach(GatewayDiscovery(
+                "absent", reason_code="stopped", detail="it was stopped on this machine; run: hermes gateway start"))
         payload = {**_verdict_payload(attached.receipt), **start_context}
     if attached.ticket is None:
         message = failure_message(attached.receipt)

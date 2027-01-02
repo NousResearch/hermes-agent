@@ -10,6 +10,7 @@ import binascii
 import contextlib
 import logging
 import queue
+import subprocess
 import sys
 import tempfile
 import threading
@@ -61,6 +62,32 @@ _SPEAK_MIME_BY_EXT = {
     ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
     ".flac": "audio/flac",
 }
+
+
+# Said when a browser cannot play the reply and nothing here can convert it.
+_OGG_NOT_CONVERTED = ("This browser cannot play Ogg audio, which your voice provider writes. Install ffmpeg on the "
+                      "computer running Hermes, or set the provider's output to MP3.")
+
+
+def _ogg_to_mp3(path: str) -> str:
+    """Re-encode the Ogg file at *path* to MP3 and drop the original; HTTP 422 when that is not possible."""
+    from speech.synthesis.delivery import _ffmpeg_run
+    from speech.transcription.audio import _find_ffmpeg_binary
+
+    mp3_path = os.path.splitext(path)[0] + ".mp3"
+    try:
+        ffmpeg = _find_ffmpeg_binary()
+        if ffmpeg:
+            result = _ffmpeg_run(ffmpeg, ["-y", "-loglevel", "error", "-i", path, mp3_path], timeout=120)
+            if result.returncode == 0 and os.path.getsize(mp3_path) > 0:
+                return mp3_path
+            _log.warning("TTS Ogg to MP3 failed: %s", (result.stderr or b"").decode("utf-8", "replace")[:200])
+    except (OSError, subprocess.SubprocessError) as exc:
+        _log.warning("TTS Ogg to MP3 failed: %s", exc)
+    finally:
+        _unlink_quietly(path)
+    _unlink_quietly(mp3_path)
+    raise HTTPException(status_code=422, detail=_OGG_NOT_CONVERTED)
 
 
 def _unlink_quietly(path: str) -> None:
@@ -115,7 +142,9 @@ def _posted_recording(payload: AudioTranscriptionRequest) -> tuple[bytes, str]:
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Audio recording is empty")
     if len(audio_bytes) > _MAX_TRANSCRIPTION_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Audio recording is too large")
+        raise HTTPException(status_code=413, detail=(
+            "This recording is over 25 MB, the most that can be transcribed at once. "
+            "Save it and split it, or record shorter takes."))
     return audio_bytes, _audio_extension_for_mime(mime_type)
 
 
@@ -415,6 +444,9 @@ async def speak_text(payload: TTSSpeakRequest, profile: Optional[str] = None):
     file_path = result.get("file_path")
     if not file_path or not os.path.isfile(file_path):
         raise HTTPException(status_code=500, detail="Audio file missing")
+
+    if not payload.plays_ogg and file_path.lower().endswith((".ogg", ".opus")):
+        file_path = await asyncio.to_thread(_ogg_to_mp3, file_path)
 
     mime_type = _SPEAK_MIME_BY_EXT.get(os.path.splitext(file_path)[1].lower(), "audio/mpeg")
 

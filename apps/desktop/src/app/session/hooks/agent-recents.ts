@@ -9,6 +9,7 @@ import {
   agentChatPageKey,
   isOwnAgent
 } from '@/store/agent-chat-pages'
+import { withAgentRead } from '@/store/agent-reads'
 import {
   $portalAgentChatExpansion,
   agentSidebarKey,
@@ -230,7 +231,7 @@ export async function withAgentPages(
   answer: SidebarSessionsResponse,
   request: AgentPagesRequest
 ): Promise<{ answer: SidebarSessionsResponse; pages: AgentPages }> {
-  const { messaging, recents } = answer
+  let { messaging, recents } = answer
   const { owner } = request
   const pages = agentPages(answer, owner)
 
@@ -250,6 +251,8 @@ export async function withAgentPages(
     if (read.status === 'fulfilled') {
       const { localOnly, more, rows, total } = read.value
       older.push(...rows)
+      recents = withAgentRead(recents, connectionId, profile)
+      messaging = localOnly ? messaging : withAgentRead(messaging, connectionId, profile)
       // A read without the hidden messaging chats says nothing about them: the shared answer's word stays.
       pages[at] = localOnly
         ? { total, ...pages[at], loaded: rows.length, recents: more }

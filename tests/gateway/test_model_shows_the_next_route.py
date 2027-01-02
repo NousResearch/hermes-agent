@@ -51,7 +51,7 @@ ROUTES = {
 @pytest.mark.parametrize("route", ROUTES)
 async def test_model_shows_the_route_the_next_reply_uses(tmp_path, monkeypatch, route):
     from hermes_cli import model_switch
-    from hermes_cli.runtime_provider_custom import session_provider_identity
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError, session_provider_identity
     default, channel, saved = ROUTES[route]
     home = tmp_path / ".hermes"
     home.mkdir()
@@ -81,6 +81,11 @@ async def test_model_shows_the_route_the_next_reply_uses(tmp_path, monkeypatch, 
         runner.session_store.set_model_override(key, saved)
         reply = await runner._handle_model_command(MessageEvent(text="/model", message_type=MessageType.TEXT, source=source))
         await runner._handle_model_command(MessageEvent(text="/model other --session", message_type=MessageType.TEXT, source=source))
+        if route == "pick: llama.cpp, no server":  # the message waits for that server: no other model gets it
+            with pytest.raises(LocalRuntimeUnavailableError):
+                runner._resolve_session_agent_runtime(source=source, session_key=key)
+            assert (saved["model"] in reply.splitlines()[0], typed) == (True, {"model": saved["model"], "provider": "llamacpp"})
+            return
         model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=key)
     finally:
         runner.session_store.close_all_db_handles()

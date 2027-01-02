@@ -34,7 +34,7 @@ import {
 import { type Translations, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { AlertTriangle, ExternalLink, RefreshCw, Save } from '@/lib/icons'
-import { platformStatusTone } from '@/lib/platform-status'
+import { platformInUse, platformLoadFailed, platformStatusTone } from '@/lib/platform-status'
 import { messagingSessionSource, registerMessagingPlatformSources } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -77,7 +77,7 @@ import {
   visibleCatalogRows
 } from './catalog-platforms'
 import { appliedLive, hasChanges, needsCredentials, optimisticToggleState, platformChanges, restartReason } from './live-apply'
-import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
+import { fieldCopy, introCopy, pairingKey, pairingLabel, platformError } from './platform-copy'
 import { PlatformAvatar } from './platform-icon'
 import { MessagingPortal } from './portal-view'
 import { RelayLinkSetup } from './relay-link'
@@ -177,8 +177,8 @@ function AgentMessaging({
   const pages = useSettingsPagesCopy()
   const [routeSearch] = useSearchParams()
   const [dialogOpen, setDialogOpen] = useState(routeSearch.has('platform'))
-  const channels = platforms?.filter(platform => platform.configured) ?? []
-  const available = platforms?.filter(platform => !platform.configured) ?? []
+  const channels = platforms?.filter(platformInUse) ?? []
+  const available = platforms?.filter(platform => !platformInUse(platform)) ?? []
 
   const edit = (id: string) => {
     onSelectPlatform(id)
@@ -1296,6 +1296,7 @@ function PlatformDetail({
 }) {
   const { t } = useI18n()
   const m = t.messaging
+  const errorText = platformError(platform, m)
   const connectionId = useStore($activeConnectionId)
   const viaRelay = Boolean(platform.relay_exclusive)
 
@@ -1312,10 +1313,10 @@ function PlatformDetail({
               <StatePill tone={platformStatusTone(platform)}>{stateLabel(platform.state, m)}</StatePill>
             )}
             {/* Resting states earn no pill — only actionable ones. */}
-            {!platform.configured && !viaRelay && <SetupPill active={false}>{m.needsSetup}</SetupPill>}
+            {!platformInUse(platform) && !viaRelay && <SetupPill active={false}>{m.needsSetup}</SetupPill>}
             {/* The state pill already reads "gateway stopped" when that is the
                 platform's whole story; only add the hint when it is not. */}
-            {!platform.gateway_running && platform.state !== 'gateway_stopped' && (
+            {!platform.gateway_running && platform.state !== 'gateway_stopped' && !platformLoadFailed(platform) && (
               <SetupPill active={false}>{m.gatewayStopped}</SetupPill>
             )}
           </div>
@@ -1326,7 +1327,7 @@ function PlatformDetail({
         </div>
       </header>
 
-      {platform.error_message && <ErrorBanner>{platform.error_message}</ErrorBanner>}
+      {errorText && <ErrorBanner>{errorText}</ErrorBanner>}
 
       {/* Pending pairing requests. Rendered only when someone is actually
           waiting — an empty-state card here would be permanent chrome on a

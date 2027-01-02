@@ -54,6 +54,17 @@ export function isUnroutedRestPath(error: unknown): boolean {
   )
 }
 
+/** isUnroutedRestPath for a POST: a backend that serves its web UI for every unmatched GET answers an
+ *  unknown POST with 405, and a bare app with `{"detail":"Not Found"}`. A handler's own 404 (an unknown
+ *  profile) names what is missing and never matches. */
+export function isMissingPostRoute(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+
+  return (
+    isUnroutedRestPath(error) || /(?:^\s*|error:\s*)(?:405\b|404:\s*\{"detail":\s*"Not Found"\})/i.test(message)
+  )
+}
+
 /** True when the backend refused a request because it owns the profile and the
  *  call is offline-only maintenance (`web_server_sessions.py::_with_session_maintenance`
  *  → HTTP 409 "Exclusive maintenance refused"). The refusal is the steady state

@@ -1,0 +1,39 @@
+name: x-pulse
+version: "1.0.0"
+description: "Catch up on X without scrolling. Needs an xAI sign-in or API key. Follow a topic, see what people love and what frustrates them, and open the posts behind the story."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+env_requires:
+  - name: XAI_API_KEY
+    description: "X Search needs this xAI API key or an xAI sign-in. Skip the key if you are signed in to xAI in Hermes. To sign in, run: hermes auth add xai-oauth"
+    required: false
+marketplace:
+  title: X Pulse
+  category: research
+  tags: [Twitter, social listening, community, feedback, daily digest, Hermes Agent]
+  toolsets: [x_search, skills, cronjob, clarify, session_search, memory]
+  job: "I search public posts on X and turn them into a short, linked report. Try the Hermes community report or follow your own topic."
+  not_my_job: "I don’t post, read DMs or treat a handful of opinions as a poll."
+  instructions: >-
+    Pick a report to read now. If it’s useful, choose when you’d like the next one.
+    X Search needs a connected xAI account or API key.
+  starters:
+    - label: "Hermes on X"
+      prompt: "Give me the full Hermes Agent report for the last 24 hours on X. Show me what people built, where they got stuck, what got the most likes, and who could use a reply. Include international posts and link the originals. Then offer a daily report or let me skip it."
+    - label: "What’s happening on X?"
+      prompt: "Give me a quick catch-up on the biggest conversations you can verify on X in the last 24 hours, across a mix of topics. Show me the posts and offer a morning edition."
+    - label: "Follow a topic"
+      prompt: "Ask what I want to search for on X, show me the results now, then let me choose whether to get a daily report."
+  playbooks:
+    - name: x-pulse-search
+      title: "Find the conversation"
+      description: "Search a topic or account, trace threads to their original posts and flag what’s gaining attention."
+    - name: hermes-on-x
+      title: "Hermes community report"
+      description: "Find real workflows, rough edges, standout posts and questions worth answering."
+    - name: x-pulse-delivery
+      title: "Set up a daily report"
+      description: "Choose a time, keep the topics you like and try a copy in your Hermes Inbox."
+  routines:
+    - id: 5a03f8a7b2a4
+      description: "Get a morning report in your Hermes Inbox with new posts, recurring feedback and a standout worth opening."

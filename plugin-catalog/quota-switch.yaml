@@ -1,0 +1,22 @@
+name: quota-switch
+title: Quota Switch
+repo: https://github.com/ndr28s/quota-switch
+sha: e57fb3eb860b7b1d70759acc3eb7a62a55aa462f
+version: "1.0.0"
+requires_hermes: ">=1.1.0"
+description: Check Codex limits and choose a preferred login from the Hermes Desktop status bar.
+maintainer: ndr28s
+tier: community
+category: desktop
+screenshots:
+  - https://raw.githubusercontent.com/ndr28s/quota-switch/e57fb3eb860b7b1d70759acc3eb7a62a55aa462f/assets/settings.png
+  - https://raw.githubusercontent.com/ndr28s/quota-switch/e57fb3eb860b7b1d70759acc3eb7a62a55aa462f/assets/busy.png
+  - https://raw.githubusercontent.com/ndr28s/quota-switch/e57fb3eb860b7b1d70759acc3eb7a62a55aa462f/assets/priority.png
+known_issues:
+  - Standard Hermes 1.1.2 reports limits for one unidentified login, not for each saved login.
+  - Use only on trusted single-user gateways. Chat can retain labels. Changing priority persists after uninstall and does not move active chats.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

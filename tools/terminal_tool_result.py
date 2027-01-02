@@ -11,15 +11,11 @@ import re
 import signal
 from contextlib import contextmanager
 from functools import partial
-from pathlib import Path
 from typing import Any, Optional
 
 from agent.redaction.as_read import strip_codes
-from agent.redaction.cut import SPILL_CAP_NOTICE
-from terminal_backends.credential_files import to_agent_visible_cache_path
-from tools.clean_truncation import capped_spill, truncate_middle
+from tools.clean_truncation import truncate_middle
 from tools.user_device.routes import current_machine_shell
-from utils.text import strip_ansi
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -208,65 +204,35 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _spill_path_for_reader(path: str, redacted: str, env) -> str | None:
-    """Where ``read_file`` opens the spill. A remote machine or container cannot see the host's file, so it gets
-    a copy of this command's masked output and nothing else from the host cache; None when that write failed."""
-    from terminal_backends.environment import BaseEnvironment  # health: allow PLC0415 -- backends import tools
-    from tools.results import _resolve_storage_dir, _write_to_sandbox  # health: allow PLC0415 -- as in _truncate_head_tail
+def _redact_spill(source, command, env):
+    """The saved output with its secrets hidden, or None when it could not be read. Consumes *source*."""
+    # health: allow PLC0415 -- Only overflow needs the capture backend. Importing it at tool discovery loads model metadata and credentials.
+    from tools.terminal_output_artifacts import redact_capture
 
-    if not isinstance(env, BaseEnvironment) or env.uses_host_filesystem:
-        return path
-    remote_path = f"{_resolve_storage_dir(env)}/{Path(path).name}"
-    try:
-        return remote_path if _write_to_sandbox(redacted, remote_path, env, env.run_housekeeping) else None
-    except Exception:  # health: allow BLE001 -- the command finished: a lost connection must not lose its result
-        logger.warning("Could not save the full output where the command ran", exc_info=True)
-        return None
+    with _quiet("terminal output redaction"):
+        markers = tuple(getattr(env, name, "") for name in ("_cwd_marker", "_pipe_marker", "_cwd_fallback_marker"))
+        return redact_capture(source, command, markers)
+    return None
 
 
-def _redact_spill_file(path, total_chars, hide, after="", capped: bool = False,
-                       env=None) -> tuple[list[tuple[str, Any]], bool]:
-    """``(result fields, whether the whole output holds no secret)``. The spill handle
-    lets the model read the omitted middle instead of
-    re-running. The collector wrote it raw; redact it with the same pass so no
-    secret persists unmasked on disk. On failure drop the handle (and file)."""
-    if not path:
-        return [], False
-    clean = False
-    try:
-        from utils.spill_safety import write_text_exclusive
-        whole = Path(path).read_text(encoding="utf-8-sig", errors="replace")
-        raw_spill = capped_spill(whole, after, SPILL_CAP_NOTICE, hide)
-        redacted = hide(strip_codes(raw_spill, hide))
-        clean = redacted == strip_ansi(raw_spill) and not after and len(whole) >= (total_chars or 0)
-        # lstat-checked unlink + exclusive create: the redacted copy can't
-        # be diverted through a symlink planted since the collector's write.
-        write_text_exclusive(Path(path), redacted, private=True, overwrite=True, errors="replace")
-    except Exception:
-        logger.debug("spill redaction failed; dropping spill handle", exc_info=True)
-        with _quiet("spill unlink"):
-            Path(path).unlink()
-        return [], False
-    if to_agent_visible_cache_path(path, host_spill=True):
-        path = _spill_path_for_reader(path, redacted, env)
-    else:
-        path = None
-    if not path:
-        return [("output_total_chars", total_chars), ("truncation_note",
-                "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")], clean
-    if capped:
-        # The spill file hit its hard cap (or an I/O failure truncated it):
-        # it holds only a prefix of the stream, not the full output (#109757).
-        note = ("Output exceeded the capture window and the saved spill file hit its "
-                f"hard cap, so it holds only a capped prefix of the {total_chars:,}-char "
-                f"stream: {path} — treat it as partial output when searching it with "
-                "search_files or paging it with read_file.")
-        return [("output_total_chars", total_chars), ("full_output_path", path),
-                ("full_output_capped", True), ("truncation_note", note)], clean
-    note = ("Output exceeded the capture window (head+tail shown). "
-            f"Full output ({total_chars:,} chars) saved to {path} — search it with "
-            "search_files or page it with read_file instead of re-running the command.")
-    return [("output_total_chars", total_chars), ("full_output_path", path), ("truncation_note", note)], clean
+def _publish_spill(redacted, total_chars) -> list[tuple[str, Any]]:
+    from tools.terminal_output_artifacts import save_terminal_output  # health: allow PLC0415 -- see _redact_spill
+
+    with _quiet("terminal artifact publication"):
+        if redacted is not None:
+            artifact = save_terminal_output(redacted, total_chars)
+            note = (
+                "Output exceeded the capture window. Read the redacted artifact with read_file "
+                f"using {artifact['uri']} and an offset, or a smaller limit, to page through it."
+            )
+            if artifact["capture_capped"]:
+                note += " The capture was capped. Only a prefix was saved. The missing output cannot be read from this artifact."
+                return [("output_total_chars", total_chars), ("output_artifact", artifact),
+                        ("full_output_capped", True), ("truncation_note", note)]
+            return [("output_total_chars", total_chars), ("output_artifact", artifact),
+                    ("truncation_note", note)]
+    return [("output_total_chars", total_chars),
+            ("truncation_note", "Output exceeded the capture window and the redacted artifact could not be saved.")]
 
 
 def _verification_evidence(command, cwd, session_id, returncode, output, pipeline_status=None) -> Optional[dict]:
@@ -278,6 +244,21 @@ def _verification_evidence(command, cwd, session_id, returncode, output, pipelin
         if evidence:
             return {k: evidence.get(k) for k in ("status", "kind", "scope", "canonical_command")}
     return None
+
+
+def _shown_output(output: str, hide, at_least: int = 0) -> str:
+    """*output* cut to the window, with ANSI and secrets removed."""
+    output = _truncate_head_tail(output, hide, at_least)
+    # Strip ANSI so the model never copies escapes into file writes, then
+    # redact secrets; redact_terminal_output is command-aware (env-dump
+    # commands get the KEY=value pass, source/config dumps skip it).
+    output = strip_codes(output, hide)
+    # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
+    # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump
+    # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so
+    # redact_terminal_output runs the ENV pass (code_file=False) to mask opaque tokens with no vendor
+    # prefix. Real prefixes, auth headers, JWTs, private keys are masked in both modes. See issue #43025.
+    return hide(output.strip()) if output else ""
 
 
 def model_facing_output(command: str, output: str, returncode: Optional[int], effective_task_id: str,
@@ -292,18 +273,8 @@ def model_facing_output(command: str, output: str, returncode: Optional[int], ef
     """
     from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
     hide = partial(redact_terminal_output, command=command)
-    output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
-    output = _truncate_head_tail(output, hide, at_least)
-    # Strip ANSI so the model never copies escapes into file writes, then
-    # redact secrets; redact_terminal_output is command-aware (env-dump
-    # commands get the KEY=value pass, source/config dumps skip it).
-    output = strip_codes(output, hide)
-    # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
-    # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump
-    # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so
-    # redact_terminal_output runs the ENV pass (code_file=False) to mask opaque tokens with no vendor
-    # prefix. Real prefixes, auth headers, JWTs, private keys are masked in both modes. See issue #43025.
-    return hide(output.strip()) if output else ""
+    transformed = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
+    return _shown_output(transformed, hide, at_least)
 
 
 def yielded_output(command: str, result: dict, effective_task_id: str, env_type: str) -> str:
@@ -342,15 +313,17 @@ def finalize_foreground_result(
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.
-    spill_fields, no_secret = _redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), hide,
-                                                 result["cut"].after_spill if result.get("cut") else "",
-                                                 capped=bool(result.get("full_output_capped")), env=env)
+    spill_source = result.pop("_terminal_capture", None) or result.get("full_output_path")
+    saved = _redact_spill(spill_source, command, env) if spill_source else None
     cut_length = 0
-    if (cut := result.get("cut")) and not no_secret:
+    if (cut := result.get("cut")) and not (saved and saved.clean):
         output = cut.sealed(output, hide)
         cut_length = len(output)  # a mask can be longer than its secret: not a reason to cut again
     output, sudo_auth_failed, sudo_cache_cleared = _sudo_annotations(command, output, env_type, result.get("raw_signals", ()))
-    output = model_facing_output(command, output, returncode, effective_task_id, env_type, at_least=cut_length)
+    transformed = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
+    # A plugin's replacement owns the result: the original is not saved.
+    spill = _publish_spill(saved, result.get("output_total_chars")) if spill_source and transformed == output else []
+    output = _shown_output(transformed, hide, cut_length)
 
     exit_note = _interpret_exit_code(command, returncode)
     failure_hint = _failure_hint(command, returncode, output, exit_note)
@@ -373,7 +346,7 @@ def finalize_foreground_result(
         ("cwd", changed_cwd),
         ("environment_recreated", _ENV_RECREATED_NOTE if result.get("environment_recreated") else None),
         ("cwd_fallback", _cwd_fallback_note(result.get("cwd_fallback"))),
-        *spill_fields,
+        *spill,
         ("verification_evidence", _verification_evidence(
             command, command_cwd, session_id or task_id or effective_task_id or "default",
             returncode, output, result.get("pipeline_status"))),

@@ -2,10 +2,13 @@
 
 import json
 import os
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
 
+from tools.terminal_output_artifacts import read_terminal_output
 from tools.terminal_tool import terminal_tool
 
 
@@ -20,36 +23,36 @@ def small_cap(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_same_second_spills_keep_both_outputs(small_cap, monkeypatch):
+def test_same_second_captures_keep_both_outputs(small_cap, monkeypatch):
     from types import SimpleNamespace
     from terminal_backends import environment_output as output
+    from tools import terminal_output_artifacts as artifacts
 
     monkeypatch.setattr(output, "time", SimpleNamespace(time=lambda: 1700000000))
-    # Two distinct processes can share the low bits of their object addresses.
-    monkeypatch.setattr(output, "id", lambda proc: 1234, raising=False)
-    paths = []
+    uris = []
     for marker in ("first", "second"):
         collector = output._new_output_collector(object(), bounded_capture=True)
         collector.append(marker * 3000)
         collector.render()
-        path = collector.close_spill()
-        assert path is not None
-        paths.append(Path(path))
-    assert [p.read_text() for p in paths] == ["first" * 3000, "second" * 3000]
+        capture = collector.close_spill()
+        assert capture is not None
+        uris.append(artifacts.publish_terminal_output(capture, collector.total_chars, "fixture", ())["uri"])
+    assert [read_terminal_output(uri).decode() for uri in uris] == ["first" * 3000, "second" * 3000]
+
+
+def _python(script: str) -> str:
+    return f"{shlex.quote(Path(sys.executable).as_posix())} -c {shlex.quote(script)}"
 
 
 class TestTruncationSpill:
-    @pytest.mark.platforms("linux")
     def test_truncated_output_has_metadata_and_spill(self, small_cap):
         r = json.loads(terminal_tool(
-            "python3 -c \"print('marker_head'); [print(f'row_{i}', 'x'*80) for i in range(200)]; print('marker_tail')\"",
+            _python("print('marker_head'); [print(f'row_{i}', 'x'*80) for i in range(200)]; print('marker_tail')"),
             task_id="t-spill-1"))
         assert r["exit_code"] == 0
         assert "OUTPUT TRUNCATED" in r["output"]
         assert r["output_total_chars"] > 2000
-        p = Path(r["full_output_path"])
-        assert p.exists()
-        full = p.read_text()
+        full = read_terminal_output(r["output_artifact"]["uri"]).decode("utf-8")
         assert "marker_head" in full and "marker_tail" in full
         # The spill contains rows that were cut from the visible window.
         assert "row_100 " in full
@@ -58,16 +61,14 @@ class TestTruncationSpill:
     def test_small_output_has_no_metadata(self, small_cap):
         r = json.loads(terminal_tool("echo tiny", task_id="t-spill-2"))
         assert r["exit_code"] == 0
-        assert "full_output_path" not in r
+        assert "output_artifact" not in r
         assert "output_total_chars" not in r
 
-    @pytest.mark.platforms("linux")
     def test_spill_is_redacted(self, small_cap):
         r = json.loads(terminal_tool(
-            "python3 -c \"print('sk-proj-' + 'a1B2c3D4e5F6g7H8i9J0' * 3); [print('pad', 'y'*90) for i in range(200)]\"",
+            _python("print('sk-proj-' + 'a1B2c3D4e5F6g7H8i9J0' * 3); [print('pad', 'y'*90) for i in range(200)]"),
             task_id="t-spill-3"))
-        p = Path(r["full_output_path"])
-        full = p.read_text()
+        full = read_terminal_output(r["output_artifact"]["uri"]).decode("utf-8")
         assert "a1B2c3D4e5F6g7H8i9J0a1B2c3D4e5F6g7H8i9J0" not in full
 
     def test_old_spills_cleaned(self, small_cap, tmp_path):
@@ -77,16 +78,16 @@ class TestTruncationSpill:
         stale.write_text("old")
         os.utime(stale, (1, 1))
         json.loads(terminal_tool(
-            "python3 -c \"[print('z'*90) for i in range(200)]\"", task_id="t-spill-4"))
+            _python("[print('z'*90) for i in range(200)]"), task_id="t-spill-4"))
         assert not stale.exists()
 
-    @pytest.mark.platforms("linux")
     def test_failed_command_still_gets_spill(self, small_cap):
         r = json.loads(terminal_tool(
-            "python3 -c \"[print('e'*90) for i in range(200)]; import sys; sys.exit(3)\"",
+            _python("[print('e'*90) for i in range(200)]; import sys; sys.exit(3)"),
             task_id="t-spill-5"))
         assert r["exit_code"] == 3
-        assert Path(r["full_output_path"]).exists()
+        assert read_terminal_output(r["output_artifact"]["uri"])
+
 
 
 @pytest.mark.platforms("linux")
@@ -139,13 +140,8 @@ def test_remote_reader_gets_this_commands_masked_output_and_nothing_else(small_c
         set_interrupt(False)
         env.cleanup()
     assert r["exit_code"] == 0 and "last row" in r["output"]
-    copies = [p for p in remote_tmp.rglob("out-*") if p.is_file()]
-    if connection in ("lost", "stop", "disk full"):
-        assert "full_output_path" not in r and "unavailable" in r["truncation_note"]
-        assert copies == []  # no partial file either
-        return
-    copy = Path(r["full_output_path"])
-    assert copies == [copy]
-    text = copy.read_text()
-    assert text.count("row\n") == 3001 and secret not in text
-    assert str(copy) in r["truncation_note"]
+    # Retrieving a command uses its host artifact even if the remote machine has gone away.
+    assert "full_output_path" not in r
+    assert not list(remote_tmp.rglob("out-*"))
+    text = read_terminal_output(r["output_artifact"]["uri"]).decode()
+    assert text.count("row\n") == 3001 and secret not in text and "another command's output" not in text

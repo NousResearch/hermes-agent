@@ -395,7 +395,8 @@ def _spill(text, spill_name):
         fd = os.open(spill_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                      | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            f = os.fdopen(fd, "w", encoding="utf-8", errors="replace")
+            # Preserve the capture boundary on Windows. Translating CRLF here doubles the CR.
+            f = os.fdopen(fd, "w", encoding="utf-8", errors="replace", newline="")
         except Exception:
             os.close(fd)
             raise

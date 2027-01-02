@@ -3499,6 +3499,7 @@ export const zhOverrides = {
       updated: '更新时间',
       created: '创建时间',
       tokens: '词元数',
+      name: '名称',
       manual: '手动',
       preview: '预览',
       pr: 'PR',

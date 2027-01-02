@@ -12,7 +12,7 @@ import { getSession, type SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import {
   $portalAgentChatOrder,
-  $portalPinnedByActivity,
+  $portalPinnedSortKey,
   $portalProjectChatExpansion,
   agentSidebarKey,
   setAgentChatOrder,
@@ -133,7 +133,7 @@ afterEach(() => {
   $portalProjectSessions.set({})
   $portalNoProjectPreviewSessions.set({})
   setSidebarOrdering('updated')
-  $portalPinnedByActivity.set(false)
+  $portalPinnedSortKey.set('manual')
   $pinnedSessionIds.set([])
   deleteRuntimeSessionOwner('runtime')
   deleteRuntimeSessionOwner('fifth')
@@ -512,7 +512,7 @@ it.each(['runtime', 'row'])(
 it('keeps Pinned Updated order stable when a merged running row is cloned from Home preview', () => {
   const fourth = $sessions.get().find(row => row.id === 'fourth')!
   $pinnedSessionIds.set(['second', 'fourth'])
-  $portalPinnedByActivity.set(true)
+  $portalPinnedSortKey.set('updated')
   setPortalNoProjectPreviewSessions(owner, [{ ...fourth, is_running: true }])
 
   const { container } = mount()

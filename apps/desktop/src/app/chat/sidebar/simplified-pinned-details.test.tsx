@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import {
-  $portalPinnedByActivity,
   $portalPinnedSectionOpen,
-  $portalPinnedShowDetails
+  $portalPinnedShowDetails,
+  $portalPinnedSortKey
 } from '@/store/agent-sidebar-preferences'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
@@ -76,7 +76,7 @@ const rowDetails = () =>
 
 describe('Pinned section', () => {
   beforeEach(() => {
-    $portalPinnedByActivity.set(false)
+    $portalPinnedSortKey.set('manual')
     $portalPinnedSectionOpen.set(true)
     $portalPinnedShowDetails.set(true)
   })
@@ -165,5 +165,44 @@ describe('Pinned section', () => {
 
     await choose('Updated')
     expect(titles()).toEqual(['Laptop parent', 'Laptop branch', 'Server other', 'Server parent'])
+  })
+
+  it('offers Name ordering for pins and hands dragging back to Manual', async () => {
+    stubMenuDomApis()
+    const reorder = vi.fn()
+    renderPinned(reorder, [
+      { ...chat('zulu', 'laptop'), last_active: 100, title: 'Zulu' },
+      { ...chat('alpha', 'server'), last_active: 200, title: 'Alpha' }
+    ])
+    const titles = () =>
+      Array.from(window.document.querySelectorAll('[data-slot="session-title"]'), node => node.textContent)
+
+    expect(titles()).toEqual(['Zulu', 'Alpha'])
+    await choose('Name')
+    expect(titles()).toEqual(['Alpha', 'Zulu'])
+    fireEvent.keyDown(screen.getByText('Alpha'), { altKey: true, key: 'ArrowUp' })
+    expect(reorder).not.toHaveBeenCalled()
+
+    await choose('Manual')
+    expect(titles()).toEqual(['Zulu', 'Alpha'])
+    fireEvent.keyDown(screen.getByText('Alpha'), { altKey: true, key: 'ArrowUp' })
+    expect(reorder).toHaveBeenCalledOnce()
+  })
+
+  it('reads a stored legacy activity boolean as Updated and keeps Name', async () => {
+    const KEY = 'hermes.desktop.portalSidebar.pinnedByActivity.global.v1'
+    const freshSort = async () => (await import('@/store/agent-sidebar-preferences')).$portalPinnedSortKey.get()
+
+    localStorage.setItem(KEY, 'true')
+    vi.resetModules()
+    expect(await freshSort()).toBe('updated')
+
+    localStorage.setItem(KEY, 'false')
+    vi.resetModules()
+    expect(await freshSort()).toBe('manual')
+
+    localStorage.setItem(KEY, 'name')
+    vi.resetModules()
+    expect(await freshSort()).toBe('name')
   })
 })

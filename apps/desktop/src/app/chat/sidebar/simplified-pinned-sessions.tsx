@@ -16,15 +16,17 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Eye, EyeOff } from '@/lib/icons'
 import {
-  $portalPinnedByActivity,
   $portalPinnedSectionHeight,
   $portalPinnedSectionOpen,
-  $portalPinnedShowDetails
+  $portalPinnedShowDetails,
+  $portalPinnedSortKey,
+  type PinnedSortKey
 } from '@/store/agent-sidebar-preferences'
 import { recordIaAction } from '@/store/ia-metrics'
 
 import { FocusedSessionList } from './focused-session-list'
-import { byChatActivity, type TurnActivity } from './portal/agent-chat-order'
+import type { TurnActivity } from './portal/agent-chat-order'
+import { sortPinnedSessions } from './portal/pinned-sort'
 import { PortalSectionHeader } from './portal/portal-section-header'
 import { SectionResizeHandle } from './portal/section-resize'
 
@@ -56,7 +58,13 @@ function PinnedDetailsToggle({ hideLabel, showLabel }: DetailsToggleProps) {
   )
 }
 
-function PinnedOrderMenu({ updated }: { updated: boolean }) {
+const ORDER_ICONS: Record<PinnedSortKey, ComponentProps<typeof Codicon>['name']> = {
+  manual: 'list-ordered',
+  name: 'case-sensitive',
+  updated: 'clock'
+}
+
+function PinnedOrderMenu({ ordering }: { ordering: PinnedSortKey }) {
   const { t } = useI18n()
   const f = t.sidebar.filter
 
@@ -71,17 +79,18 @@ function PinnedOrderMenu({ updated }: { updated: boolean }) {
             type="button"
             variant="ghost"
           >
-            <Codicon aria-hidden name={updated ? 'clock' : 'list-ordered'} size="0.875rem" />
+            <Codicon aria-hidden name={ORDER_ICONS[ordering]} size="0.875rem" />
           </Button>
         </DropdownMenuTrigger>
       </Tip>
       <DropdownMenuContent align="end">
         <DropdownMenuRadioGroup
-          onValueChange={value => $portalPinnedByActivity.set(value === 'updated')}
-          value={updated ? 'updated' : 'manual'}
+          onValueChange={value => $portalPinnedSortKey.set(value as PinnedSortKey)}
+          value={ordering}
         >
           <DropdownMenuRadioItem value="manual">{f.manual}</DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="updated">{f.updated}</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="name">{f.name}</DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -95,13 +104,14 @@ interface PinnedSessionsProps extends ComponentProps<typeof FocusedSessionList> 
 /** Pinned is drawn only while it holds rows (HADESK-132); an empty one is the sidebar's own drop
  *  shelf (see PortalPinnedShelf). */
 export function SimplifiedPinnedSessions({ turnActivity, ...props }: PinnedSessionsProps) {
-  const { t } = useI18n()
-  const byActivity = useStore($portalPinnedByActivity)
+  const { locale, t } = useI18n()
+  const ordering = useStore($portalPinnedSortKey)
   // Explicit sidebar sorts supply already ranked rows, without a manual reorder callback.
-  const updated = Boolean(props.onReorder && byActivity)
+  const sortKey = props.onReorder ? ordering : 'manual'
+  const manual = sortKey === 'manual'
   const sessions = useMemo(
-    () => (updated ? [...props.sessions].sort(byChatActivity(turnActivity)) : props.sessions),
-    [props.sessions, turnActivity, updated]
+    () => (manual ? props.sessions : sortPinnedSessions(props.sessions, sortKey, { locale, turns: turnActivity })),
+    [locale, manual, props.sessions, sortKey, turnActivity]
   )
   const pinsOpen = useStore($portalPinnedSectionOpen)
   const height = useStore($portalPinnedSectionHeight)
@@ -130,7 +140,7 @@ export function SimplifiedPinnedSessions({ turnActivity, ...props }: PinnedSessi
         action={
           pinsOpen && (
             <>
-              {props.onReorder && sessions.length > 1 && <PinnedOrderMenu updated={updated} />}
+              {props.onReorder && sessions.length > 1 && <PinnedOrderMenu ordering={sortKey} />}
               <PinnedDetailsToggle hideLabel={t.sidebar.hidePinnedDetails} showLabel={t.sidebar.showPinnedDetails} />
             </>
           )
@@ -147,8 +157,8 @@ export function SimplifiedPinnedSessions({ turnActivity, ...props }: PinnedSessi
           <FocusedSessionList
             {...props}
             agentDetails={showDetails}
-            onReorder={updated ? undefined : props.onReorder}
-            preserveRootOrder={!updated}
+            onReorder={manual ? props.onReorder : undefined}
+            preserveRootOrder={manual}
             sessions={sessions}
             showAgent
           />

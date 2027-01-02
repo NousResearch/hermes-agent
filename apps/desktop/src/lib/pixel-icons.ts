@@ -207,6 +207,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   calendar: 'calendar',
   check: 'check',
   'check-all': 'check-double',
+  'case-sensitive': 'a-arrow-up', // Pinned Name ordering: alphabetical by title
   checklist: 'checkbox-on',
   'chevron-down': 'chevron-down',
   'chevron-left': 'chevron-left',

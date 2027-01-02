@@ -3080,6 +3080,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updated: string
       created: string
       tokens: string
+      name: string
       manual: string
       preview: string
       pr: string

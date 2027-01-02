@@ -4039,6 +4039,7 @@ export const deOverrides = {
       updated: 'Aktualisiert',
       created: 'Erstellt',
       tokens: 'Tokens',
+      name: 'Name',
       manual: 'Manuell',
       preview: 'Vorschau',
       pr: 'PR',

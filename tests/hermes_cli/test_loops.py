@@ -595,6 +595,29 @@ class TestDispatchLoopCommand:
         assert "stopped" in dispatch_loop_command(mgr, "stop")["output"].lower()
         assert "No active loop" in dispatch_loop_command(mgr, "stop")["output"]
 
+    def test_resume_preserves_a_delayed_first_wakeup(self, hermes_home):
+        from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+        mgr = LoopManager("delayed")
+        dispatch_loop_command(mgr, "1h check the build --later")
+        due = mgr.state.next_due_at
+        dispatch_loop_command(mgr, "resume")
+        assert LoopManager("delayed").state.next_due_at == due
+
+    def test_resume_during_last_tick_preserves_its_claim(self, hermes_home):
+        from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+        driver = LoopManager("running")
+        dispatch_loop_command(driver, "1h check the build --times 1")
+        assert driver.fire_tick() is not None
+        claim = driver.state.queued_turn
+
+        # A control command can arrive through another client while the driver is working.
+        dispatch_loop_command(LoopManager("running"), "resume")
+        assert LoopManager("running").owns_tick(claim)
+        assert driver.complete_tick("Still building")["status"] == "done"
+        assert LoopManager("running").state.status == "done"
+
     def test_route_stored(self, hermes_home):
         from hermes_cli.loops import LoopManager, dispatch_loop_command, load_loop
 

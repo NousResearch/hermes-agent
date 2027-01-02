@@ -557,6 +557,9 @@ class LoopManager:
         s = self._state
         if not s or s.status == "cleared":
             return None
+        if s.status == "active":
+            # A repeated resume must not move the next wakeup or invalidate a running tick's claim.
+            return s
         s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "active", None, False, ""
         # Re-arm relative to now so a long pause doesn't fire instantly N times.
         delay = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
@@ -757,7 +760,10 @@ def _pause_output(mgr: LoopManager) -> str:
 
 
 def _resume_output(mgr: LoopManager) -> str:
+    was_active = mgr.is_active()
     state = mgr.resume()
+    if was_active and state is not None:
+        return mgr.status_line()
     return "No loop to resume." if state is None else f"▶ Loop resumed ({state.cadence_label()}): {state.prompt}"
 
 

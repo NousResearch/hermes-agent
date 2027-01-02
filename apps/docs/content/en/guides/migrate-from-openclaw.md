@@ -256,6 +256,19 @@ Imported skills land in `~/.hermes/skills/openclaw-imports/`. Start a new sessio
 
 OpenClaw stores TTS settings in two places: `messages.tts.providers.*` and the top-level `talk` config. The migration checks both. If your voice ID was set via the OpenClaw UI (stored in a different path), you may need to set it manually: `hermes config set tts.elevenlabs.voice_id YOUR_VOICE_ID`.
 
+### OpenClaw process keeps restarting after `kill` (macOS)
+
+On macOS, OpenClaw is typically installed as a launchd LaunchAgent, so launchd restarts the process as soon as you kill it. Unload the agent instead; `-w` also keeps it from loading again at next login:
+
+```bash
+launchctl unload -w ~/Library/LaunchAgents/ai.openclaw.gateway.plist
+
+# Should print nothing
+pgrep -fl openclaw
+```
+
+Leave `~/.openclaw` in place until you have migrated and verified the result. Then run `hermes claw cleanup` to archive it.
+
 ## Upgrading from a version with `hermes claw` built in
 
 OpenClaw migration used to ship inside Hermes core as `hermes claw migrate` and the optional `openclaw-migration` skill. Both moved into the `agent-importers` plugin, with the same flags and the same secrets rule (keys come over only with `--migrate-secrets`). Running `hermes claw` without the plugin prints the install command, and a fresh `hermes setup` that finds `~/.openclaw` offers to install it. The guided migration skill comes with the plugin as `agent-importers:openclaw-migration`. The old `official/migration/openclaw-migration` optional skill is gone. Nothing changes for an OpenClaw setup you have already migrated.

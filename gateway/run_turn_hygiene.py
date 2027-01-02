@@ -11,9 +11,14 @@ import os
 import queue
 import threading
 import time
-from agent.compaction.persistence.locks import deferred_session, is_in_place_fenced
-from agent.i18n import t
+from types import SimpleNamespace
+from agent.codex_headers import is_official_codex_base_url
+from agent.codex_responses_adapter import native_responses_replay_items
+from agent.compaction.modes.native import apply_live_compaction_settings
 from agent.compaction.modes.prepared import hand_over, release_for_agent
+from agent.compaction.persistence.locks import deferred_session, is_in_place_fenced
+from agent.compaction.ui.display import breakdown_replay_route
+from agent.i18n import t
 from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import format_iteration_progress
 from bisect import bisect_left
@@ -36,7 +41,9 @@ from gateway.session_transcript import TranscriptReadError
 from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from hermes_constants import get_hermes_home_override
+from hermes_cli.route_identity import normalize_route_base_url
 from pathlib import Path
+from session_rules.checkpoints import has_compaction_checkpoint
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from utils import base_url_hostname
 
@@ -209,6 +216,24 @@ class GatewayTurnHygieneMixin:
         detached_holder: Optional[str] = None
 
     @dataclasses.dataclass
+    class _HygieneSettings:
+        """Resolved session-hygiene configuration for one inbound turn."""
+        model: str
+        threshold_pct: float
+        compression_enabled: bool
+        hard_msg_limit: int
+        timeout_seconds: float
+        total_ceiling_seconds: float
+        max_turn_hold_seconds: float
+        failure_cooldown_seconds: float
+        config_context_length: Optional[int]
+        provider: Optional[str]
+        base_url: Optional[str]
+        api_key: Optional[str]
+        data: Any
+        api_mode: Optional[str] = None
+
+    @dataclasses.dataclass
     class _HygienePlan:
         """Hygiene pre-check outcome for one turn."""
 
@@ -234,7 +259,7 @@ class GatewayTurnHygieneMixin:
             hs.provider = _model_cfg.get("provider") or None
             hs.base_url = _model_cfg.get("base_url") or None
 
-        # Only the enabled flag is shared with the agent's compression config (hygiene runs higher).
+        # Hygiene keeps its own higher threshold, independent of the agent's local trigger.
         _comp_cfg = data.get("compression", {})
         if not isinstance(_comp_cfg, dict):
             return
@@ -301,6 +326,9 @@ class GatewayTurnHygieneMixin:
                 hs.provider = _hyg_runtime.get("provider") or hs.provider
                 hs.base_url = _hyg_runtime.get("base_url") or hs.base_url
                 hs.api_key = _hyg_runtime.get("api_key") or hs.api_key
+                hs.api_mode = _hyg_runtime.get("api_mode")
+                if not hs.api_mode and hs.provider == "openai-codex" and is_official_codex_base_url(hs.base_url or ""):
+                    hs.api_mode = "codex_responses"
 
             if hs.config_context_length is not None:
                 try:
@@ -336,7 +364,40 @@ class GatewayTurnHygieneMixin:
             pass
         return hs
 
-    def _hygiene_local_tokens(self, hs, history, session_id) -> tuple[int, str]:
+    def _hygiene_replay_probe(self, hs, session_key):
+        """Apply this turn's config to a detached route, retaining only matching live verdicts."""
+        from gateway.run import _cached_agent_for_hygiene
+
+        probe = SimpleNamespace(
+            api_mode=getattr(hs, "api_mode", None), provider=hs.provider, model=hs.model, base_url=hs.base_url,
+            runtime_capabilities=None, capabilities={}, _native_compaction_rejected=False,
+        )
+        if not probe.api_mode and not probe.provider and is_official_codex_base_url(probe.base_url or ""):
+            probe.provider, probe.api_mode = "openai-codex", "codex_responses"
+        raw_data = getattr(hs, "data", None)
+        compression = raw_data.get("compression") if isinstance(raw_data, dict) else None
+        apply_live_compaction_settings(probe, compression if isinstance(compression, dict) else {})
+        live = _cached_agent_for_hygiene(self, session_key) if session_key is not None else None
+        if (live is not None
+                and all(getattr(live, key, None) == getattr(probe, key) for key in ("api_mode", "provider", "model"))
+                and normalize_route_base_url(getattr(live, "base_url", None)) == normalize_route_base_url(hs.base_url)):
+            for key in ("_native_compaction_rejected", "_codex_reasoning_replay_enabled",
+                        "runtime_capabilities", "capabilities", "request_overrides", "service_tier",
+                        "_fast_until", "_fast_mode_unavailable_models"):
+                value = getattr(live, key, None)
+                if value is not None:
+                    setattr(probe, key, value)
+        return probe
+
+    def _hygiene_estimate_messages(self, hs, history, session_key):
+        """A stored checkpoint only shortens the prompt if it survives wire conversion."""
+        if not any(isinstance(m, dict) and has_compaction_checkpoint(m.get("codex_reasoning_items")) for m in history):
+            return history
+        replay = breakdown_replay_route(self._hygiene_replay_probe(hs, session_key))
+        items = native_responses_replay_items(replay, history)
+        return items if items is not None and has_compaction_checkpoint(items) else history
+
+    def _hygiene_local_tokens(self, hs, history, session_id, session_key=None) -> tuple[int, str]:
         """``(tokens, source)`` without a provider reading at hand: the anchor persisted on the session row
         (real count + delta of what was appended since, survives gateway restarts), else the rough estimate
         (runs 30-50% high, which only fires hygiene early — safe). Do NOT compensate with a threshold multiplier."""
@@ -348,7 +409,8 @@ class GatewayTurnHygieneMixin:
             anchored = persisted_anchor_tokens(store, session_id, history, persistence=store)
             if anchored is not None:
                 return anchored, "anchored"
-            return estimate_messages_tokens_rough(history), "estimated"
+            messages = self._hygiene_estimate_messages(hs, history, session_key)
+            return estimate_messages_tokens_rough(messages), "estimated"
 
     async def _hmwa_hygiene_plan(self, hs, history, session_entry, session_key):
         """Decide whether hygiene compression fires this turn (token/message thresholds, DB-backed
@@ -371,7 +433,7 @@ class GatewayTurnHygieneMixin:
             _approx_tokens, _token_source = session_entry.last_prompt_tokens, "actual"
         else:  # a store read, then hashing or counting every message: off the loop
             _approx_tokens, _token_source = await asyncio.to_thread(
-                self._hygiene_local_tokens, hs, history, session_entry.session_id)
+                self._hygiene_local_tokens, hs, history, session_entry.session_id, session_key)
 
         # Hard safety valve: force compression at an extreme message count regardless of tokens,
         # breaking the disconnect → no token data → no compression spiral. 5000 clears 1M+ sessions.

@@ -1295,12 +1295,18 @@ describe('remote Bot Chat status', () => {
     it('says nothing of an approval pending since before a reload, and asks no gateway for it', async () => {
       const chat = await hiddenChat()
       try {
-        chat.lastStored('assistant')
+        // The gateway stores the tool call before running it, so that is what waits for approval.
+        chat.latest.mockResolvedValue({
+          messages: [{ content: 'text', role: 'assistant', row_id: 9, session_id: 'shared', tool_calls: [{}] }],
+          pagination: { order: 'latest' },
+          session_id: 'shared'
+        } as never)
         await chat.poll(4, 'waiting', { last_read_at: 1, unread: true })
         await chat.poll(4, 'waiting', { last_active: 9, last_read_at: 1, unread: true })
         expect(chat.state()).toBe('idle')
         expect(chat.asked()).toBe(0)
         // The answer lands: the count moves, the gateway is asked, and the reply is there.
+        chat.lastStored('assistant')
         await chat.poll(6, undefined, { last_active: 10, last_read_at: 1, unread: true })
         expect(chat.state()).toBe('unread')
       } finally {

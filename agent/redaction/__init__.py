@@ -3,7 +3,7 @@
 ``agent/redact.py`` stays the public entry point (``redact_sensitive_text`` and friends); its
 older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topics live here:
 
-- ``array_params``: masks ``token[]=v`` query parameters in the strict URL pass.
+- ``array_params``: masks ``token[]=v`` query parameters in the strict URL pass, and ``ticket=v`` in logs.
 - ``cdp_path``: masks the session token a Chrome DevTools URL carries in its path.
 - ``field_dumps``: masks ``field password = "…"`` style labelled dumps and YAML config fields.
 - ``file_reads``: finds the files a shell command's readers (``cat``, ``grep``, ...) print.

@@ -1,4 +1,4 @@
-"""Array-style query parameters (``token[]=v``) for the strict URL redaction pass.
+"""Query parameters the scalar URL pattern leaves alone: array-style ones (``token[]=v``) and, for logs, ``ticket``.
 
 ``agent.redact``'s scalar pattern stops at a literal bracket, so these keys get a pass of their own.
 Only empty brackets after ``?``, ``#`` or ``&`` (also HTML-escaped, ``&amp;``) count: ``;token[]=0``
@@ -12,6 +12,7 @@ _KEY_RE = re.compile(r"(?:&(?:[Aa][Mm][Pp]|#0*38|#[Xx]0*26);|[?#&])([A-Za-z0-9_.
 # The scalar pattern's value rule: an apostrophe followed by a token character belongs to the value,
 # any other one closes a quoted URL.
 _VALUE_RE = re.compile(r"[^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*+")
+_TICKET_RE = re.compile(rf"([?&]ticket=){_VALUE_RE.pattern}", re.IGNORECASE)
 
 
 def mask_array_params(text: str, is_sensitive: Callable[[str], bool]) -> str:
@@ -29,3 +30,12 @@ def mask_array_params(text: str, is_sensitive: Callable[[str], bool]) -> str:
             end = value.end()
         pos = end
     return "".join(parts) + text[pos:]
+
+
+def mask_ticket_param(text: str) -> str:
+    """Mask ``?ticket=v``, for log text only.
+
+    The Lark SDK logs the WebSocket URL it connected to, with the connection ticket in it. Elsewhere the same
+    name is mostly a help-desk number (``/view?ticket=4711``) that a summary has to keep.
+    """
+    return _TICKET_RE.sub(r"\1***", text)

@@ -82,3 +82,14 @@ def test_closing_quote_before_punctuation_survives_the_mask(before, after):
     secret = "abcdef" + "123456"
     out = redact_sensitive_text(before.format(s=secret), force=True, redact_url_credentials=True)
     assert out == after
+
+
+def test_websocket_connection_ticket_is_masked_in_logs_only():
+    # The Lark SDK logs its connect URL; the ticket in it opens the same event stream.
+    key, ticket = "0a1b2c3d" * 4, "11112222-aaaa-bbbb-cccc-333344445555"
+    url = f"wss://ws.example.com/ws/v2?aid=1&access_key={key}&service_id=3&ticket={ticket}"
+    line = _format(f"connected to {url} [conn_id=7]")
+    assert line == "connected to wss://ws.example.com/ws/v2?aid=1&access_key=***&service_id=3&ticket=*** [conn_id=7]"
+    # A help-desk link keeps its number where the text is read again (context compression).
+    link = "https://help.example.com/view?ticket=4711"
+    assert redact_sensitive_text(link, force=True, redact_url_credentials=True) == link

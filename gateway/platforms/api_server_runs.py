@@ -956,6 +956,21 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     session_history_delivery = not previous_response_id and not conversation_history
     if not conversation_history and selected_session_id and not previous_response_id:
         conversation_history = await self._conversation_history_for_session(str(selected_session_id))
+    # Opt-in pre-flight prompt-size guard before registration, idempotency reservation, and dispatch.
+    from gateway.prompt_size_guard import guard_inbound_request, rejection_context
+    from gateway.platforms.api_server import _prompt_size_rejection_response
+    _size_ctx = rejection_context(
+        self._request_audit_context(request),
+        request_id=run_id, model=body.get("model", self._model_name),
+        profile=_api_server._api_request_profile.get())
+    _size_check = await asyncio.to_thread(
+        lambda: guard_inbound_request(
+            {"system": instructions,
+             "messages": [*(conversation_history or []), {"role": "user", "content": user_message}]},
+            route="runs", context=_size_ctx))
+    if _size_check is not None and not _size_check["allowed"]:
+        self._run_owners.pop(run_id, None)
+        return _prompt_size_rejection_response(_size_check, route="runs", request_id=run_id)
     q = self._run_streams[run_id] = _RunStream()
     created_at = self._run_streams_created[run_id] = time.time()
     self._run_approval_sessions[run_id] = run_id  # approval session key (see _RunLaunch)

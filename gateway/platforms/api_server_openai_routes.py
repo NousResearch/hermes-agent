@@ -1070,6 +1070,21 @@ class OpenAICompatRoutesMixin:
         # above still applies; it grants no internal ingress or control authority.
         if provided_session_id and body.get("hermes_notification_category") == "diagnostic":
             run_kwargs["notification_category"] = "diagnostic"
+        # Opt-in pre-flight prompt-size guard (gateway.max_prompt_tokens; 0 disables).
+        from gateway.prompt_size_guard import guard_inbound_request, rejection_context
+        from gateway.platforms.api_server import _prompt_size_rejection_response
+        _size_ctx = rejection_context(
+            self._request_audit_context(request),
+            request_id=completion_id, model=model_name,
+            profile=_api_request_profile.get())
+        _size_check = await asyncio.to_thread(
+            lambda: guard_inbound_request(
+                {"system": system_prompt,
+                 "messages": [*history, {"role": "user", "content": user_message}]},
+                route="chat_completions", context=_size_ctx))
+        if _size_check is not None and not _size_check["allowed"]:
+            return _prompt_size_rejection_response(
+                _size_check, route="chat_completions", request_id=completion_id)
         model_name, selection = self._planned_response_model(
             model_name, route, agent_overrides,
             session_id=session_id, gateway_session_key=gateway_session_key)

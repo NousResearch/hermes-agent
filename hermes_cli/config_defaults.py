@@ -2009,6 +2009,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "gateway": {  # Gateway settings (messaging platforms: Telegram, Discord, Slack, ...).
+        # Opt-in pre-flight prompt-size guard for the OpenAI-compatible API request pipeline
+        # (/v1/chat/completions, /v1/responses, /v1/runs). 0 disables the guard (default).
+        # Set to a positive integer to reject inbound prompts exceeding that token count with
+        # HTTP 413 code=prompt_too_large before provider dispatch.
+        "max_prompt_tokens": 0,
         "unmanaged_idle_exit_seconds": 600,  # client-auto-started gateway only; 0 disables
         "api_port": 0,  # native clients' private loopback listener; 0 = ephemeral, pin it for an OS sandbox
         # Seconds a SIGTERM-interrupted agent unwinds before teardown (short: service stop budgets).

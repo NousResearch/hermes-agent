@@ -711,6 +711,30 @@ def _invalid_request(message: str) -> web.Response:
     return web.json_response({"error": {"message": message, "type": "invalid_request_error"}}, status=400)
 
 
+def _prompt_size_rejection_response(
+    check: dict[str, Any],
+    *,
+    route: str = "",
+    request_id: Optional[str] = None,
+) -> web.Response:
+    """Return HTTP 413 with ``code=prompt_too_large`` for a failed prompt-size guard check."""
+    message = (
+        f"Prompt too large: {check['prompt_tokens']:,} {check['source']} tokens "
+        f"exceed the limit of {check['limit']:,}. Chunk the prompt and retry."
+    )
+    body = _openai_error(message, code="prompt_too_large")
+    body["error"].update({
+        "prompt_tokens": check["prompt_tokens"],
+        "limit": check["limit"],
+        "excess_tokens": max(0, check["prompt_tokens"] - check["limit"]),
+        "token_source": check["source"],
+        "hint": "chunk the prompt and retry",
+    })
+    if request_id:
+        body["error"]["request_id"] = request_id
+    return web.json_response(body, status=413)
+
+
 _api_agent_request_reservation: ContextVar[Optional[dict[str, bool]]] = ContextVar(
     "api_agent_request_reservation", default=None)
 
@@ -1222,6 +1246,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     def _api_server_status_payload(self, *, heartbeat_at: Optional[float] = None) -> dict[str, Any]:
         self._reset_metrics_if_needed()
         heartbeat = self._metrics_last_heartbeat_at if heartbeat_at is None else heartbeat_at
+        from gateway.prompt_size_guard import rejection_metric_snapshot
         return {
             "host": self._host,
             "port": self._port,
@@ -1236,6 +1261,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 "tokens": self._metrics_tokens_today,
                 "latency_p95_ms": self._latency_p95_ms(self._metrics_latency_ms),
             },
+            # Process-lifetime counter rows (caller, model, count); not reset by daily metrics_today.
+            "prompt_rejections": rejection_metric_snapshot(),
         }
 
     def _publish_runtime_status(self) -> None:

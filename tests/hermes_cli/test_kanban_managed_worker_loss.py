@@ -306,3 +306,117 @@ def test_a_loss_recorded_against_a_superseded_run_is_dropped(board):
     board.conn.commit()
     record_worker_loss(policy, "managed_worker_failed", pid=1234, bound=False)
     assert count() == 1
+
+
+# --- D2: a hostname change on ONE machine is not a remote host -----------------------------
+# ``claim_lock`` is ``<hostname>:<pid>``, so switching networks on macOS (DHCP reconfig) makes a
+# genuinely local claim look remote. The reclaim then skipped termination, released the claim under
+# a LIVE worker, and the next dispatch tick spawned a duplicate beside it (#73277). The spawn
+# fingerprint carries no hostname and its instantiating epoch is per-machine-per-boot, so a match
+# is the identity proof the prefix used to provide.
+
+FOREIGN_LOCK_PID = "another-host:4891"
+
+
+def _live_fingerprint() -> str:
+    """The epoch-carrying fingerprint of THIS process — what ``_set_worker_pid`` would have written."""
+    import os
+    fp = kbd._process_fingerprint(os.getpid())
+    assert fp and "|" in fp, "the fingerprint must carry the instantiation epoch"
+    return fp
+
+
+def _recording_kill():
+    calls = []
+
+    def kill(pid, sig):
+        calls.append((pid, sig))
+
+    return calls, kill
+
+
+def test_a_fingerprint_matched_worker_is_killed_under_a_stale_hostname(monkeypatch):
+    import os
+    monkeypatch.setattr(kbd, "_poll_worker_exit", lambda *a, **k: True)  # SIGTERM lands, the worker exits
+    calls, kill = _recording_kill()
+
+    info = kbd._terminate_reclaimed_worker(
+        os.getpid(), FOREIGN_LOCK_PID, started_at=_live_fingerprint(), signal_fn=kill)
+
+    assert calls == [(os.getpid(), kbd.signal.SIGTERM)], (
+        "the fingerprint proves this is our worker; the stale hostname must not block the kill")
+    assert info["hostname_changed"] is True
+    assert info["host_local"] is True
+    assert info["termination_attempted"] is True
+    assert info["terminated"] is True
+
+
+def test_a_foreign_worker_is_still_left_alone_after_the_relaxation():
+    """A row from ANOTHER host can never match this machine's instantiating epoch."""
+    calls, kill = _recording_kill()
+
+    info = kbd._terminate_reclaimed_worker(
+        _absent_pid(), FOREIGN_LOCK_PID, started_at=FINGERPRINT, signal_fn=kill)
+
+    assert calls == []
+    assert info["host_local"] is False
+    assert "hostname_changed" not in info
+
+
+def test_an_unverified_spawn_is_not_promoted_by_a_stale_hostname():
+    """UNVERIFIED means the spawn was never identified: a stale hostname adds no evidence."""
+    import os
+    calls, kill = _recording_kill()
+
+    info = kbd._terminate_reclaimed_worker(
+        os.getpid(), FOREIGN_LOCK_PID, started_at=kbd.UNVERIFIED_WORKER_FINGERPRINT, signal_fn=kill)
+
+    assert calls == []
+    assert info["host_local"] is False
+
+
+def test_a_legacy_integer_fingerprint_is_not_promoted_by_a_stale_hostname():
+    """A pre-epoch fingerprint compares start times only — no machine identity, so no kill."""
+    import os
+    calls, kill = _recording_kill()
+
+    info = kbd._terminate_reclaimed_worker(
+        os.getpid(), FOREIGN_LOCK_PID, started_at=1234567, signal_fn=kill)
+
+    assert calls == []
+    assert info["host_local"] is False
+
+
+def test_a_stale_hostname_with_no_fingerprint_is_not_promoted():
+    import os
+    calls, kill = _recording_kill()
+
+    info = kbd._terminate_reclaimed_worker(os.getpid(), FOREIGN_LOCK_PID, signal_fn=kill)
+
+    assert calls == []
+    assert info["host_local"] is False
+
+
+def test_reclaim_task_does_not_orphan_a_live_worker_after_a_hostname_change(board, monkeypatch):
+    """The operator path: the claim is released ONLY because the worker was actually killed."""
+    import os
+    monkeypatch.setattr(kbd, "_poll_worker_exit", lambda *a, **k: True)
+    tid = "t_hostname"
+    run_id = board.running(tid, worker_pid=os.getpid())
+    board.conn.execute(
+        "UPDATE tasks SET claim_lock = ?, worker_started_at = ? WHERE id = ?",
+        (FOREIGN_LOCK_PID, _live_fingerprint(), tid))
+    board.conn.execute(
+        "UPDATE task_runs SET claim_lock = ? WHERE id = ?", (FOREIGN_LOCK_PID, run_id))
+    board.conn.commit()
+    calls, kill = _recording_kill()
+
+    assert kb.reclaim_task(board.conn, tid, reason="hostname changed", signal_fn=kill) is True
+
+    assert calls == [(os.getpid(), kbd.signal.SIGTERM)], (
+        "reclaim released the claim, so the worker it belonged to must be gone (#73277)")
+    payload = json.loads(board.conn.execute(
+        "SELECT payload FROM task_events WHERE task_id=? AND kind='reclaimed'", (tid,)).fetchone()[0])
+    assert payload["hostname_changed"] is True
+    assert payload["terminated"] is True
+    assert board.state(tid)["worker_pid"] is None

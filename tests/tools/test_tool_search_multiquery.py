@@ -98,6 +98,89 @@ class TestStemming:
         assert search_catalog(catalog, "post gmail message", limit=5) == []
 
 
+    def test_tokenize_falls_back_to_unstemmed_token_without_stemmer(self, monkeypatch):
+        """Regression for #147946: tool search is a progressive-disclosure
+        path, so it must degrade, never fail, when the stemmer is
+        unavailable -- _tokenize returns the token unchanged."""
+        import tools.tool_search_catalog as catalog_module
+        from tools.tool_search_catalog import _stem, _tokenize
+
+        monkeypatch.setattr(catalog_module, "snowballstemmer", None)
+        _stem.cache_clear()
+        try:
+            assert _tokenize("running") == ["running"]
+            assert _stem("running") == "running"
+        finally:
+            _stem.cache_clear()
+
+    def test_search_still_finds_tool_without_stemmer(self, issue_defs, monkeypatch):
+        """Without a stemmer, exact-token search still works; only the
+        morphological recall (e.g. 'issues' -> 'issue') is lost."""
+        import tools.tool_search_catalog as catalog_module
+        from tools.deferral import build_catalog, search_catalog
+        from tools.tool_search_catalog import _stem
+
+        monkeypatch.setattr(catalog_module, "snowballstemmer", None)
+        _stem.cache_clear()
+        try:
+            catalog = build_catalog(issue_defs)
+            names = [h.name for h in search_catalog(catalog, "create issue", limit=5)]
+            assert "mq_linear_create_issue" in names
+        finally:
+            _stem.cache_clear()
+
+    @pytest.mark.parametrize("setup", ["missing", "throwing"])
+    def test_import_and_search_without_working_stemmer_fresh_interpreter(self, setup):
+        """#147946 in a fresh interpreter: the dependency is hidden (or its
+        constructor throws) *before* import, so this covers the import-time
+        _ACTIONS build through _tokenize, not just post-import patching.
+        Exact-token search must still find the tool."""
+        import subprocess
+        import sys
+        import textwrap
+        from pathlib import Path
+
+        script = textwrap.dedent(
+            """
+            import sys
+
+            if sys.argv[1] == "missing":
+                sys.modules["snowballstemmer"] = None
+            else:
+                class _ThrowingStemmerModule:
+                    def stemmer(self, language):
+                        raise RuntimeError("stemmer unavailable")
+
+                sys.modules["snowballstemmer"] = _ThrowingStemmerModule()
+
+            from tools.deferral import build_catalog, search_catalog
+            from tools.tool_search_catalog import _tokenize
+
+            assert _tokenize("running") == ["running"], _tokenize("running")
+            tool_defs = [{
+                "type": "function",
+                "function": {
+                    "name": "mq_linear_create_issue",
+                    "description": "Create a new issue in a team.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"title": {"type": "string"}},
+                        "required": ["title"],
+                    },
+                },
+            }]
+            names = [h.name for h in search_catalog(
+                build_catalog(tool_defs), "create issue", limit=5)]
+            assert "mq_linear_create_issue" in names, names
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, setup],
+            cwd=Path(__file__).resolve().parents[2],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+
     def test_parallel_tokenize_search_and_dispatch_are_deterministic(self, issue_defs):
         from tools.deferral import (
             ToolSearchConfig,

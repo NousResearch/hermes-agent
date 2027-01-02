@@ -987,7 +987,9 @@ class AuthorityConnection:
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, inventory_may_follow: bool):
         if live.source is None:  # a history mount runs nothing
-            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            from gateway.session_history_mount import history_child_route
+            route = await to_thread(history_child_route, self.authority, ref.session_id)
+            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL, **route}
         if live.source.platform != Platform.LOCAL:
             # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
             # this reply is the only place a viewer reads the model and effort its next turn runs. Its

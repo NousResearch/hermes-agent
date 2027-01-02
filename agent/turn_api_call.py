@@ -81,6 +81,9 @@ def _observe_sent_request(agent: Any, api_kwargs: Any, *, untouched: bool) -> No
     from agent.prompt_cache_lifecycle.miss import observe_request as observe_cache_miss_request
 
     observe_cache_miss_request(agent, api_kwargs, untouched=untouched)
+    if isinstance(getattr(agent, "_subagent_id", None), str):
+        from agent.subagents.sessions import record_child_route
+        record_child_route(agent, api_kwargs)
 
 
 def perform_api_call(

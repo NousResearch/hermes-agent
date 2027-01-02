@@ -930,9 +930,13 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     try:
         _start_codex_thread(agent, messages)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+        wire_effort = _codex_turn_effort(agent, wire_model)
+        if isinstance(getattr(agent, "_subagent_id", None), str):
+            from agent.subagents.sessions import record_child_route
+            record_child_route(agent, {"model": wire_model, "reasoning_effort": wire_effort})
         turn = agent._codex_session.run_turn(
             user_input=user_message,
-            model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
+            model=wire_model, reasoning_effort=wire_effort,
             service_tier=_codex_turn_service_tier(agent))
     except Exception as exc:
         logger.exception("codex app-server turn failed")

@@ -95,3 +95,22 @@ def require_history_access(authority, actor, sid, capability):
         raise AuthorityRefusal('not_found')
     if capability != 'session:read':
         raise read_only()
+
+
+def history_child_route(authority, sid, row=None):
+    """Read dispatch provenance through an already-authorized history mount.
+
+    A child can rotate on compression while the watch window stays open on its
+    original id. Follow that session's current segment, not its parent's route.
+    """
+    from agent.subagents.sessions import stored_child_route
+    from gateway.session_persistence import authority_persistence
+
+    store = authority_persistence(authority)
+    row = row if row is not None else store.sessions.get(sid)
+    if row.source != 'subagent' and not row.model_config.get('_delegate_from'):
+        return {}
+    tip = store.lineage.current_segments([sid]).get(sid)
+    if tip and tip != sid:
+        row = store.sessions.get(tip)
+    return {'subagent_route': stored_child_route(row)}

@@ -16,7 +16,7 @@ import {
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $botChatScopes, knownOwnerForSession, type SessionTileWorkspaceScope } from '@/store/session-states'
-import { isAuxiliaryWindow } from '@/store/windows'
+import { isAuxiliaryWindow, isWatchWindow } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
@@ -28,6 +28,7 @@ import {
 
 import { ProfileTag } from './profile-tag'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
+import { SubagentRouteHeader } from './subagent-route-header'
 
 export interface ChatHeaderProps {
   activeSessionId: null | string
@@ -103,7 +104,12 @@ function selectedSessionIsPinned(
   return Boolean(selectedSessionId && pinnedSessionIds.includes(selectedSessionId))
 }
 
-export function ChatHeader({
+export function ChatHeader(props: ChatHeaderProps) {
+  // Child watch windows have the child's route in place of the chat actions.
+  return isWatchWindow() ? <SubagentRouteHeader /> : <ChatActionsHeader {...props} />
+}
+
+function ChatActionsHeader({
   activeSessionId,
   isRoutedSessionView,
   onDeleteSelectedSession,
@@ -142,7 +148,7 @@ export function ChatHeader({
   // state after auto-compression rotates the id.
   const selectedIsPinned = selectedSessionIsPinned(activeStoredSession, pinnedSessionIds, selectedSessionId)
 
-  // Secondary windows (new-session scratch, subagent watch, cmd-click pop-out)
+  // Other secondary windows (new-session scratch, cmd-click pop-out)
   // are compact side panels — they drop the session-actions header + border
   // entirely. A brand-new draft has nothing to pin/delete/rename either.
   if (isAuxiliaryWindow() || (!selectedSessionId && !activeSessionId && !isRoutedSessionView)) {

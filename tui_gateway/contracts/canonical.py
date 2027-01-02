@@ -203,12 +203,22 @@ class CanonicalSessionInfoParams(Params):
     session_id: str
 
 
+class SubagentRuntimeRoute(Result):
+    """Last observed dispatch of a stored delegated child; absent stamps never imply the parent’s settings."""
+
+    model: str | None = None
+    provider: str | None = None
+    effort: str | None = None
+    finished: bool = False
+
+
 class SessionInventoryFields(Result):
     """Main's banner / status-bar inventory (``gateway/session_local_inventory.py::session_inventory``):
     the shapes ``tui_gateway/server.py::_session_info`` sent, computed for the session's frozen policy.
     ``enabled_toolsets`` / ``tool_availability`` / ``context_length`` feed the classic CLI banner."""
 
     provider: str | None = None
+    subagent_route: SubagentRuntimeRoute | None = None
     tools: dict[str, list[str]] | None = None
     skills: dict[str, list[str]] | None = None
     mcp_servers: list[McpServerStatus] | None = None

@@ -2281,6 +2281,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
   gatewayGroupOpen: GatewayGroupOpenCopy
   agents: {
+    routeModel: string
+    routeProvider: string
+    routeEffort: string
+    routeUnknown: string
+    routeDefault: string
+    routeUnsupported: string
     extendedTranscript: string
     transcriptTruncated: string
     transcriptUnavailable: string

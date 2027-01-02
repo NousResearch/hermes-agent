@@ -345,6 +345,71 @@ def test_growth_requires_an_admissible_materialized_preset(hermes_home, tmp_path
     assert growth.maybe_grow_window(model_id, **{**args, "current_window": next_window}) is None
 
 
+def test_growth_refuses_a_rung_that_only_fits_by_spilling(hermes_home, tmp_path, monkeypatch):
+    """#106895: growth must not manufacture the silent CPU offload.
+
+    A rung that fits only because host RAM covers the VRAM overflow
+    materializes with an override-tensor spill — measured 31 -> 7 tok/s on a
+    24 GB card, and the deepest rungs fall to single-digit tokens/s. Granting
+    it re-grants the slow path on every later boot of the model. The session
+    compresses instead; an explicit window override still grants any window.
+    On unified memory there is no spill cliff, so the same rung grows."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from hermes_cli.local_runtime import bootstrap, catalog, growth, hardware, presets
+    from hermes_cli.local_runtime.context_policy import FLOOR, RUNTIME_OVERHEAD_BYTES, ub_logits_bytes
+    from hermes_cli.local_runtime.estimator import HardwareBudget, ctx_bytes
+
+    entry = next(e for e in catalog.CATALOG if e.mtp and e.mmproj)
+    model_id = entry.variants[-1].model_id
+    mdir = tmp_path / "models"
+    _stage_fake_gguf(mdir, model_id)
+    profile = replace(entry.profile(entry.variants[-1]), kv_scale=1.0)
+    monkeypatch.setattr(bootstrap, "staged_models", lambda: list(mdir.glob("*.gguf")))
+    monkeypatch.setattr(bootstrap, "get_supervisor", lambda: SimpleNamespace(is_idle=lambda m: True))
+    monkeypatch.setattr(growth, "is_managed_endpoint", lambda url: True)
+    from hermes_cli.local_runtime import gguf, estimator
+    monkeypatch.setattr(gguf, "read_gguf_header", lambda p: _header_stub())
+    monkeypatch.setattr(estimator, "profile_from_gguf", lambda h: profile)
+    monkeypatch.setattr(presets, "read_gguf_header", lambda p: _header_stub())
+    monkeypatch.setattr(presets, "profile_from_gguf", lambda h: profile)
+    asset = bootstrap.assets_dir() / entry.mmproj.local_name
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.touch()
+    overhead = RUNTIME_OVERHEAD_BYTES + entry.mmproj.size_bytes + ub_logits_bytes(profile.n_vocab, mtp_capable=True)
+    priced = replace(profile, kv_scale=1.2)
+    next_window = FLOOR * 3 // 2
+    floor_need = profile.weights_bytes + ctx_bytes(priced, FLOOR) + overhead
+    next_need = profile.weights_bytes + ctx_bytes(priced, next_window) + overhead
+    assert floor_need < next_need
+    # The floor is VRAM-resident; the next rung overflows VRAM and is covered only by the
+    # host-RAM term — a discrete card, where that overflow is exactly the silent offload.
+    budget = HardwareBudget(floor_need, floor_need, 64 << 30, uma=False)
+    monkeypatch.setattr(hardware, "probe_budget", lambda **kw: budget)
+    from hermes_cli.local_runtime.binaries import runtimes_root
+    preset_path = runtimes_root() / "presets.ini"
+    calls = []
+
+    def refresh():
+        calls.append(True)
+        presets.generate_presets(mdir, budget, preset_path)
+        return True
+
+    monkeypatch.setattr(bootstrap, "refresh_local_runtime", refresh)
+    args = dict(base_url="http://127.0.0.1:1/v1", session_tokens=FLOOR, current_window=FLOOR)
+    assert growth.maybe_grow_window(model_id, **args) is None
+    assert not calls, "a spill rung must not bounce the server into the slow path"
+    assert not growth.load_window_overrides()
+
+    # Same numbers on unified memory: no spill cliff, the rung grows as before.
+    calls.clear()
+    monkeypatch.setattr(hardware, "probe_budget",
+                        lambda **kw: replace(budget, uma=True, total_device_bytes=floor_need))
+    assert growth.maybe_grow_window(model_id, **args) == next_window
+    assert calls and growth.load_window_overrides()[model_id] == next_window
+
+
 def test_sampling_ladder_file_beats_catalog_beats_nothing(hermes_home, tmp_path, monkeypatch):
     """The sampling deference ladder: the GGUF's own general.sampling.*
     wins per key, catalog fills only what the file left silent, and a

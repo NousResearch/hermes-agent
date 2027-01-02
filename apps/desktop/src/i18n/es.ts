@@ -5380,6 +5380,12 @@ export const esOverrides = {
     unsavedChanges: 'Cambios no guardados',
     saveFailed: message => `No se pudo guardar: ${message}`,
     saveScopeChanged: 'Vuelve a la conexión y al perfil originales para guardar este borrador.',
+    savedOwnerNotKept: file =>
+      `${file} se guardó, pero no se pudo conservar su propietario. El propietario anterior puede haber perdido el acceso.`,
+    savedGroupNotKept: file =>
+      `${file} se guardó, pero no se pudo conservar su grupo. Los miembros de ese grupo pueden haber perdido el acceso.`,
+    savedOwnerGroupNotKept: file =>
+      `${file} se guardó, pero no se pudieron conservar su propietario ni su grupo. Quienes podían leerlo pueden haber perdido el acceso.`,
     diskChangedTitle: 'Archivo cambiado en el disco',
     diskChangedBody:
       'Este archivo cambió desde que lo abriste. ¿Quieres sobrescribirlo con tu versión o descartar tus cambios y recargar?',

@@ -23,7 +23,7 @@ import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
-import { translateNow, useI18n } from '@/i18n'
+import { translateNow, type Translations, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
@@ -56,6 +56,7 @@ import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
 import { openFileHistory } from '@/store/file-history'
+import { notify } from '@/store/notifications'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -862,7 +863,7 @@ async function runCoordinatedFileSave(options: {
   saveTarget: PreviewTarget
   sessionId?: string
   source?: TextFileSource
-}): Promise<{ disk: DiskText; kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
+}): Promise<{ disk: DiskText; kind: 'conflict' } | { kind: 'saved'; notKept: string[]; writtenDraft: string }> {
   const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId, source } =
     options
   const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
@@ -923,11 +924,23 @@ async function runCoordinatedFileSave(options: {
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source, saveTarget.agentFile)
+    const write = writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source, saveTarget.agentFile)
+    const { notKept = [] } = await write
     requirePathUnchanged()
 
-    return { kind: 'saved', writtenDraft }
+    return { kind: 'saved', notKept, writtenDraft }
   })
+}
+
+/** Says which of the old file's owner and group a save could not give the new one. */
+function warnNotKept(notKept: string[], filePath: string, copy: Translations['preview']) {
+  const lostOwner = notKept.includes('owner') && copy.savedOwnerNotKept
+  const lostGroup = notKept.includes('group') && copy.savedGroupNotKept
+  const say = lostOwner && lostGroup ? copy.savedOwnerGroupNotKept : lostOwner || lostGroup
+
+  if (say) {
+    notify({ kind: 'warning', message: say(filePath) })
+  }
 }
 
 function useInPlaceRenameReset(
@@ -1455,6 +1468,11 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         sessionId,
         source: state.source
       })
+
+      // The save landed; said even when the editor was closed meanwhile, since readers may have lost access.
+      if (outcome.kind === 'saved') {
+        warnNotKept(outcome.notKept, savePath, t.preview)
+      }
 
       if (closedMeanwhile()) {
         notifyWorkspaceChanged()

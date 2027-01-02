@@ -119,9 +119,9 @@ def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
         def resolve_write_target(self, path):
             return path
 
-        def write_text(self, path, content, *, max_bytes):
+        def save_text(self, path, content, *, max_bytes):
             calls.append(("write", path, content, max_bytes))
-            return path, len(content.encode("utf-8"))
+            return path, len(content.encode("utf-8")), ()
 
         def inspect_file(self, path):
             calls.append(("inspect", path))
@@ -1137,9 +1137,9 @@ class _NotOnTheSshMachine:
     def resolve_write_target(self, path):
         return path
 
-    def write_text(self, path, content, *, max_bytes):
+    def save_text(self, path, content, *, max_bytes):
         self.written.append((path, content))
-        return path, len(content.encode("utf-8"))
+        return path, len(content.encode("utf-8")), ()
 
     def read_bytes(self, path, *, max_bytes, read_limit=None):
         self.asked.append(path)

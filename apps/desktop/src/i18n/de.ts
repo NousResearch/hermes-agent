@@ -5397,6 +5397,12 @@ export const deOverrides = {
     saveFailed: message => `Speichern fehlgeschlagen: ${message}`,
     saveScopeChanged:
       'Wechsle zur ursprünglichen Verbindung und zum ursprünglichen Profil zurück, um diesen Entwurf zu speichern.',
+    savedOwnerNotKept: file =>
+      `${file} wurde gespeichert, aber der Besitzer blieb nicht erhalten. Der bisherige Besitzer hat möglicherweise keinen Zugriff mehr.`,
+    savedGroupNotKept: file =>
+      `${file} wurde gespeichert, aber die Gruppe blieb nicht erhalten. Mitglieder dieser Gruppe haben möglicherweise keinen Zugriff mehr.`,
+    savedOwnerGroupNotKept: file =>
+      `${file} wurde gespeichert, aber Besitzer und Gruppe blieben nicht erhalten. Wer die Datei lesen konnte, hat möglicherweise keinen Zugriff mehr.`,
     diskChangedTitle: 'Datei auf der Festplatte geändert',
     diskChangedBody:
       'Diese Datei wurde geändert, seit Sie sie geöffnet haben. Mit Ihrer Version überschreiben oder Ihre Änderungen verwerfen und neu laden?',

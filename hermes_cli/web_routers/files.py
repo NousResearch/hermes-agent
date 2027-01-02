@@ -1453,15 +1453,13 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
             _raise_fs_backend_error(exc)
         _guard_remote_target_path(backend, payload.path, destination)
         try:
-            _, byte_size = await asyncio.to_thread(
-                backend.write_text,
-                destination,
-                text,
-                max_bytes=_FS_TEXT_WRITE_MAX_BYTES,
+            _, byte_size, not_kept = await asyncio.to_thread(
+                backend.save_text, destination, text, max_bytes=_FS_TEXT_WRITE_MAX_BYTES,
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
-        return {"ok": True, "path": target, "byteSize": byte_size}
+        # notKept: only when the old owner or group was lost; the editor then says who may no longer read the file.
+        return {"ok": True, "path": target, "byteSize": byte_size, **({"notKept": not_kept} if not_kept else {})}
 
     target = await _fs_download_path(
         payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
@@ -1500,8 +1498,8 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     with _io_errors("File is not writable", "Could not write file"):
         # A Desktop that does not send "exact" dropped the file's CRs: end lines as text mode does on this host.
         data = (text if payload.exact else text.replace("\n", os.linesep)).encode("utf-8")
-        save_in_place(target, data)
-    return {"ok": True, "path": str(target), "byteSize": len(data)}
+        not_kept = save_in_place(target, data)
+    return {"ok": True, "path": str(target), "byteSize": len(data), **({"notKept": not_kept} if not_kept else {})}
 
 
 def _configured_terminal_backend(profile: Optional[str] = None) -> str:

@@ -321,6 +321,12 @@ printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$real" | base64 | tr -d '\\r
         return resolved
 
     def write_text(self, path: str, content: str, *, max_bytes: int) -> tuple[str, int]:
+        """``save_text`` for a server that started before it existed: this module loads on first use."""
+        return self.save_text(path, content, max_bytes=max_bytes)[:2]
+
+    def save_text(self, path: str, content: str, *, max_bytes: int) -> tuple[str, int, tuple[str, ...]]:
+        """Replace *path* with *content*. The third item names what the old file had and the account could
+        not give the new one, "owner" and "group": the save lands all the same."""
         target = self.normalize(path)
         encoded_size = len(content.encode("utf-8"))
         if encoded_size > max_bytes:
@@ -378,13 +384,21 @@ if [ -n "$locked" ] && [ -n "$meta" ]; then
   chown "$owner" new 2>/dev/null || {{ mode=$plain; chown ":${{owner#*:}}" new 2>/dev/null; }}
   chmod "$mode" new 2>/dev/null
 fi
+if [ -n "$meta" ]; then
+  # Said, not refused: under another owner or group, who could read the file may not any more.
+  now=$(stat -c '%u:%g' new 2>/dev/null || stat -f '%u:%g' new 2>/dev/null)
+  [ "${{now%:*}}" = "${{owner%:*}}" ] || printf '__HERMES_FS_NOT_KEPT__:owner\\n'
+  [ "${{now#*:}}" = "${{owner#*:}}" ] || printf '__HERMES_FS_NOT_KEPT__:group\\n'
+fi
 mv -f new "$target"
 )
 """
         result = self._execute(command, stdin_data=content)
+        output = result.get("output", "")
         if result.get("returncode") != 0 or result.get("stdin_error"):
-            raise SshWorkspaceFsError(self._error_code(result.get("output", "")))
-        return target, encoded_size
+            raise SshWorkspaceFsError(self._error_code(output))
+        not_kept = tuple(what for what in ("owner", "group") if f"__HERMES_FS_NOT_KEPT__:{what}" in output)
+        return target, encoded_size, not_kept
 
     def git_root(self, path: str) -> str | None:
         target = self.normalize(path)

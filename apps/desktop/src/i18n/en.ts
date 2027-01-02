@@ -4888,6 +4888,11 @@ export const en: Translations = {
     unsavedChanges: 'Unsaved changes',
     saveFailed: message => `Couldn't save: ${message}`,
     saveScopeChanged: 'Switch back to the original connection and profile to save this draft.',
+    savedOwnerNotKept: file => `Saved ${file}, but could not keep its owner. The previous owner may have lost access.`,
+    savedGroupNotKept: file =>
+      `Saved ${file}, but could not keep its group. Members of that group may have lost access.`,
+    savedOwnerGroupNotKept: file =>
+      `Saved ${file}, but could not keep its owner or group. Those who could read it may have lost access.`,
     diskChangedTitle: 'File changed on disk',
     diskChangedBody:
       'This file changed since you opened it. Overwrite it with your version, or discard your edits and reload?',

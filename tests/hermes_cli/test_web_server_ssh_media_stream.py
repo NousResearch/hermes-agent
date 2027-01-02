@@ -36,9 +36,9 @@ class FakeSshWorkspace:
     def resolve_write_target(self, path):
         return path
 
-    def write_text(self, path, text, max_bytes=None):
+    def save_text(self, path, text, max_bytes=None):
         self.writes.append((path, text))
-        return path, len(text.encode("utf-8"))
+        return path, len(text.encode("utf-8")), ()
 
     def inspect_file(self, path):
         target = self.links.get(path, path)

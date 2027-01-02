@@ -5405,6 +5405,12 @@ export const frOverrides = {
     unsavedChanges: 'Modifications non enregistrées',
     saveFailed: message => `Impossible d'enregistrer : ${message}`,
     saveScopeChanged: 'Revenez à la connexion et au profil d’origine pour enregistrer ce brouillon.',
+    savedOwnerNotKept: file =>
+      `${file} a été enregistré, mais son propriétaire n’a pas pu être conservé. L’ancien propriétaire a peut-être perdu l’accès.`,
+    savedGroupNotKept: file =>
+      `${file} a été enregistré, mais son groupe n’a pas pu être conservé. Les membres de ce groupe ont peut-être perdu l’accès.`,
+    savedOwnerGroupNotKept: file =>
+      `${file} a été enregistré, mais son propriétaire et son groupe n’ont pas pu être conservés. Ceux qui pouvaient le lire ont peut-être perdu l’accès.`,
     diskChangedTitle: 'Fichier modifié sur le disque',
     diskChangedBody:
       "Ce fichier a changé depuis que vous l'avez ouvert. L'écraser avec votre version, ou abandonner vos modifications et recharger ?",

@@ -4234,6 +4234,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     unsavedChanges: string
     saveFailed: (message: string) => string
     saveScopeChanged: string
+    savedOwnerNotKept: (file: string) => string
+    savedGroupNotKept: (file: string) => string
+    savedOwnerGroupNotKept: (file: string) => string
     diskChangedTitle: string
     diskChangedBody: string
     diskChangedKeepBoth: string

@@ -618,7 +618,7 @@ def _open_folder_in_place(folder: Path) -> int:
     return fd
 
 
-def save_in_place(target: Path, data: bytes) -> None:
+def save_in_place(target: Path, data: bytes) -> tuple[str, ...]:
     """Save *data* as *target*, a path the caller resolved and checked, in the folder it was checked in.
 
     A sandbox workspace is a folder its container writes too: it can turn the file, or a folder above
@@ -627,10 +627,12 @@ def save_in_place(target: Path, data: bytes) -> None:
     and renamed relative to that descriptor: the rename replaces a link instead of following it.
     Mode and owner of an existing file are kept, as ``atomic_write_bytes(preserve_owner=True)`` keeps
     them. Windows has no descriptor-relative calls and keeps that path-based write.
+    Returns which of "owner" and "group" the replaced file had and the new one could not be given.
     """
     if os.name == "nt":
         atomic_write_bytes(target, data, preserve_owner=True)
-        return
+        return ()
+    not_kept: tuple[str, ...] = ()
     staged = f".tmp_{secrets.token_hex(8)}.tmp"
     folder = _open_folder_in_place(target.parent)
     try:
@@ -642,13 +644,18 @@ def save_in_place(target: Path, data: bytes) -> None:
             kept = None  # a link placed since the checks is replaced, and gives the new file nothing
         mode = stat.S_IMODE(kept.st_mode) if kept else default_new_file_mode()
 
-        def give_back(output) -> None:
+        def give_back(output) -> tuple[str, ...]:
             # Best effort: the text is in place. Mode last, as a write and a change of owner clear set-id bits.
             if kept is not None:
                 with suppress(OSError):
                     os.fchown(output.fileno(), kept.st_uid, kept.st_gid)
                 with suppress(OSError):
                     os.fchmod(output.fileno(), stat.S_IMODE(kept.st_mode))
+                with suppress(OSError):
+                    now = os.fstat(output.fileno())
+                    return tuple(what for what, was, has in (
+                        ("owner", kept.st_uid, now.st_uid), ("group", kept.st_gid, now.st_gid)) if was != has)
+            return ()
 
         output = open(staged, "xb", opener=lambda name, flags: os.open(
             name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder))
@@ -670,12 +677,12 @@ def save_in_place(target: Path, data: bytes) -> None:
                             name, (flags & ~os.O_CREAT) | os.O_NOFOLLOW, dir_fd=folder)) as mounted:
                         mounted.write(data)
                         mounted.flush()
-                        give_back(mounted)
+                        not_kept = give_back(mounted)
                         with suppress(OSError):
                             os.fsync(mounted.fileno())
                     os.unlink(staged, dir_fd=folder)
                 else:
-                    give_back(output)
+                    not_kept = give_back(output)
                 with suppress(OSError):  # synced above, and the save has landed
                     output.close()
         except BaseException:
@@ -684,3 +691,4 @@ def save_in_place(target: Path, data: bytes) -> None:
             raise
     finally:
         os.close(folder)
+    return not_kept

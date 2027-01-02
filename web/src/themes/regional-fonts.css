@@ -1,0 +1,55 @@
+/* Local-only regional faces: Unicode ranges keep Latin theme/override fonts
+   and monospace code intact. Never put one region's Han face ahead of another. */
+@font-face {
+  font-family: 'Hermes CJK JP';
+  src:
+    local('Hiragino Sans W3'), local('HiraginoSans-W3'), local('Hiragino Sans'), local('Yu Gothic UI'),
+    local('Yu Gothic'), local('Noto Sans CJK JP'), local('Noto Sans JP');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-323AF;
+}
+@font-face {
+  font-family: 'Hermes CJK SC';
+  src:
+    local('PingFangSC-Regular'), local('PingFang SC'), local('Microsoft YaHei'), local('Noto Sans CJK SC'),
+    local('Noto Sans SC');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-323AF;
+}
+@font-face {
+  font-family: 'Hermes CJK TC';
+  src:
+    local('PingFangTC-Regular'), local('PingFang TC'), local('Microsoft JhengHei'), local('Noto Sans CJK TC'),
+    local('Noto Sans TC');
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-323AF;
+}
+@font-face {
+  font-family: 'Hermes CJK KR';
+  src:
+    local('AppleSDGothicNeo-Regular'), local('Apple SD Gothic Neo'), local('Malgun Gothic'), local('Noto Sans CJK KR'),
+    local('Noto Sans KR');
+  unicode-range: U+1100-11FF, U+2E80-9FFF, U+AC00-D7AF, U+F900-FAFF, U+FF00-FFEF, U+20000-323AF;
+}
+
+:root,
+[lang] {
+  --theme-font-cjk-sans: var(--theme-font-sans);
+  --theme-font-cjk-mono: var(--theme-font-mono);
+}
+:lang(ja) {
+  --theme-font-cjk-sans: 'Hermes CJK JP';
+  --theme-font-cjk-mono: 'Hermes CJK JP';
+}
+:lang(zh) {
+  --theme-font-cjk-sans: 'Hermes CJK SC';
+  --theme-font-cjk-mono: 'Hermes CJK SC';
+}
+:lang(zh-Hant),
+:lang(zh-TW),
+:lang(zh-HK),
+:lang(zh-MO) {
+  --theme-font-cjk-sans: 'Hermes CJK TC';
+  --theme-font-cjk-mono: 'Hermes CJK TC';
+}
+:lang(ko) {
+  --theme-font-cjk-sans: 'Hermes CJK KR';
+  --theme-font-cjk-mono: 'Hermes CJK KR';
+}

@@ -3,6 +3,7 @@
    Collapse and Rules faces. `globals.css` only declares the `--font-*`
    variables, which are repointed below. */
 @import '@nous-research/ui/styles/globals.css';
+@import './themes/regional-fonts.css';
 
 /* Scan the published design-system bundle so its utility classes survive
    Tailwind's JIT purge. */
@@ -19,9 +20,9 @@
    titles, badges, `font-mondwest` labels) renders Oswald through the
    existing tokens. */
 :root {
-  --font-rules-compressed: 'Oswald', var(--theme-font-sans);
-  --font-rules-expanded: 'Oswald', var(--theme-font-sans);
-  --font-mondwest: 'Oswald', var(--theme-font-sans);
+  --font-rules-compressed: 'Oswald', var(--theme-font-cjk-sans), var(--theme-font-sans);
+  --font-rules-expanded: 'Oswald', var(--theme-font-cjk-sans), var(--theme-font-sans);
+  --font-mondwest: 'Oswald', var(--theme-font-cjk-sans), var(--theme-font-sans);
 }
 
 /* ------------------------------------------------------------------ */
@@ -103,7 +104,7 @@
 /* Theme tokens cascade into the document root so every descendant inherits
    the font stack, base size, and letter spacing without explicit calls. */
 html {
-  font-family: var(--theme-font-sans);
+  font-family: var(--theme-font-cjk-sans), var(--theme-font-sans);
   font-size: var(--theme-base-size);
   line-height: var(--theme-line-height);
   letter-spacing: var(--theme-letter-spacing);
@@ -112,8 +113,11 @@ html {
   overflow: hidden;
 }
 
+body, [lang] {
+  font-family: var(--theme-font-cjk-sans), var(--theme-font-sans);
+}
+
 body {
-  font-family: var(--theme-font-sans);
   min-height: 0;
   height: 100%;
   margin: 0;
@@ -121,7 +125,7 @@ body {
 }
 
 code, kbd, pre, samp, .font-mono, .font-mono-ui {
-  font-family: var(--theme-font-mono);
+  font-family: var(--theme-font-cjk-mono), var(--theme-font-mono);
 }
 
 /* Density: scale the shadcn spacing utilities via a multiplier. The DS
@@ -130,8 +134,8 @@ code, kbd, pre, samp, .font-mono, .font-mono-ui {
    all proportionally in Tailwind v4. */
 @theme inline {
   --spacing: calc(0.25rem * var(--theme-spacing-mul, 1));
-  --font-sans: var(--theme-font-sans);
-  --font-mono: var(--theme-font-mono);
+  --font-sans: var(--theme-font-cjk-sans), var(--theme-font-sans);
+  --font-mono: var(--theme-font-cjk-mono), var(--theme-font-mono);
 }
 
 #root {
@@ -240,7 +244,7 @@ code { font-size: 0.875rem; }
    with a different monospace (JetBrains Mono, IBM Plex Mono, etc.)
    still apply here. */
 .font-mono-ui {
-  font-family: var(--theme-font-mono);
+  font-family: var(--theme-font-cjk-mono), var(--theme-font-mono);
 }
 
 /* Subtle grain overlay for badges. */

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 
 /**
  * Lightweight markdown renderer for LLM output.
@@ -185,10 +185,13 @@ function Block({
         h4: "text-sm font-medium",
       };
       return (
-        <Tag className={sizes[Tag]}>
-          <InlineContent text={block.content} highlightTerms={highlightTerms} />
-          {caret}
-        </Tag>
+        <Prose
+          as={Tag}
+          text={block.content}
+          highlightTerms={highlightTerms}
+          caret={caret}
+          className={sizes[Tag]}
+        />
       );
     }
 
@@ -208,10 +211,13 @@ function Block({
           className={`space-y-0.5 ${block.ordered ? "list-decimal" : "list-disc"} pl-5 text-sm`}
         >
           {block.items.map((item, i) => (
-            <li key={i}>
-              <InlineContent text={item} highlightTerms={highlightTerms} />
-              {i === last ? caret : null}
-            </li>
+            <Prose
+              key={i}
+              as="li"
+              text={item}
+              highlightTerms={highlightTerms}
+              caret={i === last ? caret : null}
+            />
           ))}
         </Tag>
       );
@@ -219,10 +225,12 @@ function Block({
 
     case "paragraph":
       return (
-        <p>
-          <InlineContent text={block.content} highlightTerms={highlightTerms} />
-          {caret}
-        </p>
+        <Prose
+          as="p"
+          text={block.content}
+          highlightTerms={highlightTerms}
+          caret={caret}
+        />
       );
   }
 }
@@ -282,15 +290,84 @@ function parseInline(text: string): InlineNode[] {
   return nodes;
 }
 
-function InlineContent({
+// Han alone cannot distinguish Japanese from Chinese. Only prose kana is
+// evidence: examples in code or a URL must not relabel the surrounding text.
+function hasJapaneseProse(nodes: InlineNode[]): boolean {
+  return nodes.some((node) => {
+    if (node.type === "code" || node.type === "br") return false;
+    const content = node.type === "link" ? node.text : node.content;
+    const prose = content.replace(/\b(?:https?:\/\/|mailto:)[^\s<>)\]]+/gi, "");
+    return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose);
+  });
+}
+
+function parseProseLines(text: string): InlineNode[][] {
+  const lines: InlineNode[][] = [[]];
+  for (const node of parseInline(text)) {
+    if (node.type === "br") {
+      lines.push([]);
+      continue;
+    }
+    // Code and link labels keep their original inline whitespace and one
+    // accessible wrapper; their embedded newlines are not rendered line breaks.
+    if (node.type === "code" || node.type === "link") {
+      lines[lines.length - 1].push(node);
+      continue;
+    }
+    // Formatting can span newlines. Preserve it without letting one line's
+    // language override its Han-only siblings.
+    node.content.split("\n").forEach((part, i) => {
+      if (i > 0) lines.push([]);
+      lines[lines.length - 1].push({ ...node, content: part });
+    });
+  }
+  return lines;
+}
+
+function Prose({
+  as: Tag,
   text,
   highlightTerms,
+  caret,
+  className,
 }: {
+  as: "p" | "li" | "h1" | "h2" | "h3" | "h4";
   text: string;
   highlightTerms?: string[];
+  caret?: ReactNode;
+  className?: string;
 }) {
-  const nodes = useMemo(() => parseInline(text), [text]);
+  const lines = useMemo(() => parseProseLines(text), [text]);
+  const singleLine = lines.length === 1;
+  return (
+    <Tag
+      className={className}
+      lang={singleLine && hasJapaneseProse(lines[0]) ? "ja" : undefined}
+    >
+      {lines.map((nodes, i) => (
+        <Fragment key={i}>
+          {i > 0 && <br />}
+          {singleLine ? (
+            <InlineContent nodes={nodes} highlightTerms={highlightTerms} />
+          ) : (
+            <span lang={hasJapaneseProse(nodes) ? "ja" : undefined}>
+              <InlineContent nodes={nodes} highlightTerms={highlightTerms} />
+            </span>
+          )}
+        </Fragment>
+      ))}
+      {caret}
+    </Tag>
+  );
+}
 
+function InlineContent({
+  nodes,
+  highlightTerms,
+}: {
+  nodes: InlineNode[];
+  highlightTerms?: string[];
+}) {
   return (
     <>
       {nodes.map((node, i) => {

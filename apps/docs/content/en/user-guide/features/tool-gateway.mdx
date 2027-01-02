@@ -198,6 +198,8 @@ browser:
   cloud_provider: nous   # cloud browser via the Tool Gateway
 ```
 
+Speech-to-text is not set to `nous` for you: it runs on your machine for free unless you pick the **Nous Subscription** row or run `hermes config set stt.provider nous`.
+
 The runtime **always uses the stored selection** — credential presence never selects or reroutes a category. A `FAL_KEY` sitting in `.env` is ignored while `image_gen.provider: nous`; conversely, `image_gen.provider: fal` with no `FAL_KEY` set produces a clear error instead of silently falling back to the gateway:
 
 ```
@@ -233,7 +235,7 @@ Picking **Nous Subscription** for the whole tool (or running `hermes tools`) cle
 
 ### Legacy `use_gateway` flag (deprecated)
 
-Older Hermes versions used a per-tool `use_gateway: true` boolean to route through the gateway. That flag is **legacy**: it is never written anymore, and the `hermes tools` picker removes it from a category's config when it rewrites the selection. Old configs that still contain `use_gateway: true` are interpreted at read time as the `nous` selection, so existing setups keep working. Don't set `use_gateway` in new configs — select the provider in `hermes tools` instead.
+Older Hermes versions used a per-tool `use_gateway: true` boolean to route through the gateway. That flag is **legacy**: it is never written anymore, and the `hermes tools` picker removes it from a category's config when it rewrites the selection. `hermes config set` on the category's provider key (`tts.provider`, `browser.cloud_provider`, ...) removes it too, as does a Desktop or dashboard save that changes the provider. Old configs that still contain `use_gateway: true` are interpreted at read time as the `nous` selection, so existing setups keep working. Don't set `use_gateway` in new configs — select the provider in `hermes tools` instead.
 
 ### Self-hosted gateway (advanced)
 

@@ -20,15 +20,14 @@ function fakePowerMonitor() {
 
 function start(platform: NodeJS.Platform = 'linux') {
   const { monitor, delaysShutdown } = fakePowerMonitor()
-  const app = new EventEmitter()
   const signals = new EventEmitter()
   const calls: string[] = []
+  const app = Object.assign(new EventEmitter(), { quit: () => calls.push('quit') })
 
   onSessionEnd({
     app,
     platform,
     powerMonitor: monitor,
-    quit: () => calls.push('quit'),
     settle: () => calls.push('settle'),
     signals
   })
@@ -57,7 +56,7 @@ describe('onSessionEnd', () => {
       expect(signals.listenerCount(signal)).toBe(1)
     })
 
-    it('keeps both copies of a Ctrl-C on the ordinary quit, which may still ask about running chats', () => {
+    it('keeps both copies of a Ctrl-C on the ordinary quit, which may still ask', () => {
       const { calls, signals } = start(platform)
 
       signals.emit('SIGINT')

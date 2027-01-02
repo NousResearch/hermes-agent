@@ -218,6 +218,24 @@ def completion_resumes_parent(evt: dict) -> bool:
     return evt.get("type") == "completion"
 
 
+def completion_succeeded(evt: dict) -> bool:
+    """True only when the producer itself reported success for every result in *evt*: a process that exited
+    with code 0, a delegation whose children all completed. Failed, stopped, truncated, unfinished or
+    unknown work is never a success. A batch's primary carries the verdict over the whole batch."""
+    if "_all_succeeded" in evt:
+        return evt["_all_succeeded"] is True
+    if evt.get("type") == "completion":
+        return evt.get("exit_code") == 0 and (evt.get("completion_reason") or "exited") == "exited"
+    if evt.get("type") != "async_delegation" or evt.get("task_failure_notice"):
+        return False
+    raw = evt.get("results")
+    results = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    if (results and len(results) < len(evt.get("goals") or ())) or evt.get("error"):
+        return False
+    return all(r.get("status") in _DONE and not r.get("error") and r.get("schema_valid") is not False
+               and not _is_truncated(r) and not _is_incomplete(r) for r in results or [evt])
+
+
 _CONTENT_POLICY_RECOVERY = (
     "This model's provider refused the task (content_policy_blocked). The refusal is deterministic for "
     "that model, so do not re-dispatch it unchanged: re-dispatch it with delegate_task on a different "

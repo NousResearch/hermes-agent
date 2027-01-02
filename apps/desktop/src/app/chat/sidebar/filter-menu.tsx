@@ -229,7 +229,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   )
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
   const listGroupIds = useStore($sidebarListGroupIds)
-  const projects = useStore($projectTree)
+  const allProjects = useStore($projectTree)
   const unreadIds = useStore($unreadFinishedSessionIds)
   // PR state comes from `gh` on whichever machine holds the checkout — Electron
   // locally, the gateway's REST mirror remotely. Resolved per render, not once
@@ -239,12 +239,15 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   // signal — those rows wait for Advanced rather than appearing pre-decided.
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
 
+  // An archived project's folder is offered only while it still filters the list, so it can be switched off.
+  const projects = allProjects.filter(project => !project.inArchivedProject || projectFilter.includes(project.id))
+
   // Fold the level in view: project rows, or the date/status buckets. Project
   // rows default open, so "all collapsed" means every one of them has been
   // explicitly shut. Never sweeps Pinned or Cron.
   const foldIds =
     grouping === 'project'
-      ? projects.map(project => project.id)
+      ? allProjects.map(project => project.id)
       : grouping === 'date' || grouping === 'status'
         ? listGroupIds
         : []

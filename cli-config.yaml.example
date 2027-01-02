@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 67
+_config_version: 69
 
 # =============================================================================
 # Database Configuration
@@ -1070,7 +1070,7 @@ memory:
 
   # Periodic memory nudge: remind the agent to consider saving memories
   # every N user turns. Set to 0 to disable. Only active when memory is enabled.
-  nudge_interval: 10        # Nudge every 10 user turns (0 = disabled)
+  nudge_interval: 10        # Nudge every 10 user turns; before that, a short chat's skill review may save a fact (0 = no memory reviews)
 
 # =============================================================================
 # Session Continuity (Messaging Platforms)
@@ -1241,8 +1241,10 @@ streaming:
 # also create new skills after completing complex tasks.
 #
 skills:
-  # Nudge the agent to create skills after complex tasks.
-  # Every N tool-calling iterations, remind the model to consider saving a skill.
+  # After a turn, Hermes may look back over the chat and save what it learned to a skill. N is how many of its
+  # steps pass between two looks. A short chat is also looked at as soon as something was learned (you had work
+  # redone, a failure was solved, a loaded skill led to errors); a long one only then, or after 4 x N steps.
+  # If a short chat is due only because you replied, one small model call checks your messages first.
   # Set to 0 to disable.
   creation_nudge_interval: 15
 
@@ -1825,10 +1827,10 @@ stt:
   # Provider behavior:
   #   local                  -> names and terms to expect (Whisper: `initial_prompt`)
   #   openai / groq          -> `prompt`, forwarded unchanged
-  #   mistral                -> `prompt`, forwarded unchanged
   #   deepinfra              -> OpenAI-compatible `prompt`, unchanged
   #   local_command/xai/
-  #   elevenlabs             -> unsupported; DEBUG log, then continue
+  #   elevenlabs/mistral     -> unsupported; DEBUG log, then continue
+  #                             (mistral: use `context_bias` below)
   #   plugin providers       -> `prompt` in `**extra`; plugin owns limits
   # prompt: "Hermes, Teknium, Nous Research, kanban"
   local:
@@ -1855,6 +1857,7 @@ stt:
     max_retries: 1             # OpenAI SDK transport retries; set 0 to disable
   # mistral:
   #   model: "voxtral-mini-latest"  # voxtral-mini-latest | voxtral-mini-2602
+  #   context_bias: ["Hermes", "Teknium"]  # Voxtral vocabulary hints; one token per entry (no spaces/commas)
   # xai:
   #   # Sent as the multipart ``model`` field. Hermes uses 2.0 by default;
   #   # pin 1.0 only if a rollback is needed.

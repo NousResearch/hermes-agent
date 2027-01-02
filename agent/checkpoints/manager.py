@@ -61,6 +61,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.user_ignores import checkout_tree, config_ignored
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -159,6 +160,7 @@ DEFAULT_EXCLUDES = [
     # hundreds of MB of cache that are never project state.
     "chrome_cdp_profile/",
     "agent-browser-chrome-*/",
+    "claude-directsdk-*/",  # model-provider scratch dirs, deleted mid-run
 ]
 
 # Git subprocess timeout (seconds).
@@ -1111,7 +1113,11 @@ class CheckpointManager:
                     "ledger_empty": True}
         restore: list[str] = []
         skipped: list[str] = []
-        for rel in filter(None, names_out.split("\x00")):
+        changed = [rel for rel in names_out.split("\x00") if rel]
+        ignored = config_ignored(abs_dir, changed)
+        for rel in changed:
+            if rel in ignored:  # left alone, but not reported as a hand-edit that --all would restore
+                continue
             abs_path = Path(abs_dir) / rel
             entry = ledger.get(str(abs_path))
             recorded = entry.get("sha256") if isinstance(entry, dict) else None
@@ -1575,13 +1581,7 @@ class CheckpointManager:
                     extra_env={"GIT_LITERAL_PATHSPECS": "1"},
                 )
         else:
-            # A checkpoint taken before the store was excluded holds a copy of it: never check
-            # that out over the live store (it would rewind refs to the captured ones).
-            store_excludes = _exclude_store_args(store.parent, abs_dir)[1:]
-            ok, _stdout, err = _run_git(
-                ["checkout", commit_hash, "--", git_spec or ".", *store_excludes],
-                store, abs_dir, timeout=_GIT_TIMEOUT * 2, index_file=index_file,
-            )
+            ok, err = checkout_tree(commit_hash, file_path, git_spec or ".", tree_out, store, abs_dir, index_file)
 
         if not ok:
             return {"success": False, "error": f"Restore failed: {err}",
@@ -1843,7 +1843,7 @@ class CheckpointManager:
         return cap > 0 and _size_exceeds(str(path), cap)
 
     def _stage_with_oversize_preflight(
-        self, store: Path, working_dir: str, index_file: Path,
+        self, store: Path, working_dir: str, index_file: Path, *, _retry: bool = True,
     ) -> tuple[bool, str, list[str]]:
         """Stage the worktree without opening files already over the size cap.
 
@@ -1863,20 +1863,22 @@ class CheckpointManager:
                 # store self-exclusion rides in the same file.
                 oversize_pathspec = self._write_oversize_pathspec(
                     oversize + _store_pathspecs(store.parent, working_dir))
-                add_args = ["add", "-A"]
-                add_args.extend([
-                    f"--pathspec-from-file={oversize_pathspec}",
-                    "--pathspec-file-nul",
-                ])
+                add_args = ["add", "-A", f"--pathspec-from-file={oversize_pathspec}",
+                            "--pathspec-file-nul"]
         try:
+            # LC_ALL=C keeps the vanished-path wording matched below in English.
             ok, _, err = _run_git(
-                add_args, store, working_dir,
-                timeout=_GIT_TIMEOUT * 2, index_file=index_file,
-            )
-            return ok, err, tracked_oversize
+                add_args, store, working_dir, extra_env={"LC_ALL": "C"},
+                timeout=_GIT_TIMEOUT * 2, index_file=index_file)
         finally:
+            # Removed per attempt so a retry never reuses a stale pathspec file.
             if oversize_pathspec is not None:
                 _unlink_quiet(oversize_pathspec)
+        # A path deleted under the scan is gone for good, so stage once more.
+        if not ok and _retry and ("No such file" in err or "Not a directory" in err):
+            return self._stage_with_oversize_preflight(
+                store, working_dir, index_file, _retry=False)
+        return ok, err, tracked_oversize
 
     def _oversize_paths_for_staging(
         self, store: Path, working_dir: str, index_file: Path,

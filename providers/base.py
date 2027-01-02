@@ -16,6 +16,7 @@ import math
 import threading
 from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
+from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -34,6 +35,22 @@ def check_default_timeouts(**timeouts: float | None) -> None:
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
                                   or not math.isfinite(value) or value <= 0):
             raise ValueError(f"{name} must be a finite, positive number of seconds")
+
+
+def is_ollama_endpoint(base_url: str | None) -> bool:
+    """True only for explicit Ollama signatures (port 11434 or an ``ollama`` host label).
+    Arbitrary localhost may be llama.cpp / vLLM / LM Studio."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    try:  # urlparse raises ValueError on malformed ports ("host:99999"); treat as not-Ollama.
+        parsed = urlparse(raw if "://" in raw else f"//{raw}")
+        if parsed.port == 11434:
+            return True
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return bool(host) and (host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split("."))
 
 
 class PKCESession(Protocol):

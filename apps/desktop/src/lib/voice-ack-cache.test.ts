@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voicePlayback } from '@/store/voice-playback'
 
+import { fakeGainParam } from './pcm-player.fixture'
 import { cachedVoiceAck, warmVoiceAcks } from './voice-ack-cache'
 import type * as ClientDirect from './voice-client-direct'
 import { playSpeechText, stopVoicePlayback } from './voice-playback'
@@ -54,7 +55,7 @@ class FakeAudioContext {
   resume = vi.fn(async () => undefined)
   decodeAudioData = vi.fn(async (bytes: ArrayBuffer) => ({ duration: 0.6, text: new TextDecoder().decode(bytes) }))
 
-  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: fakeGainParam() }))
   createBufferSource = () => {
     const source: FakeSource = { buffer: null, connect: vi.fn(), onended: null, start: vi.fn(), stop: vi.fn() }
     FakeAudioContext.sources.push(source)

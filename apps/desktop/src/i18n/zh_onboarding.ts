@@ -14,6 +14,11 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: '我有 API 密钥',
   chooseLater: '稍后再选择提供方',
   recommended: '推荐',
+  otherProvider: {
+    title: provider => `${provider} 目前无法使用`,
+    message: other => `${other} 仍处于连接状态。选择它的一个模型即可继续聊天。`,
+    chooseModel: '选择模型'
+  },
   connected: '已连接',
   featuredPitch: '一个订阅，300+ 前沿模型 — 运行 Hermes 的推荐方式',
   fireworksPitch: '直接模型 API — Fireworks 托管的前沿模型',

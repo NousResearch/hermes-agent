@@ -169,6 +169,9 @@ Open the printed link in your browser — it opens directly in the Teams client.
 | `TEAMS_CLIENT_ID` | Azure AD App (client) ID |
 | `TEAMS_CLIENT_SECRET` | Azure AD client secret |
 | `TEAMS_TENANT_ID` | Azure AD tenant ID |
+| `TEAMS_CLIENT_CERTIFICATE_PATH` | PEM or PFX file with the certificate and its private key, used only to download files (see [File downloads](#file-downloads)) |
+| `TEAMS_CLIENT_CERTIFICATE_PASSWORD` | Password of that certificate file, when it has one |
+| `TEAMS_MANAGED_IDENTITY_CLIENT_ID` | Managed identity to download files with, instead of a certificate |
 | `TEAMS_ALLOWED_USERS` | Comma-separated AAD object IDs allowed to use the bot |
 | `TEAMS_ALLOW_ALL_USERS` | Set `true` to skip the allowlist and allow anyone |
 | `TEAMS_HOME_CHANNEL` | Conversation ID for cron/proactive message delivery |
@@ -191,6 +194,44 @@ platforms:
       port: 3978
     require_mention: false   # true once the app has RSC message-read consent
 ```
+
+---
+
+## File downloads
+
+Today a file someone sends the bot arrives with a download link that works by itself. From **March 1, 2027** Microsoft stops issuing those links, and a bot gets files only when it signs in with a certificate or a managed identity **and** its app manifest asks for permission. A client secret is not accepted for files. Text messages, cards and pasted images are not affected, and the client secret stays in use for them.
+
+A bot that already receives files keeps doing so until March 1 without any change. After that date, a bot that is not set up gets the message without the file, and the agent is told which setting is missing.
+
+**Any time before March 1:**
+
+1. Create a certificate with an RSA key and put both in one file:
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 730 -subj "/CN=hermes-teams" \
+     -keyout key.pem -out cert.pem
+   cat key.pem cert.pem > ~/.hermes/teams-bot.pem && chmod 600 ~/.hermes/teams-bot.pem
+   ```
+
+2. In the Azure portal, open the bot's app registration (the one `TEAMS_CLIENT_ID` names) → **Certificates & secrets** → **Certificates** and upload `cert.pem`. Then delete `key.pem` and `cert.pem`. The certificate above lasts two years: replace it before it expires.
+3. Add `TEAMS_CLIENT_CERTIFICATE_PATH=/home/you/.hermes/teams-bot.pem` (the full path) to `~/.hermes/.env`, keep `TEAMS_CLIENT_SECRET`, and restart the gateway.
+4. In the app manifest, check that the bot entry has `"supportsFiles": true`. `teams app create` leaves it off, and without it people cannot attach files in a chat with the bot.
+
+**From January 15, 2027, and published before March 1:**
+
+5. Add the `File.ReadSelected.User` permission to the app manifest, raise the manifest's version and publish it. Users or admins may be asked to approve it. Do not add it earlier: until January 15 Teams rejects a manifest that has it.
+
+   ```json
+   "authorization": {
+     "permissions": {
+       "resourceSpecific": [{ "name": "File.ReadSelected.User", "type": "Application" }]
+     }
+   }
+   ```
+
+**Managed identity instead of a certificate (Azure hosts).** In the bot's app registration open **Certificates & secrets** → **Federated credentials** and add the host's managed identity ([Microsoft's steps](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-config-app-trust-managed-identity)); without that trust the identity cannot act for the bot. Then set `TEAMS_MANAGED_IDENTITY_CLIENT_ID` to the identity's client ID, or to `system` for a system-assigned one, and skip steps 1 to 3. If you set both, the managed identity is used.
+
+Microsoft delivers files to a bot in one-to-one chats only, and not in GCC High, DoD or 21Vianet tenants. See Microsoft's [file authentication guide](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4).
 
 ---
 

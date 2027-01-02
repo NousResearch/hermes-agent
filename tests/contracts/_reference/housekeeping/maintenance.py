@@ -48,7 +48,7 @@ from session_rules.activity import session_is_active
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
 
-from .._authority import authority_state
+from .._authority import authority_state, session_runtime
 from .._lease_fence import _lease_rows, lease_guarded
 from .._lineage_intent import continues_compression, direct_lineage_kind, pinned_tail
 from ..backend import InMemoryBackend, register_repository
@@ -102,6 +102,12 @@ def _inside_tree(worktree_path: str) -> Callable[[Optional[str]], bool]:
 
     roots = {key(Path(worktree_path)), key(Path(worktree_path).resolve())}
     return lambda cwd: bool(cwd) and any(key(cwd) == r or key(cwd).startswith(r + "/") for r in roots)
+
+
+def _subagent_row(row: Mapping[str, Any]) -> bool:
+    """A row a subagent created, unless a chat owns it (a /new continuation, or a row the user switched onto)."""
+    config = row.get("model_config") or {}
+    return bool(direct_lineage_kind(row) is SessionLineageKind.DELEGATE or config.get("_delegate_from") or row.get("created_source") == "subagent") and not {"_reset_from", "_chat_adopted"} & set(config)
 
 
 def _bounded(value: float, low: Optional[float], high: Optional[float]) -> bool:
@@ -307,10 +313,21 @@ class InMemoryMaintenance:
                 child = parent
         return [(last_active, record) for last_active, record in selected if record.session_id not in kept]
 
-    def _prune_selection(self, older_than_days: Optional[float], source: Optional[str], criteria: PruneCriteria, whole_lineages: bool) -> list[tuple[float, SessionRecord]]:
-        """The rows a prune selects, with the cutoff resolved once; ``whole_lineages`` applies the ancestor rule."""
+    def _without_linked_subagents(self, selected: list[tuple[float, SessionRecord]]) -> list[tuple[float, SessionRecord]]:
+        """``selected`` minus the subagent rows, at any depth, of every row it does not hold."""
+        table = self._rows()
+        frontier = set(table) - {str(record.session_id) for _, record in selected}
+        kept: set[str] = set()
+        while frontier:
+            frontier = {sid for sid, row in table.items() if row.get("parent_session_id") in frontier and sid not in kept and _subagent_row(row)}
+            kept |= frontier
+        return [(last_active, record) for last_active, record in selected if record.session_id not in kept]
+
+    def _prune_selection(self, older_than_days: Optional[float], source: Optional[str], criteria: PruneCriteria, whole_lineages: bool, keep_linked_subagents: bool = False) -> list[tuple[float, SessionRecord]]:
+        """The rows a prune selects, with the cutoff resolved once; ``whole_lineages`` applies the ancestor rule, ``keep_linked_subagents`` the automatic prune's."""
         selected = self._selected(self._resolved(older_than_days, criteria), source)
-        return self._whole_lineages(selected) if whole_lineages else selected
+        selected = self._whole_lineages(selected) if whole_lineages else selected
+        return self._without_linked_subagents(selected) if keep_linked_subagents else selected
 
     def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = False) -> tuple[PruneCandidate, ...]:
         selected = self._prune_selection(older_than_days, source, criteria, whole_lineages)
@@ -333,8 +350,8 @@ class InMemoryMaintenance:
             return 0
         return len(self._selected(self._resolved(older_than_days, criteria), source, open_rows=True))
 
-    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
-        prunable = [str(record.session_id) for _, record in self._prune_selection(older_than_days, source, criteria, whole_lineages)]
+    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, keep_linked_subagents: bool = False, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
+        prunable = [str(record.session_id) for _, record in self._prune_selection(older_than_days, source, criteria, whole_lineages, keep_linked_subagents)]
         total = len(self._rows())
         if not prunable:
             return PruneReclaimEstimate(prunable=0, total=total, prunable_bytes=0, total_bytes=None)
@@ -347,10 +364,10 @@ class InMemoryMaintenance:
             prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
         )
 
-    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str) -> PruneResult:
+    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, keep_linked_subagents: bool = False, media_root: str) -> PruneResult:
         if criteria.include_open:
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
-        selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
+        selected = self._prune_selection(older_than_days, source, criteria, True, keep_linked_subagents)
         scope = self._scope
         sessions = self._backend.sessions
         with authority_state(self._backend, scope).transaction() as staged:
@@ -606,6 +623,9 @@ class InMemoryMaintenance:
                     skipped.append(SessionId(session_id))
                     continue
                 self._insert_imported(staged.scope, item["session"], item["messages"], session_id, project_id=memberships[session_id])
+                if item["session"].get("source") == "oneshot":
+                    session_runtime(staged.authority, SessionId(session_id))["generation"] = sum(
+                        message.get("role") == "user" and not message.get("display_kind") for message in item["messages"])
                 if parent_id := str(item["session"].get("parent_session_id") or "").strip():
                     parent_updates.append((session_id, parent_id))
                 imported.append(SessionId(session_id))

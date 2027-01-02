@@ -14,7 +14,7 @@ import uuid
 from pm import paths, plugin_inputs
 from pm.package import InstallBusy, InstallError, Runner, StatePackage
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection
-from pm.runtime import is_runtime, runtime_command, runtime_environment
+from pm.runtime import is_runtime, runtime_command, runtime_environment, start_runtime
 from pm.worker_operations import OPERATIONS
 
 
@@ -107,6 +107,12 @@ def _raise_worker_error(error: dict):
     raise _WORKER_ERRORS.get(error["type"], RuntimeError)(error["message"])
 
 
+def _start_worker(command: list[str], environment: dict, *, explicit: bool, realize: bool) -> subprocess.Popen:
+    return start_runtime(command, lambda argv: subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=environment),
+        explicit=explicit, realize=realize)
+
+
 class _SharedWorker:
     """The worker process that serves every request of a :func:`one_worker` block, one at a time."""
 
@@ -125,12 +131,11 @@ class _SharedWorker:
             self._commands[key] = runtime_command(script, bootstrap=bootstrap, cache=cache)
         return list(self._commands[key])
 
-    def process(self, command: list[str], environment: dict) -> subprocess.Popen:
+    def process(self, command: list[str], environment: dict, **consent: bool) -> subprocess.Popen:
         if self._process is not None and (self._command != command or self._process.poll() is not None):
             self.close()
         if self._process is None:
-            self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                             text=True, encoding="utf-8", env=environment)
+            self._process = _start_worker(command, environment, **consent)
             self._command = command
         return self._process
 
@@ -277,23 +282,26 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
     try:
         command = _worker_command(spec, arguments, worker, environment,
                                   launch=session.launch if session is not None else None)
+        # "always" operations run whatever the lazy-install policy says, as an explicit request does.
+        consent = {"realize": spec.bootstrap != "never", "explicit": bool(
+            spec.bootstrap == "always" or arguments.get("explicit") or arguments.get("repair"))}
         if session is not None:
             # The shared worker was started with an earlier request's environment (another profile's
             # HERMES_HOME): this request's own travels with it and replaces it for the request.
             message["environment"] = environment
-            process = session.process(command, environment)
+            process = session.process(command, environment, **consent)
             try:
                 response, callback_error = _exchange(process, message, callbacks=callbacks, pause_event=pause_event)
             except BaseException:
                 session.close(terminate=True)  # mid-request: its protocol state is unknown
                 raise
         else:
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  text=True, encoding="utf-8", env=environment) as process:
+            with _start_worker(command, environment, **consent) as process:
                 try:
                     response, callback_error = _exchange(process, message, callbacks=callbacks,
                                                          pause_event=pause_event)
-                    process.stdin.close()
+                    if process.stdin is not None:
+                        process.stdin.close()
                     if process.wait(timeout=5):
                         raise InstallError("pm", "worker exited unsuccessfully")
                 finally:

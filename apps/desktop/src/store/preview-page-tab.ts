@@ -13,6 +13,7 @@ import {
   rememberActiveTab,
   updateTabs
 } from './preview'
+import { moveAgentTab } from './preview-agent-tab'
 import { noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -76,23 +77,27 @@ export function openTabFromPage(openerId: string | undefined, url: string): bool
     return false
   }
 
-  const { connectionId, id: opener, pinned, room, sessionId } = tabs[at]
+  const { connectionId, id: opener, openedInRoom, pinned, room, sessionId, target: { machine } } = tabs[at]
   const id = mintBrowserTabId()
   const offscreen = !pageIsInFront(opener)
 
   const tab: PreviewTab = {
     ...(connectionId && { connectionId }),
     ...(room && { room }),
+    // Empty as well: that is a room which takes no comments.
+    ...(openedInRoom !== undefined && { openedInRoom }),
     id,
     pinned,
     sessionId,
-    target: { kind: 'url', label: hostPathLabel(url), source: url, url }
+    target: { kind: 'url', label: hostPathLabel(url), ...(machine && { machine }), source: url, url }
   }
 
   pageTabOpener.set(id, opener)
   // The user's own click makes the new page one they visited; the agent's click does not.
   if (userTouchedLast(opener)) {
     noteUserOpen(url)
+  } else {
+    moveAgentTab(opener, id)
   }
 
   holdTabOpeners(() => {

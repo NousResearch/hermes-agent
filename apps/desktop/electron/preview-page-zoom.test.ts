@@ -14,7 +14,9 @@ vi.mock('electron', () => ({
   webContents: { fromId: () => null }
 }))
 
+import { APP_QUESTION_REPLY_CHANNEL, createAppPrompts } from './app-question'
 import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL } from './preview-guest-find'
+import { GUEST_KEY_CHANNEL } from './preview-guest-keys'
 import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION } from './preview-guest-throttle'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { percentToZoomLevel, zoomLevelToPercent } from './zoom'
@@ -48,6 +50,7 @@ class Guest extends EventEmitter {
   getURL = () => this.url
   getZoomLevel = () => this.level
   isDestroyed = () => false
+  setIgnoreMenuShortcuts = vi.fn()
   percent = () => zoomLevelToPercent(this.level)
   setZoomLevel = (level: number) => void (this.level = level)
 
@@ -133,4 +136,63 @@ it('claims the find chord only for a frame nothing listens in', () => {
   // Its own preload is there, so that frame's page answers first too.
   guest.ipc.emit(GUEST_FIND_READY_CHANNEL, { senderFrame: guest.focusedFrame })
   expect(guest.press('f')).not.toHaveBeenCalled()
+})
+
+it('lets the page answer Cmd+Shift+R on macOS and keeps the menu item quiet', () => {
+  const { platform } = process
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+
+  try {
+    const guest = new Guest(jar()).load('https://a.example/')
+    const preventDefault = vi.fn()
+    const key = { alt: false, code: 'KeyR', control: false, key: 'r', meta: true, shift: true, type: 'keyDown' }
+    const forwarded = () => guest.hostWebContents.send.mock.calls.filter(([channel]) => channel === 'hermes:preview-page-key')
+
+    guest.emit('before-input-event', { preventDefault }, key)
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(guest.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(true)
+    // The page handled it: its preload says nothing.
+    expect(forwarded()).toEqual([])
+
+    guest.ipc.emit(GUEST_KEY_CHANNEL, {}, { altKey: false, code: 'KeyR', ctrlKey: false, key: 'r', metaKey: true, shiftKey: true })
+    expect(forwarded()).toHaveLength(1)
+
+    guest.emit('before-input-event', { preventDefault }, { ...key, code: 'KeyC', key: 'c', shift: false })
+    expect(guest.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(false)
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
+
+it('drops a key that a busy page hands over once the window around it asks whether to quit', async () => {
+  const guest = new Guest(jar()).load('https://a.example/')
+  const host = Object.assign(new EventEmitter(), { isDestroyed: () => false, mainFrame: {}, send: vi.fn() })
+  const ipc = new EventEmitter()
+  const prompts = createAppPrompts({ dialog: {} as never, ipc: ipc as never, isLeaving: () => false })
+  const win = Object.assign(new EventEmitter(), {
+    focus: vi.fn(),
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => true,
+    webContents: host
+  }) as never
+  const key = { altKey: false, code: 'KeyR', ctrlKey: false, key: 'r', metaKey: true, shiftKey: true }
+
+  const handOver = () => {
+    host.send.mockClear()
+    guest.ipc.emit(GUEST_FIND_CHANNEL)
+    guest.ipc.emit(GUEST_KEY_CHANNEL, {}, key)
+
+    return host.send.mock.calls.map(([channel]) => channel)
+  }
+
+  guest.hostWebContents = host
+  prompts.addWindow(win)
+  const answer = prompts.askInApp(win, { buttons: ['Cancel', 'Quit'], detail: '', message: '' }, vi.fn())
+  const [, { id }] = host.send.mock.calls[0]
+  expect(handOver()).toEqual([])
+
+  ipc.emit(APP_QUESTION_REPLY_CHANNEL, { sender: host, senderFrame: host.mainFrame }, id, 'keep')
+  await answer
+  expect(handOver()).toEqual(['hermes:open-find-bar', 'hermes:preview-page-key'])
 })

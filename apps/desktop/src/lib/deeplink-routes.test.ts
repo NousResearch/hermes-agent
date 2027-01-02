@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest'
 import { resolveDeepLinkAction } from './deeplink-routes'
 
 describe('resolveDeepLinkAction', () => {
+  it('resolves agent install links by catalog ID only, preferring an explicit id', () => {
+    const resolve = (params: Record<string, string>) =>
+      resolveDeepLinkAction({ kind: 'agent', name: 'install', params })
+    expect(resolve({ id: ' desk ', catalog: 'other' })).toEqual({ type: 'agent-catalog-install', name: 'desk' })
+    expect(resolve({ catalog: ' tutor ' })).toEqual({ type: 'agent-catalog-install', name: 'tutor' })
+    expect(resolve({ id: ' ', catalog: 'other' })).toEqual({ type: 'ignore' })
+    expect(resolve({ repo: 'owner/repo' })).toEqual({ type: 'ignore' })
+  })
+
   it('routes unified plugin install deeplinks', () => {
     expect(
       resolveDeepLinkAction({

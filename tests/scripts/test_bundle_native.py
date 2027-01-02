@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from pm.artifact_mirror import resolve_artifacts
+from pm.uv_cache_archive import verify_archive
 from scripts.bundles import native
 from scripts.bundles.native_prepared import _check_links
 from tests.scripts.test_baked_bytecode import _make_payload, _staged_python
@@ -118,7 +120,7 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         entry = canonical / package.store_entry(lock.version(name), target)
         (entry / "payload").write_text(name, encoding="utf-8")
         facts.record(name, lock.version(name), entry.name, package.env(entry, target), canonical,
-                     target=target, artifacts=[row["sha256"] for row in lock.artifacts(name, target)],
+                     target=target, artifacts=[row["sha256"] for row in resolve_artifacts(lock.artifacts(name, target), target)],
                      digest=tree_digest(entry))
     canonical_before = {name: tree_digest(canonical / facts.get(name)["entry"]) for name in selected}
     canonical_facts = (canonical / "facts.json").read_bytes()
@@ -130,7 +132,11 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture"], cwd=repo, check=True, capture_output=True)
     monkeypatch.setattr("pm.paths.repo_root", lambda: repo)
     (repo / "untracked").write_text("must not ship", encoding="utf-8")
-    monkeypatch.setattr(native, "_bundle_package_names", lambda: ["chromium", "uv"])
+    def bundle_names(*, signed_manifest):
+        assert signed_manifest == output / "hermes-agent/pm/signed-artifacts.json" and signed_manifest.is_file()
+        return ["chromium", "uv"]
+
+    monkeypatch.setattr(native, "_bundle_package_names", bundle_names)
     monkeypatch.setattr(importlib.import_module("pm.install"), "_prepare_artifacts",
                         lambda *args, **kwargs: pytest.fail("prepared tools reached acquisition"))
     monkeypatch.setattr("pm.client.is_runtime", lambda: True)
@@ -277,7 +283,7 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         assert facts.get(name)["entry"] == entry
         assert facts.get(name)["version"] == lock.version(name)
         assert facts.get(name)["target"] == target
-        assert facts.get(name)["artifacts"] == [row["sha256"] for row in lock.artifacts(name, target)]
+        assert facts.get(name)["artifacts"] == [row["sha256"] for row in resolve_artifacts(lock.artifacts(name, target), target)]
         assert (output / "tools" / entry / "payload").read_text(encoding="utf-8-sig") == name
         assert not (output / "tools" / f"cached-{name}").exists()
     assert not (output / "tools/orphaned-version").exists()
@@ -488,12 +494,56 @@ def test_macos_and_linux_bundles_leave_chromium_to_the_first_use_install(target)
 
 
 @pytest.mark.parametrize("target", ["win32-x64", "win32-arm64"])
-def test_windows_bundles_ship_chromium_for_the_signing_pass(target):
-    """Smart App Control blocks PM's unsigned Chrome for Testing download, so Windows bundles carry Chromium
-    in the payload store, where the bundle's signing pass signs every .exe and .dll."""
+def test_windows_bundles_leave_chromium_out_only_when_its_signed_download_exists(target, tmp_path, monkeypatch):
+    """Smart App Control blocks PM's unsigned Chrome for Testing download, so a Windows bundle drops Chromium
+    only while PM would fetch the signed copy; otherwise the bundle's signing pass signs a bundled one."""
+    from pm import artifact_mirror
+    from pm.lock import Lockfile
+    from scripts.ci.sign_pm_inputs import signable_windows_pins
+
+    root = Path(__file__).resolve().parents[2]
+    [pin] = Lockfile(root / "pm/lock.json").artifacts("chromium", target)
+    manifest = tmp_path / "signed-artifacts.json"
+    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", manifest)
+
+    manifest.write_text(json.dumps({"schema": 1, "win32": {"a" * 64: "b" * 64}}), encoding="utf-8")
     bundled = native._bundle_package_names(target)
     assert "chromium" in bundled
     assert {"python", "uv"} <= set(bundled)
+
+    manifest.write_text(json.dumps({"schema": 1, "win32": {pin["sha256"]: "b" * 64}}), encoding="utf-8")
+    bundled = native._bundle_package_names(target)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
+    assert pin["sha256"] in {signed.sha256 for signed in signable_windows_pins(root)}
+
+
+@pytest.mark.parametrize("builder_mapped", [True, False])
+def test_windows_bundles_refuse_a_revision_that_maps_chromium_differently(builder_mapped, tmp_path, monkeypatch):
+    """The builder stages and records tools under its own mapping and the shipped PM reads them under the
+    revision's, so a --ref build across the two would ship a Chromium the app rejects or fetch an unsigned one."""
+    from pm import artifact_mirror
+    from pm.lock import Lockfile
+
+    target = "win32-x64"
+    lock = Lockfile(Path(__file__).resolve().parents[2] / "pm/lock.json")
+    [pin] = lock.artifacts("chromium", target)
+    engine = lock.artifacts("llamacpp-cpu", target)[0]
+    builder, shipped = tmp_path / "builder.json", tmp_path / "shipped.json"
+    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", builder)
+
+    def write(path, *pins):
+        path.write_text(json.dumps({"schema": 1, "win32": {p["sha256"]: "b" * 64 for p in pins}}), encoding="utf-8")
+
+    write(builder, *([pin] if builder_mapped else []))
+    write(shipped, *([] if builder_mapped else [pin]))
+    with pytest.raises(ValueError, match="signed artifacts differ"):
+        native._bundle_package_names(target, signed_manifest=shipped)
+    assert "chromium" not in native._bundle_package_names("linux-x64", signed_manifest=shipped)
+
+    write(shipped, engine, *([pin] if builder_mapped else []))
+    bundled = native._bundle_package_names(target, signed_manifest=shipped)
+    assert ("chromium" in bundled) is not builder_mapped
 
 
 @pytest.mark.parametrize(
@@ -654,8 +704,11 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("target", ["darwin-arm64", "linux-x64", "win32-arm64"])
-def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target):
+@pytest.mark.parametrize("target, reader", [
+    ("darwin-arm64", True), ("linux-x64", True), ("win32-arm64", True),
+    ("win32-arm64", False),  # a --ref build of a revision that cannot read borrowed files
+])
+def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target, reader):
     from tests.pm._fixtures import _wheel
 
     payload = _make_payload(tmp_path / "payload")
@@ -664,12 +717,27 @@ def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target
         with zipfile.ZipFile(_wheel(tmp_path, name)) as wheel:
             for member in wheel.namelist():
                 wheel.extract(member, site)
+    with (site / "lark_oapi" / "__init__.py").open("a", encoding="utf-8") as module:
+        module.write("ONLY_IN_LARK = True\n")
+    if reader:
+        (payload / "hermes-agent" / "pm").mkdir(parents=True, exist_ok=True)
+        (payload / "hermes-agent" / "pm" / "uv_cache_archive.py").touch()
+    cached = payload / "uv-cache" / "archive-v0" / "lark" / "lark_oapi" / "__init__.py"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(site / "lark_oapi" / "__init__.py", cached)
     native._seal_prepared_site(out=payload, site=site, payload_cache=payload / "uv-cache",
                                python_bin=_staged_python(payload), target=target)
     assert (site / "lark_oapi.hpkg").exists() == target.startswith(("darwin-", "win32-"))
     assert (site / "openpyxl.hpkg").exists() == target.startswith("darwin-")
     assert (site / "botocore" / "__init__.py").is_file()
     assert (site / "googleapiclient" / "__init__.py").is_file()
+    archive = payload / "uv-cache.hpkg"
+    assert archive.exists() == target.startswith("win32-") != (payload / "uv-cache").exists()
+    if archive.exists():  # packed after the site, so it can point into lark_oapi.hpkg
+        with zipfile.ZipFile(archive) as packed:
+            assert ("archive-v0/lark/lark_oapi/__init__.py" in packed.namelist()) is not reader
+            assert (".venv-files.json" in packed.namelist()) is reader
+        assert verify_archive(archive) > 0
 
 
 SELF_BUILD_BACKEND = '''import os, zipfile

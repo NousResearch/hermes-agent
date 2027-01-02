@@ -49,8 +49,18 @@ def settle_tool_sources(agent) -> None:
     except Exception:
         logger.warning("Plugin discovery failed during agent setup", exc_info=True)
     # A gateway serves before its MCP servers have connected.
-    if not mcp_startup.wait_for_boot_mcp_discovery(lambda text: agent._emit_status(text)):
+    settle = getattr(mcp_startup, "settle_boot_mcp_discovery", None)
+    if settle is None:  # a process from before an update holds the module without it
+        ready, lacks = mcp_startup.wait_for_boot_mcp_discovery(lambda text: agent._emit_status(text)), []
+    else:
+        ready, lacks = settle(lambda text: agent._emit_status(text))
+    if not ready:
         raise InterruptedError("the gateway stopped before this agent was ready")
+    if lacks:
+        agent._mcp_left_out = frozenset(lacks)
+        # Said when the first turn starts: nothing can show it while the agent is being built.
+        agent._mcp_left_out_notice = (f"No answer from MCP server {', '.join(lacks)}: this chat starts without its "
+                                      "tools. /reload mcp or a new chat adds them.")
 
 
 def _def_name(tool_def: dict) -> str:
@@ -61,12 +71,24 @@ def _agent_tool_defs(agent) -> list:
     return list(getattr(agent, "tools", None) or [])
 
 
+def _left_out_toolsets(agent) -> list[str]:
+    """Toolsets of the MCP servers this chat started without (never connected before, no answer in time). They stay
+    out of its tools[]: one that turns up mid-chat would change the cached prefix. ``/reload mcp`` adds them."""
+    return [f"mcp-{name}" for name in sorted(getattr(agent, "_mcp_left_out", None) or ())]
+
+
 def _down_mcp_tools(names) -> dict[str, str]:
     """``{tool: server}`` for those of *names* whose MCP server is down for now. An open chat keeps these tools: a call
     answers that the server is unreachable and wakes it, and tools[] does not move twice for one outage."""
     # Not imported: no MCP in this process, or a manager from before an update that cannot tell.
     lookup = getattr(sys.modules.get("tools.mcp.manager"), "lookup_parked_mcp_tool", None)
     return {name: server for name in names if (server := lookup(name))} if lookup else {}
+
+
+def _tools_new_since_saved() -> set[str]:
+    """What MCP servers have beyond the saved list an open chat may have started with: held out of its tools[]."""
+    lookup = getattr(sys.modules.get("tools.mcp.manager"), "tools_new_since_saved", None)
+    return lookup() if lookup else set()
 
 
 def agent_tool_names(agent) -> list:
@@ -138,6 +160,8 @@ def _publish_tool_snapshot(
         if snapshot_generation < published_gen:
             return set(), False  # a newer snapshot already won
         before = _tool_snapshot_state(agent)
+        if prefix_registered is None:  # a rebuild takes every server that is there now
+            agent._mcp_left_out, agent._mcp_left_out_notice = frozenset(), None
         current_defs = _agent_tool_defs(agent)
         current = {_def_name(t) for t in current_defs}
         if prefix_registered is not None:
@@ -146,7 +170,7 @@ def _publish_tool_snapshot(
             # for that (#101367). A registration or a widened selection appends as before.
             recorded_selection = getattr(agent, "_tool_snapshot_selection", None)
             frozen = built_generation == published_gen and selection == recorded_selection
-            held = _frozen_tool_names(prefix_registered) if frozen else frozenset()
+            held = _frozen_tool_names(prefix_registered) if frozen else _tools_new_since_saved()
             new_defs, new_names = _merge_preserving_prefix(current_defs, new_defs, prefix_registered, held)
         new_defs, new_names = _drop_session_tools(agent, new_defs, new_names)
         # Record the generation (the one read BEFORE the build: a registration that landed during it may
@@ -202,6 +226,7 @@ def _publish_tool_snapshot(
 
 _TOOL_SNAPSHOT_FIELDS = (
     "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection", "_delegation_backend",
+    "_mcp_left_out",
 )
 
 
@@ -279,8 +304,10 @@ def refresh_agent_mcp_tools(
     # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
     snapshot_generation = registry._generation
     built_backend = delegation_backends.saved_backend()
-    new_defs = agent_tool_surface(agent, list(
-        get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode) or []))
+    left_out = _left_out_toolsets(agent) if preserve_prefix else []
+    new_defs = agent_tool_surface(agent, list(get_tool_definitions(
+        enabled_toolsets=enabled, disabled_toolsets=[*(disabled or ()), *left_out] if left_out else disabled,
+        quiet_mode=quiet_mode) or []))
     new_names = {_def_name(t) for t in new_defs}
     # Post-build families re-appended on LOCALS only; live attributes untouched until publish.
     staged_engine_names, staged_memory_names = _reinject_post_build_tools(agent, new_defs, new_names)
@@ -370,6 +397,8 @@ def _write_tool_pin(agent) -> None:
             except AttributeError:
                 mem_claimed = None
             mem_pin = sorted(mem_claimed) if isinstance(mem_claimed, (set, frozenset)) else None
+            if left_out := getattr(agent, "_mcp_left_out", None):
+                pin["mcp_left_out"] = sorted(left_out)
             built_against = (getattr(agent, "_tool_snapshot_generation", None),
                              getattr(agent, "_tool_snapshot_selection", None))
         if isinstance(backend, str) and backend:
@@ -628,7 +657,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     flipped stays out (``_pin_restore_held``), and in any process so does one the Desktop adds by joining
     (``joined_surface_names``)."""
     pinned, same_code, pinned_defs = _pinned_tool_defs(saved, {_def_name(t): t for t in _agent_tool_defs(agent)})
-    if not pinned and not (same_code and _desktop_joined(agent)):  # a chat pinned with no tools keeps none there
+    saved_left_out = set(saved.get("mcp_left_out") or ()) if isinstance(saved, dict) else set()
+    if not pinned and not saved_left_out and not (same_code and _desktop_joined(agent)):  # a chat pinned with no tools keeps none there
         return False
     from tools.registry import registry
     fresh_defs = _agent_tool_defs(agent)
@@ -647,8 +677,18 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
         carried |= {name for name in parked if is_parked_mcp_tool_selected(
             name, down[name], getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None))}
     pinned_here, held = _pin_restore_held(agent, registered_names)
+    held |= _tools_new_since_saved()
     if same_code:
         held |= joined_surface_names(agent)
+    left_out = saved_left_out | set(getattr(agent, "_mcp_left_out", None) or ())
+    if left_out:
+        agent._mcp_left_out = frozenset(left_out)
+        held |= {name for toolset in _left_out_toolsets(agent) for name in registry.get_tool_names_for_toolset(toolset)}
+        if (bridge := _frozen_tool_names(set())) & fresh.keys():  # nor the Tool Search bridge, if they alone need it
+            from tools.schemas import get_tool_definitions  # health: allow PLC0415 -- as in refresh_agent_mcp_tools
+            held |= bridge - {_def_name(t) for t in get_tool_definitions(
+                enabled_toolsets=getattr(agent, "enabled_toolsets", None), quiet_mode=True,
+                disabled_toolsets=[*(getattr(agent, "disabled_toolsets", None) or ()), *_left_out_toolsets(agent)])}
     if pinned_here:  # same conversation: the synthesized bridge keeps its slot, as in _merge_preserving_prefix
         from session_rules.tool_call_entries import BRIDGE_TOOL_NAMES
         carried |= {_def_name(d) for d in pinned_defs if _def_name(d) in BRIDGE_TOOL_NAMES}
@@ -683,7 +723,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
         delegation_backends.adopt_built_backend(agent, pinned, saved["delegation_backend"])
     from tools.delegate_task_tool import adopt_session_delegation_mode
     adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
-    if not same_code or merged != list(pinned) or (saved_mem is not None and saved_mem != reconciled_mem):
+    if not same_code or merged != list(pinned) or left_out != saved_left_out or (saved_mem is not None and saved_mem != reconciled_mem):
         persist_agent_tool_names(agent)
     return changed
 

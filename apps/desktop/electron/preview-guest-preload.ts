@@ -28,6 +28,19 @@ function linkOf(event: { composedPath(): unknown[] }): string | undefined {
   return typeof href === 'object' ? URL.parse(href.animVal, link!.baseURI)?.href : href
 }
 
+const PUSHED_INPUTS = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'])
+
+/** Whether an event landed where the user types or picks a value. */
+function isInField(event: { composedPath(): unknown[] }): boolean {
+  return (event.composedPath() as { isContentEditable?: boolean; localName?: string; type?: string }[]).some(
+    ({ isContentEditable, localName, type }) =>
+      isContentEditable === true ||
+      localName === 'textarea' ||
+      localName === 'select' ||
+      (localName === 'input' && !PUSHED_INPUTS.has(type ?? ''))
+  )
+}
+
 /**
  * Tell the main process which frame a real press landed in, when, and which link it was on. The
  * message names no frame: main reads that off the sender (preview-guest-gesture.ts). Window capture,
@@ -35,7 +48,7 @@ function linkOf(event: { composedPath(): unknown[] }): string | undefined {
  */
 export function installGuestPressReport(host: {
   addEventListener(type: string, listener: (event: GuestPressEvent) => void, capture: boolean): void
-  report(kind: PressKind, at: number, link?: string): void
+  report(kind: PressKind, at: number, link: string | undefined, isTyping: boolean): void
 }): void {
   for (const type of ['pointerdown', 'keydown', 'click']) {
     host.addEventListener(
@@ -50,7 +63,7 @@ export function installGuestPressReport(host: {
 
         // On today's clock: a page's `timeOrigin` is wrong once the machine has slept.
         const at = Date.now() - (performance.now() - event.timeStamp)
-        host.report(type === 'keydown' ? 'key' : touch ? 'touch' : 'mouse', at, linkOf(event))
+        host.report(type === 'keydown' ? 'key' : touch ? 'touch' : 'mouse', at, linkOf(event), isInField(event))
       },
       true
     )

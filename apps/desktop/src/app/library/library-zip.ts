@@ -164,7 +164,7 @@ export async function downloadLibraryPicks(
   }
 
   if (taken.size === 0) {
-    notify({ kind: 'error', message: copy.zipEmpty })
+    notify({ kind: 'error', durationMs: 0, message: copy.zipEmpty })
 
     return
   }
@@ -173,7 +173,7 @@ export async function downloadLibraryPicks(
   downloadBlob(new Blob(chunks, { type: 'application/zip' }), `library-${localDay(new Date())}.zip`)
   notify(
     leftOut.length > 0
-      ? { kind: 'warning', message: copy.zipLeftOut(leftOut.join(', ')) }
+      ? { kind: 'warning', durationMs: 0, message: copy.zipLeftOut(leftOut.join(', ')) }
       : { kind: 'info', message: copy.zipReady(taken.size) }
   )
 }

@@ -7,15 +7,23 @@ import: the mount would fail for everyone, whether or not the setting is on.
 
 from __future__ import annotations
 
+import subprocess
 import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+# Its own interpreter: only a first import shows this, and other test files may have loaded the dashboard here.
+_CHILD = """
+from hermes_cli import web_server_lifecycle
+del web_server_lifecycle.hsts_app
+from hermes_cli import web_server
+assert web_server.app is not None
+"""
 
 
-def test_the_dashboard_imports_beside_a_lifecycle_module_without_the_new_name(monkeypatch):
-    from hermes_cli import web_server_lifecycle
+def test_the_dashboard_imports_beside_a_lifecycle_module_without_the_new_name():
+    child = subprocess.run([sys.executable, "-c", _CHILD], cwd=REPO, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", check=False, timeout=120)
 
-    assert "hermes_cli.web_server" not in sys.modules, "this file must import the dashboard itself"
-    monkeypatch.delattr(web_server_lifecycle, "hsts_app")
-
-    from hermes_cli import web_server
-
-    assert web_server.app is not None
+    assert child.returncode == 0, child.stdout + child.stderr

@@ -36,6 +36,7 @@ import { moveWorkspaceOwner, resolveRememberedActivePane, workspaceScopeKey } fr
 import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { dropMarketSkips, migrateMarketSkips } from '@/lib/market-skip-prefs'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
 import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
@@ -68,6 +69,7 @@ import {
   migratePreviewTabsForProfile,
   rekeyPreviewTabsSession
 } from './preview'
+import { type ClosedPageChat, reopenClosedPage } from './preview-closed-page'
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
@@ -115,7 +117,7 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, frontMainIfSelected, noteChatContinuation, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { noteUserSessionOpen } from './session-open-intent'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
@@ -1375,6 +1377,7 @@ export function rekeySessionTile(
 
   const visibleTiles = $sessionTiles.get()
   const visibleTile = visibleTiles.find(t => t.storedSessionId === previousStoredSessionId)
+  noteChatContinuation(previousStoredSessionId, nextStoredSessionId, runtimeSessionId, visibleTiles)
 
   const owner =
     (runtimeSessionId ? knownOwnerForSession(runtimeSessionId) : undefined) ??
@@ -1403,10 +1406,6 @@ export function rekeySessionTile(
   const candidateBuckets = Object.entries(tilesByProfile).filter(([, tiles]) =>
     tiles.some(t => t.storedSessionId === previousStoredSessionId)
   )
-
-  if (candidateBuckets.length === 0) {
-    return
-  }
 
   const resolvedProfile = ownerProfileKey(owner)
 
@@ -1736,10 +1735,10 @@ export function isBotChatSession(sessionId: null | string | undefined): boolean 
 }
 
 /** Pane/runtime caches use bare stored IDs: never retarget an open surface to another gateway's
- * same-ID session. Only a cross-profile list asks (the redesign, or classic's All Profiles); one
- * profile's list opens as main does. A verdict only: internal opens refuse quietly, the user's says why. */
-export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute): boolean {
-  if (!owner?.connectionId || $sessionListProfileScope.get() !== ALL_PROFILES) {
+ * same-ID session. Only a cross-profile list (the redesign, classic's All Profiles) and a link (`anyList`)
+ * ask; one profile's list opens as main does. A verdict only: just the user's own open says why. */
+export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute, anyList = false): boolean {
+  if (!owner?.connectionId || (!anyList && $sessionListProfileScope.get() !== ALL_PROFILES)) {
     return true
   }
 
@@ -2459,6 +2458,7 @@ export function dropTilesForProfile(
     connectionId: route ? routeConnection || null : ambientConnection,
     profile: routeTarget || routeProfile || name
   }
+  dropMarketSkips(droppedOwner.connectionId ?? LOCAL_CONNECTION_ID, droppedOwner.profile)
   dropAgentSidebarPreferences(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
@@ -2554,13 +2554,11 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateSessionOwnerHintsForProfile(from, to)
   migratePreviewArtifactsForProfile(from, to)
   migrateStatusDrawersForProfile(from, to)
-  // Sibling family: the rail's profile-keyed buckets move with the rename, or
-  // the renamed profile opens with an empty rail and the old name keeps them.
+  // Move the rail, Marketplace setup choices and projects with their owner.
   migratePreviewTabsForProfile(from, to)
   migrateBrowserProfilePrefs(from, to)
+  migrateMarketSkips(from, to)
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
-  // Redesign projects live under the same agent key: a rename carries them, or the
-  // renamed profile opens with an empty project list while the old name keeps them.
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
   migrateComposerReasoningForProfile(from, to)
@@ -2569,11 +2567,9 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   $agentRenamed.set(rename)
 }
 
-/** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it
- *  was, then focus it. Adoption alone is silent (won't steal the active tab),
- *  so a tile restore fronts its pane explicitly. Skips tiles that are live
- *  again (reopened / now the primary). */
-export function reopenLastClosedTile(): void {
+/** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it was, then focus it. Adoption
+ *  alone is silent, so a tile fronts its pane explicitly. Skips tiles that are live again. `goTo` fronts a chat. */
+export function reopenLastClosedTile(goTo: (chat: ClosedPageChat) => boolean = () => false): void {
   reopenLastClosedTab(tile => {
     const { storedSessionId } = tile
 
@@ -2594,7 +2590,7 @@ export function reopenLastClosedTile(): void {
     focusOpenSession(storedSessionId)
 
     return true
-  })
+  }, page => reopenClosedPage(page, goTo))
 }
 
 // ---------------------------------------------------------------------------

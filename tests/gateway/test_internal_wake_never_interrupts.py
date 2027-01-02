@@ -143,7 +143,7 @@ async def test_idle_loop_tick_runs_as_a_fifo_turn_not_beside_it(monkeypatch):
         def abandon_tick(self):
             raise AssertionError('the tick was not admitted')
     monkeypatch.setattr(loops, 'LoopManager', Loop)
-    monkeypatch.setattr(loops, 'goal_blocks_loop_tick', lambda sid: False)
+    monkeypatch.setattr(loops, 'goal_blocks_loop_tick', lambda sid, **_kwargs: False)
     await runner._loop_wakeup_fire_one(owner, SimpleNamespace(awaiting_response=False, next_due_at=0, route=route),
                                        1e12, set())
     await async_wait_until(lambda: len(started) >= 2, what='the loop tick turn to start')

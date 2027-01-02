@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
+from terminal_backends.environment_session_env import refuse_git_prompts
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
 from terminal_backends.local import _find_shell, _prepare_background_command, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
@@ -35,6 +36,7 @@ from gateway.systemd_scope import (
 
 from agent.completion_notices.rendering import (
     HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
+from terminal_backends.leftover_pipe import drain_leftover_pipe
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
@@ -191,6 +193,7 @@ class ProcessSession:
     _reader_thread: Optional[threading.Thread] = field(default=None, repr=False)
     _reader_finish_requested: threading.Event = field(default_factory=threading.Event, repr=False)
     _reader_selectable: bool = field(default=False, repr=False)
+    _pipe_drained: bool = field(default=False, repr=False)  # stdout now belongs to drain_leftover_pipe
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (use_pty=True)
     _owned_pgid: Optional[int] = field(default=None, repr=False)  # see ProcessOwnershipMixin
     _retained_result: bool = field(default=False, repr=False)
@@ -803,11 +806,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # Pipe path (non-PTY or PTY fallback).
         _popen_kwargs = {"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}
         unit_suffix = f"{session.id}-pipe-fallback" if pty_scope_attempted else session.id
-        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command,
-                                      unit_suffix, "Local")
+        safe_command = refuse_git_prompts(safe_command)
+        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command, unit_suffix, "Local")
         spawn_env = self._spawn_env(env_vars)
-        if session.systemd_unit:
-            spawn_env = systemd_user_bus_env(spawn_env)
+        spawn_env = systemd_user_bus_env(spawn_env) if session.systemd_unit else spawn_env
         # start_new_session is REQUIRED with systemd-run --scope too: the scope does not
         # give the worker a new session, so from an interactive TUI the worker would
         # share the foreground process group and background spawns would stop the whole
@@ -872,7 +874,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         temp_dir, q = self._env_temp_dir(env), shlex.quote
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         bg_command = (
-            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(_prepare_background_command(command, '', 'bash'))} > {q(log_path)} 2>&1; "  # own group
+            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(refuse_git_prompts(_prepare_background_command(command, '', 'bash')))} > {q(log_path)} 2>&1; "  # own group
             f"rc=$?; printf '%s\\n' \"$rc\" > {q(exit_path)} ) </dev/null >/dev/null 2>&1 & "  # never holds exec's pipes
             f"echo $! > {q(pid_path)} && cat {q(pid_path)}; }}")
         result = env.execute(bg_command, cwd=cwd or "", timeout=timeout, rewrite_compound_background=False, allow_cwd_fallback=allow_cwd_fallback)
@@ -940,6 +942,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             session._reader_selectable = _waiter is not None
             idle_after_exit = 0
             drained_after_request = 0
+            at_eof = False
             while True:
                 if _waiter is not None:
                     # Once a finish is requested, read only what is already buffered: the exited
@@ -959,8 +962,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                             break
                         continue
                 chunk = _read_once()
-                if chunk is None:
-                    break  # true EOF — all writers closed
+                if at_eof := chunk is None:
+                    break  # all writers closed
                 if chunk:
                     _append_chunk(chunk)
                 if session._reader_finish_requested.is_set():
@@ -970,6 +973,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                     if drained_after_request >= _FINAL_DRAIN_MAX_CHARS:
                         break
                 idle_after_exit = 0
+            if not at_eof:  # a process the command left running still writes to the pipe
+                session._pipe_drained = drain_leftover_pipe(stdout)
         except Exception as e:
             logger.debug("Process stdout reader ended: %s", e)
         finally:
@@ -1001,7 +1006,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 return
             logger.warning("%s wait failed; recording known exit status: %s", label, e)
         self._finish_exited(session, exit_code())
-
 
     def _env_poller_loop(self, session: ProcessSession, env: Any, log_path: str, pid_path: str, exit_path: str):
         """Background thread: poll a sandbox log file for non-local backends.
@@ -1052,8 +1056,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Background thread: read output from a PTY process."""
         pty = session._pty
         # Same split-multibyte handling as _reader_loop.
-        # PTY reads can split a multibyte UTF-8 character across chunks just like pipe reads — hold partial
-        # sequences until the rest arrives. (Ported from openclaw/openclaw#112325.)
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         # Programs in a PTY can block waiting for replies to device-status / window-size /
         # cursor-position / DEC private-mode queries. Answer the bounded set and strip the
@@ -1199,11 +1201,13 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         parent's pipe FD, the retained-resource leak. On Windows a reader blocked in ``read()`` holds that
         stream's buffer lock, so another thread's close waits on it instead of raising into the read, and the
         reconcile publishing a finished session would hang the exiting one-shot (#142193). That reader
-        releases the pipe itself when its read ends (as the PTY path below accepts); stdin closes here."""
+        releases the pipe itself when its read ends (as the PTY path below accepts); stdin closes here.
+        A leftover process's pipe is closed by its drain thread (``drain_leftover_pipe``)."""
         proc = session.process
         if proc is not None:
             reader = session._reader_thread if _IS_WINDOWS else None
-            owned = reader is not None and reader.is_alive() and reader is not threading.current_thread()
+            owned = session._pipe_drained or (
+                reader is not None and reader.is_alive() and reader is not threading.current_thread())
             for stream in (proc.stdout, proc.stderr, proc.stdin):
                 if stream is not None and not (owned and stream is not proc.stdin):
                     with suppress(OSError, ValueError):  # a stdin flush can hit EPIPE
@@ -1426,12 +1430,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         would report "running" forever. If ``Popen.poll()`` has an exit code, drain
         readable bytes non-blocking and flip ``exited``. No-op for env/PTY, exited and
         detached sessions.
-
-        The reader thread (`_reader_loop`) sets `session.exited = True` only in its `finally` block, which
-        runs when `stdout.read()` returns EOF. If the direct `Popen` child has exited but a descendant
-        process (e.g. a daemon spawned by `hermes update` restarting the gateway) is still holding the
-        stdout pipe open, the reader blocks forever and poll() keeps returning "running" indefinitely (issue
-        #17327 — 74 polls over 7 minutes on Feishu).
+        (#17327: 74 polls over 7 minutes.)
         """
         if session is None or session.exited:
             return
@@ -2056,8 +2055,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         tracked = self._running.keys() | self._finished.keys()
         self._completion_consumed &= tracked
         self._poll_observed &= tracked
-
-
 
 
 process_registry = ProcessRegistry()

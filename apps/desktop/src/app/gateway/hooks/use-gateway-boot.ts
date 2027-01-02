@@ -27,6 +27,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { browserLaunchProfile } from '@/lib/platform'
 import {
   BACKEND_BOOT_WAIT_TIMEOUT_MS,
+  localTicketWaitMs,
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   withPausableTimeout,
   withTimeout
@@ -50,14 +51,12 @@ import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire
 import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
 import {
   $gateway,
-  activeGateway,
   activeGatewayConnectionId,
   closeLegacySecondaryGateways,
   closeSecondaryGateways,
   configureGatewayRegistry,
   dispatchPrimaryServerRequest,
   disposeSecondariesForConnection,
-  ensureActiveGatewayOpen,
   ensureGatewayForProfile,
   gatewayActivationEpoch,
   isActivePrimary,
@@ -69,8 +68,9 @@ import {
   setPrimaryGateway,
   setPrimaryGatewayConnection
 } from '@/store/gateway'
+import { shownSocketState } from '@/store/gateway-dial-failures'
 import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/gateway-live-secondaries'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $primaryGatewayGeneration, $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   type GatewayReconnectOptions,
   reconnectGateway,
@@ -79,6 +79,7 @@ import {
 } from '@/store/gateway-reconnect'
 import { primaryDialTarget } from '@/store/gateway-registry-state'
 import { setFocusedRuntimeIdReader } from '@/store/gateway-socket-entry'
+import { noteGatewayStopped } from '@/store/gateway-stopped'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -134,10 +135,12 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
+import { gatewayLiveness } from '@/store/silent-gateways'
 import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
+import { redialActiveSecondaryRoute } from './active-route-reconnect'
 import * as cloudPrimary from './cloud-primary'
 import { followMachineSignIn } from './follow-machine-sign-in'
 import { noteOpening } from './follow-saved-gateways'
@@ -187,6 +190,29 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
   }
 
   return connection.mode === 'local' ? 'local' : null
+}
+
+/** Registers the reconnect handler with the route a dial serves: the socket
+ *  applyActive() put in front. A primary socket object outlives a Settings →
+ *  Gateway switch (softSwitch reuses it), so the generation — not the object —
+ *  fences that swap. A secondary is fenced per visit: leaving the foreground
+ *  cancels its recovery, so returning to the same client must not join it. */
+function registerServingReconnect(
+  primary: HermesGateway,
+  reconnect: (options?: GatewayReconnectOptions) => Promise<void>
+): () => void {
+  let secondaryVisit = Symbol()
+  const stop = $gateway.listen(() => {
+    secondaryVisit = Symbol()
+  })
+  const unregister = registerGatewayReconnect(reconnect, () =>
+    $gateway.get() === primary ? $primaryGatewayGeneration.get() : secondaryVisit
+  )
+
+  return () => {
+    stop()
+    unregister()
+  }
 }
 
 // A freshly spawned backend can block its event loop for 15-30s while it
@@ -536,9 +562,12 @@ export function useGatewayBoot({
         // explicit auth rejection asks for sign-in; transport failures stay in
         // this reconnect loop. For local/token gateways the URL carries a
         // long-lived token and the re-mint is a cheap no-op.
+        const ticketWait = localTicketWaitMs(conn)
+        const dialBudget = () => budget() + ticketWait
+
         const wsUrl = await withTimeout(
           cloudPrimary.wakingPrimary(source, resolveDesktopGatewayWsUrl(desktop, conn, userWakeOpts(source))),
-          budget(),
+          dialBudget(),
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -552,7 +581,7 @@ export function useGatewayBoot({
         // minting above re-ensured main's descriptor, so re-read and publish it
         // when the minted origin moved (#162473).
         conn = await syncMovedPrimaryConnection({
-          budget,
+          budget: dialBudget,
           conn,
           fetchPrimaryConnection,
           isCurrent: () => !cancelled && dialRevision === primaryRouteRevision,
@@ -609,11 +638,13 @@ export function useGatewayBoot({
         }
 
         cloudPrimary.notePrimaryDialOutcome(null, answeredRow())
+        noteGatewayStopped(null, null)
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
         void (isActivePrimary() && noteMachineUpdating(err))
+        noteGatewayStopped(null, err, isActivePrimary())
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
@@ -980,7 +1011,7 @@ export function useGatewayBoot({
         // ticket mint would otherwise hang the gateway switch forever.
         const wsUrl = await withTimeout(
           resolveDesktopGatewayWsUrl(desktop, conn),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
+          RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -1135,7 +1166,7 @@ export function useGatewayBoot({
     setFocusedRuntimeIdReader(() => $focusedRuntimeId.get())
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({ ...gatewayLiveness(() => primaryConnection, () => primaryConnection?.connectionId), dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
@@ -1227,7 +1258,7 @@ export function useGatewayBoot({
     const offState = gateway.onState(st => {
       // Mirror to the composer only while the primary is the active profile —
       // a background secondary reconnect mustn't flip the foreground state.
-      reportPrimaryGatewayState(st)
+      reportPrimaryGatewayState(shownSocketState(gateway, st))
 
       if (st === 'open') {
         bootSnapshotSuperseded = true
@@ -1368,29 +1399,11 @@ export function useGatewayBoot({
       // Explicit recovery targets the route the user is viewing, not every
       // warm profile. A responsive ping does not prove delivery is unstuck.
       if (!isActivePrimary()) {
-        if (options?.forceRevalidate) {
-          const epoch = gatewayActivationEpoch()
-          await withTimeout(
-            revalidateGatewayDescriptor(desktop.revalidateConnection, {
-              connectionId: activeGatewayConnectionId(),
-              force: true,
-              primary: false
-            }),
-            RECONNECT_ATTEMPT_TIMEOUT_MS,
-            'Timed out revalidating the gateway connection'
-          ).catch(() => undefined)
-
-          // The user switched machines while we waited: never close the newly selected socket.
-          if (cancelled || $gatewaySwitching.get() || gatewayActivationEpoch() !== epoch) {
-            return
-          }
-        }
-
-        activeGateway()?.close('manual reconnect: active route revalidated')
-
-        if (!(await ensureActiveGatewayOpen({ explicit: true }))) {
-          throw new Error('Hermes gateway is not connected')
-        }
+        await redialActiveSecondaryRoute({
+          forceRevalidate: options?.forceRevalidate === true,
+          isCancelled: () => cancelled,
+          revalidate: desktop.revalidateConnection
+        })
 
         return
       }
@@ -1464,7 +1477,7 @@ export function useGatewayBoot({
         'manual'
       )
     }
-    const offGatewayReconnect = registerGatewayReconnect(reconnectActive)
+    const offGatewayReconnect = registerServingReconnect(gateway, reconnectActive)
 
     const primaryEdit = createPrimaryEditRedial({
       canRedial: () => bootCompleted && isActivePrimary() && !$gatewaySwitching.get(),
@@ -1761,7 +1774,7 @@ export function useGatewayBoot({
                 attemptWsUrl ??
                 (await withTimeout(
                   resolveDesktopGatewayWsUrl(desktop, conn),
-                  RECONNECT_ATTEMPT_TIMEOUT_MS,
+                  RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
                   'Timed out minting the gateway WebSocket URL'
                 ))
 

@@ -4011,9 +4011,8 @@ def _named_profile_refused_under_multiplexer(force: bool = False) -> bool:
         suffix = _current_profile_name()
         from hermes_constants import profile_name_for_home
         from hermes_cli.profiles import profile_is_standalone
-        # A profile that authored gateway.standalone: true opted out of the host multiplexer: it is
-        # allowed a gateway of its own without --force. Only a RUNNING host record that still lists
-        # it (the host has not rescanned since the key was set) is refused with the rescan remedy.
+        # A gateway.standalone: true profile opted out of the host multiplexer and may run its own gateway
+        # without --force; only a RUNNING host still listing it (not rescanned yet) is refused with the rescan remedy.
         standalone = (profile_name_for_home(get_hermes_home()) not in (None, "default")
                       and profile_is_standalone(get_hermes_home()))
         # A unit/plist/task already registered for this home was installed with --force: that fleet
@@ -4025,7 +4024,8 @@ def _named_profile_refused_under_multiplexer(force: bool = False) -> bool:
     owner = _served_by_another_host_gateway()
     served = owner is not None or named_profile_served_by_running_multiplexer()
     if standalone:
-        if not served:
+        from hermes_cli.gateway_multiplex_served import booting_multiplexer_excludes
+        if not served or (owner is None and booting_multiplexer_excludes(suffix)):  # pid before roster at boot
             return False
         from gateway.host_attach import standalone_rescan_message
         print_error(standalone_rescan_message(suffix))
@@ -4071,13 +4071,9 @@ def _named_profile_refused_under_multiplexer(force: bool = False) -> bool:
 
 
 def _guard_named_profile_under_multiplexer(force: bool = False) -> None:
-    """Exit-78 form of ``_named_profile_refused_under_multiplexer`` for the CLI entry points."""
+    """Exit form of ``_named_profile_refused_under_multiplexer`` for the CLI entry points: 78, or 75."""
     if not _named_profile_refused_under_multiplexer(force=force):
         return
-    # EX_CONFIG, not 1: the refusal is decided purely by config, so it is permanent. The systemd unit
-    # (Restart=always, StartLimitIntervalSec=0) relies on RestartPreventExitStatus=78 as its only
-    # backstop — exit 1 turned a correct refusal into an unbounded restart loop; s6 maps 78 to
-    # "permanent failure" too.
     # This refusal is decided entirely by configuration (multiplex_profiles plus the allowlist), so it is
     # permanent: no number of retries can change the answer. Exiting 1 made it look transient to a service
     # manager -- and the systemd unit this module generates pairs Restart=always/RestartSec=5 with
@@ -4086,7 +4082,10 @@ def _guard_named_profile_under_multiplexer(force: bool = False) -> None:
     # that backstop unarmed with the limiter already off, so a correct refusal became an unbounded restart
     # loop. 78 also reaches the s6 finish script's 125 "permanent failure" translation (see #51228), the
     # same path the other fatal-config exits take.
-    sys.exit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
+    # The exception is a standalone profile: it is refused only while the host's record still lists it,
+    # which the host's next rescan ends. Parking the unit on that stranded the profile, so it is retried.
+    from hermes_cli.gateway_multiplex_mode import _standalone_launcher
+    sys.exit(GATEWAY_SERVICE_RESTART_EXIT_CODE if _standalone_launcher() else GATEWAY_FATAL_CONFIG_EXIT_CODE)
 
 
 def _host_decision_exit_code(decision) -> int:

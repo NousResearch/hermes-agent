@@ -3,7 +3,9 @@ import { Popover as PopoverPrimitive } from 'radix-ui'
 import * as React from 'react'
 
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import { menuSurfaceClass } from '@/components/ui/menu'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
@@ -61,6 +63,7 @@ function PopoverContent({
   children,
   className,
   collisionPadding = 8,
+  onInteractOutside,
   ref,
   variant,
   sideOffset = variant === 'menu' ? 4 : 6,
@@ -80,11 +83,12 @@ function PopoverContent({
         collisionPadding={chrome.collisionPadding}
         data-slot="popover-content"
         data-variant={variant ?? 'default'}
+        onInteractOutside={keepOpenForToast(onInteractOutside)}
         ref={chrome.ref}
         sideOffset={sideOffset}
         {...props}
       >
-        {children}
+        <FieldLabelProvider value={undefined}>{children}</FieldLabelProvider>
         {/* CSS arrow that truly inherits the surface: a rotated square sharing the
             body's exact bg + backdrop-blur (so it matches even through glass), with
             the border on its two outer edges only. Radix authors the child pointing

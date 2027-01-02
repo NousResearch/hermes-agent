@@ -20,6 +20,9 @@ export const GUEST_SPEND_CHANNEL = 'hermes:preview-guest-spend-press'
 /** Chromium's own transient-activation lifetime: sites fetch a token before opening the popup. */
 export const GESTURE_LIFE_MS = 5_000
 
+/** A print follows its press at once. */
+const PRINT_LIFE_MS = 1_000
+
 /** How far the page's clock and ours may disagree about one event (measured: under 1 ms, plus rounding). */
 const CLOCK_SPREAD_MS = 2
 
@@ -34,12 +37,16 @@ interface Press {
   expires: number
   /** The button or key that is down; only its own release extends the press. */
   hold?: string
+  /** Enter, Space or a pointer: what works a page's own Print button. */
+  isPush: boolean
   kind: PressKind
 }
 
 interface PressedFrame {
   id: number
   link?: string
+  /** It landed in a field: a click to type there, or typing. */
+  isTyping: boolean
   origin: string
   /** Frame id to origin, for the pressed frame and every frame around it. */
   party: Map<number, string>
@@ -48,6 +55,8 @@ interface PressedFrame {
 export interface PreviewGesture {
   /** Spend the press on a window request. A refusal spends nothing, so an ad cannot use it up. */
   takeForRequest: (request: { referrer?: { url?: string }; url: string }) => boolean
+  /** Spend the press on a print that `frame` asks for. `isPart`: of a blank frame in it, where no press can be placed. `isForPrint`: ⌘/Ctrl+P, or a `javascript:` link. */
+  takeForPrint: (frame: WebFrameMain, isPart: boolean) => null | { isForPrint: boolean }
 }
 
 interface KeyInput {
@@ -68,20 +77,21 @@ function isActivatingKey({ alt, control, isAutoRepeat, key, meta }: KeyInput): b
   return key === 'Enter' || !(alt || control || meta)
 }
 
-function describeFrame(frame: WebFrameMain, link: unknown): PressedFrame {
+function describeFrame(frame: WebFrameMain, link: unknown, isTyping: boolean): PressedFrame {
   const party = new Map<number, string>()
 
   for (let at: null | WebFrameMain = frame; at; at = at.parent) {
     party.set(at.frameTreeNodeId, at.origin)
   }
 
-  return { id: frame.frameTreeNodeId, origin: frame.origin, party, ...(typeof link === 'string' && { link }) }
+  return { id: frame.frameTreeNodeId, isTyping, origin: frame.origin, party, ...(typeof link === 'string' && { link }) }
 }
 
 export function watchPreviewGesture(contents: WebContents): PreviewGesture {
   let press: null | Press = null
   let pressed: null | PressedFrame = null
   let lastInput = 0
+  let printKeyAt = 0
 
   const live = () => press !== null && Date.now() < press.expires
 
@@ -90,11 +100,11 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     pressed = null
   }
 
-  const saw = (kind: PressKind, activates: boolean, hold?: string) => {
+  const saw = (kind: PressKind, activates: boolean, hold?: string, isPush = true) => {
     const at = Date.now()
 
     if (activates) {
-      press = { after: lastInput, at, expires: at + GESTURE_LIFE_MS, hold, kind }
+      press = { after: lastInput, at, expires: at + GESTURE_LIFE_MS, hold, isPush, kind }
       pressed = null
     }
 
@@ -118,7 +128,11 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     if (input.type === 'keyUp') {
       release(`key ${input.code}`)
     } else {
-      saw('key', isActivatingKey(input), `key ${input.code}`)
+      saw('key', isActivatingKey(input), `key ${input.code}`, input.key === 'Enter' || input.key === ' ')
+
+      if ((input.control || input.meta) && !input.alt && !input.isAutoRepeat && input.key.toLowerCase() === 'p') {
+        printKeyAt = Date.now()
+      }
     }
   })
   // A touchscreen tap never becomes a browser-side mouse event.
@@ -128,7 +142,7 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     }
   })
 
-  contents.ipc.on(GUEST_PRESS_CHANNEL, ({ senderFrame }, kind: unknown, at: unknown, link: unknown) => {
+  contents.ipc.on(GUEST_PRESS_CHANNEL, ({ senderFrame }, kind: unknown, at: unknown, link: unknown, isTyping: unknown) => {
     // An event is never later than main's own sight of it, but may be much earlier when main was busy.
     // So this press's report lies between the previous input and this one; any other is stale.
     if (
@@ -146,7 +160,7 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
       return
     }
 
-    pressed = describeFrame(senderFrame, link)
+    pressed = describeFrame(senderFrame, link, isTyping === true)
   })
 
   // The press belonged to the page that was left, not to the one it led to.
@@ -195,7 +209,26 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     event.returnValue = Boolean(senderFrame) && take(() => qualifies(senderFrame!))
   })
 
+  const takeForPrint = (frame: WebFrameMain, isPart: boolean): null | { isForPrint: boolean } => {
+    // The page took ⌘/Ctrl+P for itself.
+    if (Date.now() - printKeyAt < PRINT_LIFE_MS) {
+      printKeyAt = 0
+
+      return { isForPrint: true }
+    }
+
+    const isForPrint = /^javascript:/i.test(pressed?.link ?? '')
+
+    const mayPrint = () =>
+      Boolean((pressed ? !pressed.isTyping : isPart) && press?.isPush) &&
+      Date.now() < press!.expires - GESTURE_LIFE_MS + PRINT_LIFE_MS &&
+      qualifies(frame)
+
+    return take(mayPrint) ? { isForPrint } : null
+  }
+
   return {
+    takeForPrint,
     takeForRequest: ({ referrer, url }) =>
       take(() => {
         const everyFrame = () => contents.mainFrame.framesInSubtree.every(qualifies)

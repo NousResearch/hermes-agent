@@ -1,5 +1,5 @@
-import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
-import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
+import { jsonRpcErrorReason, LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
+import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid, type ReplySegment } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
@@ -71,7 +71,6 @@ import {
   applyWakeStartResult,
   applyWakeStatus,
   applyWakeStopResult,
-  type WakeInputDeviceStatus,
   type WakeStartResponse,
   type WakeStatusResponse,
   type WakeStopResponse
@@ -108,6 +107,7 @@ import {
   type SubmitTextOptions,
   withSessionNotFoundResume
 } from './utils'
+import { renderWakeStatus } from './wake-status'
 
 // Manual compression is LLM-bound and routinely outlives the desktop's 30s
 // default WS request timeout on large sessions. The gateway blocks its own
@@ -121,42 +121,6 @@ const WAKE_START_TIMEOUT_MS = 180_000
 
 const compressNoticeAction = (summary: NonNullable<SessionCompressResponse['summary']>) =>
   summary.blocked_by_data_policy ? { action: RECOVERY_ACTIONS.openCompressionModel() } : {}
-
-const wakeDeviceLabel = (device?: WakeInputDeviceStatus): string => {
-  if (!device) {
-    return 'system default'
-  }
-
-  const selector = device.selector
-  const name = device.name?.trim() || (selector == null ? 'system default' : String(selector))
-
-  return device.hostapi?.trim() ? `${name} (${device.hostapi.trim()})` : name
-}
-
-const renderWakeStatus = (status: WakeStatusResponse): string => {
-  const lines = [
-    'Wake Word Status',
-    `State: ${status.listening ? 'LISTENING' : 'OFF'}`,
-    `Phrase: "${status.phrase?.trim() || 'hey hermes'}"`,
-    `Provider: ${status.provider?.trim() || 'unknown'}`,
-    `Surface: ${status.owner_surface?.trim() || status.configured_surface?.trim() || 'auto'}`,
-    `Input: ${wakeDeviceLabel(status.input_device)}`
-  ]
-
-  if (status.audio_silent) {
-    lines.push('Audio: silent')
-  }
-
-  if (status.input_device?.error?.trim()) {
-    lines.push(`Input error: ${status.input_device.error.trim()}`)
-  }
-
-  if (status.hint?.trim()) {
-    lines.push(`Hint: ${status.hint.trim()}`)
-  }
-
-  return lines.join('\n')
-}
 
 /** Everything a slash handler needs about the invocation it's serving. */
 interface SlashActionCtx {
@@ -177,7 +141,8 @@ interface SlashCommandDeps {
     sessionId: string,
     role: ChatMessage['role'],
     text: string,
-    storedSessionId?: string | null
+    storedSessionId?: string | null,
+    options?: { slashSegments?: ReplySegment[] }
   ) => void
   // Forks the chat the command resolved against, never the foreground one.
   branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
@@ -302,7 +267,12 @@ const isAttachedFork = (ctx: SlashActionCtx) => ctx.attachments?.length && ['rev
 // The gateway resolves a quick alias itself (`/rv` -> `/review`); Desktop only sees the typed name. An
 // attached user command therefore asks first, carrying its files: any command but /review or /refine
 // refuses them before anything runs, and the invocation continues down the plain path.
-const mayAliasAttachedFork = (ctx: SlashActionCtx) => Boolean(ctx.attachments?.length && ctx.userCommand)
+// `/loop <prompt>` asks the same way: a gateway from before loops kept files refuses them, and the loop then
+// starts without them. Its control words carry nothing, so their files are never uploaded.
+const LOOP_CONTROL = /^(?:status|pause|resume|stop|clear|cancel|off|help|--help|-h)?$/i
+
+const mayAliasAttachedFork = (ctx: SlashActionCtx) =>
+  Boolean(ctx.attachments?.length && (ctx.userCommand || (ctx.name === 'loop' && !LOOP_CONTROL.test(ctx.arg.trim()))))
 
 const ATTACHMENTS_REFUSED = /does not take attachments/i
 
@@ -344,7 +314,7 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
       if (options?.onAttachmentsUnconsumed) {
         options.onAttachmentsUnconsumed(files, { prefill: attachmentState.prefill, ...(text && { text }) })
       } else if (text && !files.length) {
-        notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: text })
+        notify({ kind: 'warning', durationMs: 0, title: copy.slashCommandIgnoredTitle, message: text })
       } else {
         notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: copy.slashCommandIgnoredBody })
       }
@@ -524,7 +494,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // build-renderSlashOutput boilerplate every exec-style handler repeats.
       const withSlashOutput = async (
         ctx: SlashActionCtx
-      ): Promise<{ render: (text: string) => void; sessionId: string; storedSessionId: string | null } | null> => {
+      ): Promise<{
+        render: (text: string, segments?: ReplySegment[]) => void
+        sessionId: string
+        storedSessionId: string | null
+      } | null> => {
         // A slash on a fresh draft creates the backend session; seed the
         // sidebar preview with the typed command so the row doesn't sit as
         // "Untitled session" (auto-title only fires after a full exchange,
@@ -553,13 +527,18 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Header carries the command token only. The full invocation would
         // duplicate long args — `/goal <prose>` echoed the whole goal in the
         // mono header, then again in the backend notice right under it.
-        const render = (text: string) =>
+        const render = (output: string, segments?: ReplySegment[]) => {
+          // Styled runs carry the words without their Markdown marks: that is what the row shows and copies.
+          const text = segments?.length ? segments.map(segment => segment.text).join('') : output
+
           appendSessionTextMessage(
             sessionId,
             'system',
             ctx.recordInput ? slashStatusText(`/${ctx.name}`, text) : text,
-            storedSessionId
+            storedSessionId,
+            ...(segments?.length ? [{ slashSegments: segments }] : [])
           )
+        }
 
         return { render, sessionId, storedSessionId }
       }
@@ -597,8 +576,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         return true
       }
 
-      // These forks consume the files in slash.exec itself. Never retry them as a text-only command.
-      /** Runs an attached /review or /refine. `probe` (a quick alias that may resolve to one): always send
+      // These commands consume the files in slash.exec itself. Never retry a fork as a text-only command.
+      /** Runs an attached /review, /refine or /loop. `probe` (/loop, or a quick alias that may resolve to one): always send
        *  `attachments` (`[]` when every file is an `@file:` ref) so the gateway refuses them for any other
        *  command; that refusal returns false, having run and rendered nothing. */
       async function runAttachedFork(
@@ -623,9 +602,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
           renderSlashOutput(result.output || `/${name}: no output`)
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-
-          if (probe && ATTACHMENTS_REFUSED.test(message)) {
+          // The gateway says so in the refusal's detail. Any other refusal (an upload that is gone) is shown.
+          if (probe && ATTACHMENTS_REFUSED.test(slashErrorText(error))) {
             return false
           }
 
@@ -682,7 +660,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               applyGoalStatusText(sessionId, dispatch.output)
             }
 
-            renderSlashOutput(dispatch.output ?? '(no output)')
+            renderSlashOutput(dispatch.output ?? '(no output)', dispatch.segments)
 
             return
           }
@@ -875,7 +853,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          renderSlashOutput(slashErrorText(err))
+          // `command.dispatch` has no `/model`: its bare reason code hid why the owner refused the switch.
+          const refused = jsonRpcErrorReason(slashExecError) === 'model_resolution_failed'
+          renderSlashOutput(slashErrorText(refused ? slashExecError : err))
         }
       }
 
@@ -1700,6 +1680,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               openPendingMemoryDialog(frozenScope)
             }
           }
+        },
+        // The composer runs a typed /restart. One with words or files beside it, dictated, queued or
+        // sent by a plugin restarts nothing.
+        restart: async ctx => {
+          const resolved = await withSlashOutput(ctx)
+          resolved?.render(translateNow('promptNotices.desktopCommands.restartNotTyped'))
         },
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),

@@ -7,7 +7,8 @@
 // The guest runs with contextIsolation, so this preload shares the guest's
 // DOM but not its JavaScript world, and exposes nothing to it. One thing is
 // corrected in there: what a page reads about its camera and microphone
-// permission (preview-guest-capture-status.ts). What a page
+// permission (preview-guest-capture-status.ts), and `window.print` asks the
+// app (preview-guest-keys.ts). What a page
 // may open is decided in the main process (preview-guest-popups.ts); this side
 // reports which frame a real press landed in, remembers which fields were
 // password boxes (preview-guest-passwords.ts), and hands over a
@@ -17,8 +18,10 @@
 import { CAPTURE_CHANGED_CHANNEL, CAPTURE_STATE_CHANNEL, type CaptureState, installCaptureStatus } from './preview-guest-capture-status'
 import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, installGuestFind } from './preview-guest-find'
 import { GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } from './preview-guest-gesture'
+import { GUEST_KEY_CHANNEL, GUEST_PRINT_CHANNEL, installGuestPrint } from './preview-guest-keys'
 import { installGuestPasswords } from './preview-guest-passwords'
 import { installGuestExternalHandoff, installGuestPressReport } from './preview-guest-preload'
+import { GUEST_PRINT_PRESS_CHANNEL } from './preview-guest-print'
 import { installGuestUserInput } from './preview-guest-user-input'
 import { correctUserAgent } from './preview-user-agent'
 
@@ -28,7 +31,7 @@ const { contextBridge, ipcRenderer } = require('electron') as {
     invoke(channel: string, ...args: unknown[]): Promise<unknown>
     on(channel: string, listener: () => void): void
     send(channel: string, ...args: unknown[]): void
-    sendSync(channel: string): unknown
+    sendSync(channel: string, ...args: unknown[]): unknown
     sendToHost(channel: string, ...args: unknown[]): void
   }
 }
@@ -46,7 +49,7 @@ function installInFrame(): void {
   installGuestPressReport({
     addEventListener: (type, listener, capture) =>
       window.addEventListener(type, listener as unknown as EventListener, capture),
-    report: (kind, at, link) => ipcRenderer.send(GUEST_PRESS_CHANNEL, kind, at, link)
+    report: (...press) => ipcRenderer.send(GUEST_PRESS_CHANNEL, ...press)
   })
 
   installGuestExternalHandoff({
@@ -63,7 +66,17 @@ function installInFrame(): void {
   })
 
   installGuestPasswords(window)
-  installGuestFind(window, process.platform === 'darwin', () => ipcRenderer.send(GUEST_FIND_CHANNEL))
+  installGuestPrint(contextBridge, (isPart, isHandler) => {
+    const asker = ipcRenderer.sendSync(GUEST_PRINT_PRESS_CHANNEL, isHandler, isPart)
+
+    if (asker) {
+      ipcRenderer.sendToHost(GUEST_PRINT_CHANNEL, isPart, asker)
+    }
+  })
+  installGuestFind(window, process.platform === 'darwin', {
+    openFindBar: () => ipcRenderer.send(GUEST_FIND_CHANNEL),
+    sendKey: key => ipcRenderer.send(GUEST_KEY_CHANNEL, key)
+  })
   ipcRenderer.send(GUEST_FIND_READY_CHANNEL)
 }
 

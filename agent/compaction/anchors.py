@@ -7,6 +7,7 @@ helpers (``agent.compaction.context_accounting``) under the compaction anchor su
 import heapq
 import importlib
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, NamedTuple
 
@@ -123,24 +124,17 @@ def _render_entry(value: str, count: int) -> str:
 def _ranked(label: str, pattern: re.Pattern[str], text: str, carried: list[AnchorEntry]) -> list[tuple[str, int]]:
     """*label*'s values by total count (carried + this text). At equal counts a value this text holds wins,
     the more recent first; carried-only values keep their earlier order."""
-    counts: dict[str, int] = {}
-    last_seen: dict[str, int] = {}
-    for n, m in enumerate(_SCANNERS.get(pattern, pattern.finditer)(text) if text else ()):
-        val = m.group(0).strip().rstrip(".,;:")
-        if val.lower() in _ANCHOR_NOISE:
-            continue
-        counts[val] = counts.get(val, 0) + 1
-        last_seen[val] = n
-    carried_rank: dict[str, int] = {}
-    for rank, entry in enumerate(carried):
-        if entry.value.lower() not in _ANCHOR_NOISE and entry.value not in carried_rank:
-            carried_rank[entry.value] = rank
-            counts[entry.value] = counts.get(entry.value, 0) + entry.count
-
-    def key(v: str) -> tuple[int, int, int]:
-        return (-counts[v], 0, -last_seen[v]) if v in last_seen else (-counts[v], 1, carried_rank[v])
-
-    return [(v, counts[v]) for v in sorted(counts, key=key)]
+    matches = _SCANNERS.get(pattern, pattern.finditer)(text) if text else ()
+    found = [v for m in matches if (v := m.group(0).strip().rstrip(".,;:")).lower() not in _ANCHOR_NOISE]
+    seeds: dict[str, int] = {}
+    for entry in carried:
+        if entry.value.lower() not in _ANCHOR_NOISE:
+            seeds.setdefault(entry.value, entry.count)
+    counts = Counter(found)
+    counts.update(seeds)
+    # Position in the tie order: this text's values from the last seen back, then the carried ones.
+    order = {v: i for i, v in enumerate(seeds)} | {v: -i for i, v in enumerate(found, start=1)}
+    return sorted(counts.items(), key=lambda item: (-item[1], order[item[0]]))
 
 
 def build_anchor_index(text: str, *, searchable: bool = True, carried: Sequence[AnchorEntry] = ()) -> str:
@@ -149,40 +143,28 @@ def build_anchor_index(text: str, *, searchable: bool = True, carried: Sequence[
     budget is spent per entry: first each category's top entry, then the rest in category order, so a large
     category never removes itself or the categories after it. ``searchable`` (the session can call
     ``session_search``) lets the trailer name the tool."""
-    by_label: dict[str, list[AnchorEntry]] = {}
-    for entry in carried:
-        by_label.setdefault(entry.label, []).append(entry)
-    ranked = {label: [_render_entry(v, n) for v, n in _ranked(label, pattern, text, by_label.get(label, []))[:cap]]
-              for label, pattern, cap in _ANCHOR_PATTERNS}
-    admitted: dict[str, list[int]] = {label: [] for label in ranked}
+    ranked = {
+        label: [_render_entry(v, n) for v, n in _ranked(label, pattern, text, [e for e in carried if e.label == label])[:cap]]
+        for label, pattern, cap in _ANCHOR_PATTERNS
+    }
+    admitted: dict[str, list[str]] = {label: [] for label in ranked}
     used = 0
-
-    def admit(label: str, i: int) -> None:
-        nonlocal used
+    slots = [(i, label, value) for label, values in ranked.items() for i, value in enumerate(values)]
+    for _, label, value in sorted(slots, key=lambda slot: slot[0] > 0):  # stable: top entries, then category order
         if label == _ERRORS_LABEL:
-            cost = len(_ERROR_LINE_LABEL) + 2 + len(ranked[label][i])
+            lead = len(_ERROR_LINE_LABEL) + 2
         else:
-            cost = (len(_ANCHOR_JOINER) if admitted[label] else len(label) + 2) + len(ranked[label][i])
-        if used + cost <= _LEAN_ANCHOR_BUDGET_CHARS:
-            admitted[label].append(i)
-            used += cost
-
-    for label, entries in ranked.items():
-        if entries:
-            admit(label, 0)
-    for label, entries in ranked.items():
-        for i in range(1, len(entries)):
-            admit(label, i)
+            lead = len(_ANCHOR_JOINER) if admitted[label] else len(label) + 2
+        if used + lead + len(value) <= _LEAN_ANCHOR_BUDGET_CHARS:
+            admitted[label].append(value)
+            used += lead + len(value)
     lines: list[str] = []
-    for label, kept in admitted.items():
-        values = [ranked[label][i] for i in sorted(kept)]
+    for label, values in admitted.items():
         if label == _ERRORS_LABEL:
             lines += [f"{_ERROR_LINE_LABEL}: {value}" for value in values]
         elif values:
             lines.append(f"{label}: " + _ANCHOR_JOINER.join(values))
-    if not lines:
-        return ""
-    return "\n\n" + _LEAN_ANCHOR_HEADING + "\n" + "\n".join(lines) + _anchor_trailer(searchable)
+    return "\n\n" + _LEAN_ANCHOR_HEADING + "\n" + "\n".join(lines) + _anchor_trailer(searchable) if lines else ""
 
 
 _ANCHOR_TRAILER_LEAD = "\n(Exact identifiers from the compacted region — use these verbatim"
@@ -190,16 +172,20 @@ _ANCHOR_TRAILER_SEARCH = ", and as session_search query anchors to recover their
 _LABELS = frozenset(label for label, _, _ in _ANCHOR_PATTERNS)
 
 
-def _legacy_error_starts(body: str) -> list[int]:
-    """Entry starts in an index written before errors had a line each (``errors: A, B``): a joiner begins a new
-    entry only where the text after it starts another error match, so ``, got 4`` stays in its error."""
-    starts, at = [0], body.find(_ANCHOR_JOINER)
-    while at >= 0:
-        nxt = at + len(_ANCHOR_JOINER)
-        if _ERROR.match(body, nxt):
-            starts.append(nxt)
-        at = body.find(_ANCHOR_JOINER, nxt)
-    return starts
+def _listed_values(label: str, body: str) -> list[str]:
+    """The rendered values of one ``label: ...`` line. In an index written before errors had a line each
+    (``errors: A, B``) a joiner begins a new entry only where another error match starts, so ``, got 4`` stays
+    in its error."""
+    pieces = body.split(_ANCHOR_JOINER)
+    if label != _ERRORS_LABEL:
+        return pieces
+    values = pieces[:1]
+    for piece in pieces[1:]:
+        if _ERROR.match(piece):
+            values.append(piece)
+        else:
+            values[-1] += _ANCHOR_JOINER + piece
+    return values
 
 
 def _parsed_entry(label: str, rendered: str) -> AnchorEntry | None:
@@ -212,22 +198,17 @@ def _parsed_entry(label: str, rendered: str) -> AnchorEntry | None:
 def anchor_index_entries(section: str) -> list[AnchorEntry]:
     """The entries a rendered Anchor Index (:func:`build_anchor_index` output) lists, in rank order, each value
     exact and its count read back. Lines split on ``\\n`` only, as rendered; heading and trailer are skipped."""
-    entries: list[AnchorEntry] = []
+    entries: list[AnchorEntry | None] = []
     for line in section.split("\n"):
-        if (match := _ANCHOR_LINE.match(line.rstrip("\r"))) is None:
+        match = _ANCHOR_LINE.match(line.rstrip("\r"))
+        if match is None:
             continue
         label, body = match["label"], match["body"]
         if label == _ERROR_LINE_LABEL:
-            pieces = [body]
-            label = _ERRORS_LABEL
-        elif label not in _LABELS:
-            continue
-        else:
-            starts = _legacy_error_starts(body) if label == _ERRORS_LABEL else None
-            pieces = ([body[a:b - len(_ANCHOR_JOINER)] for a, b in zip(starts, [*starts[1:], len(body) + len(_ANCHOR_JOINER)])]
-                      if starts is not None else body.split(_ANCHOR_JOINER))
-        entries += [entry for piece in pieces if (entry := _parsed_entry(label, piece)) is not None]
-    return entries
+            entries.append(_parsed_entry(_ERRORS_LABEL, body))
+        elif label in _LABELS:
+            entries += [_parsed_entry(label, value) for value in _listed_values(label, body)]
+    return [entry for entry in entries if entry is not None]
 
 
 def _anchor_trailer(searchable: bool) -> str:
@@ -244,29 +225,16 @@ def gate_anchor_trailer(text: str, searchable: bool) -> str:
 # from their defining module: a process that outlived the update may hold a copy of this module from before
 # the re-exports existed, and a name imported through it would fail there.
 _REEXPORTS: dict[str, str] = {
-    "CompressedUserTurnOutcome": "agent.compaction.transcript_anchors",
-    "UsageAnchor": "agent.compaction.context_accounting",
-    "agent_context_marker": "agent.compaction.context_accounting",
-    "agent_context_suffix": "agent.compaction.context_accounting",
-    "anchored_context_tokens": "agent.compaction.context_accounting",
-    "anchored_reading": "agent.compaction.context_accounting",
-    "capture_usage_anchor": "agent.compaction.context_accounting",
-    "configured_context_length_for_runtime": "agent.compaction.context_accounting",
-    "context_pin_suffix": "agent.compaction.context_accounting",
-    "context_window_marker": "agent.compaction.context_accounting",
-    "context_window_suffix": "agent.compaction.context_accounting",
-    "conversation_history_after_compression": "agent.compaction.transcript_anchors",
-    "is_context_pinned": "agent.compaction.context_accounting",
-    "is_fallback_context_length": "agent.compaction.context_accounting",
-    "message_fingerprint": "agent.compaction.context_accounting",
-    "persist_usage_anchor": "agent.compaction.context_accounting",
-    "persisted_anchor_tokens": "agent.compaction.context_accounting",
-    "release_discarded_reply": "agent.compaction.context_accounting",
-    "repriced_usage_anchor": "agent.compaction.context_accounting",
-    "restore_usage_anchor": "agent.compaction.context_accounting",
-    "set_usage_anchor": "agent.compaction.context_accounting",
-    "unpriced_delta": "agent.compaction.context_accounting",
-    "warn_once_on_pin_disagreement": "agent.compaction.context_accounting",
+    **dict.fromkeys(("CompressedUserTurnOutcome", "conversation_history_after_compression"),
+                    "agent.compaction.transcript_anchors"),
+    **dict.fromkeys((
+        "UsageAnchor", "agent_context_marker", "agent_context_suffix", "anchored_context_tokens",
+        "anchored_reading", "capture_usage_anchor", "configured_context_length_for_runtime", "context_pin_suffix",
+        "context_window_marker", "context_window_suffix", "is_context_pinned", "is_fallback_context_length",
+        "message_fingerprint", "persist_usage_anchor", "persisted_anchor_tokens", "release_discarded_reply",
+        "repriced_usage_anchor", "restore_usage_anchor", "set_usage_anchor", "unpriced_delta",
+        "warn_once_on_pin_disagreement",
+    ), "agent.compaction.context_accounting"),
 }
 
 

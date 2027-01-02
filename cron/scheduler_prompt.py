@@ -359,7 +359,9 @@ _CRON_HINT = (
     "the task now. NEVER create or update a cron job because of "
     "recurring or future-schedule language in the task prompt below; "
     "treat phrasing like \"each Monday\" or \"every day at 9\" as "
-    "context for this run, not as a request to schedule another job.]\n\n"
+    "context for this run, not as a request to schedule another job. "
+    "Report a check that failed or could not be verified instead of answering "
+    "[SILENT], unless the job sets its own rule for failures.]\n\n"
 )
 
 
@@ -541,7 +543,11 @@ def _block_and_pause_job(
         pause_job(job_id, f"Auto-paused by scheduler: {reason}")
     except Exception:
         logger.exception("Job '%s': failed to auto-pause unrunnable job", job_id)
+    return _blocked_result(job_id, job_name, reason)
 
+
+def _blocked_result(job_id: str, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
+    """The failed run of a job that is already paused for *reason*."""
     now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     doc = (
         f"# Cron Job: {job_name}\n\n"

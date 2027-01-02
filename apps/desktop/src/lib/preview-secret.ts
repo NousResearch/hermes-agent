@@ -294,16 +294,22 @@ export function secretKit(): SecretKit {
 
   const plant = (root: Document | ShadowRoot): PageTree => {
     const inner: PageTree['inner'] = []
+    const all = root.querySelectorAll('*')
+    const frames = root.querySelector('iframe, frame') !== null
 
-    root.querySelectorAll('*').forEach(el => {
+    // Runs for every picture of a page, so each element costs one look.
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i]
+      const shadow = el.shadowRoot
+
       // A form answers `shadowRoot` with its control of that name, hence the
       // node type check.
-      const below = el.shadowRoot && el.shadowRoot.nodeType === 11 ? el.shadowRoot : shownIn(el)
+      const below = shadow && shadow.nodeType === 11 ? shadow : frames ? shownIn(el) : null
 
       if (below) {
         inner.push({ host: el, tree: plant(below) })
       }
-    })
+    }
 
     return { inner, root }
   }

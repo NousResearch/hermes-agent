@@ -503,10 +503,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # up by the between-turns refresh (agent/turn_context.py), so keep it small — a dead server adds
     # this much to first-response latency.
     "mcp_discovery_timeout": 1.5,
-    # Same bound for single-query mode (``hermes -q/-z``). With only ONE turn there is no
-    # between-turns refresh, so a server that misses the window is invisible for the whole session;
-    # the larger bound lets slow cold-start servers (npx, uvx, remote HTTP) land. Reachable servers
-    # still only wait their real handshake time.
+    # Single-query mode (``hermes -q/-z``) has no later turn, so there a tool call waits this long for
+    # its server's first connection, counted from when discovery began. The start does not wait.
     "mcp_single_query_discovery_timeout": 15.0,
     "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
         # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
@@ -2619,7 +2617,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
     },
-    "_config_version": 67,  # Config schema version - bump this when adding new required fields
+    "_config_version": 69,  # Config schema version - bump this when adding new required fields
 }
 
 
@@ -2945,13 +2943,6 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
         "Allowed iMessage addresses (comma-separated)", None),
     "BLUEBUBBLES_ALLOW_ALL_USERS": _msg("Allow all BlueBubbles users without allowlist",
         "Allow All BlueBubbles Users", password=None),
-    "IRC_SERVER": _msg("IRC server hostname (e.g. irc.libera.chat)", "IRC server", None),
-    "IRC_CHANNEL": _msg("IRC channel to join (e.g. #hermes)", "IRC channel", None),
-    "IRC_NICKNAME": _msg("Bot nickname on IRC (default: hermes-bot)", "IRC nickname", None),
-    "IRC_SERVER_PASSWORD": _msg("IRC server password (if required)", "IRC server password", None,
-        password=True, advanced=True),
-    "IRC_NICKSERV_PASSWORD": _msg("NickServ password for nick identification", "NickServ password",
-        None, password=True, advanced=True),
     "GATEWAY_ALLOW_ALL_USERS": _msg(
         "Allow all users to interact with messaging bots (true/false). Default: false.",
         "Allow all users (true/false)", None, advanced=True),

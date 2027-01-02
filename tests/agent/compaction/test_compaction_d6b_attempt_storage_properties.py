@@ -91,10 +91,11 @@ from openai.types.chat import ChatCompletionChunk
 import agent.compaction.conversation_compression as _g3_cc_module
 from agent.auxiliary_client import AuxiliaryExplicitCancellation, _ChatStreamAccumulator, _aux_dispatch, _aux_provider_response, _aux_thread_local_hook, _call_fallback_candidate_async, _call_fallback_candidate_sync, _create_with_progress_once, _current_aux_stream_deadline, _get_task_extra_body, _notify_aux_dispatch, _notify_aux_provider_response, _relay_async_completion, _relay_aux_call_scope, _run_protected_sync_provider_call, aux_interrupt_protection, aux_progress_hook, call_llm, resolve_compression_fast_lane
 from agent.auxiliary_task_config import session_auxiliary_scope
+from agent.compaction._stall_record import _record_host_timeout_failure
 from agent.compaction.attempt import _attempt_slots, _mark_compressor_working_attempt
 from agent.compaction.context_compressor import ContextCompressor, DETERMINISTIC_SUMMARY_ROUTE, SUMMARY_PREFIX, pin_summary_route, take_deterministic_summary_pin, take_pinned_summary_route
 from agent.compaction.conversation_compression import CompressionCommitFence, _COMPRESSOR_ATTEMPT_GENERATION, _await_worker_within_budget, _claim_compressor_attempt, _clear_compression_cancelled_check_if_owner, _install_compression_cancelled_check, _raise_if_stale_attempt, _restore_compressor_attempt_state, _run_summary_dispatch, _snapshot_compressor_attempt_state, run_compress_context_with_progress_timeout
-from agent.compaction.persistence.locks import compression_call_clock, compression_deadline_scope, context_compression_timed_out, effective_ceiling
+from agent.compaction.persistence.locks import _record_stall_interrupted_backoff, compression_call_clock, compression_deadline_scope, context_compression_timed_out, effective_ceiling, resolve_context_compression_timeouts
 from agent.context_engine import ContextEngine
 from agent.local_prompt_progress import PromptReadingClock, prompt_reading_hook
 from hermes_cli import kanban_db as _g4_kb
@@ -416,8 +417,9 @@ def test_g3_durable_cooldown_row_and_restore_are_one_unit_against_claims(error, 
             restored.set()), daemon=True)
         restorer.start()
         assert not restored.wait(hold / 2), "the durable cooldown write did not wait for the store's write lock"
+        # Record what the claimant sees once it owns the compressor, not when the wrapper's notification ran.
         claimer = threading.Thread(target=lambda: claimed.append(
-            (_claim_compressor_attempt(compressor), restored.is_set())), daemon=True)
+            (_claim_compressor_attempt(compressor), compressor._previous_summary == "primary-era")), daemon=True)
         claimer.start()
         other_thread = threading.Thread(target=lambda: other_claimed.append(
             (_claim_compressor_attempt(other), restored.is_set())), daemon=True)
@@ -436,6 +438,81 @@ def test_g3_durable_cooldown_row_and_restore_are_one_unit_against_claims(error, 
         found, persisted = compressor._durable_read(
             "get_compression_failure_cooldown_row", "cooldown row", None, None)
         assert found is True and persisted is not None
+
+
+# ------------------------------------------- host timeout record vs the cancelled worker's rollback (real store)
+
+
+def _g3_assert_one_host_timeout_on_record(compressor: ContextCompressor, kind: str, strikes: int) -> None:
+    """The host's timeout record is the newest fact in memory and in the durable row."""
+    assert compressor._consecutive_timeout_failures == strikes
+    assert compressor._summary_failure_cooldown_until > time.monotonic()
+    assert (compressor._last_summary_error or "").startswith(f"backoff:{kind}:")
+    row = compressor._session_db.messages.read_compression_cooldown_snapshot(_G3_SID)
+    assert row.until is not None and row.until > time.time()
+    assert (row.error or "").startswith(f"backoff:{kind}:")
+
+
+def _g3_host_timeout_kind(compressor: ContextCompressor) -> str:
+    """Which host branch recorded the timeout (idle stall or total ceiling); fails when nothing is on record."""
+    error = compressor._last_summary_error or ""
+    assert error.startswith(("backoff:stalled:", "backoff:ceiling_exhausted:")), f"no host timeout on record: {error!r}"
+    return error.split(":")[1]
+
+
+@settings(max_examples=16, deadline=None, phases=_G3_PHASES, suppress_health_check=[HealthCheck.too_slow])
+@given(order=st.sampled_from(["host_first", "worker_first", "host_during_rollback", "superseded"]),
+       kind=st.sampled_from(["stalled", "ceiling_exhausted"]), prior=st.integers(0, 2))
+def test_g3_a_cancelled_workers_rollback_keeps_the_hosts_timeout_record(order, kind, prior):
+    """The host gives up on a worker it does not join, records the timeout, and the worker's pre-attempt rollback
+    lands afterwards (or first, or while the host writes, or after a fallback claimed the compressor). Every order
+    ends as a joined worker does: the attempt's own writes rolled back, then exactly one host strike and cooldown."""
+    with _g3_bound_compressor() as (compressor, db_path):
+        compressor._consecutive_timeout_failures = prior
+        compressor._previous_summary = "committed summary"
+        snapshot = _snapshot_compressor_attempt_state(compressor)
+        generation = _claim_compressor_attempt(compressor)
+        compressor._previous_summary = "uncommitted attempt summary"
+
+        def host() -> None:
+            _record_host_timeout_failure(compressor, f"host timeout ({kind})", kind)
+
+        def rollback() -> None:
+            _restore_compressor_attempt_state(compressor, snapshot, attempt_generation=generation)
+
+        if order == "host_first":
+            host()
+            rollback()
+        elif order == "worker_first":
+            rollback()
+            host()
+        elif order == "superseded":
+            assert _claim_compressor_attempt(compressor) == generation + 1  # the stall fallback took over
+            host()
+            rollback()
+        else:
+            # A sibling writer holds the store's write lock, so the rollback sits inside its durable write while
+            # the host records; the host's record and the rollback cannot interleave field by field.
+            blocker = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
+            blocker.execute("BEGIN IMMEDIATE")
+            rolling = threading.Thread(target=rollback, daemon=True)
+            rolling.start()
+            rolling.join(0.2)
+            assert rolling.is_alive(), "the rollback's durable write did not wait for the store's write lock"
+            recording = threading.Thread(target=host, daemon=True)
+            recording.start()
+            recording.join(0.2)
+            blocker.execute("ROLLBACK")
+            blocker.close()
+            rolling.join(_G3_HANDSHAKE)
+            recording.join(_G3_HANDSHAKE)
+            assert not rolling.is_alive() and not recording.is_alive()
+
+        _g3_assert_one_host_timeout_on_record(compressor, kind, prior + 1)
+        expected_summary = "uncommitted attempt summary" if order == "superseded" else "committed summary"
+        assert compressor._previous_summary == expected_summary, "the rollback still undoes the attempt's own writes"
+        rollback()  # a second rollback by the same attempt is idempotent: still one host strike
+        _g3_assert_one_host_timeout_on_record(compressor, kind, prior + 1)
 
 
 # ============================================ 2. two real overlapping dispatches on one compressor (loopback)
@@ -550,13 +627,13 @@ def test_g3_a_repeated_stall_commits_the_deterministic_fallback_summary(g3_llm, 
         assert first is live, "a first stall keeps the transcript"
         assert len(_g3_summary_requests(g3_llm)) == 1, "no deterministic rung on the FIRST stall"
         assert context_compression_timed_out(agent) is True
-        # Not asserted here: the stall backoff itself. With the idle watchdog disabled the host's timeout record
-        # races the cancelled worker's pre-attempt snapshot restore (which carries the counter and cooldown), and
-        # the worker's own ``stall_interrupted`` re-arm is gated on the idle window (300 s floor).
 
         _g3_wait_workers_settled()
-        # The backoff lapsed with exactly one stall on record (a regression that needs more stalls fails here).
-        compressor._consecutive_timeout_failures = 1
+        # Whichever host branch fired (idle stall or total ceiling: equal with the idle watchdog off), the cancelled
+        # worker's rollback cannot erase the host's record: exactly one strike with its cooldown, in memory and on disk.
+        kind = _g3_host_timeout_kind(compressor)
+        _g3_assert_one_host_timeout_on_record(compressor, kind, 1)
+        # The cooldown lapses with exactly that one stall on record (a regression that needs more stalls fails here).
         compressor._summary_failure_cooldown_until = 0.0
         compressor._session_db.messages.clear_compression_cooldown(compressor._session_id)
         g3_llm.reset(aux=_g3_summary_responder(lambda _req: Hang(3.0)))
@@ -568,6 +645,103 @@ def test_g3_a_repeated_stall_commits_the_deterministic_fallback_summary(g3_llm, 
         assert len(_g3_summary_requests(g3_llm)) == 1, "the deterministic rung makes no summary LLM call"
         assert context_compression_timed_out(agent) is not True
         _g3_wait_workers_settled()
+
+
+class _G3RollbackWaitsForHost(dict):
+    """Stands in for the telemetry seed (a dict) in the compressor's attempt snapshot. The attempt deep-copies its
+    snapshot when it begins and the rollback deep-copies it again before taking the compressor's lock; every copy
+    after the first, off the host thread, waits until the host's timeout record is on disk. That pins the order the
+    host cannot prevent once it stops waiting for a worker: the worker's rollback lands after the host's record."""
+
+    def __init__(self, landed: Any, host: threading.Thread, copies: list, held: list) -> None:
+        super().__init__()
+        self.landed, self.host, self.copies, self.held = landed, host, copies, held
+
+    def __deepcopy__(self, memo: dict) -> _G3RollbackWaitsForHost:
+        if threading.current_thread() is not self.host:
+            self.copies.append(None)
+            if len(self.copies) > 1:
+                # A timeout is recorded as ``held`` False and asserted by the test, not raised inside the worker.
+                with contextlib.suppress(AssertionError):
+                    wait_until(self.landed, timeout=_G3_HANDSHAKE, interval=0.005, what="the host's timeout record")
+                self.held.append(self.landed())
+        return _G3RollbackWaitsForHost(self.landed, self.host, self.copies, self.held)
+
+
+@_G3_STALL_SETTINGS
+@given(tag=st.sampled_from(["r", "s"]), approx_tokens=st.integers(40_000, 90_000))
+def test_g3_a_cancelled_worker_rolling_back_after_the_host_keeps_the_stall_backoff(g3_llm, tag, approx_tokens):
+    """The real host gives up on a stalled summary (idle watchdog off, hard ceiling on), records the stall and
+    returns; the cancelled worker's rollback is held until that record is on disk. The strike and cooldown survive
+    in memory and in SQLite, and the worker's own re-arm (gated on the disabled idle window) is not needed."""
+    _g3_home(g3_llm, _G3_STALL_CONFIG)
+    g3_llm.reset(aux=_g3_summary_responder(lambda _req: Hang(3.0)))
+    with _g3_agent(g3_llm) as agent:
+        compressor = agent.context_compressor
+        messages_store = compressor._session_db.messages
+        held: list[bool] = []
+        compressor._compression_telemetry_seed = _G3RollbackWaitsForHost(
+            lambda: messages_store.read_compression_cooldown_snapshot(_G3_SID).until is not None,
+            threading.current_thread(), [], held)
+        live = _g3_transcript(tag)
+
+        out, _ = agent._compress_context(live, "sys", approx_tokens=approx_tokens)
+        _g3_wait_workers_settled()
+
+        assert out is live, "a first stall keeps the transcript"
+        assert context_compression_timed_out(agent) is True
+        assert held and all(held), "the worker's rollback ran before the host's record reached the store"
+        kind = _g3_host_timeout_kind(compressor)
+        _g3_assert_one_host_timeout_on_record(compressor, kind, 1)
+
+
+_G3_IDLE_WATCHDOG_CONFIG = "compression:\n  context_timeout_seconds: 120\n"
+
+
+@settings(max_examples=6, deadline=None, phases=_G3_PHASES,
+          suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture])
+@given(order=st.sampled_from(["host_first", "worker_first", "no_host"]), prior=st.integers(0, 2))
+def test_g3_one_stall_adds_one_strike_with_the_idle_watchdog_on(g3_llm, order, prior):
+    """With the idle watchdog on, the cancelled worker re-arms its own ``stall_interrupted`` backoff after its
+    rollback once the idle window has elapsed. When the host already recorded the stall (and the rollback replayed
+    it), that re-arm must not add a second strike; when the worker records first, the host's later record must not
+    either. A stall the host never recorded (a late /stop) still gets the worker's strike."""
+    _g3_home(g3_llm, _G3_IDLE_WATCHDOG_CONFIG)
+    idle, _ceiling = resolve_context_compression_timeouts()
+    assert idle > 0, "the idle watchdog is on"
+    with _g3_agent(g3_llm) as agent:
+        compressor = agent.context_compressor
+        compressor._consecutive_timeout_failures = prior
+        compressor._previous_summary = "committed summary"
+        snapshot = _snapshot_compressor_attempt_state(compressor)
+        generation = _claim_compressor_attempt(compressor)
+        compressor._previous_summary = "uncommitted attempt summary"
+        live = _g3_transcript("i")
+
+        def host() -> None:
+            _record_host_timeout_failure(compressor, "host compress_context timeout (no summary progress)", "stalled")
+
+        def worker() -> bool:
+            _restore_compressor_attempt_state(compressor, snapshot, attempt_generation=generation)
+            # The attempt began longer than one idle window ago, so the worker sees its own stall.
+            return _record_stall_interrupted_backoff(
+                agent, commit_fence=None, started_at=time.monotonic() - idle - 1.0, messages=live,
+                approx_tokens=50_000, attempt_generation=generation)
+
+        if order == "host_first":
+            host()
+            assert worker() is True, "the stall's backoff is on record (the host's), so telemetry still says so"
+            kind = "stalled"
+        elif order == "worker_first":
+            assert worker() is True
+            host()
+            kind = "stall_interrupted"
+        else:
+            assert worker() is True
+            kind = "stall_interrupted"
+
+        _g3_assert_one_host_timeout_on_record(compressor, kind, prior + 1)
+        assert compressor._previous_summary == "committed summary", "the rollback still undoes the attempt's own writes"
 
 
 @_G3_STALL_SETTINGS

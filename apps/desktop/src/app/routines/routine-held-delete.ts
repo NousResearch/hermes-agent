@@ -276,7 +276,7 @@ export async function commitAbandonedRoutineDeletes(
       try {
         await removeIfListed(marker, backend)
       } catch (error) {
-        notifyError(error, routinesCopy(currentRuntimeLocale()).deleteFailed(marker.name))
+        notifyError(error, routinesCopy(currentRuntimeLocale()).deleteFailed(marker.name), { durationMs: 0 })
       }
 
       dropMarker(marker)

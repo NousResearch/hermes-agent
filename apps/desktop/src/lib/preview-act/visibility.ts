@@ -310,7 +310,7 @@ export function visibilityKit(
     if (off === undefined) {
       const up = secrets.above(el)
 
-      off = Element.prototype.matches.call(el, '[aria-hidden="true"], [inert]') || (!!up && withheld(up))
+      off = Element.prototype.matches.call(el, '[aria-hidden="true"], [inert], hermes-annotate') || (!!up && withheld(up))
       unusable.set(el, off)
     }
 

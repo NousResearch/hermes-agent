@@ -778,18 +778,19 @@ export function TaskDrawer({
     onSettled: invalidate
   })
 
+  // The description editor closes and the note field empties before the answer, so a refusal stays.
   const mutate = (fn: () => Promise<unknown>, onDone?: () => void) => () =>
     fn().then(
       () => {
         invalidate()
         onDone?.()
       },
-      (err: unknown) => host.notify({ kind: 'error', message: errText(err) })
+      (err: unknown) => host.notify({ kind: 'error', durationMs: 0, message: errText(err) })
     )
 
   const commentMut = useMutation({
     mutationFn: (body: string) => addComment(id!, body),
-    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onError: err => host.notify({ kind: 'error', durationMs: 0, message: errText(err) }),
     onSuccess: invalidate
   })
 
@@ -801,7 +802,7 @@ export function TaskDrawer({
       await addComment(id!, body)
       await reclaimTask(id!)
     },
-    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onError: err => host.notify({ kind: 'error', durationMs: 0, message: errText(err) }),
     onSuccess: () => {
       host.notify({ kind: 'info', message: k.notePosted })
       invalidate()

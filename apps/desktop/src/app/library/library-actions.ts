@@ -70,7 +70,7 @@ export async function downloadItem(item: ArtifactRecord, chat: IndexedChat | und
   try {
     await window.hermesDesktop?.saveImageFromUrl?.(item.href)
   } catch (error) {
-    notifyError(error, translateNow('fileMenu.downloadFailed'))
+    notifyError(error, translateNow('fileMenu.downloadFailed'), { durationMs: 0 })
   }
 }
 

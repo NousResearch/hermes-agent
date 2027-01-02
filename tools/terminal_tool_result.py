@@ -176,8 +176,8 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
 
 def _truncate_head_tail(output: str, hide=None, at_least: int = 0) -> str:
     from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
-    from tools.results import get_max_bytes
-    return truncate_middle(output, max(get_max_bytes(), at_least), hide or redact_terminal_output)
+    from tools.results import terminal_output_limit  # health: allow PLC0415 -- loads model metadata; not needed to import the terminal tool
+    return truncate_middle(output, max(terminal_output_limit(), at_least), hide or redact_terminal_output)
 
 
 def _error_json(error: str, *, exit_code: int = -1, status: Optional[str] = None, **extra) -> str:

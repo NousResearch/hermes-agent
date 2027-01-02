@@ -1,6 +1,7 @@
 import type { ToolLabel } from '@hermes/shared'
 
 import { TOOL_LABELS_ARG } from '@/lib/connector-tools'
+import { losesNumbers } from '@/lib/json-precision'
 import { firstStringField, normalize } from '@/lib/text'
 import { isTodoToolName, parseTodos } from '@/lib/todos'
 import { effectiveToolCall } from '@/lib/tool-media-renderers'
@@ -194,7 +195,7 @@ function findToolPartIndex(
             part =>
               part.type === 'tool-call' &&
               part.toolCallId === stableId &&
-              (payload?.result === undefined || JSON.stringify(payload.result) === JSON.stringify(part.result))
+              (payload?.result === undefined || sameResult(payload.result, part.result))
           )
         : -1
 
@@ -508,6 +509,19 @@ export function toolCallOwnerMessageId(
 
 const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
 
+/** A completion's result against a row's: one of them may still be the tool's own text (kept for a
+ *  number parsing would change) while an older backend sent the other already parsed. */
+const sameResult = (left: unknown, right: unknown) =>
+  sameJson(left, right) || (typeof left !== typeof right && sameJson(plainResult(left), plainResult(right)))
+
+function plainResult(value: unknown): unknown {
+  try {
+    return typeof value === 'string' ? JSON.parse(value) : value
+  } catch {
+    return value
+  }
+}
+
 // Keys `toolArgs` folds into a row's args from the event itself, not the call:
 // `todos` is the snapshot a todo tool's completion carries beside its args.
 const EVENT_ARG_KEYS = new Set(['context', 'preview', 'todos', TOOL_LABELS_ARG])
@@ -627,7 +641,7 @@ export function isRedeliveredToolEvent(
 
   const repeats = (part: Extract<ChatMessagePart, { type: 'tool-call' }>) =>
     phase === 'complete'
-      ? payload?.result !== undefined && sameJson(payload.result, part.result)
+      ? payload?.result !== undefined && sameResult(payload.result, part.result)
       : sameCallArgs(part.args, payload)
 
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
@@ -1084,7 +1098,8 @@ export function parseStoredToolResult(content: unknown): unknown {
   }
 
   try {
-    return JSON.parse(textContent)
+    // Kept as the tool's own text when parsing would change a number; a live result arrives the same way.
+    return losesNumbers(textContent) ? textContent : JSON.parse(textContent)
   } catch {
     return textContent
   }

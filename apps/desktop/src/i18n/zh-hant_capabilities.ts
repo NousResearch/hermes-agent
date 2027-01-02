@@ -57,7 +57,13 @@ export const zhHantCapabilities = {
       searching: '搜尋中…',
       noResults: '技能中心沒有符合的技能。',
       installed: '已安裝',
-      installStarted: name => `正在安裝「${name}」…`
+      installStarted: name => `正在安裝「${name}」…`,
+      uninstallConfirmTitle: name => `移除「${name}」？`,
+      uninstallConfirmBody: name => `「${name}」將從此代理解除安裝。之後可從技能中心重新安裝。`,
+      uninstallStarted: name => `正在移除「${name}」…`,
+      updateOneUnsupported:
+        '此代理所在的 Hermes 版本過舊，無法只更新一個技能。請使用「Update installed」，或更新那個 Hermes。',
+      updateSkillStarted: name => `正在更新「${name}」…`
     },
     tabSkills: '技能',
     tabToolsets: '工具集',

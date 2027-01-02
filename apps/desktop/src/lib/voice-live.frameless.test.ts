@@ -178,6 +178,121 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
     expect(onSubmit.mock.calls[0][0]).toBe(timing === 'repeated' || timing === 'settled' ? first : first + last)
   })
 
+  /** A call through the real session and hook: who said what, each `text` cut into `size`-character
+   *  deltas spread over `ms`, and a hand-off. */
+  async function call(onSubmit: (text: string, context: string) => void, onStopWord?: () => void) {
+    vi.useFakeTimers()
+    const { receive } = mockPeer('frameless_bidi')
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: false,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'gpt-live',
+        onStopWord,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const from = Date.now()
+
+    const say = (who: 'user' | 'voice', text: string, size = text.length, ms = 200) =>
+      act(async () => {
+        const count = Math.ceil(text.length / size)
+
+        for (let i = 0; i < count; i++) {
+          await vi.advanceTimersByTimeAsync(ms / count)
+          const at = Date.now() - from
+          const delta = text.slice(i * size, (i + 1) * size)
+          receive({ ...FRAMES[who], end_ms: at, item: { ...FRAMES[who].item, text: delta }, start_ms: at - ms / count })
+        }
+      })
+
+    const handOff = (id: string) =>
+      act(async () => {
+        receive({ ...FRAMES.delegation, item: { ...FRAMES.delegation.item, content: [], id } })
+        await vi.advanceTimersByTimeAsync(2500)
+      })
+
+    return { handOff, say }
+  }
+
+  it('a 9-minute dictation whose request never reached Hermes goes whole with the next one', async () => {
+    const onSubmit = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+    const { handOff, say } = await call(onSubmit)
+    const dictation = Array.from(
+      { length: 76 },
+      (_, i) => `Sentence ${i + 1}: today was busy, and then we watched a movie together.`
+    ).join(' ')
+    expect(dictation.length).toBeGreaterThan(5_000)
+    expect(dictation.length).toBeLessThan(5_800)
+
+    await say('user', dictation, 2, 9 * 60_000)
+    await handOff('one')
+    await say('voice', ' Sorry, that did not work.')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6 * 60_000)
+    })
+    await say('user', ' Save that.')
+    await handOff('two')
+
+    expect(onSubmit.mock.calls).toEqual([
+      [dictation, `User: ${dictation}`],
+      ['Save that.', `User: ${dictation}\nVoice assistant: Sorry, that did not work.\nUser: Save that.`]
+    ])
+  })
+
+  it('a short exchange sends its request and the words around it, nothing else', async () => {
+    const onSubmit = vi.fn()
+    const { handOff, say } = await call(onSubmit)
+
+    await say('user', ' Find a table for Friday.', 4)
+    await handOff('one')
+    await say('voice', ' Which city?')
+    await say('user', ' Paris.')
+    await handOff('two')
+
+    expect(onSubmit.mock.calls).toEqual([
+      ['Find a table for Friday.', 'User: Find a table for Friday.'],
+      ['Paris.', 'User: Find a table for Friday.\nVoice assistant: Which city?\nUser: Paris.']
+    ])
+  })
+
+  it.each([
+    { ask: 'Check my calendar.', old: 'Delete the old drafts, no, never mind.', sent: ['Check my calendar.'], stops: 0 },
+    { ask: 'Stop.', old: 'I just got back from the grocery store.', sent: [], stops: 1 },
+    // While a task runs, the voice answers this one itself.
+    { ask: "How's it going?", old: 'Nice day.', sent: [], stops: 0, task: 'Find a table for Friday.' }
+  ])('words from before a long silence stay out of "$ask"', async ({ ask, old, sent, stops, task }) => {
+    const onSubmit = vi.fn()
+    const onStopWord = vi.fn()
+    const { handOff, say } = await call(onSubmit, onStopWord)
+
+    if (task) {
+      await say('user', ` ${task}`)
+      await handOff('one')
+    }
+
+    await say('user', ` ${old}`)
+    await say('voice', ' Okay.')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30 * 60_000)
+    })
+    await say('user', ` ${ask}`)
+    await handOff('two')
+    // "Stop." waits for more words before it ends the call.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(onSubmit.mock.calls.map(([text]) => text)).toEqual([...(task ? [task] : []), ...sent])
+    expect(onStopWord).toHaveBeenCalledTimes(stops)
+  })
+
   it('a status question the voice answers never asks for a repeat, whatever words the hand-off adds', async () => {
     vi.useFakeTimers()
     const { receive, sent } = mockPeer('frameless_bidi')

@@ -67,6 +67,8 @@ export const arChat = {
     voiceAccessNextNous: 'المكالمة التالية: رصيد Nous (يُحتسب بالثانية)',
     voiceAccessNextNone: 'المكالمة التالية: غير متاحة بعد.',
     voiceAccessNextPinned: 'المكالمة التالية: غير متاحة مع هذا الاختيار. سجّل الدخول أو اختر خيارًا آخر أعلاه.',
+    voiceAccessVoiceChatGptOnly: 'يعمل هذا الصوت فقط مع تسجيل الدخول عبر ChatGPT، لذا تستخدم المكالمات الصوت الافتراضي.',
+    voiceAccessVoiceIgnored: 'هذا الصوت غير متاح مع تسجيل الدخول عبر ChatGPT، لذا تستخدم المكالمات صوت ChatGPT الافتراضي.',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: 'محرك المحادثة الصوتية',
     voiceEngineChained: 'تحويل الكلام إلى نص + صوت Hermes',
@@ -214,6 +216,7 @@ export const arChat = {
     removeAttachment: label => `إزالة ${label}`,
     dictating: 'جار الإملاء',
     preparingAudio: 'جار تجهيز الصوت',
+    tapToHearReply: 'انقر لسماع الرد',
     speakingResponse: 'جار قراءة الرد',
     readingAloud: 'جار القراءة بصوت عال',
     themeSuggestions: 'اقتراحات سمات سطح المكتب',
@@ -366,6 +369,8 @@ export const arChat = {
       continuationQueued: 'تم استئناف الهدف — المتابعة في قائمة الانتظار حتى انتهاء الدور الحالي',
       continuationBusy: 'تم استئناف الهدف — الجلسة مشغولة، أوقف الرد الحالي أولاً (زر الإيقاف أو Esc) للمتابعة',
       controlUnavailable: msg => `عناصر تحكم الجلسة غير متاحة: ${msg}`,
+      mustUsePlatform: platform => `هذه محادثة على ${platform}. نفّذ هذا الإجراء من ${platform}.`,
+      cannotControl: 'لا يمكن التحكم في هذه المحادثة من هنا.',
       dismissError: 'تجاهل الخطأ',
       add: 'إضافة'
     },
@@ -399,6 +404,11 @@ export const arChat = {
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',
       noDiff: 'لا يوجد فرق لعرضه',
+      noDiffBecause: {
+        failed: 'تعذّر تحميل التغييرات.',
+        outside: 'يقع هذا الملف خارج المجلد المسموح بعرضه هنا.',
+        refused: 'هذا الملف محمي ولا يمكن عرضه هنا.'
+      },
       scopeUncommitted: 'غير مُودَع',
       scopeBranch: 'فرع',
       scopeLastTurn: 'آخر دور',
@@ -504,6 +514,8 @@ export const arChat = {
     regenerateFailed: 'فشلت إعادة التوليد',
     editFailed: 'فشل التحرير',
     editTurnUnavailable: 'هذه الجولة لم تعد في سجل الخادم (ربما أزيلت بالضغط).',
+    rewindTargetUnknown:
+      'لم يعثر Hermes على هذه الرسالة في المحادثة المحفوظة، لذلك لم يتغير شيء. حاول مرة أخرى بعد قليل.',
     resumeFailed: 'فشل الاستئناف',
     readOnlyTranscriptTitle: 'فُتحت للقراءة فقط',
     readOnlyTranscriptBody:
@@ -570,6 +582,8 @@ export const arChat = {
     attachImages: 'إرفاق الصور',
     clipboard: 'الحافظة',
     noClipboardImage: 'لا توجد صورة في الحافظة',
+    clipboardFileElsewhere:
+      'الملف الذي نسخته غير محفوظ على هذا الكمبيوتر (ربما نُسخ عبر سطح المكتب البعيد)، لذلك لا يمكن لصقه هنا. الصقه أولًا في مجلد على هذا الكمبيوتر، ثم أرفقه من هناك.',
     clipboardPasteFailed: 'فشل اللصق من الحافظة',
     dropFiles: 'أفلت الملفات هنا',
     dropFilesMore: (count: number) => `و${count} أخرى`,

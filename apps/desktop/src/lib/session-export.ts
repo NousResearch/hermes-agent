@@ -84,6 +84,6 @@ export async function exportSession(sessionId: string, params: Omit<ExportSessio
     downloadBlob(new Blob([content], { type: 'application/json' }), filename)
     announceExported()
   } catch (err) {
-    notifyError(err, translateNow('desktop.sessionExportFailed'))
+    notifyError(err, translateNow('desktop.sessionExportFailed'), { durationMs: 0 })
   }
 }

@@ -154,6 +154,9 @@ class PlatformActions:
         else:
             adapter = getattr(runner, "adapters", {}).get(platform_enum)
         if adapter is None:
+            from gateway.early_attach import still_connecting
+            if waiting := still_connecting(platform_enum):
+                return None, _err("adapter_disconnected", waiting)
             return None, _err("adapter_not_registered", f"no {platform_enum.value} adapter is registered")
         try:
             connected = bool(adapter.is_connected)

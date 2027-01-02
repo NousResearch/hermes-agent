@@ -12,6 +12,8 @@ import pytest
 from tests.tools.mcp.fixtures import RunningFakeOAuthServer, reset_mcp_state
 from tools.mcp.auth import HermesTokenStorage, OAuthNonInteractiveError, suppress_interactive_oauth
 from tools.mcp.auth import coordinator
+from tools.mcp.auth.flows import contextvar_set
+from tools.mcp.call_failures import _KEEPALIVE_PROBE
 from tools.mcp.connection import sdk_httpx
 from tools.mcp.errors import _classify_mcp_failure
 
@@ -114,3 +116,70 @@ def test_revoked_grant_still_asks_for_a_new_sign_in(hermes_home, monkeypatch) ->
         srv.config.require_bearer = True
         assert signed_in.get()[:2] == [("/token", None), ("/mcp", None)]
         assert isinstance(signed_in.error, OAuthNonInteractiveError), signed_in.error
+
+
+def _keepalive(signed_in: _SignedIn, left: float) -> list[tuple[str, str | None]]:
+    """One keepalive request with *left* seconds on the stored token, and the renewal beside it: what reached the wire."""
+    path = signed_in.storage._tokens_path()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "expires_in": 3600, "expires_at": time.time() + left}), encoding="utf-8")
+    seen = len(signed_in.srv.config.requests)
+
+    async def _tick() -> None:
+        with contextvar_set(_KEEPALIVE_PROBE, True):
+            async with sdk_httpx().AsyncClient(auth=signed_in.provider) as client:
+                await client.get(signed_in.url)  # raises if the renewal could fail it
+        await signed_in.provider._hermes_early.task
+
+    asyncio.run(_tick())
+    return sorted((r["path"], r["headers"].get("authorization")) for r in signed_in.srv.config.requests[seen:]
+                  if ".well-known" not in r["path"])
+
+
+@pytest.mark.parametrize("failure", ["refused", "outage", "unreachable"])
+def test_idle_keepalive_renews_before_expiry_and_a_failed_renewal_keeps_the_token(hermes_home, monkeypatch, failure) -> None:
+    """Some issuers end the refresh token together with the access token, so the keepalive of an idle connection
+    renews early. Until the token really expires, no failure of that renewal may cost the sign-in or open a new one."""
+    with RunningFakeOAuthServer() as srv:
+        signed_in = _SignedIn(hermes_home, srv, monkeypatch)
+        provider, path = signed_in.provider, signed_in.storage._tokens_path()
+        opened: list[str] = []
+
+        async def _open(url: str) -> None:
+            opened.append(url)
+
+        provider.context.redirect_handler = _open
+        assert _keepalive(signed_in, left=2000) == [("/mcp", "Bearer A1")]  # not due yet
+        metadata = provider.context.oauth_metadata
+        if failure == "refused":
+            srv.config.reject_refresh = True
+        elif failure == "outage":
+            srv.config.refresh_failure = (503, None)
+        else:
+            provider.context.oauth_metadata = metadata.model_copy(
+                update={"token_endpoint": type(metadata.token_endpoint)("http://127.0.0.1:1/token")})
+        tried = [] if failure == "unreachable" else [("/token", None)]
+        assert _keepalive(signed_in, left=200) == [("/mcp", "Bearer A1"), *tried]
+        assert _keepalive(signed_in, left=200) == signed_in.get() == [("/mcp", "Bearer A1")]  # not tried again at once
+        assert json.loads(path.read_text(encoding="utf-8"))["refresh_token"] == "R1"
+
+        srv.config.reject_refresh, srv.config.refresh_failure = False, None
+        provider.context.oauth_metadata, provider._hermes_early.retry_at = metadata, 0.0
+        assert _keepalive(signed_in, left=100) == [("/mcp", "Bearer A1"), ("/token", None)]
+        assert signed_in.get() == [("/mcp", f"Bearer {srv.config.refreshed_token}")]  # the renewed token, from disk
+        assert opened == []
+
+
+def test_a_sign_in_made_during_the_early_renewal_is_not_overwritten(hermes_home, monkeypatch) -> None:
+    with RunningFakeOAuthServer() as srv:
+        signed_in = _SignedIn(hermes_home, srv, monkeypatch)
+        path, prepare = signed_in.storage._tokens_path(), signed_in.provider._prepare_token_request
+
+        def _login_meanwhile(request):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            path.write_text(json.dumps({**data, "access_token": "A9", "refresh_token": "R9"}), encoding="utf-8")
+            return prepare(request)
+
+        monkeypatch.setattr(signed_in.provider, "_prepare_token_request", _login_meanwhile)
+        assert ("/token", None) in _keepalive(signed_in, left=100)
+        assert json.loads(path.read_text(encoding="utf-8"))["refresh_token"] == "R9"

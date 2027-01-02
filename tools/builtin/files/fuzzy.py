@@ -10,13 +10,17 @@ still land on the intended region::
 """
 
 import bisect
+import json
+import logging
 import re
 import unicodedata
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, Optional
 
-from tools.builtin.files.masks import HIDDEN_VALUE_PREFIX, hidden_value_error
+from tools.builtin.files.masks import HIDDEN_VALUE_PREFIX, ShownLines, hidden_value_error
 from tools.builtin.files.models import _with_local_line_endings
+
+logger = logging.getLogger(__name__)
 
 Span = tuple[int, int]
 # False, True, or True with an explicit kept-line pairing (see fuzzy_find_and_replace).
@@ -486,16 +490,13 @@ def _matched_regions(content: str, matches: list[Span]) -> str:
     return "".join(content[start:end] for start, end in matches)
 
 
-def _format_match_locations(content: str, matches: list[Span], cap: int = 5) -> str:
-    """Render up to ``cap`` match positions as 'L<line>: <snippet>' rows."""
+def _format_match_locations(content: str, matches: list[Span], cap: int = 5, path: str = "") -> str:
+    """Render up to ``cap`` match positions as 'L<line>: <snippet>' rows, secrets hidden before the cut."""
     rows = []
-    for start, _end in matches[:cap]:
-        line_no = content.count("\n", 0, start) + 1
-        line_start = content.rfind("\n", 0, start) + 1
-        line_end = content.find("\n", line_start)
-        if line_end == -1:
-            line_end = len(content)
-        snippet = content[line_start:line_end].strip()
+    line_numbers = [content.count("\n", 0, start) + 1 for start, _end in matches[:cap]]
+    shown = ShownLines(content.split("\n"), path, content).some(number - 1 for number in line_numbers)
+    for line_no in line_numbers:
+        snippet = shown[line_no - 1].strip()
         if len(snippet) > 80:
             snippet = snippet[:77] + "..."
         rows.append(f"  L{line_no}: {snippet}")
@@ -552,12 +553,12 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     # strategy sees it: a `41|` prefix barely moves per-line similarity, so context_aware
     # would accept the raw paste and write the prefixes into the file.
     keep = kept_lines if keep_line_endings and kept_lines is not None else keep_line_endings
-    result = _run_strategy_chain(content, old_string, new_string, replace_all, _PRECISE_STRATEGIES, keep)
+    result = _run_strategy_chain(content, old_string, new_string, replace_all, _PRECISE_STRATEGIES, keep, path=path)
     if result is None:
-        result = _canonical_form_retry(content, old_string, new_string, replace_all, keep)
+        result = _canonical_form_retry(content, old_string, new_string, replace_all, keep, path)
     stripped = None if result else _gutter_stripped_old(content, old_string)
     if result is None and stripped is not None:
-        result = _gutter_recovery(content, *stripped, new_string, replace_all, correction_notes, keep)
+        result = _gutter_recovery(content, *stripped, new_string, replace_all, correction_notes, keep, path)
     # A numeric first column can identify a record. Neither a similar line nor
     # matching surrounding lines prove that a missing record is the intended one.
     elif result is None and not re.search(r'(?m)^[ \t]*[0-9]+[\t,|]', old_string):
@@ -582,7 +583,7 @@ def _continues_character(text: str, index: int) -> bool:
 
 
 def _canonical_form_retry(content: str, old_string: str, new_string: str, replace_all: bool,
-                          keep_line_endings: KeepEndings) -> Optional[tuple]:
+                          keep_line_endings: KeepEndings, path: str = "") -> Optional[tuple]:
     """Retry the precise chain with both strings in the other Unicode canonical form.
 
     Models emit composed (NFC) text, but files saved on macOS or by some editors hold
@@ -599,7 +600,7 @@ def _canonical_form_retry(content: str, old_string: str, new_string: str, replac
         if old != old_string:
             new = unicodedata.normalize(form, new_string) if unicodedata.is_normalized(other, new_string) else new_string
             result = _run_strategy_chain(content, old, new, replace_all, _PRECISE_STRATEGIES, keep_line_endings,
-                                         whole_characters=True)
+                                         whole_characters=True, path=path)
             if result is not None:
                 return result
     return None
@@ -643,11 +644,14 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                 keep_line_endings = keep_line_endings is not False  # kept_lines indexes the shorter old_string
         if len(matches) > 1 and not replace_all:
             _note_edit_match(None, "ambiguous")
-            locations = _format_match_locations(content, matches)
+            try:
+                locations = f" Matches:\n{_format_match_locations(content, matches, path=path)}"
+            except Exception:  # the lines could not be cleared of secrets: the count alone has to do
+                logger.exception("patch: could not hide secrets in the list of matches")
+                locations = ""
             return content, 0, None, (
                 f"Found {len(matches)} matches for old_string. "
-                f"Provide more context to make it unique, or use replace_all=True. "
-                f"Matches:\n{locations}")
+                f"Provide more context to make it unique, or use replace_all=True.{locations}")
         if replace_all and len(matches) > 1 and strategy_name in SIMILARITY_STRATEGIES:
             _note_edit_match(None, "ambiguous")
             return content, 0, None, (
@@ -742,7 +746,7 @@ def _gutter_stripped_old(content: str, old_string: str) -> Optional[tuple[str, l
 
 def _gutter_recovery(content: str, stripped_old: str, strategies: list, new_string: str,
                      replace_all: bool, correction_notes: Optional[list[str]],
-                     keep_line_endings: KeepEndings = False) -> Optional[tuple]:
+                     keep_line_endings: KeepEndings = False, path: str = "") -> Optional[tuple]:
     """Match a gutter-stripped old_string; None when no precise strategy matches.
 
     Only the exact/normalizing strategies may match the stripped text: a similarity
@@ -758,7 +762,7 @@ def _gutter_recovery(content: str, stripped_old: str, strategies: list, new_stri
         stripped_new = new_string
     if stripped_old == stripped_new:
         return content, 0, None, IDENTICAL_STRINGS_ERROR
-    result = _run_strategy_chain(content, stripped_old, stripped_new, replace_all, strategies, keep_line_endings)
+    result = _run_strategy_chain(content, stripped_old, stripped_new, replace_all, strategies, keep_line_endings, path=path)
     if result and result[3] is None and correction_notes is not None:
         correction_notes.append(GUTTER_STRIPPED_NOTE)
     return result
@@ -810,6 +814,31 @@ def _detect_newline_literal_drift(content: str, matches: list[Span],
     return None
 
 
+# One or more \uXXXX codes in a row; an escaped backslash before the "u" makes it plain text.
+_UNICODE_CODES_RE = re.compile(r"(?<!\\)(?:\\\\)*((?:\\u[0-9a-fA-F]{4})+)")
+
+
+def _non_ascii_codes(text: str) -> dict[str, str]:
+    """``{codes as written: the text they stand for}`` for every run of codes naming non-ASCII text."""
+    found = {codes: json.loads(f'"{codes}"') for codes in _UNICODE_CODES_RE.findall(text)}
+    return {codes: plain for codes, plain in found.items() if not plain.isascii()}
+
+
+def _detect_unicode_code_drift(region: str, old_string: str, new_string: str) -> Optional[str]:
+    """Error when old_string spells the region's real text as ``\\uXXXX`` codes and new_string would write
+    such codes in its place. Codes the region really holds (JSON, source) are not drift."""
+    if not _non_ascii_codes(new_string):
+        return None
+    for codes, plain in _non_ascii_codes(old_string).items():
+        if (old_string.lower().count(codes.lower()) > region.lower().count(codes.lower())
+                and any(char in region for char in plain if not char.isascii())):
+            return (
+                f"Escape-drift detected: old_string has the codes {codes} where the file has the real "
+                f"text {plain}, so this edit would write codes from new_string into the file. Resend "
+                f"old_string and new_string with the characters themselves instead of \\uXXXX codes.")
+    return None
+
+
 def _detect_escape_drift(content: str, matches: list[Span],
                          old_string: str, new_string: str) -> Optional[str]:
     """Error string when new_string carries tool-call escape artifacts, else None:
@@ -832,6 +861,8 @@ def _detect_escape_drift(content: str, matches: list[Span],
                     f"prefixed with a spurious backslash. Re-read the file with "
                     f"read_file and pass old_string/new_string without "
                     f"backslash-escaping {plain!r} characters.")
+    if code_drift := _detect_unicode_code_drift(matched_regions, old_string, new_string):
+        return code_drift
     newline_drift = _detect_newline_literal_drift(content, matches, old_string, new_string)
     if newline_drift:
         return newline_drift
@@ -1060,8 +1091,10 @@ def _visualize_whitespace(line: str) -> str:
     return prefix.replace("\t", "→").replace(" ", "·") + stripped
 
 
-def find_closest_lines(old_string: str, content: str, context_lines: int = 2, max_results: int = 3) -> str:
-    """Numbered snippets of the lines most similar to old_string's anchor line, or ''."""
+def find_closest_lines(old_string: str, content: str, context_lines: int = 2, max_results: int = 3,
+                       path: str = "") -> str:
+    """Numbered snippets of the lines most similar to old_string's anchor line, or ''. The lines are found in
+    the real text and shown as read_file shows ``path``; raises when their secrets cannot be hidden."""
     if not old_string or not content:
         return ""
     old_lines = old_string.splitlines()
@@ -1081,6 +1114,7 @@ def find_closest_lines(old_string: str, content: str, context_lines: int = 2, ma
 
     parts = []
     seen_ranges = set()
+    shown = ShownLines(content_lines, path, content)
     for _, line_idx in top:
         start = max(0, line_idx - context_lines)
         end = min(len(content_lines), line_idx + len(old_lines) + context_lines)
@@ -1088,26 +1122,36 @@ def find_closest_lines(old_string: str, content: str, context_lines: int = 2, ma
             continue
         seen_ranges.add((start, end))
         parts.append("\n".join(
-            f"{start + j + 1:4d}| {content_lines[start + j]}" for j in range(end - start)))
+            f"{start + j + 1:4d}| {line}" for j, line in enumerate(shown.run(start, end))))
     result = "\n---\n".join(parts)
 
     # Whitespace-shaped miss: best line equals the anchor once stripped. Show
     # both with visible leading whitespace so the model copies the file's.
     best_line = content_lines[top[0][1]]
     if best_line.strip() == anchor and best_line != old_lines[0]:
+        at = top[0][1]
+        first = max(0, at - context_lines)
+        file_line = shown.run(first, min(len(content_lines), at + len(old_lines) + context_lines))[at - first]
+        sent = old_lines[0]
+        if file_line != best_line:  # the same text but for its ends: what one hides, the other hides
+            sent = sent[:len(sent) - len(sent.lstrip())] + file_line.strip()
         result += (
             "\n\nWhitespace difference detected (→ = tab, · = space):\n"
-            f"  file has: {_visualize_whitespace(best_line)}\n"
-            f"  you sent: {_visualize_whitespace(old_lines[0])}\n"
+            f"  file has: {_visualize_whitespace(file_line)}\n"
+            f"  you sent: {_visualize_whitespace(sent)}\n"
             "Use the exact whitespace shown in 'file has'.")
     return result
 
 
 def format_no_match_hint(error: Optional[str], match_count: int,
-                         old_string: str, content: str) -> str:
+                         old_string: str, content: str, path: str = "") -> str:
     """'\\n\\nDid you mean...' snippet for plain no-match errors only, else '' (ambiguous /
     escape-drift / identical errors also have ``match_count == 0`` but a hint would mislead)."""
     if match_count != 0 or not error or not error.startswith("Could not find"):
         return ""
-    hint = find_closest_lines(old_string, content)
+    try:
+        hint = find_closest_lines(old_string, content, path=path)
+    except Exception:  # the plain error stays; a hint whose secrets could not be hidden is never shown
+        logger.exception("patch: could not build the no-match hint")
+        return ""
     return "\n\nDid you mean one of these sections?\n" + hint if hint else ""

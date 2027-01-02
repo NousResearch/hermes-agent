@@ -428,8 +428,12 @@ gate off) records the full entry it targets, and `/memory pending` shows it.
 Approval applies to exactly that entry: if it changed after the write was staged,
 the write is refused and stays pending for you to reject. A `replace`/`patch`/`remove`
 staged before this pinning existed has no verifiable target and is refused too:
-reject it and recreate the change. `/memory approve` lists the full text of
-every entry it overwrote or removed.
+reject it and recreate the change.
+
+`/memory approve` starts with a summary: how many writes were applied, each
+store's size before and after against its limit, and how many writes still wait.
+Below it is the full old text of every entry it patched, overwrote or removed.
+Hermes does not save that text anywhere else.
 
 ## Background review notifications (`display.memory_notifications`)
 
@@ -528,7 +532,7 @@ cloud-scale default would never bite. If the window cannot be resolved, a
 conservative 120,000-token fallback applies. Note the key lives under
 `auxiliary:`; a top-level `background_review:` block is not read.
 
-Fork usage is persisted in `session_model_usage` with `task='background_review'`
+Fork usage, and that of the small question that [may come before it](./skills.md#when-the-background-review-runs), is persisted in `session_model_usage` with `task='background_review'`
 and a completion line is written to `agent.log`
 (`Background review complete: thread=bg-review calls=… in=… out=… result=…`).
 

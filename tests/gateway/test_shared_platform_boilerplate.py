@@ -16,7 +16,7 @@ import agent.secret_scope as ss
 import gateway.platforms._shared as shared
 import hermes_cli.config as cli_config
 
-_ENV_ENABLEMENT_PLUGINS = ("buzz", "google_chat", "irc", "line", "ntfy", "photon", "teams")
+_ENV_ENABLEMENT_PLUGINS = ("buzz", "google_chat", "line", "ntfy", "photon", "teams")
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +39,6 @@ def test_env_enablement_reads_only_through_scoped_getter(plugin, monkeypatch):
     fake_scope = {
         "BUZZ_RELAY_URL": "wss://relay", "BUZZ_PRIVATE_KEY": "k" * 8, "BUZZ_CHANNELS": "a,b",
         "GOOGLE_CHAT_PROJECT_ID": "p", "GOOGLE_CHAT_SUBSCRIPTION_NAME": "s", "GOOGLE_CHAT_MAX_MESSAGES": "3",
-        "IRC_SERVER": "irc.example", "IRC_CHANNEL": "#h", "IRC_PORT": "6697",
         "LINE_CHANNEL_ACCESS_TOKEN": "t", "LINE_CHANNEL_SECRET": "s", "LINE_PORT": "8081",
         "NTFY_TOPIC": "topic", "NTFY_TOKEN": "tok",
         "PHOTON_PROJECT_ID": "pid", "PHOTON_PROJECT_SECRET": "sec", "PHOTON_HOME_CHANNEL": "line-1",
@@ -68,7 +67,7 @@ def test_env_enablement_reads_only_through_scoped_getter(plugin, monkeypatch):
 
 def test_home_channel_name_defaults_to_home_everywhere(monkeypatch):
     """One rule for ``home_channel.name`` across adapters: ``<HOME_ENV>_NAME`` else the literal ``Home``
-    (irc/ntfy/buzz previously used the chat id as its own name)."""
+    (ntfy/buzz previously used the chat id as its own name)."""
     monkeypatch.setattr(shared, "get_scoped_secret", lambda n, d=None, **k: {"X_HOME": "room"}.get(n, d))
     seed = shared.seed_extra_from_env((), home_env="X_HOME")
     assert seed["home_channel"] == {"chat_id": "room", "name": "Home"}

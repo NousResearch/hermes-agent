@@ -79,6 +79,7 @@ import type {
   ManagedFilesResponse,
   ManagedFileWriteResponse,
 } from "./api-files";
+import type { SessionMessagesResponse } from "./api-session-messages";
 import { dashboardServingProfile } from "./profile-bootstrap";
 import { PROFILE_SCOPED_PREFIXES, sameOriginRequestUrl as resolveSameOrigin } from "./api-request-scope";
 import { readBasePath } from "./launch-session";
@@ -434,10 +435,12 @@ export const api = {
       ),
     );
   },
-  getSessionMessages: (id: string, profile = getManagementProfile()) =>
+  /** The latest page, or the one before `beforeCursor`, with archived turns; `content` is always text. */
+  getSessionMessages: (id: string, profile = getManagementProfile(), beforeCursor?: string) =>
     fetchJSON<SessionMessagesResponse>(
       appendProfileParam(
-        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest`,
+        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest&include_compacted=true&inline_images=false` +
+          (beforeCursor ? `&before_cursor=${encodeURIComponent(beforeCursor)}` : ""),
         profile,
       ),
     ),
@@ -1936,28 +1939,7 @@ export interface TelegramOnboardingApplyResponse {
   restart_error?: string;
 }
 
-export interface SessionMessage {
-  role: "user" | "assistant" | "system" | "tool";
-  content: string | null;
-  tool_calls?: Array<{
-    id: string;
-    function: { name: string; arguments: string };
-  }>;
-  tool_name?: string;
-  tool_call_id?: string;
-  timestamp?: number;
-}
-
-export interface SessionMessagesResponse {
-  session_id: string;
-  messages: SessionMessage[];
-  pagination?: {
-    limit: number;
-    offset: number;
-    order: "latest" | "oldest";
-    returned: number;
-  };
-}
+export type { SessionMessage, SessionMessagesResponse } from "./api-session-messages";
 
 export interface LogsResponse {
   file: string;

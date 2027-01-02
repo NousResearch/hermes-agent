@@ -49,8 +49,10 @@ from persistence.conversation.sessions import (
     SessionRecord,
     SessionWindow,
     SkillScaffoldedSession,
+    TitleSource,
 )
 from session_rules.legacy_local import same_owner
+from session_rules.typed_ask import JOB_PROMPT
 
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
@@ -215,6 +217,12 @@ class SessionListingMixin:
             return False
         if row["source"] in query.exclude_sources:
             return False
+        if query.exclude_oneshot_runs and row["source"] == "oneshot" and not (row["pinned"] or row["title_source"] is TitleSource.USER):
+            runtime = authority_state(self._backend, scope).snapshot["sessions"].get(row["session_id"])
+            turns = runtime["generation"] if runtime is not None else 0
+            if ((turns == 1 or not turns and not self._counter(scope, row["session_id"]))
+                    and row["session_id"].startswith(LOCAL_CHAT_PREFIX) and row["model_config"].get("_branched_from") is None):
+                return False
         if query.cwd_prefix and not _under(row["cwd"], query.cwd_prefix):
             return False
         workspace = getattr(query, "workspace_key", None)
@@ -272,7 +280,9 @@ class SessionListingMixin:
             if stored.message.role == "user" and stored.message.content is not None and stored.message.display_kind != "hidden"
         ]
         first = min(rows, key=lambda stored: (_epoch(stored.message), stored.id), default=None)
-        return _shape_preview(first.message.content) if first is not None else ""
+        if first is None:
+            return ""
+        return _shape_preview((first.message.display_metadata or {}).get(JOB_PROMPT) or first.message.content)
 
     @staticmethod
     def _projected(root: SessionRecord, tip: SessionRecord) -> SessionRecord:
@@ -323,13 +333,13 @@ class SessionListingMixin:
     def _chain_matches(self, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: SessionQuery) -> bool:
         """The ``id_query`` and ``search_text`` filters: the row's own id or any id of its forward compression chain matches (search also matches titles, and a punctuation-stripped title)."""
         id_needle = (query.id_query or "").strip().lower()
-        search = (query.search_text or "").strip().lower()
+        search = (query.search_text or "").strip()
         if not id_needle and not search:
             return True
         members = [table[sid] for sid in self._chain_members(table, row["session_id"])]
         if id_needle and not any(id_needle in ascii_lower(member["session_id"]) for member in members):
             return False
-        compact = re.sub(r"[\W_]+", "", search)
+        compact = re.sub(r"[\W_]+", "", search).casefold()
         return not search or any(_text_matches(member, search, compact) for member in members)
 
     def _effective_last_active(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any]) -> Optional[float]:
@@ -962,9 +972,9 @@ class SessionListingMixin:
 
 
 def _text_matches(row: Mapping[str, Any], needle: str, compact: str) -> bool:
-    """``search_text`` on one chain member: the title or id contains it, or the title with ``-_. `` removed contains the punctuation-stripped needle."""
-    title = ascii_lower(row["title"] or "")
-    if needle in title or needle in ascii_lower(row["session_id"]):
+    """``search_text`` on one chain member: the casefolded title or id contains it, or the title with ``-_. `` removed contains the punctuation-stripped needle."""
+    title = (row["title"] or "").casefold()
+    if needle.casefold() in title or needle.lower() in ascii_lower(row["session_id"]):
         return True
     return bool(compact) and compact in re.sub(r"[-_. ]", "", title)
 

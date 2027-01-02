@@ -438,6 +438,25 @@ def _import_pillow_for_resize():
     return Image
 
 
+def _flatten_transparency(img):
+    """Lay a transparent image on the plain backdrop its visible pixels stand out from most.
+
+    A bare ``convert("RGB")`` shows the colour stored under transparent pixels, usually black, so a
+    dark logo becomes black on black; a fixed white backdrop does the same to a white logo. Content
+    that is both dark and light gets mid-grey.
+    """
+    rgba = img.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    cutoff = alpha.getextrema()[1] // 4  # relative, so a picture that is faint all over still counts
+    tones = rgba.convert("L").histogram(alpha.point(lambda a: 255 if a > cutoff else 0))
+    # White first: it wins a tie, and matches how most viewers show a document.
+    shade = min((255, 0, 128), key=lambda s: sum(tones[max(s - 48, 0):s + 49]))
+    flat = rgba.convert("RGB")
+    flat.paste((shade,) * 3, (0, 0, *flat.size))
+    flat.paste(rgba, mask=alpha)
+    return flat
+
+
 def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                               max_base64_bytes: int = _RESIZE_TARGET_BYTES,
                               max_dimension: Optional[int] = None,
@@ -487,7 +506,9 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         return _raw()
 
     # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
-    if not is_png and img.mode not in {"RGB", "L"}:
+    if not is_png and img.has_transparency_data:
+        img = _flatten_transparency(img)
+    elif not is_png and img.mode not in {"RGB", "L"}:
         img = img.convert("RGB")
     quality_steps = (None,) if is_png else (85, 70, 50)
     orig_dims = prev_dims = (img.width, img.height)

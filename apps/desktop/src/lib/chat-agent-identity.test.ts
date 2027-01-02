@@ -52,8 +52,8 @@ const CHAT = {
 describe('resolveChatAgent', () => {
   it('names the machine that owns the chat when two gateways share the “default” profile', () => {
     const agent = resolveChatAgent({
-      activeConnectionId: 'alpha',
       profiles: [LOCAL_DEFAULT],
+      profilesConnectionId: 'alpha',
       roster: ROSTER,
       sessionId: 'remote-chat',
       sessions: [CHAT]
@@ -62,10 +62,47 @@ describe('resolveChatAgent', () => {
     expect(agent).toEqual({ connectionId: 'beta', profile: 'default', title: 'Beta Hermes' })
   })
 
+  it('shows the general name, not the other machine’s, while a local agent is still unknown', () => {
+    const agent = resolveChatAgent({
+      profiles: [],
+      profilesConnectionId: 'alpha',
+      roster: { ...ROSTER, agents: ROSTER.agents.slice(1), sources: [] },
+      sessionId: 'local-chat',
+      sessions: [{ id: 'local-chat', message_count: 1, profile: 'default', title: 'Local notes' } as never]
+    })
+
+    expect(agent?.title).toBe('Hermes')
+  })
+
+  it('does not bring back a title this window saw cleared from the roster’s older copy', () => {
+    const named = (meta?: Record<string, { localClearedTitle?: string; title?: string }>) =>
+      resolveChatAgent({
+        meta,
+        profiles: [LOCAL_DEFAULT],
+        profilesConnectionId: 'alpha',
+        roster: {
+          ...ROSTER,
+          agents: [
+            ROSTER.agents[0],
+            { ...ROSTER.agents[1], profileMetadata: { display_name: 'Operator', title: 'Beta Hermes' } }
+          ]
+        },
+        sessionId: 'remote-chat',
+        sessions: [CHAT]
+      })?.title
+
+    // No record here: the roster's copy is all this window knows.
+    expect(named()).toBe('Beta Hermes')
+    expect(named({ 'beta::default': {} })).toBe('Beta Hermes')
+    expect(named({ 'beta::default': { localClearedTitle: 'Beta Hermes' } })).toBe('Operator')
+    expect(named({ 'beta::default': { localClearedTitle: 'Older' } })).toBe('Beta Hermes')
+    expect(named({ 'beta::default': { title: 'Renamed' } })).toBe('Renamed')
+  })
+
   it('keeps the active gateway’s profile label for a local chat', () => {
     const agent = resolveChatAgent({
-      activeConnectionId: 'alpha',
       profiles: [LOCAL_DEFAULT],
+      profilesConnectionId: 'alpha',
       roster: ROSTER,
       sessionId: 'local-chat',
       sessions: [{ id: 'local-chat', message_count: 1, profile: 'default', title: 'Local notes' } as never]

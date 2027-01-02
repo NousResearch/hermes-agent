@@ -238,11 +238,13 @@ def _setup_backend_ssh(config: dict) -> None:
     if host and _setup.prompt_yes_no("  Test SSH connection?", True):
         _setup.print_info("  Testing connection...")
         import subprocess
-        ssh_cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *(["-i", ssh_key] if ssh_key else []),
-                   *(["-p", port] if port and port != "22" else []),
-                   # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
-                   "--", f"{user}@{host}" if user else host, "echo ok"]
-        result = subprocess.run(ssh_cmd, timeout=10, **_RUN_KW, check=False)
+        from terminal_backends.remote_common import ssh_connect_timeout  # health: allow PLC0415 -- importing the backends writes to the home; only this test needs them
+        target = [*(["-i", ssh_key] if ssh_key else []), *(["-p", port] if port and port != "22" else []),
+                  # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+                  "--", f"{user}@{host}" if user else host]
+        connect_opts, connect_secs = ssh_connect_timeout(target, default=5)
+        ssh_cmd = ["ssh", "-o", "BatchMode=yes", *connect_opts, *target, "echo ok"]
+        result = subprocess.run(ssh_cmd, timeout=max(10, connect_secs + 5), **_RUN_KW, check=False)
         if result.returncode == 0:
             _setup.print_success("  SSH connection successful!")
         else:

@@ -1030,7 +1030,7 @@ def _install_target_refusal(c: Console, bundle, category: str, force: bool, rein
         attempt["failure_class"] = "other"
         return existing, (bundle, None if existing else "failed", False)
     if existing:
-        c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing['install_path'])}", emoji=False)
+        c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing.get('install_path', '?'))}", emoji=False)
         if not (force or reinstall_existing):
             c.print("Use --force to reinstall.\n")
             return existing, (bundle, None, None)
@@ -1563,8 +1563,8 @@ _TAP_OPS = {
 }
 
 
-def do_tap(action: str, repo: str = "", console: Optional[Console] = None) -> None:
-    """Manage taps (custom GitHub repo sources)."""
+def do_tap(action: str, repo: str = "", console: Optional[Console] = None) -> Optional[bool]:
+    """Manage taps (custom GitHub repo sources). False when the tap list is damaged and was left as it is."""
     from tools.skills_hub import TapsManager
     c = console or _console
     mgr = TapsManager()
@@ -1585,19 +1585,13 @@ def do_tap(action: str, repo: str = "", console: Optional[Console] = None) -> No
         if not repo:
             _print_error(c, f"Repo required. Usage: hermes skills tap {action} owner/repo")
             return
-        c.print((ok_line if getattr(mgr, method)(repo) else fail_line).format(repo=_shown_url(repo)))
+        try:
+            c.print((ok_line if getattr(mgr, method)(repo) else fail_line).format(repo=_shown_url(repo)))
+        except ValueError as exc:
+            _print_error(c, str(exc))
+            return False
     else:
         c.print(f"[bold red]Unknown tap action:[/] {action}. Use: list, add, remove\n")
-
-
-def _read_frontmatter(skill_md: str) -> dict:
-    """YAML frontmatter of a SKILL.md body ({} when absent/invalid)."""
-    import hermes_yaml as yaml
-    match = re.search(r'\n---\s*\n', skill_md[3:]) if skill_md.startswith("---") else None
-    try:
-        return (yaml.safe_load(skill_md[3:match.start() + 3]) or {}) if match else {}
-    except yaml.YAMLError:
-        return {}
 
 
 def do_publish(skill_path: str, target: str = "github", repo: str = "",
@@ -1614,7 +1608,8 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
         _print_error(c, f"No SKILL.md found at {path}")
         return
     skill_md = (path / "SKILL.md").read_text(encoding="utf-8-sig").lstrip("\ufeff")  # tolerate BOM
-    fm = _read_frontmatter(skill_md)
+    from hermes_cli.skill_catalog.frontmatter import read_frontmatter
+    fm = read_frontmatter(skill_md)
     name = fm.get("name", path.name)
     if not fm.get("description", ""):
         _print_error(c, "SKILL.md must have a 'description' in frontmatter.")
@@ -1753,6 +1748,9 @@ def do_snapshot_import(input_path: str, force: bool = False,
     taps = snapshot.get("taps", [])
     if taps:
         mgr = TapsManager()
+        if damage := mgr.damage():
+            _print_error(c, damage)
+            return False
         for tap in taps:
             if tap.get("repo", ""):
                 mgr.add(tap["repo"], tap.get("path", "skills/"))
@@ -1797,12 +1795,12 @@ def _snapshot_cli(args) -> Optional[bool]:
     return None
 
 
-def _tap_cli(args) -> None:
+def _tap_cli(args) -> Optional[bool]:
     tap_action = getattr(args, "tap_action", None)
     if not tap_action:
         _console.print("Usage: hermes skills tap [list|add|remove]\n")
-        return
-    do_tap(tap_action, repo=getattr(args, "repo", "") or getattr(args, "name", ""))
+        return None
+    return do_tap(tap_action, repo=getattr(args, "repo", "") or getattr(args, "name", ""))
 
 
 # `hermes skills <action>` -> handler(args). Lambdas late-bind the do_* names so

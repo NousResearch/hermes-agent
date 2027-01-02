@@ -139,15 +139,48 @@ def _unauth_response(request: Request, *, reason: str) -> Response:
     return RedirectResponse(url=login_url, status_code=302)
 
 
+#: Suffixes of the subresources the SPA and the Webapp fetch beside the page (workers, manifests,
+#: bundles, images, fonts). A browser without ``Sec-Fetch-*`` headers looks like a page load
+#: otherwise, and an auto-SSO there cannot follow the cross-site IdP redirect.
+_ASSET_SUFFIXES: tuple[str, ...] = (
+    ".js", ".mjs", ".map", ".css", ".json", ".webmanifest", ".wasm", ".png", ".jpg", ".jpeg",
+    ".gif", ".svg", ".ico", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".otf")
+
+
+def _is_document_navigation(request: Request) -> bool:
+    """True when the browser is loading a page it can follow a redirect on: ``GET`` only (a
+    ``HEAD`` probe arms nothing), a ``document`` ``Sec-Fetch-Dest`` and ``navigate``
+    ``Sec-Fetch-Mode`` when the browser sends Fetch Metadata, an ``Accept`` admitting HTML, and —
+    only when Fetch Metadata did not name a document itself — no static-asset suffix on the path.
+    A service worker's update check, the manifest, or a bundle fetch can start on its own long
+    after the sign-in expired; bouncing those to the IdP fails them and burns the loop guard the
+    page load needs."""
+    if request.method.upper() != "GET":
+        return False
+    dest = request.headers.get("sec-fetch-dest")
+    if dest is not None and dest.strip().lower() != "document":
+        return False
+    mode = request.headers.get("sec-fetch-mode")
+    if mode is not None and mode.strip().lower() != "navigate":
+        return False
+    accept = request.headers.get("accept", "").lower()
+    if accept and not any(a in accept for a in ("text/html", "application/xhtml+xml", "*/*")):
+        return False
+    if dest == "document" and mode == "navigate":
+        return True
+    return not request.url.path.lower().rstrip("/").endswith(_ASSET_SUFFIXES)
+
+
 def _auto_sso_response(request: Request) -> Response | None:
     """302 straight to ``/auth/login`` on an unauthenticated HTML load, or ``None``.
 
-    Only for a document load (not ``/api/*``) when exactly one interactive OAuth-style provider is
-    registered (a password provider must render the form) and the one-shot loop-guard cookie is
-    absent — a present marker means the portal had no session last time: clear it and fall back
-    to ``/login`` rather than ping-pong. Convenience, not a security check.
+    Only for a document navigation (``_is_document_navigation``) outside ``/api/*`` when exactly
+    one interactive OAuth-style provider is registered (a password provider must render the form)
+    and the one-shot loop-guard cookie is absent — a present marker means the portal had no session
+    last time: clear it and fall back to ``/login`` rather than ping-pong. Convenience, not a
+    security check.
     """
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") or not _is_document_navigation(request):
         return None
     gateway = webapp_sign_in.cookie_gateway(request)
     if read_sso_attempt_cookie(request, gateway):

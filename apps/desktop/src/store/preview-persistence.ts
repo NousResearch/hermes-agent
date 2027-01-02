@@ -1,6 +1,6 @@
 /** What of a preview tab is saved, and how a saved list is read back. `preview.ts` owns the list itself. */
 
-import { forwardedPageUrl, rememberForward } from '@/lib/preview-origin'
+import { forwardedPageUrl, originalPageUrl, rememberForward } from '@/lib/preview-origin'
 import { readJson, writeKey } from '@/lib/storage'
 
 import { $browserPages, addressToSave, shownPageUrl } from './browser-pages'
@@ -148,7 +148,9 @@ export function savePoppedTab(profile: string, tab: PreviewTab): void {
   }
 
   const { url } = entry.target
-  const live = forwardedPageUrl(url)
+  const shown = $browserPages.get()[tab.id]?.url ?? tab.target.url
+  // Two machines can each have this address open: the page's own forward counts.
+  const live = originalPageUrl(shown) === url ? shown : forwardedPageUrl(url)
 
   entry.forward = live === url ? undefined : [url, live]
   writeKey(TABS_STORAGE_KEY, JSON.stringify(stored))

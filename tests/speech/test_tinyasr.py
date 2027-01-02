@@ -66,6 +66,8 @@ def test_whisper_picked_again_after_the_move_is_a_choice():
 @pytest.mark.parametrize(("written", "code"), [
     ("en_US.UTF-8", "en"), ("pt-BR", "pt"), ("zh_TW", "zh-Hant"), ("zh-CN", "zh-Hans"), ("nb-NO", "no-Bokmål"),
     ("uz-Cyrl", "uz-Cyrl"), ("no-Nynorsk", "no-Nynorsk"), ("ku_sorani", "ku-Sorani"), ("uz", "uz-Latn"),
+    ("zh-Hans-HK", "zh-Hans"), ("zh-HK", "zh-Hant"), ("uz_Cyrl_UZ.UTF-8", "uz-Cyrl"),
+    ("ja-Kana-JP", "ja-Kana"), ("uz-Latin-Russian", "uz-Latin-Russian"),
     ("C.UTF-8", None), ("ca", None), ("", None), (None, None),
 ])
 def test_language_tags_map_to_a_model(written, code):
@@ -107,7 +109,33 @@ def test_a_short_clip_is_judged_among_the_languages_the_user_speaks(engine):
     engine["heard"] = {"language": "en", "p": 0.6, "speech": 1.0}
     assert tinyasr.transcribe(engine["clip"], {"language": "en"})["transcript"] == "hi"
     assert engine["asked"][1:] == [{"en", "de", "ru"}, "en"]
-    assert json.loads(tinyasr._learned_path().read_text(encoding="utf-8")) == ["ru"]
+    assert json.loads(tinyasr._learned_path().read_text(encoding="utf-8-sig")) == ["ru"]
+
+
+def test_a_short_clip_on_an_english_computer_is_not_always_english(engine, monkeypatch):
+    monkeypatch.setattr(tinyasr, "_system_language", lambda: "en_US")
+    engine["texts"] = {"ko": "좋은 아침", "en": "tunatimeo"}
+    for sure, heard in ((0.95, "ko"), (0.4, "en")):
+        engine["heard"] = {"language": "ko", "p": sure, "speech": 1.4}
+        assert tinyasr.transcribe(engine["clip"], {"language": "en"})["language"] == heard
+
+
+def test_several_named_languages_are_the_only_candidates(engine):
+    """Someone who speaks two writes ``en, ko``: every clip is one of them, however short, and Whisper is not needed."""
+    config = {"language": "en, ko-KR"}
+    assert tinyasr.covers(config) and not tinyasr.covers({"language": "en, ca"})
+    assert not needs_whisper({"_config_version": 67, "stt": config})
+    assert needs_whisper({"_config_version": 67, "stt": {"language": "en, ca"}})
+
+    engine["heard"], engine["texts"] = {"language": "ko", "p": 0.7, "speech": 0.8}, {"ko": "네"}
+    heard = tinyasr.transcribe(engine["clip"], config)
+    assert (heard["transcript"], heard["language"], heard["language_probability"]) == ("네", "ko", 0.7)
+    assert engine["asked"] == [{"en", "ko"}, "ko"]
+
+    engine["asked"].clear()
+    engine["texts"] = {"en": "yes"}  # nothing came out in Korean: the other named language, never the system's German
+    assert tinyasr.transcribe(engine["clip"], config)["transcript"] == "yes"
+    assert engine["asked"] == [{"en", "ko"}, "ko", "en"]
 
 
 def test_a_plugin_asking_for_a_whisper_size_gets_whisper_where_it_is_installed(engine, monkeypatch):
@@ -197,6 +225,23 @@ def test_using_only_what_is_installed_never_installs_ffmpeg(engine, tmp_path, mo
     assert asked == ["ffmpeg"]
 
 
+@pytest.mark.parametrize("said", ["Okay. Okay.", "Thank you.", "Bye."])
+def test_a_short_spoken_reply_reaches_the_chat(engine, monkeypatch, said):
+    """These are Whisper's inventions for silence, which TinyASR does not have."""
+    from speech.transcription import transcriber as tr
+    from speech.voice.mode import transcribe_recording
+
+    engine["texts"] = {"en": said}
+    monkeypatch.setattr(tr, "transcribe_audio", lambda path, **_kw: tinyasr.transcribe(path, {"local": {"language": "en"}}))
+    assert transcribe_recording(engine["clip"])["transcript"] == said
+
+    engine["texts"] = {}
+    assert transcribe_recording(engine["clip"])["filtered"]
+
+    monkeypatch.setattr(tr, "transcribe_audio", lambda _path, **_kw: {"success": True, "transcript": said, "provider": "local"})
+    assert transcribe_recording(engine["clip"]) == {"success": True, "transcript": "", "filtered": True}
+
+
 def test_an_empty_transcript_is_retried_in_the_users_language_unless_they_set_one(engine):
     engine["heard"], engine["texts"] = {"language": "ja", "p": 0.99, "speech": 8.0}, {"de": "guten Tag"}
     assert tinyasr.transcribe(engine["clip"], {"language": "en"})["transcript"] == "guten Tag"
@@ -204,3 +249,19 @@ def test_an_empty_transcript_is_retried_in_the_users_language_unless_they_set_on
     engine["asked"].clear()
     assert tinyasr.transcribe(engine["clip"], {"language": "fr"})["transcript"] == ""
     assert engine["asked"] == ["fr"]
+
+
+def test_the_language_is_reported_with_a_probability_only_when_it_was_detected(engine, monkeypatch):
+    def heard(stt, **answer):
+        engine["heard"] = {"language": "ja", "p": 0.97, "speech": 8.0, **answer}
+        engine["texts"] = {"ja": "\u306f\u3044", "de": "ja", "fr": "oui"}
+        result = tinyasr.transcribe(engine["clip"], stt)
+        return result["language"], result.get("language_probability")
+
+    assert heard({"language": "en"}) == ("ja", 0.97)
+    assert heard({"language": "fr"}) == ("fr", None)  # set by the user
+    assert heard({}, language="", p=0.0) == ("de", None)  # nothing recognized: the user's own language
+    assert heard({}, language="ru") == ("de", None)  # empty in Russian, retried in the user's own language
+    monkeypatch.setattr(tinyasr, "_known_languages", lambda: ["de"])
+    assert heard({}, language="de", speech=1.0) == ("de", 0.97)  # short, but the detector was sure
+    assert heard({}, language="de", speech=1.0, p=0.4) == ("de", None)  # unsure: the only known language, no detection

@@ -45,9 +45,10 @@ def test_ssh_connection_test_never_reads_the_destination_as_an_option(ssh_wizard
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (
         ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")))
     ssh_wizard([host, user, "2222", "/tmp/key"], test_connection=True)
-    [cmd] = ran
+    lookup, cmd = ran  # ``ssh -G`` reads the user's ConnectTimeout first
     options, destination = cmd[:cmd.index("--")], cmd[cmd.index("--") + 1:]
     assert destination == [f"{user}@{host}" if user else host, "echo ok"]
+    assert lookup[lookup.index("--") + 1:] == destination[:1]
     assert options[options.index("-p") + 1] == "2222"
     assert options[options.index("-i") + 1] == "/tmp/key"
 

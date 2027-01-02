@@ -25,13 +25,15 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
-const { applyDesktopOverlay, buildDesktopOverlay } = await import('./profile-share')
+const { applyDesktopOverlay, buildDesktopOverlay, runImportProfileFlow } = await import('./profile-share')
 const { $profileColors, setProfileColor } = await import('./profile')
 const { modePref, skinPref } = await import('@/themes/context')
 const { __resetBackendSkinSync, activateConnectionSkins, ingestBackendSkin } = await import('@/themes/backend-sync')
 const { $userThemes } = await import('@/themes/user-themes')
 const { $layoutTree } = await import('@/components/pane-shell/tree/store')
-const { getApiRequestConnection } = await import('@/hermes')
+const { getApiRequestConnection, importProfileArchive } = await import('@/hermes')
+const { $notifications, clearNotifications } = await import('./notifications')
+const { translateNow } = await import('@/i18n')
 
 // isValidTheme only requires background/foreground/primary at runtime; the
 // static type wants the full palette, hence the cast.
@@ -360,5 +362,60 @@ describe('importProfileBundle', () => {
     await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toMatchObject({ name: 'imported' })
     expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
     expect(window.localStorage.getItem(startupKey)).not.toBeNull()
+  })
+})
+
+describe('runImportProfileFlow', () => {
+  const selectPaths = vi.fn<() => Promise<string[]>>()
+
+  beforeEach(() => {
+    $notifications.set([])
+    window.hermesDesktop = { selectPaths } as unknown as Window['hermesDesktop']
+  })
+
+  afterEach(() => {
+    clearNotifications()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    selectPaths.mockReset()
+  })
+
+  // In the browser selectPaths uploads the picked file, so it rejects over the 16 MiB chat
+  // attachment cap, on an HTTP 413, or on any staging failure. Every caller is a menu entry
+  // that discards the promise: the flow itself must turn these into the failed-import notice.
+  it.each([
+    {
+      error: new Error('The file is larger than 16 MiB, the largest file the browser can attach.'),
+      name: 'the 16 MiB size guard',
+      shown: 'The file is larger than 16 MiB'
+    },
+    {
+      error: new Error('File upload failed (413): the file is larger than the server or a proxy in front of it accepts'),
+      name: 'an HTTP 413 from the upload',
+      shown: 'File upload failed (413)'
+    },
+    {
+      error: new Error('picker blew up'),
+      name: 'a generic picker rejection',
+      shown: 'picker blew up'
+    }
+  ])('surfaces $name as a failed-import notice instead of dropping the rejection', async ({ error, shown }) => {
+    selectPaths.mockRejectedValueOnce(error)
+
+    await expect(runImportProfileFlow()).resolves.toBeNull()
+    expect(importProfileArchive).not.toHaveBeenCalled()
+    expect($notifications.get()).toMatchObject([{ kind: 'error', title: translateNow('profiles.failedImport') }])
+    expect($notifications.get()[0]?.message).toContain(shown)
+  })
+
+  // A cancelled picker resolves empty (never rejects): no notice, no error.
+  it.each([
+    { name: 'an empty selection', picked: [] },
+    { name: 'a null selection', picked: null }
+  ])('stays silent when the picker returns $name', async ({ picked }) => {
+    selectPaths.mockResolvedValueOnce(picked as string[])
+
+    await expect(runImportProfileFlow()).resolves.toBeNull()
+    expect(importProfileArchive).not.toHaveBeenCalled()
+    expect($notifications.get()).toEqual([])
   })
 })

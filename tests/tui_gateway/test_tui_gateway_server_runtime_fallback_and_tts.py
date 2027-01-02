@@ -362,7 +362,7 @@ def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, li
             listen_for_speech=listen or default_listen,
             full_duplex_listen=listen or default_fd_listen,
             is_audio_output_active=lambda: False,
-            transcribe_recording=transcribe or (lambda path, model=None: {"success": True, "transcript": ""}),
+            transcribe_recording=transcribe or (lambda path, model=None, **_kw: {"success": True, "transcript": ""}),
         ),
     )
     # Fresh listener slot per test — the arm is idempotent per process.
@@ -535,7 +535,7 @@ def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, 
     _fake_tts_modules(
         monkeypatch,
         listen=fake_listen,
-        transcribe=lambda path, model=None: {"success": True, "transcript": "stop, actually—"},
+        transcribe=lambda path, model=None, **_kw: {"success": True, "transcript": "stop, actually—"},
     )
 
     server._start_turn_voice()  # the turn start opens the stream and arms the listener
@@ -597,7 +597,7 @@ def test_speak_text_with_barge_arms_monitor_and_cuts_playback(monkeypatch, tmp_p
     _fake_tts_modules(
         monkeypatch,
         listen=fake_listen,
-        transcribe=lambda path, model=None: {"success": True, "transcript": "hang on"},
+        transcribe=lambda path, model=None, **_kw: {"success": True, "transcript": "hang on"},
     )
 
     server._speak_text_with_barge("a long spoken reply")

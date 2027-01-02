@@ -31,6 +31,7 @@ from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
+from agent.dsml_markup import strip_dsml_markup
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
@@ -44,7 +45,7 @@ from agent.provider_error_resets import (
 )
 from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
+from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, explicit_credential_route, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 logger = logging.getLogger(__name__)
 run_agent_logger = logging.getLogger("run_agent")  # records keep the origin module's logger name
@@ -446,12 +447,11 @@ _THINK_STRIP_PATTERNS = (
 def strip_think_blocks(agent, content: str) -> str:
     """Remove reasoning/thinking blocks from content, returning only visible text: closed tag
     pairs, unterminated open tags at a block boundary (mirrors ``gateway/stream_consumer.py``),
-    stray orphan tags (all case-insensitive variants), and standalone tool-call XML blocks some
-    open models emit; ``<function>`` is boundary- and ``name=``-gated so prose mentions survive."""
+    stray orphan tags, tool-call XML blocks and DeepSeek DSML calls (prose mentions survive)."""
     content = _flatten_content_text(content) if content else ""
     for pattern in _THINK_STRIP_PATTERNS if "<" in content else ():  # each needs a literal "<"
         content = pattern.sub('', content)
-    return content
+    return strip_dsml_markup(content)
 
 
 def sync_credential_pool_entry_id(agent) -> None:
@@ -869,46 +869,6 @@ def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
         logger.warning("Ignoring malformed runtime capabilities snapshot")
 
 
-def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched) -> None:
-    """Rebind and re-select the primary credential pool after a fallback turn. A cross-provider
-    fallback attaches its own pool, which would trip the provider-mismatch guard on the next
-    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after rotation;
-    re-select the best entry serving the snapshot's base_url, else keep the snapshot key (as rotation does)."""
-    pool = getattr(agent, "_credential_pool", None)
-    pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
-    if pool is not None and pool_provider and not matches_primary(pool):
-        agent._credential_pool = None
-        agent._credential_pool_entry_id = None
-        try:
-            # Reuse the pool the reset-aware gate already loaded (avoids a second auth.json read).
-            agent._credential_pool = prefetched_pool if prefetched else load_primary_pool()
-        except Exception as exc:
-            logger.warning(
-                "Restore could not reload primary credential pool for %s: %s", primary_provider, exc
-            )
-    agent._credential_pool_entry_id = None
-    pool = getattr(agent, "_credential_pool", None)
-    entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
-    if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
-        return
-    if matches_primary(entry):
-        # _swap_credential rebuilds the client and reapplies base-url-scoped headers.
-        # ``_swap_credential`` rebuilds the OpenAI/Anthropic client, reapplies base-url-scoped headers, and
-        # carries the accumulated base_url / OAuth-detection fixes (#33163).
-        agent._swap_credential(entry)
-        logger.info(
-            "Restore re-selected pool entry %s (%s)",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-        )
-    else:
-        logger.info(
-            "Restore skipped pool entry %s (%s): provider %s does not match primary provider %s",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-            str(getattr(entry, "provider", "") or "").strip().lower() or "?",
-            primary_provider or "?",
-        )
-
-
 def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool, endpoint_url) -> bool:
     """True when a Codex quota window that the primary pool still has benched has reopened.
 
@@ -974,16 +934,27 @@ def restore_primary_runtime(agent) -> bool:
 
     def _load_primary_pool():
         """The primary's pool (entry-scoped for a custom entry); None when absent or provider-mismatched."""
+        if (rt or {}).get("explicit_credential"):
+            return None  # the route's own key: resolution attached no pool for it, so restore attaches none
         from agent.custom_entry_pool import load_runtime_pool
         loaded = load_runtime_pool(primary_provider, primary_runtime_base_url, (rt or {}).get("requested_provider"), rt or {})
         return loaded if loaded is not None and _matches_primary(loaded) else None
-    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None):
+    explicit_credential = bool((rt or {}).get("explicit_credential"))
+    # An explicit launch key has no pool behind it, so neither pool gate speaks for it: a fallback
+    # pool (even the same provider's) can be exhausted at the primary endpoint and would otherwise
+    # hold the restore on the fallback turn after turn (#180741).
+    if not explicit_credential and _primary_quota_reopened_early(
+        agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None
+    ):
         agent._rate_limited_until = 0
     if is_rate_limit_cooldown_active(agent):
         return False  # primary still in rate-limit cooldown, stay on fallback
-    blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
-        agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
-    )
+    if explicit_credential:
+        blocked, prefetched_pool, prefetched = False, None, False
+    else:
+        blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
+            agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
+        )
     if blocked:
         return False
     agent._restore_wait_logged = False
@@ -1597,7 +1568,7 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 _SWITCH_SNAPSHOT_FIELDS = (
     "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
-    "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
+    "_config_context_length", "_reasoning_echo_flag", "credential_source", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id", *ROUTE_VERDICT_FIELDS,
 )
 _MISSING = object()
@@ -1732,6 +1703,13 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
 
 def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm) -> None:
     """Swap identity/transport fields, reload the pool, rebuild the client (rolled back by the caller on error)."""
+    # A same-route re-pick (same provider, same endpoint, no new key) keeps the launch's own key: its
+    # route sent no pool, so no stored one may start serving it. Read before the swap below (#180741).
+    keep_launch_key = (
+        old_norm == new_norm and (not api_key or api_key == getattr(agent, "api_key", None))
+        and (base_url or agent.base_url or "").rstrip("/") == (agent.base_url or "").rstrip("/")
+        and explicit_credential_route(agent)
+    )
     # Clear the per-config override so the new model's context window is re-resolved.
     agent._config_context_length = None
     agent.model = new_model
@@ -1757,18 +1735,25 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     reset_route_verdicts(agent)
     # Reload the credential pool on provider change: a pool with a mismatched provider makes
     # recover_with_credential_pool short-circuit. Reload failure is non-fatal.
-    if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:
-        # A pool bound to the old provider is worse than none: the recovery guard rejects it.
-        agent._credential_pool = None
-        agent._credential_pool_entry_id = None
-        try:
-            from agent.custom_entry_pool import load_route_pool
-            agent._credential_pool = load_route_pool(new_provider, agent.base_url)
-        except Exception as _pool_exc:
-            logger.warning(
-                "switch_model: credential pool reload failed for %s (%s); "
-                "continuing without pool rotation this turn", new_provider, _pool_exc,
-            )
+    if keep_launch_key:
+        # The launch key's route carries no pool: never let the reload attach a stored one (#180741).
+        agent._credential_pool = agent._credential_pool_entry_id = None
+    else:
+        # The destination's key is resolved from config, never the launch's own: a later restore
+        # must not treat it as the session's explicit credential.
+        agent.credential_source = None
+        if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:
+            # A pool bound to the old provider is worse than none: the recovery guard rejects it.
+            agent._credential_pool = None
+            agent._credential_pool_entry_id = None
+            try:
+                from agent.custom_entry_pool import load_route_pool
+                agent._credential_pool = load_route_pool(new_provider, agent.base_url)
+            except Exception as _pool_exc:
+                logger.warning(
+                    "switch_model: credential pool reload failed for %s (%s); "
+                    "continuing without pool rotation this turn", new_provider, _pool_exc,
+                )
     _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm)
     sync_credential_pool_entry_id(agent)
 

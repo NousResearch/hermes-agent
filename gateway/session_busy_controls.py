@@ -3,6 +3,7 @@ import asyncio
 import logging
 import time
 import uuid
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -324,8 +325,11 @@ async def steer_attachments(authority, attachments):
     No admission row ever holds these copies, and their agent reads them after this returns (a
     background reviewer, a side agent, a steered turn), so they are held against every release for
     main's media age before the capture lease ends; the sweep's orphan pass collects them after."""
+    from gateway.run import _profile_runtime_scope
     from gateway.session_ingress_media import admit_attachments, capture_lease, hold_unadmitted_media
-    with capture_lease(authority):
+    # The upload was staged in the chat's own profile, which need not be the one this gateway started in.
+    scope = _profile_runtime_scope(Path(authority.profile_id)) if authority is not None else nullcontext()
+    with scope, capture_lease(authority):
         committed = (await asyncio.to_thread(admit_attachments, attachments))['attachments_v1']
         hold_unadmitted_media(reference['path'] for reference in committed['media'])
     return [reference['path'] for reference in committed['media']], list(committed['media_types'])

@@ -27,6 +27,7 @@ import { connectorText } from '@/lib/connector-tools'
 import { $gateway, requestGatewayForAgent } from './gateway'
 import { registerParkedCardAnswer } from './parked-card-answers'
 import { $activeGatewayProfile } from './profile'
+import { $userRequest } from './session-card-wait'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import { isSessionOwnerRoute } from './session-request-router'
 
@@ -421,6 +422,10 @@ export function setConnectionRequest(request: ConnectionRequest): void {
   const key = keyFor(request.sessionId)
   const requests = $connectionRequests.get()
   const previous = requests[key]
+
+  if (request.sessionId && previous?.opId !== request.opId) {
+    $userRequest.set({ sessionId: request.sessionId })
+  }
 
   if (previous && previous.opId !== request.opId) {
     const catalog = isCatalogRequest(request)

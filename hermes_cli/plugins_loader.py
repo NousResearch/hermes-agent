@@ -418,6 +418,19 @@ def _load_error_text(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__  # an empty message still names what failed
 
 
+_MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,7}", re.ASCII)
+
+
+def missing_module_name(exc: BaseException) -> str:
+    """The package Python itself reported missing, or "". ``error`` is a plugin's own words and may hold a path or a
+    credential; this is the one part a client may be shown, so only the interpreter's exact sentence about a dotted
+    module name counts, never one a plugin worded itself."""
+    name = exc.name if isinstance(exc, ModuleNotFoundError) else None
+    if not isinstance(name, str) or not _MODULE_NAME.fullmatch(name) or name.split(".")[0] in ("hermes_plugins", "hermes_cli"):
+        return ""
+    return name if str(exc).startswith(f"No module named {name!r}") else ""
+
+
 def _dist_name(req: str) -> str:
     return re.split(r"[<>=!~\[;\s]", req, maxsplit=1)[0].strip()
 
@@ -990,6 +1003,7 @@ class PluginLoaderMixin:
             self._forget_registrations(owned)
             loaded.error = _load_error_text(exc)
             loaded.load_failed = True
+            loaded.missing_module = missing_module_name(exc)
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)

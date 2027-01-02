@@ -128,6 +128,13 @@ def test_one_call_runs_in_one_window_and_a_decline_passes_it_on(monkeypatch):
     assert out["result"] is None and time.monotonic() - started < 5
     assert next_window.frames == []
 
+    # A window that took it and then moved to another agent may have acted too: unanswered, never passed on.
+    moved, next_window = _Viewer(), _Viewer()
+    worker, out = ask([moved, next_window])
+    answer(moved, {"error": {"code": session_plugin_rpc.ABANDONED_CODE, "message": "moved to another agent"}})
+    worker.join(5)
+    assert out == {"result": None} and next_window.frames == []
+
 
 def test_a_broadcast_settles_once_every_recipient_declined_or_left():
     """A window request written to every viewer: a viewer attaching after it went out never received

@@ -43,7 +43,7 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
     try {
       await commitHeldRoutine(backend)
     } catch (error) {
-      notifyError(error, copy.deleteFailed(held?.name ?? ''))
+      notifyError(error, copy.deleteFailed(held?.name ?? ''), { durationMs: 0 })
     }
 
     void refresh()
@@ -120,7 +120,7 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
           selectRoutine(heldRef(held))
         }
 
-        notifyError(error, copy.undoFailed(held?.name ?? ''))
+        notifyError(error, copy.undoFailed(held?.name ?? ''), { durationMs: 0 })
       }
 
       void refresh()

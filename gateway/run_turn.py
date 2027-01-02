@@ -32,7 +32,7 @@ from gateway.platforms.event import MessageEvent, abandon_processing, closing_tu
 from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
 from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
-from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
+from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply, with_work_verdict
 from gateway.response_filters import (
     display_kind_for_event, display_metadata_for_event, is_machinery_display_kind, persisted_user_metadata_for_event,
     reply_expected_metadata,
@@ -47,7 +47,7 @@ from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn
 from gateway.turn_context import TurnContext
 from gateway.turn_setup_io import read_display_settings
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
-from gateway.run_turn_runner import run_turn_stream_consumer
+from gateway.run_turn_runner import run_turn_stream_consumer, streams_reply_text
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -492,23 +492,17 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return url.rstrip("/") if url else None
 
     def _build_stream_consumer_config(
-        self, source: SessionSource, scfg: Any, adapter: Any, *, on_missing_cursor: str,
+        self, source: SessionSource, scfg: Any, adapter: Any,
     ) -> tuple[Any, Optional[Callable[[], None]]]:
         """Build the shared ``StreamConsumerConfig`` and optional Telegram pause-typing closure.
-        For non-editing adapters ``on_missing_cursor="fallback"`` streams with an empty cursor;
-        ``"raise"`` raises ``RuntimeError`` so the caller skips streaming entirely."""
+        Whether reply text is streamed at all is the caller's question (``streams_reply_text``)."""
         from gateway.stream_consumer import StreamConsumerConfig
         _pause_typing_before_finalize = None
         if source.platform == Platform.TELEGRAM and hasattr(adapter, "pause_typing_for_chat"):
             def _pause_typing_before_finalize(_adapter=adapter, _chat_id=source.chat_id) -> None:
                 _adapter.pause_typing_for_chat(_chat_id)
-        # Non-editing platforms (QQ, WeChat) skip streaming — the partial first message could never
-        # be updated — unless they have a native-streaming transport (WeCom msgtype "stream").
-        _adapter_supports_edit = getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
-        _adapter_supports_native_stream = bool(getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
-        if not _adapter_supports_edit and not _adapter_supports_native_stream and on_missing_cursor == "raise":
-            raise RuntimeError("skip streaming for non-editable platform")
-        _effective_cursor = scfg.cursor if _adapter_supports_edit else ""
+        # A cursor that no edit can remove would stay in the chat (native streams, commentary).
+        _effective_cursor = scfg.cursor if getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True) else ""
         # Some Matrix clients render the cursor as tofu: stream text, no cursor.
         if source.platform == Platform.MATRIX:
             _effective_cursor = ""
@@ -550,11 +544,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         try:
             from gateway.stream_consumer import GatewayStreamConsumer
             _adapter = self._delivery_adapter_for(source)
-            if not _adapter:
+            if not _adapter or not streams_reply_text(_adapter):
                 return None
-            _consumer_cfg, _pause_typing_before_finalize = self._build_stream_consumer_config(
-                source, _scfg, _adapter, on_missing_cursor="fallback",
-            )
+            _consumer_cfg, _pause_typing_before_finalize = self._build_stream_consumer_config(source, _scfg, _adapter)
             return GatewayStreamConsumer(
                 adapter=_adapter, chat_id=source.chat_id, config=_consumer_cfg,
                 metadata=_thread_metadata, on_before_finalize=_pause_typing_before_finalize,
@@ -723,7 +715,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             "proxy response: url=%s session=%s time=%.1fs response=%d chars",
             safe_proxy_url_for_log(proxy_url), (session_id or "")[:20], _elapsed, len(full_response),
         )
-        return {
+        result = {
             "final_response": full_response or t("gateway.proxy.no_response"),
             "messages": [
                 {"role": "user", "content": message},
@@ -735,6 +727,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             "response_previewed": _stream_consumer is not None and bool(full_response),
             **({"completed": False, "partial": True, "error": cut_off, "answer_kept": True} if cut_off else {}),
         }
+        # Same check as a local turn: a reply the stream already showed is not sent again.
+        await self._run_agent_mark_streamed_delivery(result, TurnContext(
+            source=source, session_key=session_key, stream_consumer_holder=[_stream_consumer]))
+        return result
 
     async def _run_agent(
         self, message: str, context_prompt: str, history: list[dict[str, Any]],
@@ -1325,7 +1321,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             done, _ = await asyncio.wait({worker.executor_task}, timeout=5.0)
             if done:
                 # Prefer the real result even if the watchdog fired in the same window (its reply persisted).
-                return worker_completed(worker.executor_task.result())  # marked before stream delivery
+                return with_work_verdict(worker_completed(worker.executor_task.result()), turn_ctx)  # marked before stream delivery
             if worker.agent_timeout is not None:
                 if worker.timeout_fired.is_set():
                     break

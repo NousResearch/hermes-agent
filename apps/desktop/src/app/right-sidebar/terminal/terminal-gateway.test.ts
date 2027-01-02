@@ -130,3 +130,20 @@ it('a gateway served under a path prefix opens its host terminal under that pref
   expect(url.search).not.toMatch(/token|ticket/)
   expect(dials[0].protocols).toEqual(['hermes-gateway-v1', 'hermes-gateway-ticket.one-use-ticket'])
 })
+
+// Answers of real servers: a current and a v1.0.6 `hermes dashboard`, any v0.22.5 server, a proxy.
+it.each([
+  ['404: {"detail":"Webapp host-terminal tickets are unavailable on this surface"}', 'unsupported-surface'],
+  ['405: {"detail":"Method Not Allowed"}', 'too-old'],
+  ['404: {"detail":"No such API endpoint: /api/webapp/socket-ticket"}', 'too-old'],
+  ['404: {"detail":"Not Found"}', 'no-terminal']
+])('a refused terminal says what the gateway said: %s', async (answer, unavailable) => {
+  const api = vi.fn().mockRejectedValue(new Error(`Error invoking remote method 'hermes:api': Error: ${answer}`))
+
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = gatewayBridge('https://homelab.example', api, vi.fn())
+
+  const { terminalApiFor } = await import('./remote-terminal-api')
+  const start = terminalApiFor({ connectionId: 'homelab' }, registry)!.start
+
+  expect(await start({ cols: 80, connectionId: 'homelab', rows: 24 })).toMatchObject({ unavailable })
+})

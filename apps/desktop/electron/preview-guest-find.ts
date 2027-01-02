@@ -1,6 +1,7 @@
 /**
  * Ctrl/Cmd+F typed in a Browser page: the page answers first, as in browsers.
- * Only a press the page did not `preventDefault` opens the app's find bar.
+ * Only a press the page did not `preventDefault` opens the app's find bar. The
+ * other browser keys (preview-guest-keys.ts) are heard the same way.
  *
  * Runs in the guest preload's isolated world, so the page can neither see nor
  * call it, and a scripted key press (`isTrusted` false) does nothing.
@@ -13,6 +14,7 @@
  */
 
 import { isLetterKey } from './preview-guest-escape'
+import { isPageChord, type PageKey } from './preview-guest-keys'
 
 export const GUEST_FIND_CHANNEL = 'hermes:page-find'
 /** A frame's preload is listening. */
@@ -38,7 +40,13 @@ export function isFindChord(input: FindChord, isMac: boolean): boolean {
   return mod && !input.alt && !input.shift && isLetterKey(input, 'f')
 }
 
-export function installGuestFind(top: Window, isMac: boolean, openFindBar: () => void): void {
+interface GuestKeys {
+  openFindBar: () => void
+  /** Any other chord that the page left alone. */
+  sendKey: (key: PageKey) => void
+}
+
+export function installGuestFind(top: Window, isMac: boolean, { openFindBar, sendKey }: GuestKeys): void {
   const onKeyDown = (event: KeyboardEvent & { [HEARD]?: true }) => {
     if (event[HEARD]) {
       return
@@ -47,14 +55,24 @@ export function installGuestFind(top: Window, isMac: boolean, openFindBar: () =>
     event[HEARD] = true
     const { altKey: alt, code, ctrlKey: control, isComposing, key, metaKey: meta, shiftKey: shift } = event
 
-    if (!event.isTrusted || event.repeat || !isFindChord({ alt, code, control, isComposing, key, meta, shift }, isMac)) {
+    const pageKey = { altKey: alt, code, ctrlKey: control, key, metaKey: meta, shiftKey: shift }
+    const isFind = isFindChord({ alt, code, control, isComposing, key, meta, shift }, isMac)
+    const isChord = !isComposing && isPageChord(pageKey, isMac, event.getModifierState('AltGraph'))
+
+    if (!event.isTrusted || event.repeat || !(isFind || isChord)) {
       return
     }
 
     // A task later every listener has run, whatever stopped the propagation.
     setTimeout(() => {
-      if (!event.defaultPrevented) {
+      if (event.defaultPrevented) {
+        return
+      }
+
+      if (isFind) {
         openFindBar()
+      } else {
+        sendKey(pageKey)
       }
     })
   }

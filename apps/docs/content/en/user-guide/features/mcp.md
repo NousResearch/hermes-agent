@@ -709,19 +709,27 @@ plugins:
 A pass with more servers than the cap runs in waves; each wave keeps the usual 120 s budget (whole
 pass capped at 300 s), so a slow fleet finishes later rather than timing out.
 
-Discovery runs in the background, so the first turn does not wait for every server. Two top-level keys
-set how long the first turn waits before it goes ahead with the servers that are already connected:
+Discovery runs in the background, and nothing waits for a server whose tools Hermes already knows. After
+every successful connection Hermes saves the server's tool list. A chat, one-shot run or scheduled job starts
+with the saved list at once, whether the server is up, slow or down. The saved list is used only while the
+server's config is unchanged.
+
+- A tool call to a server that is still connecting waits about 1 second in a chat, then says that the server
+  is unreachable. In a one-shot run (`hermes -q` / `hermes -z`) the call waits up to
+  `mcp_single_query_discovery_timeout`, and in a scheduled job until the server has connected or failed
+  (`connect_timeout`), because these have no later turn.
+- If the server turns out to offer other tools, a new chat or `/reload mcp` gets the new list. Open chats keep
+  theirs, so their prompt cache stays valid.
+- A server that never connected before has no saved list. Hermes waits for it, 5 seconds at most (longer if
+  you set `mcp_discovery_timeout` above 5), then starts without it and says so. A new chat or `/reload mcp`
+  adds it.
 
 ```yaml
 mcp_discovery_timeout: 1.5                # interactive sessions, in seconds
-mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` runs
+mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` runs: their tool calls
 ```
 
-In an interactive session a server that misses that window still gets its tools registered and picked up
-between turns. A one-shot run has only one turn, so it waits longer by default. A gateway starts serving
-before its MCP servers have connected. A profile's first turns after a gateway start wait, whatever these
-keys say, until that profile's servers have connected or failed (`connect_timeout` bounds each one).
-Messaging chats, the TUI and API streams say that they are waiting; Desktop does not show it yet. These keys bound only the startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call timeouts (`timeout`).
+These keys bound only the startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call timeouts (`timeout`).
 
 ### Lazy start
 

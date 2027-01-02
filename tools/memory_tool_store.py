@@ -10,7 +10,7 @@ import os
 import re
 import time
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -542,6 +542,21 @@ def _preview_pending_operation(op: dict[str, Any], target: str, working_entries:
 # silent about the loss (#117952). Same convention as _error(**extra).
 
 
+@contextmanager
+def store_file_lock(path: Path):
+    """The lock every memory save holds on *path* (``MEMORY.md`` / ``USER.md``), for a writer outside the
+    store: a save that read the file before a reset or restore would write its older copy back afterwards.
+    A running save has made the lock file; none is made here, since one made by root would shut later saves out.
+    Where the lock cannot be taken (no flock on the filesystem) the caller goes ahead without it."""
+    with ExitStack() as stack:
+        try:
+            if path.with_suffix(path.suffix + ".lock").exists():
+                stack.enter_context(MemoryStore._file_lock(path))
+        except OSError:
+            logger.warning("Writing %s without its lock", path, exc_info=True)
+        yield
+
+
 class MemoryStore:
     """Bounded curated memory with file persistence; one instance per AIAgent.
     ``_system_prompt_snapshot`` is frozen at load time (prefix-cache stable);
@@ -694,6 +709,10 @@ class MemoryStore:
 
     def _char_limit(self, target: str) -> int:
         return self.user_char_limit if target == "user" else self.memory_char_limit
+
+    def size(self, target: str) -> tuple[int, int]:
+        """``(characters used, limit)`` of one store."""
+        return self._char_count(target), self._char_limit(target)
 
     def _usage(self, target: str) -> str:
         return f"{self._char_count(target):,}/{self._char_limit(target):,}"

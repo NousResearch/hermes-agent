@@ -26,6 +26,7 @@ const monitorCalls: BargeMonitorCallbacks[] = []
 const stopMonitor = vi.fn()
 
 vi.mock('@/lib/voice-barge-in', () => ({
+  DOUBT_SOUND_MS: 800,
   monitorSpeechDuringPlayback: (callbacks: BargeMonitorCallbacks) => {
     monitorCalls.push(callbacks)
 
@@ -366,6 +367,54 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     expect(stopMonitor).toHaveBeenCalled()
   })
 
+  it.each([
+    ['of flour and a pinch', 0],
+    ['Stop.', 1],
+    ['Wait, salt?', 1]
+  ])('a short sound over the reply heard as "%s" stops it %i times (#171504)', async (transcript, stops) => {
+    let reply: { id: string; pending: boolean; text: string } | null = null
+    const { hook } = renderConversation({ pendingResponse: () => reply, transcript })
+
+    await enterThinking(hook)
+    reply = { id: 'reply-doubt', pending: false, text: 'Mix two cups of flour and a pinch of sugar.' }
+    startSpeechStreamMock.mockImplementationOnce((() => new Promise(() => undefined)) as never)
+    hook.rerender({ busy: false })
+    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+    const spoken = markSpeechAudible(reply.text)
+    stopVoicePlayback.mockClear()
+
+    await act(async () => {
+      monitorCalls.at(-1)?.onDoubtOpen?.()
+      monitorCalls.at(-1)?.onDoubt?.(new Blob(['x'], { type: 'audio/webm' }))
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    spoken()
+
+    expect(stopVoicePlayback).toHaveBeenCalledTimes(stops)
+  })
+
+  it('muting while the task runs only closes the mic: the answer is still read aloud (#173407)', async () => {
+    let reply: { id: string; pending: boolean; text: string } | null = null
+    const { hook } = renderConversation({ pendingResponse: () => reply })
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
+    startSpeechStreamMock.mockClear()
+    const armed = monitorCalls.length
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+    expect(hook.result.current.status).toBe('thinking')
+
+    reply = { id: 'reply-muted', pending: false, text: 'Lisbon is sunny today.' }
+    hook.rerender({ busy: false })
+
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalled())
+    // Muted: nothing listens for the user while it is read.
+    expect(monitorCalls.length).toBe(armed)
+  })
+
   it('unmuting while the task still runs reopens the mic, so the user can interrupt by voice again', async () => {
     const { hook, onInterrupt } = renderConversation()
 
@@ -375,7 +424,6 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     act(() => {
       hook.result.current.toggleMute()
     })
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
     const armed = monitorCalls.length
 
     act(() => {

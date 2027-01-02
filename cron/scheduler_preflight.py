@@ -122,6 +122,7 @@ def _preflight_check_provider_key(job: dict, cfg: dict, on_error: Optional[str] 
         kwargs = {"requested": requested, "target_model": model}
         if job.get("base_url"):
             kwargs["explicit_base_url"] = cron_send_base_url(job.get("provider"), job["base_url"])
+        kwargs = _sched._default_alias_request(job, cfg) or kwargs  # the route the run sends
         resolve_runtime_provider(**kwargs)
     except AuthError as exc:
         if is_rate_limited_auth_error(exc) or is_transient_auth_error(exc):

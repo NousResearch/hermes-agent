@@ -34,6 +34,22 @@ def _isolation_remedy() -> str:
     return "set plugins.isolation: in_process to keep it"
 
 
+def adapter_isolation_notice(home: Path, label: str) -> str:
+    """For a platform plugin in *home*: that its adapter cannot run there and what turns it on, else ``""``. Core's
+    bundled adapters were exempt from ``plugins.isolation: host``; a plugin's cannot run in the plugin host. The
+    setting covers every plugin of the profile, so Hermes only names it."""
+    if not _host_isolated(home):
+        return ""
+    from hermes_cli.managed_scope import is_key_managed
+    from hermes_cli.memory_provider_migration import _profile_command
+    remedy = ("Your administrator pins that setting (managed config), so ask them to allow in_process."
+              if is_key_managed("plugins.isolation") else
+              f"To turn it on, run `{_profile_command('config set plugins.isolation in_process', home)}` and restart the "
+              "gateway; every plugin of this profile then runs inside Hermes.")
+    return (f"This profile sets plugins.isolation: host, where platform adapters cannot load: {label} "
+            f"stays off until the profile loads plugins in-process. {remedy}")
+
+
 def _isolation_notice(lost: str) -> Callable[..., str]:
     """Core ran its bundled plugins in-process under ``plugins.isolation: host``; a catalog plugin runs in the
     profile's plugin host, where *lost* is not available. Said on every migration outcome, never weakened
@@ -173,8 +189,8 @@ def _home_env(home: Path, name: str, *, process_env: bool) -> str:
     return value
 
 
-def gateway_ran_platform(home: Path, platform: str) -> bool:
-    """A gateway serving *home* ran *platform*, by the record every gateway keeps of the platforms it started
+def _gateway_entries(home: Path, platform: str) -> list:
+    """What the gateways serving *home* recorded about *platform*: the record every gateway keeps of the platforms it started
     (``gateway_state.json``: *home*'s own, or the multiplexer's ``<profile>:<platform>`` entry in the root home,
     or in *home* itself when its profile launched the multiplexer; the bare names there are the default's).
     It sees what this process cannot: credentials only the gateway service's environment holds. Profile clones
@@ -185,7 +201,34 @@ def gateway_ran_platform(home: Path, platform: str) -> bool:
     own = read_runtime_status(home / "gateway_state.json") or {}
     host = read_runtime_status(get_default_hermes_root(home=home) / "gateway_state.json")
     ran = profile_platforms_from_multiplexer(own, profile) if own.get("served_profiles") else own.get("platforms") or {}
-    return platform in ran or platform in profile_platforms_from_multiplexer(host, profile)
+    return [entries[platform] for entries in (ran, profile_platforms_from_multiplexer(host, profile)) if platform in entries]
+
+
+def gateway_ran_platform(home: Path, platform: str) -> bool:
+    """A gateway serving *home* ran *platform* (:func:`_gateway_entries`), bundled adapter or plugin."""
+    return bool(_gateway_entries(home, platform))
+
+
+def core_ran_platform(home: Path, plugin: str, platform: str, left_at: int) -> bool:
+    """*home*, whose config.yaml is missing or unstamped, ran *platform* while core shipped it (config schema
+    below *left_at*). The gateway's record says so, unless it is about the plugin instead:
+
+    * an entry names the schema of the core that wrote it; one at *left_at* or later is the plugin's;
+    * an entry without one is from a core before that field. Every `hermes plugins` install, enable, disable and
+      removal stamps config.yaml, so in this home no plugin ran and nobody removed one. ``adapter_unavailable``
+      there only says the platform was asked for;
+    * a tree in the home, or its bare name in ``plugins.enabled`` / ``plugins.disabled``, is the person's own choice."""
+    if plugin_present(plugin, home) or any(_plugins_listed(home, (plugin,))):
+        return False
+
+    def cores(entry: object) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        written_at = entry.get("config_version")
+        if written_at is None:
+            return entry.get("error_code") != "adapter_unavailable"
+        return isinstance(written_at, int) and written_at < left_at
+    return any(cores(entry) for entry in _gateway_entries(home, platform))
 
 
 def plugin_present(plugin: str, home: Path) -> bool:

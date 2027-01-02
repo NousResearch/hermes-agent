@@ -37,7 +37,7 @@ export function useConfigTransfer(importInputRef: RefObject<HTMLInputElement | n
       URL.revokeObjectURL(url)
       triggerHaptic('success')
     } catch (err) {
-      notifyError(err, t.settings.exportFailed)
+      notifyError(err, t.settings.exportFailed, { durationMs: 0 })
     }
   }
 
@@ -67,7 +67,7 @@ export function useConfigTransfer(importInputRef: RefObject<HTMLInputElement | n
       await invalidateHermesConfig(scope)
       onConfigSaved?.()
     } catch (err) {
-      notifyError(err, t.settings.resetFailed)
+      notifyError(err, t.settings.resetFailed, { durationMs: 0 })
     }
   }
 

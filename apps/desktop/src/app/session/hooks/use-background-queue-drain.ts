@@ -208,6 +208,7 @@ export function useBackgroundQueueDrain({
         if (!sent) {
           notify({
             kind: 'warning',
+            durationMs: 0,
             title: t.composer.terminalSelectionMissingTitle,
             message: t.composer.queuedTerminalSelectionExpiredBody
           })

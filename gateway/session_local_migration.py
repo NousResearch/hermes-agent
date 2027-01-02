@@ -129,11 +129,10 @@ def legacy_launch_params(row):
     if cwd := _adoptable_cwd(row, row.cwd):
         params['cwd'] = cwd
     saved = parse_model_config(row.model_config)
-    from persistence.gateway.routing import gateway_runtime
-    route = gateway_runtime(row.model_config, billing_provider=row.billing_provider, billing_base_url=row.billing_base_url)
+    runtime = _stored_runtime(row)
     route = {key: value.strip() for key in ('provider', 'base_url', 'api_mode')
-             if isinstance(value := getattr(route, key), str) and value.strip()}
-    billing_base_url = row.billing_base_url
+             if isinstance(value := getattr(runtime, key), str) and value.strip()}
+    billing_base_url = None if runtime.origin == 'managed' else row.billing_base_url
     if 'base_url' not in route and isinstance(billing_base_url, str) and billing_base_url.strip():
         route['base_url'] = billing_base_url.strip()
         # The reader returns a bare ``custom`` billing provider with its endpoint and drops ``auto``:
@@ -332,6 +331,11 @@ def trial_chat(authority, session_id, policy):
     return True
 
 
+def _stored_runtime(row):
+    from persistence.gateway.routing import gateway_runtime
+    return gateway_runtime(row.model_config, billing_provider=row.billing_provider, billing_base_url=row.billing_base_url)
+
+
 def _route_is_usage_stamp(row):
     """True when the row's only route record is the ``billing_provider='custom'`` + ``billing_base_url``
     usage stamp: no ``gateway_runtime`` and no top-level ``provider``/``base_url`` in ``model_config``.
@@ -442,6 +446,7 @@ def adopt_legacy_session(authority, actor, row):
     if isinstance(model_cfg, dict) and ('provider' in params or 'base_url' in params):
         from gateway.session_route_identity import ROUTE_BOUND_KEYS, resolved_route, same_route
         saved = {'provider': params.get('provider', model_cfg.get('provider')), 'base_url': params.get('base_url')}
+        typed = saved['base_url'] and _stored_runtime(row).origin == 'typed'  # the user's own address: no entry owns it
         # ``auto`` matches every route, so an ``auto`` side proves nothing about the saved endpoint.
         if (not healed and 'auto' not in (resolved_route(model_cfg, config)[0], resolved_route(saved, config)[0])
                 and same_route(saved, model_cfg, config)):
@@ -449,7 +454,7 @@ def adopt_legacy_session(authority, actor, row):
             # credential (inline key, ${ENV} key, key_env) keeps its normal precedence.
             params.pop('provider', None)
             params.pop('base_url', None)
-        elif (_route_is_usage_stamp(row) and saved['base_url']
+        elif (not typed and _route_is_usage_stamp(row) and saved['base_url']
                 and resolved_route(saved, config)[0] == 'custom' and not _configured_owner(saved, config)):
             # T21/F1: the only record is the usage stamp of a bare custom endpoint that no configured
             # entry serves any more (the profile's server moved). Pre-authority resume healed that stamp
@@ -457,6 +462,9 @@ def adopt_legacy_session(authority, actor, row):
             # the policy, where every turn retries it until the cycle gives up.
             params.pop('provider', None)
             params.pop('base_url', None)
+            from hermes_cli.model_switch_providers import is_default_alias_model
+            if is_default_alias_model(config, params.get('model')):
+                params.pop('model')  # stamped by the profile's default alias: no pick
         else:
             # Another route than the profile's: its endpoint, wire mode, context pin and credential
             # (inline key, key_env pointer, api_key_from) stay with the profile, never paired with the
@@ -464,8 +472,12 @@ def adopt_legacy_session(authority, actor, row):
             # the profile's when the saved row carried only a base_url (resolved by _endpoint_owner).
             dropped = tuple(k for k in ROUTE_BOUND_KEYS if k != 'provider')
             config['model'] = {k: v for k, v in model_cfg.items() if k not in dropped}
-            if saved['base_url']:
+            if saved['base_url'] and not typed:
                 params['provider'] = _endpoint_owner(saved, config)
+    if not {'provider', 'base_url'} & set(params) and params.get('model') == _profile_default(model_cfg):
+        from hermes_cli.model_switch_providers import expand_default_alias
+        if expand_default_alias(config) is not config:
+            params.pop('model')  # the bare alias of the profile's default is no pick: the policy expands it
     policy = build_policy(params, config, private_secrets=private)
     if api_mode:
         config = json.loads(policy.config_json)

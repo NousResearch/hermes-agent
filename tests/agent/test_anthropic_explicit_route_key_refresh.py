@@ -57,7 +57,7 @@ def test_explicit_oauth_token_still_rotates():
 def test_reinstall_primary_runtime_clears_explicit_key():
     agent = _agent()
     with patch("agent.route_binding.reinstall_runtime_snapshot"), \
-            patch("agent.agent_runtime_helpers._rebind_primary_credential_pool"):
+            patch("agent.route_binding._rebind_primary_credential_pool"):
         reinstall_primary_runtime(agent, {}, "p", "m", None, None)
     assert agent._explicit_route_api_key is None
     assert agent._fallback_activated is False

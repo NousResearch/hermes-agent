@@ -359,6 +359,26 @@ def test_no_gateway_refuses_the_socket_with_a_named_reason_and_runs_nothing(monk
     assert closed.value.reason == "gateway_unavailable: gateway_inaccessible:service_masked"
 
 
+def test_a_refused_dial_logs_the_address_it_tried_and_tells_the_client_only_the_code(monkeypatch, tmp_path, caplog):
+    """#171675: the log said "dial_failed: ConnectionRefusedError" and never which address refused."""
+    import socket
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_client
+    with socket.create_server(("127.0.0.1", 0)) as closed_listener:
+        origin = f"http://127.0.0.1:{closed_listener.getsockname()[1]}"
+    found = SimpleNamespace(state="ready", endpoint=SimpleNamespace(api_origin=origin), reason_code=None, detail=None)
+    monkeypatch.setattr("hermes_cli.gateway_runtime.attachable", lambda found: True)
+    monkeypatch.setattr(relay_mod, "_resolve_gateway", lambda *a, **k: found)
+    monkeypatch.setattr(gateway_client, "_session_ticket", lambda *a, **k: "ticket")
+    client = TestClient(_app(relay_mod.SessionRelay(tmp_path)))
+    with caplog.at_level("WARNING"), client.websocket_connect("/api/ws") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (4513, "gateway_unavailable: dial_failed")
+    assert origin in caplog.text
+
+
 def test_profile_query_selects_that_profiles_home_and_an_unknown_one_is_refused(piped, monkeypatch, tmp_path):
     from fastapi import HTTPException
 

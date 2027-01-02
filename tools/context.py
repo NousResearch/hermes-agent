@@ -110,6 +110,18 @@ call_abandoned: contextvars.ContextVar[threading.Event | None] = contextvars.Con
     "hermes_tool_call_abandoned", default=None,
 )
 
+# The stop check of the agent whose in-app browser request is running. A worker asks through its chat's callbacks,
+# and stopping the chat must not end a background worker's request, nor the other way round.
+browser_caller_stopped: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
+    "hermes_browser_caller_stopped", default=None,
+)
+
+
+def window_request_stopped(agent) -> bool:
+    """Whether to give up on a request to *agent*'s chat window: its caller was stopped."""
+    check = browser_caller_stopped.get()
+    return check() if check else bool(getattr(agent, "_interrupt_requested", False))
+
 
 @contextlib.contextmanager
 def bound_call_abandoned(event: threading.Event) -> Generator[None]:

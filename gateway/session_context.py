@@ -161,6 +161,17 @@ def scoped_turn_actor(event: Any, turn: Any) -> Iterator[None]:
 
 
 @contextmanager
+def scoped_session_platform(platform: str) -> Iterator[None]:
+    """Bind only the platform a post-turn voice reply goes to; the finished turn's sender, session key and
+    delivery capability stay cleared."""
+    token = _SESSION_PLATFORM.set(platform)
+    try:
+        yield
+    finally:
+        _SESSION_PLATFORM.reset(token)
+
+
+@contextmanager
 def scoped_session_key(session_key: str) -> Iterator[None]:
     """Bind only the route key of the session a call works for (a hook fired for it outside its
     turn) and restore the prior value on exit; never touches ``os.environ``."""

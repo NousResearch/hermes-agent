@@ -41,6 +41,7 @@ import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
 import { SplitVisibleContext, useSplitVisible } from '../../pane-visibility'
+import { $expandedPane } from '../expanded-pane'
 import type { LayoutNode, SplitNode } from '../model'
 import { allPaneIds } from '../model'
 import {
@@ -1125,6 +1126,8 @@ function Sash({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const { t } = useI18n()
+  // Under a zone that fills the work area: no keys, clicks or screen reader for a divider nobody sees.
+  const covered = useStore($expandedPane) !== null
   const keyboard = keyboardSeam && !disabled
   const share = useLeadingShare(ref, leadingIndex, horizontal, keyboard)
 
@@ -1157,6 +1160,7 @@ function Sash({
       )}
       data-sash-overlap="trailing"
       data-trailing-window-top={trailingWindowTop || undefined}
+      inert={covered || undefined}
       onDoubleClick={disabled ? undefined : onDoubleClick}
       onPointerDown={disabled ? undefined : onPointerDown}
       role="separator"

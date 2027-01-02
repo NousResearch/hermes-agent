@@ -22,6 +22,7 @@ from agent.codex_persistent_turn import (
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.route_verdicts import count_failed_route_attempt, route_visit
+from agent.stream_single_writer import carry_shown_text
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
@@ -64,12 +65,14 @@ def handle_api_error(
     compression_attempts: Any, max_compression_attempts: Any, api_call_count: Any,
     api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
+    turn_compaction_guard: Any = None,
 ) -> ApiErrorVerdict:
     """Recover from ``api_error`` in the original order. Every fallback activation must leave
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
     preflight re-runs against the fallback's context window (#84733)."""
     _provider_overflow_recovery_pending = False
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
+    carry_shown_text(agent)  # the retry starts the reply over
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ApiErrorVerdict:
         if action == "return" and isinstance(result, dict) and result.get("failed"):
@@ -205,6 +208,17 @@ def handle_api_error(
         )
         return _verdict("break") if stopped is None else _verdict("return", stopped)
 
+    # Every fallback on a connection failure starts here or later (the eager one after two attempts):
+    # a machine that is itself offline cannot reach the backup either, so wait for the network first.
+    if retry_count >= min(2, max_retries) and agent._has_pending_fallback():
+        from agent.turn_recovery_autorecover import wait_for_network
+        held = wait_for_network(
+            agent, api_error, classified, _retry, messages=messages,
+            conversation_history=conversation_history, api_call_count=api_call_count, before_fallback=True)
+        if held is not None:
+            retry_count = 0 if held["action"] == "continue" else retry_count
+            return _verdict(held["action"], held.get("result"))
+
     _ce = route_classified_error(
         agent, api_error, classified, _retry, error_msg=error_msg, error_context=error_context,
         recovered_with_pool=recovered_with_pool, base_url=_base, model=_model, messages=messages,
@@ -236,7 +250,7 @@ def handle_api_error(
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         approx_tokens=approx_tokens, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts, api_call_count=api_call_count,
-        effective_task_id=effective_task_id,
+        effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,
     )
     messages = _ov.messages
     active_system_prompt = _ov.active_system_prompt
@@ -425,6 +439,7 @@ def settle_unrecovered_error(
                 retry_count, compression_attempts = _switched.restart_counters
                 return _verdict("break")
         # Terminal from here: collapse the continuation trail once, before the persist.
+        carry_shown_text(agent, restore=True)
         _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
         return _verdict("return", record_answer_text(agent, nonretryable_client_error_result(
             agent, api_error, classified, status_code=status_code, api_kwargs=api_kwargs,
@@ -473,6 +488,7 @@ def settle_unrecovered_error(
             if _ladder["action"] == "continue":
                 retry_count = 0
             return _verdict(_ladder["action"], _ladder.get("result"))
+        carry_shown_text(agent, restore=True)
         _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
         return _verdict("return", record_answer_text(agent, max_retries_exhausted_result(
             agent, api_error, classified, attempts=attempts_made, is_rate_limited=is_rate_limited,

@@ -170,13 +170,13 @@ export function ownedConfigWrites({
       try {
         imported = JSON.parse(text)
       } catch (err) {
-        notifyError(err, copy.invalidJson)
+        notifyError(err, copy.invalidJson, { durationMs: 0 })
 
         return
       }
 
       if (!isPlainObject(imported)) {
-        notify({ kind: 'error', message: copy.invalidJson })
+        notify({ kind: 'error', durationMs: 0, message: copy.invalidJson })
 
         return
       }
@@ -186,7 +186,7 @@ export function ownedConfigWrites({
           notify({ kind: 'success', message: copy.imported })
         }
       } catch (err) {
-        notifyError(err, failedMessage)
+        notifyError(err, failedMessage, { durationMs: 0 })
       }
     }
 

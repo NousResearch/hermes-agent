@@ -14,6 +14,11 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'У меня есть API-ключ',
   chooseLater: 'Выберу провайдера позже',
   recommended: 'Рекомендуется',
+  otherProvider: {
+    title: provider => `${provider} сейчас недоступен`,
+    message: other => `${other} по-прежнему подключён. Выберите одну из его моделей, чтобы продолжить общение.`,
+    chooseModel: 'Выбрать модель'
+  },
   connected: 'Подключено',
   featuredPitch: 'Одна подписка, 300+ передовых моделей — рекомендуемый способ запускать Hermes',
   fireworksPitch: 'Прямой API моделей — передовые модели на хостинге Fireworks',

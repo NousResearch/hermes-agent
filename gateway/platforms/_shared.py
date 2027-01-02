@@ -268,6 +268,20 @@ def bridges_env(name: str) -> bool:
     return owns is None or owns(name)
 
 
+@contextlib.contextmanager
+def launch_env_refresh(name: str):
+    """Re-read exactly *name*'s ``config.yaml`` bridge from the LAUNCH profile's own config, under its
+    bound scope: the launch profile dropped *name* from its ``.env`` and what YAML supplies has to land
+    in the process env again (#181656). Every other bridged name is left untouched — this is not a
+    reload, and another setting's live value may not be replaced or dropped by it."""
+    token = _LAUNCH_GATE_RELOAD.set(True)
+    try:
+        with bridge_env_only(lambda key: key == name), _YAML_ENV_LOCK:
+            yield
+    finally:
+        _LAUNCH_GATE_RELOAD.reset(token)
+
+
 def _supplied_by_operator(name: str) -> bool:
     """True when ``name`` came from the launch profile's ``.env`` or an external secret source (vault,
     1Password...): a deliberate value that wins (#109032).

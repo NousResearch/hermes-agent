@@ -237,7 +237,8 @@ def run_auto_prune_and_vacuum(
         report_startup_progress(900.0, phase="state_db_auto_prune")
         try:
             outcome = prune_with_cleanup(store, store_home, sessions_dir, older_than_days=retention_days,
-                                         exclude_active_write_guards=True, media_root=media_root)
+                                         exclude_active_write_guards=True, keep_linked_subagents=True,
+                                         media_root=media_root)
         except Exception as exc:
             result["pruned"] = len(getattr(exc, "committed_ids", ()))
             raise

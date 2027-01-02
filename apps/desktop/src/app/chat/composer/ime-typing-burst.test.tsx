@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { clearSessionDraft, takeSessionDraft } from '@/store/composer'
+import { DRAFT_STASH_STORAGE_KEY } from '@/store/composer-draft-stash'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { TYPING_STORE_IDLE_MS } from './composer-store-writer'
@@ -132,19 +133,54 @@ it('keeps pending committed words with their chat and sends the full text once b
   expect(takeSessionDraft(second).text).toBe('另一')
 })
 
-it('keeps the Portal placeholder edge synchronous when an IME replaces a line break with a full-width space', async () => {
+it('keeps the Portal placeholder edge synchronous when an IME puts a full-width space in an emptied box', async () => {
   const { editor, publications } = mount()
   const e = editor()
+  // Chromium leaves one newline behind after select-all and delete.
   e.textContent = '\n'
-  fireEvent.input(e, { data: '\n', inputType: 'insertLineBreak' })
+  fireEvent.input(e, { inputType: 'deleteContentBackward' })
   await act(async () => {
     await vi.advanceTimersByTimeAsync(30)
   })
-  expect(publications.at(-1)).toBe('\n')
+  expect(e.closest('form')?.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
   fireEvent.compositionStart(e)
   e.textContent = '\u3000'
   fireEvent.compositionEnd(e, { data: '\u3000' })
   await act(async () => {})
   expect(publications.at(-1)).toBe('\u3000')
   expect(e.closest('form')?.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
+})
+
+it('keeps a draft of only line breaks when the chat is left and opened again', async () => {
+  const { editor, show } = mount()
+  const hint = () => editor().closest('form')?.querySelector("[data-slot='portal-composer-placeholder']")
+  const e = editor()
+  // Two Shift+Enters as Chromium writes them: the breaks, then the break the caret sits on.
+  e.innerHTML = '\n\n<br>'
+  fireEvent.input(e, { inputType: 'insertLineBreak' })
+  show(second)
+  expect(hint()).toBeTruthy()
+  show(first)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(TYPING_STORE_IDLE_MS)
+  })
+  expect(editor().querySelectorAll('br')).toHaveLength(3)
+  expect(hint()).toBeNull()
+})
+
+it('shows the hint over an older saved draft that holds only the break of an emptied box', async () => {
+  const { editor, publications, show } = mount()
+  // As an older window left it: one break, saved after this window's own copy.
+  window.localStorage.setItem(
+    DRAFT_STASH_STORAGE_KEY,
+    JSON.stringify({ drafts: { [second]: { at: Date.now() + 1_000, text: '\n' } } })
+  )
+  window.dispatchEvent(new StorageEvent('storage', { key: DRAFT_STASH_STORAGE_KEY }))
+  expect(takeSessionDraft(second).text).toBe('\n')
+  show(second)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(TYPING_STORE_IDLE_MS)
+  })
+  expect(publications).not.toContain('\n')
+  expect(editor().closest('form')?.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
 })

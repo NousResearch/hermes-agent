@@ -30,6 +30,8 @@ interface PreviewAddressFieldProps {
   /** False in the Webapp, whose frame cannot show the search site. */
   nativeControls: boolean
   onNavigate: (url: string) => void
+  /** A browser key for the page (reload, Back, ...); true when it was one. */
+  onPageKey?: (key: KeyboardEvent) => boolean
   onStop: () => void
   /** Whose recent pages to offer (`recentPagesOwner`). */
   owner: string
@@ -45,6 +47,7 @@ export function PreviewAddressField({
   loading,
   nativeControls,
   onNavigate,
+  onPageKey,
   onStop,
   owner,
   signInUrl,
@@ -112,6 +115,17 @@ export function PreviewAddressField({
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!isImeComposing(event) && onPageKey?.(event.nativeEvent)) {
+      event.preventDefault()
+
+      // What is being typed stays until the field is left. An address nobody touched follows the page.
+      if (!typed) {
+        setDraft(null)
+      }
+
+      return
+    }
+
     if (expanded && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !isImeComposing(event)) {
       const rows = suggestions.length + 1
 
@@ -127,6 +141,9 @@ export function PreviewAddressField({
     }
 
     if (event.key === 'Escape') {
+      // The field's own: it must not also restore an expanded page or close the sheet around it.
+      event.preventDefault()
+
       if (expanded) {
         setOpen(false)
 

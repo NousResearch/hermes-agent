@@ -12,7 +12,9 @@ import {
   closeRightRail,
   closeRightRailTab,
   isSilentPreviewTabUpdate,
+  markBrowserTabPopped,
   openPreview,
+  popOutBrowserTab,
   setPreviewScope
 } from '@/store/preview'
 
@@ -215,17 +217,51 @@ it.each([
   expect($previewTabs.get()).toHaveLength(1)
 })
 
-it.each<[string, (form: Form) => Promise<unknown> | void]>([
-  ['the user goes to another place in the page', form => form.typeAddress(`${PAGE}#end`)],
-  ['the agent acts in the tab', form => act(() => noteAgentTouch(form.tab.id))]
-])('drops the question about an address once %s', async (_name, newer) => {
+it('drops the question about an address for a newer one, and keeps it while the agent acts', async () => {
   const form = await openForm()
 
   await form.typeAddress('https://other.example/')
   await form.refuse()
+  act(() => noteAgentTouch(form.tab.id))
   expect(screen.queryByRole('form')).not.toBeNull()
-  await newer(form)
+  await form.typeAddress(`${PAGE}#end`)
   expect(screen.queryByRole('form')).toBeNull()
+})
+
+it('asks before a page with unsaved text pops out, and pops it out once after Leave', async () => {
+  const openBrowserWindow = vi.fn(async (_tabId: string) => ({ ok: true }))
+  const previewPagesUnsaved = vi.fn(async () => true)
+  Object.assign(desktopWindow.hermesDesktop!, { openBrowserWindow, previewPagesUnsaved })
+  const { press, tab } = await openForm()
+  const popOut = () => act(async () => popOutBrowserTab(tab.id))
+
+  await popOut()
+  expect(previewPagesUnsaved).toHaveBeenCalledWith([7], [])
+  expect(screen.getByRole('form').textContent).toContain('loads again in the other window')
+  await press('Stay')
+  expect(openBrowserWindow).not.toHaveBeenCalled()
+
+  await popOut()
+  await press('Leave')
+  expect(openBrowserWindow).toHaveBeenCalledExactlyOnceWith(tab.id)
+  act(() => markBrowserTabPopped(tab.id, false))
+})
+
+it('tells main how its question about closing the window ended, also when it only went away', async () => {
+  const { page, press, refuse } = await openForm()
+  const end = (kind: string) => [7, { kind, question: questions }]
+
+  await refuse({ command: 'move' })
+  await press('Stay')
+  expect(announce).toHaveBeenLastCalledWith(...end('none'))
+
+  await refuse({ command: 'move' })
+  act(() => void page.dispatchEvent(Object.assign(new Event('did-navigate'), { url: PAGE })))
+  expect(announce).toHaveBeenLastCalledWith(...end('none'))
+
+  await refuse({ command: 'move' })
+  await press('Leave')
+  expect(announce).toHaveBeenCalledWith(...end('move'))
 })
 
 describe('a close that ends later', () => {

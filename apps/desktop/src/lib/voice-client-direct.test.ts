@@ -125,6 +125,22 @@ describe('transcribeAudioClientDirect', () => {
     expect(form.get('response_format')).toBe('json')
   })
 
+  it('relays a take whose OpenAI model was shut down, then asks the gateway again', async () => {
+    const api = mockDesktopApi({ ok: true, stt: { ...directStt, provider: 'openai', model: 'whisper-1' }, tts: relay })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{"error":{"message":"The model `whisper-1` has been deprecated"}}', { status: 404 }))
+    )
+
+    for (let take = 0; take < 2; take++) {
+      await expect(transcribeAudioClientDirect(new Blob(['x'], { type: 'audio/webm' }))).rejects.toMatchObject({
+        canRelay: true
+      })
+    }
+
+    expect(api).toHaveBeenCalledTimes(2)
+  })
+
   it('unwraps Mistral Voxtral JSON instead of dumping it into the composer', async () => {
     mockDesktopApi({
       ok: true,
@@ -268,6 +284,23 @@ describe('transcribeAudioClientDirect', () => {
     expect((init.body as FormData).get('model')).toBe('grok-voice-transcribe-2.0')
   })
 
+  it('sends gpt-transcribe one languages[] field per configured code', async () => {
+    mockDesktopApi({
+      ok: true,
+      stt: { ...directStt, provider: 'openai', model: 'gpt-transcribe', language: 'en, ko' },
+      tts: relay
+    })
+
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"text":"ok"}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await transcribeAudioClientDirect(new Blob(['x']))
+
+    const form = fetchMock.mock.calls[0][1].body as FormData
+    expect(form.getAll('languages[]')).toEqual(['en', 'ko'])
+    expect(form.has('language')).toBe(false)
+  })
+
   it('drops format=true on the xai wire when no language is set (xAI answers HTTP 400 otherwise)', async () => {
     mockDesktopApi({
       ok: true,
@@ -314,6 +347,60 @@ describe('transcribeAudioClientDirect', () => {
     expect(url).toBe('https://api.elevenlabs.io/v1/speech-to-text')
     expect((init.headers as Record<string, string>)['xi-api-key']).toBe('gsk_test')
     expect((init.body as FormData).get('model_id')).toBe('scribe_v2')
+  })
+
+  // ElevenLabs labels noises ("[clicking]") when the field is missing, so an older gateway that says
+  // nothing about it still gets the relay's default.
+  it.each([
+    ['an older gateway', undefined, { tag_audio_events: 'false' }],
+    [
+      'a gateway with the settings',
+      { diarize: 'false', tag_audio_events: 'true' },
+      { diarize: 'false', tag_audio_events: 'true' }
+    ]
+  ])('sends elevenlabs the switches of %s', async (_name, extra_fields, sent) => {
+    mockDesktopApi({
+      ok: true,
+      stt: {
+        ...directStt,
+        extra_fields,
+        language: null,
+        model: 'scribe_v2',
+        provider: 'elevenlabs',
+        wire: 'elevenlabs-stt'
+      },
+      tts: relay
+    })
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ text: 'hi' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await transcribeAudioClientDirect(new Blob(['x']))
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    const { file: _file, ...fields } = Object.fromEntries(init.body as FormData)
+    expect(fields).toEqual({ model_id: 'scribe_v2', ...sent })
+  })
+
+  it('sends xai the configured switches, with the file as the last field', async () => {
+    mockDesktopApi({
+      ok: true,
+      stt: { ...directStt, extra_fields: { diarize: 'true' }, model: 'm', provider: 'xai', wire: 'xai-stt' },
+      tts: relay
+    })
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ text: 'hi' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await transcribeAudioClientDirect(new Blob(['x']))
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect([...(init.body as FormData).keys()]).toEqual(['model', 'language', 'diarize', 'file'])
+  })
+
+  it('keeps a configured stop phrase that reads like a silence hallucination', () => {
+    const filter = { phrases: ['bye'], repeat_regex: '^(?:bye|[.!\\s])+$' }
+
+    expect(isSttSilenceHallucination('Bye.', filter)).toBe(true)
+    expect(isSttSilenceHallucination('Bye.', { ...filter, keep: ['bye'] })).toBe(false)
   })
 
   /** A fetch that only settles when its AbortSignal fires — a wedged STT endpoint. */
@@ -498,7 +585,10 @@ describe('synthesizeSpeechClientDirect', () => {
     ['tts.openai.pcm_sample_rate when the server says nothing', {}, 44_100, 44_100],
     ['24 kHz when nothing says otherwise', {}, null, 24_000]
   ])('a PCM stream plays at %s', async (_case, headers, configured, expected) => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0, 0]), { headers, status: 200 })))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0, 0]), { headers, status: 200 }))
+    )
     const rates: number[] = []
     const tts = { ...openaiTts, base_url: 'http://localhost:8880/v1', pcm_sample_rate: configured }
 
@@ -653,11 +743,11 @@ describe('transcriptFromOpenAiMultipartBody', () => {
 
   it('unwraps a double-encoded JSON envelope (Bifrost gateway)', () => {
     const inner = JSON.stringify({
-      text: 'So I just tried Neufonic, and I\'m genuinely impressed.',
+      text: "So I just tried Neufonic, and I'm genuinely impressed.",
       usage: { type: 'duration', seconds: 14 }
     })
     const body = JSON.stringify({ text: inner, extra_fields: { request_type: 'transcription' } })
-    expect(transcriptFromOpenAiMultipartBody(body)).toBe('So I just tried Neufonic, and I\'m genuinely impressed.')
+    expect(transcriptFromOpenAiMultipartBody(body)).toBe("So I just tried Neufonic, and I'm genuinely impressed.")
     expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: JSON.stringify({ text: ' ' }) }))).toBe('')
   })
 })

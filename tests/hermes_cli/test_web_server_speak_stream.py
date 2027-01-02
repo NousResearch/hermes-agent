@@ -328,3 +328,39 @@ def test_failed_synthesis_fallback_says_why(stream_client, monkeypatch):
 
     assert frame["type"] == "fallback"
     assert "invalid_api_key" in frame["error"] and "401" in frame["error"]
+
+
+@pytest.mark.parametrize("provider, lead, pause", [("edge", 0.05, 0.4), ("kokoro", 0.2, 1.1)])
+def test_only_edge_clips_lose_the_silence_around_their_words(stream_client, monkeypatch, provider, lead, pause):
+    """Edge synthesizes each sentence alone, with ~0.2 s of silence before the words and ~0.9 s after:
+    over a second of nothing at every join (#172961). Another provider's clip is not ours to cut."""
+    import array
+
+    rate = 24000
+    words = array.array("h", [3000, -3000] * (rate // 2))
+    # The last words fade out: still speech, and quieter than the rest.
+    soft_end = array.array("h", [150, -150] * (rate // 20))
+    clip = bytes(int(0.2 * rate) * 2) + words.tobytes() + soft_end.tobytes() + bytes(int(0.9 * rate) * 2)
+    _patch_provider(monkeypatch, None)
+    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", _write_clip(provider))
+    monkeypatch.setattr("hermes_cli.web_routers.audio._audio_file_to_pcm", lambda path: (clip, rate))
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_json({"text": "The first sentence is spoken now. And here is the second one.", "done": True})
+        assert conn.receive_json()["type"] == "start"
+        played = conn.receive_bytes() + conn.receive_bytes()
+        assert conn.receive_json() == {"type": "end"}
+
+    speech = words.tobytes() + soft_end.tobytes()
+    first = played.index(speech)
+    second = played.index(speech, first + len(speech))
+    assert (second - first - len(speech)) / 2 / rate == pytest.approx(pause, abs=0.02)
+    assert first / 2 / rate == pytest.approx(lead, abs=0.02)
+
+
+def _write_clip(provider):
+    def synthesize(text, output_path):
+        Path(output_path).write_bytes(b"clip")
+        return json.dumps({"success": True, "provider": provider, "file_path": output_path})
+
+    return synthesize

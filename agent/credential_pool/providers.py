@@ -119,6 +119,19 @@ def list_custom_pool_providers() -> list[str]:
     )
 
 
+def configured_custom_pool(provider: str) -> bool:
+    """Whether config.yaml declares an endpoint of its own, also a disabled one, whose keys the pool *provider* holds."""
+    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+    from hermes_cli.runtime_provider_custom import _entry_url
+
+    config = load_config_readonly()
+    declared = config.get("providers")
+    keyed = [key for key, entry in declared.items() if isinstance(entry, dict) and _entry_url(entry)] \
+        if isinstance(declared, dict) else []
+    keyed += [entry.get("provider_key") or "" for entry in get_compatible_custom_providers(config)]
+    return provider in {_normalize_custom_pool_name(str(key)) for key in keyed}
+
+
 def _get_custom_provider_config(pool_key: str) -> Optional[dict[str, Any]]:
     """Return the custom_providers config entry matching a pool key like 'custom:together.ai'."""
     if not pool_key.startswith(CUSTOM_POOL_PREFIX):

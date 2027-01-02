@@ -31,6 +31,7 @@ from pm.package import (
 )
 from pm.registry import register
 from pm.store import ALL_TARGETS, MUSL_TARGETS, Store, current_target, flatten_single_dir, merge_tree
+from pm.uv_cache_archive import CacheMember, PayloadCacheArchive
 from pm.update import (
     btbn_index,
     btbn_versions,
@@ -611,17 +612,6 @@ def _payload_uv_cache() -> tuple[Path | None, bool]:
     return None, False
 
 
-def _safe_archive_member_parts(filename: str) -> tuple[str, ...]:
-    """Validate and split one ``uv-cache.hpkg`` member path; reject escapes and drive prefixes."""
-    normalized = filename.replace("\\", "/")
-    if not normalized or normalized.startswith("/"):
-        raise OSError(f"unsafe uv-cache archive member: {filename!r}")
-    parts = tuple(part for part in normalized.split("/") if part)
-    if not parts or any(part in (".", "..") or ":" in part for part in parts):
-        raise OSError(f"unsafe uv-cache archive member: {filename!r}")
-    return parts
-
-
 def _extract_seed_member(archive, info, dst: Path) -> Path:
     """Atomically extract one member from ``uv-cache.hpkg`` unless already complete on disk."""
     try:
@@ -633,7 +623,7 @@ def _extract_seed_member(archive, info, dst: Path) -> Path:
     fd, staging = tempfile.mkstemp(prefix=".seed-", dir=dst.parent)
     os.close(fd)
     try:
-        with archive.open(info, "r") as src, open(staging, "wb") as out:
+        with archive.open(info) as src, open(staging, "wb") as out:
             shutil.copyfileobj(src, out, length=1024 * 1024)
         os.replace(staging, dst)
     finally:
@@ -651,7 +641,7 @@ def _archive_sdist_revisions(archive, revisions: dict[tuple[str, ...], list],
                 for name, info in entries])
 
 
-def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], object]]) -> tuple[list[tuple[tuple[str, ...], object]], list[tuple[tuple[str, ...], object]]] | None:
+def _plan_sdist_archive_seed(archive, members: list[CacheMember]) -> tuple[list[CacheMember], list[CacheMember]] | None:
     """Plan selective ``scope="sdists"`` extraction directly from ``uv-cache.hpkg``.
 
     The rules are ``_plan_sdist_seed``'s: each ``sdists-v*`` tree is judged on its own by
@@ -670,8 +660,8 @@ def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], objec
             return None
         referenced_buckets |= found
 
-    bucket_members: list[tuple[tuple[str, ...], object]] = []
-    other_members: list[tuple[tuple[str, ...], object]] = []
+    bucket_members: list[CacheMember] = []
+    other_members: list[CacheMember] = []
     for parts, info in members:
         top = parts[0]
         if len(parts) == 1 and top in _SEED_MARKERS:
@@ -687,20 +677,7 @@ def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], objec
     return bucket_members, other_members
 
 
-def _validated_archive_members(archive) -> list[tuple[tuple[str, ...], object]]:
-    members: list[tuple[tuple[str, ...], object]] = []
-    for info in archive.infolist():
-        if info.is_dir():
-            continue
-        parts = _safe_archive_member_parts(info.filename)
-        if len(parts) == 1 and parts[0] in _SEED_MARKERS:
-            continue
-        members.append((parts, info))
-    members.sort(key=lambda item: (item[0][0] != "archive-v0", item[0]))
-    return members
-
-
-def _extract_archive_members(archive, members: list[tuple[tuple[str, ...], object]], seeded: Path) -> None:
+def _extract_archive_members(archive, members: list[CacheMember], seeded: Path) -> None:
     for parts, info in members:
         _extract_seed_member(archive, info, seeded.joinpath(*parts))
 
@@ -759,8 +736,8 @@ def uv_cache_seed_bytes() -> int:
         import zipfile
 
         try:
-            with zipfile.ZipFile(payload_cache, "r") as archive:
-                for parts, info in _validated_archive_members(archive):
+            with PayloadCacheArchive(payload_cache) as archive:
+                for parts, info in archive.members(_SEED_MARKERS):
                     size = info.file_size
                     try:
                         if os.stat(seeded.joinpath(*parts)).st_size == size:
@@ -822,10 +799,8 @@ def _merge_sdist_payload_cache(payload_cache: Path, seeded: Path, root: Path,
 def _seed_payload_cache_archive(payload_cache: Path, seeded: Path, scope: UvCacheScope,
                                 marker: Path, seed: str) -> tuple[Path, str]:
     """Merge a Windows ``uv-cache.hpkg`` archive; return the marker/token to record."""
-    import zipfile
-
-    with zipfile.ZipFile(payload_cache, "r") as archive:
-        members = _validated_archive_members(archive)
+    with PayloadCacheArchive(payload_cache) as archive:
+        members = archive.members(_SEED_MARKERS)
         if scope == "sdists":
             plan = _plan_sdist_archive_seed(archive, members)
             if plan is None:

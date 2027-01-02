@@ -201,6 +201,15 @@ class TestBridgeEventMetadata:
         assert event.media_types[idx] == "image/jpeg"
 
     @pytest.mark.asyncio
+    async def test_a_quoted_animated_sticker_is_not_a_picture(self, monkeypatch):
+        """It is a ``.was`` zip: labelled ``image/webp`` it went to the model as a broken image."""
+        from plugins.platforms.whatsapp import adapter as adapter_module
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+        quoted = {"quotedMediaUrls": ["/cache/a.was", "/cache/b.webp"], "quotedMediaType": "sticker"}
+        assert _make_adapter()._quoted_media(quoted, None) == [
+            ("/cache/a.was", "application/was"), ("/cache/b.webp", "image/webp")]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("content, inlined", [("small text", True), ("x" * (200 * 1024), False)], ids=["small", "large"])
     async def test_document_marks_media_text_inlined(self, tmp_path, monkeypatch, content, inlined):
         """The per-attachment flag must track whether the text was injected, so the document

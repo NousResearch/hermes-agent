@@ -330,7 +330,7 @@ export function usePreviewReloads(
   const [localAutoReload, setLocalAutoReload] = useState<{ forUrl: string; seq: number }>({ forUrl: '', seq: 0 })
 
   const trigger = useCallback(
-    (preserveEditor: boolean) => {
+    (preserveEditor: boolean, cached = false) => {
       setLoadError(null)
 
       if (isRemoteHtmlTarget) {
@@ -352,7 +352,7 @@ export function usePreviewReloads(
       }
 
       try {
-        if (webviewRef.current?.reloadIgnoringCache) {
+        if (!cached && webviewRef.current?.reloadIgnoringCache) {
           webviewRef.current.reloadIgnoringCache()
         } else {
           navigationRef.current?.reload?.()
@@ -365,7 +365,7 @@ export function usePreviewReloads(
     [isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, reloadRemoteHtml, setLoadError, targetUrl, webviewRef]
   )
 
-  const reloadPreview = useCallback(() => trigger(false), [trigger])
+  const reloadPreview = useCallback((cached?: unknown) => trigger(false, cached === true), [trigger])
   const autoRefreshPreview = useCallback(() => trigger(true), [trigger])
 
   return {

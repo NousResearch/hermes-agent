@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { agentMachine } from '@/app/agent-settings/landing'
 import { requestComposerFocus, requestComposerInsertAcked } from '@/app/chat/composer/focus'
@@ -12,7 +12,7 @@ import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { translateNow } from '@/i18n'
 import { textPart } from '@/lib/chat-messages'
 import { writeClipboardText } from '@/lib/clipboard'
-import { $hermesQuestions, askHermes, type HermesQuestion } from '@/store/ask-hermes'
+import { $hermesQuestions, askHermes, type AskOwner, type HermesQuestion } from '@/store/ask-hermes'
 import { requestComposerDraftSync, stashSessionDraft } from '@/store/composer'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $gatewayState, $sessions } from '@/store/session'
@@ -20,7 +20,11 @@ import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
 
+import { holdOldChats } from './hold-old-chats'
+
 type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTile']
+
+type OpenAskedChat = (owner: AskOwner) => ReturnType<OpenNewSessionTile>
 
 const WAITING_NOTICE = 'ask-hermes-waiting'
 
@@ -37,10 +41,8 @@ const copyDraft = (text: string) =>
 
 /** Opens the chat as its own tab and leaves the text in its message box. The chat's composer may be mounted
  *  already or not yet: saved first, the text is what either one shows. */
-async function runUnsent({ owner, text }: HermesQuestion, open: OpenNewSessionTile, copy: AskHermesCopy): Promise<void> {
-  setWorkspaceScope('sessions')
-
-  const chat = await open('center', { listed: false, ...newSessionSplitTarget(owner) })
+async function runUnsent({ owner, text }: HermesQuestion, open: OpenAskedChat, copy: AskHermesCopy): Promise<void> {
+  const chat = await open(owner)
 
   if (!chat) {
     // No retry here: it would leave the page the person may be typing on by now.
@@ -61,7 +63,7 @@ async function runUnsent({ owner, text }: HermesQuestion, open: OpenNewSessionTi
 
 /** Opens the chat as its own tab, so neither the chat on screen nor an unsent draft is touched, and
  *  sends to exactly that chat. */
-async function run(question: HermesQuestion, open: OpenNewSessionTile, copy: AskHermesCopy): Promise<void> {
+async function run(question: HermesQuestion, open: OpenAskedChat, copy: AskHermesCopy): Promise<void> {
   const { owner } = question
 
   if (question.unsent) {
@@ -69,9 +71,7 @@ async function run(question: HermesQuestion, open: OpenNewSessionTile, copy: Ask
   }
 
   const text = asQuestion(question.text)
-  setWorkspaceScope('sessions')
-
-  const chat = await open('center', { listed: false, ...newSessionSplitTarget(owner) })
+  const chat = await open(owner)
   const delegate = sessionTileDelegate()
 
   if (!chat || !delegate) {
@@ -139,6 +139,7 @@ export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChat
   const questions = useStore($hermesQuestions)
   const connected = useStore($gatewayState) === 'open'
   const windowMachine = agentMachine(useActiveRouteConnectionId())
+  const waited = useRef(new WeakSet<HermesQuestion>())
 
   useEffect(() => {
     // An unsent one is offered only while connected, and must not open a chat on its own later.
@@ -162,8 +163,29 @@ export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChat
       dismissNotification(WAITING_NOTICE)
     }
 
+    for (const question of waiting) {
+      waited.current.add(question)
+    }
+
     if (!ready.length) {
       return
+    }
+
+    // One that waited for the connection opens long after its Enter: the person may be typing elsewhere by now.
+    const release = ready.some(question => !waited.current.has(question)) ? holdOldChats() : undefined
+
+    const open: OpenAskedChat = async owner => {
+      setWorkspaceScope('sessions')
+
+      try {
+        const chat = await openNewSessionTile('center', { listed: false, ...newSessionSplitTarget(owner) })
+        release?.(chat && `tile:${chat.storedSessionId}`)
+
+        return chat
+      } catch (error) {
+        release?.()
+        throw error
+      }
     }
 
     $hermesQuestions.set(waiting)
@@ -173,7 +195,7 @@ export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChat
     }
 
     for (const question of ready) {
-      void run(question, openNewSessionTile, copy)
+      void run(question, open, copy)
     }
   }, [connected, copy, covered, openNewSessionTile, questions, showChats, windowMachine])
 }

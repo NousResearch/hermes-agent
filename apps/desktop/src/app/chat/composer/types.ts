@@ -93,7 +93,7 @@ export interface ChatBarProps {
    *  preview). Resolves to the new runtime id, or null when none was created. */
   onStartVoiceChat?: (said: string) => Promise<null | string>
   onSubmit: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
 }
 
 export type VoiceStatus = 'idle' | 'recording' | 'transcribing'

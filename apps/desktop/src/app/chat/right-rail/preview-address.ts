@@ -7,6 +7,11 @@
 
 /** The one search site. It cannot be shown in a frame, so the Webapp opens it in a tab. */
 const SEARCH_URL = 'https://duckduckgo.com/?q='
+const MAX_SEARCH = 512
+
+/** Searches for `text` whatever it looks like: the user picked it on a page. */
+export const searchAddress = (text: string): string =>
+  SEARCH_URL + encodeURIComponent([...text.trim().replace(/\s+/g, ' ')].slice(0, MAX_SEARCH).join(''))
 
 export interface TypedAddress {
   search: boolean

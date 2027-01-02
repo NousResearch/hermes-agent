@@ -63,6 +63,21 @@ def test_native_http_grant_cannot_rename_or_delete_the_profile_named_sessions(ro
                                                  str(root / 'profiles' / 'sessions')))
 
 
+@pytest.mark.parametrize('rows', [False, True])
+@pytest.mark.parametrize('name', ['beta', 'sessions'])
+def test_native_http_grant_cannot_locate_chats_across_profiles(root, name, rows):
+    # Unclassified, the path read as the profile named ``sessions``, whose own grant then passed.
+    for query in ('', f'profile={name}', 'profile=all'):
+        request = _request('POST', '/api/profiles/sessions/locate', query)
+        request.headers = Headers({'content-type': 'application/json'})
+
+        async def body():
+            return {'ids': ['x'], 'rows': rows}
+        request.json = body
+        with pytest.raises(PermissionError):
+            asyncio.run(native_http._check_profile_scope(request, str(root / 'profiles' / name)))
+
+
 def test_registry_scope_fails_closed_when_the_launch_home_is_unknown(root):
     # @kshitijk4poor: _launch_home() returning None skipped the launch-home guard.
     with pytest.raises(PermissionError):

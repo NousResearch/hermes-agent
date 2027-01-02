@@ -288,3 +288,27 @@ test('knows the field that takes over in a page that nobody touched since it loa
 
   expect(known(shown)).toBe(true)
 })
+
+test('knows a copy elsewhere of a shown password that was typed on', async () => {
+  const box = add('<input type=password id=pw><p><input id=copy></p>')
+  fill(box, 'one')
+  press(document.body)
+  box.type = 'text'
+  await settled()
+  const copy = document.getElementById('copy') as HTMLInputElement
+  box.value = copy.value = 'one and more'
+
+  expect(known(copy)).toBe(true)
+})
+
+test('leaves an ordinary field with the same id in another component alone', () => {
+  document.body.innerHTML = '<div id=one></div><div id=two></div>'
+  const [one, two] = ['one', 'two'].map(id => document.getElementById(id)!.attachShadow({ mode: 'open' }))
+  const other = add('<input id=field>', two)
+  other.value = 'Berlin'
+  fill(add('<input type=password id=field>', one))
+  press(document.body)
+  one.replaceChildren()
+
+  expect(known(other)).toBe(false)
+})

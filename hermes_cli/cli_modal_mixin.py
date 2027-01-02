@@ -461,7 +461,7 @@ class CLIModalMixin:
     def _poll_modal_queue(self, response_queue, deadline_attr, *, refresh=1.0, paint=None, settled=None):
         """Block until a value lands on ``response_queue`` or ``self.<deadline_attr>`` passes
         (``None`` deadline = unlimited). Returns the value or ``_TIMED_OUT``, or ``_SETTLED`` once
-        ``settled()`` is true (asked every idle tick).
+        ``settled()`` is true (asked every idle tick); its ``"timeout"`` ends the wait as ``_TIMED_OUT``.
 
         Repaints every ``refresh`` seconds (``0`` = on every idle tick) so countdown hints stay
         live; ``paint`` defaults to ``_paint_now`` — modal prompts must bypass the ``_invalidate``
@@ -473,8 +473,8 @@ class CLIModalMixin:
             try:
                 return response_queue.get(timeout=1)
             except queue.Empty:
-                if settled is not None and settled():
-                    return _SETTLED
+                if settled is not None and (ended := settled()):
+                    return _TIMED_OUT if ended == "timeout" else _SETTLED
                 deadline = getattr(self, deadline_attr)
                 if deadline is not None and deadline - _time.monotonic() <= 0:
                     return _TIMED_OUT
@@ -1153,6 +1153,7 @@ class CLIModalMixin:
     def _clarify_panel(self, questions, ticket):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from approval.clarify_gateway import resolve_clarify_timeout
+        from hermes_cli.cli_tui_mixin import clarify_panel_overflows
 
         timeout = resolve_clarify_timeout(CLI_CONFIG)
         response_queue = queue.Queue()
@@ -1175,6 +1176,9 @@ class CLIModalMixin:
             self._clarify_deadline = None if timeout <= 0 else _time.monotonic() + timeout
         if not self._clarify_line.show(ticket, state, install):  # withdrawn at the handoff
             return {"answers": {}, "outcome": "cancelled"}
+        if clarify_panel_overflows(questions):
+            # The panel keeps the choices and cuts the text above them: leave the whole question in scrollback.
+            _cprint("\n" + "\n\n".join(str(q["question"]) for q in questions) + "\n")
         self._ring_bell(prompt=True, context=t("cli.clarify.bell_context"))
         self._paint_now()
 
@@ -1241,7 +1245,7 @@ class CLIModalMixin:
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
                            smart_denied: bool = False, why: str | None = None,
-                           kind: str = "command",
+                           kind: str = "command", title: str | None = None,
                            jobs: list | None = None, optional: bool = False, settled=None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
@@ -1249,12 +1253,14 @@ class CLIModalMixin:
         description, the panel's truncatable tail, so it never pushes the command or choices off.
 
         Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
-        commands and any text the panel cuts; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``). ``jobs`` (a
+        commands and any text the panel cuts; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``) and
+        ``title`` replaces its header for a consent question that is not a shell command (MCP, card fill). ``jobs`` (a
         batched schedule card) adds per-job toggles; the answer then carries the kept jobs as
         ``include``. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
         so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``optional``: a job
-        suggestion, which a typed message dismisses. ``settled`` (a gateway session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing.
+        suggestion, which a typed message dismisses. ``settled`` (a gateway session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing. Its ``"timeout"`` closes it as timed out, whatever this panel's own countdown says.
         """
+        from agent.redact_approval_display import sanitize_command_for_display
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from hermes_cli.cli_tui_mixin import _approval_panel_rows
 
@@ -1269,6 +1275,7 @@ class CLIModalMixin:
                 "command": command,
                 "description": f"{description}\n{why}" if why else description,
                 "kind": kind,
+                "title": sanitize_command_for_display(title or ""),
                 "optional": optional,
                 "choices": card.choices(self._approval_choices(
                     command,
@@ -1298,14 +1305,16 @@ class CLIModalMixin:
             self._paint_now()
 
             result = self._poll_modal_queue(response_queue, "_approval_deadline", settled=settled)
-            if batch and result not in (_TIMED_OUT, _SETTLED):
+            # Answered after the gateway's time ran out: nothing was approved, so the panel says it timed out.
+            timed_out = result is _TIMED_OUT or (settled is not None and settled() == "timeout")
+            if batch and not timed_out and result is not _SETTLED:
                 result = batch_answer(result, kept)
             self._approval_state = None
             self._approval_deadline = 0
             self._paint_now()
             if result is _SETTLED:
                 return "cancelled"
-            if result is _TIMED_OUT:
+            if timed_out:
                 _cprint(f"\n{_DIM}  {card.timeout_label(bool(batch))}{_RST}")
                 self._persist_prompt_summary(
                     card.icon, t(card.label_key), subject, t("cli.approval.timed_out_no_response"))

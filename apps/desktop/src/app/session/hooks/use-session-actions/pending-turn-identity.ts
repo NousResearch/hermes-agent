@@ -1,6 +1,8 @@
 import { type ChatMessage, chatMessageText, spliceOlderPreservedRows } from '@/lib/chat-messages'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
+import { pageReplacesReply } from './replaced-reply'
+
 /** A hydrated bubble can contain several source rows, including the final reply. */
 export function transcriptRowIds(message: ChatMessage): number[] {
   const ids = message.parts.flatMap(part => (part.sourceRowId !== undefined ? [part.sourceRowId] : []))
@@ -88,9 +90,13 @@ export function receiptRetiresReply(
   message: ChatMessage,
   storedRowIds: Set<number>,
   lastStoredRowId: number,
-  greyedPrompts: ChatMessage[]
+  greyedPrompts: ChatMessage[],
+  page: ChatMessage[]
 ): boolean {
-  if (message.role === 'assistant' && greyedPrompts.some(row => row.contentRefused?.notice === chatMessageText(message))) {
+  if (
+    message.role === 'assistant' &&
+    greyedPrompts.some(row => row.contentRefused?.notice === chatMessageText(message))
+  ) {
     return true
   }
 
@@ -102,6 +108,10 @@ export function receiptRetiresReply(
 
   // The page holds the final row the receipt names: it owns the reply.
   if (storedRowIds.has(receipt.final_assistant_row_id ?? -1)) {
+    return true
+  }
+
+  if (!message.interrupted && !message.error && pageReplacesReply([message], receipt, page)) {
     return true
   }
 
@@ -142,7 +152,9 @@ function placeMissingReplies(stored: ChatMessage[], kept: ChatMessage[]) {
 
   for (const row of kept) {
     const finalRowId = row.durableComplete === true ? finalReplyRowId(row) : undefined
-    const before = page.findLastIndex(({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId)
+    const before = page.findLastIndex(
+      ({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId
+    )
 
     if (before >= 0 && page.slice(before + 1).some(({ rowId }) => rowId !== undefined)) {
       page.splice(before + 1, 0, row)

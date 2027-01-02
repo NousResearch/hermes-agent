@@ -1,14 +1,11 @@
-"""Markdown link handling: ``strip_markdown`` drops a link target by default (SMS and IRC rely on it) and
+"""Markdown link handling: ``strip_markdown`` drops a link target by default (the SMS plugin relies on it) and
 ``keep_link_targets=True`` leaves a bare http(s) URL for platforms whose data detection re-links it; every
 chat formatter reads the same link labels."""
-import re
-
 import pytest
 
 from gateway.platforms.helpers import strip_markdown
 from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin
 from plugins.platforms.google_chat.cards import format_message as google_chat_format
-from plugins.platforms.irc.adapter import _MARKDOWN_RULES
 from plugins.platforms.line.adapter import strip_markdown_preserving_urls
 from plugins.platforms.matrix.adapter import MatrixAdapter
 from plugins.platforms.slack.adapter import SlackAdapter
@@ -29,18 +26,11 @@ def test_bracketed_and_escaped_labels_are_links() -> None:
     )
 
 
-def _irc(text: str) -> str:
-    for pattern, repl in _MARKDOWN_RULES:
-        text = re.sub(pattern, repl, text)
-    return text
-
-
 _FORMATTERS = {
     "slack": (lambda t: object.__new__(SlackAdapter).format_message(t), "<{url}|{label}>"),
     "whatsapp": (lambda t: object.__new__(WhatsAppBehaviorMixin).format_message(t), "{label} ({url})"),
     "google_chat": (google_chat_format, "<{url}|{label}>"),
     "line": (strip_markdown_preserving_urls, "{label} ({url})"),
-    "irc": (_irc, "{label} ({url})"),
     "matrix": (MatrixAdapter._markdown_to_html_fallback, '<a href="{url}">{label}</a>'),
 }
 

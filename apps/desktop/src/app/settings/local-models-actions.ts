@@ -3,6 +3,7 @@ import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import {
   activateLocalModel,
   deleteLocalModel,
+  discardLocalDownload,
   downloadLocalModel,
   ejectLocalModel,
   quickstartLocalModels,
@@ -76,6 +77,20 @@ export async function downloadCatalogModel(
   } catch (err) {
     if (isCurrentLocalModelsOwner(owner)) {
       notifyError(err, copy.downloadFailed(model.display_name))
+    }
+  }
+}
+
+export async function startDownloadOver(
+  { owner, client, copy }: LocalModelsActionScope,
+  model: LocalCatalogModel
+): Promise<void> {
+  try {
+    await discardLocalDownload(model.id, localModelsRequestScope(owner))
+    refreshLocalModels(owner, client)
+  } catch (err) {
+    if (isCurrentLocalModelsOwner(owner)) {
+      notifyError(err, copy.startOverFailed(model.display_name))
     }
   }
 }

@@ -52,8 +52,8 @@ def test_component_job_pause_retains_pin_and_stops_sequence(client, monkeypatch,
     variant = entry.variants[0]
     monkeypatch.setattr(lm, "_quickstart_target", lambda *args: (entry, variant))
     model = lm.bootstrap.models_dir() / "test.gguf"
-    RangeHandler.payloads["/model"] = b"model fixture"
-    monkeypatch.setattr(lm, "_download_plan", lambda *args: [(url(dl_server, "/model"), model, 13)])
+    RangeHandler.payloads["/model"] = b"GGUF model fixture"
+    monkeypatch.setattr(lm, "_download_plan", lambda *args: [(url(dl_server, "/model"), model, 18)])
     calls = []
     monkeypatch.setattr(lm, "_ensure_server", lambda *args, **kwargs: calls.append("server"))
     monkeypatch.setattr(lm, "_assign_default", lambda *args: calls.append("default"))

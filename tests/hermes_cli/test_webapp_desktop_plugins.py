@@ -143,6 +143,7 @@ def test_a_linked_plugin_folder_loads_like_native_desktop(webapp, hermes_root, t
     assert {e["name"] for e in listed.json()["entries"]} == {"plugin.js", "notes.txt"}
     read = webapp.get("/api/desktop-plugins/read", params={"path": str(link / "plugin.js")}).json()
     assert read["text"] == "export default { id: 'foo' }"
+    assert list(webapp.get("/api/desktop-plugins/stamps").json()["stamps"]) == [str(link / "plugin.js")]
     # The link opens the folder, not the rest of the checkout's files.
     assert webapp.get("/api/desktop-plugins/read", params={"path": str(link / "notes.txt")}).status_code == 404
 
@@ -161,6 +162,7 @@ def test_a_linked_entry_file_is_never_followed(webapp, hermes_root, entry):
     read = webapp.get("/api/desktop-plugins/read", params={"path": str(folder.resolve() / entry)})
     assert read.status_code == 404
     assert "sk-test" not in read.text
+    assert webapp.get("/api/desktop-plugins/stamps").json()["stamps"] == {}
 
 
 def _swap_folder_for_link(folder, hermes_root):
@@ -210,6 +212,26 @@ def test_a_swap_between_the_checks_and_the_open_fails_closed(webapp, hermes_root
     assert not pending
     assert response.status_code == 404
     assert "sk-test" not in response.text
+
+
+def test_an_edited_plugin_entry_gets_a_new_stamp_under_the_path_the_loader_watches(webapp, hermes_root):
+    # The browser has no file watcher: it polls these stamps to hot-reload an edited plugin.js.
+    folder = _install(hermes_root, "notes", "export default { id: 'notes' }")
+    (folder.parent / "half-copied").mkdir()
+    root = webapp.get("/api/desktop-plugins/root").json()["root"]
+    folders = webapp.get("/api/desktop-plugins/list", params={"path": root}).json()["entries"]
+    notes = next(e["path"] for e in folders if e["name"] == "notes")
+    (entry,) = [e["path"] for e in webapp.get("/api/desktop-plugins/list", params={"path": notes}).json()["entries"]]
+
+    before = webapp.get("/api/desktop-plugins/stamps").json()["stamps"]
+    assert list(before) == [entry]
+
+    (folder / "plugin.js").write_text("export default { id: 'notes', v: 2 }", encoding="utf-8")
+    after = webapp.get("/api/desktop-plugins/stamps").json()["stamps"]
+    assert after[entry] != before[entry]
+
+    (folder / "plugin.js").unlink()
+    assert webapp.get("/api/desktop-plugins/stamps").json()["stamps"] == {}
 
 
 @pytest.mark.parametrize("surface", ["gateway", "dashboard", "serve"])

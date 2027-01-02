@@ -109,7 +109,10 @@ describe('browser-hosted Desktop plugins', () => {
   })
 
   it('intercepts plugin-folder watches without calling previews while delegating workspace files', async () => {
-    const api = vi.fn(async () => ({ root: '/srv/.hermes/desktop-plugins' }))
+    const api = vi.fn(async () => ({
+      root: '/srv/.hermes/desktop-plugins',
+      stamps: { '/srv/.hermes/desktop-plugins/notes/plugin.js': '1:10' }
+    }))
     const files = { readDir: vi.fn(), readFileText: vi.fn() }
     const previews = {
       onPreviewFileChanged: vi.fn(() => () => undefined),
@@ -121,11 +124,11 @@ describe('browser-hosted Desktop plugins', () => {
     await bridge.desktopPluginsRoot?.()
     const pluginWatch = await bridge.watchPreviewFile?.('/srv/.hermes/desktop-plugins/notes/plugin.js')
     expect(pluginWatch).toEqual({
-      id: 'desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js',
+      id: 'desktop-plugin:1',
       path: '/srv/.hermes/desktop-plugins/notes/plugin.js'
     })
     expect(previews.watchPreviewFile).not.toHaveBeenCalled()
-    await expect(bridge.stopPreviewFileWatch?.('desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js')).resolves.toBe(true)
+    await expect(bridge.stopPreviewFileWatch?.('desktop-plugin:1')).resolves.toBe(true)
     expect(previews.stopPreviewFileWatch).not.toHaveBeenCalled()
 
     await expect(bridge.watchPreviewFile?.('file:///srv/workspace/report.html')).resolves.toEqual({

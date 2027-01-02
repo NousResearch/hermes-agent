@@ -969,8 +969,8 @@ including one an installer replaced in place.
 
 The [Webapp](#use-the-desktop-workspace-from-a-browser) loads the desktop plugins installed on the
 host that serves it, from the `desktop-plugins` folder of that host's Hermes root, whichever agent
-the tab is on. A new or removed plugin folder shows up within seconds; an edited `plugin.js` loads on
-**⌘K → Reload desktop plugins**, since a browser cannot watch the host's files. The desktop half of
+the tab is on. A new or removed plugin folder shows up within seconds, and an edited `plugin.js`
+reloads within a second while the tab is visible, as it does in native Desktop. The desktop half of
 an agent+desktop package is copied into the folder by the host itself, so it also appears on a
 headless host that native Desktop never runs on.
 

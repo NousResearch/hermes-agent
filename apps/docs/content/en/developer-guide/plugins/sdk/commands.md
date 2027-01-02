@@ -26,6 +26,32 @@ spellings of an option, such as `("-y",)` for `--yes`; the handler still reads t
 value under `name`. An alias cannot be one of the four letters above, `--help`,
 `--profile`, `--continue` or `--resume`. `hidden` leaves an option out of `--help`.
 
+`required=True` requires an option to be supplied, including for a flag.
+Give two or more options on the same command the same `exclusive_group` name
+to require exactly one of those options. Group members cannot be individually
+required. Neither required options nor group members may declare defaults.
+
+`inherited=True` lets an optional, non-negatable boolean flag also appear
+at any descendant command level. Declare it only once; its aliases work at
+the same levels. One or more occurrences give `True`; omission gives `False`.
+An inherited flag cannot be required or part of an exclusive group.
+
+`one_or_more=True` consumes at least one value for a positional, or at least
+one value after a named option. It is supported only on commands without
+subcommands and cannot be combined with `optional`, `flag` or `repeat`.
+The handler receives a tuple, with `kind` and `choices` applied
+to each value. For an omittable option, omission gives `None` or its nonempty
+tuple default; supplying the option replaces, rather than extends, that default.
+
+`absolute_path=True` binds an explicitly supplied string operand to the invoking
+CLI's working directory before dispatch, even when the plugin runs in a separate
+host. The handler receives an absolute string, or `None` if omitted. Absolute
+spellings are unchanged; relative spellings are prefixed without expanding,
+resolving or probing the operand, or collapsing `..`. Relative paths require an
+available working directory; Windows paths with only a drive or root are refused.
+This does not grant file access. It supports a single `str` value (including an
+`exclusive_group` member), not flags, defaults, choices, `repeat` or `one_or_more`.
+
 `from hermes_sdk import CliArgument` or `from hermes_sdk.commands import CliArgument`
 
 ```python
@@ -41,6 +67,11 @@ CliArgument(
     negatable: bool = False,
     aliases: tuple[str, ...] = (),
     hidden: bool = False,
+    required: bool = False,
+    exclusive_group: str | None = None,
+    one_or_more: bool = False,
+    inherited: bool = False,
+    absolute_path: bool = False,
 )
 ```
 
@@ -271,7 +302,7 @@ CliStyle = Literal['info', 'success', 'warning', 'error', 'header']
 
 ## CliValue [#cli-value]
 
-A parsed CLI value: a scalar, a tuple for a repeated option, or `None` when omitted.
+A parsed CLI value: a scalar, a tuple for `repeat` or `one_or_more`, or `None` when omitted.
 
 `from hermes_sdk.commands import CliValue`
 

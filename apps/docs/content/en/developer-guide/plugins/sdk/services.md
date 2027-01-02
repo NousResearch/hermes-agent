@@ -1363,6 +1363,34 @@ Services.skills() -> tuple[SkillInfo, ...]
 
 See [`SkillInfo`](./services.md#skill-info).
 
+### Services.skill_discovery [#services-skill-discovery]
+
+List native roots and eligible on-disk selectors for this profile and working directory.
+
+Raises `PermissionError` in scopes that cannot use host skills. Returns no descriptions or
+skill contents. Does not include registered plugin skills or change the behavior of
+`skills()`, which also lists disabled skills.
+
+```python
+Services.skill_discovery() -> SkillDiscovery
+```
+
+See [`SkillDiscovery`](./services.md#skill-discovery).
+
+### Services.resolve_skill [#services-resolve-skill]
+
+Resolve an exact native on-disk selector against the current discovery scope.
+
+Use one of `skill_discovery().selectors`, not a filename or a caller-selected root.
+A refusal provides no resolved directory or file. Raises `PermissionError` in scopes that
+cannot use host skills. This does not read skill content on the caller's behalf.
+
+```python
+Services.resolve_skill(selector: str) -> SkillResolution
+```
+
+See [`SkillResolution`](./services.md#skill-resolution).
+
 ### Services.inventory [#services-inventory]
 
 Plugins, tools and platforms registered in this profile now. Listing a tool does not grant a call.
@@ -1946,6 +1974,35 @@ Release an acquired resource even if a later setup step fails.
 SetupContext.on_cleanup(callback: Callable[[], None]) -> None
 ```
 
+## SkillDiscovery [#skill-discovery]
+
+The discovery context and the native catalog's currently eligible on-disk selectors.
+
+`from hermes_sdk import SkillDiscovery` or `from hermes_sdk.services import SkillDiscovery`
+
+```python
+SkillDiscovery(context: SkillDiscoveryContext, selectors: tuple[str, ...])
+```
+
+See [`SkillDiscoveryContext`](./services.md#skill-discovery-context).
+
+## SkillDiscoveryContext [#skill-discovery-context]
+
+The host's current on-disk discovery scope, independent of which skills it contains.
+
+`from hermes_sdk import SkillDiscoveryContext` or `from hermes_sdk.services import SkillDiscoveryContext`
+
+```python
+SkillDiscoveryContext(
+    profile_home: Path,
+    active_dir: Path,
+    roots: tuple[SkillRoot, ...],
+    cwd: Path,
+)
+```
+
+See [`SkillRoot`](./services.md#skill-root).
+
 ## SkillInfo [#skill-info]
 
 One skill in the serving profile's skill folders. `name` is what the skill loader accepts.
@@ -1962,6 +2019,39 @@ SkillInfo(
     enabled: bool,
     path: Path,
 )
+```
+
+## SkillResolution [#skill-resolution]
+
+A fresh native lookup, or a refusal. Paths are lexical, not proof of filesystem safety.
+
+`from hermes_sdk import SkillResolution` or `from hermes_sdk.services import SkillResolution`
+
+```python
+SkillResolution(
+    context: SkillDiscoveryContext,
+    selector: str,
+    directory: Path | None = None,
+    path: Path | None = None,
+    error: str | None = None,
+    matches: tuple[Path, ...] = (),
+    load_names: tuple[str, ...] = (),
+    hint: str | None = None,
+    revoked: bool = False,
+    available_skills: tuple[str, ...] = (),
+)
+```
+
+See [`SkillDiscoveryContext`](./services.md#skill-discovery-context).
+
+## SkillRoot [#skill-root]
+
+One native search root. Tiers 0–3 are project, profile, create directory, and external.
+
+`from hermes_sdk import SkillRoot` or `from hermes_sdk.services import SkillRoot`
+
+```python
+SkillRoot(tier: int, path: Path)
 ```
 
 ## StateService [#state-service]

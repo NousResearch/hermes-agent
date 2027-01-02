@@ -627,6 +627,9 @@ See [`Hook`](./hook-types.md#hook).
 
 Invoke a declared CLI command or slash command by name.
 
+For CLI commands, argv uses the current working directory for
+`absolute_path` operands; a mapping supplies already-parsed values.
+
 ```python
 TestHost.run_command(name: str, args: Sequence[str] | Mapping[str, CliValue] | str = ()) -> object
 ```

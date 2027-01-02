@@ -73,11 +73,17 @@ def _cli_options(arg: CliArgument) -> set[str]:
 
 def _check_cli_options(command: CliCommand) -> None:
     seen: set[str] = set()
+    group_sizes: dict[str, int] = {}
     for arg in command.arguments:
         options = _cli_options(arg)
         if clash := seen & options:
             raise ValueError(f"{command.name}: {min(clash)} is declared twice, once by a negatable flag or an alias")
         seen |= options
+        if arg.exclusive_group is not None:
+            group_sizes[arg.exclusive_group] = group_sizes.get(arg.exclusive_group, 0) + 1
+    for group, size in group_sizes.items():
+        if size < 2:
+            raise ValueError(f"{command.name}: exclusive group {group!r} needs at least two options")
 
 
 def _check_cli_aliases(commands: list[CliCommand]) -> None:
@@ -102,6 +108,9 @@ def _check_cli_tree(items: tuple[Extension, ...]) -> None:
             continue
         if any(not arg.is_option for arg in command.arguments):
             raise ValueError(f"{command.name}: a command with subcommands cannot take positional arguments")
+        for arg in command.arguments:
+            if arg.one_or_more:
+                raise ValueError(f"{command.name}: {arg.name} uses one_or_more, which is only supported on leaf commands")
         parent_dests = {arg.dest for arg in command.arguments}
         parent_options = {option for arg in command.arguments for option in _cli_options(arg)}
         for child in children:
@@ -326,7 +335,8 @@ class Plugin:
 
         A name with spaces declares a subcommand: `"fish speak"` runs as
         `hermes fish speak`. The handler receives the options declared on each
-        parent command as well. A command with subcommands takes only options.
+        parent command as well. A command with subcommands takes only options
+        and cannot use `one_or_more`, regardless of declaration order.
         Each of `aliases` is one word that also works in place of the last word of `name`:
         `"fish list"` with `aliases=("ls",)` also runs as `hermes fish ls`.
         Hermes skips an alias of a top-level command, with a warning, when Hermes or another

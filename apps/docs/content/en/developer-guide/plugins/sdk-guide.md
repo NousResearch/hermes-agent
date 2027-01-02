@@ -166,6 +166,26 @@ Use `plugin.locale_dir` for translations inside the package. `@plugin.idle_task`
 Hermes is idle. In setup, `ctx.spawn(coro)` ties background work to the activation. Hermes
 cancels pending work on unload. Put per-activation state in setup, not in module-level code.
 
+### Discover on-disk skills
+
+Use `services.skill_discovery()` when you need the current serving profile's own
+skills directory, effective discovery working directory, or ordered search roots.
+The profile directory is reported even before it exists. The search roots come
+from Hermes and include empty roots; don't reconstruct them from the selectors.
+
+Discovery returns `selectors` as a tuple of strings, not descriptions or skill
+contents. Pass one of these strings to `services.resolve_skill(selector)` for a fresh lookup.
+Use the exact selector shown, including any category path Hermes supplies to
+disambiguate same-tier duplicates. A refusal has an `error` and no resolved
+paths; ambiguity can include `matches` and `load_names`. Both calls raise
+`PermissionError` where host skill discovery isn't allowed.
+
+When checking a saved selection, compare the returned context and paths with
+the expected scope and location. A selector can now point to a different skill.
+Paths preserve the native spelling, including links; they aren't a containment
+check or permission to read, modify, or publish anything. These methods don't
+accept a profile, root, working directory, or file path override.
+
 ## Choose the right point to change a call
 
 | Goal | Declaration | Result |
@@ -396,7 +416,7 @@ List the direct child directory under `provides_model_providers: [route]` in the
 
 ## Add a CLI subcommand
 
-A space in the command name starts a subcommand. `hermes notes watch --seconds 2` runs this handler. A group with no handler requires a subcommand. A group with its own handler can also declare options, which go before the subcommand.
+A space in the command name starts a subcommand. `hermes notes watch --seconds 2` runs this handler. A group with no handler requires a subcommand. A group with its own handler can also declare options, which normally go before the subcommand.
 
 ```python
 from hermes_sdk import CliArgument, CliContext, Plugin
@@ -412,6 +432,12 @@ def watch(ctx: CliContext, args):
 ```
 
 Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for cleanup. A second exits with status 130. A hosted handler cannot read the terminal's stdin.
+
+To accept `hermes notes --json list` and `hermes notes list --json`, declare `CliArgument("--json", flag=True, inherited=True)` on `notes` only. The flag and its aliases work at every level below `notes`; neither `list` nor any other descendant should redeclare it. The handler reads `args["json"]`: it is `True` if supplied anywhere on the selected command path (even more than once) and `False` if omitted. Only plain optional boolean flags can be inherited, not value-taking, negatable, required, or mutually exclusive options.
+
+Use `CliArgument("--revision", kind=int, required=True)` for an option the caller must supply. To require one of two alternatives, declare `CliArgument("--take", choices=("local", "source", "delete"), exclusive_group="resolution")` and `CliArgument("--file", exclusive_group="resolution")` on the same command. Hermes rejects both options together or neither before calling your handler.
+
+On a command without subcommands, declare `CliArgument("--profiles", one_or_more=True)` for `--profiles a b`, or `CliArgument("targets", one_or_more=True)` for one or more positionals. The handler gets a tuple of converted values. An omitted `--profiles` gives `None` unless you declare a tuple default. A `one_or_more` option can consume the subcommand name, so Hermes rejects it on parent commands in either declaration order. Use `repeat=True` for separate occurrences such as `--profile-name a --profile-name b`, including on parent commands. See [`CliArgument`](./sdk/commands.md#cli-argument) for the full contract.
 
 ## Use a declared OAuth client
 

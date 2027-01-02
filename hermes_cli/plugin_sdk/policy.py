@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from hermes_cli.plugins_manifest import PluginManifest
     from hermes_sdk import NavigationDecision
     from hermes_sdk.projection import Json
-    from hermes_sdk.services import HostSetting, SkillInfo
+    from hermes_sdk.services import HostSetting, SkillDiscovery, SkillInfo, SkillResolution
     from .activation import Registrar
 
 _INVALID_URL = "Blocked: invalid URL"
@@ -458,6 +458,20 @@ class HostPolicy:
         entry, home = self._own_platform(name), self._home()
         return self._in_owner_profile(lambda: saved_platform_settings(home, name) if entry is None
                                       else platform_settings(own_platform_config(home, entry)))
+
+    def skill_discovery(self) -> "SkillDiscovery":
+        from .skills import require_skill_discovery, skill_discovery
+
+        require_skill_discovery()
+        return self._in_owner_profile(skill_discovery)
+
+    def resolve_skill(self, selector: str) -> "SkillResolution":
+        from .skills import require_skill_discovery, resolve_skill
+
+        require_skill_discovery()
+        if not isinstance(selector, str):
+            raise TypeError("Skill selector must be a string.")
+        return self._in_owner_profile(lambda: resolve_skill(selector))
 
     def skills(self) -> list[dict[str, object]]:
         """Loadable skills in this profile's skill folders, each with whether the user enabled it."""

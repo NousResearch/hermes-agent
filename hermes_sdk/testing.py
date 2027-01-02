@@ -22,7 +22,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Never, Self, get_args
 from urllib.parse import urlsplit
 
-from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand
+from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand, _absolute_cli_path
 from .hooks import Hook, lower
 from .invocation import CommandContext, HookContext, ToolCall
 from .models import ModelFacts
@@ -995,32 +995,31 @@ def _parse_cli_args(
         prog=command.name, add_help=False, exit_on_error=False
     )
     parts = command.name.split(" ")
-    specs = []
-    for end in range(1, len(parts)):
-        parent = commands.get(" ".join(parts[:end]))
-        if parent is not None:
-            specs.extend(parent.arguments)
-    specs.extend(command.arguments)
-    for spec in specs:
-        if spec.flag:
-            if spec.negatable:
-                parser.add_argument(spec.name, action=argparse.BooleanOptionalAction)
-            else:
-                parser.add_argument(spec.name, action="store_true")
+    for end in range(1, len(parts) + 1):
+        level = commands.get(" ".join(parts[:end]))
+        if level is None:
             continue
-        default: object = (
-            list(spec.default)
-            if spec.repeat and isinstance(spec.default, tuple)
-            else spec.default
-        )
-        parser.add_argument(
-            spec.name,
-            action="append" if spec.repeat else "store",
-            type=spec.kind,
-            choices=spec.choices or None,
-            default=default,
-            nargs="?" if spec.optional else None,
-        )
+        groups: dict[str, argparse._MutuallyExclusiveGroup] = {}
+        for spec in level.arguments:
+            target: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup = parser
+            if (group := spec.exclusive_group) is not None:
+                if group not in groups:
+                    groups[group] = parser.add_mutually_exclusive_group(required=True)
+                target = groups[group]
+            kwargs: dict[str, Any] = {}
+            if spec.is_option:
+                kwargs.update(dest=spec.dest, required=spec.required)
+            if spec.flag:
+                kwargs["action"] = argparse.BooleanOptionalAction if spec.negatable else "store_true"
+            else:
+                kwargs.update(
+                    action="append" if spec.repeat else "store",
+                    type=_absolute_cli_path if spec.absolute_path else spec.kind,
+                    choices=spec.choices or None,
+                    default=list(spec.default) if spec.repeat and isinstance(spec.default, tuple) else spec.default,
+                    nargs="+" if spec.one_or_more else "?" if spec.optional else None,
+                )
+            target.add_argument(spec.name, *spec.aliases, **kwargs)
     parsed = vars(parser.parse_args(argv))
     return {
         key: tuple(value) if isinstance(value, list) else value
@@ -1211,7 +1210,11 @@ class TestHost:
         name: str,
         args: Sequence[str] | Mapping[str, CliValue] | str = (),
     ) -> object:
-        """Invoke a declared CLI command or slash command by name."""
+        """Invoke a declared CLI command or slash command by name.
+
+        For CLI commands, argv uses the current working directory for
+        `absolute_path` operands; a mapping supplies already-parsed values.
+        """
         self._ensure_ready()
         cli_commands = {
             ext.name: ext

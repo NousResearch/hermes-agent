@@ -1,9 +1,11 @@
 """Session commands, local CLI actions and packaged skills."""
 
+import argparse
+import os
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from threading import Event
 from typing import TYPE_CHECKING, Literal, get_args
 
@@ -58,10 +60,29 @@ _HOST_OPTIONS = _HOST_SHORT_OPTIONS | {"--help", "--profile", "--continue", "--r
 
 CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
-"""A parsed CLI value: a scalar, a tuple for a repeated option, or `None` when omitted."""
+"""A parsed CLI value: a scalar, a tuple for `repeat` or `one_or_more`, or `None` when omitted."""
 
 CliStyle = Literal["info", "success", "warning", "error", "header"]
 """How `CliContext.echo` shows a line: Hermes' own indent or symbol, and its color where the terminal has one."""
+
+
+def _absolute_cli_path(value: str) -> str:
+    """Argparse converter shared by the invoking CLI and the offline parser."""
+    if not value:
+        raise argparse.ArgumentTypeError("expected a nonempty path")
+    path = PurePath(value)
+    if path.is_absolute():
+        return value
+    if path.anchor:
+        raise argparse.ArgumentTypeError("use a relative path or a fully qualified absolute path")
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        raise argparse.ArgumentTypeError(
+            "cannot bind a relative path: the working directory is unavailable; use an absolute path"
+        ) from None
+    # Join the original spelling: normalizing 'link/..' can change which file it names.
+    return os.path.join(cwd, value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +99,32 @@ class CliArgument:
     spellings of an option, such as `("-y",)` for `--yes`; the handler still reads the
     value under `name`. An alias cannot be one of the four letters above, `--help`,
     `--profile`, `--continue` or `--resume`. `hidden` leaves an option out of `--help`.
+
+    `required=True` requires an option to be supplied, including for a flag.
+    Give two or more options on the same command the same `exclusive_group` name
+    to require exactly one of those options. Group members cannot be individually
+    required. Neither required options nor group members may declare defaults.
+
+    `inherited=True` lets an optional, non-negatable boolean flag also appear
+    at any descendant command level. Declare it only once; its aliases work at
+    the same levels. One or more occurrences give `True`; omission gives `False`.
+    An inherited flag cannot be required or part of an exclusive group.
+
+    `one_or_more=True` consumes at least one value for a positional, or at least
+    one value after a named option. It is supported only on commands without
+    subcommands and cannot be combined with `optional`, `flag` or `repeat`.
+    The handler receives a tuple, with `kind` and `choices` applied
+    to each value. For an omittable option, omission gives `None` or its nonempty
+    tuple default; supplying the option replaces, rather than extends, that default.
+
+    `absolute_path=True` binds an explicitly supplied string operand to the invoking
+    CLI's working directory before dispatch, even when the plugin runs in a separate
+    host. The handler receives an absolute string, or `None` if omitted. Absolute
+    spellings are unchanged; relative spellings are prefixed without expanding,
+    resolving or probing the operand, or collapsing `..`. Relative paths require an
+    available working directory; Windows paths with only a drive or root are refused.
+    This does not grant file access. It supports a single `str` value (including an
+    `exclusive_group` member), not flags, defaults, choices, `repeat` or `one_or_more`.
     """
 
     name: str
@@ -91,6 +138,11 @@ class CliArgument:
     negatable: bool = False
     aliases: tuple[str, ...] = ()
     hidden: bool = False
+    required: bool = False
+    exclusive_group: str | None = None
+    one_or_more: bool = False
+    inherited: bool = False
+    absolute_path: bool = False
 
     def __post_init__(self) -> None:
         key = self.dest
@@ -102,6 +154,13 @@ class CliArgument:
             raise ValueError(f"Invalid CLI argument: {self.name}")
         if self.name in _HOST_SHORT_OPTIONS:
             raise ValueError(f"Hermes reads {self.name} itself; choose another letter")
+        if type(self.absolute_path) is not bool:
+            raise TypeError("CLI absolute_path must be a boolean")
+        if self.absolute_path and (
+            self.kind is not str or self.flag or self.negatable or self.inherited
+            or self.default is not None or self.choices or self.repeat or self.one_or_more
+        ):
+            raise ValueError("absolute_path requires a single explicit str value without choices or a default")
         if self.flag and not self.is_option:
             raise ValueError("Boolean flags must start with - or --")
         if self.negatable and not self.flag:
@@ -122,8 +181,38 @@ class CliArgument:
             raise ValueError("Repeat an option, not a positional")
         if self.hidden and not self.is_option:
             raise ValueError("Hide an option, not a positional")
+        self._validate_cardinality()
         self._validate_aliases()
         self._validate_values()
+
+    def _validate_cardinality(self) -> None:
+        if type(self.required) is not bool or type(self.one_or_more) is not bool:
+            raise TypeError("CLI required and one_or_more must be booleans")
+        if type(self.inherited) is not bool:
+            raise TypeError("CLI inherited must be a boolean")
+        if self.inherited:
+            if self.flag is not True or self.negatable or self.required or self.exclusive_group is not None:
+                raise ValueError("inherited requires a plain optional boolean flag")
+            if self.name in _HOST_OPTIONS:
+                raise ValueError(f"Hermes reads {self.name} itself; choose another name")
+        if self.exclusive_group is not None and (
+            not isinstance(self.exclusive_group, str) or not self.exclusive_group.strip()
+        ):
+            raise ValueError("CLI exclusive_group must be a nonempty group name")
+        if self.required or self.exclusive_group is not None:
+            if not self.is_option:
+                raise ValueError("Use required or exclusive_group only on an option")
+            if self.required and self.exclusive_group is not None:
+                raise ValueError("An exclusive group member cannot be individually required")
+            if self.default is not None:
+                raise ValueError("A required option or exclusive group member cannot declare a default")
+        if self.one_or_more:
+            if self.optional or self.repeat or self.flag:
+                raise ValueError("one_or_more cannot combine with optional, repeat or flag")
+            if self.default is not None and (
+                not self.is_option or not isinstance(self.default, tuple) or not self.default
+            ):
+                raise ValueError("one_or_more permits a nonempty tuple default only on an option")
 
     @property
     def is_option(self) -> bool:
@@ -151,8 +240,8 @@ class CliArgument:
         return name.replace("-", "_")
 
     def _validate_values(self) -> None:
-        if isinstance(self.default, tuple) and not self.repeat:
-            raise ValueError("Tuple defaults require repeat=True")
+        if isinstance(self.default, tuple) and not (self.repeat or self.one_or_more):
+            raise ValueError("Tuple defaults require repeat=True or one_or_more=True")
         if self.repeat and self.default is not None and not isinstance(self.default, tuple):
             raise ValueError("repeat defaults must be a tuple")
         values = (
@@ -167,7 +256,7 @@ class CliArgument:
         if any(type(value) is not self.kind for value in self.choices):
             raise TypeError("CLI choices must match kind")
         if self.choices and self.default is not None:
-            if self.repeat and isinstance(self.default, tuple):
+            if isinstance(self.default, tuple):
                 if any(value not in self.choices for value in self.default):
                     raise ValueError("CLI default values must be in choices")
             elif self.default not in self.choices:

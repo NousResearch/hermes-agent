@@ -184,7 +184,8 @@ Declare a local CLI action. Hermes parses only the declared arguments before dis
 
 A name with spaces declares a subcommand: `"fish speak"` runs as
 `hermes fish speak`. The handler receives the options declared on each
-parent command as well. A command with subcommands takes only options.
+parent command as well. A command with subcommands takes only options
+and cannot use `one_or_more`, regardless of declaration order.
 Each of `aliases` is one word that also works in place of the last word of `name`:
 `"fish list"` with `aliases=("ls",)` also runs as `hermes fish ls`.
 Hermes skips an alias of a top-level command, with a warning, when Hermes or another

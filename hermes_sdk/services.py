@@ -91,7 +91,11 @@ __all__ = [
     "SessionUsage",
     "SettingsService",
     "SetupContext",
+    "SkillDiscovery",
+    "SkillDiscoveryContext",
     "SkillInfo",
+    "SkillResolution",
+    "SkillRoot",
     "SpeechAudio",
     "SpeechSettings",
     "StateService",
@@ -198,6 +202,60 @@ class SkillInfo:
     enabled: bool
     path: Path
     """The skill's `SKILL.md`."""
+
+
+@dataclass(frozen=True, slots=True)
+class SkillRoot:
+    """One native search root. Tiers 0–3 are project, profile, create directory, and external."""
+
+    tier: int
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class SkillDiscoveryContext:
+    """The host's current on-disk discovery scope, independent of which skills it contains."""
+
+    profile_home: Path
+    active_dir: Path
+    """The profile's own skills directory, even if it does not yet exist. Not created by discovery."""
+    roots: tuple[SkillRoot, ...]
+    """Native search roots in order, including roots that contain no skills."""
+    cwd: Path
+    """The effective working directory used for project discovery."""
+
+
+@dataclass(frozen=True, slots=True)
+class SkillDiscovery:
+    """The discovery context and the native catalog's currently eligible on-disk selectors."""
+
+    context: SkillDiscoveryContext
+    selectors: tuple[str, ...]
+    """Exact selectors to pass to `Services.resolve_skill`. No descriptions or skill contents."""
+
+
+@dataclass(frozen=True, slots=True)
+class SkillResolution:
+    """A fresh native lookup, or a refusal. Paths are lexical, not proof of filesystem safety."""
+
+    context: SkillDiscoveryContext
+    selector: str
+    directory: Path | None = None
+    path: Path | None = None
+    error: str | None = None
+    matches: tuple[Path, ...] = ()
+    load_names: tuple[str, ...] = ()
+    hint: str | None = None
+    revoked: bool = False
+    available_skills: tuple[str, ...] = ()
+
+
+def _unavailable_skill_discovery() -> SkillDiscovery:
+    raise RuntimeError("Skill discovery is not available from this host.")
+
+
+def _unavailable_skill_resolution(selector: str) -> SkillResolution:
+    raise RuntimeError("Skill discovery is not available from this host.")
 
 
 HostSetting = str | int | float | bool | None
@@ -1610,6 +1668,8 @@ class Services:
     _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     _cli_prefix: Callable[[], str] = field(default=_unavailable_prefix, repr=False)
     _shared_directory: Callable[[], Path] = field(default=_unavailable_shared_directory, repr=False)
+    _skill_discovery: Callable[[], SkillDiscovery] = field(default=_unavailable_skill_discovery, repr=False)
+    _resolve_skill: Callable[[str], SkillResolution] = field(default=_unavailable_skill_resolution, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 
     @property
@@ -1644,6 +1704,26 @@ class Services:
     def skills(self) -> tuple[SkillInfo, ...]:
         """Every loadable skill in the serving profile's skill folders, disabled ones included."""
         return self._skills()
+
+    def skill_discovery(self) -> SkillDiscovery:
+        """List native roots and eligible on-disk selectors for this profile and working directory.
+
+        Raises `PermissionError` in scopes that cannot use host skills. Returns no descriptions or
+        skill contents. Does not include registered plugin skills or change the behavior of
+        `skills()`, which also lists disabled skills.
+        """
+        return self._skill_discovery()
+
+    def resolve_skill(self, selector: str) -> SkillResolution:
+        """Resolve an exact native on-disk selector against the current discovery scope.
+
+        Use one of `skill_discovery().selectors`, not a filename or a caller-selected root.
+        A refusal provides no resolved directory or file. Raises `PermissionError` in scopes that
+        cannot use host skills. This does not read skill content on the caller's behalf.
+        """
+        if not isinstance(selector, str):
+            raise TypeError("Skill selector must be a string.")
+        return self._resolve_skill(selector)
 
     def inventory(self) -> "PluginInventory":
         """Plugins, tools and platforms registered in this profile now. Listing a tool does not grant a call."""

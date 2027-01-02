@@ -12,8 +12,10 @@ the first Esc hides it until the next turn's. Nothing is ever sent for the user.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass, replace
+from typing import Literal
 
 FRAMES = frozenset({"message.start", "message.complete", "prompt.suggestion"})
 KEY_HINT = "Tab"
@@ -218,6 +220,43 @@ def auto_suggest(cli, fallback=None):
     return _PromptSuggestionAutoSuggest()
 
 
+def _send_feedback(cli, action: Literal["accept", "dismiss"], text: str | None, turn_id: str | None) -> None:
+    """Report accept/dismiss to the owning session off the key-handler thread."""
+    if not text:
+        return
+    agent = getattr(cli, "agent", None)
+    if agent is None:
+        return
+    conn = getattr(agent, "connection", None)
+    session_id = getattr(agent, "session_id", None)
+    if conn is not None and callable(getattr(conn, "call", None)) and session_id:
+        def _rpc() -> None:
+            try:
+                conn.call(
+                    "prompt_suggestion.feedback",
+                    session_id=session_id,
+                    action=action,
+                    text=text,
+                    turn_id=turn_id,
+                )
+            except Exception:  # health: allow BLE001 -- best-effort composer feedback
+                logging.getLogger(__name__).debug("prompt suggestion feedback RPC failed", exc_info=True)
+
+        threading.Thread(  # health: allow HX012 -- keep gateway RPC off the CLI key handler
+            target=_rpc, name="prompt-suggestion-feedback", daemon=True
+        ).start()
+        return
+    # Local in-process agent without a gateway connection.
+    def _local() -> None:
+        from agent.prompt_suggestion import note_feedback
+
+        note_feedback(agent, action=action, text=text, turn_id=turn_id)
+
+    threading.Thread(  # health: allow HX012 -- keep habit disk I/O off the CLI key handler
+        target=_local, name="prompt-suggestion-feedback", daemon=True
+    ).start()
+
+
 def accept(cli, buffer) -> bool:
     """Tab / Right: accept an empty-composer ghost or a live inline suffix at end of draft."""
     if buffer.complete_state is not None:
@@ -227,7 +266,12 @@ def accept(cli, buffer) -> bool:
         text = inline_suffix_at_end(cli, buffer)
     if text is None:
         return False
+    state = _session_state(cli)
+    with _LOCK:
+        offered_text = state.prompt_suggestion.text if state is not None else None
+        turn_id = state.prompt_suggestion.turn_id if state is not None else None
     buffer.insert_text(text)
+    _send_feedback(cli, "accept", offered_text, turn_id)
     return True
 
 
@@ -238,15 +282,11 @@ def dismiss(cli) -> bool:
         return False
     with _LOCK:
         dismissed_text = state.prompt_suggestion.text
+        turn_id = state.prompt_suggestion.turn_id
         state.prompt_suggestion = dismiss_prompt_suggestion(state.prompt_suggestion)
     area = getattr(cli, "_input_area", None)
     buf = getattr(area, "buffer", None)
     if buf is not None and getattr(buf, "suggestion", None) is not None:
         buf.suggestion = None
-    if dismissed_text:
-        from agent.prompt_suggestion import enabled as suggestions_enabled
-        from agent.prompt_suggestion.habits import record_suggestion_dismissed
-
-        if suggestions_enabled():
-            record_suggestion_dismissed(dismissed_text)
+    _send_feedback(cli, "dismiss", dismissed_text, turn_id)
     return True

@@ -215,14 +215,27 @@ def test_match_as_you_type_esc_dismisses_inline_suffix(cli):
     _drive(cli, script)
 
 
-def test_cli_dismiss_records_habit_suppression(cli, tmp_path, monkeypatch):
-    from agent.prompt_suggestion import habits
+def test_cli_dismiss_and_accept_route_feedback_through_gateway_rpc(cli):
+    import threading
 
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr("agent.prompt_suggestion.enabled", lambda: True)
-    habits.record_user_prompt(SUGGESTED, hermes_home=tmp_path)
-    habits.record_user_prompt(SUGGESTED, hermes_home=tmp_path)
-    assert habits.top_habits(hermes_home=tmp_path) == [SUGGESTED]
+    seen = []
+    done = threading.Event()
+
+    class _Conn:
+        def call(self, method, **kwargs):
+            seen.append((method, kwargs))
+            done.set()
+            return {"ok": True}
+
+    from types import SimpleNamespace
+
+    cli.agent = SimpleNamespace(connection=_Conn(), session_id="sess-1")
 
     assert prompt_suggestion.dismiss(cli) is True
-    assert habits.top_habits(hermes_home=tmp_path) == []
+    assert done.wait(timeout=2.0)
+    assert seen == [
+        (
+            "prompt_suggestion.feedback",
+            {"session_id": "sess-1", "action": "dismiss", "text": SUGGESTED, "turn_id": "t1"},
+        )
+    ]

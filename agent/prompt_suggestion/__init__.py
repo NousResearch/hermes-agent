@@ -17,9 +17,10 @@ no prediction: the request would hold the conversation's slot there.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from agent.prompt_caching import declared_cache_spec
 
@@ -42,11 +43,13 @@ _EFFORT = "low"
 _BACKOFF_AFTER = 20
 _BACKOFF_EVERY = 10
 _BACKOFF_ATTR = "_prompt_suggestion_backoff"
+_CAPTURE_SCOPES: dict[str, Optional[str]] = {}  # turn_id -> workspace scope hash (survives agent GC)
 
 
 @dataclass
 class _Backoff:
     offered: Optional[str] = None  # the suggestion last published for this agent's session
+    accepted_offer: Optional[str] = None  # set when a composer reports Tab/Right accept on ``offered``
     misses: int = 0  # published suggestions in a row the next user message did not start with
     skipped: int = 0  # eligible turns since the back-off began
 
@@ -129,22 +132,62 @@ def _taken(user_text: str, offered: str) -> bool:
 
 
 def _agent_scope(agent: Any) -> Optional[str]:
-    """Privacy-safe workspace scope hash derived from ``agent.cwd`` when available."""
+    """Privacy-safe workspace scope hash derived from ``agent.session_cwd`` (never raises)."""
     from agent.prompt_suggestion.habits import workspace_scope
 
-    return workspace_scope(getattr(agent, "cwd", None)) if agent is not None else None
+    raw = None
+    if agent is not None:
+        raw = getattr(agent, "session_cwd", None) or getattr(agent, "cwd", None)
+    if not raw:
+        try:
+            raw = os.getcwd()
+        except OSError:
+            return None
+    return workspace_scope(raw)
 
 
-def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> Optional[str]:
+def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> tuple[Optional[str], bool]:
     """Settle the previous turn's published suggestion against the message the user sent next."""
     offered, state.offered = state.offered, None
+    accepted_offer, state.accepted_offer = state.accepted_offer, None
     if offered is None:
-        return None
+        return None, False
+    was_accepted = bool(accepted_offer and accepted_offer.casefold() == offered.casefold())
     if _taken(_last_user_text(messages), offered):
         state.misses = state.skipped = 0
     else:
         state.misses += 1
-    return offered
+    return offered, was_accepted
+
+
+def note_feedback(
+    agent: Any,
+    *,
+    action: Literal["accept", "dismiss"],
+    text: str,
+    turn_id: Optional[str] = None,
+) -> bool:
+    """Record an explicit composer accept or Esc dismiss on the owning session's agent."""
+    del turn_id  # matched against the active offer; kept in signature for wire contract parity
+    cleaned = (text or "").strip()
+    if agent is None or not cleaned or action not in ("accept", "dismiss"):
+        return False
+    state = _backoff(agent)
+    if state.offered is None or state.offered.casefold() != cleaned.casefold():
+        return False
+    if action == "accept":
+        state.accepted_offer = state.offered
+        return True
+    # Explicit Esc dismiss: void the pending offer so a later hand-typed match is never
+    # mis-scored as an accept, and immediately suppress in the owning profile's habit store.
+    dismissed = state.offered
+    state.offered = None
+    state.accepted_offer = None
+    if enabled():
+        from agent.prompt_suggestion.habits import record_suggestion_dismissed
+
+        record_suggestion_dismissed(dismissed, scope=_agent_scope(agent))
+    return True
 
 
 def _ineligible_turn(agent: Any) -> bool:
@@ -162,13 +205,16 @@ def score_previous_offer(agent: Any, messages: list[dict[str, Any]]) -> None:
     if _ineligible_turn(agent):
         return
     state = getattr(agent, _BACKOFF_ATTR, None)
-    offered = _score_offer(state, messages) if state is not None and state.offered is not None else None
+    offered, was_accepted = (
+        _score_offer(state, messages) if state is not None and state.offered is not None else (None, False)
+    )
     if enabled():
         from agent.prompt_suggestion.habits import record_turn_outcome
 
         record_turn_outcome(
             user_text=_last_user_text(messages),
             offered=offered,
+            accepted=was_accepted,
             scope=_agent_scope(agent),
         )
 
@@ -185,7 +231,9 @@ def note_published(capture: Any, text: str) -> None:
     Called under the session's event lock, so it lands before the next turn starts."""
     agent = capture.parent_ref()
     if agent is not None:
-        _backoff(agent).offered = text
+        state = _backoff(agent)
+        state.offered = text
+        state.accepted_offer = None
 
 
 def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str, *,
@@ -200,17 +248,24 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str,
     if _ineligible_turn(agent):
         return
     state = _backoff(agent)
-    offered = _score_offer(state, messages)
+    offered, was_accepted = _score_offer(state, messages)
     if not enabled():
         return
+    scope = _agent_scope(agent)
     record_turn_outcome(
         user_text=_last_user_text(messages),
         offered=offered,
-        scope=_agent_scope(agent),
+        accepted=was_accepted,
+        scope=scope,
     )
     if not _worth_predicting(agent, messages) or not _due(state):
         return
-    setattr(agent, _ATTR, capture if capture is not None else capture_turn(agent, messages, turn_id))
+    cap = capture if capture is not None else capture_turn(agent, messages, turn_id)
+    if cap is not None and turn_id:
+        if len(_CAPTURE_SCOPES) >= 64:
+            _CAPTURE_SCOPES.pop(next(iter(_CAPTURE_SCOPES)))
+        _CAPTURE_SCOPES[turn_id] = scope
+    setattr(agent, _ATTR, cap)
 
 
 def take_capture(agent: Any) -> Any:
@@ -260,8 +315,12 @@ def predict(capture: Any) -> Optional[str]:
     ``capture.context`` so the request runs under the turn's profile."""
     from agent.side_question_request import ask_text_only
 
-    parent_ref = getattr(capture, "parent_ref", None)
-    scope = _agent_scope(parent_ref()) if callable(parent_ref) else None
+    turn_id = getattr(capture, "turn_id", None)
+    scope = _CAPTURE_SCOPES.pop(turn_id, None) if isinstance(turn_id, str) else None
+    if scope is None:
+        parent_ref = getattr(capture, "parent_ref", None)
+        agent = parent_ref() if callable(parent_ref) else None
+        scope = _agent_scope(agent) if agent is not None else None
     answer = ask_text_only(capture, build_prediction_prompt(scope=scope), timeout=_TIMEOUT_SECONDS, task=TASK,
                            reasoning_effort=_EFFORT, skip_cache_write=True)
     suggestion, why = _rejection(answer, capture.messages)

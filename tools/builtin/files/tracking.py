@@ -8,7 +8,8 @@ Per task_id ``_read_tracker`` stores read-UX bookkeeping only: ``last_key`` /
 compaction boundary), ``dedup_continuations`` (key -> where a truncated read
 stopped, so its stub names the ``next_offset``), ``dedup_hits`` (stub-loop
 breaker), ``read_coverage`` (per resolved path: line ranges paged at one file
-version), and ``not_found`` (short-TTL negative cache).
+version), ``search_pages`` / ``other_tool_at`` (rows shown per search, see search_pages.py),
+and ``not_found`` (short-TTL negative cache).
 
 Staleness, whole-file baselines, blind-patch markers, cross-agent writer claims,
 and per-path locks live in ``tools/builtin/files/state.py::FileLedger``.
@@ -260,6 +261,7 @@ def notify_other_tool_call(task_id: str = "default"):
         if task_data:
             task_data["last_key"] = None
             task_data["consecutive"] = 0
+            task_data["other_tool_at"] = time.monotonic()
             for key in ("dedup_hits", "not_found"):
                 if task_data.get(key):
                     task_data[key].clear()

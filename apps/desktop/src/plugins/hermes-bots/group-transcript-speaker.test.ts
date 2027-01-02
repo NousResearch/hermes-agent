@@ -43,4 +43,13 @@ describe('group transcript speaker', () => {
     expect(label(remoteLine, [localDefault, scribe], [localDefault, titled], allMeta)).toBe('Atlas')
     expect(label(remoteLine, [localDefault, scribe], [], allMeta)).toBe('Homelab')
   })
+
+  it("names a mirrored line's speaker by its machine, whatever that Desktop labelled it", () => {
+    // The writer's label for the connection ('Raul laptop') is not ours
+    // ('Laptop'); the install_id both carry is the same machine.
+    const theirDefault = { name: 'default', connectionId: 'their-laptop', connectionLabel: 'Laptop', installId: 'i-laptop', remoteSource: true } as RosterRow
+    const relabelled = { from: { kind: 'member' as const, name: 'default', source: 'Raul laptop', gateway: 'i-laptop' } }
+
+    expect(label(relabelled, [theirDefault], [localDefault])).toBe('Laptop')
+  })
 })

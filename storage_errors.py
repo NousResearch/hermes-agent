@@ -12,6 +12,7 @@ from persistence.core.errors import PERSISTENCE_ERROR_CAUSES, DiskFull, Persiste
 __all__ = [
     "PERSISTENCE_ERROR_CAUSES",
     "classify_persistence_error",
+    "fts_index_in_finding",
     "is_disk_full_error",
     "is_fts_scoped_corruption_error",
     "is_lock_contention",
@@ -39,8 +40,10 @@ def is_malformed_db_error(exc: BaseException) -> bool:
 
 # Lock contention by result code. SQLite keeps SQLITE_BUSY when FTS5's xConnect loses the race
 # on its %_config read but replaces the text with "vtable constructor failed: messages_fts",
-# so a phrase match read a busy store as a hard failure.
-_SQLITE_LOCK_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+# so a phrase match read a busy store as a hard failure. SQLITE_SCHEMA arrives under the same text when a
+# sibling's DDL commits during that nested read (first open/migration of a shared store) and sqlite3_prepare's
+# single schema retry is spent; the store is healthy and a rerun succeeds, so it waits like a lock.
+_SQLITE_LOCK_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_SCHEMA)
 
 
 def _sqlite_primary_code(exc_or_str) -> int | None:
@@ -50,7 +53,7 @@ def _sqlite_primary_code(exc_or_str) -> int | None:
 
 
 def is_sqlite_lock_error(exc_or_str) -> bool:
-    """SQLITE_BUSY / SQLITE_LOCKED: wait and retry, never treat as damage. A known result code
+    """SQLITE_BUSY / SQLITE_LOCKED / SQLITE_SCHEMA: wait and retry, never treat as damage. A known result code
     decides; only without one (our own re-raised messages, RPC-wrapped strings) does the text."""
     code = _sqlite_primary_code(exc_or_str)
     if code is not None:
@@ -79,17 +82,19 @@ def is_lock_contention(exc_or_str) -> bool:
 # "Filesystem cannot accept another write" substrings (OSError, sqlite3, wrapped RPC strings).
 _DISK_FULL_MARKERS = (
     "no space left on device", "not enough space", "database or disk is full",  # SQLITE_FULL
-    "disk full", "full disk", "enospc",
+    "disk full", "full disk", "enospc", "disk quota exceeded",  # EDQUOT: the user's share is full
 )
+# EDQUOT: a quota is a full disk for this user (absent on Windows).
+_DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)})
 
 
 def is_disk_full_error(exc: BaseException | str | None) -> bool:
-    """Disk-full / ENOSPC: the contract's DiskFull, OSError(ENOSPC), SQLITE_FULL, or matching strings."""
+    """Disk-full / ENOSPC / EDQUOT: the contract's DiskFull, OSError(ENOSPC/EDQUOT), SQLITE_FULL, or matching strings."""
     if exc is None:
         return False
     if isinstance(exc, DiskFull):
         return True
-    if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ENOSPC:
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in _DISK_FULL_ERRNOS:
         return True
     lowered = (exc if isinstance(exc, str) else str(exc)).lower()
     return any(marker in lowered for marker in _DISK_FULL_MARKERS)
@@ -133,6 +138,19 @@ def is_fts_scoped_corruption_error(exc_or_str) -> bool:
     if text.startswith("fts5:") and "corrupt" in text:
         return True
     return any(marker in text for marker in _DB_CORRUPTION_MARKERS)
+
+
+# How an integrity check reports a damaged FTS5 index: the table's own verdict, or FTS5's own diagnostic naming the
+# table (a blob it could not read, a checksum mismatch, a corrupt structure record).
+_FTS_INDEX_FINDING_RE = re.compile(
+    r'(?:malformed inverted index for FTS5 table \w+\.|fts5: [^"]* table ")(messages_fts(?:_trigram)?)"?'
+)
+
+
+def fts_index_in_finding(finding: str) -> str | None:
+    """The search index an integrity check finding reports as damaged, or None for any other finding."""
+    match = _FTS_INDEX_FINDING_RE.fullmatch(finding) if isinstance(finding, str) else None
+    return match.group(1) if match else None
 
 
 _PERSISTENCE_CAUSE_BY_PHRASE = (

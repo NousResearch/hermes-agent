@@ -1,4 +1,4 @@
-import { annotateFlushPrompt, dataUrlToFile, packageAnnotateStack } from './pack'
+import { annotatedPage, annotateFlushPrompt, dataUrlToFile, packageAnnotateStack } from './pack'
 import type { AnnotatePin } from './stack'
 
 export interface AnnotateFlushPorts {
@@ -23,7 +23,8 @@ export async function flushAnnotateStack(
   ports: AnnotateFlushPorts,
   pageUrl?: string
 ): Promise<AnnotateFlushResult> {
-  const items = packageAnnotateStack(pins)
+  const page = annotatedPage(pins, pageUrl)
+  const items = packageAnnotateStack(pins, page)
 
   for (const item of items) {
     if (item.imageDataUrl) {
@@ -31,7 +32,7 @@ export async function flushAnnotateStack(
     }
   }
 
-  const prompt = annotateFlushPrompt(items, pageUrl)
+  const prompt = annotateFlushPrompt(items, page)
 
   if (prompt.trim()) {
     ports.insertText(prompt)

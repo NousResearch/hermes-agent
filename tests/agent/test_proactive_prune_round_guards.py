@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _compressor(protect_last_n=4):
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
         return ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=protect_last_n)
 
 
@@ -70,8 +70,8 @@ def test_parallel_results_of_one_step_are_pruned_all_or_none(home):
 
 def test_a_single_line_txt_archive_reads_back_completely(home):
     """A 300,000-char one-line result: read_file must page all of it, not stop at the per-line cap."""
-    from tools.file_tools import read_file_tool
-    from tools.tool_result_storage import write_pruned_original
+    from tools.builtin.files.tool import read_file_tool
+    from tools.results import write_pruned_original
 
     body = "".join(f"<{i:06d}>" for i in range(37_500))
     assert len(body) == 300_000 and "\n" not in body
@@ -91,7 +91,7 @@ def test_a_single_line_txt_archive_reads_back_completely(home):
 
 def test_an_archive_whose_bytes_differ_on_disk_is_discarded(home):
     """Same size, different bytes: a size check passes it, the byte comparison does not."""
-    from tools import tool_result_storage as trs
+    from tools import results as trs
 
     real_read = Path.read_bytes
 

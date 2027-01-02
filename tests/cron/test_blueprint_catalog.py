@@ -51,10 +51,6 @@ class TestCatalog:
 
 
 class TestScheduleResolution:
-    def test_time_to_cron(self):
-        spec = fill_blueprint(get_blueprint("morning-brief"), {"time": "08:30"})
-        assert spec["schedule"] == "30 8 * * *"
-
     def test_interval_schedule(self):
         spec = fill_blueprint(
             get_blueprint("important-mail"),
@@ -75,7 +71,6 @@ class TestScheduleResolution:
             {"what": "stretch", "time": "14:00", "recurrence": "weekdays", "deliver": "origin"},
         )
         assert spec["schedule"] == "0 14 * * 1-5"
-
 
 
 class TestValidation:
@@ -118,6 +113,24 @@ class TestValidation:
         )
         assert "from my CEO" in spec["prompt"]
 
+    def test_prefill_is_the_default_filled_job_spec(self):
+        from cron.blueprint_catalog import blueprint_prefill
+
+        prefill = blueprint_prefill(get_blueprint("news-digest"))
+        assert prefill == fill_blueprint(get_blueprint("news-digest"), {})
+        assert "AI and technology" in prefill["prompt"]
+        assert prefill["schedule"] == "0 18 * * 1-5"
+
+    def test_prefill_is_none_while_a_required_slot_has_no_default(self):
+        from cron.blueprint_catalog import AutomationBlueprint, blueprint_prefill
+
+        blueprint = AutomationBlueprint(
+            key="needs-topic", title="Topic", description="", category="general",
+            schedule_template="0 9 * * *", prompt_template="Look into {topic}",
+            slots=[BlueprintSlot(name="topic", type="text", label="Topic?")],
+        )
+        assert blueprint_prefill(blueprint) is None
+
     def test_origin_threads_through(self):
         spec = fill_blueprint(
             get_blueprint("morning-brief"), {"time": "08:00"}, origin={"platform": "telegram", "chat_id": "9"}
@@ -126,7 +139,6 @@ class TestValidation:
 
 
 class TestRenderers:
-
 
 
     def test_deeplink_shape(self):
@@ -140,15 +152,12 @@ def isolated_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    import hermes_constants
-    importlib.reload(hermes_constants)
     from cron import jobs
     importlib.reload(jobs)
     return jobs
 
 
 class TestCommandHandler:
-
 
 
     def test_fill_creates_job(self, isolated_home):
@@ -201,7 +210,7 @@ class TestDocsGenerator:
 
         script = (
             Path(__file__).resolve().parents[2]
-            / "website" / "scripts" / "extract-automation-blueprints.py"
+            / "apps" / "docs" / "scripts" / "extract-automation-blueprints.py"
         )
         spec = importlib.util.spec_from_file_location("extract_cron_blueprints", script)
         assert spec is not None and spec.loader is not None

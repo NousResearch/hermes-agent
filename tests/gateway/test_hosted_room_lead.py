@@ -8,6 +8,7 @@ import pytest
 
 from gateway import hosted_room_context as context
 from gateway import hosted_room_discussion as discussion
+from gateway import hosted_room_lead as lead_routing
 from gateway import hosted_rooms
 from persistence.sqlite.gateway import hosted_rooms as backend_rooms
 from persistence_assembly import open_persistence, profile_scope
@@ -85,6 +86,25 @@ def test_unaddressed_message_wakes_only_who_the_lead_picks(room_db):
     assert "User (user): The build is slow" in turn.task.payload["prompt"]
     _finish(room_db, turn, "On it: the scheduler is thrashing.")
     assert (_plan(room_db, seq).status, _plan(room_db, seq).reason) == ("settled", "silent_round")
+
+
+def test_a_recorded_assignment_stands_when_the_member_it_names_is_renamed_before_the_receipt(room_db):
+    """The lead named the member by its profile name; replaying the answer after the rename would not find it."""
+    _lead_room(room_db)
+    members = [{**member, "handle": "kernel"} if member["profile"] == "linus" else member for member in MEMBERS]
+    routing = _plan(room_db, _say(room_db, "The build is slow, can someone look?"))
+
+    def publish(profile):
+        room = {**_room(room_db), "members": [
+            {**member, "profile": profile} if member["profile"] == "linus" else member for member in members]}
+        return discussion.plan_publication(
+            room, _events(room_db), routing.task, status="settled", result={"text": '{"assign": ["linus"]}'},
+            local_profiles=(*PROFILES, profile)).events
+
+    first = hosted_rooms.append_event(room_db, placement="profile", **publish("linus")[0].append_kwargs(ROOM_ID))
+    assert first["payload"]["member_ids"] == ["member-linus"]
+    again = [hosted_rooms.append_event(room_db, placement="profile", **event.append_kwargs(ROOM_ID)) for event in publish("torvalds")]
+    assert (again[0]["seq"], again[0]["payload"]) == (first["seq"], first["payload"]) and again[1]["kind"] == "turn.settled"
 
 
 @pytest.mark.parametrize("answer", ["Linus should take it", '{"assign": ["@all"]}', '{"assign": []}', "(pass)"])
@@ -293,3 +313,56 @@ def test_batch_bounded_member_turn_publishes_its_real_reply(routing: str):
     assert "room.assignment" not in kinds
     message = next(effect for effect in publication.events if effect.kind == "message.member")
     assert message.payload["text"] == "Review @bob"
+
+
+@pytest.mark.parametrize(("mention", "routing_ctx"), [
+    ("@hermes", {"routing": "lead", "lead_member_id": "m-research"}),
+    ("@default", {"routing": "auto"}),
+])
+def test_alias_mention_bypasses_lead_and_auto_routing(mention: str, routing_ctx: dict[str, str]):
+    """Core aliases (@hermes/@default) directly address a machine-named default without routing."""
+    room = {
+        "room_id": "room-alias",
+        "name": "Ops",
+        "authority_gateway_id": "gw",
+        "authority_epoch": 1,
+        "members": [
+            {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+    }
+    events = [{
+        "room_id": "room-alias",
+        "seq": 1,
+        "event_id": "u1",
+        "kind": "message.user",
+        "actor": {"kind": "user", "id": "desktop"},
+        "payload": {"text": f"{mention} summarize the deploy", "thread_id": "t1"},
+        "authority_gateway_id": "gw",
+        "authority_epoch": 1,
+    }]
+    decision = discussion.plan_next_task(
+        room, events, local_profiles=("default", "research"), room_context=routing_ctx)
+    assert (decision.status, decision.reason, decision.task.member.handle if decision.task else None) == (
+        "task", "member_turn", "spark")
+
+
+def test_lead_assignment_accepts_core_aliases_without_broadcasting():
+    """Lead routing answers naming @hermes or default assign the machine-named default member."""
+    validated = discussion.validate_room(
+        {
+            "room_id": "room-alias",
+            "name": "Ops",
+            "authority_gateway_id": "gw",
+            "authority_epoch": 1,
+            "members": [
+                {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+                {"member_id": "m-research", "profile": "research", "handle": "research"},
+            ],
+        },
+        local_profiles=("default", "research"),
+    )
+    assert lead_routing.parse_assignment('{"assign": ["@hermes"]}', validated) == ("m-default",)
+    assert lead_routing.parse_assignment('{"assign": ["default"]}', validated) == ("m-default",)
+    assert lead_routing.parse_assignment('{"assign": ["@all"]}', validated) == ()
+    assert lead_routing.parse_assignment('{"assign": ["hermes extra"]}', validated) == ()

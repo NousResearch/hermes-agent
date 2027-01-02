@@ -105,13 +105,13 @@ def _inline_regions(text: str, lo: int, hi: int, html: bool) -> list:
     closes: dict = {}
     for m in _HTML_CODE_CLOSE_RE.finditer(text, lo, hi):
         closes.setdefault(m[1].lower(), []).append(m.start())
-    html = [(m.start(), m.end(), m[1].lower()) for m in _HTML_CODE_OPEN_RE.finditer(text, lo, hi)] if html else []
+    html_tags = [(m.start(), m.end(), m[1].lower()) for m in _HTML_CODE_OPEN_RE.finditer(text, lo, hi)] if html else []
 
     regions: list = []
     pos, k, h = lo, 0, 0
-    while k < len(runs) or h < len(html):
-        if h < len(html) and (k == len(runs) or html[h][0] < runs[k][0]):
-            start, open_end, name = html[h]
+    while k < len(runs) or h < len(html_tags):
+        if h < len(html_tags) and (k == len(runs) or html_tags[h][0] < runs[k][0]):
+            start, open_end, name = html_tags[h]
             h += 1
             if start < pos:
                 continue

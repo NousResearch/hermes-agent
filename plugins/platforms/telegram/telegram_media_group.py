@@ -11,8 +11,9 @@ siblings, bounded by ``MEDIA_GROUP_MAX_WAIT_SECONDS`` so one stuck download cann
 import asyncio
 import contextlib
 import functools
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
+from agent.context_references import inert_references
 from gateway.platforms.event import MessageEvent
 
 # Private event attribute: an item's own notes (too large, …), which an album merge never dedupes away
@@ -20,9 +21,24 @@ from gateway.platforms.event import MessageEvent
 ITEM_NOTES_ATTR = "_telegram_item_notes"
 
 
+def is_forwarded(message: Any) -> bool:
+    """Whether somebody else may have written this message's text or file: Telegram marks every forward."""
+    return getattr(message, "forward_origin", None) is not None
+
+
+def append_note(existing: Optional[str], note: str) -> str:
+    """``existing`` followed by an adapter note. The note can name a file, and its uploader picks that
+    name, so an ``@`` reference in it stays literal."""
+    if not note:
+        return existing or ""
+    note = inert_references(note)
+    return f"{existing}\n\n{note}" if existing else note
+
+
 def add_item_note(event: Any, note: str) -> None:
     """Append ``note`` to the event text (the caption survives) and record it as this item's own note."""
-    event.text = f"{event.text}\n\n{note}" if event.text else note
+    note = inert_references(note)
+    event.text = append_note(event.text, note)
     event.__dict__.setdefault(ITEM_NOTES_ATTR, []).append(note)
     if CAPTION_TEXT_ATTR in event.__dict__:
         caption = event.__dict__[CAPTION_TEXT_ATTR]
@@ -39,8 +55,13 @@ CAPTION_TEXT_ATTR = "_telegram_caption_text"
 
 
 def inline_item_text(event: Any, injection: str) -> None:
-    """Prepend a document's text to the item's caption and flag it inlined (``media_text_inlined``)."""
+    """Prepend a document's text to the item's caption and flag it inlined (``media_text_inlined``).
+    A forwarded document is not the sender's text: its ``@`` references stay literal."""
+    if is_forwarded(getattr(event, "raw_message", None)):
+        injection = inert_references(injection)
     event.__dict__[CAPTION_TEXT_ATTR] = event.text or ""
+    if event.typed_text is None:
+        event.typed_text = event.text or ""
     event.text = f"{injection}\n\n{event.text}" if event.text else injection
     event.media_text_inlined = [True]
 

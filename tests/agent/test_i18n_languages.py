@@ -83,3 +83,16 @@ def test_language_surfaces_report_each_layer(monkeypatch, tmp_path):
     finally:
         i18n_layers._reset_registry_for_tests()
         i18n.reset_language_cache()
+
+
+def test_swedish_language_aliases():
+    for alias in ("sv", "Swedish", "Svenska", "sv-SE"):
+        assert i18n.resolve_language_id(alias) == "sv"
+    assert BUNDLED_LANGUAGE_INFO["sv"] == ("Svenska", False)
+
+
+def test_swedish_approval_hints_show_accepted_shortcuts():
+    assert "[o]" in i18n.t("approval.choose_long", lang="sv")
+    assert "[o]" in i18n.t("approval.choose_short", lang="sv")
+    assert "[o/s/a/D]" in i18n.t("approval.prompt_long", lang="sv")
+    assert "[o/s/D]" in i18n.t("approval.prompt_short", lang="sv")

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from gateway.platforms._shared import platform_gate_env, refresh_live_gate_extra
+from gateway.platforms.helpers import authorization_ready  # re-exported for the adapter (#152902)
 
 # The ``extra`` keys an intake verdict reads (the adapter prefilter and the gateway authz union).
 _LIVE_GATE_EXTRA_KEYS = ("allow_from", "group_allow_from", "allowed_chats", "group_allowed_chats", "allowed_topics",

@@ -7,10 +7,86 @@ refuses any unknown operation. Handlers take the store holder and the transactio
 """
 
 import json
+from typing import Any
 
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
-from persistence.workers.vocabulary import WORKER_MESSAGE_FIELDS, row_annotations
+from persistence.workers.vocabulary import (
+    RECEIPT_ANNOTATION_PAGE_BYTES, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES, WORKER_MESSAGE_FIELDS,
+    row_annotations)
+
+# A long receipt's per-row annotations are served in pages (``receipt.annotations``) instead of inline
+# over the worker wire. The receipt itself always stores the whole result, so an exact replay by
+# sequence answers exactly what it answered first, before or after any other receipt or the finish.
+# Pages are a transient read cache of that stored result in ``state_meta``,
+# ``<prefix><execution_id>:<sequence>:<page>``: built on the first page read, dropped by the next
+# receipt that is not a page read, at every terminal transition (``compact_terminal_receipts``) and
+# when the session retires, and rebuilt from the stored receipt if read again.
+ANNOTATION_PAGE_PREFIX = 'worker-annotations:'
+
+
+def _page_key(execution_id, sequence, page):
+    return f'{ANNOTATION_PAGE_PREFIX}{execution_id}:{sequence}:{page}'
+
+
+def drop_annotation_pages(conn, execution_id):
+    prefix = f'{ANNOTATION_PAGE_PREFIX}{execution_id}:'
+    conn.execute("DELETE FROM state_meta WHERE key >= ? AND key < ?", (prefix, prefix + '\U0010ffff'))
+
+
+def _split_pages(annotations):
+    """Deterministic page boundaries: each page encodes to at most ``RECEIPT_ANNOTATION_PAGE_BYTES``."""
+    pages, page, size = [], [], 2
+    for item in annotations:
+        text = len(json.dumps(item, ensure_ascii=True, allow_nan=False, separators=(',', ':'))) + 1
+        if page and size + text > RECEIPT_ANNOTATION_PAGE_BYTES:
+            pages.append(page)
+            page, size = [], 2
+        page.append(item)
+        size += text
+    pages.append(page)
+    return pages
+
+
+def wire_result(result, operation=None):
+    """What the worker wire carries for a receipt result: inline when its annotations are short, else
+    the result without them plus ``annotation_pages`` / ``annotation_count`` (read back with
+    ``receipt.annotations``), so the reply stays small however many rows the receipt wrote."""
+    annotations = result.get('annotations') if isinstance(result, dict) else None
+    if operation == 'receipt.annotations' or not isinstance(annotations, list):
+        return result  # a page is already bounded
+    if len(json.dumps(annotations, ensure_ascii=True, allow_nan=False, separators=(',', ':'))) <= RECEIPT_ANNOTATION_PAGE_BYTES:
+        return result
+    compact = {key: value for key, value in result.items() if key != 'annotations'}
+    return {**compact, 'annotation_pages': len(_split_pages(annotations)), 'annotation_count': len(annotations)}
+
+
+def annotation_page(conn, execution_id, payload, *, cache=True):
+    """``receipt.annotations`` with ``{"sequence", "page"}``: one page of a stored receipt's annotations,
+    from the cache, else rebuilt from the stored receipt (the cache is written in this transaction
+    unless ``cache`` is False: an exact replay of a page read, which may come after the execution is
+    terminal and its pages were dropped, is served from the receipt without repopulating them)."""
+    if set(payload) != {'sequence', 'page'} or type(payload['sequence']) is not int or type(payload['page']) is not int:
+        raise AuthorityRefusal('invalid_params')
+    sequence, page = payload['sequence'], payload['page']
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (_page_key(execution_id, sequence, page),)).fetchone()
+    if row is not None:
+        return {'annotations': json.loads(row[0])}
+    stored = conn.execute('SELECT result_json FROM worker_receipts WHERE execution_id=? AND sequence=?',
+                          (execution_id, sequence)).fetchone()
+    result = json.loads(stored[0]) if stored is not None and stored[0] else None
+    annotations = result.get('annotations') if isinstance(result, dict) else None
+    if not isinstance(annotations, list):
+        raise AuthorityRefusal('not_found', field='page')
+    pages = _split_pages(annotations)
+    if not 0 <= page < len(pages):
+        raise AuthorityRefusal('not_found', field='page')
+    if cache:
+        conn.executemany('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
+                         [(_page_key(execution_id, sequence, i), json.dumps(items, ensure_ascii=True, allow_nan=False))
+                          for i, items in enumerate(pages)])
+    return {'annotations': pages[page]}
+
 
 from ..authority._runtime import _epoch, _json, _text
 
@@ -22,7 +98,7 @@ def _worker_append(holder, conn, session_id, payload):
     if set(payload) - {'messages', 'turn_lease_holder'} or 'messages' not in payload:
         raise AuthorityRefusal('invalid_params')
     messages = payload['messages']
-    if not isinstance(messages, list) or len(messages) > 1000:
+    if not isinstance(messages, list):
         raise AuthorityRefusal('invalid_params')
     for msg in messages:
         if (not isinstance(msg, dict) or set(msg) - _MESSAGE_FIELDS
@@ -95,7 +171,8 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     if auxiliary:
         if not payload.get('task'):
             raise AuthorityRefusal('invalid_params')
-        _record_model_usage(holder, conn, session_id, **({'api_call_count': 1} | payload))
+        usage_kwargs: dict[str, Any] = {'api_call_count': 1, **payload}
+        _record_model_usage(holder, conn, session_id, **usage_kwargs)
     else:
         if payload.get('prompt_cache_clock') is not None:
             from ._context import stamp_cache_generation
@@ -122,6 +199,27 @@ def _worker_finish(holder, conn, session_id, payload):
     return {'status': 'terminal'}
 
 
+def _worker_tool_dispatch(holder, conn, session_id, payload):
+    """Writes nothing: the receipt the transaction stores is the evidence (``worker_tool_dispatches``)."""
+    import time
+    if not isinstance(payload, dict) or set(payload) != {'tool_call_id', 'tool_name'}:
+        raise AuthorityRefusal('invalid_params')
+    return {'tool_dispatch': {'session_id': session_id, 'tool_call_id': _text(payload['tool_call_id']),
+                              'tool_name': _text(payload['tool_name']), 'dispatched_at': time.time()}}
+
+
+def worker_tool_dispatches(holder, session_id):
+    """The ``tool.dispatch`` receipts of the executions now on ``session_id``, by execution then sequence."""
+    with holder._read_ctx() as conn:
+        rows = conn.execute(
+            "SELECT r.execution_id, r.sequence, r.result_json, w.generation FROM worker_executions w "
+            "JOIN worker_receipts r ON r.execution_id=w.execution_id WHERE w.session_id=? "
+            "AND json_valid(r.result_json) AND json_type(r.result_json, '$.tool_dispatch')='object' "
+            "ORDER BY r.execution_id, r.sequence", (session_id,)).fetchall()
+    return [dict(json.loads(row[2])['tool_dispatch'], execution_id=row[0], sequence=row[1], generation=row[3])
+            for row in rows]
+
+
 def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generation,
                             sequence, operation, payload):
     """One closed durable mutation and receipt; never call a self-committing API here."""
@@ -137,7 +235,10 @@ def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generati
         'session.tail_role': worker_tail_role,
         'session.row_role': worker_row_role,
         'transcript.append': _worker_append,
+        # Read-only: one page of a stored receipt's annotations (``wire_result``); keyed by this execution.
+        'receipt.annotations': lambda holder, conn, sid, p: annotation_page(conn, execution_id, p),
         'execution.finish': _worker_finish,
+        'tool.dispatch': _worker_tool_dispatch,
         'usage.main': _worker_usage,
         'usage.auxiliary': lambda holder, conn, sid, p: _worker_usage(holder, conn, sid, p, auxiliary=True),
         **{name: (lambda holder, conn, sid, p, op=name: _worker_turn(holder, conn, sid, p, op))
@@ -161,7 +262,7 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
     if type(sequence) is not int or sequence < 1 or not isinstance(operation, str) or operation not in handlers:
         raise AuthorityRefusal('invalid_params')
     encoded = _json(payload)
-    if len(encoded.encode('utf-8', errors='surrogatepass')) > 4 * 1024 * 1024:
+    if len(encoded.encode('utf-8', errors='surrogatepass')) > RECEIPT_PAYLOAD_MAX_BYTES:
         raise AuthorityRefusal('invalid_params')
     digest = admission_fingerprint(canonical_target=session_id,
                                   payload={'operation': operation, 'payload': json.loads(encoded)})
@@ -178,6 +279,8 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
             from ._runtime_workers import retired_receipt
             if retired_receipt(old['result_json']):
                 raise AuthorityRefusal('stale_generation')  # a terminal execution's read copy
+            if operation == 'receipt.annotations':
+                return annotation_page(conn, execution_id, json.loads(encoded), cache=False)  # served again, not stored twice
             return json.loads(old['result_json'])
         if row['status'] not in ('registered', 'running'):
             raise AuthorityRefusal('stale_generation')
@@ -189,15 +292,29 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
         # The CAS fence moves only when the handler changed durable state (or the execution
         # closes): a read-only receipt (context, history, lineage, lifecycle) must not make a
         # client's mutation built on the pre-read revision fail revision_conflict.
-        changed = conn.total_changes != changes or operation == 'execution.finish'
+        changed = (conn.total_changes != changes and operation != 'receipt.annotations'  # a page read only fills its cache
+                   or operation == 'execution.finish')
+        if operation == 'receipt.annotations':
+            stored = json.dumps({'annotation_page': json.loads(encoded)})  # the page itself stays in its cache
+        else:
+            drop_annotation_pages(conn, execution_id)  # the previous receipt's page cache is done with
+            stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
+        wire = len(json.dumps(wire_result(result, operation), ensure_ascii=True, allow_nan=False))
+        if wire > RECEIPT_RESULT_MAX_BYTES:
+            # Raised inside the write: the handler's rows roll back with it, the sequence is not
+            # consumed, and no reply the worker could never receive (or replay) is committed (#150588).
+            raise AuthorityRefusal('receipt_result_too_large', field='result',
+                                   detail=f'{operation} reply {wire} bytes')
         conn.execute('INSERT INTO worker_receipts(execution_id,sequence,payload_digest,result_json) VALUES(?,?,?,?)',
-                     (execution_id, sequence, digest, json.dumps(result, ensure_ascii=True, allow_nan=False)))
+                     (execution_id, sequence, digest, stored))
         conn.execute("UPDATE worker_executions SET last_sequence=?,status=? WHERE execution_id=?",
                      (sequence, 'terminal' if operation == 'execution.finish' else 'running', execution_id))
         if changed:
             conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (session_id,))
         if operation == 'execution.finish':
             from ._runtime_workers import compact_terminal_receipts
-            compact_terminal_receipts(conn, execution_id)
+            # Close writes, not the admission: a still-live detached producer can replay
+            # this exact receipt after handoff until admission settlement clears it.
+            compact_terminal_receipts(conn, execution_id, keep_detached_reservation=True)
         return result
     return holder._execute_write(write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)

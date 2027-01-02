@@ -2,23 +2,61 @@
 stops that profile's adapters now (``reconcile-platforms`` control verb) instead of at a restart.
 
 Shared by the dashboard/Desktop messaging save (``web_routers/messaging.py``) and ``hermes config set``.
-The gateway that serves a profile is the multiplexer at the default root when it serves that named
-profile, else the profile's own gateway. ``None`` = no gateway answered, or one predating the verb.
+The gateway that serves a profile is the live multiplexing gateway serving it (whichever profile
+hosts it), else the profile's own gateway. ``None`` = no gateway answered, or one predating the verb.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional
 
+logger = logging.getLogger(__name__)
 
-def reconcile_running_gateway_platforms(profile_name: str, home: Path, *, timeout: float = 15.0) -> Optional[dict]:
-    """``reconcile-platforms`` answer of the gateway serving ``profile_name`` (whose home is ``home``)."""
-    from gateway.control_socket import query_gateway_control
+
+def reconcile_running_gateway_platforms(profile_name: str, home: str | Path, *,
+                                        timeout: float = 15.0) -> Optional[dict]:
+    """``reconcile-platforms`` answer of the gateway serving ``profile_name`` (whose home is ``home``,
+    a ``str`` or ``Path``, ``~`` and environment variables expanded and made absolute); ``None`` when
+    no gateway answered. ``timeout`` is the per-operation socket timeout. Published for plugins."""
+    from hermes_constants import _expand_hermes_home
+    resolved_home = _expand_hermes_home(str(home)).resolve()
+    return _ask_serving_gateway(profile_name, resolved_home, "reconcile-platforms", {}, timeout)
+
+
+def reconcile_running_plugin_platforms(profile_name: str, home: str | Path, plugin_key: str, *,
+                                       timeout: float = 15.0) -> Optional[dict]:
+    """Like :func:`reconcile_running_gateway_platforms`, for the platforms the plugin ``plugin_key``
+    registers and no other. Its own verb: a gateway predating it answers nothing instead of reconciling
+    the whole profile."""
+    from hermes_constants import _expand_hermes_home
+    resolved_home = _expand_hermes_home(str(home)).resolve()
+    return _ask_serving_gateway(profile_name, resolved_home, "reconcile-plugin-platforms",
+                                {"plugin": plugin_key}, timeout)
+
+
+def serving_gateway_home(profile_name: str, resolved_home: Path) -> Path:
+    """The home whose control socket answers for ``profile_name``; no proof that a gateway runs there."""
+    from gateway.host_attach import host_gateway_serving, launched_by_other_tenant
     from hermes_cli.gateway import named_profile_served_by_running_multiplexer
     from hermes_constants import get_default_hermes_root
-    served_by_host = profile_name != "default" and named_profile_served_by_running_multiplexer(profile_name)
-    gateway_home = get_default_hermes_root() if served_by_host else Path(home)
-    return query_gateway_control(gateway_home, "reconcile-platforms", params={"home": str(home)}, timeout=timeout)
+    try:
+        host = host_gateway_serving(profile_name)
+    except Exception:
+        logger.debug("Host gateway probe failed for %r", profile_name, exc_info=True)
+        host = None
+    if host is not None and getattr(host, "home", None) and not launched_by_other_tenant(host.home, resolved_home):
+        return Path(host.home)
+    if profile_name != "default" and named_profile_served_by_running_multiplexer(profile_name):
+        return get_default_hermes_root()
+    return resolved_home
+
+
+def _ask_serving_gateway(profile_name: str, resolved_home: Path, verb: str, params: dict,
+                         timeout: float) -> Optional[dict]:
+    from gateway.control_socket import query_gateway_control
+    gateway_home = serving_gateway_home(profile_name, resolved_home)
+    return query_gateway_control(gateway_home, verb, params={"home": str(resolved_home), **params}, timeout=timeout)
 
 
 def set_config_value_live(key: str, value: str, force: bool = False) -> None:

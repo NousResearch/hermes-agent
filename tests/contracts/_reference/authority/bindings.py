@@ -11,13 +11,14 @@ import copy
 import json
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Optional
 
 from persistence import AuthorityRefusal, PermanentStoreError, ProfileScope, ProofRejected, SessionId
 from persistence.authority.bindings import (
     BindingMarks,
+    DeleteOwner,
     LegacyAdoptionScan,
     LocalLineage,
     NewSessionBinding,
@@ -28,7 +29,7 @@ from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES, OwnerRule
 from persistence.conversation.sessions import SessionLineageKind
 from persistence.core.canonical import canonical_json
 from persistence.core.identity import JsonValue
-from session_rules.legacy_local import binding_names, client_history_row, legacy_history_row, not_client_labels, same_owner, validate_legacy_row
+from session_rules.legacy_local import binding_names, client_history_row, legacy_history_row, login_owned_by, not_client_labels, validate_legacy_row
 
 from .._authority import AuthorityState, authority_state
 from .._lease_fence import refuse_live_leases
@@ -41,6 +42,7 @@ from .bindings_lineage import (
     LEGACY_PREFIX,
     RECEIPT_PREFIX,
     decode,
+    delete_lineage_owner,
     local_conversation_ids,
     local_lineage_owner,
     local_physical_target,
@@ -104,6 +106,18 @@ def _to_binding(stored: Any) -> SessionBinding:
         raise AuthorityRefusal("storage_unavailable") from exc
 
 
+def _acp_target(stored: Any) -> Optional[str]:
+    """The target an ACP policy receipt names, else ``None``: another source, an undecodable receipt, one that is not an object and one naming no target have nothing to end."""
+    try:
+        receipt = decode(stored)
+        if not isinstance(receipt, dict) or receipt["policy"].get("source") != "acp":
+            return None
+        target = receipt["entry"].get("session_id")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return target if isinstance(target, str) and target else None
+
+
 def _receipt_of(binding: SessionBinding) -> dict[str, Any]:
     """The receipt dict a ``SessionBinding`` was read from (``lineage`` present unless it is the default)."""
     receipt: dict[str, Any] = {
@@ -138,10 +152,20 @@ def _row_cwd(policy: Mapping[str, Any]) -> Any:
     return policy["cwd"] if not isinstance(value, str) else (value or None)
 
 
-def legacy_account_label(row: Mapping[str, Any]) -> bool:
-    """Whether the row's user is the Desktop Nous-account stamp, a label and not an owner."""
+def _row_project_id(policy: Mapping[str, Any]) -> Any:
+    """The create request's ``project_id`` (row metadata only; absent -> None)."""
+    try:
+        request = json.loads(policy.get("request_json") or "{}")
+    except (TypeError, ValueError):
+        request = {}
+    value = request.get("project_id") if isinstance(request, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def legacy_account_label(row: Mapping[str, Any], rule: Optional[OwnerRule] = None) -> bool:
+    """Whether the row's user is a Desktop/client-app Nous-account stamp, a label and not an owner."""
     user_id = row.get("user_id")
-    return row["source"] == "desktop" and isinstance(user_id, str) and user_id.startswith("nous:")
+    return (row.get("source") == "desktop" or client_history_row(legacy_row(row), rule)) and isinstance(user_id, str) and user_id.startswith("nous:")
 
 
 def legacy_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -209,13 +233,14 @@ def _reserved_row(handle: Any, binding: NewSessionBinding, receipt: dict[str, An
     row.update(source=policy["source"], created_source=binding.created_source or None, user_id=receipt["principal_id"],
                session_key=receipt["route"], chat_id=chat_id, chat_type="dm", model=policy["model"], cwd=_row_cwd(policy),
                profile_name=handle.owner_profile, origin=copy.deepcopy(entry["origin"]),
-               started_at=datetime.fromtimestamp(datetime.fromisoformat(entry["created_at"]).timestamp(), UTC))
+               started_at=datetime.fromtimestamp(datetime.fromisoformat(entry["created_at"]).timestamp(), UTC),
+               project_id=_row_project_id(policy))
     return row
 
 
-def _owner_user(row: Mapping[str, Any]) -> Any:
-    """The row's owner identity; the Desktop Nous-account label is none."""
-    return None if legacy_account_label(row) else row.get("user_id")
+def _owner_user(row: Mapping[str, Any], owner: Optional[OwnerRule] = None) -> Any:
+    """The row's owner identity; a Desktop/client-app Nous-account label is none."""
+    return None if legacy_account_label(row, owner) else row.get("user_id")
 
 
 def _routed(row: Mapping[str, Any]) -> bool:
@@ -289,7 +314,8 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             meta[RECEIPT_PREFIX + sid] = receipt
         return ReservedBinding(binding=_to_binding(receipt), created=True)
 
-    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
+    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str,
+                 require_current_target: bool = False) -> int:
         from ..conversation.transcript_store import advance_conversation_generation
 
         state = self._state()
@@ -299,8 +325,15 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             return 0
         if any(row.get("session_id") in (session_id, target_id) and row["status"] in ("registered", "running", "unknown") for row in authority["workers"].values()):
             return 0
+        if require_current_target and _policy_target(authority["meta"].get(RECEIPT_PREFIX + str(session_id))) != target_id:
+            return 0
         row = self._committed()[1].get(str(target_id))
-        if row is None or row["ended_at"] is not None:
+        if row is None:
+            return 0
+        if row["ended_at"] is not None:
+            if (row["end_reason"] in ("ws_orphan_reap", "startup_orphan_reap")
+                    and reason not in ("ws_orphan_reap", "startup_orphan_reap")):
+                row["end_reason"] = reason  # an explicit close supersedes the reaper; ended_at stays
             return 0
         row.update(ended_at=datetime.now(UTC), end_reason=reason)
         advance_conversation_generation(self._backend, self._backend.scope, str(target_id), reason)
@@ -328,6 +361,21 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def local_session_ids(self) -> list[SessionId]:
         return [SessionId(key[len(RECEIPT_PREFIX):]) for key in self._committed()[0] if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]
 
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
+        meta, sessions = self._committed()[0], self._committed()[1]
+
+        def candidate(sid: str, row: dict) -> bool:  # stored acp, relabelled acp, or an open pre-created_source row holding a receipt
+            return _RECEIPT_PREFIX + sid in meta and (row.get("source") == "acp" or (row.get("source") == "local" and (
+                row.get("created_source") == "acp"
+                or (row.get("created_source") is None and row.get("ended_at") is None))))
+        found = []
+        for sid, row in sessions.items():
+            if candidate(sid, row):
+                target = _acp_target(meta[_RECEIPT_PREFIX + sid])
+                if target is not None:
+                    found.append((SessionId(sid), SessionId(target)))
+        return found
+
     def list_lineages(self) -> list[LocalLineage]:
         found: list[LocalLineage] = []
         for key, raw in self._committed()[0].items():
@@ -352,6 +400,19 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         return SessionId(local_lineage_owner(*self._committed(), str(session_id)))
 
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        meta, sessions = self._committed()
+        owner = delete_lineage_owner(self._backend, self._backend.scope, meta, sessions, str(session_id))
+        try:
+            receipt = decode(meta[RECEIPT_PREFIX + owner]) if RECEIPT_PREFIX + owner in meta else None
+        except (TypeError, ValueError):
+            receipt = None
+        if not isinstance(receipt, dict):
+            return DeleteOwner(owner=SessionId(owner))
+        principal, route = receipt.get("principal_id"), receipt.get("route")
+        return DeleteOwner(owner=SessionId(owner), principal_id=principal if isinstance(principal, str) else None,
+                           route=route if isinstance(route, str) else None)
+
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:
         return [SessionId(sid) for sid in local_conversation_ids(*self._committed(), str(session_id))]
 
@@ -371,6 +432,9 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def history_binding(self, session_id: SessionId) -> Optional[str]:
         saved = self._committed()[0].get(HISTORY_PREFIX + str(session_id))
         return None if saved is None else json.dumps(saved, separators=(",", ":"))
+
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        return {sid: self.history_binding(sid) for sid in session_ids}
 
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:
         meta, sessions = self._committed()
@@ -430,7 +494,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             return True
         if not history_row(row, owner):
             return False
-        if _owner_user(row) and not same_owner(row["user_id"], subject, owner):
+        if _owner_user(row, owner) and not login_owned_by(row, subject, owner):
             raise ProofRejected("session", sid)
         if not may_create:
             raise ProofRejected("session", sid)
@@ -442,7 +506,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         if row is None or _routed(row) or HISTORY_PREFIX + sid in meta:
             return
         own_profile = row.get("profile_name") in (None, "", self._backend.owner_profile or "default")
-        if own_profile and _owner_user(row) and same_owner(row["user_id"], subject, owner):
+        if own_profile and _owner_user(row, owner) and login_owned_by(row, subject, owner):
             return
         if not native_transport:
             raise ProofRejected("session", sid)

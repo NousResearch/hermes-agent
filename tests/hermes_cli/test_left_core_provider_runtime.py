@@ -12,12 +12,15 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import notices as lcm_notices
+from hermes_cli.left_core_migration import rows as lcm_rows
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
-    monkeypatch.setattr(lcm, "_terminal_front_end", False)
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_terminal_front_end", False)
     for name in ("HERMES_INFERENCE_PROVIDER", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -57,7 +60,7 @@ def test_runtime_resolution_installs_once_per_process_and_honours_the_backoff(tm
     for _ in range(3):
         _resolve()
     assert installs == [("github-copilot", True)]
-    monkeypatch.setattr(lcm, "_attempted", set())  # a second process inside the failure backoff
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())  # a second process inside the failure backoff
     _resolve()
     assert len(installs) == 1
 
@@ -80,7 +83,7 @@ def test_a_failed_attempt_is_not_rechecked_on_every_resolution(tmp_path, monkeyp
         calls.append(home)
         return lcm.copilot_in_use(home, **kw)
     from dataclasses import replace
-    monkeypatch.setattr(lcm, "LEFT_CORE", tuple(replace(f, in_use=counted) if f is feature else f
+    monkeypatch.setattr(lcm_rows, "LEFT_CORE", tuple(replace(f, in_use=counted) if f is feature else f
                                                 for f in lcm.LEFT_CORE))
     lcm.recover_for_provider("copilot")
     first = len(calls)
@@ -138,7 +141,7 @@ def test_an_append_racing_a_claim_is_delivered_not_lost(tmp_path, monkeypatch):
     import builtins
     import threading
     home = _copilot_home(tmp_path, monkeypatch)
-    lcm._queue_notice(home, "first")
+    lcm_notices._queue_notice(home, "first")
     opened, go = threading.Event(), threading.Event()
 
     def held_open(*args, **kwargs):  # the writer has its handle and stalls before writing
@@ -146,28 +149,28 @@ def test_an_append_racing_a_claim_is_delivered_not_lost(tmp_path, monkeypatch):
         opened.set()
         go.wait(10)
         return handle
-    monkeypatch.setattr(lcm, "open", held_open, raising=False)
-    writer = threading.Thread(target=lcm._queue_notice, args=(home, "second"))
+    monkeypatch.setattr(lcm_notices, "open", held_open, raising=False)
+    writer = threading.Thread(target=lcm_notices._queue_notice, args=(home, "second"))
     writer.start()
     assert opened.wait(10)
     claimed: list[str] = []
-    claimant = threading.Thread(target=lambda: claimed.extend(lcm._claim_notices(home)))
+    claimant = threading.Thread(target=lambda: claimed.extend(lcm_notices._claim_notices(home)))
     claimant.start()
     claimant.join(0.5)  # a claim that can run now (no lock) finishes here, before the writer writes
     go.set()
     writer.join(10)
     claimant.join(10)
-    assert sorted(claimed + lcm._claim_notices(home)) == ["first", "second"]
+    assert sorted(claimed + lcm_notices._claim_notices(home)) == ["first", "second"]
 
 
 def test_repeated_starts_keep_one_copy_of_the_same_notice(tmp_path, monkeypatch, installs):
     """With allow_lazy_installs off every gateway start reports the same row: the chat agent gets it once."""
     home = _copilot_home(tmp_path, monkeypatch, "model:\n  provider: copilot\nsecurity:\n  allow_lazy_installs: false\n")
     for _ in range(3):
-        monkeypatch.setattr(lcm, "_attempted", set())  # three gateway starts, no agent in between
+        monkeypatch.setattr(lcm_migrate, "_attempted", set())  # three gateway starts, no agent in between
         lcm.recover_at_startup()
-    assert len(lcm._notice_file(home).read_text(encoding="utf-8").splitlines()) == 1
-    monkeypatch.setattr(lcm, "_attempted", set())
+    assert len(lcm_notices._notice_file(home).read_text(encoding="utf-8").splitlines()) == 1
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     said: list[str] = []
     lcm.recover_at_startup(say=said.append)  # a terminal's start: the kept copy, then its own report
     assert len(said) == 1 and "allow_lazy_installs is off" in said[0]
@@ -182,13 +185,13 @@ def test_doctor_in_a_terminal_front_end_leaves_kept_notices_for_the_next_agent(t
     from hermes_cli.doctor_config import _check_config_file
     home = _copilot_home(tmp_path, monkeypatch, "model:\n  provider: nous\nauxiliary:\n  vision:\n"
                                                 "    provider: copilot\n    model: gpt-4.1\n")
-    lcm._queue_notice(home, "kept by the gateway's start")
+    lcm_notices._queue_notice(home, "kept by the gateway's start")
     lcm.serve_notices_on_stderr()
     monkeypatch.setattr(doctor, "HERMES_HOME", home)
     monkeypatch.setattr(doctor, "DOCTOR_CHECKS", ((None, _check_config_file),))
     doctor.run_doctor(SimpleNamespace(fix=False, ack=None, live=False))
     assert "kept by the gateway's start" not in capsys.readouterr().err
-    assert lcm._claim_notices(home) == ["kept by the gateway's start"]
+    assert lcm_notices._claim_notices(home) == ["kept by the gateway's start"]
 
 
 @pytest.fixture
@@ -224,7 +227,7 @@ def test_a_resolution_outcome_reaches_the_first_agent_of_any_process_once(tmp_pa
     """A detached turn: the CLI process resolves the provider (and installs), the agent runs in another
     process. The outcome is kept in the home and the first agent anywhere delivers it, exactly once."""
     _copilot_home(tmp_path, monkeypatch)
-    monkeypatch.setattr(lcm, "_interactive", lambda: False)
+    monkeypatch.setattr(lcm_migrate, "_interactive", lambda: False)
     lcm.recover_for_provider("copilot")  # process 1: no agent here
     assert installs_ok == ["github-copilot"]
     assert capsys.readouterr().err == ""
@@ -239,7 +242,7 @@ def test_a_tty_without_a_declared_front_end_keeps_the_outcome_for_the_chat_agent
     """A foreground `hermes gateway run` has a TTY, but its resolutions serve the chat user: the outcome (and
     its "run `hermes auth add copilot`" instruction) stays kept for the chat agent, not the gateway terminal."""
     _copilot_home(tmp_path, monkeypatch)
-    monkeypatch.setattr(lcm, "_interactive", lambda: True)
+    monkeypatch.setattr(lcm_migrate, "_interactive", lambda: True)
     lcm.recover_for_provider("copilot")
     assert installs_ok == ["github-copilot"]
     assert capsys.readouterr().err == ""
@@ -253,8 +256,8 @@ def test_a_piped_cli_front_end_prints_the_outcome_and_what_another_process_kept(
     before any agent exists (no credentials) leaves none to deliver what the migration kept. The classic
     CLI is a terminal front end: it prints outcomes on stderr, also one its gateway kept, exactly once."""
     home = _copilot_home(tmp_path, monkeypatch)
-    monkeypatch.setattr(lcm, "_interactive", lambda: False)
-    lcm._queue_notice(home, "kept by the gateway's start")
+    monkeypatch.setattr(lcm_migrate, "_interactive", lambda: False)
+    lcm_notices._queue_notice(home, "kept by the gateway's start")
     lcm.serve_notices_on_stderr()
     lcm.recover_for_provider("copilot")
     lcm.recover_for_provider("copilot")
@@ -299,3 +302,40 @@ def test_a_provider_installed_during_resolution_resolves_in_that_same_call(tmp_p
     finally:
         for name in [m for m in sys.modules if m.startswith("_hermes_user_provider")]:
             del sys.modules[name]
+
+
+def test_auto_and_native_url_google_routes_recover_before_resolving(tmp_path, monkeypatch, installs):
+    """Env-key auto-detection (GOOGLE_API_KEY without active_provider) and native-URL custom routes
+    trigger Google left-core recovery during runtime resolution; OpenAI-compat /openai routes do not."""
+    for var in ("GOOGLE_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    auto_home = tmp_path / "auto-env"
+    auto_home.mkdir()
+    (auto_home / ".env").write_text("GOOGLE_API_KEY=AIzaSyTestKey1234567890\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(auto_home))
+    lcm.recover_for_provider("auto")
+    assert installs == [("google", True)]
+
+    installs.clear()
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    native_home = tmp_path / "native-url"
+    native_home.mkdir()
+    (native_home / "config.yaml").write_text(
+        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(native_home))
+    lcm.recover_for_provider("custom")
+    assert installs == [("google", True)]
+
+    installs.clear()
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    compat_home = tmp_path / "compat-url"
+    compat_home.mkdir()
+    (compat_home / "config.yaml").write_text(
+        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta/openai\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(compat_home))
+    lcm.recover_for_provider("custom")
+    assert installs == []

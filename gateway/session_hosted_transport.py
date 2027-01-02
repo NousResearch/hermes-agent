@@ -17,14 +17,16 @@ import time
 
 from gateway.session_contract import SessionActor
 from gateway.session_authorities import owner_scope
-from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
+from gateway.session_hosted_rpc import (
+    HostedRoomAuthorityRPC, RoomWorkspaceBusy, RoomWorkspaceUnavailable, member_session)
 from gateway.owner_identity import same_owner
+from persistence.authority.bindings import hosted_creation_id, hosted_owner_subject
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
 _OPERATIONS = frozenset({'resolve_exact', 'create', 'resume', 'submit', 'history', 'results',
-                         'info', 'interrupt', 'discard', 'approve'})
+                         'info', 'interrupt', 'discard', 'approve', 'withdraw'})
 # One chunk per private-socket exchange. The response is a single JSON line capped at
 # gateway.control_socket._MAX_RESPONSE_BYTES (512 KiB) on both the POSIX socket and the
 # Windows pipe: 360 KiB raw -> 480 KiB base64, leaving 32 KiB for the envelope (owner
@@ -74,7 +76,8 @@ def owner_request(home, verb, params, *, timeout=30):
     if response.get('ok') is not True:
         reason = str(response.get('error', '')).split(': ')[-1]
         if reason not in {'permission_denied', 'profile_mismatch', 'invalid_params', 'unknown_execution',
-                          'stale_generation', 'admission_conflict', 'response_too_large', 'request_too_large'}:
+                          'stale_generation', 'admission_conflict', 'stale_hosted_task', 'response_too_large',
+                          'request_too_large'}:
             reason = 'runtime_draining'
         raise AuthorityRefusal(reason)
     if response.get('protocol') != 1 or response.get('id') != 1:
@@ -83,6 +86,8 @@ def owner_request(home, verb, params, *, timeout=30):
 
 
 def _attest(binding, operation, params):
+    if operation == 'submit':
+        params = {**params, '_supports_room_workspace': True}
     try:
         result = owner_request(binding['source_home'], 'hosted-attest', {
             'selector': binding['selector'], 'operation': operation,
@@ -170,9 +175,8 @@ def _attachment_data(binding, attested, params):
 def _principal(authority, binding):
     # Source-profile namespace prevents equal room owner strings on other owners
     # from aliasing a target's principal. Never widen SessionActor.profile_id.
-    identity = json.dumps([binding['source_home'], binding['owner']], separators=(',', ':'))
-    subject = 'hosted-owner:' + hashlib.sha256(identity.encode()).hexdigest()
-    return SessionActor(subject, authority.profile_id, _CAPS, 'hosted-owner-transport')
+    return SessionActor(hosted_owner_subject(binding['source_home'], binding['owner']),
+                        authority.profile_id, _CAPS, 'hosted-owner-transport')
 
 
 def install_hosted_transport(server, authority, loop, *, attest):
@@ -215,7 +219,12 @@ def install_hosted_transport(server, authority, loop, *, attest):
 
     def target(envelope, peer):
         selected, params = select(envelope)
+        service = getattr(selected, 'hosted_room_service', None)
         with owner_scope(selected):
+            # Before what a rename left behind is moved, a new session would replace the one the member has:
+            # the caller's turn waits for the service, or for this retry.
+            if params.get('operation') == 'create' and (service is None or service.settle_seats()):
+                return {'not_admitted': 'runtime_draining'}
             return produce(selected, params)
 
     def produce(authority, envelope):
@@ -238,8 +247,10 @@ def install_hosted_transport(server, authority, loop, *, attest):
         # chunk, is re-attested at the SOURCE owner above before anything runs here, so
         # the RPC's own authorize hook has nothing left to decide. A new operation must
         # be added to _OPERATIONS (and therefore attested) before it can reach _call.
+        # The folder comes only from this host's room owner, never the producer
+        # envelope. Cross-machine peers do not use this private socket.
         rpc = HostedRoomAuthorityRPC(authority, loop, **selector, principal=principal,
-                                    authorize=lambda *args: True)
+                                    authorize=lambda *args: True, workspace_for_task=lambda _: attested.get('workspace'))
         authority_persistence(authority).hosted_rooms.bind_transport(
             epoch=authority.epoch, session_id=rpc.ref.session_id, binding=json.dumps(binding, sort_keys=True))
         if operation == 'submit':
@@ -250,7 +261,15 @@ def install_hosted_transport(server, authority, loop, *, attest):
             params['attachments'] = attested['attachments'] or None
             params['task'] = HostedTaskIdentity(**params['task'])
             params['on_terminal'] = lambda value: None
-        result = rpc._call(operation, **params)
+        try:
+            result = rpc._call(operation, **params)
+        except RoomWorkspaceUnavailable:
+            # Carry proof of non-admission across the private socket. A missing reply remains ambiguous.
+            return {'refused_before_submit': 'workspace_unavailable'}
+        except RoomWorkspaceBusy:
+            return {'not_admitted': 'session_busy'}
+        if operation in {'create', 'resume', 'resolve_exact'} and result is not None:
+            return {**result, 'supports_room_workspace': True}
         return result
 
     server.private_handlers.update({'hosted-attest': source, 'hosted-producer': target})
@@ -274,8 +293,10 @@ def _check_remote_hosted_admission(authority, ref, row):
     try:
         binding = json.loads(stored)
         identity, generation = json.loads(row['request_id'][7:])
+        principal, _session = member_session(
+            authority, _principal(authority, binding), hosted_creation_id(**binding['selector']))
         if (not row['request_id'].startswith('hosted:')
-                or not same_owner(row['principal_id'], _principal(authority, binding).subject)
+                or not same_owner(row['principal_id'], principal.subject)
                 or ref.profile_id != authority.profile_id
                 or binding.get('target_home') != authority.profile_id):
             raise ValueError('binding mismatch')
@@ -289,6 +310,10 @@ def _check_remote_hosted_admission(authority, ref, row):
         if row['payload'] != attested_submission_payload(
                 attested['prompt'], attested['attachments'], attested.get('attachment_digests')):
             raise ValueError('input changed')
+    except AuthorityRefusal:
+        # A source that no longer holds the attempt answers stale_hosted_task; the target needs that
+        # verdict to settle the row, so it is not folded into a hard denial here.
+        raise
     except (ValueError, KeyError, TypeError) as exc:
         raise AuthorityRefusal('permission_denied') from exc
     if attested.get('retired') is True:  # the source says this unchanged attempt is over
@@ -304,9 +329,11 @@ class HostedRoomOwnerRPC(HostedRoomAuthorityRPC):
     """Driver-compatible producer; carries data, never a caller principal."""
     served_elsewhere = True  # another profile's daemon, which can go away without this process
 
-    def __init__(self, *, home, source_home, room_id, member_id, profile):
+    def __init__(self, *, home, source_home, room_id, member_id, profile, workspace_for_task=None):
         self.home = Path(home)
         self.member_id = member_id
+        self.workspace_for_task = workspace_for_task
+        self._supports_room_workspace = False
         self.binding = {'source_home': str(Path(source_home)),
                         'selector': dict(room_id=room_id, member_id=member_id, profile=profile)}
         self.callbacks = {}
@@ -316,14 +343,27 @@ class HostedRoomOwnerRPC(HostedRoomAuthorityRPC):
     def _call(self, operation, **params):
         callback = params.pop('on_terminal', None)
         if operation == 'submit':
+            # The driver resolves the member before every attempt. An older
+            # producer cannot apply the folder or report a pre-submit refusal.
+            if (not self._supports_room_workspace and self.workspace_for_task is not None
+                    and self.workspace_for_task(params['task']) is not None):
+                raise RoomWorkspaceUnavailable('runtime_coordination_required')
             # The private control request is 64 KiB, smaller than a legal room prompt.
             params['prompt_sha256'] = hashlib.sha256(params.pop('prompt').encode('utf-8')).hexdigest()
         if isinstance(params.get('task'), HostedTaskIdentity):
             params['task'] = asdict(params['task'])
         result = owner_request(self.home, 'hosted-producer', {
             **self.binding, 'operation': operation, 'params': params})
+        if operation == 'submit' and result == {'refused_before_submit': 'workspace_unavailable'}:
+            raise RoomWorkspaceUnavailable()
+        if operation == 'submit' and result == {'not_admitted': 'session_busy'}:
+            raise RoomWorkspaceBusy()
+        if result == {'not_admitted': 'runtime_draining'}:
+            from tui_gateway.hosted_room_driver import MemberMovingError
+            raise MemberMovingError(self.home.name)
         if operation in {'create', 'resume', 'resolve_exact'} and result is not None:
             from gateway.session_contract import SessionRef
+            self._supports_room_workspace = result.pop('supports_room_workspace', False) is True
             self.ref = SessionRef(str(self.home), result['session_id'])
         if operation == 'submit' and callback is not None:
             with self._lock:

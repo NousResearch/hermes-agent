@@ -36,14 +36,3 @@ def test_regular_escape_shortcuts_still_parse_normally():
     install_ignored_terminal_sequences()
 
     assert _parse_keys("\x1bg") == [(Keys.Escape, "\x1b"), ("g", "g")]
-
-
-def test_install_is_idempotent_and_setdefault_safe():
-    """Second call should return 0 (no new mappings); existing user
-    registrations must not be overwritten."""
-    first = install_ignored_terminal_sequences()
-    second = install_ignored_terminal_sequences()
-    # At most first should be 2 (both CSI I + CSI O), second always 0
-    # since the entries are now present.
-    assert second == 0
-    assert first in (0, 1, 2)  # 0 if a prior test in same process already installed

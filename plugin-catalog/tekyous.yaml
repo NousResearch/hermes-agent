@@ -1,0 +1,18 @@
+name: tekyous
+title: Tekyous
+repo: https://github.com/tekyous/agent-skills
+sha: f950da1561d2c94617b7e784edb13aed81b0e5a0
+version: "1.3.7"
+description: "Tech stack recommendations, tool comparisons and tech stack diagrams through Tekyous's free MCP server (Streamable HTTP at https://mcp.tekyous.dev/mcp, no sign-in, no keys in config): search a curated catalogue of developer tools and stacks, get a stack picked for a project type and experience level, compare two or three tools with scores and pricing, and draw a project's stack as a diagram with every tool's logo, returned as a PNG for the README and a link that opens it editable in the Tekyous builder. Bundles two skills: tech-stack-recommendation and tech-stack-diagram. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector published by Tekyous: every tool call goes to mcp.tekyous.dev, and the bundled skills answer stack questions from Tekyous's own catalogue; a diagram's tool names and labels are rendered on Tekyous's servers (img.tekyous.dev), where anyone with its image or builder link can see it. The tech-stack-diagram skill asks before its first call unless you named Tekyous, can download the PNG into the repo and add it to the README, can call the same server with curl when no MCP connection is available, and can use its bundled offline encoder (no network). The server is marked untrusted, and its tool set is served at runtime and not covered by the pinned sha."
+maintainer: Tekyous
+tier: community
+category: tools
+docs_url: https://tekyous.dev/agents
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -80,6 +80,73 @@ def test_update_fence_hands_out_only_the_draining_owners_restart_wait(tmp_path):
     asyncio.run(probe())
 
 
+@pytest.mark.platforms("linux")
+def test_update_fence_lets_clients_reach_a_gateway_the_update_is_still_waiting_for(tmp_path, monkeypatch):
+    """Restart-when-idle keeps the owner ``ready`` for the whole wait (#159338): the live update's pause
+    record, not the state, says it is waited for. Every other ready owner stays ``update_paused``."""
+    import os
+    import time
+    from tests.hermes_cli.test_gateway_runtime import control_peer
+    from hermes_cli import update_pause_record as pause_record
+    from hermes_cli.gateway_runtime import GatewayDiscovery, ensure_gateway_runtime
+    from hermes_cli.update_lock import MARKER_NAME, process_create_time
+
+    home = tmp_path / "profile"
+    identity = str(home.resolve())
+    payload = {"protocol": 1, "runtime_protocol": 1, "instance_id": "owner", "authority_epoch": 1,
+               "hermes_home": identity, "state": "ready", "api_origin": "http://127.0.0.1:41817",
+               "supervisor": "none", "served_profiles": [{"profile_id": identity, "home": identity}],
+               "capabilities": ["session-authority-v1"]}
+    monkeypatch.setattr(pause_record, "record_path", lambda: tmp_path / "paused.json")
+
+    def token(entry_home=home, seconds=60.0):
+        return {"pause_id": "p", "resume_needed": True, "stop_sent": [str(os.getpid())],
+                "identities": {str(os.getpid()): pause_record.identity()["ct"]},
+                "unmapped": [{"pid": os.getpid(), "home": str(home)}],
+                "waiting": {"until": time.monotonic() + seconds,
+                            "gateways": [{**pause_record.identity(), "home": str(entry_home)}]}}
+
+    def ensure():
+        result = ensure_gateway_runtime(home, timeout=5)
+        return result.state, result.reason_code, None if result.endpoint is None else result.endpoint.instance_id
+
+    async def verdict(body=None, owner=None):
+        (tmp_path / "paused.json").unlink(missing_ok=True)
+        if body is not None:
+            pause_record.write(body, owner=owner)
+        return await asyncio.to_thread(ensure)
+
+    async def probe():
+        refused = ("draining", "update_paused", None)
+        async with control_peer(home, payload):
+            (home / MARKER_NAME).write_text(
+                f"{os.getpid()}\n{int(time.time())}\nct:{process_create_time():.3f}\n", encoding="utf-8")
+            assert await verdict(token()) == ("draining", "restart_wait", "owner")
+            assert await verdict() == refused
+            unasked = token()
+            del unasked["waiting"]  # asked to stop but not waited for: Windows, --force, or the wait ended
+            assert await verdict(unasked) == refused
+            inherited = pause_record.merge_into({"pause_id": "q", "resume_needed": True}, token())
+            assert await verdict(inherited) == refused  # a killed update's wait, not this one's
+            assert await verdict(token(seconds=-1)) == refused
+            assert await verdict(token(entry_home=tmp_path / "other")) == refused
+            assert await verdict(token(), owner={"pid": 0, "ct": None}) == refused  # a dead update's leftover
+            replaced = token()
+            replaced["waiting"]["gateways"][0]["ct"] = "ct:1.000"
+            assert await verdict(replaced) == refused  # another incarnation answers on this home now
+            with monkeypatch.context() as m:  # a plugin runs this profile; the local owner is stale
+                elsewhere = GatewayDiscovery("inaccessible", reason_code="profile_runs_elsewhere")
+                m.setattr("hermes_cli.gateway_runtime.run_elsewhere_verdict", lambda _home: elsewhere)
+                assert await verdict(token()) == refused
+            (tmp_path / "paused.json").write_text("{", encoding="utf-8")
+            assert await asyncio.to_thread(ensure) == refused
+            await verdict(token())
+            payload["state"] = "draining"  # stop() began
+            assert await asyncio.to_thread(ensure) == refused
+
+    asyncio.run(probe())
+
+
 @pytest.mark.asyncio
 async def test_restart_wait_commits_new_input_queued_and_never_claims_it(tmp_path, monkeypatch):
     from gateway.config import Platform
@@ -435,3 +502,84 @@ async def test_restart_wait_admits_a_browser_ticket_only_where_its_gate_redeems_
     await GatewayRuntimeAPI(web.app, runner, web.app)(scope, receive, send)
     assert [(message["type"], message.get("code")) for message in sent] == [("websocket.close", 1013)], sent
     assert reached == []
+
+
+@pytest.mark.asyncio
+async def test_restart_wait_admits_gateway_only_ticket_batches_without_query_selector(tmp_path, monkeypatch):
+    """During a restart's after-turn wait, body-only gateway batches are admitted (and still
+    authenticated), while any batch naming another socket, oversized batches, and oversized bodies
+    keep the drain's 503 without reading an unbounded request body."""
+    import httpx
+
+    from gateway.run_api import GatewayRuntimeAPI
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKETS
+    from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
+
+    web = serve_webapp(tmp_path, monkeypatch).server
+    runner = SimpleNamespace(_draining=True, _running=True, session_authority=None,
+                             session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"})
+    api = GatewayRuntimeAPI(web.app, runner, web.app)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://localhost") as client:
+        # Both documented body-only gateway batch forms pass the drain gate without a query selector.
+        by_list = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                    json={"sockets": ["gateway", "gateway"]})
+        assert by_list.status_code == 200, by_list.text
+        assert [t["socket"] for t in by_list.json()["tickets"]] == ["gateway", "gateway"]
+
+        by_count = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                     json={"socket": "gateway", "count": 3})
+        assert by_count.status_code == 200, by_count.text
+        assert [t["socket"] for t in by_count.json()["tickets"]] == ["gateway"] * 3
+
+        by_query_default = await client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                             headers=_SESSION, json={"count": 2})
+        assert by_query_default.status_code == 200, by_query_default.text
+        assert [t["socket"] for t in by_query_default.json()["tickets"]] == ["gateway"] * 2
+
+        empty_object = await client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                         headers=_SESSION, json={})
+        assert empty_object.status_code == 200 and "ticket" in empty_object.json(), empty_object.text
+
+        # Admission only passes the drain refusal; the auth gate still rejects unauthenticated callers.
+        unauth = await client.post("/api/webapp/socket-ticket", json={"sockets": ["gateway"]})
+        assert unauth.status_code == 401, unauth.text
+
+        # Any non-gateway socket in a batch keeps 503, even if the query says socket=gateway.
+        for params, body in [
+            ({}, {"sockets": ["gateway", "host-terminal"]}),
+            ({"socket": "gateway"}, {"sockets": ["gateway", "host-terminal"]}),
+            ({}, {"socket": "host-terminal", "count": 1}),
+            ({"socket": "gateway"}, {"socket": "host-terminal", "count": 1}),
+            ({}, {"sockets": []}),
+            ({}, {"socket": "gateway", "count": MAX_BATCH_TICKETS + 1}),
+            ({}, {"sockets": ["gateway"] * (MAX_BATCH_TICKETS + 1)}),
+            ({}, {"socket": "gateway", "count": True}),
+        ]:
+            refused = await client.post("/api/webapp/socket-ticket", params=params, headers=_SESSION, json=body)
+            assert refused.status_code == 503, (params, body, refused.status_code, refused.text)
+
+        # Once stop() withdraws restart_wait, gateway batches are refused too.
+        del runner.session_runtime_descriptor["drain_reason"]
+        stopped = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                    json={"sockets": ["gateway"]})
+        assert stopped.status_code == 503, stopped.text
+
+    # Bounded body read: an unbounded chunked stream during restart_wait is refused without draining it.
+    runner.session_runtime_descriptor["drain_reason"] = "restart_wait"
+    chunks_read = 0
+    sent = []
+
+    async def huge_receive():
+        nonlocal chunks_read
+        chunks_read += 1
+        return {"type": "http.request", "body": b"x" * 4096, "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/webapp/socket-ticket",
+             "query_string": b"", "headers": [], "client": ("127.0.0.1", 1234)}
+    await api(scope, huge_receive, send)
+    assert sent[0]["status"] == 503, sent
+    assert chunks_read <= 4, chunks_read

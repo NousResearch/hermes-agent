@@ -24,7 +24,7 @@ def nous_profile():
     """Resolve the registered Nous profile through the real discovery path."""
     # ``model_tools`` triggers plugin discovery on import, which is what
     # registers the Nous profile in the global provider registry.
-    import model_tools
+    import tools.schemas
     import providers
 
     profile = providers.get_provider_profile("nous")

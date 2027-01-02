@@ -1,0 +1,18 @@
+name: ori-notebook
+title: Ori Notebook
+repo: https://github.com/orinotebook/ori-plugins
+sha: 76b46baa54a9c39c0de5513df8f402d93eff6eba
+subdir: plugins/ori-notebook
+version: "1.205.0"
+description: "Ori Notebook's skill: save, find and read pages in Ori Notebook, the local-first Markdown notebook. Agent Plugins v1 package (plugin.json + skills/), instructions only: no code, MCP servers, hooks or background processes. Disclosure — The skill uses the Ori app’s command to read and write notebooks locally or through Ori Sync after you approve linking. When starting project work, ori resume shows the agent other agents’ last session details, project instructions and memories, including home-folder instructions in linked projects. When continuing a task it may read the transcript. What the agent reads goes to your AI provider. In linked folders Ori copies instructions, memories, Markdown docs and commit activity into the notebook, synced if you use Ori Sync. On request the agent can schedule routines and copy skills to other agents."
+maintainer: Ori Notebook
+tier: community
+category: tools
+docs_url: https://github.com/orinotebook/ori-plugins
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

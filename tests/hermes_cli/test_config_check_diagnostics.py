@@ -4,7 +4,7 @@ from pathlib import Path
 
 import hermes_cli.config as config_mod
 import hermes_cli.plugins as plugins_mod
-from hermes_cli.config import DEFAULT_CONFIG, _cmd_config_check, _warn_invalid_platform_toolsets
+from hermes_cli.config import DEFAULT_CONFIG, _cmd_config_check, _warn_invalid_platform_toolsets, read_raw_config
 
 
 def _write_home(home: Path, body: str, env: str = "") -> Path:
@@ -24,6 +24,7 @@ def _check(home: Path, monkeypatch, capsys) -> str:
 def test_config_check_and_migrate_agree_on_stale_platform_toolsets(tmp_path, monkeypatch, capsys):
     # Only a plugin MCP server named 'portable' exists; keep host-installed plugins out of the verdict.
     monkeypatch.setattr(plugins_mod, "get_plugin_toolset_keys_nowait", set)
+    monkeypatch.setattr(plugins_mod, "get_plugin_toolset_view_nowait", lambda: (set(), {}))
     monkeypatch.setattr(plugins_mod, "get_portable_mcp_server_names_nowait", lambda: {"portable"})
     stale = _write_home(
         tmp_path / "stale",
@@ -47,7 +48,7 @@ def test_config_check_and_migrate_agree_on_stale_platform_toolsets(tmp_path, mon
             assert (f"unknown toolset '{name}'" in output) is (name in expected), (home.name, name)
 
         results = {"warnings": []}
-        _warn_invalid_platform_toolsets(results, quiet=True)
+        _warn_invalid_platform_toolsets(read_raw_config(), results, quiet=True)
         assert {w for w in results["warnings"] if "unknown toolset" in w} == {
             line.strip().removeprefix("⚠ ") for line in output.splitlines() if "unknown toolset" in line
         }

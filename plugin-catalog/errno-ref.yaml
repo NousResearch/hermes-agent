@@ -1,0 +1,18 @@
+name: errno-ref
+repo: https://github.com/olric3015/hermes-plugins
+sha: a31db4dd1ec2baec17efed038f005f439c014f06
+subdir: errno-ref
+description: "@errno: context references that explain a system error for the model: @errno:ECONNREFUSED attaches the error's text, its number on Linux (111), macOS (61) and in Python on Windows (10061), the Python exception it becomes (ConnectionRefusedError), the Node.js code and errno on each system and its usual causes; a bare number (@errno:35) says what each system calls it, since the Linux and BSD numberings part ways above 34; Windows system errors (@errno:WinError:32, the sharing violation), Node.js's own Windows numbers (-4058 is ENOENT), host name lookup errors (socket.gaierror, Node's ENOTFOUND) and Python exception names are read too, and a pasted error line is reduced to the error values in it; the TUI and Desktop composer preview a value as you type it. Disclosure — reads only the text of the reference itself, using Python's re; it never looks at a process, a file, a log or the network; no network, no files read or written, no subprocess, no credentials read; the plugin keeps no copy of what you write, but the @errno: reference and the explanation become part of the message sent to your model provider and saved in the session history; register() only adds the @errno: reference provider."
+maintainer: olric3015
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/olric3015/hermes-plugins/tree/main/errno-ref
+version: "1.0.0"
+image: https://raw.githubusercontent.com/olric3015/hermes-plugins/a31db4dd1ec2baec17efed038f005f439c014f06/docs/errno-ref-card.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

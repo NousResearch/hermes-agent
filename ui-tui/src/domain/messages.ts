@@ -3,6 +3,7 @@ import type { SessionInfo } from '@hermes/shared/gateway-types'
 import { storedClarifyRows } from '../app/clarifyTranscript.js'
 import { LONG_MSG } from '../config/limits.js'
 import { t } from '../i18n/runtime.js'
+import { labelMediaNotes } from '../lib/imageNotes.js'
 import { buildToolTrailLine } from '../lib/text.js'
 import type { Msg } from '../types.js'
 
@@ -20,6 +21,56 @@ export const userDisplay = (text: string) => {
   return t('libText.messages.longMessage', prefix || t('libText.messages.messageFallback'))
 }
 
+type TimelineEventText = (row: TranscriptRow, text: string) => string
+
+const backgroundFinished: TimelineEventText = ({ display_kind, display_metadata: meta }) => {
+  const count = meta && typeof meta.task_count === 'number' ? meta.task_count : undefined
+
+  const label =
+    display_kind === 'process_complete'
+      ? t('libText.messages.backgroundProcessFinished')
+      : count === undefined
+        ? t('libText.messages.backgroundAgentWorkFinished')
+        : t(
+            count === 1
+              ? 'libText.messages.backgroundAgentsFinishedOne'
+              : 'libText.messages.backgroundAgentsFinishedOther',
+            count
+          )
+
+  return typeof meta?.display_text === 'string' ? meta.display_text : label
+}
+
+/** The system line each display-only row kind renders as. */
+const TIMELINE_EVENTS: Record<string, TimelineEventText> = {
+  async_delegation_complete: backgroundFinished,
+  auto_continue: () => t('libText.messages.resumedInterruptedTurn'),
+  model_switch: () => t('libText.messages.modelChanged'),
+  personality_switch: () => t('libText.messages.personalityChanged'),
+  // A plugin's card (ctx.post_card): people read its own text, not the model's factual line.
+  plugin_card: ({ display_metadata: meta }, text) =>
+    typeof meta?.display_text === 'string' && meta.display_text.trim() ? meta.display_text : text,
+  process_complete: backgroundFinished
+}
+
+/** The rows Hermes wrote rather than the user: a timeline event's dim ◈ marker, or a delivered background
+ * result (a cron report, a hook or Kanban wake) as its title and text. Null for a message. */
+const noticeRows = (row: TranscriptRow, text: string): Msg[] | null => {
+  const { display_kind, display_metadata: meta } = row
+
+  if (display_kind && Object.hasOwn(TIMELINE_EVENTS, display_kind)) {
+    return [{ kind: 'event', role: 'system', text: TIMELINE_EVENTS[display_kind]!(row, text) }]
+  }
+
+  if (display_kind !== 'internal_notification' || meta?.presentation !== 'notice') {
+    return null
+  }
+
+  const title = typeof meta.display_text === 'string' ? meta.display_text.trim() : ''
+
+  return [...(title ? [{ kind: 'event', role: 'system', text: title } as Msg] : []), { role: 'system', text }]
+}
+
 /** A resumed user row's durable message row (backtrack browsing finds its prompt by it). */
 const storedRowId = (role: string, rowId: unknown): Pick<Msg, 'rowId'> =>
   role === 'user' && Number.isSafeInteger(rowId) && (rowId as number) > 0 ? { rowId: rowId as number } : {}
@@ -34,10 +85,20 @@ const pushToolRow = (out: Msg[], pending: string[], { content, context, name }: 
   }
 
   out.push({ kind: 'trail', role: 'system', text: '', tools: [...pending, clarify.trail] })
-  out.push({ role: clarify.abandoned ? 'system' : 'user', text: clarify.text })
+  out.push(
+    clarify.abandoned
+      ? { role: 'system', text: clarify.text }
+      : { role: 'user', text: clarify.text, userSource: 'clarify' }
+  )
 
   return []
 }
+
+// A stored user turn shows its audio/video hints as [audio: name] / [video: name] labels.
+const storedRowText = (role: string, text: string) => (role === 'user' ? labelMediaNotes(text) : text)
+
+// A resumed failed-turn boundary row is failure copy, not an answer: /copy skips it.
+const noAnswerMark = (displayKind: unknown): Partial<Msg> => (displayKind === 'failed_turn' ? { noAnswer: true } : {})
 
 export const toTranscriptMessages = (rows: unknown): Msg[] => {
   if (!Array.isArray(rows)) {
@@ -67,64 +128,31 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       continue
     }
 
-    // Display-only timeline events: render as dim ◈ markers instead of
-    // opaque user messages. Hidden compaction handoffs are skipped entirely.
+    // Hidden compaction handoffs are skipped entirely.
     if (display_kind === 'hidden') {
       continue
     }
 
-    if (display_kind === 'model_switch') {
-      out.push({ kind: 'event', role: 'system', text: t('libText.messages.modelChanged') })
-      pending = []
+    const notice = noticeRows(row as TranscriptRow, text)
 
-      continue
-    }
-
-    if (display_kind === 'auto_continue') {
-      out.push({ kind: 'event', role: 'system', text: t('libText.messages.resumedInterruptedTurn') })
-      pending = []
-
-      continue
-    }
-
-    if (display_kind === 'personality_switch') {
-      out.push({ kind: 'event', role: 'system', text: t('libText.messages.personalityChanged') })
-      pending = []
-
-      continue
-    }
-
-    if (display_kind === 'async_delegation_complete' || display_kind === 'process_complete') {
-      const meta = (row as TranscriptRow).display_metadata
-      const count = meta && typeof meta.task_count === 'number' ? meta.task_count : undefined
-
-      const label =
-        display_kind === 'process_complete'
-          ? t('libText.messages.backgroundProcessFinished')
-          : count === undefined
-            ? t('libText.messages.backgroundAgentWorkFinished')
-            : t(
-                count === 1
-                  ? 'libText.messages.backgroundAgentsFinishedOne'
-                  : 'libText.messages.backgroundAgentsFinishedOther',
-                count
-              )
-
-      out.push({
-        kind: 'event',
-        role: 'system',
-        text: typeof meta?.display_text === 'string' ? meta.display_text : label
-      })
+    if (notice) {
+      out.push(...notice)
       pending = []
 
       continue
     }
 
     if (role === 'assistant') {
-      out.push({ role, text, ...(createdAt !== undefined && { createdAt }), ...(pending.length && { tools: pending }) })
+      out.push({
+        role,
+        text,
+        ...(createdAt !== undefined && { createdAt }),
+        ...(pending.length && { tools: pending }),
+        ...noAnswerMark(display_kind)
+      })
       pending = []
     } else if (role === 'user' || role === 'system') {
-      out.push({ role, text, ...(createdAt !== undefined && { createdAt }), ...storedRowId(role, row_id) })
+      out.push({ role, text: storedRowText(role, text), ...(createdAt !== undefined && { createdAt }), ...storedRowId(role, row_id) })
       pending = []
     }
   }

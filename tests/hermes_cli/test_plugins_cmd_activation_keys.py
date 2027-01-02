@@ -7,11 +7,15 @@ the command just wrote.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from hermes_cli import plugins_cmd
+from hermes_cli import managed_scope, plugins_cmd
 from hermes_cli.config import load_config, save_config
+from hermes_cli.plugins_cmd_toggle import _persist_plugin_selection
 from hermes_cli.plugins_discovery import collect_directory_manifests, gate_manifest
+from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
 
 
 def _write_plugin(root, rel, name, extra=""):
@@ -100,7 +104,7 @@ def test_dashboard_enable_on_a_fresh_config_keeps_the_core_tools(home):
     """Desktop/TUI/dashboard enable with no saved ``platform_toolsets`` must not write one: the old
     seed ``platform_toolsets.cli: [<plugin_ts>]`` replaced the ``hermes-cli`` composite, so the model
     lost every built-in tool (27 -> 2, no ``terminal``). The plugin toolset is on by default anyway."""
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
     from tools.registry import registry
 
     _write_tool_plugin(home / "plugins", "zzseed")
@@ -259,3 +263,79 @@ def test_status_enables_a_user_model_provider_only_where_provider_discovery_impo
     status = {key: plugins_cmd._plugin_status(row[0], set(), set(), key=key, source=row[3], dir_path=row[4])
               == "enabled" for key, row in rows.items()}
     assert status == {**imported, "model-providers/substand": False}
+
+
+@pytest.fixture
+def pinned(home, tmp_path, monkeypatch):
+    """``pinned(plugins)`` makes *plugins* the administrator's ``plugins`` section."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+
+    def pin(plugins):
+        (managed / "config.yaml").write_text(json.dumps({"plugins": plugins}), encoding="utf-8")
+        managed_scope.invalidate_managed_cache()
+
+    yield pin
+    managed_scope.invalidate_managed_cache()
+
+
+@pytest.mark.parametrize("pin, verb, key, named", [
+    ({"enabled": ["zzlisted"]}, "enable", "zzprobe", "enabled"),
+    ({"enabled": ["zzlisted"], "disabled": []}, "enable", "zzprobe", "enabled"),
+    ({"disabled": ["zzprobe"]}, "enable", "zzprobe", "disabled"),
+    ({"enabled": ["zzprobe"], "disabled": ["zzprobe"]}, "enable", "zzprobe", "disabled"),
+    ({"enabled": ["zzlisted"], "disabled": []}, "disable", "zzlisted", "disabled"),
+])
+def test_a_switch_the_administrator_pinned_is_refused(home, pinned, capsys, pin, verb, key, named):
+    """The refusal names the list that decides, also while the plugin runs a profile elsewhere: ``--force``,
+    which that refusal suggests, would not help."""
+    for name in ("zzprobe", "zzlisted"):
+        _write_plugin(home / "plugins", name, name)
+    pinned(pin)
+    mark_profile_run_elsewhere("work", key, root=home)
+    refusal = f"Cannot change 'plugins.{named}': it is managed by your administrator"
+    before = (home / "config.yaml").read_bytes()
+
+    with pytest.raises(SystemExit) as exc:
+        getattr(plugins_cmd, f"cmd_{verb}")(key)
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert refusal in " ".join((captured.out + captured.err).split())
+    result = plugins_cmd.dashboard_set_agent_plugin_enabled(key, enabled=verb == "enable")
+    assert result["ok"] is False and refusal in result["error"]
+    on = {0} if verb == "enable" else set()
+    with pytest.raises(plugins_cmd.PluginOperationError, match=refusal):
+        _persist_plugin_selection([key], on, plugins_cmd._get_disabled_set(), {0} - on)
+    assert (home / "config.yaml").read_bytes() == before
+
+
+def test_a_pinned_enabled_list_leaves_the_switches_that_still_work(home, pinned):
+    _write_plugin(home / "plugins", "zzlisted", "zzlisted")
+    pinned({"enabled": ["zzlisted"]})
+    # The disabled list is the user's own and wins at load; a bundled platform needs no enabled entry.
+    for key in ("zzlisted", "platforms/signal"):
+        assert plugins_cmd.dashboard_set_agent_plugin_enabled(key, enabled=False)["ok"] is True
+        assert key in _lists()[1]
+        assert plugins_cmd._activate_key(key, enable=True) is True
+        assert key not in _lists()[1]
+
+
+def test_the_picker_judges_every_row_by_the_pinned_list_itself(home, pinned):
+    # Enabling aa/zzflat drops its bare leaf from the list being saved, not from the administrator's.
+    _write_plugin(home / "plugins", "aa/zzflat", "zznested")
+    _write_plugin(home / "plugins", "zzflat", "zzflat")
+    pinned({"disabled": ["zzflat"]})
+    with pytest.raises(plugins_cmd.PluginOperationError, match="'zzflat' stays off"):
+        _persist_plugin_selection(["aa/zzflat", "zzflat"], {0, 1}, plugins_cmd._get_disabled_set(), set())
+
+
+def test_a_pinned_entry_for_a_project_sibling_does_not_name_the_nested_plugin(home, pinned, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    for rel in ("zzflat", "aa/zznested"):
+        _write_plugin(project / ".hermes" / "plugins", rel, "zzflat")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    pinned({"enabled": ["zzflat"]})
+    with pytest.raises(SystemExit):
+        plugins_cmd.cmd_enable("aa/zznested")

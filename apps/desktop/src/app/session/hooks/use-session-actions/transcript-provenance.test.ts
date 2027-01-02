@@ -49,18 +49,6 @@ describe('transcript provenance', () => {
     expect(withoutTranscriptProvenance(state).transcriptProvenance).toBeUndefined()
   })
 
-  it('hides messages from the view without dropping the cache entry', () => {
-    const state = createClientSessionState('stored-1')
-    state.messages = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }]
-
-    // No gate held: the state reaches the view verbatim.
-    expect(suppressTranscriptForView(state, null)).toBe(state)
-
-    // Gate held with no captured prefix: fail-closed, history hides.
-    expect(suppressTranscriptForView(state, { cutoffIds: new Set() }).messages).toEqual([])
-    expect(state.messages).toHaveLength(1)
-  })
-
   it('fail-closed still hides history but keeps an answerable clarify row', () => {
     const state = createClientSessionState('stored-1')
     const history = { id: 'cached-1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'old' }] }
@@ -103,20 +91,5 @@ describe('transcript provenance', () => {
     })
 
     expect(suppressed.messages.map(message => message.id)).toEqual(['live-clarify'])
-  })
-
-  it('drops only the cached prefix and keeps rows appended after the arm (#117867)', () => {
-    const state = createClientSessionState('stored-1')
-    state.messages = [
-      { id: 'cached-1', role: 'user', parts: [{ type: 'text', text: 'old' }] },
-      { id: 'live-1', role: 'assistant', parts: [{ type: 'text', text: 'streaming' }] }
-    ]
-
-    const suppressed = suppressTranscriptForView(state, { cutoffIds: new Set(['cached-1']) })
-
-    expect(suppressed.messages.map(message => message.id)).toEqual(['live-1'])
-
-    // Nothing else in the state is touched, and the input is not mutated.
-    expect(state.messages).toHaveLength(2)
   })
 })

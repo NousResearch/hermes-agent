@@ -1,8 +1,8 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $dataUrlReadMaxMb,
-  clampDataUrlReadMaxMb,
   DATA_URL_READ_DEFAULT_MAX_MB,
   refreshDataUrlReadMaxMb,
   setDataUrlReadMaxMb
@@ -28,16 +28,6 @@ beforeEach(() => {
 
 afterEach(() => {
   desktopWindow.hermesDesktop = initialHermesDesktop
-})
-
-describe('clampDataUrlReadMaxMb', () => {
-  it('defaults invalid input and clamps only the safety range', () => {
-    expect(clampDataUrlReadMaxMb(undefined)).toBe(16)
-    expect(clampDataUrlReadMaxMb(0)).toBe(1)
-    expect(clampDataUrlReadMaxMb(100)).toBe(100)
-    expect(clampDataUrlReadMaxMb(99999)).toBe(4096)
-    expect(clampDataUrlReadMaxMb(32.4)).toBe(32)
-  })
 })
 
 describe('data-url-read-max store', () => {

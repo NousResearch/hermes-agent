@@ -46,7 +46,7 @@ const mcp = (over: Partial<McpServerStatus> & Pick<McpServerStatus, 'name'>): Mc
 })
 
 const baseInfo = (mcp_servers: McpServerStatus[]): SessionInfo => ({
-  mcp_servers,
+  mcp_servers: mcp_servers.map(s => ({ ...s })),
   model: 'test-model',
   skills: { core: ['a', 'b'] },
   tools: { file: ['read_file', 'write_file'] }
@@ -57,9 +57,9 @@ async function renderFooter(info: SessionInfo): Promise<string> {
 
   const instance = renderSync(React.createElement(SessionPanel, { info, sid: 'test', t: DEFAULT_THEME }), {
     patchConsole: false,
-    stderr: streams.stderr as NodeJS.WriteStream,
-    stdin: streams.stdin as NodeJS.ReadStream,
-    stdout: streams.stdout as NodeJS.WriteStream
+    stderr: streams.stderr as unknown as NodeJS.WriteStream,
+    stdin: streams.stdin as unknown as NodeJS.ReadStream,
+    stdout: streams.stdout as unknown as NodeJS.WriteStream
   })
 
   try {

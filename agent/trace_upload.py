@@ -15,7 +15,8 @@ import uuid
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_platform.resolver.git import resolve_usable_git
+from hermes_platform.resolver.git import inspect_git
+from session_rules.session_files import session_file_stem
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ def _tool_calls_to_blocks(tool_calls: Any, redact: bool) -> list[dict[str, Any]]
 
 
 def _git_branch(cwd: str) -> str:
-    if not cwd or resolve_usable_git() is None:
+    if not cwd or not inspect_git(cwd=cwd).usable:
         return ""
     try:
         import subprocess
@@ -215,7 +216,7 @@ def _do_upload(
     except Exception as e:
         logger.warning("HF create_repo failed for %s: %s", repo_id, e)
         return f"Could not create/access dataset {repo_id}: {e}"
-    path_in_repo = f"sessions/{session_id}.jsonl"
+    path_in_repo = f"sessions/{session_file_stem(session_id)}.jsonl"
     try:
         api.upload_file(path_or_fileobj=jsonl.encode("utf-8"), path_in_repo=path_in_repo, repo_id=repo_id,
                         repo_type="dataset", commit_message=f"add session trace {session_id}")

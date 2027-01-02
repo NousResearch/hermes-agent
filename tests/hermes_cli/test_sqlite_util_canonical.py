@@ -129,3 +129,46 @@ def test_plugin_db_wal_goes_through_the_shared_fallback(monkeypatch, tmp_path):
     finally:
         conn.close()
     assert seen == ["plugin-data/board/data.db"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.requires_wal
+def test_run_idempotency_store_tightens_remaining_sidecars_when_wal_chmod_fails(monkeypatch, tmp_path, request):
+    """Per-file best-effort chmod: an EPERM on -wal must not abort store setup or skip -shm."""
+    import os
+    import stat
+
+    import sqlite_support
+    from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
+
+    db = tmp_path / "runs_idempotency.db"
+    wal = tmp_path / "runs_idempotency.db-wal"
+    shm = tmp_path / "runs_idempotency.db-shm"
+    # Keep the sidecars live so reopening SQLite cannot reset their modes before chmod.
+    seed = RunIdempotencyStore(str(db))
+    request.addfinalizer(seed.close)
+    os.chmod(wal, 0o644)
+    os.chmod(shm, 0o644)
+
+    real_chmod = os.chmod
+
+    def deny_wal_chmod(path, mode, *args, **kwargs):
+        if str(path).endswith("-wal"):
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", deny_wal_chmod)
+
+    # Default secure_db_files still raises on chmod failure.
+    with pytest.raises(PermissionError):
+        sqlite_support.secure_db_files(db)
+
+    store = RunIdempotencyStore(str(db))
+    try:
+        assert store.durable is True
+        outcome1, rec1 = store.reserve("scope", "k1", "fp1", "run-1", {"status": "running"})
+        outcome2, rec2 = store.reserve("scope", "k1", "fp1", "run-2", {"status": "running"})
+        assert outcome1 == "created" and outcome2 == "reused" and rec1["run_id"] == rec2["run_id"] == "run-1"
+        assert stat.S_IMODE(os.lstat(shm).st_mode) == 0o600
+    finally:
+        store.close()

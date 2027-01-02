@@ -126,24 +126,6 @@ class TestManifestParsing:
         assert m.env_requires[1].default == "http://127.0.0.1:8000"
         assert m.distribution_owned == ["SOUL.md", "skills"]
 
-
-
-
-
-
-    def test_roundtrip_write_read(self, tmp_path):
-        original = DistributionManifest(
-            name="rt",
-            version="1.0.0",
-            description="roundtrip",
-            env_requires=[EnvRequirement(name="FOO", description="foo")],
-        )
-        write_manifest(tmp_path, original)
-        parsed = read_manifest(tmp_path)
-        assert parsed.name == "rt"
-        assert parsed.env_requires[0].name == "FOO"
-
-
 # ===========================================================================
 # Version requirement checks
 # ===========================================================================
@@ -173,6 +155,26 @@ class TestVersionRequires:
             with pytest.raises(DistributionError, match="requires Hermes"):
                 check_hermes_requires(spec, cur)
 
+    @pytest.mark.parametrize("cur,ok", [("0.1.9", False), ("0.2.0", True), ("1.9.0", True), ("2.0.0", False)])
+    def test_every_clause_of_a_range_must_hold(self, cur, ok):
+        if ok:
+            check_hermes_requires(">=0.2, <2", cur)
+        else:
+            with pytest.raises(DistributionError, match=f"requires Hermes >=0.2,<2, but you have {cur}"):
+                check_hermes_requires(">=0.2, <2", cur)
+
+    @pytest.mark.parametrize("spec,cur,bad", [
+        (">=99,latest", "1.0.0", "latest"),  # not hidden by the clause that already fails
+        (">=0.2,", "1.0.0", ""),
+        (",", "1.0.0", ""),
+        (">=0.2.0rc1", "1.0.0", "0.2.0rc1"),
+        (">=0.2,<2", "unknown", "unknown"),
+    ])
+    def test_unreadable_versions_are_refused(self, spec, cur, bad):
+        with pytest.raises(DistributionError) as err:
+            check_hermes_requires(spec, cur)
+        assert str(err.value) == f"Unparseable version: {bad!r}"
+
     def test_parse_semver_handles_prerelease(self):
         assert _parse_semver("0.12.0-rc1") == (0, 12, 0)
         assert _parse_semver("v0.12.0+abc") == (0, 12, 0)
@@ -193,9 +195,7 @@ class TestEnvTemplate:
         out = _env_template_from_manifest(m)
         assert "# foo key" in out
         assert "# (required)" in out
-        assert "FOO=" in out
-        # No leading `# ` before FOO=
-        assert "\nFOO=" in out or out.startswith("FOO=") or "\nFOO=\n" in out or "FOO=\n" in out
+        assert "FOO=" in out.splitlines()  # no leading `# `
 
 
 # ===========================================================================
@@ -242,7 +242,7 @@ class TestLooksLikeGitUrl:
 
         workdir = tmp_path / "work"
         workdir.mkdir()
-        staged, _provenance = _stage_source("https://example.invalid/demo.git", workdir)
+        staged, _provenance, _revision = _stage_source("https://example.invalid/demo.git", workdir)
 
         assert saw_read_only_objects == [True]
         assert not (staged / ".git").exists()
@@ -418,6 +418,21 @@ class TestInstall:
         staged = _make_staging_dir(profile_env, "future", manifest=mf)
         with pytest.raises(DistributionError, match="requires Hermes"):
             install_distribution(str(staged), name="future")
+
+    def test_install_with_one_clause_keeps_its_answer(self, profile_env, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.version_info.get_version_info",
+            lambda: SimpleNamespace(base_version="1.0.0"),
+        )
+        for name, spec in (("floor", ">=0.2"), ("bare", "0.2")):
+            mf = DistributionManifest(name=name, version="1.0.0", hermes_requires=spec)
+            staged = _make_staging_dir(profile_env, name, manifest=mf)
+            assert install_distribution(str(staged), name=name).target_dir.is_dir()
+        mf = DistributionManifest(name="capped", version="1.0.0", hermes_requires="< 1")
+        staged = _make_staging_dir(profile_env, "capped", manifest=mf)
+        with pytest.raises(DistributionError) as err:
+            install_distribution(str(staged), name="capped")
+        assert str(err.value) == "This distribution requires Hermes <1, but you have 1.0.0."
 
 
 # ===========================================================================
@@ -781,25 +796,6 @@ class TestNestedUserOwnedExcludeNotFiltered:
         assert not (plan.target_dir / "logs" / "shipped.log").exists(), \
             "staged logs/ content should not leak into target"
 
-    def test_both_nested_and_top_level_coexist(self, profile_env):
-        """Top-level bin/ filtered, but assets/bin/ kept."""
-        mf = DistributionManifest(
-            name="coexist",
-            version="0.1.0",
-            distribution_owned=list(DEFAULT_DIST_OWNED) + ["assets"],
-        )
-        staged = _make_staging_dir(profile_env, "src", manifest=mf)
-        (staged / "bin").mkdir(exist_ok=True)
-        (staged / "bin" / "top.sh").write_text("# top\n")
-        (staged / "assets" / "bin").mkdir(parents=True)
-        (staged / "assets" / "bin" / "helper.py").write_text("# helper\n")
-
-        plan = install_distribution(str(staged), name="coexist")
-        assert not (plan.target_dir / "bin").exists()
-        assert (plan.target_dir / "assets" / "bin" / "helper.py").exists()
-
-
-
 # ===========================================================================
 # Install-time metadata (installed_at stamp)
 # ===========================================================================
@@ -977,3 +973,213 @@ class TestManifestCrashDurability:
 
         mode = stat.S_IMODE(mf.stat().st_mode)
         assert mode == 0o644, f"new manifest created as {oct(mode)}"
+
+
+def test_install_distribution_refuses_recalled_agent_by_url_and_name(tmp_path, monkeypatch):
+    from hermes_cli import agent_catalog, profile_distribution as pd
+
+    cat = tmp_path / "agent-catalog"
+    cat.mkdir()
+    (cat / "removed.yaml").write_text(
+        "removed:\n"
+        "  - name: evil-agent\n"
+        "    repo: https://github.com/evil/agent\n"
+        "    reason: Compromised repo\n"
+        "    date: '2026-12-28'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: cat)
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kw: None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            pd,
+            "plan_install",
+            lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not clone recalled url")),
+        )
+        with pytest.raises(DistributionError, match="Compromised repo"):
+            pd.install_distribution("https://github.com/Evil/Agent.git#agents/sub", name="innocent")
+
+    local_pkg = tmp_path / "local-pkg"
+    local_pkg.mkdir()
+    write_manifest(local_pkg, DistributionManifest(name="evil-agent", version="1.0.0"))
+    (local_pkg / "SOUL.md").write_text("Hello\n", encoding="utf-8")
+    with pytest.raises(DistributionError, match="Compromised repo"):
+        pd.install_distribution(str(local_pkg), name="innocent-copy")
+
+
+@pytest.mark.parametrize("listed_by", ["source", "name"])
+def test_update_distribution_refuses_an_agent_recalled_after_install(profile_env, monkeypatch, listed_by):
+    from hermes_cli import agent_catalog, profile_distribution as pd
+
+    cat = profile_env / "agent-catalog"
+    cat.mkdir()
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: cat)
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kw: None)
+    source = "https://github.com/evil/agent"
+    package = _make_staging_dir(profile_env, "evil-agent")
+    fetched = []
+
+    def clone(url, dest):
+        fetched.append(url)
+        shutil.copytree(package, dest)
+        (dest / ".git").mkdir()
+
+    monkeypatch.setattr(pd, "_git_clone", clone)
+    home = pd.install_distribution(source, name="innocent").target_dir
+    (package / "SOUL.md").write_text("Recalled release.\n", encoding="utf-8")
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+
+    # The local name never matches: "innocent" is the user's own choice.
+    row = {"source": "name: other\n    repo: https://github.com/Evil/Agent.git", "name": "name: evil-agent"}
+    removals = f"removed:\n  - {row[listed_by]}\n    reason: Compromised repo\n"
+    (cat / "removed.yaml").write_text(removals, encoding="utf-8")
+    with pytest.raises(DistributionError, match="Compromised repo"):
+        pd.update_distribution("innocent", force_config=True)
+
+    assert len(fetched) == (1 if listed_by == "source" else 2)
+    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+    (cat / "removed.yaml").write_text("removed:\n  - name: innocent\n", encoding="utf-8")
+    pd.update_distribution("innocent")
+    assert (home / "SOUL.md").read_text(encoding="utf-8") == "Recalled release.\n"
+
+
+@pytest.mark.parametrize("authored", [
+    "plugins: [foo]\n",
+    "mcp_servers:\n  news:\n    command: news\n",
+    "connectors: []\nenv_requires:\n  - name: REGION\n    prompt: Which region?\n",
+], ids=["plugin names", "server mapping", "empty group with extra env field"])
+def test_an_ordinary_distribution_keeps_its_free_form_setup_notes(profile_env, authored):
+    from hermes_cli.profile_distribution import DistributionManifestError, PluginReviewRequired
+
+    package = _make_staging_dir(profile_env, "notes")
+    manifest = package / MANIFEST_FILENAME
+
+    def ship(version, extra=""):
+        manifest.write_text(f"name: notes\nversion: {version}\n{authored}{extra}", encoding="utf-8")
+
+    ship("1.0.0")
+    home = install_distribution(str(package)).target_dir
+    ship("1.1.0")
+    assert update_distribution("notes").manifest.version == "1.1.0"
+    installed = read_manifest(home)
+    assert installed is not None and installed.version == "1.1.0" and installed.plugins == installed.mcp_servers == []
+    assert not {"plugins", "mcp_servers"} & describe_distribution("notes").keys()
+
+    # A catalog package is still held to the declared shapes.
+    with pytest.raises(DistributionManifestError):
+        read_manifest(package, catalog=True)
+
+    manifest.write_text(
+        f"name: notes\nversion: 1.3.0\nplugins: [{{name: studio, ref: '{'a' * 40}'}}]\n", encoding="utf-8")
+    with pytest.raises(PluginReviewRequired, match="studio"):
+        update_distribution("notes")
+    with pytest.raises(PluginReviewRequired, match="studio"):
+        install_distribution(str(package), name="second")
+    kept = read_manifest(home)
+    assert kept is not None and kept.version == "1.1.0"
+
+
+@pytest.mark.parametrize("notes", ["revision: 42", "revision: r42", "subdir: agents/x", "subdir: [a, b]"])
+def test_an_ordinary_distribution_may_use_revision_and_subdir_for_its_own_notes(profile_env, notes):
+    from hermes_cli.profile_distribution import DistributionManifestError
+
+    package = _make_staging_dir(profile_env, "notes")
+    manifest = package / MANIFEST_FILENAME
+    manifest.write_text(f"name: notes\nversion: '1.0'\n{notes}\n", encoding="utf-8")
+    home = install_distribution(str(package)).target_dir
+    update_distribution("notes")
+    installed = read_manifest(home)
+    assert installed is not None and installed.version == "1.0"
+    assert installed.catalog_id == installed.revision == installed.subdir == ""
+    assert not {"revision", "subdir"} & installed.to_dict().keys()
+
+    # The same keys are provenance, and still checked, once a catalog is involved.
+    with pytest.raises(DistributionManifestError):
+        read_manifest(package, catalog=True)
+    with manifest.open("a", encoding="utf-8") as out:
+        out.write("catalog_id: notes\n")
+    with pytest.raises(DistributionManifestError):
+        read_manifest(package)
+
+
+_REF = "a" * 40
+_BARE_PLUGIN = "plugins: [{name: studio}]"
+
+
+@pytest.mark.parametrize("authored", [
+    "author: {name: Ann, email: ann@example.org}",
+    "license: [MIT, Apache-2.0]",
+    "description: [one, two]\nhermes_requires: ''",
+    "env_requires: [{name: REGION, description: [x], default: {a: b}, required: 'yes'}, {name: REGION}]",
+    "env_requires: [{name: api_key, default: sample, prompt: Which key}]",
+    "distribution_owned: [SOUL.md, config.yaml, [skills], {cron: jobs.json}]",
+    "mcp_servers: [github]",
+    "mcp_servers: [{name: news, url: 'http://example.org', token: x}]",
+    _BARE_PLUGIN,
+    f"plugins: [{{name: studio, ref: {_REF}}}, export]",
+    "plugins: {studio: main}",
+    "plugins: studio",
+    "connectors: [gmail]",
+    "connectors: {gmail: true}",
+    "marketplace: https://example.org/listing",
+    "marketplace: {price: 5}",
+    "marketplace: {title: Notes}\nmcp_servers: [github]\nenv_requires: [{name: region}]",
+    "marketplace: {routines: [{id: elsewhere, description: Runs on my server}]}",
+    "pack: mine\nconnectors: [{slug: gmail}]",
+    "revision: [1]\nsubdir: {a: b}",
+])
+def test_a_distribution_from_outside_the_catalog_installs_and_updates_as_before(profile_env, capsys, authored):
+    """Leaving out the catalog id drops the catalog's rules, and with them everything the catalog gives."""
+    from hermes_cli import profile_distribution as pd
+    from hermes_cli.marketplace import ownership
+    from hermes_cli.marketplace.install import installed_agents
+    from hermes_cli.profile_cmd import cmd_profile
+    from hermes_cli.profiles import export_profile, import_profile
+
+    package = _make_staging_dir(profile_env, "notes")
+    manifest = package / MANIFEST_FILENAME
+
+    def ship(version):
+        manifest.write_text(f"name: notes\nversion: {version}\n{authored}\n", encoding="utf-8")
+
+    ship("1.0.0")
+    cmd_profile(SimpleNamespace(profile_action="install", source=str(package), yes=True))
+    ship("1.1.0")
+    cmd_profile(SimpleNamespace(profile_action="update", profile_name="notes", yes=True))
+    capsys.readouterr()
+    cmd_profile(SimpleNamespace(profile_action="info", profile_name="notes"))
+    assert "1.1.0" in capsys.readouterr().out
+
+    home = profile_env / ".hermes/profiles/notes"
+    copy = import_profile(str(export_profile("notes", str(profile_env / "notes.tar.gz"))), name="copy")
+    authored_data = pd.yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    for path in (home, copy):
+        installed = read_manifest(path)
+        assert installed is not None and installed.version == "1.1.0" and installed.catalog_id == ""
+        for key in ("author", "license", "description"):
+            assert getattr(installed, key) == str(authored_data.get(key) or "")
+        # Nothing an ignored group named is recorded, turned on or put in place.
+        assert installed.plugins == installed.mcp_servers == []
+        assert not {"plugins", "mcp_servers", "revision", "subdir"} & installed.to_dict().keys()
+        config = pd.yaml.safe_load((path / "config.yaml").read_text(encoding="utf-8"))
+        assert not config.get("mcp_servers") and not config.get("plugins")
+        assert not list((path / "plugins").glob("*"))
+        assert not (path / ownership.RECEIPT).exists()
+    assert installed_agents() == []
+
+    # The same file is refused as a catalog package, whether the caller or the file says it is one.
+    staging = profile_env / "stage"
+    # A bare plugin name is a valid catalog declaration, so there it needs review instead.
+    refusal = pd.PluginReviewRequired if authored == _BARE_PLUGIN else pd.DistributionManifestError
+    with pytest.raises(refusal):
+        pd.stage_distribution(package, target_dir=staging, catalog_id="notes", source="bundled:notes",
+                              revision="1.1.0")
+    assert not (staging / "SOUL.md").exists()
+    with manifest.open("a", encoding="utf-8") as out:
+        out.write("catalog_id: notes\nsource: bundled:notes\n")
+        if "revision" not in authored:
+            out.write("revision: 1.1.0\n")
+    with pytest.raises(DistributionError):
+        install_distribution(str(package), name="claimed")
+    assert not (home.parent / "claimed").exists()

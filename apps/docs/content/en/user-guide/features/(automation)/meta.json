@@ -1,0 +1,19 @@
+{
+  "title": "Automation",
+  "pages": [
+    "../cron",
+    "../../../reference/automation-blueprints-catalog",
+    "../delegation",
+    "../kanban",
+    "../codex-app-server-runtime",
+    "../kanban-tutorial",
+    "../kanban-worker-lanes",
+    "../kanban-multi-gateway",
+    "../goals",
+    "../heartbeat",
+    "../loops",
+    "../code-execution",
+    "../hooks",
+    "../batch-processing"
+  ]
+}

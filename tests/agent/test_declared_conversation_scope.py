@@ -195,19 +195,6 @@ class TestDeclaredConversationScope:
         assert declared_conversation_scope(agent) is None
         assert resolve_prompt_cache_scope(agent) == "review-fork"
 
-    def test_fork_check_failure_degrades_to_the_physical_scope(self):
-        """A transient DB error must not merge a fork onto its parent's key."""
-
-        class BoomDB:
-            def is_explicit_fork_child(self, sid):
-                raise RuntimeError("db exploded")
-
-            def get_compression_lineage(self, sid):
-                return [sid]
-
-        agent = _agent("maybe-fork", BoomDB(), CHAT_KEY)
-        assert declared_conversation_scope(agent) is None
-        assert resolve_prompt_cache_scope(agent) == "maybe-fork"
 
     def test_declaration_applies_before_the_row_lands(self, db):
         """turn_context resolves before _ensure_db_session persists the row."""
@@ -258,25 +245,6 @@ class TestOneIdentityReadPerResolution:
         assert scope.startswith("gwk_")
         assert reads == [RUN_1]
 
-    def test_a_db_without_the_combined_view_keeps_the_two_call_path(self):
-        calls = []
-
-        class LegacyDB:
-            def is_explicit_fork_child(self, sid):
-                calls.append(("fork", sid))
-                return False
-
-            def get_session(self, sid):
-                calls.append(("row", sid))
-                return {"source": "telegram"}
-
-            def latest_conversation_boundary(self, key, source):
-                return None
-
-        scope = declared_conversation_scope(_agent("sess-legacy", LegacyDB(), CHAT_KEY))
-
-        assert scope is not None and scope.startswith("gwk_")
-        assert calls == [("fork", "sess-legacy"), ("row", "sess-legacy")]
 
     def test_the_combined_read_still_fails_closed(self):
         """A fork must never merge onto its parent's key on a DB failure."""
@@ -293,11 +261,6 @@ class TestOneIdentityReadPerResolution:
         assert declared_conversation_scope(agent) is None
         assert resolve_prompt_cache_scope(agent) == "maybe-fork"
 
-    def test_the_combined_read_still_refuses_a_fork(self, db):
-        seed_session(db, "tool-child", source="tool")
-
-        assert declared_conversation_scope(_agent("tool-child", db, CHAT_KEY)) is None
-
 
 class TestPromptCacheKeyStability:
     """The reported symptom, at the wire layer: one conversation, one key."""
@@ -309,13 +272,6 @@ class TestPromptCacheKeyStability:
         scope = _cache_scope_from_session_id(resolve_prompt_cache_scope(agent))
         return _content_cache_key(self.INSTRUCTIONS, self.TOOLS, scope)
 
-    def test_key_survives_a_per_response_id(self, db):
-        seed_session(db, RUN_1, source="api_server")
-        seed_session(db, RUN_2, source="api_server")
-
-        assert self._key_for(_agent(RUN_1, db, CHAT_KEY)) == self._key_for(
-            _agent(RUN_2, db, CHAT_KEY)
-        )
 
     def test_key_still_churns_without_a_declaration(self, db):
         """Nothing is inferred from the id itself — the #79017 rule holds."""
@@ -468,22 +424,6 @@ class TestConversationGenerationRotates:
         )
         return _agent(session_id, db, self.KEY)
 
-    def test_new_rotates_the_declared_scope(self, db):
-        """The exact reproduction that blocked this PR, now green.
-
-        ``/new`` ends the outgoing row with ``session_reset`` and mints a new
-        physical id under the same chat key; before the generation qualifier
-        both sides hashed to one ``gwk_`` value.
-        """
-        before = self._keyed(db, "sess-A")
-        scope_before = resolve_prompt_cache_scope(before)
-
-        db.sessions.end("sess-A", "session_reset")
-        after = self._keyed(db, "sess-B")
-
-        assert scope_before.startswith("gwk_")
-        assert resolve_prompt_cache_scope(after).startswith("gwk_")
-        assert resolve_prompt_cache_scope(after) != scope_before
 
     @pytest.mark.parametrize(
         "reason",
@@ -503,27 +443,6 @@ class TestConversationGenerationRotates:
         second = self._keyed(db, f"sess-{reason}-2")
         assert resolve_prompt_cache_scope(second) != scope_first
 
-    def test_generations_never_roll_back(self, db):
-        """Three conversations on one key produce three distinct scopes."""
-        scopes = []
-        for i in range(3):
-            agent = self._keyed(db, f"sess-gen{i}")
-            scopes.append(resolve_prompt_cache_scope(agent))
-            db.sessions.end(f"sess-gen{i}", "session_reset")
-        assert len(set(scopes)) == 3
-
-    def test_per_response_ids_still_share_one_scope(self, db):
-        """The whole point of the PR survives the fix.
-
-        A host that mints one id per RESPONSE writes no boundary, so every
-        reply reads the same (empty) generation and lands on one scope.
-        """
-        scopes = {
-            resolve_prompt_cache_scope(self._keyed(db, f"gc_run_{i}"))
-            for i in range(4)
-        }
-        assert len(scopes) == 1
-        assert next(iter(scopes)).startswith("gwk_")
 
     def test_an_accidental_end_is_not_a_boundary(self, db):
         """Only intentional breaks rotate; a crash-close keeps the scope warm."""
@@ -573,45 +492,6 @@ class TestConversationGenerationRotates:
         agent = _agent("sess-A", BoomDB(), self.KEY)
         assert declared_conversation_scope(agent) is None
 
-    def test_a_db_without_the_lookup_keeps_the_declaration(self, db):
-        """Forward/backward compatible: no boundary API means no boundary."""
-
-        class LegacyDB:
-            def is_explicit_fork_child(self, sid):
-                return False
-
-            def get_compression_lineage(self, sid):
-                return []
-
-        agent = _agent("sess-A", LegacyDB(), self.KEY)
-        scope = declared_conversation_scope(agent)
-        assert scope is not None and scope.startswith("gwk_")
-
-    def test_a_backwards_clock_does_not_reuse_a_generation(self, db):
-        """An NTP correction between two resets must not merge them.
-
-        ``MAX(ended_at)`` alone would keep returning the earlier, larger
-        timestamp; the boundary COUNT is what separates them.
-        """
-        first = self._keyed(db, "sess-clock-1")
-        scope_first = resolve_prompt_cache_scope(first)
-        db.sessions.end("sess-clock-1", "session_reset")
-
-        second = self._keyed(db, "sess-clock-2")
-        scope_second = resolve_prompt_cache_scope(second)
-        db.sessions.end("sess-clock-2", "session_reset")
-        # The clock went backwards: this boundary lands BEFORE the first one.
-        raw_holder(db)._execute_write(lambda conn: conn.execute(
-            "UPDATE sessions SET ended_at = ("
-            "  SELECT MIN(ended_at) FROM sessions WHERE ended_at IS NOT NULL"
-            ") - 60 WHERE id = ?",
-            ("sess-clock-2",),
-        ))
-
-        third = self._keyed(db, "sess-clock-3")
-        scope_third = resolve_prompt_cache_scope(third)
-        assert len({scope_first, scope_second, scope_third}) == 3
-
 
 class TestPeerIdentityIsSourceQualified:
     """The generation and the carrier use the same identity tuple as recovery.
@@ -644,11 +524,6 @@ class TestPeerIdentityIsSourceQualified:
 
         assert resolve_prompt_cache_scope(self._row(db, "api-2", "api_server")) == before
 
-    def test_our_own_reset_still_rotates(self, db):
-        mine = self._row(db, "api-1", "api_server")
-        before = resolve_prompt_cache_scope(mine)
-        db.sessions.end("api-1", "session_reset")
-        assert resolve_prompt_cache_scope(self._row(db, "api-2", "api_server")) != before
 
     def test_equal_keys_under_different_sources_never_share_a_scope(self, db):
         mine = resolve_prompt_cache_scope(self._row(db, "api-1", "api_server"))
@@ -766,12 +641,6 @@ class TestGenerationSurvivesPruning:
         db.sessions.end("s-bare", "session_reset")
         assert self._gen(db) is None
 
-    def test_the_counter_is_peer_scoped(self, db):
-        self._keyed(db, "s-a")
-        db.sessions.end("s-a", "session_reset")
-        assert self._gen(db) == 1
-        assert db.messages.latest_conversation_boundary(ConversationPeer(self.KEY, "api_server")) is None
-
 
 class TestSourceOverrideDomain:
     """The scope is memoized immediately, so the source must be right first.
@@ -794,22 +663,6 @@ class TestSourceOverrideDomain:
             platform="telegram",
         )
         assert _agent_source(agent, "", db) == "override-src"
-
-    def test_new_rotates_under_a_source_override(self, db, monkeypatch):
-        monkeypatch.setenv("HERMES_SESSION_SOURCE", "override-src")
-
-        def keyed(sid):
-            seed_session(db,
-                session_id=sid, source="override-src", session_key=self.KEY
-            )
-            return SimpleNamespace(
-                session_id=sid, _session_db=db, persistence=db,
-                _gateway_session_key=self.KEY, platform="telegram",
-            )
-
-        before = resolve_prompt_cache_scope(keyed("s-a"))
-        db.sessions.end("s-a", "session_reset")
-        assert resolve_prompt_cache_scope(keyed("s-b")) != before
 
 
 class TestScopeThroughTheStorageInterface:

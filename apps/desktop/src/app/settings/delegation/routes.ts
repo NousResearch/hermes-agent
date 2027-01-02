@@ -1,4 +1,7 @@
+import type { ModelOptionProvider } from '@hermes/shared'
+
 import type { DelegationModelMap, DelegationModelRoute, DelegationProfileRoutes } from '@/hermes'
+import { CONTEXT_VARIANT_SUFFIX, contextBudgetLabel } from '@/lib/context-variant'
 
 /** The fields the route dialog edits; every other key of a stored route round-trips untouched. */
 export interface ModelRouteDraft {
@@ -10,9 +13,13 @@ export interface ModelRouteDraft {
   service_tier: string
   /** OpenAI Daybreak for this route only (advanced-delegation's `daybreak: true`); false is not stored. */
   daybreak: boolean
+  /** The route's own `fallback_providers`, set only once the user edits them. */
+  fallbacks?: Record<string, unknown>[]
+  /** An edited fallback row has only one of provider and model. */
+  fallbacksIncomplete?: boolean
 }
 
-export type RouteField = Exclude<keyof ModelRouteDraft, 'daybreak'>
+export type RouteField = Exclude<keyof ModelRouteDraft, 'daybreak' | 'fallbacks' | 'fallbacksIncomplete'>
 type TextField = RouteField
 export type RouteError = 'duplicate' | 'required' | 'spaces'
 
@@ -39,14 +46,48 @@ export const draftFromRoute = (route: DelegationModelRoute): ModelRouteDraft => 
   daybreak: route.daybreak === true
 })
 
+/** How a route's model shows in the dialog: the provider's models with `…-900k` siblings folded into their base
+ *  (the main picker's collapse), the base row for `model`, and its large-context sibling when there is one. */
+export interface RouteModelChoice {
+  baseId: string
+  contextId: null | string
+  extended: boolean
+  models: string[]
+  /** The sibling's budget label (`872K`, else `900K`). */
+  size: string
+}
+
+/** The route stores the `…-900k` id itself, what the child agent runs, exactly as the main picker's toggle would.
+ *  Only the context sibling folds: a `…-fast` or dated id is a model the route may name, so it stays listed. */
+export function routeModelChoice(provider: ModelOptionProvider | undefined, model: string): RouteModelChoice {
+  const models = provider?.models ?? []
+  const present = new Set(models)
+
+  const baseOf = (id: string) =>
+    id.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) && present.has(id.slice(0, -CONTEXT_VARIANT_SUFFIX.length))
+      ? id.slice(0, -CONTEXT_VARIANT_SUFFIX.length)
+      : null
+
+  const baseId = baseOf(model) ?? model
+  const contextId = present.has(`${baseId}${CONTEXT_VARIANT_SUFFIX}`) ? `${baseId}${CONTEXT_VARIANT_SUFFIX}` : null
+
+  return {
+    baseId,
+    contextId,
+    extended: contextId !== null && model === contextId,
+    models: models.filter(id => baseOf(id) === null),
+    size: contextBudgetLabel(contextId ? provider?.capabilities?.[contextId]?.context_window : null)
+  }
+}
+
 /** Field → problem, empty when the draft can be saved. `taken` = names of the OTHER routes.
  *  A stored route with only a base_url (hand-written YAML) keeps it and needs no provider. */
 export function validateRouteDraft(
   draft: ModelRouteDraft,
   taken: readonly string[],
   hasBaseUrl = false
-): Partial<Record<RouteField, RouteError>> {
-  const errors: Partial<Record<RouteField, RouteError>> = {}
+): Partial<Record<RouteField | 'fallbacks', RouteError>> {
+  const errors: Partial<Record<RouteField | 'fallbacks', RouteError>> = {}
   const name = draft.name.trim()
 
   if (!name) {
@@ -67,6 +108,10 @@ export function validateRouteDraft(
     errors.provider = 'required'
   }
 
+  if (draft.fallbacksIncomplete) {
+    errors.fallbacks = 'required'
+  }
+
   return errors
 }
 
@@ -78,6 +123,19 @@ const TEXT_FIELDS: readonly TextField[] = [
   'reasoning_effort',
   'service_tier'
 ]
+
+/** Normalize a route's `fallback_providers` (list, or a legacy single non-empty mapping) to a list. */
+export function routeFallbackList(value: DelegationModelRoute['fallback_providers']): unknown[] {
+  if (Array.isArray(value)) {
+    return value
+  }
+
+  if (value && Object.keys(value).length > 0) {
+    return [value]
+  }
+
+  return []
+}
 
 /** The stored route for `draft`: edited fields replace, blank optional fields drop, unknown keys stay. An edited
  *  route names the route it came from (`original_name`), so the server keeps its stored key through a rename. */
@@ -98,6 +156,13 @@ export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationMode
     next.daybreak = true
   } else {
     delete next.daybreak
+  }
+
+  // Unedited, the stored value is already in `next`. Emptying a chain writes `[]`; emptying nothing changes nothing.
+  const stored = routeFallbackList(previous?.fallback_providers)
+
+  if (draft.fallbacks && (draft.fallbacks.length > 0 || stored.length > 0)) {
+    next.fallback_providers = draft.fallbacks
   }
 
   return next as DelegationModelRoute

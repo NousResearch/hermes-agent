@@ -22,6 +22,7 @@ export const ruPluginSettings = {
     failed: 'ошибка',
     kinds: { bundled: 'встроенный', disk: 'на диске', runtime: 'runtime' },
     installModal: {
+      runInBackground: 'Выполнять в фоне',
       title: 'Установка плагина',
       description: 'Перед установкой посмотрите, что содержит этот репозиторий.',
       repoLabel: 'Репозиторий',
@@ -32,6 +33,7 @@ export const ruPluginSettings = {
       agentTargetLocal: (profile, dir) => `Устанавливается в локальный бэкенд ${profile} (${dir})`,
       agentTargetRemote: profile => `Устанавливается в подключённый бэкенд ${profile}`,
       desktopTarget: 'Устанавливается в локальную папку desktop-plugins этого приложения',
+      desktopTargetFromPackage: 'Загружается в это приложение из пакета выше, один для всех профилей',
       desktopOnlyNote: 'Пакеты только для приложения не устанавливают плагин агента.',
       insecureWarning:
         'Этот URL использует небезопасную или локальную схему. Для боевой установки предпочитайте https:// или git@.',
@@ -91,8 +93,18 @@ export const ruPluginSettings = {
 
 /** Russian copy for the Capabilities ▸ Plugins tab: the page blurb and a plugin's folder access. */
 export const ruPluginsTab = {
+  capabilitiesTitle: 'Возможности хоста',
+  pinInspectionFailed: (pin, reason) => `Не удалось проверить коммит ${pin}: ${reason}`,
+  pinInspectionMismatch: pin => `Коммит ${pin} не проверен. Повторите проверку перед установкой.`,
   pageBlurb:
     'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
+  restartRequired: 'Нужен перезапуск',
+  restartRequiredTip: 'Перезапустите Hermes, чтобы этот плагин начал действовать.',
+  restartRequiredToast: (name: string) => `Плагин ${name} включён. Перезапустите Hermes, чтобы он начал действовать.`,
+  restartRequiredBanner: (count: number, names: string) =>
+    count === 1
+      ? `Чтобы плагин ${names} начал действовать, перезапустите Hermes.`
+      : `Чтобы плагины (${count}) начали действовать, перезапустите Hermes: ${names}.`,
   folderAccess: {
     title: 'Доступ к папкам',
     hint: (name: string) => `${name} может читать и изменять файлы в этих папках. Отзыв доступа действует сразу.`,
@@ -105,5 +117,14 @@ export const ruPluginsTab = {
     refusedProtected: (name: string) =>
       `${name} не может использовать эту папку: в ней хранятся настройки, ключи или данные плагинов Hermes. Выберите папку, в которой их нет.`,
     loadFailed: (name: string) => `Не удалось загрузить папки, открытые для ${name}.`
+  },
+  leftoverAccess: {
+    title: 'Сохранённый доступ остался',
+    message: (name: string, ids: string) =>
+      `Плагин ${name} удалён, но доступ к папкам или страницам всё ещё сохранён для: ${ids}. Ни один известный установленный плагин его не использует.`,
+    uncertain: 'Он может принадлежать другому плагину.',
+    clear: 'Удалить доступ',
+    cleared: 'Сохранённый доступ удалён.',
+    clearFailed: 'Не удалось удалить сохранённый доступ'
   }
 } satisfies NonNullable<NonNullable<TranslationOverrides['skills']>['plugins']>

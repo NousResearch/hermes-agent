@@ -1,4 +1,5 @@
 """Stage the payload's GPU engines and the floor builder's bootstrap on Ubuntu 24.04."""
+import os
 from pathlib import Path
 import platform
 
@@ -9,11 +10,12 @@ from scripts.ci.setup_toolchain import file_commands
 
 
 def _x64_gpu_tools() -> list[str]:
-    names = [name for name in _bundle_package_names("linux-x64")
-             if pm.get_package(name).minimum_glibc.get("linux-x64") is not None]
-    if not names:
-        raise ValueError("no linux-x64 packages declare a glibc floor above the builder")
-    return names
+    if os.environ.get("HERMES_DESKTOP_VARIANT") == "light":
+        return []  # Light carries no payload to put them in
+    return [
+        name for name in _bundle_package_names("linux-x64")
+        if pm.get_package(name).minimum_glibc.get("linux-x64") is not None
+    ]
 
 
 def main() -> None:
@@ -25,7 +27,9 @@ def main() -> None:
     for store in (root, bootstrap):
         if store != store.resolve() or store.exists():
             raise ValueError(f"x64 preparation requires a fresh job-local store: {store}")
-    pm.prepare_tools(_x64_gpu_tools(), out=root, target="linux-x64")
+    gpu_tools = _x64_gpu_tools()
+    if gpu_tools:
+        pm.prepare_tools(gpu_tools, out=root, target="linux-x64")
     # Jammy's system Python cannot apply PM's tar extraction filter to its own replacement.
     pm.prepare_tools(["python"], out=bootstrap, target="linux-x64")
     python = verified_tools(["python"], source_store=bootstrap, target="linux-x64").entries["python"].binary

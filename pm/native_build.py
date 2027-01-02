@@ -38,7 +38,10 @@ def prepare_windows_environment(*, source: Path, state: Path, env: Mapping[str, 
             "Preparing Windows ARM64 build tools", indent="  ",
             cwd=source, env=dict(env), stdin=subprocess.DEVNULL,
         )
-        prepared = json.loads(output.read_text(encoding="utf-8-sig"))
+        try:
+            prepared = json.loads(output.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("Windows build dependency provider returned an invalid environment") from exc
     if not isinstance(prepared, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in prepared.items()):
         raise ValueError("Windows build dependency provider returned an invalid environment")
     return prepared

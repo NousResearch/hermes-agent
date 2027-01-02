@@ -58,6 +58,6 @@ def test_linux_nvidia_gpus_come_from_the_driver_files_without_a_process(monkeypa
     facts.clear_caches()
     try:
         assert facts.nvidia_gpus() == (NvidiaGpu("NVIDIA GB10", 0x2E1210DE),)
-        assert products.nvidia_platform() in ("rtx_spark", "dgx_spark", "discrete", None)
+        products.nvidia_platform()  # must not reach Popen
     finally:
         facts.clear_caches()

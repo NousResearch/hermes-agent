@@ -1,0 +1,44 @@
+name: hervi
+title: Hervi
+repo: https://github.com/dillonbrowne/hervi-plugin
+sha: 825849e24b226d4be99e79dc310e45bc37a6cd5e
+version: "0.5.0"
+description: "Ask a compatible Hervi mobile client for reminders, calendar events, weather or approximate location via plugin.request. Phone tools are off by default. The client must ask for approval on every call. Apple Health reads and push are separate opt-ins. Disclosure — Use a dedicated profile and trusted viewer: session routing is not device binding and phone approval is enforced by the client. Opt-in tools can create or complete reminders, create events and return calendar, location and separately enabled Health data to chat history and your model provider. Even with tools off, Hervi prompts explain sharing local files via MEDIA. Optional push stores registrations in-profile and sends App Attest data, APNs tokens, relay passes, notification metadata and opaque tags to relay.hervi.app by default, not chat text."
+maintainer: dillonbrowne
+tier: community
+category: tools
+requires_hermes: ">=1.0.4,<1.1"
+platforms:
+  - linux
+  - macos
+docs_url: https://github.com/dillonbrowne/hervi-plugin/blob/825849e24b226d4be99e79dc310e45bc37a6cd5e/README.md
+known_issues:
+  - "Requires a client that handles Hermes 1.x plugin.request and push RPCs. The current App Store app requires plugin v0.4.2 and Hermes 0.22.5 or 0.23.x."
+  - "Use in-process plugins and a dedicated profile with one trusted mobile viewer. Requests are session-scoped, live only and never replayed after disconnect."
+capabilities:
+  provides_tools:
+    - hervi_reminders_add
+    - hervi_reminders_list
+    - hervi_reminders_complete
+    - hervi_calendar_list
+    - hervi_calendar_add
+    - hervi_weather_get
+    - hervi_location_get
+    - hervi_health_activity
+    - hervi_health_sleep
+    - hervi_health_heart
+    - hervi_health_body
+    - hervi_health_workouts
+    - hervi_health_mindfulness
+    - hervi_health_nutrition
+    - hervi_health_mobility
+    - hervi_health_cycle
+    - hervi_health_mood
+    - hervi_health_medications
+    - hervi_health_symptoms
+    - hervi_health_alcohol
+  provides_hooks:
+    - on_session_end
+    - on_human_input_request
+  provides_middleware: []
+  requires_env: []

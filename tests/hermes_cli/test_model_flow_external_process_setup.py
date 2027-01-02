@@ -73,4 +73,4 @@ def test_missing_cli_stops_before_any_pick(capsys, via_status):
         profile.process_command = "definitely-not-a-real-cli-binary"
     picked, out = _run(profile, capsys)
     assert not picked
-    assert (detail in out) if via_status else ("Could not find" in out and "definitely-not-a-real-cli-binary" in out)
+    assert (detail in out) if via_status else ("can't find it" in out and "definitely-not-a-real-cli-binary" in out)

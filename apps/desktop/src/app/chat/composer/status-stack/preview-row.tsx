@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { memo, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { StatusRow } from '@/components/chat/status-row'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
@@ -20,13 +21,18 @@ interface PreviewStatusRowProps {
 /** One detected artifact, single line, always visible: filename + open + close. */
 export const PreviewStatusRow = memo(function PreviewStatusRow({ item, onDismiss }: PreviewStatusRowProps) {
   const { t } = useI18n()
+  const view = useSessionView()
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  // The file is on the machine of the chat that made it, not on the window's.
+  const scope = { sessionId: storedId || runtimeId }
   const openSources = useStore($previewTabSources)
   const [opening, setOpening] = useState(false)
   // A tab open IS a pane in the tree now, so its presence is the whole answer.
   const isOpen = openSources.includes(item.target)
 
   const resolveTarget = async () => {
-    const target = await normalizeOrLocalPreviewTarget(item.target, item.cwd || undefined)
+    const target = await normalizeOrLocalPreviewTarget(item.target, item.cwd || undefined, scope)
 
     if (!target) {
       throw new Error(`Could not open preview target: ${item.target}`)
@@ -67,7 +73,7 @@ export const PreviewStatusRow = memo(function PreviewStatusRow({ item, onDismiss
       // in-app preview pane so its filesystem adapter reads via the gateway.
       // (Remote HTML stays on openPreviewTargetInBrowser, which stages a
       // sanitized local copy before opening it.)
-      if (target.kind === 'file' && target.previewKind !== 'html' && isDesktopFsRemoteMode()) {
+      if (target.kind === 'file' && target.previewKind !== 'html' && isDesktopFsRemoteMode(scope)) {
         openPreview(target)
 
         return

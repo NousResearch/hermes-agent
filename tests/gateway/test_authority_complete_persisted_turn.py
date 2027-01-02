@@ -14,6 +14,7 @@ from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
+from agent.compaction.context_compressor import ContextCompressor
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_contract import SessionActor, SessionRef, Submission
 from persistence.conversation.messages import ConversationRequest
@@ -30,7 +31,7 @@ def _flushing_agent(db, session_id):
         _session_persist_lock=None, _flushed_db_message_ids=set(), _flushed_db_message_session_id=None,
         _last_flushed_db_idx=0, _persist_user_message_idx=None, _persist_user_message_override=None,
         _persist_user_message_timestamp=None, _pending_cli_user_message=None,
-        context_compressor=SimpleNamespace(compression_count=0))
+        context_compressor=ContextCompressor(model='gpt-4o', config_context_length=128_000, quiet_mode=True))
     agent._ensure_db_session = lambda: None
     agent._flush_messages_to_session_db = AIAgent._flush_messages_to_session_db.__get__(agent, AIAgent)
     agent._flush_messages_to_session_db_unlocked = AIAgent._flush_messages_to_session_db_unlocked.__get__(agent, AIAgent)
@@ -87,6 +88,22 @@ def test_steered_turn_receipt_names_every_user_row_in_order(tmp_path):
     # An uncommitted steer row would shift every later pairing: publish no list at all.
     messages.insert(3, {'role': 'user', 'content': 'not flushed'})
     assert 'user_row_ids' not in _persisted_turn(agent, [], {'final_response': 'steered reply', 'messages': messages}, 0)
+
+
+def test_receipt_names_the_reply_when_compaction_summarized_the_opening_row(tmp_path):
+    """A long turn a background completion woke loses its opening row to the summary (anchor -1). The
+    receipt still names the rows the turn produced, never the kept history or the summary."""
+    from gateway.run_turn_runner import _persisted_turn
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent, history, messages, row_ids = _tool_turn(db, 's')
+    agent._persist_user_message_idx = -1
+    agent._current_turn_uids = {m['message_uid'] for m in messages[-3:]}
+    compacted = [{'role': 'user', 'content': 'summary of earlier work'}, *messages[1:2], *messages[-3:]]
+    result = {'final_response': 'finished while away', 'messages': compacted}
+
+    assert _persisted_turn(agent, history, result, 1) == {
+        'row_ids': row_ids[-3:], 'complete': False, 'final_assistant_row_id': row_ids[-1]}
 
 
 @pytest.mark.asyncio

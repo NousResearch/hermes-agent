@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Optional
+from contextlib import suppress
+from typing import Any, Optional
+
+from providers.base import is_ollama_endpoint
 
 # First hyphen-delimited token of a bare model name → vendor slug used by aggregator APIs
 # ("claude-sonnet-4.6" → "anthropic/claude-sonnet-4.6").
@@ -49,13 +52,6 @@ _AUTHORITATIVE_NATIVE_PROVIDERS: frozenset[str] = frozenset({
 _MATCHING_PREFIX_STRIP_PROVIDERS: frozenset[str] = frozenset({
     "zai",
     "kimi-coding",
-    # Providers whose endpoint does not accept image input, even though the provider's broader ecosystem has
-    # vision models available elsewhere. When `auxiliary.vision.provider: auto` sees one of these as the
-    # main provider, it must skip straight to the aggregator chain instead of returning a client that will
-    # 404 on every vision request. kimi-coding / kimi-coding-cn: the Kimi Coding Plan routes through
-    # api.kimi.com/coding (Anthropic Messages wire) which Kimi's own docs describe as having no image_in
-    # capability. Vision lives on the separate Kimi Platform (api.moonshot.ai, OpenAI-wire, pay-as-you-go).
-    # See #17076.
     "kimi-coding-cn",
     "minimax",
     "minimax-oauth",
@@ -124,6 +120,21 @@ def _normalize_provider_alias(provider_name: str) -> str:
         return raw
 
 
+def strip_ollama_prefix(model_name: str, base_url: Optional[str]) -> str:
+    """``ollama/<model>`` -> ``<model>`` when *base_url* is an Ollama endpoint, which 404s on the prefix
+    (#175788). Every other endpoint keeps it: a LiteLLM-style proxy serves real ``ollama/<id>`` ids.
+    Only that literal prefix goes, so ``hf.co/user/model`` and ``user/model`` stay whole."""
+    prefix, _, rest = (model_name or "").strip().partition("/")
+    return rest.strip() if rest.strip() and prefix.lower() == "ollama" and is_ollama_endpoint(base_url) else model_name
+
+
+def same_served_model(left: Any, right: Any, base_url: Optional[str]) -> bool:
+    """Whether two model names are one model at *base_url*: ``ollama/x`` and ``x`` are on an Ollama endpoint
+    (:func:`strip_ollama_prefix`), and stay two models on a proxy, which can serve both."""
+    left, right = (strip_ollama_prefix(str(name or "").strip(), base_url) for name in (left, right))
+    return left == right
+
+
 def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> str:
     """Strip ``provider/`` or ``provider:`` only when the prefix matches the target provider, so
     arbitrary slash-bearing ids aren't mangled while ``zai/glm-5.1`` is repaired for ``zai``. The colon
@@ -131,7 +142,8 @@ def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> st
     it reaches the wire and the Codex backend rejects it with HTTP 400 (#64787). Only the FIRST separator
     counts, so an Ollama-style ``qwen3:8b`` tag is never split on a later colon. ``custom`` is a bucket,
     not a vendor: an alias resolving to it (``ollama``) may be a real LiteLLM-style routing prefix, so
-    only a literal ``custom/`` / ``custom:`` prefix is redundant there."""
+    only a literal ``custom/`` / ``custom:`` prefix is redundant there (callers that know the endpoint
+    apply ``strip_ollama_prefix`` first)."""
     cut = min((i for i in (model_name.find("/"), model_name.find(":")) if i >= 0), default=-1)
     if cut < 0:
         return model_name
@@ -260,3 +272,19 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
 
     # Authoritative native providers, custom and all others: pass through as-is.
     return name
+
+
+def startup_spelling(model: Any, provider: str, base_url: Any) -> Any:
+    """The id an agent on this route starts *model* under: the same model, respelled for a provider with its own
+    ids. An aggregator keeps the id as typed."""
+    with suppress(Exception):  # a failed respelling keeps the configured id
+        if provider not in _AGGREGATOR_PROVIDERS:
+            return normalize_model_for_provider(strip_ollama_prefix(model, base_url), provider)
+    return model
+
+
+def startup_model(provider: str, base_url: Any, model: Any) -> Any:
+    """The model an agent built for this route starts on: *model* respelled for the provider, then replaced where
+    the endpoint serves only its own (the Nous welcome host). Shared by agent start and the delegation preflight."""
+    from hermes_cli.anon_auth import pin_model_for_route  # health: allow PLC0415 -- pulls the sign-in stack
+    return pin_model_for_route(provider, base_url, startup_spelling(model, provider, base_url))

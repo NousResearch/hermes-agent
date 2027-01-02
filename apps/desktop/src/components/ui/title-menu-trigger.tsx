@@ -12,9 +12,12 @@ import { cn } from '@/lib/utils'
 export function TitleMenuTrigger({
   children,
   className,
+  leading,
   ...props
 }: Omit<React.ComponentProps<typeof Button>, 'children' | 'size' | 'variant'> & {
   children: React.ReactNode
+  /** Compact artwork shown before the label (a bot chat's badge). */
+  leading?: React.ReactNode
 }) {
   return (
     <Button
@@ -26,6 +29,7 @@ export function TitleMenuTrigger({
       variant="ghost"
       {...props}
     >
+      {leading ? <span className="flex shrink-0 items-center">{leading}</span> : null}
       <span className="min-w-0 flex-1 truncate text-[0.75rem] font-medium leading-none">{children}</span>
       <Codicon className="shrink-0 text-(--ui-text-tertiary)" name="chevron-down" size="0.8125rem" />
     </Button>

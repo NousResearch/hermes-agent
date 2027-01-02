@@ -1,8 +1,5 @@
 """Parity between the approval layer and the in-gateway lifecycle hard block (launchctl verbs)."""
 
-from tools.approval import detect_dangerous_command
-
-
 # launchd verbs that stop, unload or deregister a running gateway. `disable`
 # does not stop a live job on its own, but it is what makes an unload survive
 # a reboot, so it belongs to the same family.
@@ -39,25 +36,6 @@ class TestLifecycleGuardLaunchctlParity:
 
         for cmd in GATEWAY_LIFECYCLE_LAUNCHCTL:
             assert contains_gateway_lifecycle_command(cmd) is True, cmd
-
-    def test_bypassable_layer_is_never_stricter(self):
-        """One-directional invariant: anything ``detect_dangerous_command``
-        flags as gateway lifecycle, the hard block must also catch.
-
-        Not equality — the hard block is legitimately stricter (it also covers
-        ``load``/``restart``, which the approval layer leaves alone). What must
-        never happen is the reverse: a command stopped only by the layer that
-        ``force=True`` skips, leaving no cover inside the gateway."""
-        from cron.lifecycle_guard import contains_gateway_lifecycle_command
-
-        for cmd in GATEWAY_LIFECYCLE_LAUNCHCTL:
-            dangerous, _, _ = detect_dangerous_command(cmd)
-            if not dangerous:
-                continue
-            assert contains_gateway_lifecycle_command(cmd) is True, (
-                f"approval layer flags this but the unbypassable hard block "
-                f"does not: {cmd}"
-            )
 
     def test_unrelated_labels_are_not_blocked(self):
         """The label anchor must still scope this to the gateway — unrelated

@@ -145,6 +145,7 @@ def homes(hosted_owner, tmp_path, monkeypatch):
     other = asyncio.run_coroutine_threadsafe(initialize_session_authority(
         runner, profile_id=str(home_b), instance_id='other', persistence=other_db), loop).result(10)
     monkeypatch.setattr(other, '_schedule', lambda ref: None)
+    other.hosted_room_service = authority.hosted_room_service
     source = _SourceTask(tmp_path, monkeypatch, b'attachment')
     fixture = _Homes(source, loop, {home_a: authority, home_b: other})
     fixture.a, fixture.b, fixture.agent = home_a, home_b, agent

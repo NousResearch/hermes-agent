@@ -26,6 +26,31 @@ def test_sealed_snapshot_keeps_the_whatsapp_bridge(tmp_path):
     assert not (destination / "scripts/bundles/payload.py").exists()
 
 
+def test_sealed_snapshot_excludes_contributors_tree(tmp_path):
+    """CI-only repository-root contributors/ stays out of sealed payloads while runtime trees survive."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "contributors/emails").mkdir(parents=True)
+    (repo / "contributors/emails/someone@example.test").write_text("someone\n", encoding="utf-8")
+    (repo / "hermes_cli").mkdir()
+    (repo / "hermes_cli/main.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "scripts/whatsapp-bridge").mkdir(parents=True)
+    (repo / "scripts/whatsapp-bridge/bridge.js").write_text("// bridge\n", encoding="utf-8")
+    subprocess.run([*git, "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-qm", "fixture"], cwd=repo, check=True)
+
+    destination = tmp_path / "agent"
+    snapshot(repo, "HEAD", destination, exclude=INERT_SNAPSHOT_DIRS)
+
+    assert not (destination / "contributors").exists()
+    assert (destination / "hermes_cli/main.py").is_file()
+    assert (destination / "scripts/whatsapp-bridge/bridge.js").is_file()
+    # Source checkout is never mutated by snapshotting.
+    assert (repo / "contributors/emails/someone@example.test").is_file()
+
+
 def test_release_version_comes_from_the_release_identity_not_the_checkout(tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nversion="0.0.0"\n', encoding="utf-8")
     assert release_version(tmp_path, "v1.2.3") == "1.2.3"

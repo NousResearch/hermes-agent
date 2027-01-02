@@ -1,10 +1,10 @@
 name: workout-tracker
 title: Workout Tracker
 repo: https://github.com/latentbyte/skills
-sha: 4f5adc4671c625c7c36aa1bf80f8253c53c9ea56
+sha: cbbe8411376a3b056b7eadedcd1a86071b2ed53b
 subdir: plugins/workout-tracker
-version: "1.0.0"
-description: "Plan gym workouts through Workout Tracker's hosted MCP servers (Streamable HTTP at workout.lbyte.app): search a rated exercise catalog and check a draft plan's weekly sets per muscle and session length with no account, then, with a personal access token, save plans to the user's account and make one active. Bundles the workout-tracker skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: two servers. workout-tracker (/mcp/public) needs no credentials and never receives the token. workout-tracker-account (/mcp/account) acts on the user's account with a token they create in the app, sent as an Authorization header from WORKOUT_TRACKER_TOKEN in the profile environment; when it is unset, Hermes skips that server and the catalog tools still work. The token covers plans, timing, gear, targets and read-only history; it cannot sync workouts or manage tokens. Both servers are marked untrusted, so Hermes asks before every tool not annotated read-only. The skill tells the agent to read https://workout.lbyte.app/llms.txt for the plan format. The tool set is served by the remote servers at runtime and is not covered by the pinned sha. No telemetry."
+version: "1.1.0"
+description: "Plan gym workouts through Workout Tracker's hosted MCP servers (Streamable HTTP at workout.lbyte.app): search a rated exercise catalog and check a draft plan's weekly sets per muscle and session length with no account, then, once the user signs in, save plans to the user's account and make one active. Bundles the workout-tracker skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: two servers. workout-tracker (/mcp/public) needs no sign-in and never receives credentials. workout-tracker-account (/mcp/account) acts on the user's account after they run `hermes mcp login workout-tracker-account` and sign in to Latent Byte (OAuth 2.1 with PKCE, Hermes' client metadata document); Hermes stores and refreshes the token. Until then Hermes parks that server and the catalog tools still work. The sign-in covers plans, timing, gear, targets and read-only history; it cannot sync workouts. Both servers are marked untrusted, so Hermes asks before every tool not annotated read-only. The skill tells the agent to read https://workout.lbyte.app/llms.txt for the plan format. The tool set is served by the remote servers at runtime and is not covered by the pinned sha. The package sends no telemetry; the server keeps anonymous daily tool-call counts (tool, client, outcome; no user or arguments)."
 maintainer: Latent Byte
 tier: community
 category: tools
@@ -17,3 +17,5 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+known_issues:
+  - On Hermes v0.23.6, `hermes mcp login` does not see plugin servers. Add the account server yourself with `hermes mcp add workout-tracker-account --url https://workout.lbyte.app/mcp/account --auth oauth`, then run `hermes config set mcp_servers.workout-tracker-account.trust untrusted` so write tools still ask first. The next Hermes release needs neither step.

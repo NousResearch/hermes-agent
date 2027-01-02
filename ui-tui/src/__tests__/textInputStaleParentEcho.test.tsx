@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events'
 
 import { renderSync } from '@hermes/ink'
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TextInput } from '../components/textInput.js'
@@ -51,11 +51,26 @@ class FakeTty extends EventEmitter {
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 
+// React's scheduler yields to the host whenever its 5ms slice runs out, so on a
+// loaded runner a commit can take more host turns than any fixed tick count.
+// Yield until the condition holds instead (setImmediate is not faked).
+async function ticksUntil(cond: () => boolean, maxTicks = 1_000): Promise<void> {
+  for (let n = 0; !cond(); n++) {
+    if (n >= maxTicks) {
+      throw new Error(`condition not met after ${maxTicks} host turns`)
+    }
+
+    await tick()
+  }
+}
+
 function Harness({
+  committedRef,
   onValue,
   setValueRef,
   snapshotRef
 }: {
+  committedRef?: React.MutableRefObject<string | null>
   onValue: (value: string) => void
   setValueRef?: React.MutableRefObject<((next: string) => void) | null>
   snapshotRef: React.RefObject<InputCursorSnapshot | null>
@@ -66,6 +81,14 @@ function Harness({
     // Stands in for history navigation / a slash completion replacing the draft.
     setValueRef.current = setValue
   }
+
+  // Child effects run first: once this records a value, TextInput's [value]
+  // effect has already handled it.
+  useEffect(() => {
+    if (committedRef) {
+      committedRef.current = value
+    }
+  }, [committedRef, value])
 
   return React.createElement(TextInput, {
     cursorSnapshotRef: snapshotRef,
@@ -158,9 +181,10 @@ describe('stale parent own-echo during deferred key-burst flush', () => {
     const values: string[] = []
     const snapshotRef = useRefBridge()
     const setValueRef: React.MutableRefObject<((next: string) => void) | null> = { current: null }
+    const committedRef: React.MutableRefObject<string | null> = { current: null }
 
     const instance = renderSync(
-      React.createElement(Harness, { onValue: v => values.push(v), setValueRef, snapshotRef }),
+      React.createElement(Harness, { committedRef, onValue: v => values.push(v), setValueRef, snapshotRef }),
       {
         patchConsole: false,
         stderr: stderr as unknown as NodeJS.WriteStream,
@@ -186,8 +210,8 @@ describe('stale parent own-echo during deferred key-burst flush', () => {
       stdin.send('d')
       await tick()
       setValueRef.current?.('history draft')
-      await tick()
-      await tick()
+      // The 16ms timer below must only fire once the external value is committed.
+      await ticksUntil(() => committedRef.current === 'history draft')
 
       // The stale burst must not be handed to the parent 16ms later.
       vi.advanceTimersByTime(16)

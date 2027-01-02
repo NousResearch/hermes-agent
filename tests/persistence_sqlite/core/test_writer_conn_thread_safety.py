@@ -55,13 +55,6 @@ class TestConcurrentReadersDoNotRaceTheWriter:
     connection objects and the race is structurally gone.
     """
 
-    READER_METHODS = (
-        "get_compression_lock_holder",
-        "list_pending_handoffs",
-        "get_handoff_state",
-        "clear_session_activity_labels",
-    )
-
     def _run_race(self, db, reader_fn, duration_s=3.0):
         sid = create_session(db, "race-sess", "test")
         errors = []

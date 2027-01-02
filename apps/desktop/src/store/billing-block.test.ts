@@ -6,7 +6,7 @@ vi.mock('@/lib/external-link', () => ({ openExternalLink: vi.fn() }))
 import { openExternalLink } from '@/lib/external-link'
 
 import {
-  $billingBlock,
+  $billingBlocks,
   $billingSettingsRequest,
   clearBillingBlock,
   runBillingRecovery,
@@ -26,24 +26,16 @@ function makeBlock(overrides: Partial<BillingBlock> = {}): BillingBlock {
 }
 
 beforeEach(() => {
-  $billingBlock.set(null)
+  $billingBlocks.set({})
   $billingSettingsRequest.set(0)
   vi.clearAllMocks()
 })
 
-test('clearBillingBlock scoped to a session leaves a different session block intact', () => {
+test("one chat's wall neither replaces nor clears another chat's", () => {
   setBillingBlock('s1', makeBlock())
+  setBillingBlock('s2', makeBlock({ provider: 'openrouter' }))
   clearBillingBlock('s2')
-  expect($billingBlock.get()).not.toBeNull()
-
-  clearBillingBlock('s1')
-  expect($billingBlock.get()).toBeNull()
-})
-
-test('clearBillingBlock with no arg clears any active block', () => {
-  setBillingBlock('s1', makeBlock())
-  clearBillingBlock()
-  expect($billingBlock.get()).toBeNull()
+  expect(Object.keys($billingBlocks.get())).toEqual(['s1'])
 })
 
 test('runBillingRecovery routes Nous to in-app Settings, never an external link', () => {

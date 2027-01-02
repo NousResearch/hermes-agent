@@ -11,12 +11,22 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 import hermes_cli.local_runtime.load_progress as lp
 
 
 def setup_function(_fn):
     with lp._lock:
         lp._snapshot.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_sse_watcher(monkeypatch):
+    """These tests feed ``_apply_event`` by hand. The real watcher thread that
+    ``get_loading_progress`` would start finds no managed router and its first
+    pass clears the snapshot, racing the test's own read."""
+    monkeypatch.setattr(lp, "_ensure_watcher", lambda: None)
 
 
 # ── composite percent ────────────────────────────────────────

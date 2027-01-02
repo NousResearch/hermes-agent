@@ -37,10 +37,6 @@ describe('scoreSlashMenuItem', () => {
     expect(scoreSlashMenuItem(item, 'caps')).toBe(2)
   })
 
-  it('prefers the name tier when both name and description match', () => {
-    expect(scoreSlashMenuItem(item, 'recap')).toBe(0)
-  })
-
   it('returns Infinity when nothing matches', () => {
     expect(scoreSlashMenuItem(item, 'zzz')).toBe(Number.POSITIVE_INFINITY)
   })

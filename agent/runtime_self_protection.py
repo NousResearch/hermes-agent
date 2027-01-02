@@ -9,7 +9,7 @@ same applies to overwriting the interpreter through the file tools.
 Two questions, one coordinate system:
 
 * :func:`command_deletes_runtime` — would a shell command delete a protected
-  path? Wired into the approval floor (``tools.approval._floor_block``), so it
+  path? Wired into the approval floor (``approval.gate._floor_block``), so it
   cannot be bypassed by yolo / approvals.mode=off / cron approve mode.
 * :func:`is_protected_path` — is a filesystem path protected? Wired into the
   file-safety write classifier, covering write/patch/move/delete.
@@ -36,6 +36,8 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, Optional
+
+from agent.file_safety import deny_key
 
 # Split a command line into individually-analyzable commands. Newlines, `;`,
 # `&&`, `||` and `|` each start a fresh command whose own name decides whether
@@ -98,7 +100,7 @@ def _normalize_path(raw: str) -> str:
         if m:
             path = f"{m.group(2)}:\\{m.group(3)}"
         path = path.replace("/", "\\")
-    from tools.environments.sandbox_scope import sandbox_lexical_path
+    from terminal_backends.hosted_scope import sandbox_lexical_path
     if (lexical := sandbox_lexical_path(path)) is not None:
         return lexical  # a hosted agent's sandbox path: never resolved against this host
     try:
@@ -156,10 +158,11 @@ def _protected() -> tuple[tuple[str, str], ...]:
 
 
 def _overlaps(a: str, b: str) -> bool:
-    """True when ``a`` and ``b`` are the same path or one is an ancestor of the other."""
+    """True when ``a`` and ``b`` are the same path or one is an ancestor of the other, compared by
+    ``deny_key``: macOS opens ``VENV`` as ``venv`` while ``realpath`` keeps the typed case."""
     if not a or not b:
         return False
-    sep = os.sep
+    a, b, sep = deny_key(a), deny_key(b), os.sep
     return a == b or a.startswith(b + sep) or b.startswith(a + sep)
 
 

@@ -6,13 +6,11 @@ from persistence.sqlite.authority._admission_store import admit_session_input, c
 from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
 from persistence.sqlite.conversation._store.messages import append_message, get_messages
 from persistence.sqlite.conversation._store.sessions import create_session, end_session, get_session
-from persistence.sqlite.workers import _executions
 from persistence.sqlite.workers._executions import adopt_worker_execution, register_worker_execution
 from persistence.sqlite.workers._receipt import mutate_worker_execution
 
 
 def setup_worker(store):
-    assert callable(getattr(_executions, 'register_worker_execution', None)), 'canonical worker receipts missing'
     holder = store.holder()
     create_session(holder, 's', 'test')
     epoch = begin_runtime_epoch(holder, instance_id='boot')

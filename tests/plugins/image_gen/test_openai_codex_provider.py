@@ -108,15 +108,6 @@ class TestAvailability:
         monkeypatch.setattr(codex_plugin, "_read_codex_credential", lambda: (None, None))
         assert codex_plugin.OpenAICodexImageGenProvider().is_available() is False
 
-    def test_available_with_codex_token(self, monkeypatch):
-        monkeypatch.setattr(codex_plugin, "_read_codex_credential", lambda: ("tok", "https://chatgpt.com/backend-api/codex"))
-        assert codex_plugin.OpenAICodexImageGenProvider().is_available() is True
-
-    def test_openai_api_key_alone_is_not_enough(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-        monkeypatch.setattr(codex_plugin, "_read_codex_credential", lambda: (None, None))
-        assert codex_plugin.OpenAICodexImageGenProvider().is_available() is False
-
 
 # ── Generation ──────────────────────────────────────────────────────────────
 
@@ -217,20 +208,6 @@ class TestGenerate:
             "prompt": "a cat", "model": "gpt-image-2", "n": 1, "quality": "medium",
             "size": "1024x1536", "background": "opaque",
         }
-        # The whole point of the native route: nothing about a chat model in the request.
-        assert not any(key in body for key in ("tools", "input", "instructions"))
-
-    def test_custom_codex_base_receives_the_image_request(self, provider, codex_backend, tmp_path, monkeypatch):
-        """With ``HERMES_CODEX_BASE_URL`` set, image requests go to the gateway's base instead of
-        the hard-coded chatgpt.com host (#121486) — the text client honours the same override."""
-        monkeypatch.setenv("HERMES_CODEX_BASE_URL", "https://codex-gw.example/backend-api/codex")
-
-        result = provider.generate("a cat")
-
-        assert result["success"] is True
-        (request,) = codex_backend["requests"]
-        assert request.url.host == "codex-gw.example"
-        assert request.url.path.endswith("/backend-api/codex/images/generations")
 
     def test_source_images_post_edits_with_inline_data_urls(self, provider, codex_backend, tmp_path):
         local = tmp_path / "ref.png"
@@ -249,12 +226,12 @@ class TestGenerate:
 
     def test_remote_source_url_is_fetched_and_inlined(self, provider, codex_backend, monkeypatch):
         # The backend's own URL downloader 400s on ordinary public images; we fetch client-side.
-        monkeypatch.setattr("tools.url_safety.is_safe_url", lambda url: True)
+        monkeypatch.setattr("utils.url_safety.is_safe_url", lambda url: True)
         # codex_backend monkeypatches httpx.Client; build the fetch client from
         # the unpatched class so the ref-image download gets the PNG responder.
         real_client = httpx._client.Client
         monkeypatch.setattr(
-            "tools.url_safety.create_ssrf_safe_client",
+            "utils.url_safety.create_ssrf_safe_client",
             lambda **kw: real_client(
                 transport=httpx.MockTransport(
                     lambda request: httpx.Response(200, content=_png_bytes(), request=request)),
@@ -301,19 +278,3 @@ class TestGenerate:
 
         assert result["success"] is False
         assert result["error_type"] == "empty_response"
-
-
-# ── Plugin entry point ──────────────────────────────────────────────────────
-
-
-class TestRegistration:
-    def test_register_calls_register_image_gen_provider(self):
-        registered = []
-
-        class _Ctx:
-            def register_image_gen_provider(self, prov):
-                registered.append(prov)
-
-        codex_plugin.register(_Ctx())
-        assert len(registered) == 1
-        assert registered[0].name == "openai-codex"

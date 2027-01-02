@@ -60,24 +60,24 @@ describe('ArtifactPreview', () => {
     })
   })
 
-  it('strips scripts out of svg before it renders inline', async () => {
+  it('renders svg as an image, so its script, <style> and ids never enter the app document', async () => {
     const { artifactId } = register(
       'Logo',
       'svg',
-      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+      '<svg xmlns="http://www.w3.org/2000/svg"><style>body{background:red}</style><script>alert(1)</script></svg>'
     )
 
     await renderArtifact(artifactId)
 
-    expect(document.querySelector('svg')).not.toBeNull()
-    expect(document.querySelector('svg script')).toBeNull()
+    expect((screen.getByAltText('Logo') as HTMLImageElement).src).toMatch(/^data:image\/svg\+xml/)
+    expect(window.document.querySelector('svg script, svg style')).toBeNull()
   })
 
   it('offers only the source view for code, which has nothing to render', async () => {
     const { artifactId } = register('Solver', 'code', 'print("hi")')
     await renderArtifact(artifactId)
 
-    expect(screen.queryByRole('button', { name: /rendered/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'PREVIEW' })).toBeNull()
   })
 
   it('shows the version stepper once an artifact has history, and follows the selection', async () => {
@@ -112,20 +112,6 @@ describe('ArtifactPreview', () => {
     })
 
     expect((screen.getByTitle('Dashboard') as HTMLIFrameElement).srcdoc).toContain('v2')
-  })
-
-  it('falls back to an empty state when the registry no longer has the artifact', async () => {
-    const { artifactId } = register('Dashboard', 'html', '<h1>gone</h1>')
-    const record = $artifactRegistry.get()['session-1']!.find(item => item.id === artifactId)!
-    const target = artifactPreviewTarget(record)
-
-    $artifactRegistry.set({})
-
-    await act(async () => {
-      render(<ArtifactPreview target={target} />)
-    })
-
-    expect(screen.queryByTitle('Dashboard')).toBeNull()
   })
 
   it('gives the missing-artifact state a Close that closes its tab', async () => {

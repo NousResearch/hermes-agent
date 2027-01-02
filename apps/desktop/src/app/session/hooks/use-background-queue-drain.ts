@@ -8,17 +8,21 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
+  compileQueuedDrainBatch,
+  getQueuedPrompts,
+  holdUnconfirmedQueuedPrompts,
   MAX_AUTO_DRAIN_ATTEMPTS,
   noteQueuedPromptDrainFailure,
+  pinQueuedDrainBatch,
   type QueuedPromptEntry,
-  queuedSubmissionId,
   removeQueuedPrompt,
-  resolveQueuedPromptTransport,
+  removeSentQueuedPrompt,
   shouldAutoDrain,
   withQueueDrainClaim
 } from '@/store/composer-queue'
 import { notify } from '@/store/notifications'
 import { pausedKey, usePausedChats } from '@/store/paused-replies'
+import { queuedChatOffline, useQueuedChatRoutes } from '@/store/queued-chat-route'
 import {
   $sessionProfilesTruncated,
   $sessions,
@@ -73,37 +77,36 @@ export function useBackgroundQueueDrain({
   const sessionsLoading = useStore($sessionsLoading)
   const workingSessionIds = useStore($workingSessionIds)
   const pausedChats = usePausedChats()
+  const queuedChatRoutes = useQueuedChatRoutes(Object.keys(queuedPromptsBySession))
   const submitTextRef = useRef(submitText)
   const drainingSessionIdsRef = useRef(new Set<string>())
   const drainFailuresRef = useRef(new Map<string, number>())
-  const retryTimersRef = useRef<number[]>([])
+  const retryTimerRef = useRef<null | number>(null)
   const [retryTick, setRetryTick] = useState(0)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     submitTextRef.current = submitText
   }, [submitText])
 
+  // One timer for every queue: a tick looks at all of them.
   const scheduleRetry = useCallback(() => {
-    if (typeof window === 'undefined') {
+    if (typeof window === 'undefined' || retryTimerRef.current !== null) {
       return
     }
 
-    const timer = window.setTimeout(() => {
-      retryTimersRef.current = retryTimersRef.current.filter(id => id !== timer)
+    retryTimerRef.current = window.setTimeout(() => {
+      retryTimerRef.current = null
       setRetryTick(tick => tick + 1)
     }, BACKGROUND_DRAIN_RETRY_MS)
-
-    retryTimersRef.current.push(timer)
   }, [])
 
   useEffect(
     () => () => {
-      for (const timer of retryTimersRef.current) {
-        window.clearTimeout(timer)
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = null
       }
-
-      retryTimersRef.current = []
     },
     []
   )
@@ -116,7 +119,17 @@ export function useBackgroundQueueDrain({
 
       drainingSessionIdsRef.current.add(sessionKey)
 
+      let notTaken = false
+
       const onFail = () => {
+        // Nothing wrong with the message or the chat: it goes when the running turn ends or the machine is back.
+        // The effect holds it until then; the tick covers either having happened while this try was finishing.
+        if (notTaken) {
+          scheduleRetry()
+
+          return
+        }
+
         const failures = (drainFailuresRef.current.get(entry.id) ?? entry.drainFailures ?? 0) + 1
         drainFailuresRef.current.set(entry.id, failures)
         // Persist the budget with the queue: a restart must not replay four
@@ -184,15 +197,18 @@ export function useBackgroundQueueDrain({
         const liveEntry = queue.find(candidate => candidate.id === entry.id)
 
         // Server-owned rows are already admitted to the gateway FIFO.
-        if (!liveEntry || liveEntry.serverStatus) {
+        // The wait for the claim may have outlasted the connection.
+        if (!liveEntry || liveEntry.serverStatus || liveEntry.deliveryUnknown || queuedChatOffline(sessionKey)) {
           return true
         }
 
-        const resolved = resolveQueuedPromptTransport(liveEntry)
+        // One pop: the head and every local entry waiting behind it go as one message.
+        const sent = compileQueuedDrainBatch(queue, liveEntry.id)
 
-        if (!resolved.ok) {
+        if (!sent) {
           notify({
             kind: 'warning',
+            durationMs: 0,
             title: t.composer.terminalSelectionMissingTitle,
             message: t.composer.queuedTerminalSelectionExpiredBody
           })
@@ -203,25 +219,41 @@ export function useBackgroundQueueDrain({
 
         const runtimeSessionId = runtimeIdByStoredSessionIdRef.current.get(sessionKey) ?? null
 
+        pinQueuedDrainBatch(sessionKey, sent)
+
         const accepted = await Promise.resolve(
-          submitTextRef.current(resolved.transportText, {
-            attachments: liveEntry.attachments,
-            ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
-            ...(liveEntry.displayKind ? { displayKind: liveEntry.displayKind } : {}),
+          submitTextRef.current(sent.transportText, {
+            attachments: sent.attachments,
+            ...(sent.displayText ? { displayText: sent.displayText } : {}),
+            ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
+            ...(sent.goalResume ? { goalResume: sent.goalResume } : {}),
+            ...(liveEntry.replyTo ? { replyTo: liveEntry.replyTo } : {}),
+            automatic: true,
             fromQueue: true,
-            submission_id: queuedSubmissionId(liveEntry),
+            onNotTaken: () => void (notTaken = true),
+            onResendUnsafe: () => holdUnconfirmedQueuedPrompts(sessionKey, sent.entries),
+            submission_id: sent.submissionId,
             sessionId: runtimeSessionId,
             storedSessionId: sessionKey
           })
         )
 
         if (accepted !== true) {
-          return false
+          const held = getQueuedPrompts(sessionKey).some(row => row.id === liveEntry.id && row.deliveryUnknown)
+
+          // Held rows wait for the user; whatever is queued behind them still goes.
+          if (held) {
+            scheduleRetry()
+          }
+
+          return held
         }
 
         drainFailuresRef.current.delete(liveEntry.id)
+
         // Submit owns blob: previews after a successful drain handoff.
-        removeQueuedPrompt(sessionKey, liveEntry.id, { retainPreviewUrls: true })
+        removeSentQueuedPrompt(sessionKey, sent.entries)
+
         resetBrowseState(runtimeSessionId)
 
         return true
@@ -268,6 +300,11 @@ export function useBackgroundQueueDrain({
         continue
       }
 
+      // Its machine is away or asleep: no send, dial or wake. The connection opening runs this effect again.
+      if (queuedChatOffline(sessionKey)) {
+        continue
+      }
+
       const isSelected =
         Boolean(selectedStoredSessionId) && idsShareLineage(sessionKey, selectedStoredSessionId!, sessions)
 
@@ -288,7 +325,7 @@ export function useBackgroundQueueDrain({
         continue
       }
 
-      const entry = entries.find(candidate => !candidate.serverStatus)
+      const entry = entries.find(candidate => !candidate.serverStatus && !candidate.deliveryUnknown)
 
       if (!entry || (drainFailuresRef.current.get(entry.id) ?? entry.drainFailures ?? 0) >= MAX_AUTO_DRAIN_ATTEMPTS) {
         continue
@@ -302,6 +339,7 @@ export function useBackgroundQueueDrain({
     enabled,
     parkedQueueSessions,
     pausedChats,
+    queuedChatRoutes,
     queuedPromptsBySession,
     retryTick,
     selectedStoredSessionId,

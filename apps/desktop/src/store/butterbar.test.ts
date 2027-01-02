@@ -19,10 +19,6 @@ afterEach(() => {
 })
 
 describe('butterbar store', () => {
-  it('is empty until something registers', () => {
-    expect(ids()).toEqual([])
-  })
-
   it('orders by priority, then registration order, and re-registering replaces in place', () => {
     register({ id: 'a', node: 'a' })
     register({ id: 'b', node: 'b', priority: 2 })

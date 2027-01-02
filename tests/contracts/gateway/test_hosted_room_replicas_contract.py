@@ -78,6 +78,42 @@ def test_ingest_refuses_gaps_and_epoch_regressions(backend, scope_a):
     assert store.hosted_room_replicas.replica_state(placement="shared", room_id="room")["last_seq"] == 3
 
 
+def _roster(*profiles: str) -> str:
+    return "[" + ",".join(f'{{"member_id":"m-{p}","profile":"{p}"}}' for p in profiles) + "]"
+
+
+def _ingest_roster(store, page: ReplicaPage, members_json: str, *, name: str = "Room", now: float = 100.0):
+    return store.hosted_room_replicas.ingest_page(placement="shared", room_id="room", room_name=name, members_json=members_json, page=page, now=now)
+
+
+def test_a_replayed_older_page_never_rewinds_the_replica_roster(backend, scope_a):
+    store = backend.open(scope_a)
+    _ingest_roster(store, _page(1, latest_seq=1), _roster("a", "b"))
+    _ingest_roster(store, _page(1, 2, latest_seq=2), _roster("a", "c"), name="Renamed", now=110.0)
+    # CONTRACT: a page's roster and name are a snapshot at its (epoch, latest_seq); an older snapshot keeps the stored one.
+    assert _ingest_roster(store, _page(1, latest_seq=1), _roster("a", "b"), now=120.0) == {
+        "room_id": "room", "stored_seq": 2, "ingested": 0, "authority": {"gateway_id": "gw-a", "epoch": 1}, "caught_up": True}
+    assert _ingest_roster(store, _page(1), _roster("a", "b"), now=125.0)["caught_up"] is True
+    state = store.hosted_room_replicas.replica_state(placement="shared", room_id="room")
+    assert (state["name"], [m["profile"] for m in state["members"]], state["last_seq"], state["latest_seq"]) == ("Renamed", ["a", "c"], 2, 2)
+    store.hosted_room_replicas.promote_replica(placement="shared", room_id="room", local_gateway_id="gw-b", now=200.0)
+    promoted = store.hosted_rooms.room_state(placement="shared", room_id="room")
+    assert [m["profile"] for m in promoted["members"]] == ["a", "c"]
+
+
+def test_a_late_page_that_stores_events_keeps_the_newer_stored_roster(backend, scope_a):
+    store = backend.open(scope_a)
+    # A truncated page read when the log was at 3 lands first; the page read earlier, at 2, arrives after it.
+    assert _ingest_roster(store, _page(1, latest_seq=3), _roster("a", "c"))["caught_up"] is False
+    late = _ingest_roster(store, _page(1, 2, latest_seq=2), _roster("a", "b"), now=110.0)
+    assert (late["ingested"], late["caught_up"]) == (1, False)
+    state = store.hosted_room_replicas.replica_state(placement="shared", room_id="room")
+    assert ([m["profile"] for m in state["members"]], state["latest_seq"]) == (["a", "c"], 3)
+    # CONTRACT: a newer epoch's snapshot wins at the same sequence.
+    _ingest_roster(store, _page(3, gateway="gw-b", epoch=2, latest_seq=3), _roster("d"), now=120.0)
+    assert [m["profile"] for m in store.hosted_room_replicas.replica_state(placement="shared", room_id="room")["members"]] == ["d"]
+
+
 def test_ingest_admits_at_most_256_replica_rooms(backend, scope_a):
     store = backend.open(scope_a)
     for index in range(256):

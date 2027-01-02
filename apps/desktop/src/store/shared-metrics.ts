@@ -1,6 +1,8 @@
 import type { SharedMetricsConsentResult } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { refusesParams } from '@/api/method-wire-rules'
+
 import { captureDesktopMetricsGate, recordOnboarding } from './desktop-metrics'
 
 /** Public page describing exactly what shared metrics contain and how consent windows work. */
@@ -78,6 +80,11 @@ export const $sharedMetricsConsent = atom<SharedMetricsConsent | null>(null)
 /** The "What is collected" details dialog, opened only by the user from the strip. */
 export const $sharedMetricsDetailsOpen = atom(false)
 
+/** Close the details without answering: the offer stays where it was. */
+export function closeSharedMetricsDetails(): void {
+  $sharedMetricsDetailsOpen.set(false)
+}
+
 /** The first-run offer is still unanswered for the focused profile. */
 export function sharedMetricsOfferPending(consent: SharedMetricsConsent | null): boolean {
   return consent?.decided === false
@@ -129,7 +136,14 @@ export async function reportPendingUpdateRun(request: SharedMetricsRequester): P
     let sent = false
 
     try {
-      await request('shared_metrics.update_run', { ...run })
+      await request('shared_metrics.update_run', { ...run }).catch((error: unknown) => {
+        if (!refusesParams(error) || run.failure_class === undefined) {
+          throw error
+        }
+
+        // A gateway older than `failure_class` refuses the whole call; count the run without it.
+        return request('shared_metrics.update_run', { ...run, failure_class: undefined })
+      })
       sent = true
     } finally {
       await updates?.ackPendingRun?.(sent)

@@ -1,0 +1,18 @@
+name: counterfoil
+title: Counterfoil
+repo: https://github.com/counterfoil-in/counterfoil-mcp
+sha: a3852203176d61aa84e3ab890456f2f5b475a271
+version: "0.4.2"
+description: "Verified Indian public regulatory records through Counterfoil's official MCP server (Streamable HTTP at https://counterfoil.in/mcp, no sign-in for 10 public tools): NPPA medicine prices & DPCO ceilings (98,955 packs across 60,932 brands), CDSCO Not-of-Standard-Quality failed drug batches (8,723 alerts), and US FDA inspection, FEI warning-letter, Form 483, border-refusal, and address-verified import-alert records for all 1,033 FDA-registered Indian drug plants. Includes 2 optional Pro tools accepting a Counterfoil Pro Bearer key. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only with zero local executable code. Disclosure: hosted-only read-only connector; tool calls go to counterfoil.in/mcp, which logs tool name, success/error status, and client user-agent without storing IP addresses, arguments, or Bearer tokens. All tools are read-only; the package marks the server untrusted. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Counterfoil (Shower Power Labs LLP)
+tier: community
+category: tools
+docs_url: https://counterfoil.in/mcp/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

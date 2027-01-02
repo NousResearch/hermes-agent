@@ -1,5 +1,10 @@
 """Exact execution results commit with settlement, before delivery/publication."""
+import re
 from contextvars import ContextVar
+from typing import Any, Literal
+
+from agent.turn_failure_copy import TURN_OUTCOME_KEY, TurnOutcome, classify_turn_outcome, stamp_turn_outcome
+from persistence.authority.admissions import SteerTransfers
 
 execution_result: ContextVar[dict | None] = ContextVar("execution_result", default=None)
 
@@ -29,12 +34,23 @@ def record_terminal_failure(result):
     return result
 
 
+# Inline media (a tool result's image): masking a token-shaped run inside the base64 corrupts
+# the payload the next turn replays to the provider (#160176). Anything else after ``data:``
+# is still scrubbed.
+_INLINE_MEDIA = re.compile(r"data:[\w.+-]+/[\w.+-]+;base64,[A-Za-z0-9+/=\s]*")
+
+
 def _redacted(value):
     """The stored result is a state.db copy of the model's answer and history: redacted at this
-    storage boundary like every transcript row (``security.redact_secrets``). The live viewer
-    prints the completion event, never this copy."""
+    storage boundary like every transcript row (``security.redact_secrets``), except base64
+    inline media. The live viewer prints the completion event, never this copy."""
     if isinstance(value, str):
+        if _INLINE_MEDIA.fullmatch(value):
+            return value
         from agent.redact import redact_sensitive_text
+        if "**Response Characters:** " in value:  # a cron run document: its length frames must fit the masked text
+            from cron.scheduler_prompt import redact_run_document
+            return redact_run_document(value, redact_sensitive_text)
         return redact_sensitive_text(value)
     if isinstance(value, dict):
         return {k: _redacted(v) for k, v in value.items()}
@@ -50,25 +66,49 @@ def retain_result(store, *, epoch, row, result):
                                                  result=_redacted(result)))
 
 
+SettledOutcome = Literal["completed", "failed", "interrupted"]
+
+# ``classify_turn_outcome`` as settlement commits it: a budget handoff is a resumable boundary, not
+# a failure, and an unfinished turn (failed, cut off, a loop that gave up) is failed.
+_SETTLED: dict[TurnOutcome, SettledOutcome] = {
+    "interrupted": "interrupted", "unfinished": "failed", "budget_handoff": "completed", "complete": "completed"}
+
+
+def settled_outcome(value: Any, *, default: SettledOutcome = "completed") -> SettledOutcome:
+    """How the turn that returned *value* ended, as settlement commits it: a straight projection of
+    ``classify_turn_outcome``. *default* is the caller's own verdict (a worker that already knows
+    the turn failed) and replaces only ``completed``, never an outcome the result itself names."""
+    settled = _SETTLED[classify_turn_outcome(value)]
+    return default if settled == "completed" else settled
+
+
 def prepare_result(row, response, outcome, result=None):
     """``(outcome, stored_result)``: the outcome the result's own flags imply and the compact,
     redacted copy settlement stores. Pure CPU work, safe off-loop and outside the stream lock."""
     if result is None:
         result = {'result': {'final_response': response or '', 'messages': []}, 'usage': {}}
     value = result['result']
-    if value.get('interrupted'):
-        outcome = 'interrupted'
-    elif value.get('failed') or value.get('error'):
-        outcome = 'failed'
+    outcome = settled_outcome(value, default=outcome)
     if outcome in ('failed', 'interrupted'):
+        # Mark `partial` only when the producer retained real model output rather than
+        # Hermes's own failure notice (crash, timeout, SDK middleware failure).
+        kept = value.get('answer_kept', value.get('completed') is False and not value.get('failed'))
+        if outcome == 'failed' and kept and value.get('final_response') and not value.get('error'):
+            value['partial'] = True
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+    stamp_turn_outcome(value)  # ensure receipts/rebuilt dicts always carry canonical turn_outcome
+    if value.get('silenced') is True and outcome == 'completed':
+        # Preserve the structured receipt and model-facing rows, but never replay the
+        # suppressed marker or the prose that a transform replaced.
+        value = {**value, 'final_response': '', 'pre_transform_response': None}
+        result = {**result, 'result': value}
     # Compact before redacting, so the walk covers this turn's output, not every earlier turn.
     from session_rules.results import compact_result
     return outcome, _redacted(compact_result(result, user_message=row['payload'].get('text')))
 
 
-def finish_result(store, *, epoch, row, response, outcome, result=None, prepared=None, transfers=None):
+def finish_result(store, *, epoch, row, response, outcome, result=None, prepared=None, transfers: SteerTransfers | None = None):
     """Delivery failure cannot rewrite an already committed execution outcome.
 
     `store` is the profile's storage interface handle.
@@ -99,6 +139,9 @@ def finish_result(store, *, epoch, row, response, outcome, result=None, prepared
         notice=notice, replace_after=row.get('transcript_mark'), display_metadata=display_metadata)
     settled = store.admissions.settle(epoch=epoch, admission_id=row['admission_id'], generation=row['generation'],
                                       outcome=outcome, result=stored, transfers=transfers, boundary=boundary)
+    from gateway.reply_delivery import reconcile_local_replies
+    if 'local_automation_v1' in row['payload']:
+        reconcile_local_replies(store, stored['result'].get('session_id') or row['target_session_id'])
     return admission_row(settled), response
 
 

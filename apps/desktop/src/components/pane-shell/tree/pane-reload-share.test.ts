@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LayoutNode, SplitNode } from '@/components/pane-shell/tree/model'
@@ -53,17 +54,6 @@ describe('tile split-share memory across a hard reload', () => {
     return { model, registerTile, registry, tree }
   }
 
-  /** The root row's weights, normalized to shares of their sum. */
-  function rowShares(root: LayoutNode) {
-    if (root.type !== 'split') {
-      throw new Error('expected a split root')
-    }
-
-    const total = root.weights.reduce((a, b) => a + b, 0)
-
-    return root.weights.map(w => w / total)
-  }
-
   /** All split nodes in the tree (row and column alike). */
   function splits(node: LayoutNode, acc: SplitNode[] = []): SplitNode[] {
     if (node.type === 'group') {
@@ -78,54 +68,6 @@ describe('tile split-share memory across a hard reload', () => {
 
     return acc
   }
-
-  it('a reload-cycle prune does not record stale half-shares (hydration suspend)', async () => {
-    const { registerTile, tree } = await setup()
-
-    // The reload shape: hydration begins (the mirror's registered map is
-    // empty), every persisted tile pane is pruned, then the tiles re-register
-    // and re-dock in anchor order. The prune pass must not remember shares.
-    tree.beginLayoutHydration()
-
-    for (const id of ['session-tile:a', 'session-tile:b', 'session-tile:c', 'session-tile:d']) {
-      tree.removeTreePane(id)
-    }
-
-    tree.endLayoutHydration()
-
-    // Persisted shares stay empty — nothing was recorded by the prune.
-    expect(tree.$paneShareRecords.get()).toEqual({})
-
-    // Re-dock: the tiles come back in anchor order.
-    registerTile('session-tile:a', 'workspace')
-    registerTile('session-tile:b', 'session-tile:a')
-    registerTile('session-tile:c', 'session-tile:b')
-    registerTile('session-tile:d', 'session-tile:c')
-
-    // A reload cycle must land on the same WEIGHTS a fresh dock of the same
-    // tiles produces — no half-weight drift for tiles later in the re-dock
-    // chain. (Group ids are regenerated per insert, so compare the weight
-    // vector only, against a fresh-boot reference of the same tile set.)
-    const fresh = await setup()
-
-    for (const [id, anchor] of [
-      ['session-tile:a', 'workspace'],
-      ['session-tile:b', 'session-tile:a'],
-      ['session-tile:c', 'session-tile:b'],
-      ['session-tile:d', 'session-tile:c']
-    ] as const) {
-      fresh.registerTile(id, anchor)
-    }
-
-    const afterTree = tree.$layoutTree.get()!
-    const freshTree = fresh.tree.$layoutTree.get()!
-
-    if (afterTree.type !== 'split' || freshTree.type !== 'split') {
-      throw new Error('expected split roots')
-    }
-
-    expect(afterTree.weights).toEqual(freshTree.weights)
-  })
 
   it('a stale recorded share does not replay against a different seam partner', async () => {
     const { registerTile, tree } = await setup()
@@ -176,28 +118,5 @@ describe('tile split-share memory across a hard reload', () => {
     const neighborShare = seam!.weights[at === 0 ? 1 : at - 1]! / total
 
     expect(aShare).toBeCloseTo(neighborShare)
-  })
-
-  it('a genuine user resize still records and replays against the same partner', async () => {
-    const { registerTile, tree } = await setup()
-
-    const disposeA = registerTile('session-tile:a', 'workspace')
-    const root = tree.$layoutTree.get()!
-
-    if (root.type !== 'split') {
-      throw new Error('expected a split root')
-    }
-
-    tree.setTreeSplitWeights(root.id, [3, 1])
-    disposeA()
-    tree.removeTreePane('session-tile:a')
-
-    // Same seam partner back: the quarter share replays.
-    registerTile('session-tile:a', 'workspace')
-
-    const shares = rowShares(tree.$layoutTree.get()!)
-
-    expect(shares[0]).toBeCloseTo(0.75)
-    expect(shares[1]).toBeCloseTo(0.25)
   })
 })

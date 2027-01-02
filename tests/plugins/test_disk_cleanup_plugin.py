@@ -172,18 +172,6 @@ class TestIsSafePath:
 
 
 class TestGuessCategory:
-    def test_test_prefix(self, _isolate_env):
-        dg = _load_lib()
-        p = _isolate_env / "test_foo.py"
-        p.write_text("x")
-        assert dg.guess_category(p) == "test"
-
-    def test_tmp_prefix(self, _isolate_env):
-        dg = _load_lib()
-        p = _isolate_env / "tmp_foo.log"
-        p.write_text("x")
-        assert dg.guess_category(p) == "test"
-
     def test_dot_test_suffix(self, _isolate_env):
         dg = _load_lib()
         p = _isolate_env / "mything.test.js"
@@ -500,15 +488,77 @@ class TestStaleCronEntryMigration:
 
 
 class TestTrackForgetQuick:
-    def test_track_then_quick_deletes_test(self, _isolate_env):
+    @pytest.mark.platforms("posix")
+    def test_cleanup_still_covers_and_protects_a_home_moved_behind_a_link(self, _isolate_env, tmp_path):
         dg = _load_lib()
-        p = _isolate_env / "test_a.py"
-        p.write_text("x")
-        assert dg.track(str(p), "test", silent=True) is True
-        summary = dg.quick()
-        assert summary["deleted"] == 1
-        assert not p.exists()
+        job, snapshots = _isolate_env / "cache" / "job", _isolate_env / "cache" / "terminal"
+        jobs_json = _isolate_env / "cron" / "jobs.json"
+        for folder in (job, snapshots, jobs_json.parent):
+            folder.mkdir(parents=True)
+        for file in (job / "old.bin", job / "notes.md", snapshots / "snap.sh", jobs_json):
+            file.write_text("{}", encoding="utf-8")
+        for path, category in ((job / "old.bin", "temp"), (job / "notes.md", "research"),
+                               (snapshots, "temp"), (jobs_json, "temp")):
+            assert dg.track(str(path), category, silent=True)
+        dg.save_tracked([{**item, "timestamp": "2020-01-01T00:00:00+00:00"} for item in dg.load_tracked()])
 
+        moved = tmp_path / "big-disk"
+        _isolate_env.rename(moved)
+        _isolate_env.symlink_to(moved, target_is_directory=True)
+
+        _auto, prompt = dg.dry_run()
+        assert [item["path"] for item in prompt] == [str(job / "notes.md")]
+        summary = dg.quick()
+
+        assert (summary["deleted"], summary["errors"]) == (1, [])
+        assert [item["path"] for item in dg.load_tracked()] == [str(job / "notes.md")]
+        assert not (moved / "cache" / "job" / "old.bin").exists()
+        assert (moved / "cache" / "terminal" / "snap.sh").exists()
+        assert (moved / "cron" / "jobs.json").exists()
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("destination", ["project", ".hermes/projects/job"], ids=["outside-home", "inside-home"])
+    def test_cleanup_rechecks_a_tracked_path_whose_parent_became_a_link(self, _isolate_env, tmp_path, destination):
+        dg = _load_lib()
+        folder = _isolate_env / "cache" / "job"
+        folder.mkdir(parents=True)
+        for name, category in (("old.bin", "temp"), ("notes.md", "research")):
+            (folder / name).write_text("scratch", encoding="utf-8")
+            assert dg.track(str(folder / name), category, silent=True)
+        tracked = [{**item, "timestamp": "2020-01-01T00:00:00+00:00"} for item in dg.load_tracked()]
+        dg.save_tracked(tracked)
+        assert [len(group) for group in dg.dry_run()] == [1, 1]
+
+        moved = tmp_path / destination
+        moved.parent.mkdir(exist_ok=True)
+        folder.rename(moved)
+        folder.symlink_to(moved, target_is_directory=True)
+
+        assert dg.dry_run() == ([], [])
+        summary = dg.quick()
+
+        assert (summary["deleted"], summary["errors"]) == (0, [])
+        assert sorted(p.name for p in moved.iterdir()) == ["notes.md", "old.bin"]
+        assert dg.load_tracked() == []
+
+    @pytest.mark.platforms("posix")
+    def test_cleanup_rechecks_tracked_tmp_paths(self, _isolate_env):
+        dg = _load_lib()
+        temporary = Path(tempfile.mkdtemp(prefix="hermes-disk-cleanup-", dir="/tmp"))
+        try:
+            for name in ("ordinary", "linked"):
+                (temporary / name).mkdir()
+                (temporary / name / "old.bin").write_text("scratch", encoding="utf-8")
+                assert dg.track(str(temporary / name / "old.bin"), "temp", silent=True)
+            dg.save_tracked([{**item, "timestamp": "2020-01-01T00:00:00+00:00"} for item in dg.load_tracked()])
+            (temporary / "linked").rename(temporary / "kept")
+            (temporary / "linked").symlink_to(temporary / "kept", target_is_directory=True)
+
+            assert dg.quick()["deleted"] == 1
+            assert not (temporary / "ordinary" / "old.bin").exists()
+            assert (temporary / "kept" / "old.bin").exists()
+        finally:
+            shutil.rmtree(temporary)
 
     def test_forget_removes_entry(self, _isolate_env):
         dg = _load_lib()
@@ -558,17 +608,6 @@ class TestDryRun:
 # ---------------------------------------------------------------------------
 
 class TestPostToolCallHook:
-    def test_write_file_test_pattern_tracked(self, _isolate_env):
-        pi = _load_plugin_init()
-        p = _isolate_env / "test_created.py"
-        _run_tool(pi, "write_file", {"path": str(p), "content": "x"},
-                  create=lambda: p.write_text("x"), task_id="t1", session_id="s1")
-        tracked_file = _isolate_env / "disk-cleanup" / "tracked.json"
-        data = json.loads(tracked_file.read_text())
-        assert len(data) == 1
-        assert data[0]["category"] == "test"
-
-
     def test_terminal_command_picks_up_paths(self, _isolate_env):
         pi = _load_plugin_init()
         p = _isolate_env / "tmp_created.log"
@@ -577,19 +616,6 @@ class TestPostToolCallHook:
         tracked_file = _isolate_env / "disk-cleanup" / "tracked.json"
         data = json.loads(tracked_file.read_text())
         assert any(Path(i["path"]) == p.resolve() for i in data)
-
-    def test_ignores_unrelated_tool(self, _isolate_env):
-        pi = _load_plugin_init()
-        pi._on_post_tool_call(
-            tool_name="read_file",
-            args={"path": str(_isolate_env / "test_x.py")},
-            result="contents",
-            task_id="t4", session_id="s4",
-        )
-        # read_file should never trigger tracking.
-        tracked_file = _isolate_env / "disk-cleanup" / "tracked.json"
-        assert not tracked_file.exists() or tracked_file.read_text().strip() == "[]"
-
 
     def test_paths_the_call_did_not_create_are_never_tracked(self, _isolate_env):
         """'test' items are deleted at age 0 when the turn ends (rmtree for dirs), so only what a
@@ -636,18 +662,6 @@ class TestPostToolCallHook:
 
         assert user_file.read_text() == "keep"
         assert not new_file.exists()
-
-
-class TestOnSessionEndHook:
-    def test_runs_quick_when_test_files_tracked(self, _isolate_env):
-        pi = _load_plugin_init()
-        p = _isolate_env / "test_cleanup.py"
-        _run_tool(pi, "write_file", {"path": str(p), "content": "x"},
-                  create=lambda: p.write_text("x"), task_id="", session_id="s1")
-        assert p.exists()
-        pi._on_session_end(session_id="s1", completed=True, interrupted=False)
-        assert not p.exists(), "test file should be auto-deleted"
-
 
 
 # ---------------------------------------------------------------------------

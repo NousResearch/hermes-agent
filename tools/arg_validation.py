@@ -15,6 +15,7 @@ import json
 import logging
 from typing import Any, Callable, Optional
 
+from tools.arg_coercion import broken_json_arg_error, looks_like_broken_json
 from tools.registry import ToolEntry, registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -38,8 +39,11 @@ def _closed_parameters(entry: Optional[ToolEntry]) -> Optional[dict]:
 def _served_parameters(entry: ToolEntry, params: dict) -> Optional[dict]:
     """*params* as the model was served them: the dynamic override decides ``required``, and
     a name declared by either side counts as a parameter. None when the override fails."""
+    override_fn = entry.dynamic_schema_overrides
+    if override_fn is None:
+        return params
     try:
-        live = entry.dynamic_schema_overrides().get("parameters")
+        live = override_fn().get("parameters")
     except Exception:
         logger.debug("Dynamic schema unavailable for %s; skipping argument checks", entry.name, exc_info=True)
         return None
@@ -84,7 +88,9 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     if unknown and entry.dynamic_schema_overrides is not None:
         # A name the served (dynamic) schema adds was offered to the model: never refuse it.
         served = _served_parameters(entry, {**params, "properties": properties})
-        if served is None:
+        # A dynamic schema can also open the object or move properties into branches.
+        if (served is None or served.get("additionalProperties", False) is not False
+                or any(key in served for key in _OPEN_ROOT_KEYWORDS)):
             return None
         properties = served["properties"]
         unknown = [key for key in unknown if key not in properties]
@@ -93,8 +99,22 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     valid = ", ".join(properties) or "none"
     unwrap = (" Do not wrap the arguments in an \"arguments\" field (that shape is only for tool_call);"
               " pass each one at the top level." if "arguments" in unknown else "")
-    return tool_error(f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
-                      f"Valid parameters: {valid}.{unwrap}")
+    message = (f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
+               f"Valid parameters: {valid}.{unwrap}")
+    return tool_error(message, error_type="invalid_arguments") if entry.strict_args else tool_error(message)
+
+
+def _broken_json_refusal(entry: ToolEntry, args: Any) -> Optional[str]:
+    """Refusal naming the parse error when a structured argument arrived as broken JSON text."""
+    params = entry.schema.get("parameters")
+    if (not isinstance(params, dict) or not isinstance(args, dict)
+            or not any(looks_like_broken_json(value) for value in args.values())):
+        return None
+    if entry.dynamic_schema_overrides is not None:
+        # Judge the arguments the model was offered, not only the registered ones.
+        params = _served_parameters(entry, {**params, "properties": params.get("properties") or {}}) or params
+    broken = broken_json_arg_error(params, args)
+    return tool_error(f"{broken} The tool was NOT invoked.") if broken else None
 
 
 def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str], list[str], str]:
@@ -102,6 +122,10 @@ def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str
     instead of running the handler, *unknown* the argument names the schema does not declare,
     *valid* the declared ones."""
     if (refusal := _closed_schema_refusal(entry, args)) is not None:
+        return refusal, [], ""
+    if entry is None:
+        return None, [], ""
+    if (refusal := _broken_json_refusal(entry, args)) is not None:
         return refusal, [], ""
     params = _closed_parameters(entry)
     if params is None or not isinstance(args, dict):
@@ -150,4 +174,4 @@ def call_with_arg_checks(entry: Optional[ToolEntry], args: Any, call: Callable[[
     if refusal is not None:
         return refusal
     result = call(args)
-    return flag_unknown_args(result, entry.name, unknown, valid) if unknown else result
+    return flag_unknown_args(result, entry.name, unknown, valid) if (unknown and entry is not None) else result

@@ -57,7 +57,7 @@ class TestProfileEnvIsNotThePrimaryClaim:
         """Profile env inherited by the host process must not seed the primary adapter."""
         from gateway import run as run_mod
 
-        default_home, worker_home = _two_homes(tmp_path)
+        _default_home, worker_home = _two_homes(tmp_path)
         _inherit_worker_env(monkeypatch, worker_home)
 
         cfg = run_mod.load_gateway_config_for_runner()
@@ -68,9 +68,6 @@ class TestProfileEnvIsNotThePrimaryClaim:
         assert token != _WORKER_TOKEN, (
             "host primary claimed the launching profile's TELEGRAM_BOT_TOKEN"
         )
-        # The reload that produced the primary config ran under the default root,
-        # not the named launcher's home.
-        assert Path(default_home).resolve() != Path(worker_home).resolve()
 
     @pytest.mark.asyncio
     async def test_named_launcher_starts_as_secondary(self, tmp_path, monkeypatch):
@@ -200,7 +197,7 @@ class TestSettledHostRecordDecidesRestart:
         self, tmp_path, monkeypatch,
     ):
         """The updater sits on the named profile's home; the host record proves hostness."""
-        from hermes_cli.gateway import _restart_argv_is_host_gateway
+        from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
 
         _default_home, worker_home = _two_homes(tmp_path)
         self._publish_live_host_record(
@@ -208,7 +205,7 @@ class TestSettledHostRecordDecidesRestart:
         )
         _inherit_worker_env(monkeypatch, worker_home)
 
-        assert _restart_argv_is_host_gateway(
+        assert restart_argv_is_host_gateway(
             ["python", "-m", "hermes_cli.main", "gateway", "run"]
         ), "a live host multiplexer's selector-less argv must replay as the host"
 
@@ -216,14 +213,14 @@ class TestSettledHostRecordDecidesRestart:
         self, tmp_path, monkeypatch,
     ):
         """No live host record + a named-profile home => the argv is that profile's."""
-        from hermes_cli.gateway import _restart_argv_is_host_gateway
+        from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
 
         _default_home, worker_home = _two_homes(tmp_path)
         (worker_home / "config.yaml").write_text("gateway: {}\n", encoding="utf-8")
         _inherit_worker_env(monkeypatch, worker_home)
         monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "empty-locks"))
 
-        assert not _restart_argv_is_host_gateway(
+        assert not restart_argv_is_host_gateway(
             ["python", "-m", "hermes_cli.main", "gateway", "run"]
         ), "without settled proof a named-home process must not mint host authority"
 

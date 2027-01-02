@@ -23,16 +23,19 @@ from hermes_cli.web_server_memory import (
 )
 from hermes_cli.web_models import MemoryProviderConfigUpdate, MemoryProviderSetupRequest
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
-from hermes_cli.web_routers._common import scoped_to_thread
+from hermes_cli.web_routers._common import (
+    config_write_allowed_or_409, env_write_allowed_or_409, scoped_to_thread,
+)
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from plugins.memory.config_schema import (
-    STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, get_provider_config_schema,
+    STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, ProviderTurnedOffError, get_provider_config_schema,
 )
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
-_discover_memory_provider_statuses = late("_discover_memory_provider_statuses", "hermes_cli.web_server_memory")
+_named_memory_provider_status = late("_named_memory_provider_status", "hermes_cli.web_server_memory")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
 save_config = late("save_config", "hermes_cli.config")
@@ -51,11 +54,13 @@ def _unknown_provider(name: str) -> HTTPException:
 @contextlib.contextmanager
 def _value_errors_as_http(log_msg: str, name: str, *, passthrough_http: bool = True):
     """``ValueError`` -> 400 with its text; any other error -> logged 500 (an
-    ``HTTPException`` passes through unless ``passthrough_http`` is False)."""
+    ``HTTPException`` passes through unless ``passthrough_http`` is False). A 409 is a write-lock
+    refusal (managed install or administrator-pinned config/env) and always reaches the client:
+    answering 500 would read as a bug in the write, not as "this value is not yours to change"."""
     try:
         yield
-    except HTTPException:
-        if passthrough_http:
+    except HTTPException as exc:
+        if passthrough_http or exc.status_code == 409:
             raise
         _log.exception(log_msg, name)
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -133,10 +138,27 @@ def _provider_instance(provider: ProviderConfigSchema):
     return instance
 
 
+def _declared_schema(name: str) -> Optional[ProviderConfigSchema]:
+    """The provider's ``CONFIG_SCHEMA``, None when it declares no panel; 503 with the way back on when the
+    provider is turned off."""
+    try:
+        return get_provider_config_schema(name)
+    except ProviderTurnedOffError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 def _submitted_secrets(provider: ProviderConfigSchema, values: dict[str, str]) -> list:
     """The ``(field, submitted)`` pairs of each non-blank secret submission."""
     pairs = ((field, (values.get(field.key) or "").strip()) for field in provider.fields if field.is_secret)
     return [(field, submitted) for field, submitted in pairs if submitted]
+
+
+def _require_secret_envs_writable(secrets: list) -> None:
+    """409 before ANY write when a submitted secret's ``.env`` key is locked (managed install or
+    administrator pin): ``save_env_value`` only prints its refusal and returns."""
+    for field, _submitted in secrets:
+        if field.env_key:
+            env_write_allowed_or_409(field.env_key, "set")
 
 
 def _save_submitted_secrets(provider: ProviderConfigSchema, values: dict[str, str]) -> list:
@@ -298,6 +320,7 @@ def _update_memory_provider_config(provider: ProviderConfigSchema, values: dict[
     writer = _STORAGE_WRITERS.get(provider.storage)
     if writer is None:  # an unknown kind must not fall back to writing a stray flat file
         raise ValueError(f"Memory provider {provider.name} declares unsupported config storage {provider.storage!r}")
+    _require_secret_envs_writable(_submitted_secrets(provider, values))
     writer(provider, values)
     with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
         config = load_config()
@@ -363,7 +386,7 @@ def _install_memory_provider_external_dependencies(dependencies: list[dict[str, 
             continue
         if not install_cmd:
             continue
-        rc = _run_setup_step(
+        rc = _run_setup_step(  # noqa: S604 -- install step the provider's setup manifest declares, run on the user's setup request
             results, "external_install", name, install_cmd, lambda ok: "installed" if ok else "failed",
             shell=True, timeout=300,
         )
@@ -387,8 +410,7 @@ def _install_memory_provider_setup(name: str) -> dict[str, Any]:
     if not results:
         results.append(_command_result(kind="setup", name=name, status="no_declared_steps"))
     ok = all(result["status"] != "failed" for result in results)
-    statuses = {row["name"]: row for row in _discover_memory_provider_statuses()}
-    return {"ok": ok, "provider": name, "results": results, "status": statuses.get(name)}
+    return {"ok": ok, "provider": name, "results": results, "status": _named_memory_provider_status(name)}
 
 
 # ── Legacy provider surface (provider.config_schema()) ────────────────────────
@@ -478,6 +500,8 @@ def _write_memory_provider_config_values(name: str, provider: Any, values: dict[
             continue
         raw = values[key] if key in values else existing.get(key, _field_default(field))
         config_values[key] = _coerce_schema_field(field, raw)
+    for env_key in secrets:
+        env_write_allowed_or_409(env_key, "set")
     _save_memory_provider_native_config(name, provider, config_values)
     for env_key, secret in secrets.items():
         save_env_value(env_key, secret)
@@ -504,7 +528,7 @@ async def get_memory_provider_config(name: str, surface: Optional[str] = None, p
         # Undeclared providers (e.g. builtin) have no config surface; an
         # empty schema makes the generic panel render nothing.
         if surface == "declared":
-            declared = get_provider_config_schema(name)
+            declared = _declared_schema(name)
             if declared is None:
                 return {"name": name, "label": name, "docs_url": "", "fields": []}
             return _declared_provider_payload(declared)
@@ -523,6 +547,8 @@ async def setup_memory_provider(name: str, body: MemoryProviderSetupRequest,
     _require_valid_memory_provider_name(name)
 
     def _run():
+        if body.values:
+            config_write_allowed_or_409(f"save memory provider {name} configuration")
         provider = _load_memory_provider(name)
         if provider is None and not _memory_provider_manifest(name):
             # No discoverable plugin directory -> no manifest that could declare
@@ -532,7 +558,7 @@ async def setup_memory_provider(name: str, body: MemoryProviderSetupRequest,
             raise _unknown_provider(name)
         if provider is not None and body.values:
             with _value_errors_as_http("Failed to persist memory provider setup values for %s", name,
-                                       passthrough_http=False):
+                                       passthrough_http=False), SAVE_GATE.save():
                 _write_memory_provider_config_values(name, provider, body.values)
         _invalidate_plugins_hub_cache()
         return _install_memory_provider_setup(name)
@@ -548,22 +574,30 @@ async def update_memory_provider_config(
     values = body.values or {}
 
     def _run():
+        config_write_allowed_or_409(f"save memory provider {name} configuration")
         if surface == "declared":
-            declared = get_provider_config_schema(name)
+            declared = _declared_schema(name)
             if declared is None:
                 raise _unknown_provider(name)
-            _update_memory_provider_config(declared, {k: _stringify_submitted(v) for k, v in values.items()})
+            with SAVE_GATE.save():
+                _update_memory_provider_config(declared, {k: _stringify_submitted(v) for k, v in values.items()})
             _invalidate_plugins_hub_cache()
             return {"ok": True}
         provider = _load_memory_provider(name)
         if provider is None:
+            from plugins.memory import parked_provider_notice
+            if notice := parked_provider_notice(name):
+                raise HTTPException(status_code=503, detail=notice)
             raise _unknown_provider(name)
-        _write_memory_provider_config_values(name, provider, values)
-        _require_memory_provider_ready(name)
-        with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
-            config = load_config()
-            _memory_section(config)["provider"] = name
-            save_config(config)
+        # The settings and the activation are one save to a reader, so the readiness check between them holds
+        # reads up too: each external dependency the provider declares can take its check's 20 s.
+        with SAVE_GATE.save():
+            _write_memory_provider_config_values(name, provider, values)
+            _require_memory_provider_ready(name)
+            with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
+                config = load_config()
+                _memory_section(config)["provider"] = name
+                save_config(config)
         _invalidate_plugins_hub_cache()
         return {"ok": True, "active": name}
 

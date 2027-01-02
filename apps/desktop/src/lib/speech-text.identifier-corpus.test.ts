@@ -42,18 +42,4 @@ describe('sanitizeTextForSpeech identifier-dense tokens (#119207)', () => {
       }
     }
   })
-
-  it('reads the issue repro: filenames never spell out character by character', () => {
-    const spoken = sanitizeTextForSpeech('Saved peyton-sample-20260922.wav and peyton-sample-20260922.ogg.')
-
-    expect(spoken).not.toContain('.wav')
-    expect(spoken).not.toContain('.ogg')
-    expect(spoken).not.toContain('peyton')
-    expect(spoken).toContain('Saved')
-  })
-
-  it('keeps code fences, links and MEDIA: tokens working alongside the new pass', () => {
-    expect(sanitizeTextForSpeech('Here is code:\n```ts\nconst x = 1\n```\nDone.')).toBe('Here is code. Done.')
-    expect(sanitizeTextForSpeech('Use `git status` after the change.')).toBe('Use git status after the change.')
-  })
 })

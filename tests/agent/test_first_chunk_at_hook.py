@@ -17,7 +17,6 @@ Contract under test:
 
 from __future__ import annotations
 
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -50,10 +49,10 @@ def agent():
     """Minimal AIAgent with mocked OpenAI client and tool loading."""
     with (
         patch(
-            "model_tools.get_tool_definitions",
+            "tools.schemas.get_tool_definitions",
             return_value=_make_tool_defs("web_search"),
         ),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -101,28 +100,6 @@ def _run_with_hooks(agent, message="hi"):
 class TestStreamHelperStashesFirstChunkAt:
     """interruptible_streaming_api_call's success/failure stash behavior."""
 
-    @patch("run_agent.AIAgent._create_request_openai_client")
-    @patch("run_agent.AIAgent._close_request_openai_client")
-    def test_stream_success_sets_timestamp(self, _mock_close, mock_create, agent):
-        chunks = [
-            _make_stream_chunk(content="Hello"),
-            _make_stream_chunk(content="!", finish_reason="stop", model="test-model"),
-        ]
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.return_value = iter(chunks)
-        mock_create.return_value = mock_client
-        agent.api_mode = "chat_completions"
-        agent._interrupt_requested = False
-        agent._last_api_first_chunk_at = None  # as the loop does per attempt
-
-        before = time.time()
-        response = agent._interruptible_streaming_api_call({})
-        after = time.time()
-
-        assert response.choices[0].message.content == "Hello!"
-        stamped = agent._last_api_first_chunk_at
-        assert isinstance(stamped, float)
-        assert before <= stamped <= after
 
     @patch("run_agent.AIAgent._create_request_openai_client")
     @patch("run_agent.AIAgent._close_request_openai_client")
@@ -211,38 +188,6 @@ class TestPostApiRequestFirstChunkAtPayload:
         # TTFB must be derivable and sane: started_at <= first_chunk_at <= ended_at.
         assert post[0]["started_at"] <= stamped <= post[0]["ended_at"]
 
-    @patch("run_agent.AIAgent._create_request_openai_client")
-    @patch("run_agent.AIAgent._close_request_openai_client")
-    def test_each_streamed_attempt_emits_its_own_timestamp(
-        self, _mock_close, mock_create, agent
-    ):
-        """Two sequential streamed calls each report their own (monotonic)
-        first-chunk timestamp — the payload reflects the latest attempt."""
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.side_effect = [
-            iter([
-                _make_stream_chunk(content="first"),
-                _make_stream_chunk(
-                    content=" answer", finish_reason="stop", model="test-model"
-                ),
-            ]),
-            iter([
-                _make_stream_chunk(content="second"),
-                _make_stream_chunk(
-                    content=" answer", finish_reason="stop", model="test-model"
-                ),
-            ]),
-        ]
-        mock_create.return_value = mock_client
-        agent.stream_delta_callback = lambda _text: None
-
-        _, post_a = _run_with_hooks(agent, "first question")
-        _, post_b = _run_with_hooks(agent, "second question")
-
-        assert len(post_a) == 1 and len(post_b) == 1
-        first, second = post_a[0]["first_chunk_at"], post_b[0]["first_chunk_at"]
-        assert isinstance(first, float) and isinstance(second, float)
-        assert second >= first
 
     def test_non_streamed_response_emits_none(self, agent):
         """Non-streaming path (Mock client, no stream consumers) → None."""

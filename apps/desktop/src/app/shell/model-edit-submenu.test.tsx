@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -27,10 +27,14 @@ function renderSubmenu(opts: {
   daybreak?: DaybreakControl
   defaultEffort?: string
   effort?: string
+  effortLevels?: readonly string[]
+  effortWire?: string
   fastControl: FastControl
   isActive?: boolean
-  onSelectModel?: (model: string) => void
+  onSelectModel?: (model: string) => Promise<boolean> | void
   onSetOptions: (patch: { effort?: string; fast?: boolean }) => void
+  persistentSupported?: boolean
+  profileEffort?: string
   reasoning: boolean
   serviceTier?: string
   ultrafastSupported?: boolean
@@ -44,11 +48,15 @@ function renderSubmenu(opts: {
             daybreak={opts.daybreak}
             defaultEffort={opts.defaultEffort ?? 'medium'}
             effort={opts.effort ?? 'medium'}
+            effortLevels={opts.effortLevels}
+            effortWire={opts.effortWire}
             fastControl={opts.fastControl}
             isActive={opts.isActive ?? true}
             model="m1"
             onSelectModel={opts.onSelectModel ?? vi.fn()}
             onSetOptions={opts.onSetOptions}
+            persistentSupported={opts.persistentSupported}
+            profileEffort={opts.profileEffort ?? 'medium'}
             provider="p1"
             reasoning={opts.reasoning}
             serviceTier={opts.serviceTier}
@@ -100,6 +108,30 @@ describe('ModelEditSubmenu reports edits without performing them', () => {
     expect(onSetOptions).toHaveBeenCalledWith({ effort: 'high' })
   })
 
+  // The model's `agent.reasoning_overrides` entry is Off, or the profile default is: Off is no level to turn on to.
+  it.each([
+    { effort: '', expected: 'high', profileEffort: 'high' },
+    { effort: 'none', expected: 'high', profileEffort: 'high' },
+    { effort: '', expected: 'medium', profileEffort: 'none' }
+  ])(
+    'thinking: turns on although the row defaults to Off ($effort, $profileEffort)',
+    ({ effort, expected, profileEffort }) => {
+      const onSetOptions = vi.fn()
+      renderSubmenu({
+        defaultEffort: 'none',
+        effort,
+        fastControl: { kind: 'none' },
+        onSetOptions,
+        profileEffort,
+        reasoning: true
+      })
+
+      fireEvent.click(screen.getByRole('switch'))
+
+      expect(onSetOptions).toHaveBeenCalledWith({ effort: expected })
+    }
+  )
+
   it('variant fast: swaps the model only when the row is active', () => {
     const onSelectModel = vi.fn()
     const onSetOptions = vi.fn()
@@ -115,7 +147,7 @@ describe('ModelEditSubmenu reports edits without performing them', () => {
     fireEvent.click(screen.getByRole('switch'))
 
     // Inactive rows stay preference-only — no model switch.
-    expect(onSetOptions).toHaveBeenCalledWith({ fast: true })
+    expect(onSetOptions).toHaveBeenCalledWith({ fast: true }, true)
     expect(onSelectModel).not.toHaveBeenCalled()
   })
 
@@ -132,7 +164,29 @@ describe('ModelEditSubmenu reports edits without performing them', () => {
 
     fireEvent.click(screen.getByRole('switch'))
 
-    expect(onSelectModel).toHaveBeenCalledWith('m1-fast')
+    expect(onSelectModel).toHaveBeenCalledWith('m1-fast', true)
+  })
+
+  // #173934: these routes refuse a speed setting, so the chat only ever gets the other model id.
+  it.each([
+    { applied: true, on: false, remembered: [[{ fast: true }, true]] },
+    { applied: true, on: true, remembered: [[{ fast: false }, true]] },
+    { applied: false, on: false, remembered: [] }
+  ])('variant fast: remembers only a swap that happened (on: $on, applied: $applied)', async row => {
+    const onSelectModel = vi.fn(async () => row.applied)
+    const onSetOptions = vi.fn()
+
+    renderSubmenu({
+      fastControl: { baseId: 'm1', fastId: 'm1-fast', kind: 'variant', on: row.on },
+      onSelectModel,
+      onSetOptions,
+      reasoning: false
+    })
+
+    await act(async () => fireEvent.click(screen.getByRole('switch')))
+
+    expect(onSelectModel).toHaveBeenCalledWith(row.on ? 'm1' : 'm1-fast', true)
+    expect(onSetOptions.mock.calls).toEqual(row.remembered)
   })
 })
 
@@ -183,5 +237,48 @@ describe('inherited ultrafast tier on models without ultrafast support', () => {
 
     expect(screen.getByRole('switch', { name: 'Fast' }).getAttribute('aria-checked')).toBe('false')
     expect(screen.queryByRole('switch', { name: 'Ultrafast' })).toBeNull()
+  })
+})
+
+// #164122: a model whose chat template accepts only some levels declares them
+// (`capabilities.reasoning_efforts`); the effort radio offers exactly those, and
+// an undeclared model keeps the whole ladder.
+describe('the effort radio', () => {
+  const offered = () => screen.getAllByRole('menuitemradio').map(row => row.textContent)
+
+  it("offers only the model's declared levels, and every level when none are declared", () => {
+    renderSubmenu({
+      effortLevels: ['none', 'low', 'high', 'xhigh'],
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+    expect(offered()).toEqual(['Low', 'High', 'Extra High'])
+    cleanup()
+
+    renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions: vi.fn(), reasoning: true })
+    expect(offered()).toHaveLength(7)
+    expect(offered()).not.toContain('Persistent')
+    cleanup()
+
+    const onSetOptions = vi.fn()
+    renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions, persistentSupported: true, reasoning: true })
+    expect(offered()).toHaveLength(8)
+    expect(offered()).toContain('Persistent')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Persistent' }))
+    expect(onSetOptions).toHaveBeenCalledWith({ effort: 'persistent' })
+  })
+
+  it('marks the level the route sends when the effort is one the model does not offer', () => {
+    renderSubmenu({
+      effort: '',
+      effortLevels: ['none', 'low', 'high'],
+      effortWire: 'low',
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+    const checked = screen.getAllByRole('menuitemradio').filter(row => row.getAttribute('aria-checked') === 'true')
+    expect(checked.map(row => row.textContent)).toEqual(['Low'])
   })
 })

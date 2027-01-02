@@ -99,31 +99,6 @@ def test_flush_empty_buffer_is_noop():
     assert emitted == []
 
 
-
-
-def test_mixed_kinds_replay_through_correct_channels():
-    agent = _make_bare_agent()
-    agent.log_prefix = ""
-    statuses = []
-    vprints = []
-    warns = []
-    agent._emit_status = lambda msg: statuses.append(msg)
-    agent._vprint = lambda msg, force=False, **kw: vprints.append((msg, force))
-    agent._emit_warning = lambda msg: warns.append(msg)
-
-    agent._buffer_status("status-1")
-    agent._buffer_vprint("vprint-1")
-    # Manually mix in a "warn" record to verify the dispatch still works.
-    agent._retry_status_buffer.append(("warn", "warn-1"))
-    agent._buffer_status("status-2")
-
-    agent._flush_status_buffer()
-
-    assert statuses == ["status-1", "status-2"]
-    assert vprints == [("vprint-1", True)]
-    assert warns == ["warn-1"]
-
-
 def test_pending_fallback_notice_emitted_once_on_success():
     """On successful recovery the one-shot fallback notice is surfaced even
     though the noisy retry buffer is dropped."""

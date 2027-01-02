@@ -128,7 +128,6 @@ class TestRegionalCatalogFiltering:
         [
             "https://api.openai.com/v1",
             "https://us.api.openai.com/v1",
-            "https://eu.api.openai.com/v1",
         ],
     )
     def test_official_hosts_intersect_with_curated(self, monkeypatch, base):
@@ -152,3 +151,72 @@ class TestRegionalCatalogFiltering:
         ):
             ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
         assert ids == self._RAW_DUMP
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai-api"])
+@pytest.mark.parametrize("base", ["https://api.openai.com/v1", "https://eu.api.openai.com/v1"])
+@pytest.mark.parametrize("advertised", [False, True])
+def test_official_openai_picker_requires_live_discovery_for_astra63(monkeypatch, provider, base, advertised):
+    model = "gpt-6.3-astra"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", base)
+    curated = models_mod.static_catalog(provider)
+    assert model not in curated
+    live = [curated[0], "text-embedding-ada-002", "gpt-6.3-astra-900k",
+            "gpt-6.3-astra-healthcare", *([model] if advertised else [])]
+    with mock_patch.object(models_mod, "fetch_api_models", return_value=live):
+        ids = models_mod.provider_model_ids(provider, force_refresh=True)
+    assert ids == [curated[0], *([model] if advertised else [])]
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai-api"])
+def test_custom_openai_proxy_retains_astra63_variants(monkeypatch, provider):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.corp.test/v1")
+    live = ["gpt-6.3-astra", "gpt-6.3-astra-900k", "gpt-6.3-astra-healthcare"]
+    with mock_patch.object(models_mod, "fetch_api_models", return_value=live):
+        assert models_mod.provider_model_ids(provider, force_refresh=True) == live
+
+
+def test_astra63_reaches_shared_model_options_payload(monkeypatch):
+    """Desktop, TUI and dashboard consume the same refreshed picker payload."""
+    from hermes_cli.inventory import build_model_options_payload, load_picker_context
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    model = "gpt-6.3-astra"
+    live = ["gpt-4o", model, "gpt-6.3-astra-900k", "gpt-6.3-astra-healthcare", "whisper-1"]
+    with mock_patch.object(models_mod, "fetch_api_models", return_value=live), \
+         mock_patch("agent.models_dev.fetch_models_dev", return_value={}), \
+         mock_patch("hermes_cli.inventory._apply_usage"), \
+         mock_patch("hermes_cli.inventory._apply_limits"):
+        payload = build_model_options_payload(load_picker_context(), refresh=True)
+
+    row = next(row for row in payload["providers"] if row["slug"] == "openai-api")
+    assert row["models"] == ["gpt-4o", model]
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai-api"])
+@pytest.mark.parametrize("route,where,shown", [
+    ("https://proxy.example.test/v1", "row", True),
+    ("https://proxy.example.test/v1", "named", True),
+    ("https://proxy.example.test/v1", "session", True),
+    ("https://api.openai.com/v1", "session", False),
+    ("", "row", False),  # no route known: the official discovery endpoint decides
+])
+def test_saved_astra63_follows_the_selected_route(monkeypatch, provider, route, where, shown):
+    """A saved gpt-6.3-astra stays in the picker on an OpenAI-compatible proxy, while an official
+    host without a verified listing hides it, for both the live row and the no-credentials row."""
+    from hermes_cli.inventory import ConfigContext, _append_unconfigured_rows
+    from hermes_cli.model_switch_providers import _finalize_picker_rows
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    model = "gpt-6.3-astra"
+    row = {"slug": provider, "is_current": True, "models": ["gpt-4o"], "total_models": 1,
+           "api_url": route if where == "row" else None}
+    named = {provider: {"base_url": route}} if where == "named" else {}
+    session = route if where == "session" else ""
+    assert (model in _finalize_picker_rows([row], named, model, session)[0]["models"]) is shown
+    if where != "row" and provider == "openai-api":  # legacy "openai" has no canonical skeleton row
+        ctx = ConfigContext(provider, model, session, named, [])
+        assert (_append_unconfigured_rows([], ctx, current_only=True)[0]["models"] == [model]) is shown

@@ -14,24 +14,44 @@
  * buttons, so a glyph here and a glyph on the strip are still the same button.
  */
 
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type ComponentProps, useState } from 'react'
 
+import { $expandedPane, toggleExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { CopyButton } from '@/components/ui/copy-button'
-import { Input } from '@/components/ui/input'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { PaneStripGlyph } from '@/components/ui/pane-tab'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { isSubmitEnter } from '@/lib/ime'
+import { openExternalLink } from '@/lib/external-link'
+import { hostHas } from '@/lib/host-capabilities'
 import { ANNOTATE_BLUE } from '@/lib/preview-annotate'
 import { cn } from '@/lib/utils'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { PreviewAddressField } from './preview-address-field'
+import { type BarCapture, PreviewCaptureButton } from './preview-capture-button'
+import { type PageZoom, PageZoomMenuRow } from './preview-page-zoom'
 import { PreviewVaultButton } from './preview-vault-picker'
 
 interface PreviewBrowserBarProps {
+  nativeControls?: boolean
   annotateMode?: boolean
   canGoBack: boolean
   canGoForward: boolean
+  /** The camera or microphone the page was given, and the way to take it back. */
+  capture?: BarCapture
   commentCount?: number
   consoleOpen: boolean
   devToolsOpen: boolean
@@ -43,62 +63,35 @@ interface PreviewBrowserBarProps {
   onForward: () => void
   onNavigate: (url: string) => void
   onOpenExternal?: () => void
+  onPageKey?: (key: KeyboardEvent) => boolean
   onPopIn?: () => void
   onPopOut?: () => void
   onReload: () => void
+  /** Ends the load in progress. Not offered over the Webapp's frame, which cannot. */
+  onStop?: () => void
   onToggleAnnotate?: () => void
   onToggleConsole: () => void
   onToggleDevTools: () => void
+  /** Whose recent pages the address field offers (`recentPagesOwner`). */
+  pagesOwner?: string
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
+  /** The load failed: its error page is on screen, and the field keeps the address it is about. */
+  loadFailed?: boolean
+  /** The site asking for a password before its page can open; the address field names it. */
+  signInUrl?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
    *  target the tab was opened with. */
   url: string
+  /** The page's own zoom; unset where a page has none. */
+  zoom?: PageZoom
 }
 
-/**
- * What the user typed, as something a webview can load — or `null` if it isn't
- * loadable. A bare host is the common case in an address bar, and here it is
- * usually a dev server, so loopback gets `http` (nothing is listening on 443
- * and there's no certificate) and anything else gets `https`.
- *
- * The blocklist is deliberately narrow: `javascript:` and `data:` execute in
- * the guest partition rather than navigating it, so an address bar is not the
- * place to reach them. Everything a browser normally loads — including
- * `about:blank` and `file://` — goes through, because this IS a browser and
- * the person typing already owns the machine it runs on.
- */
-export function normalizePreviewAddress(value: string): null | string {
-  const address = value.trim()
+export function PreviewBrowserToolbar(props: PreviewBrowserBarProps) {
+  const simplified = usePortalShell()
+  const nativeControls = hostHas('webviewPreview')
 
-  if (!address) {
-    return null
-  }
-
-  // `://`, not a leading-scheme regex: `localhost:5173` and `example.com:8080`
-  // both match `scheme:` and would be read as an unknown protocol instead of a
-  // host and a port. `about:blank` has no `://` either, hence the explicit
-  // scheme test before the host guess.
-  const scheme = /^(about|blob|chrome|data|devtools|file|ftp|https?|javascript|view-source):/i.exec(address)?.[1]
-  const loopback = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(address)
-  const candidate = scheme ? address : `${loopback ? 'http' : 'https'}://${address}`
-
-  // Script-bearing schemes run INSIDE the page the user is looking at (or mint
-  // a document with an attacker-chosen body) — that's injection wearing a
-  // navigation's clothes, and no browser's address bar honors it either.
-  if (scheme && /^(data|javascript)$/i.test(scheme)) {
-    return null
-  }
-
-  try {
-    // A parse failure is the real filter for junk: `://broken`, `htp:/x`, and
-    // half-typed nonsense all land here.
-    new URL(candidate)
-
-    return candidate
-  } catch {
-    return null
-  }
+  return nativeControls || simplified ? <PreviewBrowserBar {...props} nativeControls={nativeControls} /> : null
 }
 
 /** "Open in browser" for a window that can neither pop out nor pop in. */
@@ -110,191 +103,474 @@ export function PreviewBrowserBar({
   annotateMode = false,
   canGoBack,
   canGoForward,
+  capture,
   commentCount = 0,
   consoleOpen,
   devToolsOpen,
+  loadFailed = false,
   loading,
+  nativeControls = true,
   onBack,
   onClose,
   onFlushComments,
   onForward,
   onNavigate,
   onOpenExternal,
+  onPageKey,
   onPopIn,
   onPopOut,
   onReload,
+  onStop,
+  onToggleAnnotate,
+  onToggleConsole,
+  onToggleDevTools,
+  pagesOwner = 'default',
+  signInUrl,
+  tabId,
+  url,
+  zoom
+}: PreviewBrowserBarProps) {
+  const { t } = useI18n()
+  const copy = t.preview.web
+  const [stopped, setStopped] = useState(0)
+
+  const stop = () => {
+    onStop?.()
+    setStopped(count => count + 1)
+  }
+
+  const portal = usePortalShell()
+
+  return (
+    <div
+      className={cn(
+        'flex shrink-0 items-center border-b border-border/60 bg-background',
+        portal
+          ? 'min-h-(--portal-row-chrome) gap-0.5 border-ds-hairline bg-transparent px-1.5 py-1'
+          : 'min-h-(--titlebar-height) gap-1 px-1.5 py-1'
+      )}
+      data-portal={portal || undefined}
+      data-slot="preview-browser-bar"
+    >
+      <BrowserHistoryControls
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        copy={copy}
+        loading={loading}
+        nativeControls={nativeControls}
+        onBack={onBack}
+        onForward={onForward}
+        onReload={onReload}
+        onStop={stop}
+        portal={portal}
+      />
+      <PreviewAddressField
+        loadFailed={loadFailed}
+        loading={loading}
+        nativeControls={nativeControls}
+        onNavigate={onNavigate}
+        onPageKey={onPageKey}
+        onStop={stop}
+        owner={pagesOwner}
+        signInUrl={signInUrl}
+        stopped={stopped}
+        url={url}
+      />
+      {/* In both shells: a page must not hold the camera or microphone without a sign and a way out. */}
+      {capture ? <PreviewCaptureButton capture={capture} glyph={portal ? PortalBarGlyph : PaneStripGlyph} /> : null}
+      {portal ? (
+        <PortalBrowserTrailingControls
+          annotateMode={annotateMode}
+          consoleOpen={consoleOpen}
+          copy={copy}
+          devToolsOpen={devToolsOpen}
+          nativeControls={nativeControls}
+          onClose={onClose}
+          onOpenExternal={onOpenExternal}
+          onPopIn={onPopIn}
+          onPopOut={onPopOut}
+          onToggleAnnotate={onToggleAnnotate}
+          onToggleConsole={onToggleConsole}
+          onToggleDevTools={onToggleDevTools}
+          tabId={tabId}
+          url={url}
+          zoom={zoom}
+        />
+      ) : (
+        <ClassicBrowserTrailingControls
+          annotateMode={annotateMode}
+          commentCount={commentCount}
+          consoleOpen={consoleOpen}
+          copy={copy}
+          devToolsOpen={devToolsOpen}
+          nativeControls={nativeControls}
+          onClose={onClose}
+          onFlushComments={onFlushComments}
+          onOpenExternal={onOpenExternal}
+          onPopIn={onPopIn}
+          onPopOut={onPopOut}
+          onToggleAnnotate={onToggleAnnotate}
+          onToggleConsole={onToggleConsole}
+          onToggleDevTools={onToggleDevTools}
+          tabId={tabId}
+          url={url}
+        />
+      )}
+    </div>
+  )
+}
+
+function BrowserHistoryControls({
+  canGoBack,
+  canGoForward,
+  copy,
+  loading,
+  nativeControls,
+  onBack,
+  onForward,
+  onReload,
+  onStop,
+  portal
+}: Pick<
+  PreviewBrowserBarProps,
+  'canGoBack' | 'canGoForward' | 'loading' | 'nativeControls' | 'onBack' | 'onForward' | 'onReload' | 'onStop'
+> & { copy: ReturnType<typeof useI18n>['t']['preview']['web']; portal: boolean }) {
+  const Glyph = portal ? PortalBarGlyph : PaneStripGlyph
+  const stop = portal && nativeControls && loading ? onStop : undefined
+
+  return (
+    <>
+      {nativeControls && (
+        <>
+          <Glyph
+            disabled={!canGoBack}
+            icon={<Codicon name="arrow-left" size="0.8125rem" />}
+            label={copy.goBack}
+            onSelect={onBack}
+          />
+          <Glyph
+            disabled={!canGoForward}
+            icon={<Codicon name="arrow-right" size="0.8125rem" />}
+            label={copy.goForward}
+            onSelect={onForward}
+          />
+        </>
+      )}
+      <Glyph
+        icon={stop ? <Codicon name="close" size="0.8125rem" /> : <Codicon name="refresh" size="0.8125rem" spinning={loading} />}
+        label={stop ? copy.stopLoading : copy.reload}
+        onSelect={stop ?? onReload}
+      />
+    </>
+  )
+}
+
+function PortalBrowserTrailingControls({
+  annotateMode,
+  consoleOpen,
+  copy,
+  devToolsOpen,
+  nativeControls,
+  onClose,
+  onOpenExternal,
+  onPopIn,
+  onPopOut,
   onToggleAnnotate,
   onToggleConsole,
   onToggleDevTools,
   tabId,
-  url
-}: PreviewBrowserBarProps) {
+  url,
+  zoom
+}: Pick<
+  PreviewBrowserBarProps,
+  | 'annotateMode'
+  | 'consoleOpen'
+  | 'devToolsOpen'
+  | 'nativeControls'
+  | 'onClose'
+  | 'onOpenExternal'
+  | 'onPopIn'
+  | 'onPopOut'
+  | 'onToggleAnnotate'
+  | 'onToggleConsole'
+  | 'onToggleDevTools'
+  | 'tabId'
+  | 'url'
+  | 'zoom'
+> & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
   const { t } = useI18n()
-  const copy = t.preview.web
-  // Null while the field is idle, so the address tracks navigation on its own;
-  // a string once the user takes it over, so typing survives a page load.
-  const [draft, setDraft] = useState<null | string>(null)
-  // The address we asked for and are still waiting on. Without it, committing
-  // dropped the field straight back to `url` — the page you were LEAVING —
-  // so every navigation flashed the old address before the new one arrived.
-  const [pending, setPending] = useState<null | string>(null)
-  // Only while the user is typing: a page that navigates itself is never the
-  // user's mistake to flag.
-  const invalid = draft !== null && draft.trim().length > 0 && !normalizePreviewAddress(draft)
-  const shown = draft ?? pending ?? url
-
-  // The page moved (or a redirect landed somewhere else entirely), so the real
-  // address supersedes what we asked for.
-  useEffect(() => setPending(null), [url])
-
-  const commit = (value: string) => {
-    const address = normalizePreviewAddress(value)
-
-    if (!address) {
-      return
-    }
-
-    setDraft(null)
-    setPending(address)
-    onNavigate(address)
-  }
 
   return (
-    <div className="flex min-h-(--titlebar-height) shrink-0 items-center gap-1 border-b border-border/60 bg-background px-1.5 py-1">
-      <PaneStripGlyph
-        disabled={!canGoBack}
-        icon={<Codicon name="arrow-left" size="0.8125rem" />}
-        label={copy.goBack}
-        onSelect={onBack}
-      />
-      <PaneStripGlyph
-        disabled={!canGoForward}
-        icon={<Codicon name="arrow-right" size="0.8125rem" />}
-        label={copy.goForward}
-        onSelect={onForward}
-      />
-      <PaneStripGlyph
-        icon={<Codicon name="refresh" size="0.8125rem" spinning={loading} />}
-        label={copy.reload}
-        onSelect={onReload}
-      />
-      {/* The copy control lives INSIDE the field, on its right edge — the
-          same pre-faded inline icon code blocks use, not a toolbar button.
-          It copies what the field shows: on a remote gateway, that is the
-          reach-resolved address. */}
-      <div className="relative min-w-0 flex-1">
-        {/* Progress lives IN the field, where the address it belongs to is —
-            the reload glyph also spins, but it sits in a row of four and
-            reads as chrome rather than as this page's state. */}
-        {loading && (
-          <Codicon
-            className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground"
-            name="loading"
-            size="0.75rem"
-            spinning
-          />
-        )}
-        <Input
-          aria-invalid={invalid || undefined}
-          aria-label={copy.address}
-          className={cn('pr-7', loading && 'pl-6')}
-          inputMode="url"
-          onBlur={() => setDraft(null)}
-          onChange={event => setDraft(event.target.value)}
-          onFocus={event => {
-            setDraft(shown)
-            event.currentTarget.select()
-          }}
-          onKeyDown={event => {
-            if (isSubmitEnter(event)) {
-              commit(event.currentTarget.value)
-              event.currentTarget.blur()
-            }
-
-            if (event.key === 'Escape') {
-              setDraft(null)
-              event.currentTarget.blur()
-            }
-          }}
-          placeholder={copy.addressPlaceholder}
-          size="xs"
-          spellCheck={false}
-          value={shown}
-        />
-        <CopyButton
-          appearance="inline"
-          className="absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-1"
-          iconClassName="size-3"
-          label={t.contextMenu.link.copyUrl}
-          showLabel={false}
-          text={url}
-        />
-      </div>
-      {tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
-      {onToggleAnnotate ? (
-        <PaneStripGlyph
+    <>
+      {nativeControls && tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
+      {nativeControls && onToggleAnnotate ? (
+        <PortalBarGlyph
           active={annotateMode}
           icon={<Codicon name="comment" size="0.8125rem" />}
           label={annotateMode ? copy.annotateOn : copy.annotate}
           onSelect={onToggleAnnotate}
         />
       ) : null}
-      {annotateMode ? (
-        <span
-          className="hidden shrink-0 items-center rounded-full px-2 py-0.5 text-[0.625rem] font-semibold tracking-wide text-white uppercase sm:inline-flex"
-          data-annotate-status="commenting"
-          style={{ background: ANNOTATE_BLUE }}
-        >
-          {copy.commenting}
-        </span>
+      {zoom && zoom.percent !== 100 ? (
+        <Tip label={copy.resetZoom(zoom.percent)} placement="toolbar">
+          <PortalBarButton
+            aria-label={copy.resetZoom(zoom.percent)}
+            className="w-auto px-1.5 text-xs tabular-nums"
+            data-slot="preview-zoom-reset"
+            onClick={() => zoom.change('zoom-reset')}
+          >
+            {zoom.percent}%
+          </PortalBarButton>
+        </Tip>
       ) : null}
-      {commentCount > 0 && onFlushComments ? (
-        <button
-          className="shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold text-white"
-          onClick={onFlushComments}
-          style={{ background: ANNOTATE_BLUE }}
-          type="button"
-        >
-          {copy.addComments(commentCount)}
-        </button>
-      ) : null}
-      {onPopIn ? (
-        <PaneStripGlyph
-          icon={<Codicon name="screen-normal" size="0.8125rem" />}
-          label={t.preview.popIn}
-          onSelect={onPopIn}
-        />
-      ) : onPopOut ? (
-        <PaneStripGlyph
-          icon={<Codicon name="empty-window" size="0.8125rem" />}
-          label={t.preview.popOut}
-          onSelect={onPopOut}
-        />
-      ) : onOpenExternal ? (
-        <PaneStripGlyph
-          icon={<Codicon name="link-external" size="0.8125rem" />}
-          label={t.preview.openInBrowser}
-          onSelect={onOpenExternal}
-        />
-      ) : null}
-      <PaneStripGlyph
-        active={consoleOpen}
-        icon={<Codicon name="terminal" size="0.8125rem" />}
-        label={consoleOpen ? copy.hideConsole : copy.showConsole}
-        onSelect={onToggleConsole}
+      {tabId ? <ExpandButton copy={copy} tabId={tabId} /> : null}
+      <BrowserMoreMenu
+        consoleOpen={consoleOpen}
+        devToolsOpen={devToolsOpen}
+        onOpenExternal={onOpenExternal}
+        onPopIn={onPopIn}
+        onPopOut={onPopOut}
+        onToggleConsole={onToggleConsole}
+        onToggleDevTools={onToggleDevTools}
+        url={url}
+        zoom={zoom}
       />
-      <PaneStripGlyph
-        active={devToolsOpen}
-        icon={<Codicon name="bug" size="0.8125rem" />}
-        label={devToolsOpen ? copy.hideDevTools : copy.openDevTools}
-        onSelect={onToggleDevTools}
-      />
-      {/* The last glyph is the way OUT: a Browser that filled the layout has
-          no strip ✕ in reach, and the only other close is asking the agent
-          (#92500). Same verb the tab carries — the pane routes it. */}
+      {onClose && (
+        <PortalBarGlyph icon={<Codicon name="close" size="0.8125rem" />} label={t.common.close} onSelect={onClose} />
+      )}
+    </>
+  )
+}
+
+const isBrowserPane = (paneId: string) => paneId.startsWith(`${PREVIEW_TILE_PREFIX}:url:`)
+
+/** Grows the Browser over the whole layout and back. Pure layout, so the Webapp has it too; a file
+ *  shown as a page has rows of its own above this bar and keeps its size. */
+function ExpandButton({ copy, tabId }: { copy: ReturnType<typeof useI18n>['t']['preview']['web']; tabId: string }) {
+  const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
+  const expanded = useStore($expandedPane) === paneId
+
+  return isBrowserPane(paneId) ? (
+    <PortalBarGlyph
+      icon={<Codicon name={expanded ? 'screen-normal' : 'screen-full'} size="0.8125rem" />}
+      label={expanded ? copy.restoreSize : copy.expand}
+      onSelect={() => toggleExpandedPane(paneId, isBrowserPane)}
+    />
+  ) : null
+}
+
+function ClassicBrowserTrailingControls({
+  annotateMode,
+  commentCount = 0,
+  consoleOpen,
+  copy,
+  devToolsOpen,
+  nativeControls,
+  onClose,
+  onFlushComments,
+  onOpenExternal,
+  onPopIn,
+  onPopOut,
+  onToggleAnnotate,
+  onToggleConsole,
+  onToggleDevTools,
+  tabId,
+  url
+}: Pick<
+  PreviewBrowserBarProps,
+  | 'annotateMode'
+  | 'commentCount'
+  | 'consoleOpen'
+  | 'devToolsOpen'
+  | 'nativeControls'
+  | 'onClose'
+  | 'onFlushComments'
+  | 'onOpenExternal'
+  | 'onPopIn'
+  | 'onPopOut'
+  | 'onToggleAnnotate'
+  | 'onToggleConsole'
+  | 'onToggleDevTools'
+  | 'tabId'
+  | 'url'
+> & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
+  const { t } = useI18n()
+
+  return (
+    <>
+      {nativeControls && (
+        <>
+          {tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
+          {onToggleAnnotate ? (
+            <PaneStripGlyph
+              active={annotateMode}
+              icon={<Codicon name="comment" size="0.8125rem" />}
+              label={annotateMode ? copy.annotateOn : copy.annotate}
+              onSelect={onToggleAnnotate}
+            />
+          ) : null}
+          {annotateMode ? (
+            <span
+              className="hidden shrink-0 items-center rounded-full px-2 py-0.5 text-[0.625rem] font-semibold tracking-wide text-white uppercase sm:inline-flex"
+              data-annotate-status="commenting"
+              style={{ background: ANNOTATE_BLUE }}
+            >
+              {copy.commenting}
+            </span>
+          ) : null}
+          {commentCount > 0 && onFlushComments ? (
+            <button
+              className="shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold text-white"
+              onClick={onFlushComments}
+              style={{ background: ANNOTATE_BLUE }}
+              type="button"
+            >
+              {copy.addComments(commentCount)}
+            </button>
+          ) : null}
+          <BrowserWindowAction onOpenExternal={onOpenExternal} onPopIn={onPopIn} onPopOut={onPopOut} />
+          <PaneStripGlyph
+            active={consoleOpen}
+            icon={<Codicon name="terminal" size="0.8125rem" />}
+            label={consoleOpen ? copy.hideConsole : copy.showConsole}
+            onSelect={onToggleConsole}
+          />
+          <PaneStripGlyph
+            active={devToolsOpen}
+            icon={<Codicon name="bug" size="0.8125rem" />}
+            label={devToolsOpen ? copy.hideDevTools : copy.openDevTools}
+            onSelect={onToggleDevTools}
+          />
+        </>
+      )}
       {onClose && (
         <PaneStripGlyph icon={<Codicon name="close" size="0.8125rem" />} label={t.common.close} onSelect={onClose} />
       )}
-    </div>
+    </>
   )
+}
+
+/** A Portal bar button: one 24px ghost tile, Brand-selected when it is on. */
+function PortalBarButton({ active, className, ...props }: ComponentProps<typeof Button> & { active?: boolean }) {
+  return (
+    <Button
+      aria-pressed={active ?? undefined}
+      className={cn(
+        'size-6 self-center rounded-ds-control bg-transparent opacity-60 select-none hover:bg-ds-control hover:opacity-100 data-[state=open]:opacity-100 [-webkit-app-region:no-drag]',
+        active && 'bg-ds-brand-selected text-ds-brand-ink opacity-100 hover:bg-ds-brand-selected',
+        className
+      )}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+      {...props}
+    />
+  )
+}
+
+/** Same geometry as every other bar glyph, with the Portal active state. */
+function PortalBarGlyph({ active, disabled, icon, label, onSelect }: ComponentProps<typeof PaneStripGlyph>) {
+  return (
+    <Tip label={label} placement="toolbar">
+      <PortalBarButton active={active} aria-label={label} disabled={disabled} onClick={onSelect}>
+        {icon}
+      </PortalBarButton>
+    </Tip>
+  )
+}
+
+const NON_EXTERNAL_ADDRESS = /^(about|blob|chrome|data|devtools|javascript):/i
+
+/** The `···` menu: the bar controls that do not fit a 380px panel. Developer
+ *  rows are Engineer mode only (Figma L2); Default keeps the same menu short. */
+function BrowserMoreMenu({
+  consoleOpen,
+  devToolsOpen,
+  onOpenExternal,
+  onPopIn,
+  onPopOut,
+  onToggleConsole,
+  onToggleDevTools,
+  url,
+  zoom
+}: Pick<
+  PreviewBrowserBarProps,
+  | 'consoleOpen'
+  | 'devToolsOpen'
+  | 'onOpenExternal'
+  | 'onPopIn'
+  | 'onPopOut'
+  | 'onToggleConsole'
+  | 'onToggleDevTools'
+  | 'url'
+  | 'zoom'
+>) {
+  const { t } = useI18n()
+  const copy = t.preview.web
+  const advanced = useStore($showsAdvancedChrome)
+  const canOpenExternal = Boolean(url) && !NON_EXTERNAL_ADDRESS.test(url)
+  const openExternal = canOpenExternal ? (onOpenExternal ?? (() => openExternalLink(url))) : undefined
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <PortalBarButton aria-label="More actions">
+          <Codicon name="ellipsis" size="0.8125rem" />
+        </PortalBarButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-52" data-slot="preview-browser-more" sideOffset={6}>
+        {onPopIn ? (
+          <DropdownMenuItem onSelect={onPopIn}>
+            <Codicon name="screen-normal" size="0.8125rem" />
+            <span>{t.preview.popIn}</span>
+          </DropdownMenuItem>
+        ) : null}
+        {onPopOut ? (
+          <DropdownMenuItem onSelect={onPopOut}>
+            <Codicon name="empty-window" size="0.8125rem" />
+            <span>{t.preview.popOut}</span>
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem disabled={!openExternal} onSelect={() => openExternal?.()}>
+          <Codicon name="link-external" size="0.8125rem" />
+          <span>{t.preview.openInBrowser}</span>
+        </DropdownMenuItem>
+        {zoom ? <PageZoomMenuRow {...zoom} /> : null}
+        {advanced ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel data-slot="preview-browser-developer">Developer</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={onToggleConsole}>
+              <Codicon name="terminal" size="0.8125rem" />
+              <span>{consoleOpen ? copy.hideConsole : copy.showConsole}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onToggleDevTools}>
+              <Codicon name="bug" size="0.8125rem" />
+              <span>{devToolsOpen ? copy.hideDevTools : copy.openDevTools}</span>
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function BrowserWindowAction({
+  onOpenExternal,
+  onPopIn,
+  onPopOut
+}: Pick<PreviewBrowserBarProps, 'onOpenExternal' | 'onPopIn' | 'onPopOut'>) {
+  const { t } = useI18n()
+
+  const action = onPopIn
+    ? { icon: 'screen-normal', label: t.preview.popIn, run: onPopIn }
+    : onPopOut
+      ? { icon: 'empty-window', label: t.preview.popOut, run: onPopOut }
+      : onOpenExternal
+        ? { icon: 'link-external', label: t.preview.openInBrowser, run: onOpenExternal }
+        : null
+
+  return action ? (
+    <PaneStripGlyph icon={<Codicon name={action.icon} size="0.8125rem" />} label={action.label} onSelect={action.run} />
+  ) : null
 }

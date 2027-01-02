@@ -146,7 +146,7 @@ def publish_commit(origin: Path, scratch: Path, message: str, files: dict[str, s
     """Add one upstream commit on origin/main (a new release the user updates to); returns its sha.
 
     ``moves`` renames tracked files (``{old: new}``), the shape a layout change ships in."""
-    work = scratch / f"publish-{hashlib.sha1(message.encode()).hexdigest()[:8]}"
+    work = scratch / f"publish-{hashlib.sha1(message.encode(), usedforsecurity=False).hexdigest()[:8]}"
     if work.exists():
         shutil.rmtree(work)
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "e2e", "GIT_AUTHOR_EMAIL": "e2e@example.invalid",

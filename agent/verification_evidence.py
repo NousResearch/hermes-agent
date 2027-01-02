@@ -4,9 +4,12 @@ completion, and never upgrades targeted checks into "repo green"."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shlex
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -15,7 +18,10 @@ from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_cli._subprocess_compat import bounded_probe_run, workspace_git
 from hermes_constants import get_hermes_home
+from sqlite_support import add_column_if_missing
+from utils.path_containment import is_within
 
 
 _DB_LOCK = threading.Lock()
@@ -23,6 +29,8 @@ _MAX_OUTPUT_SUMMARY_CHARS = 2000
 _MAX_EVIDENCE_AGE_DAYS = 30
 _MAX_EVENTS_PER_SESSION_ROOT = 100
 _MAX_TOTAL_UNREFERENCED_EVENTS = 10_000
+# Running code leaves these behind in a repository that does not ignore them; they are not a change to it.
+_RUN_LEFTOVERS = ("__pycache__/**", ".pytest_cache/**", ".mypy_cache/**", ".ruff_cache/**", ".coverage")
 _AD_HOC_SCRIPT_NAME_PREFIXES = ("hermes-verify-", "hermes-ad-hoc-")
 _VERIFY_SCHEMA_VERSION = 1
 # Latest verify-command run per (session, root) whose own exit status the shell hid, with the
@@ -128,7 +136,7 @@ def _ledger_enabled() -> bool:
     """The ledger exists only to feed verify-on-stop; when that guard is off nothing may
     record, read, or even create the database (an unconsumed ledger is pure disk churn)."""
     from agent.verification_stop import verify_on_stop_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
 
     # A hosted agent's commands, paths and output are its own: none recorded in this host's ledger.
     return host_feature_enabled("tool_host_artifacts") and verify_on_stop_enabled()
@@ -149,6 +157,8 @@ def _transaction():
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     for ddl in _SCHEMA_DDL:
         conn.execute(ddl)
+    if "content" not in {row[1] for row in conn.execute("PRAGMA table_info(verification_events)")}:
+        add_column_if_missing(conn, "verification_events", "content", "content TEXT")
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
         (str(_VERIFY_SCHEMA_VERSION),),
@@ -425,8 +435,7 @@ def _is_under(token: str, base: str | Path | None) -> bool:
         path = Path(token).expanduser()
         if not path.is_absolute():
             return False
-        resolved, base_path = path.resolve(), Path(base).expanduser().resolve()
-        return resolved == base_path or base_path in resolved.parents
+        return is_within(path, Path(base).expanduser(), resolve=True)
     except Exception:
         return False
 
@@ -541,6 +550,41 @@ def _project_facts(cwd: str | Path | None) -> Optional[dict[str, Any]]:
 
 def _root_for(facts: dict[str, Any] | None, cwd: str | Path | None) -> str:
     return str((facts or {}).get("root") or Path(cwd or ".").resolve())
+
+
+def _workspace_content(root: str) -> Optional[str]:
+    """Hash of what the files under ``root`` contain now, new ones included and git-ignored ones not. Staging
+    or committing them does not change it. None outside git or when git cannot say in time.
+
+    ``git add`` runs on a copy of the index with a throwaway object store, so the repository is not touched.
+    Submodules are left out: committing inside one moves its recorded commit without changing a file."""
+    guarded = workspace_git(root)
+    if guarded is None:
+        return None
+    git, env = guarded
+    with tempfile.TemporaryDirectory(prefix="hermes-content-", ignore_cleanup_errors=True) as scratch:
+        index = Path(scratch, "index")
+
+        def run(*args: str) -> Optional[bytes]:
+            proc = bounded_probe_run([git, "-C", root, *args], timeout=5, env=env, text=False)
+            return proc.stdout if proc is not None and proc.returncode == 0 else None
+
+        real = run("rev-parse", "--path-format=absolute", "--git-path", "index")
+        if real is None:
+            return None
+        try:  # copy2: git trusts an entry only when it is older than the index file
+            shutil.copy2(os.fsdecode(real.removesuffix(b"\n")), index)
+        except FileNotFoundError:
+            pass  # nothing was ever staged
+        except OSError:
+            return None
+        env = {**env, "GIT_INDEX_FILE": str(index), "GIT_OBJECT_DIRECTORY": scratch}
+        if run("add", "-A", "--", ".", *(f":(exclude,glob)**/{name}" for name in _RUN_LEFTOVERS)) is None:
+            return None
+        listed = run("ls-files", "-s", "-z", "--", ".")
+    if listed is None:
+        return None
+    return hashlib.sha256(b"\0".join(e for e in listed.split(b"\0") if not e.startswith(b"160000 "))).hexdigest()
 
 
 def _load_changed_paths(raw: Any) -> list[Any]:
@@ -665,6 +709,7 @@ def record_verify_run(
 
 def _insert_evidence(evidence: VerificationEvidence) -> dict[str, Any]:
     """Insert a classified evidence row and repoint the workspace state."""
+    content = _workspace_content(evidence.root)
     created_at = _utc_now()
     e = evidence
     _UNATTRIBUTED_RUNS.pop((e.session_id, e.root), None)
@@ -672,10 +717,10 @@ def _insert_evidence(evidence: VerificationEvidence) -> dict[str, Any]:
         cur = conn.execute(
             "INSERT INTO verification_events("
             " created_at, session_id, cwd, root, command, canonical_command,"
-            " kind, scope, status, exit_code, output_summary"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " kind, scope, status, exit_code, output_summary, content"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (created_at, e.session_id, e.cwd, e.root, e.command, e.canonical_command, e.kind, e.scope,
-             e.status, e.exit_code, e.output_summary),
+             e.status, e.exit_code, e.output_summary, content),
         )
         if cur.lastrowid is None:
             raise RuntimeError("verification event insert did not return an id")
@@ -765,7 +810,8 @@ def _newest_workspace_verify(
 def verification_status(*, session_id: str | None, cwd: str | Path | None) -> dict[str, Any]:
     """Return the best known verification state for a session/workspace.
 
-    Evidence recorded before the latest edit is reported as ``stale``. A
+    Evidence recorded before the latest edit is reported as ``stale``, and so is evidence for files
+    that contain something else now, however they were changed. A
     ``hermes verify`` event for the same ``root`` that is at least as new as
     that edit satisfies the guard even if another session recorded it.
     """
@@ -777,6 +823,11 @@ def verification_status(*, session_id: str | None, cwd: str | Path | None) -> di
 
     sid = str(session_id or "default")
     root = _root_for(facts, cwd)
+    content = _workspace_content(root)  # before the lock: git may take a while
+
+    def moved_on(row: sqlite3.Row) -> bool:
+        return bool(row["content"] and content and row["content"] != content)
+
     with _DB_LOCK, _transaction() as conn:
         state = conn.execute(
             "SELECT last_event_id, last_edit_at, changed_paths_json"
@@ -788,13 +839,15 @@ def verification_status(*, session_id: str | None, cwd: str | Path | None) -> di
         event = None
         if state["last_event_id"] is not None:
             event = conn.execute("SELECT * FROM verification_events WHERE id = ?", (state["last_event_id"],)).fetchone()
-        last_edit_at = state["last_edit_at"]
-        stale = bool(event is not None and last_edit_at and last_edit_at > event["created_at"])
+        since = state["last_edit_at"]
+        stale = bool(event is not None and since and since > event["created_at"])
+        if event is not None and moved_on(event):
+            stale, since = True, max(since or "", event["created_at"])  # an older verify cannot vouch either
         if event is None or stale:
-            shared = _newest_workspace_verify(conn, root=root, since=last_edit_at)
+            shared = _newest_workspace_verify(conn, root=root, since=since)
             if shared is not None:
                 event = shared
-                stale = False
+                stale = moved_on(shared)
 
         result = {
             "evidence": None, "root": root, "session_id": sid,
@@ -804,4 +857,5 @@ def verification_status(*, session_id: str | None, cwd: str | Path | None) -> di
             return {"status": "unverified", **result}
 
         evidence = dict(event)
+        evidence.pop("content")
         return {"status": "stale" if stale else evidence["status"], **result, "evidence": evidence}

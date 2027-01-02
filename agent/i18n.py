@@ -25,6 +25,7 @@ from typing import Any
 
 from agent import i18n_layers
 from agent.i18n_languages import language_options
+from agent.i18n_styles import mark_template
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,6 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "japanese": "ja", "jp": "ja", "ja-jp": "ja",
     "german": "de", "deutsch": "de", "de-de": "de", "de-at": "de", "de-ch": "de",
     "spanish": "es", "español": "es", "espanol": "es", "es-es": "es", "es-mx": "es", "es-ar": "es",
-    "swedish": "sv", "svenska": "sv", "sv-se": "sv",
     "french": "fr", "français": "fr", "france": "fr", "fr-fr": "fr", "fr-be": "fr", "fr-ca": "fr", "fr-ch": "fr",
     "ukrainian": "uk", "ukrainisch": "uk", "українська": "uk", "uk-ua": "uk", "ua": "uk",
     "turkish": "tr", "türkçe": "tr", "tr-tr": "tr",
@@ -58,6 +58,7 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "irish": "ga", "gaeilge": "ga", "ga-ie": "ga",
     "portuguese": "pt", "português": "pt", "portugues": "pt",
     "pt-pt": "pt", "pt-br": "pt", "brazilian": "pt", "brasileiro": "pt",
+    "swedish": "sv", "svenska": "sv", "sv-se": "sv",
     "russian": "ru", "русский": "ru", "ru-ru": "ru",
     "hungarian": "hu", "magyar": "hu", "hu-hu": "hu",
     "arabic": "ar", "العربية": "ar",
@@ -214,10 +215,6 @@ def _config_language_cached(hermes_home: str) -> str | None:
         return None
 
 
-def _config_language() -> str | None:
-    return _config_language_cached(_current_home())
-
-
 def reset_language_cache() -> None:
     """Invalidate cached language resolution, merged catalogs and every layer view (call after
     ``save_config`` changes ``display.language``, after a pack registers/unregisters, or after editing
@@ -260,6 +257,7 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
     if value is None:
         logger.debug("i18n miss: key=%r lang=%r", key, target)
         value = key
+    value = mark_template(value)
     if not format_kwargs:
         return value
     try:

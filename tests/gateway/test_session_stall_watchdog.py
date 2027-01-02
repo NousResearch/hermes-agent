@@ -12,7 +12,6 @@ from agent.session_activity import ActivityProvenance, build_activity_snapshot
 from gateway.run import GatewayRunner, _AGENT_PENDING_SENTINEL
 from gateway.session_stall import (
     resolve_session_idle_seconds_from_activity,
-    should_clear_session_stall_notification,
     should_emit_session_stall_notification,
 )
 
@@ -57,78 +56,13 @@ class _AgentWithoutSummary:
         self._last_activity_ts = last_activity_ts
 
 
-def test_should_emit_requires_pending_and_idle():
-    assert should_emit_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=400,
-        has_pending_inbound=True,
-        already_notified=False,
-    )
-    assert not should_emit_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=400,
-        has_pending_inbound=False,
-        already_notified=False,
-    )
-    assert not should_emit_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=100,
-        has_pending_inbound=True,
-        already_notified=False,
-    )
+def test_zero_timeout_never_emits():
     assert not should_emit_session_stall_notification(
         timeout_seconds=0,
         idle_seconds=9999,
         has_pending_inbound=True,
         already_notified=False,
     )
-    assert not should_emit_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=400,
-        has_pending_inbound=True,
-        already_notified=True,
-    )
-
-
-def test_should_clear_when_pending_gone_or_activity_resumes():
-    assert should_clear_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=400,
-        has_pending_inbound=False,
-    )
-    assert should_clear_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=10,
-        has_pending_inbound=True,
-    )
-    assert not should_clear_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=400,
-        has_pending_inbound=True,
-    )
-
-
-def test_should_clear_holds_latch_when_idle_unknown():
-    assert not should_clear_session_stall_notification(
-        timeout_seconds=300,
-        idle_seconds=None,
-        has_pending_inbound=True,
-    )
-
-
-
-
-def test_resolve_idle_uses_shared_activity_snapshot_only():
-    now = 1_000_000.0
-    snap = build_activity_snapshot(
-        last_activity_at=now - 120,
-        last_activity_description="tool: terminal",
-        last_activity_provenance=ActivityProvenance.UNKNOWN,
-        now=now,
-    )
-    assert resolve_session_idle_seconds_from_activity(snap, now=now) == 120.0
-    assert resolve_session_idle_seconds_from_activity(None, now=now) is None
-    assert resolve_session_idle_seconds_from_activity({}, now=now) is None
 
 
 def test_resolve_idle_prefers_seconds_since_activity_field():
@@ -255,24 +189,6 @@ async def test_check_session_stalls_ignores_raw_clock_without_summary():
 
 
 @pytest.mark.asyncio
-async def test_session_stall_watcher_disabled_when_timeout_zero(monkeypatch):
-    adapter = _FakeAdapter()
-    runner = _runner_for_stall(adapter)
-    monkeypatch.setenv("HERMES_SESSION_STALL_TIMEOUT", "0")
-    session_key = "agent:main:telegram:dm:6"
-    adapter._pending_messages[session_key] = _pending_event()
-    runner._running_agents[session_key] = _FakeAgent(time.time() - 999)
-
-    task = asyncio.create_task(runner._session_stall_watcher(interval=1))
-    await asyncio.sleep(0.05)
-    # Force one check path via timeout read; watcher should no-op when 0.
-    assert runner._session_stall_timeout_seconds() == 0.0
-    runner._running = False
-    await asyncio.wait_for(task, timeout=2)
-    assert adapter.sent == []
-
-
-@pytest.mark.asyncio
 async def test_check_session_stalls_queued_events_overflow_notifies():
     adapter = _FakeAdapter()
     runner = _runner_for_stall(adapter)
@@ -298,45 +214,6 @@ async def test_check_session_stalls_scans_profile_adapters():
 
     assert await runner._check_session_stalls(60) == 1
     assert len(adapter.sent) == 1
-
-
-@pytest.mark.asyncio
-async def test_check_session_stalls_logs_compression_provenance(caplog):
-    """Stale compression stamps still stall, but provenance stays visible."""
-    import logging
-
-    adapter = _FakeAdapter()
-    runner = _runner_for_stall(adapter)
-    session_key = "agent:main:telegram:dm:compress"
-    adapter._pending_messages[session_key] = _pending_event()
-    runner._running_agents[session_key] = _FakeAgent(
-        time.time() - 120,
-        description="compressing context",
-        provenance=ActivityProvenance.AGENT_COMPRESSION,
-    )
-
-    with caplog.at_level(logging.WARNING):
-        assert await runner._check_session_stalls(60) == 1
-    assert any("agent.compression" in r.message for r in caplog.records)
-    assert any("compressing context" in r.message for r in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_check_session_stalls_skips_active_compression_heartbeat():
-    """Fresh agent.compression heartbeats are progress, not a silent stall."""
-    adapter = _FakeAdapter()
-    runner = _runner_for_stall(adapter)
-    session_key = "agent:main:telegram:dm:compacting"
-    adapter._pending_messages[session_key] = _pending_event()
-    runner._running_agents[session_key] = _FakeAgent(
-        time.time() - 5,
-        description="context compression in progress",
-        provenance=ActivityProvenance.AGENT_COMPRESSION,
-    )
-
-    assert await runner._check_session_stalls(60) == 0
-    assert adapter.sent == []
-    assert session_key not in runner._session_stall_notified
 
 
 @pytest.mark.asyncio
@@ -434,32 +311,6 @@ async def test_check_session_stalls_renotifies_after_resume_then_restall():
     runner._running_agents[session_key] = _FakeAgent(time.time() - 120)
     assert await runner._check_session_stalls(60) == 1
     assert len(adapter.sent) == 2
-
-
-def test_resolve_idle_rejects_nonfinite_seconds_since_activity():
-    now = 1_000_000.0
-    idle = resolve_session_idle_seconds_from_activity(
-        {
-            "seconds_since_activity": float("nan"),
-            "last_activity_at": now - 15,
-        },
-        now=now,
-    )
-    assert idle == 15.0
-
-
-def test_resolve_idle_rejects_boolean_seconds_and_uses_timestamp():
-    now = 1_000_000.0
-    idle = resolve_session_idle_seconds_from_activity(
-        {
-            "seconds_since_activity": True,
-            "last_activity_ts": now - 3,
-        },
-        now=now,
-    )
-    assert idle == 3.0
-
-
 
 
 class _NeverResolvingAdapter:

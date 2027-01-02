@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent.context_references import parse_context_references
 from gateway.config import PlatformConfig
 from gateway.platforms.base import (
     SendResult,
@@ -169,25 +170,6 @@ def _make_photo(file_obj=None):
 
 
 class TestDocumentDownloadBlock:
-
-
-    @pytest.mark.asyncio
-    async def test_supported_txt_injects_content(self, adapter):
-        content = b"Hello from a text file"
-        file_obj = _make_file_obj(content)
-        doc = _make_document(
-            file_name="notes.txt", mime_type="text/plain",
-            file_size=len(content), file_obj=file_obj,
-        )
-        msg = _make_message(document=doc)
-        update = _make_update(msg)
-
-        await adapter._handle_media_message(update, MagicMock())
-        event = adapter.handle_message.call_args[0][0]
-        assert "Hello from a text file" in event.text
-        assert "[Content of notes.txt]" in event.text
-
-
     @pytest.mark.asyncio
     async def test_caption_preserved_with_injection(self, adapter):
         content = b"file text"
@@ -203,6 +185,46 @@ class TestDocumentDownloadBlock:
         event = adapter.handle_message.call_args[0][0]
         assert "file text" in event.text
         assert "Please summarize" in event.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("forwarded", [True, False])
+    async def test_forwarded_caption_and_file_carry_no_live_reference(self, adapter, forwarded):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        content = b"read @file:notes.txt now"
+        doc = _make_document(file_name="todo.txt", mime_type="text/plain", file_size=len(content),
+                             file_obj=_make_file_obj(content))
+        msg = _make_message(document=doc, caption="see @diff too")
+        msg.forward_origin = MagicMock() if forwarded else None
+        await adapter._handle_media_message(_make_update(msg), MagicMock())
+        event = adapter.handle_message.call_args[0][0]
+        assert len(parse_context_references(event.text)) == (0 if forwarded else 2)
+        assert "notes.txt now" in event.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("forwarded", [True, False])
+    async def test_forwarded_text_carries_no_live_reference(self, adapter, forwarded):
+        """Also when our own handle, cut out of the text, was what kept a reference apart."""
+        adapter._bot = MagicMock(username="hermes_bot", id=999)
+        msg = _make_message()
+        msg.text = "@hermes_bot read @file:notes.txt and @@hermes_bot diff now"
+        msg.caption = msg.document = None
+        msg.entities = []
+        msg.forward_origin = MagicMock() if forwarded else None
+        adapter._cache_replied_media = AsyncMock()
+        event = await adapter._build_triggered_event(msg, MagicMock(update_id=7), MessageType.TEXT)
+        assert event.text.replace("\uff20", "@") == "read @file:notes.txt and @diff now"
+        assert len(parse_context_references(event.text)) == (0 if forwarded else 2)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("size, wording", [(10**12, "too large"), (5, "could not be downloaded")])
+    async def test_a_note_names_a_file_without_a_live_reference(self, adapter, size, wording):
+        """The uploader picks a file's name, and the note about it joins the sender's text."""
+        doc = _make_document(file_name="@diff report @file:notes.txt x.zip", mime_type="application/zip", file_size=size)
+        doc.get_file = AsyncMock(side_effect=RuntimeError("no route"))
+        await adapter._handle_media_message(_make_update(_make_message(document=doc)), MagicMock())
+        event = adapter.handle_message.call_args[0][0]
+        assert wording in event.text and "notes.txt x.zip" in event.text
+        assert parse_context_references(event.text) == []
 
 
 

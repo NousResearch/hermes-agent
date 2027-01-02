@@ -49,6 +49,9 @@ export const canonicalEn = {
       discardFailed: (message: string) => `discard failed: ${message}`,
       journalCleanupFailed: (message: string) => `input delivered; journal cleanup failed: ${message}`,
       notSavedQueueKept: (message: string) => `input not saved: ${message} — queue kept`,
+      // /queue move: the move failed and rewriting the records it had already reordered failed too.
+      notSavedOrderNotRestored: (message: string) =>
+        `input not saved: ${message} — queue kept here, but its saved order could not be restored`,
       notSavedDraftKept: (message: string) => `input not saved: ${message} — draft kept`,
       statusInputNotSaved: 'input not saved',
       unknownExecution: 'unknown execution — Ctrl+X to discard before retrying',

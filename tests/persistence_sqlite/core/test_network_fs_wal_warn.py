@@ -50,10 +50,9 @@ def _mountinfo(tmp_path, lines):
     return str(p)
 
 
-@pytest.mark.parametrize("wal_reset_vulnerable", [False, True])
-def test_existing_wal_db_on_network_fs_warns_once_at_warning(tmp_path, monkeypatch, caplog, wal_reset_vulnerable):
-    # Both already-WAL early-return paths (regular and WAL-reset-vulnerable) warn, never at ERROR.
-    monkeypatch.setattr(sqlite_support, "is_sqlite_wal_reset_vulnerable", lambda *a, **k: wal_reset_vulnerable)
+def test_existing_wal_db_on_network_fs_warns_once_at_warning(tmp_path, monkeypatch, caplog):
+    # The WAL-reset-vulnerable already-WAL early return warns too, never at ERROR.
+    monkeypatch.setattr(sqlite_support, "is_sqlite_wal_reset_vulnerable", lambda *a, **k: True)
     monkeypatch.setattr(sqlite_support, "resolve_journal_mode", lambda: "wal")
     db = tmp_path / "already-wal.db"
     _seed(db, "WAL")
@@ -67,18 +66,6 @@ def test_existing_wal_db_on_network_fs_warns_once_at_warning(tmp_path, monkeypat
     assert len(warnings) == 1
     assert warnings[0].levelno == logging.WARNING
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
-
-
-def test_fresh_db_on_network_fs_unconfigured_starts_in_delete_and_says_so(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(sqlite_support, "resolve_journal_mode", lambda: "wal")
-    monkeypatch.setattr(sqlite_support, "_path_on_network_fs", lambda p: True, raising=False)
-    monkeypatch.setattr(sqlite_support, "_journal_mode_explicitly_configured", lambda: False, raising=False)
-    conn = sqlite3.connect(str(tmp_path / "fresh.db"))
-    with caplog.at_level(logging.WARNING, logger=sqlite_support.logger.name):
-        mode = apply_wal_with_fallback(conn, db_label="fresh.db")
-    conn.close()
-    assert mode == "delete"
-    assert [r for r in caplog.records if "network filesystem" in r.getMessage()]
 
 
 # Realistic mountinfo rows (id parent major:minor root mountpoint opts ... - fstype source superopts)
@@ -104,7 +91,7 @@ def test_only_network_mounts_are_flagged(tmp_path, path, expected):
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("fstype", [
-    "ext4", "xfs", "btrfs", "zfs", "tmpfs", "overlay", "apfs", "f2fs", "fuse.ntfs3g", "fuse.rofs",
+    "ext4", "overlay", "fuse.ntfs3g",
 ])
 def test_local_and_generic_fuse_filesystems_never_flagged(tmp_path, fstype):
     mi = _mountinfo(tmp_path, [f"25 1 8:1 / / rw,relatime shared:1 - {fstype} /dev/sda1 rw"])

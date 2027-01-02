@@ -764,11 +764,11 @@ class TestProfileScopedAudio:
     ):
         import base64
 
-        from tools import voice_mode
+        from speech.voice import mode as voice_mode
 
         seen = {}
 
-        def _fake_transcribe(path):
+        def _fake_transcribe(path, **_kw):
             from hermes_constants import get_hermes_home
 
             seen["home"] = str(get_hermes_home())

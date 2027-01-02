@@ -7,12 +7,13 @@ tests/tools/test_async_delegation.py).
 """
 
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from tools import async_delegation as ad
-from tools.process_registry import process_registry
+from agent.subagents import background as ad
+from terminal_backends.process_registry import process_registry
 
 @pytest.fixture(autouse=True)
 def _clean_state():
@@ -55,7 +56,9 @@ def _make_runner(agent):
     return runner
 
 class _Event:
-    source = object()  # any non-None sentinel
+    source = SimpleNamespace(user_id="bob")
+    media_urls = ()
+    media_types = ()
 
     def __init__(self, args=""):
         self._args = args
@@ -65,7 +68,7 @@ class _Event:
 
 @pytest.mark.asyncio
 async def test_review_command_dispatches_background_subagent(monkeypatch):
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
     from agent import review_engine as re_mod
 
     fake_child = MagicMock()
@@ -81,7 +84,7 @@ async def test_review_command_dispatches_background_subagent(monkeypatch):
         return fake_child
 
     monkeypatch.setattr(dt, "_build_child_agent", fake_build)
-    monkeypatch.setattr("tools.delegate_tool_routes._resolve_delegation_credentials", lambda *a, **k: creds)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
     monkeypatch.setattr(
         dt, "_run_single_child",
         lambda *a, **k: {
@@ -99,6 +102,8 @@ async def test_review_command_dispatches_background_subagent(monkeypatch):
     assert out == re_mod.format_dispatch_note({"status": "dispatched"})
     assert "PR #5 opened" in built["context"]
     assert "check tests" in built["context"]
+    # The cached agent is the previous speaker's in a shared thread: hooks name whoever sent /review.
+    assert built["sender_id"] == "bob"
 
     # Completion event routes back to the gateway session key (captured from
     # the approval contextvar the handler binds around the dispatch).

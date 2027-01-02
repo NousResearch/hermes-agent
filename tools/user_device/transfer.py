@@ -116,7 +116,7 @@ def encode_transfer_answer(body: BaseModel | dict) -> str:
     count = len(data.get("files") or ()) if isinstance(data.get("files"), list) else 0
     return _envelope({"error": {"code": "TRANSFER_ANSWER_TOO_LARGE", "message": (
         f"the answer for {count} entries is {len(line) // 1024} KiB compressed, over the "
-        f"{ANSWER_MAX_BYTES // 1024} KiB the Hermes Desktop app relays; choose a smaller folder")}})
+        f"{ANSWER_MAX_BYTES // 1024} KiB transfer limit; choose a smaller folder")}})
 
 
 def _envelope(data: dict) -> str:
@@ -237,8 +237,8 @@ def _helper_answer(answer: dict) -> dict:
     body = decode_transfer_answer(output)
     if body is None:
         if answer.get("truncated"):
-            raise DeviceTransferError("TRANSFER_ANSWER_TOO_LARGE", "the helper's answer was cut by the Hermes Desktop "
-                                      "app's output cap; choose a smaller folder")
+            raise DeviceTransferError("TRANSFER_ANSWER_TOO_LARGE", "the helper's answer exceeded the output limit "
+                                      "on the user's computer; choose a smaller folder")
         raise DeviceTransferError("HELPER_UNAVAILABLE", f"the user's Hermes CLI gave no transfer answer (exit {code}); "
                                   "it may predate `connector-transfer`")
     error = body.get("error")

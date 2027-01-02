@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from agent.swarm import race_board as rb
+from agent.swarm import race_tree
 from agent.swarm.race import Race, RaceSpec
 from agent.swarm.race_board import Board
 from agent.swarm.race_tree import RaceError
@@ -87,7 +89,36 @@ def test_a_shared_folder_survives_the_merge_of_the_winner(repo, ignored, finish)
     assert sh(repo, "rev-list", "--count", f"main..{board.best_branch}") == "2"
     sh(repo, "merge", "-q", "--ff-only", board.best_branch)
     assert not (repo / "node_modules").is_symlink()
-    assert (repo / "node_modules/precious.txt").read_text(encoding="utf-8") == "mine\n"
+    assert (repo / "node_modules/precious.txt").read_text(encoding="utf-8-sig") == "mine\n"
+    assert len(sh(repo, "worktree", "list").splitlines()) == 1
+
+
+def test_an_edit_git_can_only_see_by_its_content_counts(repo):
+    """Same size, same second as the checkout: git then goes by the time of its index file."""
+    sh(repo, "config", "core.trustctime", "false")
+
+    def step(tree: Path):
+        then = (time.time() - 60,) * 2
+        os.utime(tree / "value.txt", then)
+        sh(tree, "update-index", "--refresh")
+        os.utime(sh(tree, "rev-parse", "--absolute-git-dir") + "/index", then)
+        put(tree, "value.txt", "20\n")
+        os.utime(tree / "value.txt", then)
+
+    assert race(repo, step).attempts[0].status == rb.NEW_BEST
+
+
+def test_a_cleanup_cut_short_by_ctrl_c_is_done_again(repo, monkeypatch):
+    """The terminal sends Ctrl-C to the git that is cleaning up as well."""
+    real, calls = race_tree.finalize_subagent_worktree, []
+
+    def finalize(info):
+        calls.append(info)
+        return {"pruned": False} if len(calls) == 1 else real(info)
+
+    monkeypatch.setattr(race_tree, "finalize_subagent_worktree", finalize)
+    board = race(repo, lambda tree: put(tree, "value.txt", "20\n"))
+    assert board.attempts[0].status == rb.NEW_BEST
     assert len(sh(repo, "worktree", "list").splitlines()) == 1
 
 
@@ -114,7 +145,7 @@ def test_a_tracked_file_in_worktreeinclude_comes_from_git(repo, commits):
     put(repo, "value.txt", "999\n")  # the user's own uncommitted edit
 
     def step(tree: Path):
-        assert (tree / "value.txt").read_text(encoding="utf-8") == "10\n"
+        assert (tree / "value.txt").read_text(encoding="utf-8-sig") == "10\n"
         put(tree, "value.txt", "20\n")
         if commits:
             save(tree)

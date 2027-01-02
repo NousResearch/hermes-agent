@@ -85,7 +85,7 @@ def _run(args) -> int:
     os.environ.update(env)
     signal.signal(signal.SIGTERM, _end_race)  # a plain kill ends the race like Ctrl-C
     if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:
-        signal.signal(signal.SIGHUP, _end_race)  # so does a closed terminal, except under nohup
+        signal.signal(signal.SIGHUP, _end_race)  # windows-footgun: ok -- a closed terminal too, except under nohup
     spec = RaceSpec(goal=args.goal, command=args.score, direction=args.direction, lanes=args.lanes, rounds=args.rounds,
                     patience=args.patience, target=args.target, protect=args.protect, editable=args.editable,
                     score_timeout=args.score_timeout)

@@ -196,7 +196,9 @@ class AttemptTree:
         """
         git_dir = Path(git(self.path, "rev-parse", "--absolute-git-dir"))
         index = git_dir / "race-index"
-        shutil.copyfile(git_dir / "index", index)  # keeps what git knows of unchanged files
+        # Keeps what git knows of unchanged files. With its time: git needs that to notice an edit which left
+        # size and time alone.
+        shutil.copy2(git_dir / "index", index)
         env = {"GIT_INDEX_FILE": str(index)}
         git(self.path, "read-tree", "--reset", self.base.sha, env=env)
         # git refuses an ignored path even as an exclusion, so name only what it would add.
@@ -230,6 +232,7 @@ class AttemptTree:
         """Remove the tree -> the branch that keeps its work, or "" when there was none to keep."""
         _open_trees.discard(self._key)
         _make_deletable(Path(self.path))
-        finalize_subagent_worktree(self._info)
+        if not finalize_subagent_worktree(self._info)["pruned"]:
+            finalize_subagent_worktree(self._info)  # Ctrl-C in a terminal also ends the git at work in there
         kept = git(self.repo.root, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{self.branch}")
         return self.branch if kept else ""

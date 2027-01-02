@@ -51,8 +51,8 @@ def test_a_closed_terminal_ends_the_race_cleanly(tmp_path, nohup):
     try:
         wait_until(started.exists, timeout=60)
         os.close(terminal)  # every later print fails
-        race.send_signal(signal.SIGHUP)
-        race.send_signal(signal.SIGHUP)  # the shell passes on a second one
+        race.send_signal(signal.SIGHUP)  # windows-footgun: ok -- POSIX-only test
+        race.send_signal(signal.SIGHUP)  # windows-footgun: ok -- the shell passes on a second one
         if nohup:
             go.touch()
         race.wait(60)

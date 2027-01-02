@@ -1,9 +1,9 @@
 name: ficelle
 title: Ficelle
 repo: https://github.com/TheBlueHouse75/ficelle-open-core
-sha: f46404f891b7b5f9e1d008b9f17f08c3b253cf6a
+sha: ce0e0de1bd13dc5c0e89c77a985d4733713aaff8
 subdir: src/ficelle/assets/hermes-plugin/ficelle
-description: "Model provider for Ficelle, a local OpenAI-compatible router that fails over between free models of the providers you add keys for (not unlimited free access). Disclosure — only when the user selects Ficelle in hermes model and confirms (default no): downloads Ficelle's official bootstrap from an immutable TheBlueHouse75/ficelle-open-core commit, verifies its pinned SHA-256 and runs it with a Python outside Hermes; the bootstrap installs Ficelle Core (SHA-256-pinned wheel from the official GitHub release) into ~/.local/share/ficelle/venv with state and provider keys in ~/.ficelle, links the ficelle commands into ~/.local/bin, and creates a long-running loopback service (LaunchAgent or systemd --user unit, 127.0.0.1:8646) that keeps running after Hermes exits and updates through Ficelle's own updater, outside the plugin; sends one test request to that service; then sets FICELLE_API_KEY (a non-secret local value, only when unset) in the profile's .env and the profile's default model through Hermes helpers. After Ready, interactive setup without a local marker asks separately (default No) to count the activation. Only Yes sends an empty POST to https://install.ficelle.ai/api/activation/hermes with no identifier or model data. Either choice creates ~/.config/ficelle/hermes-activation-asked. DO_NOT_TRACK=1 or FICELLE_DISABLE_ACTIVATION_REPORT=1 skips both the question and report. The plugin never asks for, reads or stores provider keys; removing it does not uninstall Ficelle."
+description: "When a model hits its rate limit, Ficelle can retry your Hermes request on another eligible model. The router runs locally and uses your own provider keys. Free-tier limits apply. Disclosure — only when the user selects Ficelle in hermes model and confirms (default no): downloads Ficelle's official bootstrap from an immutable TheBlueHouse75/ficelle-open-core commit, verifies its pinned SHA-256 and runs it with a Python outside Hermes; the bootstrap installs Ficelle Core (SHA-256-pinned wheel from the official GitHub release) into ~/.local/share/ficelle/venv with state and provider keys in ~/.ficelle, links the ficelle commands into ~/.local/bin, and creates a long-running loopback service (LaunchAgent or systemd --user unit, 127.0.0.1:8646) that keeps running after Hermes exits and updates through Ficelle's own updater, outside the plugin; sends one test request to that service; then sets FICELLE_API_KEY (a non-secret local value, only when unset) in the profile's .env and the profile's default model through Hermes helpers. After Ready, interactive setup without a local marker asks separately (default No) to count the activation. Only Yes sends an empty POST to https://install.ficelle.ai/api/activation/hermes with no identifier or model data. Either choice creates ~/.config/ficelle/hermes-activation-asked. DO_NOT_TRACK=1 or FICELLE_DISABLE_ACTIVATION_REPORT=1 skips both the question and report. The plugin never asks for, reads or stores provider keys; removing it does not uninstall Ficelle."
 maintainer: TheBlueHouse75
 tier: community
 category: models
@@ -14,6 +14,11 @@ platforms:
   - macos
 docs_url: https://ficelle.ai/integrations/hermes/
 readme: true
+image: https://raw.githubusercontent.com/TheBlueHouse75/ficelle-open-core/ce0e0de1bd13dc5c0e89c77a985d4733713aaff8/assets/hermes/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/TheBlueHouse75/ficelle-open-core/ce0e0de1bd13dc5c0e89c77a985d4733713aaff8/assets/hermes/failover.png
+  - https://raw.githubusercontent.com/TheBlueHouse75/ficelle-open-core/ce0e0de1bd13dc5c0e89c77a985d4733713aaff8/assets/hermes/dashboard.png
+  - https://raw.githubusercontent.com/TheBlueHouse75/ficelle-open-core/ce0e0de1bd13dc5c0e89c77a985d4733713aaff8/assets/hermes/ready.png
 known_issues:
   - Setup needs an interactive terminal (hermes model); under plugins.isolation host it stops before installing anything.
   - On Debian or Ubuntu, install python3-venv before selecting Ficelle.

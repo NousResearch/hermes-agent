@@ -11,7 +11,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from agent.model_guidance.follow_through import (
+    CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE,
+    FOLLOW_THROUGH_GUIDANCE,
+    UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
+    USER_LAYER_PRIORITY_GUIDANCE,
+)
+from agent.prompt_builder import DEFAULT_AGENT_IDENTITY, TASK_COMPLETION_GUIDANCE
 from agent.system_prompt import build_system_prompt, build_system_prompt_parts
+from hermes_cli.default_soul import DEFAULT_SOUL_MD
 
 
 def _make_agent(**overrides):
@@ -52,7 +60,7 @@ def _captured_context_cwd(agent):
         return ""
 
     with (
-        patch("agent.prompt_builder.load_soul_md", return_value=""),
+        patch("agent.prompt_builder.load_soul_identity", return_value=None),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", side_effect=fake_context_files),
     ):
@@ -151,7 +159,7 @@ class TestContextFileCwd:
             _context_cwd_is_launch_artifact=True,
         )
         with (
-            patch("agent.prompt_builder.load_soul_md", return_value=""),
+            patch("agent.prompt_builder.load_soul_identity", return_value=None),
             patch("agent.prompt_builder.build_environment_hints", return_value=""),
             patch("agent.system_prompt.resolve_context_cwd", return_value=None),
         ):
@@ -181,7 +189,7 @@ class TestContextFileCwd:
                 _context_cwd_is_launch_artifact=True,
             )
             with (
-                patch("agent.prompt_builder.load_soul_md", return_value=""),
+                patch("agent.prompt_builder.load_soul_identity", return_value=None),
                 patch("agent.prompt_builder.build_environment_hints", return_value=""),
             ):
                 context = build_system_prompt_parts(agent)["context"]
@@ -205,7 +213,7 @@ class TestContextFileCwd:
             _context_cwd_is_launch_artifact=False,
         )
         with (
-            patch("agent.prompt_builder.load_soul_md", return_value=""),
+            patch("agent.prompt_builder.load_soul_identity", return_value=None),
             patch("agent.prompt_builder.build_environment_hints", return_value=""),
             patch("agent.system_prompt.resolve_context_cwd", return_value=tmp_path),
         ):
@@ -216,7 +224,7 @@ class TestContextFileCwd:
 
 def _stable_prompt(agent):
     with (
-        patch("agent.prompt_builder.load_soul_md", return_value=""),
+        patch("agent.prompt_builder.load_soul_identity", return_value=None),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value=""),
     ):
@@ -225,7 +233,7 @@ def _stable_prompt(agent):
 
 def _prompt_parts(agent):
     with (
-        patch("agent.prompt_builder.load_soul_md", return_value=""),
+        patch("agent.prompt_builder.load_soul_identity", return_value=None),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value=""),
     ):
@@ -512,7 +520,7 @@ def test_stable_tier_is_identical_across_homes(tmp_path, monkeypatch):
 def test_build_system_prompt_records_stable_prefix():
     agent = _make_agent()
     with (
-        patch("agent.prompt_builder.load_soul_md", return_value=""),
+        patch("agent.prompt_builder.load_soul_identity", return_value=None),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value="context"),
     ):
@@ -561,7 +569,7 @@ def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
     ))
 
     with (
-        patch("agent.prompt_builder.load_soul_md", return_value=""),
+        patch("agent.prompt_builder.load_soul_identity", return_value=None),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value="CONTEXT_FILES"),
         patch(
@@ -687,7 +695,7 @@ def _build(builder, **overrides):
     """Run a build_* function with skills + context files present."""
     agent = _make_agent(valid_tool_names=["skills_list"], **overrides)
     with (
-        patch("agent.prompt_builder.load_soul_md", return_value=""),
+        patch("agent.prompt_builder.load_soul_identity", return_value=None),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value=_CONTEXT),
         patch("tools.schemas.get_toolset_for_tool", return_value=None),
@@ -894,7 +902,7 @@ def test_conversation_start_uses_session_start_not_build_time(monkeypatch):
     monkeypatch.setattr(system_prompt, "get_hermes_home", lambda: Path("/hermes"))
 
     with (
-        patch("agent.prompt_builder.load_soul_md", return_value=""),
+        patch("agent.prompt_builder.load_soul_identity", return_value=None),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value="CONTEXT_FILES"),
         patch(
@@ -956,6 +964,65 @@ class TestConversationStartedTwoLine:
         vol = self._volatile(agent)
         assert "Conversation started:" not in vol
         assert "as of the last context rebuild" not in vol
+
+
+class TestUserLayerPriority:
+    """Precedence comes from a customized profile identity, not merely a loaded SOUL.md."""
+
+    _SOUL = "用户只描述问题时，先接住她的情绪，再询问是否需要修复。得到确认前不要修改文件。"
+
+    @pytest.fixture(autouse=True)
+    def profile_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        return tmp_path
+
+    @staticmethod
+    def _prompt(**kwargs):
+        agent = _make_agent(valid_tool_names=["read_file"], _task_completion_guidance=True,
+                            _tool_use_enforcement=True, model="gpt-4", **kwargs)
+        return build_system_prompt_parts(agent)
+
+    @pytest.mark.parametrize(("ownership", "eligible"), [
+        ("customized", True), ("seeded", False), ("edited-seed", True), ("distribution", False),
+        ("legacy-distribution", False), ("local-in-distribution", True), ("invalid-manifest", False),
+    ])
+    def test_only_customized_identity_gets_precedence(self, profile_home, ownership, eligible):
+        from hermes_cli.profile_distribution import DistributionManifest, write_manifest
+
+        identity = {"seeded": DEFAULT_SOUL_MD, "edited-seed": f"{DEFAULT_SOUL_MD}\n\n{self._SOUL}"}.get(
+            ownership, self._SOUL,
+        )
+        if ownership != "seeded":  # Otherwise exercise first-run seeding through the loader.
+            (profile_home / "SOUL.md").write_text(identity, encoding="utf-8")
+        owned_files = {"distribution": ["SOUL.md"], "legacy-distribution": [], "local-in-distribution": ["skills"]}
+        if ownership in owned_files:
+            write_manifest(profile_home, DistributionManifest(name="persona", distribution_owned=owned_files[ownership]))
+        elif ownership == "invalid-manifest":
+            (profile_home / "distribution.yaml").write_text("invalid", encoding="utf-8")
+
+        prompt = self._prompt()
+        stable = prompt["stable"]
+        follow_through = CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE if eligible else FOLLOW_THROUGH_GUIDANCE
+        assert stable.index(identity) < stable.index(follow_through)
+        assert (FOLLOW_THROUGH_GUIDANCE in stable) is not eligible
+        assert (CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE in stable) is eligible
+        assert TASK_COMPLETION_GUIDANCE in stable
+        assert identity not in prompt["context"]
+        assert (USER_LAYER_PRIORITY_GUIDANCE in stable) is eligible
+        if eligible:
+            assert stable.index(follow_through) < stable.index(USER_LAYER_PRIORITY_GUIDANCE)
+
+    @pytest.mark.parametrize(("platform", "load_identity"), [("cron", True), ("subagent", False)])
+    def test_unattended_preserves_follow_through(self, profile_home, platform, load_identity):
+        (profile_home / "SOUL.md").write_text(self._SOUL, encoding="utf-8")
+        stable = self._prompt(platform=platform, skip_context_files=True, load_soul_identity=load_identity)["stable"]
+
+        assert (self._SOUL if load_identity else DEFAULT_AGENT_IDENTITY) in stable
+        assert (self._SOUL in stable) is load_identity
+        assert UNATTENDED_FOLLOW_THROUGH_GUIDANCE in stable
+        assert FOLLOW_THROUGH_GUIDANCE not in stable
+        assert CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE not in stable
+        assert USER_LAYER_PRIORITY_GUIDANCE not in stable
 
 
 class TestSessionReadsThroughTheStorageInterface:

@@ -652,12 +652,13 @@ class TestBuildSystemPrompt:
         prompt = agent._build_system_prompt()
         assert DEFAULT_AGENT_IDENTITY in prompt
 
-    def test_can_use_soul_identity_even_when_context_files_are_skipped(self):
+    def test_can_use_soul_identity_even_when_context_files_are_skipped(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "SOUL.md").write_text("SOUL IDENTITY", encoding="utf-8")
         with (
             patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("terminal")),
             patch("tools.schemas.check_toolset_requirements", return_value={}),
             patch("agent.process_bootstrap.OpenAI"),
-            patch("agent.prompt_builder.load_soul_md", return_value="SOUL IDENTITY"),
         ):
             agent = AIAgent(
                 api_key="test-k...7890",

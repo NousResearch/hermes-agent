@@ -239,7 +239,7 @@ def test_no_request_means_no_rebuild_and_no_prompt_source_reads(profile, monkeyp
 
     calls = []
     # build_skills_system_prompt is left out: main's per-turn skills delta note reads it already.
-    for name in ("load_soul_md", "build_context_files_prompt"):
+    for name in ("load_soul_identity", "build_context_files_prompt"):
         original_fn = getattr(pb, name)
         monkeypatch.setattr(pb, name, lambda *a, _n=name, _f=original_fn, **k: calls.append(_n) or _f(*a, **k))
     original = AIAgent._build_system_prompt

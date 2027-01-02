@@ -71,7 +71,7 @@ Because `SOUL.md` is your own file (agent writes to it always need your approval
 
 If SOUL.md is missing, empty, or cannot be loaded, Hermes falls back to a built-in default identity.
 
-No wrapper language is added around the file. The content itself matters — write the way you want your agent to think and speak.
+No wrapper language is added around the file. In attended sessions, a customized, locally owned `SOUL.md` takes precedence over runtime guidance on speaking style, when to ask a question, and confirmation before acting. Safety, required approvals, and non-conflicting execution guidance still apply. The seeded default and distribution-owned identities do not get this precedence. Unattended sessions such as cron can keep the persona without inheriting its interactive confirmation rules as overrides.
 
 ## A good first edit
 

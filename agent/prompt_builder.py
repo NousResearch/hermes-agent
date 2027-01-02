@@ -18,10 +18,12 @@ import sys
 import threading
 import unicodedata
 from collections import OrderedDict
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
+from hermes_cli.default_soul import is_default_soul
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
@@ -1711,17 +1713,20 @@ def _omitted_headings(content: str, start: int, end: int, limit: int = 15) -> li
     return headings[:limit] + (["..."] if len(headings) > limit else [])
 
 
+@dataclass(frozen=True)
+class SoulIdentity:
+    text: str
+    customized: bool
+
+
 def load_soul_md(context_length: Optional[int] = None, home_override: Path | None = None) -> Optional[str]:
-    """SOUL.md from HERMES_HOME (identity slot #1), or None.
+    """Render SOUL.md for callers that only need its text."""
+    soul = load_soul_identity(context_length, home_override=home_override)
+    return soul.text if soul else None
 
-    Callers must pass ``skip_soul=True`` to ``build_context_files_prompt`` so it isn't injected twice.
-    ``home_override`` pins the profile home (a thread that lost the HERMES_HOME ContextVar reads the wrong one).
 
-    ``home_override`` scopes the read to an explicit profile home (the agent knows its own home from its
-    session_db path). Without it, resolution is ambient — which on a thread that lost the HERMES_HOME
-    ContextVar falls back to the launch home and reads the wrong profile's SOUL.md (#50233, same class as
-    the skills-index leak fixed in #86313).
-    """
+def load_soul_identity(context_length: Optional[int] = None, home_override: Path | None = None) -> SoulIdentity | None:
+    """Render and classify SOUL.md from the pinned profile before truncation (#50233)."""
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
 
@@ -1730,8 +1735,8 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
     try:
         from hermes_cli.config import ensure_hermes_home
         ensure_hermes_home()
-    except Exception as e:
-        logger.debug("Could not ensure HERMES_HOME before loading SOUL.md: %s", e)
+    except Exception:
+        logger.debug("Could not ensure HERMES_HOME before loading SOUL.md", exc_info=True)
     soul_path = (Path(home_override) if home_override is not None else get_hermes_home()) / "SOUL.md"
     if not soul_path.exists():
         return None
@@ -1753,13 +1758,15 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
             manifest = read_manifest(soul_path.parent)
             user_authored = manifest is None or (bool(manifest.distribution_owned)
                                                  and "SOUL.md" not in manifest.distribution_owned)
-        except Exception as e:  # unparseable manifest is still a distribution: fail closed
-            logger.debug("Could not read distribution manifest next to %s: %s", soul_path, e)
+        except Exception:  # unparseable manifest is still a distribution: fail closed
+            logger.debug("Could not read distribution manifest next to %s", soul_path, exc_info=True)
             user_authored = False
-        return _truncate_content(_scan_context_content(content, "SOUL.md", user_authored=user_authored), "SOUL.md",
+        customized = user_authored and not is_default_soul(content)
+        text = _truncate_content(_scan_context_content(content, "SOUL.md", user_authored=user_authored), "SOUL.md",
                                  context_length=context_length, read_path=str(soul_path))
-    except Exception as e:
-        logger.debug("Could not read SOUL.md from %s: %s", soul_path, e)
+        return SoulIdentity(text, customized) if text else None
+    except Exception:
+        logger.debug("Could not read SOUL.md from %s", soul_path, exc_info=True)
         return None
 
 

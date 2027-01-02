@@ -21,7 +21,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
 from agent.model_guidance.follow_through import (
+    CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE,
     FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
+    USER_LAYER_PRIORITY_GUIDANCE,
 )
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
@@ -660,15 +662,6 @@ def _memory_parts(agent: Any) -> list[str]:
     return parts
 
 
-def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool]:
-    """SOUL.md (primary identity; cron keeps the persona while skipping cwd
-    instructions, scoped to the agent's OWN home) or the default identity.
-    Returns ``(parts, soul_loaded)``."""
-    wants_soul = agent.load_soul_identity or not agent.skip_context_files
-    _soul_content = _pb.load_soul_md(ctx_len, home_override=_agent_home(agent)) if wants_soul else None
-    return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
-
-
 def _follow_through_block(agent: Any) -> Optional[str]:
     """``agent.tool_use_enforcement``: "auto" matches FOLLOW_THROUGH_MODELS, true/false force, a list gives substrings.
     ``agent.execution_guidance`` gated a second block that this one replaced; an explicit true or list there still opts in."""
@@ -694,7 +687,7 @@ def _gets_gpt_reply_guidance(agent: Any) -> bool:
             and getattr(agent, "platform", None) not in _NO_PROGRESS_NOTES_PLATFORMS and not agent_is_oneshot(agent))
 
 
-def _guidance_parts(agent: Any) -> list[str]:
+def _guidance_parts(agent: Any, *, soul_priority: bool = False) -> list[str]:
     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
     parts: list[str] = []
     if agent.valid_tool_names:
@@ -715,7 +708,8 @@ def _guidance_parts(agent: Any) -> list[str]:
         parts.append(STEER_CHANNEL_NOTE)
     follow_through = _follow_through_block(agent)
     if follow_through:
-        parts.append(follow_through)
+        parts.append(CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE
+                     if soul_priority and follow_through is FOLLOW_THROUGH_GUIDANCE else follow_through)
         if follow_through is FOLLOW_THROUGH_GUIDANCE and _gets_gpt_reply_guidance(agent):
             parts.append(GPT_REPLY_GUIDANCE + ("\n" + GPT_BATCH_GUIDANCE if "execute_code" in agent.valid_tool_names else ""))
         if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
@@ -887,17 +881,26 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     timestamp line, runtime environment hints).  Worktree-dependent blocks follow project context so a
     shared context file can remain in the longest common prefix across worktrees.
     Never re-rendered mid-session."""
+    from agent.side_question_lease import no_person_asked
+
     # Model context window scales the context-file caps; stable per conversation.
     _cc_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
     _ctx_len = _cc_len if isinstance(_cc_len, int) and _cc_len > 0 else None
     # ── Stable tier ────────────────────────────────────────────────
-    stable_parts, _soul_loaded = _identity_parts(agent, _ctx_len)
+    # Cron can keep the profile persona without loading project context.
+    wants_soul = agent.load_soul_identity or not agent.skip_context_files
+    soul = _pb.load_soul_identity(_ctx_len, home_override=_agent_home(agent)) if wants_soul else None
+    stable_parts = [soul.text if soul else DEFAULT_AGENT_IDENTITY]
     # The skill_view() pointer dangles without skill tools OR without the
     # hermes-agent skill installed, so the variant is chosen after the skills
     # index is built; this slot holds its position.
     _help_guidance_slot = len(stable_parts)
     stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
-    stable_parts.extend(_guidance_parts(agent))
+    # Only a person in the session can answer confirmation questions.
+    soul_priority = soul is not None and soul.customized and not no_person_asked(agent)
+    stable_parts.extend(_guidance_parts(agent, soul_priority=soul_priority))
+    if soul_priority:
+        stable_parts.append(USER_LAYER_PRIORITY_GUIDANCE)
     skills_prompt = _skills_prompt(agent)
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
     # in the rendered index (pure string check — inherits the index's stability).
@@ -918,7 +921,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # ephemeral_system_prompt is injected at API-call time only, never cached.
     if system_message is not None:
         context_parts.append(system_message)
-    context_parts.extend(_context_files_part(agent, _ctx_len, _soul_loaded))
+    context_parts.extend(_context_files_part(agent, _ctx_len, soul is not None))
     if coding_workspace_parts:
         context_parts.extend([*coding_workspace_parts, *coding_trailing_parts, *post_workspace_parts])
     else:

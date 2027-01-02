@@ -127,11 +127,9 @@ CURATED_MEMORY_DELIMITER = "\n§\n"
 
 def is_default_soul(text: str) -> bool:
     """Whether *text* is a `SOUL.md` Hermes wrote itself, current or older, that nobody edited."""
-    from hermes_cli.default_soul import (
-        DEFAULT_SOUL_MD, _normalize_soul, is_legacy_template_soul, is_previous_default_soul)
+    from hermes_cli.default_soul import is_default_soul as matches_default
 
-    return (_normalize_soul(text) == _normalize_soul(DEFAULT_SOUL_MD) or is_previous_default_soul(text)
-            or is_legacy_template_soul(text))
+    return matches_default(text)
 
 
 def configure_sqlite(conn: "sqlite3.Connection", *, label: str = "plugin.db") -> str:

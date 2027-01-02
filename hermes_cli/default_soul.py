@@ -87,6 +87,12 @@ def is_previous_default_soul(text: str) -> bool:
     return _normalize_soul(text) == _OPENING
 
 
+def is_default_soul(text: str) -> bool:
+    """Whether the text matches a known Hermes-seeded SOUL.md."""
+    return (_normalize_soul(text) == _normalize_soul(DEFAULT_SOUL_MD) or is_previous_default_soul(text)
+            or is_legacy_template_soul(text))
+
+
 def upgrade_previous_default(home: Path) -> bool:
     """Give an unedited previous default the reporting paragraph. Config migration v65 calls this once per home,
     so deleting the paragraph afterwards sticks. A file that cannot be read or written stays as it is."""

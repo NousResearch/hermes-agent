@@ -61,7 +61,19 @@ keyed on the skill files' signatures, so a change written by another process is 
 itself converges at the next rebuild boundary (compaction). Legacy prompts retain their original
 host-before-context anchor, so prompts persisted before the reorder still validate.
 
-When `skip_context_files` is set (e.g., subagent delegation), SOUL.md is not loaded and the hardcoded `DEFAULT_AGENT_IDENTITY` is used instead.
+Hermes attempts to load the profile's `SOUL.md` when `load_soul_identity` is true or
+`skip_context_files` is false. If neither condition is met or no identity text loads, it
+uses `DEFAULT_AGENT_IDENTITY`. Cron sets both flags: it skips project context files but
+still loads the profile persona.
+
+For attended sessions with a customized, locally owned `SOUL.md`, `USER_LAYER_PRIORITY_GUIDANCE`
+follows runtime guidance in the stable tier. It gives the identity precedence on speaking style,
+when to ask a question, and confirmation before acting. When follow-through guidance is enabled,
+its customized variant also makes the instruction to fix a complaint conditional on `SOUL.md`'s
+confirmation rules. Known default templates and
+distribution-owned identities can still load but do not get precedence. Sessions classified as
+unattended by `no_person_asked()` do not get it either, even when they load a customized identity.
+This keeps unattended follow-through guidance, and does not change safety or required approvals.
 
 ### Concrete example: assembled system prompt
 
@@ -194,23 +206,13 @@ not a live mid-session mutation of a frozen prompt.
 
 ## How SOUL.md appears in the prompt
 
-`SOUL.md` lives at `~/.hermes/SOUL.md` and serves as the agent's identity — the very first section of the system prompt. The loading logic in `prompt_builder.py` works as follows:
+The active profile's `SOUL.md` is the first section of the system prompt. `load_soul_identity()`
+in `agent/prompt_builder.py` classifies its source and checks whether it matches a known template
+before scanning and truncating it. Existing scanner policy still applies: warn for a locally owned
+identity, block a distribution-owned identity on a hit. The context-file loader skips `SOUL.md`
+when the identity slot already contains it.
 
-```python
-# From agent/prompt_builder.py (simplified)
-def load_soul_md() -> Optional[str]:
-    soul_path = get_hermes_home() / "SOUL.md"
-    if not soul_path.exists():
-        return None
-    content = soul_path.read_text(encoding="utf-8").strip()
-    content = _scan_context_content(content, "SOUL.md", user_authored=True)  # Security scan: warn + load, never block
-    content = _truncate_content(content, "SOUL.md")       # Cap scales with model context window (20k floor); config override wins
-    return content
-```
-
-When `load_soul_md()` returns content, it replaces the hardcoded `DEFAULT_AGENT_IDENTITY`. The `build_context_files_prompt()` function is then called with `skip_soul=True` to prevent SOUL.md from appearing twice (once as identity, once as a context file).
-
-If `SOUL.md` doesn't exist, the system falls back to:
+If no identity text loads, the system falls back to:
 
 ```
 You are Hermes Agent, built by Nous Research. Be direct: match the length
@@ -303,7 +305,7 @@ Local memory and user profile data are captured in the system prompt's **volatil
 3. `CLAUDE.md` (CWD only)
 4. `.cursorrules` / `.cursor/rules/*.mdc` (CWD only)
 
-`SOUL.md` is loaded separately via `load_soul_md()` for the identity slot. When it loads successfully, `build_context_files_prompt(skip_soul=True)` prevents it from appearing twice.
+`SOUL.md` is loaded separately via `load_soul_identity()` for the identity slot. When it loads successfully, `build_context_files_prompt(skip_soul=True)` prevents it from appearing twice.
 
 Long files are truncated before injection.
 

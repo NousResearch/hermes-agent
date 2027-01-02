@@ -116,7 +116,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
                 _emit_status=lambda *a, **k: None,
             )
 
-            with patch("agent.prompt_builder.load_soul_md", return_value=""), \
+            with patch("agent.prompt_builder.load_soul_identity", return_value=None), \
                  patch("agent.prompt_builder.build_environment_hints", return_value="ENV HINTS"), \
                  patch("agent.system_prompt.resolve_context_cwd", return_value=repo):
 
@@ -171,13 +171,13 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
                 _emit_status=lambda *a, **k: None,
             )
 
-            with patch("agent.prompt_builder.load_soul_md", return_value=""), \
+            with patch("agent.prompt_builder.load_soul_identity", return_value=None), \
                  patch("agent.prompt_builder.build_environment_hints", return_value="ENV HINTS"), \
                  patch("agent.system_prompt.resolve_context_cwd", return_value=repo1):
                 p1 = build_system_prompt(agent)
                 self.assertIn(f"init {repo1.name}", p1)
 
-            with patch("agent.prompt_builder.load_soul_md", return_value=""), \
+            with patch("agent.prompt_builder.load_soul_identity", return_value=None), \
                  patch("agent.prompt_builder.build_environment_hints", return_value="ENV HINTS"), \
                  patch("agent.system_prompt.resolve_context_cwd", return_value=repo2):
                 p2 = build_system_prompt(agent)
@@ -205,7 +205,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
                 _frozen_workspace_snapshot=None, context_compressor=None, _session_db=None,
                 _transition_context_engine_session=lambda **kw: None,
             )
-            with patch("agent.prompt_builder.load_soul_md", return_value=""), \
+            with patch("agent.prompt_builder.load_soul_identity", return_value=None), \
                  patch("agent.prompt_builder.build_environment_hints", return_value="ENV HINTS"), \
                  patch("agent.system_prompt.resolve_context_cwd", return_value=repo):
                 build_system_prompt(agent)
@@ -268,7 +268,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
                 return patch("agent.prompt_builder.build_environment_hints",
                              return_value=f"Host: x\nUser home directory: /h\nCurrent working directory: {cwd}")
 
-            with patch("agent.prompt_builder.load_soul_md", return_value=""), env(repo), \
+            with patch("agent.prompt_builder.load_soul_identity", return_value=None), env(repo), \
                  patch("agent.system_prompt.resolve_context_cwd", return_value=repo):
                 stored = build_system_prompt(self._pin_agent())
                 self.assertIn("Status: clean", stored)
@@ -276,7 +276,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
                 db = SimpleNamespace(get_session=lambda sid: {"system_prompt": stored})
                 resumed = self._pin_agent(_cached_system_prompt=None, _session_db=db)
                 self.assertEqual(build_system_prompt(resumed), stored)
-            with patch("agent.prompt_builder.load_soul_md", return_value=""), env(other), \
+            with patch("agent.prompt_builder.load_soul_identity", return_value=None), env(other), \
                  patch("agent.system_prompt.resolve_context_cwd", return_value=other):
                 moved = self._pin_agent(_cached_system_prompt=None, _session_db=db)
                 self.assertIn(f"- Root: {other}", build_system_prompt(moved))
@@ -295,7 +295,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
             repo = _init_repo(tmp / "proj", "init commit")
             stored = f"Host: x\nUser home directory: /h\nCurrent working directory: {repo}\n\nBODY"
             db = SimpleNamespace(get_session=lambda sid: {"system_prompt": stored})
-            with patch("agent.prompt_builder.load_soul_md", return_value=""), \
+            with patch("agent.prompt_builder.load_soul_identity", return_value=None), \
                  patch("agent.prompt_builder.build_environment_hints",
                        return_value=f"Host: x\nUser home directory: /h\nCurrent working directory: {repo}"), \
                  patch("agent.system_prompt.resolve_context_cwd", return_value=repo):

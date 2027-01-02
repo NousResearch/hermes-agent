@@ -727,8 +727,9 @@ export async function setSessionProjectMembershipRemote(
 // showing: an unscoped request lands on the primary backend, which searches
 // its launch profile's state.db whatever profile the sidebar is on. `null`
 // asks the primary on purpose; omitted follows the ambient request profile.
-export function searchSessions(query: string, profile?: null | string): Promise<SessionSearchResponse> {
-  const scope = profileScoped(profile)
+// An object also names the machine: two connections may both have that profile.
+export function searchSessions(query: string, profile?: ProfileScope): Promise<SessionSearchResponse> {
+  const scope = profile && typeof profile === 'object' ? capabilityScoped(profile) : profileScoped(profile)
   const suffix = scope.profile ? `&profile=${encodeURIComponent(scope.profile)}` : ''
 
   return hermesApi<SessionSearchResponse>({

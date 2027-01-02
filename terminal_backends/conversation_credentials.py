@@ -25,6 +25,7 @@ current: ContextVar[Optional[str]] = ContextVar("credential_file_conversation", 
 _files: dict[tuple[str, str], dict[str, str]] = {}  # (session id, profile) -> {container path: host path}
 SkillFiles = dict[tuple[str, str], str]  # what one load registered: (profile, container path) -> host path
 _loading: ContextVar[Optional[SkillFiles]] = ContextVar("credential_file_load", default=None)
+_auto_loaded: dict[str, SkillFiles] = {}  # profile -> what its ``skills.auto_load`` registered
 
 
 def keep(container_path: str, host_path: str) -> None:
@@ -63,6 +64,24 @@ def loading_for(session_id: Optional[str]) -> Iterator[None]:
     with collecting() as files:
         yield
     assign(session_id, files)
+
+
+@contextmanager
+def auto_loading(session_id: Optional[str]) -> Iterator[None]:
+    """``loading_for`` for ``skills.auto_load``. An agent reads those once and keeps their text for every conversation
+    it is used for, so the files are remembered for ``assign_auto_loaded``."""
+    with collecting() as files:
+        yield
+    _auto_loaded[hermes_home_key()] = files
+    if (outer := _loading.get()) is not None:
+        outer.update(files)
+    else:
+        assign(session_id or current.get(), files)
+
+
+def assign_auto_loaded(session_id: Optional[str]) -> None:
+    """*session_id* goes on with an agent that has the current profile's auto-loaded skills already."""
+    assign(session_id, _auto_loaded.get(hermes_home_key()))
 
 
 def collect_on_event(rewrite: Callable[..., Any]) -> Callable[..., Any]:

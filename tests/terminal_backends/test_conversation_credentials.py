@@ -209,6 +209,24 @@ def test_a_container_first_started_in_a_later_turn_has_an_auto_loaded_skills_fil
     assert mounts == [True, False]
 
 
+def test_an_agent_reused_for_a_new_conversation_keeps_only_its_auto_loaded_skills_file(chat):
+    """``/new`` in the CLI: the agent has the text of ``skills.auto_load`` already and does not read the skill again."""
+    config = chat.home / "config.yaml"
+    text = config.read_text(encoding="utf-8-sig")
+    config.write_text(text.replace("skills:\n", "skills:\n  auto_load: [svc]\n", 1), encoding="utf-8")
+    other = chat.home / "other.json"
+    other.write_text("{}", encoding="utf-8")
+    agent = chat("chat-a", COMMAND)
+    conversation_credentials.assign("chat-a", {(conversation_credentials.hermes_home_key(), "/other"): str(other)})
+    agent.session_id = "chat-after-new"
+    agent.reset_session_state()
+    agent._invalidate_system_prompt()
+    chat("", COMMAND, agent=agent)
+    assert chat.sandbox.seen == [[CRED], [CRED]]
+    with credential_files.bind_conversation("chat-after-new"):
+        assert list(conversation_credentials.kept()) == [CRED]
+
+
 @contextmanager
 def _modal_gateway():
     made = []

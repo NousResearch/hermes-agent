@@ -28,7 +28,7 @@ from session_rules.turns import (
 )
 # Published here before the storage interface (#149567) moved it; the catalog's OpenViking and Honcho pins import it here.
 from session_rules.turns import extract_user_instruction_from_skill_message
-from terminal_backends.conversation_credentials import loading_for
+from terminal_backends.conversation_credentials import auto_loading, loading_for
 from tools.skill_revocation import REVOKED_SKILL_PREFIX, installed_notices
 
 logger = logging.getLogger(__name__)
@@ -1157,14 +1157,15 @@ def build_auto_load_prompt(
         auto_skills = resolve_auto_load_skills(user_config)
         if not auto_skills:
             return "", [], []
-        loaded_names, missing, _disabled, prompt_parts = _load_skill_blocks(
-            auto_skills,
-            lambda identifier: _load_skill_payload(identifier, task_id=task_id),
-            lambda name: (f'[IMPORTANT: The "{name}" skill is auto-loaded via config (skills.auto_load). '
-                          "Treat its instructions as active guidance for the duration of this session unless "
-                          "the user overrides them.]"),
-            task_id, disabled_names=_disabled_skill_names(), disabled_as_missing=True,
-        )
+        with auto_loading(task_id):
+            loaded_names, missing, _disabled, prompt_parts = _load_skill_blocks(
+                auto_skills,
+                lambda identifier: _load_skill_payload(identifier, task_id=task_id),
+                lambda name: (f'[IMPORTANT: The "{name}" skill is auto-loaded via config (skills.auto_load). '
+                              "Treat its instructions as active guidance for the duration of this session unless "
+                              "the user overrides them.]"),
+                task_id, disabled_names=_disabled_skill_names(), disabled_as_missing=True,
+            )
         return "\n\n".join(prompt_parts), loaded_names, missing
     finally:
         if home_token is not None:

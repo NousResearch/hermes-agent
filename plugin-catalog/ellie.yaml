@@ -1,0 +1,44 @@
+name: ellie
+title: Ellie
+repo: https://github.com/Guts444/Ellie
+sha: 4cf15b17b2087d78cdcefbaa8aff0d8537c0319b
+subdir: ellie
+version: "0.2.0"
+description: >-
+  Personal memory provider with profile-local SQLite storage, FTS5 and optional
+  local CPU ONNX multilingual semantic search (multilingual-e5-small),
+  revision-linked corrections, separate shared-moment episodes, and targeted
+  forgetting. Disclosure: zero network requests by default. Choosing semantic
+  recall during interactive hermes ellie setup asks before downloading the pinned
+  multilingual-e5-small ONNX model and tokenizer (~135 MB, SHA-256 verified) over
+  HTTPS from huggingface.co with no conversation text sent. Opt-in automatic
+  curation sends bounded excerpts of eligible turns and up to 100 active facts
+  from the same route after an idle delay to the route confirmed in setup (your
+  selected Hermes provider/model, a direct 127.0.0.1 OpenAI-compatible server, or
+  opencode.ai); the interactive setup picker may query model catalogs. Stores
+  plaintext ellie.sqlite3, curation.json, and optional downloaded model assets
+  under <HERMES_HOME>/plugin-data/ellie; reads <HERMES_HOME>/config.yaml for
+  active provider and non-secret routing checks; never reads .env, auth.json, or
+  OS keychains directly (optional OpenCode Go keys resolve through Hermes's
+  Services.secrets API). Uses bounded in-process daemon threads for CPU embedding
+  and optional idle curation; no shell commands, external daemon, telemetry, or
+  self-updater.
+maintainer: Guts444
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/Guts444/Ellie/blob/4cf15b17b2087d78cdcefbaa8aff0d8537c0319b/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - ellie_note
+    - ellie_search
+  provides_hooks:
+    - on_session_end
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Run hermes plugins enable ellie and hermes ellie setup after installing, then restart Hermes.
+  - Optional semantic recall downloads ~135 MB of SHA-256-verified ONNX model assets from huggingface.co during setup; keyword-only mode works offline with zero downloads.
+  - Verified on Windows x64 and Linux x64 (WSL); macOS and ARM64 are not yet formally verified.

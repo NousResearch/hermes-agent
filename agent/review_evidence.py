@@ -43,12 +43,56 @@ def user_wrote(message: Mapping[str, Any]) -> bool:
     return is_real_user_message(message) and _GOAL_STEP not in _message_text(message)[:200]  # may follow a timestamp
 
 
+def review_user_text(message: Mapping[str, Any], *, digest: bool = False) -> str:
+    """Project the person's instruction before a reviewer bounds or flattens a user-role row."""
+    from agent.compaction.attempt import _request_text_as_typed
+    from agent.compaction.row_kinds import request_behind_summary
+    from session_rules.timestamps import strip_leading_timestamp_prefixes
+    from session_rules.turns import extract_user_instruction_from_skill_message, user_row_provenance
+
+    row = request_behind_summary(message) or message
+    if not user_wrote(row):
+        return ""
+    # A worker report can share a row with a human correction. Only the latter is a user decision.
+    text = user_row_provenance(row, for_task=True).human_text
+    request = strip_leading_timestamp_prefixes(_request_text_as_typed(text))
+    if digest:
+        from agent.compaction.attempt import _authored_request_text
+        from session_rules.turns import _AUTO_LOAD_PREFIX, describe_skill_invocation
+
+        request = _authored_request_text(request)
+        if request.startswith(_AUTO_LOAD_PREFIX):
+            request = _authored_request_text(_after_channel_skills(request))
+            if request.startswith(_AUTO_LOAD_PREFIX):  # literal text, not an invocation
+                return request
+        return describe_skill_invocation(request, separator=" ") or request
+    return extract_user_instruction_from_skill_message(request) or ""
+
+
+def _after_channel_skills(text: str) -> str:
+    """A gateway can prepend a channel's skills *after* expanding an explicit slash command."""
+    from agent.skill_commands import skills_loaded_by_scaffold
+    from session_rules import turns
+
+    if not turns._AUTO_LOAD_HEADER_RE.match(text):
+        return text
+    registered = turns._registered_auto_load_tail(text)
+    if registered is not None:
+        return registered.strip()
+    # After a restart the last footer can belong to the *inner* command. Only split at
+    # a complete invocation directly following the outer payload, not an example in its body.
+    before, marker, after = text.partition("\n\n" + turns._SKILL_INVOCATION_PREFIX)
+    if marker and turns._SKILL_DIR_NOTE_END in before and not turns.extract_user_instruction_from_skill_message(before):
+        command = turns._SKILL_INVOCATION_PREFIX + after
+        if skills_loaded_by_scaffold(command):
+            return command
+    return turns.extract_user_instruction_from_skill_message(text) or ""
+
+
 def user_lines(messages: list[dict[str, Any]]) -> str:
     """What the person wrote in this chat, one ``- `` entry per message, for the question before a review. Empty when
     that would not be all they said: a "no" about half of it would lose the other half, so the review runs instead."""
-    from agent.compaction.row_kinds import _message_text, is_summary_carrier
-    from session_rules.timestamps import strip_leading_timestamp_prefixes
-    from session_rules.turns import extract_user_instruction_from_skill_message
+    from agent.compaction.row_kinds import is_summary_carrier
 
     rows = [message for message in messages if user_wrote(message)]
     if len(rows) > _QUESTION_MESSAGES or any(
@@ -61,8 +105,7 @@ def user_lines(messages: list[dict[str, Any]]) -> str:
     if any(isinstance(row.get("content"), list) and any(part.get("type") not in {"text", "input_text"} for part in row["content"]
                                                         if isinstance(part, dict)) for row in rows):
         return ""  # an image or a file
-    # A /skill command carries the whole skill: only the words the user added to it count.
-    texts = [extract_user_instruction_from_skill_message(strip_leading_timestamp_prefixes(_message_text(row))) for row in rows]
+    texts = [review_user_text(row) for row in rows]
     if any(text and len(text) > _QUESTION_CHARS for text in texts):
         return ""
     return "\n".join(f"- {text}" for text in texts if text)

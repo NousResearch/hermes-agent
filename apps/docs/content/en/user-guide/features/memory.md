@@ -487,6 +487,12 @@ summary of older ones) rather than the full transcript — minimizing what it
 writes to the new cache. Capture holds: in testing, memory capture was
 identical and skill capture near-identical to the main-model review.
 
+In the older part of the digest, `USER:` identifies what you wrote. For
+example, if you run `/preview-report A second reviewer is optional`, the
+reviewer gets the command name and your instruction, not the loaded skill
+body. Quoted reply context is removed before the digest clips the text.
+A summary, worker report or runtime reminder is not a user decision.
+
 Leave it at `auto` (or set it to your main model) and nothing changes — the
 review keeps running on the main model with the full warm-cache replay.
 

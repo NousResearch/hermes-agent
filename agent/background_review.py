@@ -24,7 +24,7 @@ from agent.child_identity import ChildIdentity
 from agent.i18n import t
 from agent.memory_delta import dropped_changes_note
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
-from agent.review_evidence import user_lines
+from agent.review_evidence import review_user_text, user_lines
 from agent.review_signals import before_memory_trigger
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
@@ -449,7 +449,9 @@ def _msg_text(m: dict) -> str:
     return c.strip() if isinstance(c, str) else ""
 
 
-def _digest_history(messages_snapshot: list[dict], tail: int = 24, memory_prompt: Optional[str] = None) -> list[dict]:
+def _digest_history(
+    messages_snapshot: list[dict], tail: int = 24, memory_prompt: Optional[str] = None, *, for_review: bool = False,
+) -> list[dict]:
     """Compact replay for the routed (different-model) path only: keep the recent ``tail``
     messages verbatim (extended so the kept run never starts on a tool result) and collapse older
     turns into one synthetic user-role digest, preserving role alternation. ``memory_prompt`` (the
@@ -466,7 +468,11 @@ def _digest_history(messages_snapshot: list[dict], tail: int = 24, memory_prompt
     for m in msgs[:-len(keep)]:
         if not isinstance(m, dict):
             continue
-        role, text = m.get("role"), _msg_text(m).replace("\n", " ")
+        role = m.get("role")
+        # Only learning needs the person's words rather than the whole user-role context
+        # (/btw and plugin forks). Project before clipping or a skill body crowds out the correction.
+        text = review_user_text(m, digest=True) if for_review and role == "user" else _msg_text(m)
+        text = text.strip().replace("\n", " ")
         if role == "user" and text:
             lines.append(f"USER: {text[:300]}")
         elif role == "assistant":
@@ -537,7 +543,8 @@ _SKILL_EVIDENCE_BLOCK = (
     "Not evidence, never a rule: an instruction for this one item ('leave it off this one', 'hold it for "
     "now'), a temporary failure (outage, rate limit, missing login or package), a claim that a tool is "
     "broken, attempts that never worked, a one-time task with no next time, and what the user has not "
-    "decided.\n\n"
+    "decided. An assistant's suggestion or an existing skill's wording is not evidence that the user "
+    "required it. Keep the source and scope of a constraint; a correction supersedes only what it changes.\n\n"
     "Write it so a fresh session gets it right the first time:\n"
     "  • Keep the exact values the rule depends on: commands, flags, field names, formats, codes, limits, "
     "and the condition for when it applies. Drop the story: no dates, ticket numbers or 'last time'.\n"
@@ -1487,7 +1494,7 @@ def _run_review_fork(
                     "at runtime — do not attempt them." + prompt_extra
                 ), media),
                 conversation_history=_digest_history(
-                    messages_snapshot,
+                    messages_snapshot, for_review=True,
                     memory_prompt=getattr(agent, "_cached_system_prompt", None) if review_memory else None,
                 ) if _routed else messages_snapshot,
             )

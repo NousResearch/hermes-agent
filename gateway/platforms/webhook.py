@@ -46,6 +46,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms import webhook_replay
+from gateway.platforms.api_server_runs import api_turn_executor
 from gateway.platforms.webhook_batch import (
     CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
@@ -54,6 +55,7 @@ from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.session_context import mask_session_context
+from gateway.turn_setup_io import run_pool_io
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
 from hermes_constants import get_hermes_home
 from persistence import AuthorityRefusal
@@ -755,10 +757,13 @@ class WebhookAdapter(BasePlatformAdapter):
         try:
             from tools.cronjob_tools import execute_job_for_event
             # The job store (cron/jobs.json) and the run belong to the ROUTED profile, not the gateway's
-            # default home; to_thread copies contextvars so the scope follows. A cron job is a full agent
-            # run (minutes) — keep it off the gateway event loop.
+            # default home; run_pool_io copies contextvars so the scope follows. A cron job is a full agent
+            # run (minutes), and its thread waits for steps the loop runs on asyncio's default pool: fires held
+            # on that pool fill it in a burst, and then neither they nor any chat can go on (#145315).
             with self._profile_scope(profile):
-                result = await asyncio.to_thread(execute_job_for_event, job_ref, event_context)
+                fire = run_pool_io(api_turn_executor(), execute_job_for_event, job_ref, event_context)
+            # Its own task: a disconnecting adapter cancels this one and must not wait for the job.
+            result = await asyncio.shield(asyncio.create_task(self._await_fire(fire)))
             if not result.get("success"):
                 logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
                                route_name, result.get("error"))
@@ -766,6 +771,17 @@ class WebhookAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
             return None
+
+    @staticmethod
+    async def _await_fire(fire: asyncio.Future) -> dict:
+        """The fire's result. Cancelled only as the loop closes, which also ends the step the fire's thread
+        waits for: let the thread book the cut-off run first, as ``asyncio.run`` lets the default pool's
+        threads, or the exit can leave the job paused with nothing to resume it."""
+        try:
+            return await asyncio.shield(fire)
+        except asyncio.CancelledError:
+            await asyncio.wait([fire])
+            raise
 
     async def _handle_batch_control(self, request):
         return await handle_batch_control(self, request)

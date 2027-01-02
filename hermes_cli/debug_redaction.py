@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 
 from agent.redact import (
     _SENSITIVE_QUERY_PARAMS,
@@ -11,8 +12,15 @@ from agent.redact import (
     redact_sensitive_text,
 )
 from agent.redact_headers import SECRET_HEADER_NAME_LIST
+from agent.redact_secret_sources import _MIN_VALUE_CHARS, _Applied, _exact_forms
+from agent.redaction.as_read import as_read
+from agent.secret_scope import build_profile_secret_scope
+from hermes_constants import get_hermes_home
 
 _REDACTED = "[REDACTED]"
+# Reads as part of a key, so the pattern passes still mask what is written directly beside it.
+_REDACTED_CONFIGURED = "REDACTED-ENV-VALUE"
+_TOKEN_RE = re.compile(r"[\w.-]+|[^\w.-]")
 _EMAIL_ADDRESS_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
     r"[A-Za-z0-9._%+-]+@"
@@ -252,6 +260,57 @@ def _redact_headers_and_argv(text: str) -> str:
     )
 
 
+@as_read
+def _redact_exact(text: str, secrets: tuple[str, ...]) -> str:
+    spans = []
+    for secret in secrets:
+        at = text.find(secret)
+        while at >= 0:
+            spans.append((at, at + len(secret)))
+            at = text.find(secret, at + 1)
+    out, done = [], 0
+    for start, end in sorted(spans):  # overlapping values become one mask
+        if start >= done:
+            out += [text[done:start], _REDACTED_CONFIGURED]
+        done = max(done, end)
+    return "".join([*out, text[done:]])
+
+
+def _configured_secrets() -> tuple[str, ...]:
+    """The current profile's configured values that look like secrets, longest first. Ordinary settings
+    (paths, model names) stay readable: support needs them. Read per call and never registered, so
+    nothing outside support text is masked by them."""
+    return _exact_forms(_Applied(build_profile_secret_scope(get_hermes_home()), _MIN_VALUE_CHARS))
+
+
+def _redact_patterns(text: str) -> str:
+    text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
+    text = _redact_url_params(text)
+    text = _redact_headers_and_argv(text)
+    text = _redact_secret_assignments(text)
+    return _EMAIL_ADDRESS_RE.sub("[REDACTED_EMAIL]", text)
+
+
+def _shown_in_both(first: str, last: str) -> str:
+    """What two redactions of one text both show, so nothing that either of them hides."""
+    a, b = first.split("\n"), last.split("\n")
+    if len(a) != len(b):  # a value over several lines became one: only whole lines can be compared
+        return _join_common(first.splitlines(keepends=True), last.splitlines(keepends=True))
+    return "\n".join(
+        x if x == y else _join_common(_TOKEN_RE.findall(x), _TOKEN_RE.findall(y)) for x, y in zip(a, b)
+    )
+
+
+def _join_common(first: list[str], last: list[str]) -> str:
+    out = []
+    for op, i, j, _, _ in SequenceMatcher(None, first, last).get_opcodes():
+        gap = "".join(first[i:j])
+        if op != "equal":
+            gap = (_REDACTED_CONFIGURED if _REDACTED_CONFIGURED in gap else "***") + "\n" * gap.endswith("\n")
+        out.append(gap)
+    return "".join(out)
+
+
 def redact_debug_support_text(value: object, *, max_chars: int | None = None) -> str:
     """Strictly scrub one debug/support value, then apply an optional character cap.
 
@@ -263,11 +322,12 @@ def redact_debug_support_text(value: object, *, max_chars: int | None = None) ->
     if not text:
         return text
     try:
-        text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
-        text = _redact_url_params(text)
-        text = _redact_headers_and_argv(text)
-        text = _redact_secret_assignments(text)
-        text = _EMAIL_ADDRESS_RE.sub("[REDACTED_EMAIL]", text)
+        secrets = _configured_secrets()
+        exact, masked = _redact_exact(text, secrets), _redact_patterns(text)
+        if exact != text:
+            # Neither order is enough alone. A pattern can mask a part of a value, and the rest no longer
+            # matches it; a value can be the field name or key prefix that a pattern looks for.
+            masked = _shown_in_both(_redact_patterns(exact), _redact_exact(masked, secrets))
     except Exception:
         return REDACTION_UNAVAILABLE
-    return text[:max_chars] if max_chars is not None else text
+    return masked[:max_chars] if max_chars is not None else masked

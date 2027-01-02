@@ -104,9 +104,9 @@ class DispatchResult:
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
     memory_pressure: Optional[str] = None
-    """Memory pressure that restricted this tick: ``"critical"`` (no new
-    workers), ``"elevated"`` (at most one), ``None`` (no restriction).
-    Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
+    """Memory pressure that restricted this tick: ``"critical"`` (no new workers),
+    ``"elevated"`` (at most one), ``"low_headroom"`` (fewer fit in free memory than
+    the caps allow), ``None``. Reclaim/promotion ran; deferred tasks stay queued."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
@@ -1738,7 +1738,7 @@ def count_running_tasks(conn: sqlite3.Connection) -> int:
         return 0
 
 
-def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
+def count_running_tasks_other_boards(board: Optional[str] = None, count=None) -> int:
     """Total ``running`` tasks across every board EXCEPT ``board``.
 
     Caps bound the HOST, but each board's tick only sees its own DB; without
@@ -1766,7 +1766,7 @@ def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
                 continue
             other = _kbc.connect(board=slug)
             try:
-                total += count_running_tasks(other)
+                total += (count or count_running_tasks)(other)
             finally:
                 with contextlib.suppress(Exception):
                     other.close()
@@ -2056,10 +2056,8 @@ def _tick_spawn_budget(
         if spawn_budget is None or spawn_budget > remaining:
             spawn_budget = remaining
 
-    # Memory-pressure guard: a static cap can't see the host's actual state.
-    # critical -> spawn nothing this tick; elevated -> at most one new worker.
-    # Reclaim/promotion already ran, so bookkeeping stays live; deferred tasks
-    # wait for a later tick. "unknown" imposes no restriction.
+    # Memory-pressure guard: a static cap can't see the host's actual state. critical -> spawn nothing
+    # this tick; elevated -> at most one new worker. Deferred tasks wait; "unknown" is no limit.
     pressure = _memory_pressure_level()
     if pressure == "critical":
         result.memory_pressure = pressure
@@ -2196,6 +2194,7 @@ def _dispatch_once_locked(
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
     )
     default_assignee = _resolve_default_assignee(default_assignee)
+    spawn_budget = limit_to_memory_room(conn, result, spawn_budget, ready_rows, review_rows, default_assignee, lane_kwargs)
     spawned = 0
     # One startable review goes first, and so does any whose directory a ready card is after: a
     # sustained ready backlog would otherwise take the whole budget, or that directory, every tick.
@@ -2706,3 +2705,4 @@ from hermes_cli import kanban_db_workspace as _kbw
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
 from hermes_cli.kanban_db_respawn_guard import _record_rate_limit_reset, check_respawn_guard
+from hermes_cli.kanban_db_headroom import limit_to_memory_room

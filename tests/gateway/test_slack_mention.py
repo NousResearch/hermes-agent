@@ -54,6 +54,7 @@ from plugins.platforms.slack.adapter import SlackAdapter
 # ---------------------------------------------------------------------------
 
 BOT_USER_ID = "U_BOT_123"
+SECONDARY_BOT_USER_ID = "U_BOT_456"
 CHANNEL_ID = "C0AQWDLHY9M"
 OTHER_CHANNEL_ID = "C9999999999"
 
@@ -373,19 +374,38 @@ def _section(text, kind="mrkdwn"):
     return {"type": "section", "text": {"type": kind, "text": text}}
 
 
-async def _deliver_bot_post(block):
+async def _deliver_bot_post(block, *, team="T_PRIMARY", sender="U_RELEASE"):
     adapter = SlackAdapter(PlatformConfig(enabled=True, token="***", extra={
         "allow_bots": "mentions", "require_mention": True, "strict_mention": True}))
     adapter._app = MagicMock()
     adapter._app.client = AsyncMock()
     adapter._bot_user_id = BOT_USER_ID
+    adapter._team_clients = {"T_PRIMARY": adapter._app.client, "T_SECONDARY": AsyncMock()}
+    adapter._team_bot_user_ids = {"T_PRIMARY": BOT_USER_ID, "T_SECONDARY": SECONDARY_BOT_USER_ID}
     adapter.handle_message = AsyncMock()
     await adapter._handle_slack_message({
-        "type": "message", "subtype": "bot_message", "bot_id": "B_RELEASE", "user": "U_RELEASE",
+        "type": "message", "subtype": "bot_message", "bot_id": "B_RELEASE", "user": sender,
+        "team": team,
         "channel": CHANNEL_ID, "channel_type": "channel", "ts": "1234567890.000001",
         "text": "Release notification", "blocks": [block],
     })
     return adapter
+
+
+@pytest.mark.asyncio
+async def test_secondary_workspace_bot_post_requires_its_own_bot_mention():
+    adapter = await _deliver_bot_post(_section(f"<@{SECONDARY_BOT_USER_ID}> release"), team="T_SECONDARY")
+    adapter.handle_message.assert_awaited_once()
+
+    adapter = await _deliver_bot_post(_section(f"<@{BOT_USER_ID}> release"), team="T_SECONDARY")
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_secondary_workspace_drops_own_bot_posts():
+    adapter = await _deliver_bot_post(
+        _section(f"<@{SECONDARY_BOT_USER_ID}> release"), team="T_SECONDARY", sender=SECONDARY_BOT_USER_ID)
+    adapter.handle_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

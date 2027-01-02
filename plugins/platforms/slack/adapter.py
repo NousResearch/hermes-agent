@@ -4553,7 +4553,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                     "so a retry or edit can re-drive the turn", self.name, _ts)
             raise
 
-    async def _drop_bot_sender(self, event: dict) -> bool:
+    async def _drop_bot_sender(self, event: dict, team_id: str = "") -> bool:
         """allow_bots gate: ``none`` drops all bot posts (default), ``mentions`` those not
         @mentioning us, ``all`` accepts — own posts always drop (echo loops). Unlabeled events
         without ``client_msg_id`` are probed via users.info (humans carry it, stray bots don't)."""
@@ -4568,16 +4568,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         allow_bots = self._slack_allow_bots()
         if allow_bots == "none":
             return True
+        bot_uid = getattr(self, "_team_bot_user_ids", {}).get(team_id, self._bot_user_id)
         if allow_bots == "mentions":
             # Mentions may live only in Block Kit, not the flat text.
             # See #52387.
-            text_check = _slack_mention_detection_text(event, self._bot_user_id)
-            if self._bot_user_id and f"<@{self._bot_user_id}>" not in text_check:
+            text_check = _slack_mention_detection_text(event, bot_uid)
+            if bot_uid and f"<@{bot_uid}>" not in text_check:
                 logger.debug(
                     "[Slack] Dropping bot message under allow_bots=mentions: "
-                    "no <@%s> mention in flat text or blocks", self._bot_user_id)
+                    "no <@%s> mention in flat text or blocks", bot_uid)
                 return True
-        return bool(msg_user and self._bot_user_id and msg_user == self._bot_user_id)
+        return bool(msg_user and bot_uid and msg_user == bot_uid)
 
     async def _prefilter_inbound(
         self, event: dict, payload: Optional[dict]) -> Optional[tuple[dict, str, str]]:
@@ -4639,7 +4640,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "[Slack] Ignoring DM from external-org user %s (team %s) in %s",
                 event.get("user"), author_team, channel_id)
             return None
-        if await self._drop_bot_sender(event):
+        if await self._drop_bot_sender(event, team_id=dedup_team_id):
             return None
         # Edits were normalized above so an @mention added by edit can wake the bot once;
         # the normalized event retains the edited message's own subtype.

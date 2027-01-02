@@ -229,17 +229,29 @@ def receive_at_turn_start(agent: Any, messages: list) -> None:
     """Put waiting messages before this turn's own prompt, each as its own row. ``settle_read`` follows once the
     turn's opening rows are saved."""
     from agent.peer_messages import message_row
+    agent._chat_messages_at_start = []
     try:
         _home, unread = _unread(agent)
         taken = [r for r in unread if not _landed(messages, r["id"])]
-        messages.extend(message_row(peer_message(r)) for r in taken)
-        agent._chat_messages_taken = unread
+        rows = [message_row(peer_message(r)) for r in taken]
+        messages.extend(rows)
+        agent._chat_messages_taken, agent._chat_messages_at_start = unread, [row["content"] for row in rows]
     except Exception:  # health: allow BLE001 -- a broken mailbox must not stop the user's own turn
         logger.warning("Could not read waiting chat messages", exc_info=True)
 
 
+def before_codex_prompt(agent: Any, prompt: Any) -> Any:
+    """*prompt* with the messages this turn started with in front of it: a Codex app-server thread is sent the
+    prompt only, never the rows stored before it."""
+    notes = "\n\n".join(getattr(agent, "_chat_messages_at_start", None) or [])
+    if not notes:
+        return prompt
+    return f"{notes}\n\n{prompt}" if isinstance(prompt, str) else [{"type": "text", "text": notes}, *prompt]
+
+
 def receive(agent: Any, messages: list) -> None:
-    """Between two work steps: land waiting messages after the newest tool result and save them."""
+    """Between two work steps: land waiting messages after the newest tool result and save them. One the running
+    turn cannot take yet stays unread in the mailbox."""
     from agent.peer_messages import append_pending, deliver_to_running
     from session_rules.recovery import trailing_tool_run_has_receipt
     try:

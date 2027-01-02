@@ -149,6 +149,13 @@ export function registerPetOverlayIpc({
       petOverlayWindow.webContents.send('hermes:pet-overlay:state', payload)
     }
   })
+  ipcMain.on('hermes:pet-overlay:model', (_event, payload) => {
+    const petOverlayWindow = getPetOverlayWindow()
+
+    if (petOverlayWindow && !petOverlayWindow.isDestroyed()) {
+      petOverlayWindow.webContents.send('hermes:pet-overlay:model', payload)
+    }
+  })
   // Overlay → main renderer: control messages (pop back in, composer submit).
   ipcMain.on('hermes:pet-overlay:control', (_event, payload) => {
     const mainWindow = getMainWindow()

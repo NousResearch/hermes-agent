@@ -812,6 +812,9 @@ export const jaOverrides = {
         chooseTitle: 'ペットを選ぶ',
         chooseDesc: '選ぶと（必要に応じて）インストールされ、アクティブになります。',
         searchPlaceholder: 'ペットを検索…',
+        browseFile: '参照…',
+        importFailed: 'インポートできませんでした。100 MiB 以下の VRM または petdex WebP を選択してください。',
+        importContextChanged: '接続またはプロフィールが変更されました。ファイルを選び直してください。',
         unreachable: 'petdex ギャラリーに接続できませんでした。接続を確認してこのページを開き直してください。',
         noMatch: query => `「${query}」に一致するペットがありません。`,
         installedTag: 'インストール済み',
@@ -834,7 +837,8 @@ export const jaOverrides = {
         exportFailed: slug => `${slug} をエクスポートできませんでした`,
         noneAvailable: 'オンにできるペットがありません。',
         turnOnFailed: 'ペットをオンにできませんでした。',
-        turnOffFailed: 'ペットをオフにできませんでした。'
+        turnOffFailed: 'ペットをオフにできませんでした。',
+        renderFailed: 'ペットを表示できませんでした。設定で別のペットを選んでください。'
       }
     },
     fieldLabels: defineFieldCopy({

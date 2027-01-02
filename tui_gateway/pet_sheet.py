@@ -14,6 +14,14 @@ def _pet_sheet_revision(spritesheet) -> str:
     return "0:0"
 
 
+def _pet_model_revision(model_path) -> str:
+    """Stable revision id for one VRM model file."""
+    with contextlib.suppress(Exception):
+        stat = model_path.stat()
+        return f"{stat.st_mtime_ns}:{stat.st_size}"
+    return "0:0"
+
+
 def _clone_pet_payload(payload: dict) -> dict:
     """Shallow-clone cached payloads so callers can't mutate shared state."""
     out = dict(payload)

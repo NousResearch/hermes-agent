@@ -1018,6 +1018,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         chooseTitle: string
         chooseDesc: string
         searchPlaceholder: string
+        browseFile: string
+        importFailed: string
+        importContextChanged: string
         unreachable: string
         noMatch: (query: string) => string
         installedTag: string
@@ -1041,6 +1044,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         noneAvailable: string
         turnOnFailed: string
         turnOffFailed: string
+        renderFailed: string
       }
     }
     fieldLabels: Record<string, string>

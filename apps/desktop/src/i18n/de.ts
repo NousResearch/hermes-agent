@@ -1285,6 +1285,9 @@ export const deOverrides = {
         chooseTitle: 'Haustier auswählen',
         chooseDesc: 'Auswählen installiert eines (falls nötig) und macht es aktiv.',
         searchPlaceholder: 'Haustiere suchen…',
+        browseFile: 'Durchsuchen…',
+        importFailed: 'Import fehlgeschlagen. Wählen Sie eine VRM- oder petdex-WebP-Datei bis 100 MiB.',
+        importContextChanged: 'Verbindung oder Profil geändert. Wählen Sie die Datei erneut.',
         unreachable:
           'Die Petdex-Galerie konnte nicht erreicht werden. Prüfen Sie Ihre Verbindung und öffnen Sie diese Seite erneut.',
         noMatch: query => `Keine Haustiere passen zu „${query}“.`,
@@ -1308,7 +1311,8 @@ export const deOverrides = {
         exportFailed: slug => `„${slug}“ konnte nicht exportiert werden`,
         noneAvailable: 'Aktuell sind keine Haustiere verfügbar, die eingeschaltet werden können.',
         turnOnFailed: 'Das Haustier konnte nicht eingeschaltet werden.',
-        turnOffFailed: 'Das Haustier konnte nicht ausgeschaltet werden.'
+        turnOffFailed: 'Das Haustier konnte nicht ausgeschaltet werden.',
+        renderFailed: 'Das Haustier konnte nicht angezeigt werden. Wähle in den Einstellungen ein anderes Haustier aus.'
       }
     },
     fieldLabels: defineFieldCopy({

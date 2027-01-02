@@ -1288,6 +1288,9 @@ export const esOverrides = {
         chooseTitle: 'Elige una mascota',
         chooseDesc: 'Al elegir una, se instala si es necesario y queda activa.',
         searchPlaceholder: 'Buscar mascotas…',
+        browseFile: 'Examinar…',
+        importFailed: 'No se pudo importar. Elige un archivo VRM o WebP de petdex de hasta 100 MiB.',
+        importContextChanged: 'Cambió la conexión o el perfil. Elige el archivo de nuevo.',
         unreachable: 'No se pudo acceder a la galería de petdex. Revisa tu conexión y vuelve a abrir esta página.',
         noMatch: query => `No hay mascotas que coincidan con “${query}”.`,
         installedTag: 'instalada',
@@ -1310,7 +1313,8 @@ export const esOverrides = {
         exportFailed: slug => `No se pudo exportar ${slug}`,
         noneAvailable: 'No hay mascotas disponibles para activar ahora mismo.',
         turnOnFailed: 'No se pudo activar la mascota.',
-        turnOffFailed: 'No se pudo desactivar la mascota.'
+        turnOffFailed: 'No se pudo desactivar la mascota.',
+        renderFailed: 'No se pudo mostrar la mascota. Elige otra en Configuración.'
       }
     },
     fieldLabels: defineFieldCopy({

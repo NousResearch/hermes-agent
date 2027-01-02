@@ -1219,6 +1219,9 @@ export const en: Translations = {
         chooseTitle: 'Choose a pet',
         chooseDesc: 'Picking one installs it (if needed) and makes it active.',
         searchPlaceholder: 'Search pets…',
+        browseFile: 'Browse…',
+        importFailed: 'Could not import the pet. Choose a VRM or petdex WebP file up to 100 MiB.',
+        importContextChanged: 'The active connection or profile changed. Choose the file again.',
         unreachable: "Couldn't reach the petdex gallery. Check your connection and reopen this page.",
         noMatch: query => `No pets match "${query}".`,
         installedTag: 'installed',
@@ -1241,7 +1244,8 @@ export const en: Translations = {
         exportFailed: slug => `Could not export ${slug}`,
         noneAvailable: 'No pets available to turn on right now.',
         turnOnFailed: 'Could not turn the pet on.',
-        turnOffFailed: 'Could not turn the pet off.'
+        turnOffFailed: 'Could not turn the pet off.',
+        renderFailed: 'Could not display the pet. Pick a different pet in Settings.'
       }
     },
     fieldLabels: FIELD_LABELS,

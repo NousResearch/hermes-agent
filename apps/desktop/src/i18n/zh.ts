@@ -1015,6 +1015,9 @@ export const zhOverrides = {
         chooseTitle: '选择宠物',
         chooseDesc: '选择后会自动安装（如需）并设为当前宠物。',
         searchPlaceholder: '搜索宠物…',
+        browseFile: '浏览…',
+        importFailed: '无法导入宠物。请选择不超过 100 MiB 的 VRM 或 petdex WebP 文件。',
+        importContextChanged: '连接或配置已更改，请重新选择文件。',
         unreachable: '无法连接到 petdex 画廊。请检查网络连接并重新打开此页面。',
         noMatch: query => `没有匹配「${query}」的宠物。`,
         installedTag: '已安装',
@@ -1037,7 +1040,8 @@ export const zhOverrides = {
         exportFailed: slug => `无法导出 ${slug}`,
         noneAvailable: '当前没有可开启的宠物。',
         turnOnFailed: '无法开启宠物。',
-        turnOffFailed: '无法关闭宠物。'
+        turnOffFailed: '无法关闭宠物。',
+        renderFailed: '无法显示宠物。请在设置中选择其他宠物。'
       }
     },
     fieldLabels: defineFieldCopy({

@@ -8,14 +8,32 @@ import {
   $petAtRest,
   $petMotion,
   $petState,
+  activatePetModel,
+  cachedPetModel,
   derivePetState,
   flashPetActivity,
+  hasPetRendererForMeta,
+  hasPetSpriteForMeta,
+  mergePetInfoMeta,
+  petFrameWidth,
   petProfile,
-  setPetActivity
+  setPetActivity,
+  setPetModel
 } from './pet'
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
 import { $activeSessionId, $busy, $selectedStoredSessionId, $sessions, setConnection } from './session'
 import { clearAllSessionStates, publishSessionState } from './session-states'
+
+describe('petFrameWidth', () => {
+  it.each([0.1, 0.33, 1, 3])('narrows only VRM drawing surfaces by 5% at scale %s', scale => {
+    const sprite = { enabled: true, frameW: 192, frameH: 208, scale }
+    const vrm = { ...sprite, renderer: 'vrm' as const }
+
+    expect(petFrameWidth(vrm) * scale).toBeCloseTo(petFrameWidth(sprite) * scale * 0.95)
+    expect(petFrameWidth(sprite)).toBe(192)
+    expect(petFrameWidth({ enabled: true, renderer: 'vrm' })).toBeCloseTo(192 * 0.95)
+  })
+})
 
 describe('derivePetState', () => {
   it('rests at idle by default and uses waiting when awaiting input', () => {
@@ -79,6 +97,54 @@ describe('roam motion', () => {
     expect($petState.get()).toBe('idle')
 
     $petActivity.set({})
+  })
+})
+
+describe('pet info metadata cache helpers', () => {
+  it('treats matching slug and spritesheet revision as a reusable sprite payload', () => {
+    const current = {
+      enabled: true,
+      slug: 'boba',
+      displayName: 'Old Boba',
+      scale: 0.33,
+      spritesheetBase64: 'large-sprite-payload',
+      spritesheetRevision: '100:2048'
+    }
+
+    const meta = {
+      enabled: true,
+      slug: 'boba',
+      displayName: 'Boba',
+      scale: 0.5,
+      spritesheetRevision: '100:2048'
+    }
+
+    expect(hasPetSpriteForMeta(current, meta)).toBe(true)
+    expect(mergePetInfoMeta(current, meta)).toMatchObject({
+      enabled: true,
+      slug: 'boba',
+      displayName: 'Boba',
+      scale: 0.5,
+      spritesheetBase64: 'large-sprite-payload',
+      spritesheetRevision: '100:2048'
+    })
+  })
+
+  it('only reuses VRM metadata when this connection owns the matching model revision', () => {
+    const info = { enabled: true, slug: 'summer3d', renderer: 'vrm' as const, modelRevision: '1:8' }
+    const meta = { enabled: true, slug: 'summer3d', renderer: 'vrm' as const, modelRevision: '1:8' }
+
+    expect(hasPetRendererForMeta(info, meta, false)).toBe(false)
+    expect(hasPetRendererForMeta(info, meta, true)).toBe(true)
+  })
+
+  it('caches VRM bytes by connection/profile owner and model revision', () => {
+    const asset = { mime: 'model/gltf-binary' as const, modelRevision: '2:9', modelBase64: 'model-bytes' }
+    setPetModel('remote-a:default', asset)
+
+    expect(cachedPetModel('remote-a:default', '2:9')?.modelBase64).toBe('model-bytes')
+    expect(cachedPetModel('remote-b:default', '2:9')).toBeNull()
+    expect(activatePetModel('remote-a:default', '2:9')?.modelBase64).toBe('model-bytes')
   })
 })
 

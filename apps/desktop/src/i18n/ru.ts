@@ -757,6 +757,9 @@ export const ruOverrides = {
         chooseTitle: 'Выбрать питомца',
         chooseDesc: 'Выбор установит его (при необходимости) и сделает активным.',
         searchPlaceholder: 'Поиск питомцев…',
+        browseFile: 'Обзор…',
+        importFailed: 'Не удалось импортировать питомца. Выберите VRM или petdex WebP размером до 100 МиБ.',
+        importContextChanged: 'Подключение или профиль изменились. Выберите файл заново.',
         unreachable: 'Не удалось связаться с галереей petdex. Проверьте соединение и откройте страницу заново.',
         noMatch: query => `Нет питомцев, подходящих под «${query}».`,
         installedTag: 'установлен',
@@ -779,7 +782,8 @@ export const ruOverrides = {
         exportFailed: slug => `Не удалось экспортировать ${slug}`,
         noneAvailable: 'Сейчас нет доступных питомцев для включения.',
         turnOnFailed: 'Не удалось включить питомца.',
-        turnOffFailed: 'Не удалось выключить питомца.'
+        turnOffFailed: 'Не удалось выключить питомца.',
+        renderFailed: 'Не удалось отобразить питомца. Выберите другого в настройках.'
       }
     },
     fieldLabels: defineFieldCopy({

@@ -180,6 +180,67 @@ describe('pet gallery pet.info sync', () => {
     })
   })
 
+  it('retries an incomplete catalog on the next open, then caches a complete response', async () => {
+    let fullCalls = 0
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'pet.info.meta') { return { enabled: false } }
+      if (method === 'pet.gallery' && params?.localOnly) { return localGallery() }
+      if (method === 'pet.gallery') {
+        fullCalls++
+        return { ...localGallery(), catalogComplete: fullCalls > 1, pets: fullCalls > 1
+          ? [...localGallery().pets, { slug: 'remote', displayName: 'Remote', installed: false }]
+          : localGallery().pets }
+      }
+      throw new Error(`unexpected method: ${method}`)
+    }) as unknown as GatewayRequest
+
+    await loadPetGallery(request)
+    expect($petGallery.get()?.pets.map(pet => pet.slug)).toEqual(['boba'])
+    await loadPetGallery(request)
+    expect($petGallery.get()?.pets.map(pet => pet.slug)).toEqual(['boba', 'remote'])
+    await loadPetGallery(request)
+    expect(fullCalls).toBe(2)
+  })
+
+  it('caches a catalog from an older gateway without the completeness field', async () => {
+    const request = vi.fn(async (method: string) => {
+      if (method === 'pet.gallery') { return localGallery() }
+      if (method === 'pet.info.meta') { return { enabled: false } }
+      throw new Error(`unexpected method: ${method}`)
+    }) as unknown as GatewayRequest
+
+    await loadPetGallery(request)
+    await loadPetGallery(request)
+    expect(vi.mocked(request).mock.calls.filter(([method]) => method === 'pet.gallery')).toHaveLength(2)
+  })
+
+  it('shares the full in-flight load and retains a complete catalog after a failed forced refresh', async () => {
+    let release!: (value: object) => void
+    const full = new Promise<object>(resolve => { release = resolve })
+    let fullCalls = 0
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'pet.info.meta') { return { enabled: false } }
+      if (method === 'pet.gallery' && params?.localOnly) { return localGallery() }
+      if (method === 'pet.gallery') {
+        fullCalls++
+        if (fullCalls === 1) { return full }
+        throw new Error('offline')
+      }
+      throw new Error(`unexpected method: ${method}`)
+    }) as unknown as GatewayRequest
+
+    const first = loadPetGallery(request)
+    await vi.waitFor(() => expect(fullCalls).toBe(1))
+    const second = loadPetGallery(request)
+    release({ ...localGallery(), catalogComplete: true, pets: [...localGallery().pets, { slug: 'remote', displayName: 'Remote', installed: false }] })
+    await Promise.all([first, second])
+    expect(fullCalls).toBe(1)
+    await loadPetGallery(request, { force: true })
+    await loadPetGallery(request)
+    expect(fullCalls).toBe(2)
+    expect($petGallery.get()?.pets.map(pet => pet.slug)).toEqual(['boba', 'remote'])
+  })
+
   it('keeps mutation sync on metadata when the selected pet sprite is unchanged', async () => {
     $petGallery.set(localGallery())
     setPetInfo({

@@ -434,6 +434,9 @@ export const zhHantSettings = {
         chooseTitle: '選擇寵物',
         chooseDesc: '選擇後會自動安裝（如需）並設為目前寵物。',
         searchPlaceholder: '搜尋寵物…',
+        browseFile: '瀏覽…',
+        importFailed: '無法匯入寵物。請選擇不超過 100 MiB 的 VRM 或 petdex WebP 檔案。',
+        importContextChanged: '連線或設定檔已變更，請重新選擇檔案。',
         unreachable: '無法連線至 petdex 畫廊。請檢查網路連線並重新開啟此頁面。',
         noMatch: query => `沒有符合「${query}」的寵物。`,
         installedTag: '已安裝',
@@ -456,7 +459,8 @@ export const zhHantSettings = {
         exportFailed: slug => `無法匯出 ${slug}`,
         noneAvailable: '目前沒有可開啟的寵物。',
         turnOnFailed: '無法開啟寵物。',
-        turnOffFailed: '無法關閉寵物。'
+        turnOffFailed: '無法關閉寵物。',
+        renderFailed: '無法顯示寵物。請在設定中選擇其他寵物。'
       }
     },
     fieldLabels: defineFieldCopy({

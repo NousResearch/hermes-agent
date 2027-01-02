@@ -497,6 +497,9 @@ export const arSettings = {
         chooseTitle: 'اختر حيوانا أليفا',
         chooseDesc: 'اختياره يثبّته (إن لزم) ويجعله نشطا.',
         searchPlaceholder: 'البحث عن حيوانات أليفة...',
+        browseFile: 'تصفح…',
+        importFailed: 'تعذّر الاستيراد. اختر ملف VRM أو WebP من petdex بحجم لا يتجاوز 100 MiB.',
+        importContextChanged: 'تغيّر الاتصال أو الملف الشخصي. اختر الملف مجددًا.',
         unreachable: 'تعذّر الوصول إلى معرض petdex. تحقق من اتصالك وأعد فتح هذه الصفحة.',
         noMatch: query => `لا توجد حيوانات أليفة تطابق "${query}".`,
         installedTag: 'مثبّت',
@@ -519,7 +522,8 @@ export const arSettings = {
         exportFailed: slug => `تعذّر تصدير ${slug}`,
         noneAvailable: 'لا توجد حيوانات أليفة متاحة للتشغيل الآن.',
         turnOnFailed: 'تعذّر تشغيل الحيوان الأليف.',
-        turnOffFailed: 'تعذّر إيقاف الحيوان الأليف.'
+        turnOffFailed: 'تعذّر إيقاف الحيوان الأليف.',
+        renderFailed: 'تعذّر عرض الحيوان الأليف. اختر حيوانًا آخر من الإعدادات.'
       }
     },
     fieldLabels: {

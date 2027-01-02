@@ -184,6 +184,54 @@ def test_trims_trailing_blank_frames(tmp_path):
 
 
 
+def test_vrm_pet_model_resolution_and_safe_paths(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    pet_dir = store.pets_dir() / "summer3d"
+    pet_dir.mkdir()
+    model = pet_dir / "avatar.vrm"
+    model.write_bytes(b"glTF")
+    (pet_dir / "pet.json").write_text(
+        '{"id":"summer3d","displayName":"Summer","renderer":"vrm"}', encoding="utf-8"
+    )
+
+    pet = store.load_pet("summer3d")
+    assert pet is not None
+    assert pet.renderer == "vrm"
+    assert pet.model_path == model.resolve()
+    assert pet.has_model
+    assert pet.exists
+    assert not pet.has_spritesheet
+
+    model.unlink()
+    outside = tmp_path / "outside.vrm"
+    outside.write_bytes(b"glTF")
+    (pet_dir / "pet.json").write_text(
+        '{"renderer":"vrm","modelPath":"../outside.vrm"}', encoding="utf-8"
+    )
+    assert store.load_pet("summer3d").renderer == "sprite"
+    assert store.load_pet("summer3d").exists is False
+
+
+def test_vrm_pet_falls_back_to_sprite_when_model_is_missing(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    pet_dir = store.pets_dir() / "summer3d"
+    pet_dir.mkdir()
+    (pet_dir / "spritesheet.webp").write_bytes(b"image")
+    (pet_dir / "pet.json").write_text(
+        '{"renderer":"vrm","modelPath":"missing.vrm"}', encoding="utf-8"
+    )
+
+    pet = store.load_pet("summer3d")
+    assert pet is not None
+    assert pet.renderer == "sprite"
+    assert pet.exists
+    assert pet.has_spritesheet
+
+
 def test_cells_grid_shape(boba_like):
     sprite = store.load_pet("boba").spritesheet
     r = render.PetRenderer(str(sprite), mode="unicode", scale=0.4, unicode_cols=14)

@@ -1292,6 +1292,9 @@ export const frOverrides = {
         chooseTitle: 'Choisir un animal',
         chooseDesc: "Le choisir l'installe (si nécessaire) et l'active.",
         searchPlaceholder: 'Rechercher des animaux…',
+        browseFile: 'Parcourir…',
+        importFailed: 'Importation impossible. Choisissez un fichier VRM ou WebP petdex de 100 Mio maximum.',
+        importContextChanged: 'La connexion ou le profil a changé. Choisissez à nouveau le fichier.',
         unreachable: "Impossible d'atteindre la galerie petdex. Vérifiez votre connexion et rouvrez cette page.",
         noMatch: query => `Aucun animal ne correspond à « ${query} ».`,
         installedTag: 'installé',
@@ -1314,7 +1317,8 @@ export const frOverrides = {
         exportFailed: slug => `Impossible d'exporter ${slug}`,
         noneAvailable: 'Aucun animal disponible pour le moment.',
         turnOnFailed: "Impossible d'activer l'animal.",
-        turnOffFailed: "Impossible de désactiver l'animal."
+        turnOffFailed: "Impossible de désactiver l'animal.",
+        renderFailed: "Impossible d'afficher l'animal. Choisissez-en un autre dans les paramètres."
       }
     },
     fieldLabels: defineFieldCopy({

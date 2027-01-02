@@ -2208,6 +2208,7 @@ class MatrixAdapter(BasePlatformAdapter):
         source = event.source
         identity = self._canonicalize(source)
         if source.profile_route_rejected or (self.gateway_runner is not None and identity is None):
+            self._drop_unresolved(event)
             return
         if identity is not None and identity.adapter() is not self:
             return

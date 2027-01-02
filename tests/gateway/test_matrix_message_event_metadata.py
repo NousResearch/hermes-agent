@@ -354,7 +354,34 @@ async def test_rejected_gallery_has_no_media_side_effects(monkeypatch, denial):
 
 
 @pytest.mark.asyncio
+async def test_parked_gallery_refuses_before_download(monkeypatch):
+    from gateway.parked_route_refusal import PARKED_ROUTE_NOTICE
+
+    adapter, event, download = _gallery(monkeypatch, [{"itemtype": "m.image", "url": "mxc://example.org/a"}])
+    adapter.gateway_runner = SimpleNamespace(
+        session_runtime_descriptor={"parked_profiles": {"away": {}}},
+        _profile_name_for_source=lambda *args, **kwargs: "away",
+        _thread_metadata_for_source=lambda source: {"thread_id": source.thread_id},
+    )
+
+    def reject(source):
+        source.profile_route_rejected = True
+        source._rejected_route_profile = "away"
+
+    adapter._canonicalize = reject
+    await adapter._on_room_message(event)
+    await asyncio.gather(*adapter._background_tasks)
+    adapter.send.assert_awaited_once()
+    assert adapter.send.await_args.args == (event.room_id, PARKED_ROUTE_NOTICE)
+    download.assert_not_awaited()
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_encrypted_gallery_charges_bad_hash_without_plaintext_fallback(monkeypatch):
+    from plugins.platforms.matrix import crypto_backend
+
+    crypto_backend.select_backend()
     crypto = pytest.importorskip("mautrix.crypto.attachments")
     encrypted, descriptor = crypto.encrypt_attachment(b"good")
     file = dict(descriptor.serialize(), url="mxc://example.org/original")

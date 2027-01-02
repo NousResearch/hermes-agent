@@ -199,7 +199,7 @@ from plugins.platforms.telegram.telegram_held_inbound import TelegramHeldInbound
 from plugins.platforms.telegram.telegram_ingress import TelegramContactMixin, venue_lines
 from plugins.platforms.telegram.telegram_replacement import TelegramReplacementMixin
 from plugins.platforms.telegram.telegram_polling_probe import TelegramPendingProbeMixin
-from plugins.platforms.telegram.telegram_intake import effective_update_message, is_bot_chat
+from plugins.platforms.telegram.telegram_intake import effective_update_message
 from plugins.platforms.telegram.telegram_live_gates import authorization_ready, env_allowlist_decision, refresh_telegram_gates
 from plugins.platforms.telegram.telegram_media_group import (
     add_item_note, append_note, flush_media_group_event, inline_item_text, queue_media_group_event)
@@ -5780,15 +5780,22 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._fail_update_preparation()
             logger.warning("[%s] Failed to observe Telegram group message: %s", adapter_name, exc)
 
+    def _is_bot_chat(self, message: Message) -> bool:
+        """Private-topic mirrors keep the real sender but target the bot's own chat."""
+        bot_id = getattr(getattr(self, "_bot", None), "id", None)
+        return bot_id is not None and getattr(getattr(message, "chat", None), "id", None) == bot_id
+
+    def _admit_topic_follow(self, message: Any) -> Optional[str]:
+        return None if self._is_bot_chat(message) else super()._admit_topic_follow(message)
+
     def _is_own_message(self, message: Message) -> bool:
         """Ignore both outbound echoes and private-topic mirrors."""
         bot_id = getattr(self._bot, "id", None)
         sender_id = getattr(getattr(message, "from_user", None), "id", None)
-        return (bot_id is not None and sender_id == bot_id) or is_bot_chat(self, message)
+        return (bot_id is not None and sender_id == bot_id) or self._is_bot_chat(message)
 
     def _sender_is_other_bot(self, message: Message) -> bool:
-        """True when the sender is a bot other than this one (this bot's own echoes are already
-        filtered by ``_is_own_message``)."""
+        """True for other bots. `_is_own_message` already filters our echoes."""
         sender = getattr(message, "from_user", None)
         if sender is None or not getattr(sender, "is_bot", False):
             return False
@@ -5800,12 +5807,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Apply Telegram group trigger rules: DMs unrestricted; group messages pass ``allowed_chats`` (hard gate; only
         the ``guest_mode`` @mention bypass crosses it) and then any of free_response chat/topic, ``require_mention``
         off, reply to the bot, @mention (incl. ``/cmd@botname``), or a wake-word match."""
-        # Learn the live handle BEFORE any mention gate routes on it, then drop our own echoed messages.
-        # Filter out the bot's own messages (returned by getUpdates in some environments like
-        # groups/supergroups where the bot can see its own messages). Without this, outbound messages are
-        # counted as incoming unread in the Hermes inbox (#52363). Otherwise a BotFather rename leaves the
-        # stale handle in place and the exclusive-mention gate reads a message addressed to us as one
-        # addressed to some other bot.
+        # Learn the current handle before mention routing (BotFather renames). Reject outbound
+        # echoes and private-topic mirrors so they don't count as incoming unread (#52363).
         refresh_telegram_gates(self)  # commands reach this gate before the auth prefilter's refresh
         self._observe_bot_identity_from_message(message)
         if self._is_own_message(message):
@@ -5860,7 +5863,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _effective_update_message(self, update: Update) -> Optional[Message]:
         msg = effective_update_message(update)
-        return None if msg is not None and is_bot_chat(self, msg) else msg
+        return None if msg is not None and self._is_bot_chat(msg) else msg
 
     def _log_blocked_user(self, msg, *, level=logging.WARNING, what: str = "unauthorized user") -> None:
         logger.log(

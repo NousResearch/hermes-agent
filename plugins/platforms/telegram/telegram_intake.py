@@ -3,12 +3,6 @@
 from typing import Any, Optional
 
 
-def is_bot_chat(adapter: Any, message: Any) -> bool:
-    """Private topics can mirror a user's message into the bot's own chat, retaining the sender."""
-    bot_id = getattr(getattr(adapter, "_bot", None), "id", None)
-    return bot_id is not None and getattr(getattr(message, "chat", None), "id", None) == bot_id
-
-
 def effective_update_message(update: Any) -> Optional[Any]:
     """Message-like payload for normal messages and channel posts (``update.channel_post``).
 

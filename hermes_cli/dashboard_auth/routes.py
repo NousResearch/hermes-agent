@@ -691,8 +691,8 @@ async def auth_logout(request: Request):
         except Exception as e:
             _log.warning("dashboard-auth: revoke on %r failed: %s", name, e)
     if rt:
-        # After the revoke: a refresh that starts later is refused by the provider, an earlier one
-        # in flight is barred from caching, and a cached rotation of this login is dropped.
+        # Not every provider revokes (Google), so Hermes refuses this login's refresh tokens itself:
+        # a refresh in flight or starting later gets no session, and a cached rotation is dropped.
         forget_refresh(rt)
     sess = getattr(request.state, "session", None)
     _audit(request, AuditEvent.LOGOUT, provider=(sess.provider if sess else "unknown"),

@@ -437,6 +437,47 @@ class TestStartLogin:
         assert parts["state"] == params["state"]
 
 
+    def test_google_issuer_requests_offline_access(self, rsa_keypair):
+        # Google issues a refresh token only with access_type=offline (#117510), and
+        # only on EVERY sign-in with prompt=consent (repeat consents otherwise return
+        # none) — without both the mobile app gets an empty RT and 400s on refresh.
+        p = oidc_plugin.SelfHostedOIDCProvider(
+            issuer="https://accounts.google.com", client_id=_CLIENT_ID
+        )
+        p._discovery = {
+            "issuer": "https://accounts.google.com",
+            "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+            "token_endpoint": "https://oauth2.googleapis.com/token",
+            "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+        }
+        p._discovery_fetched_at = time.time()
+        result = p.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert params["access_type"] == "offline"
+        assert params["prompt"] == "consent"
+        # PKCE params still present alongside the Google extras.
+        assert params["code_challenge_method"] == "S256"
+
+
+    @pytest.mark.parametrize("issuer", [_ISSUER, "https://accounts.google.com/other"])
+    def test_non_google_issuer_url_unchanged(self, issuer):
+        provider = oidc_plugin.SelfHostedOIDCProvider(issuer=issuer, client_id=_CLIENT_ID)
+        provider._discovery = dict(_DISCOVERY_DOC)
+        provider._discovery_fetched_at = time.time()
+        result = provider.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert "access_type" not in params
+        assert "prompt" not in params
+        assert set(params) == {
+            "response_type", "client_id", "redirect_uri", "scope", "state",
+            "code_challenge", "code_challenge_method",
+        }
+
+
 # ---------------------------------------------------------------------------
 # complete_login
 # ---------------------------------------------------------------------------
@@ -711,6 +752,37 @@ class TestVerifySession:
 # ---------------------------------------------------------------------------
 # refresh_session + revoke_session
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("issuer, revoked", [("https://accounts.google.com", False), (_ISSUER, True)])
+def test_logout_leaves_the_grant_google_shares_between_devices(monkeypatch, issuer, revoked):
+    """Revoking one Google refresh token ends the user's tokens on every device, so signing out of
+    one browser only clears that browser; any other issuer still gets the revocation request."""
+    from fastapi.testclient import TestClient
+
+    from hermes_cli import web_server
+    from hermes_cli.dashboard_auth import clear_providers, register_provider
+
+    provider = oidc_plugin.SelfHostedOIDCProvider(issuer=issuer, client_id=_CLIENT_ID)
+    provider._discovery = dict(_DISCOVERY_DOC, issuer=issuer)
+    provider._discovery_fetched_at = time.time()
+    state = web_server.app.state
+    for key, value in (("bound_host", "fly-app.fly.dev"), ("bound_port", 443), ("auth_required", True)):
+        monkeypatch.setattr(state, key, value, raising=False)
+    client = TestClient(web_server.app, base_url="https://fly-app.fly.dev")
+    client.cookies.update({"__Host-hermes_session_rt": "test-refresh", "__Host-hermes_session_provider": "self-hosted"})
+    clear_providers()
+    register_provider(provider)
+    try:
+        with patch.object(oidc_plugin.httpx, "post") as post:
+            out = client.post("/auth/logout", headers={"Origin": "https://fly-app.fly.dev"}, follow_redirects=False)
+    finally:
+        clear_providers()
+
+    assert out.status_code == 302, out.text
+    assert any(c.startswith('__Host-hermes_session_rt="";') and "Max-Age=0" in c
+               for c in out.headers.get_list("set-cookie"))
+    assert [call.kwargs["data"]["token"] for call in post.call_args_list] == (["test-refresh"] if revoked else [])
 
 
 

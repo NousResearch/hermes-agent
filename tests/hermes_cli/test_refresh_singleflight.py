@@ -3,9 +3,11 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 from fastapi import FastAPI
+from fastapi.concurrency import run_in_threadpool
 from fastapi.testclient import TestClient
 
 from hermes_cli.dashboard_auth import clear_providers, register_provider
@@ -44,11 +46,13 @@ def isolated_registry():
     with replay._guard:
         replay._cache.clear()
         replay._flights.clear()
+        replay._signed_out.clear()
     yield
     clear_providers()
     with replay._guard:
         assert not replay._flights
         replay._cache.clear()
+        replay._signed_out.clear()
 
 
 @pytest.mark.parametrize("case", ["hint-fallback", "negative", "outage", "replacement",
@@ -224,16 +228,16 @@ def _refresh(token="copied-rt"):
 
 
 @pytest.mark.parametrize("logout_rt", ["replayed", "rotated"])
-def test_forget_drops_a_cached_rotation_by_either_of_its_rts(logout_rt):
+def test_forget_ends_a_cached_rotation_by_either_of_its_rts(logout_rt):
     owner = Provider("owner")
     register_provider(owner)
     session, _ = _refresh()
     replay.forget("copied-rt" if logout_rt == "replayed" else session.refresh_token)
-    _refresh()
-    assert owner.calls == 2
+    assert _refresh() is None and _refresh(session.refresh_token) is None
+    assert owner.calls == 1
 
 
-def test_forget_during_a_refresh_keeps_its_result_out_of_the_replay_cache():
+def test_forget_during_a_refresh_discards_its_result():
     owner = Provider("owner")
     register_provider(owner)
     owner.release.clear()
@@ -242,9 +246,74 @@ def test_forget_during_a_refresh_keeps_its_result_out_of_the_replay_cache():
         assert owner.entered.wait(5)
         replay.forget("copied-rt")  # logout lands while the provider is rotating
         owner.release.set()
-        assert pending.result(5) is not None
-    _refresh()
-    assert owner.calls == 2
+        assert pending.result(5) is None
+    assert _refresh() is None
+    assert owner.calls == 1
+
+
+@pytest.mark.parametrize("logout_during, rotated", [
+    ("refresh", ""), ("handler", ""), ("before", ""),
+    # A rotating provider, its cached rotation gone: the logout carries the old token or the new one.
+    ("handler", "browser-rt"), ("handler", "browser-rt-rotated")])
+def test_logout_is_not_undone_by_a_request_still_running(gated_web_app, monkeypatch, logout_during, rotated):
+    """The provider keeps the refresh token valid (Google, which does not rotate it either): a request
+    that overlaps the browser's logout, or reaches the gate after it, must not write session cookies
+    again. Another device's login keeps refreshing."""
+    from hermes_cli.dashboard_auth import middleware
+
+    class Google(Provider):
+        def verify_session(self, *, access_token):
+            return None
+
+        def refresh_session(self, *, refresh_token):
+            session = super().refresh_session(refresh_token=refresh_token)
+            return replace(session, refresh_token=refresh_token + ("-rotated" if rotated else ""))
+
+    provider = Google("stub")
+    register_provider(provider)
+
+    def send(method, path, rt="browser-rt"):
+        with TestClient(gated_web_app, base_url="http://gw.example.test") as client:
+            return client.request(method, path, follow_redirects=False, headers={"Origin": "http://gw.example.test"},
+                                  cookies={"hermes_session_rt": rt, "hermes_session_provider": "stub"})
+
+    def written(response):
+        return [c for c in response.headers.get_list("set-cookie")
+                if c.startswith("hermes_session_") and "Max-Age=0" not in c]
+
+    assert written(send("GET", "/api/auth/me", "other-device-rt"))
+    if logout_during == "refresh":
+        provider.entered.clear()
+        provider.release.clear()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(send, "GET", "/api/auth/me")
+            try:
+                assert provider.entered.wait(10)
+                assert send("POST", "/auth/logout").status_code == 302
+            finally:
+                provider.release.set()
+            late = pending.result(10)
+        assert late.status_code == 401
+    elif logout_during == "handler":
+        serve = middleware.serve_with_headers
+
+        async def serve_after_logout(request, call_next, write):
+            monkeypatch.setattr(middleware, "serve_with_headers", serve)
+            with replay._guard:
+                replay._cache.clear()
+            out = await run_in_threadpool(send, "POST", "/auth/logout", rotated or "browser-rt")
+            assert out.status_code == 302
+            return await serve(request, call_next, write)
+
+        monkeypatch.setattr(middleware, "serve_with_headers", serve_after_logout)
+        late = send("GET", "/api/auth/me")
+    else:
+        assert send("POST", "/auth/logout").status_code == 302
+        late = send("GET", "/api/auth/me")
+        assert late.status_code == 401
+    assert not written(late)
+    assert send("GET", "/api/auth/me", rotated or "browser-rt").status_code == 401
+    assert written(send("GET", "/api/auth/me", "other-device-rt"))
 
 
 def test_a_provider_without_reuse_detection_gets_no_cached_success():

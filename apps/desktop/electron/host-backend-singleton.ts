@@ -93,6 +93,8 @@ interface WarmPoolEntry {
   connectionPromise: null | Promise<unknown>
 }
 
+const STILL_DIALING = Symbol('still dialing')
+
 /**
  * The descriptor a passive read of one agent on a saved machine may use, or the refusal above.
  *
@@ -101,6 +103,11 @@ interface WarmPoolEntry {
  * one gateway that serves all its agents, scoped per request by `?profile=` (`sharedRemote`): any
  * warm connection of that machine answers for the agent asked. Nothing is dialed: a machine with
  * nothing warm is still refused. An SSH connection owns one tunnel per agent and is not shared here.
+ *
+ * A pool entry exists from the moment its dial starts. One still dialing is not warm: it is skipped,
+ * never awaited, so a slow dial to one agent cannot hold a lookup. The race below tells the two apart:
+ * a settled promise wins it, a pending one loses to the marker. No `.catch()` on the promise before
+ * the race; the extra tick would let the marker win against a warm connection too.
  */
 export async function passiveSiblingOrRefuse<T extends { sharedRemote?: boolean }>(
   pool: ReadonlyMap<string, WarmPoolEntry>,
@@ -113,9 +120,15 @@ export async function passiveSiblingOrRefuse<T extends { sharedRemote?: boolean 
       continue
     }
 
-    const warm = (await entry.connectionPromise.catch(() => null)) as null | T
+    let warm: null | T | typeof STILL_DIALING
 
-    if (warm?.sharedRemote) {
+    try {
+      warm = (await Promise.race([entry.connectionPromise, Promise.resolve(STILL_DIALING)])) as typeof warm
+    } catch {
+      continue
+    }
+
+    if (warm !== STILL_DIALING && warm?.sharedRemote) {
       return { ...warm, profile }
     }
   }

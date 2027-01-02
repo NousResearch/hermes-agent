@@ -131,3 +131,34 @@ test('an SSH connection is not shared: each agent owns its tunnel', async () => 
 
   await assert.rejects(passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research'), /Passive read/)
 })
+
+// A dial that is still running is not a warm connection: a passive read neither waits for it nor uses it.
+const stillDialing = () => ({ connectionPromise: new Promise<unknown>(() => undefined) })
+const STALLED = Symbol('stalled')
+
+const settled = <T>(read: Promise<T>) =>
+  Promise.race([
+    read.catch((error: Error) => error),
+    new Promise<typeof STALLED>(done => setTimeout(() => done(STALLED), 50))
+  ])
+
+test('a passive read skips an agent still dialing and uses the warm connection behind it', async () => {
+  const pool = new Map<string, { connectionPromise: null | Promise<unknown> }>([
+    ['conn:studio::ops', stillDialing()],
+    ['conn:studio::default', warm({ baseUrl: 'http://studio', profile: 'default', sharedRemote: true })]
+  ])
+
+  assert.deepEqual(await settled(passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research')), {
+    baseUrl: 'http://studio',
+    profile: 'research',
+    sharedRemote: true
+  })
+})
+
+test('a machine whose only connection is still dialing is refused at once', async () => {
+  const pool = new Map([['conn:studio::ops', stillDialing()]])
+  const outcome = await settled(passiveSiblingOrRefuse(pool, STUDIO, 'research', 'conn:studio::research'))
+
+  assert.ok(outcome instanceof Error, 'refused, not left waiting on the dial')
+  assert.match(outcome.message, /Passive read: no warm backend/)
+})

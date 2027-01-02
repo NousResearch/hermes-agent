@@ -249,6 +249,9 @@ export const arChrome = {
     projectLoadFailed: 'تعذر تحميل الجلسات',
     noSessions: 'لا توجد جلسات بعد',
     noFilterMatches: 'لا توجد جلسات تطابق عوامل التصفية هذه',
+    clearFilters: 'مسح عوامل التصفية',
+    activeFilters: labels => `نشط: ${labels}`,
+    filtersAria: count => `عوامل التصفية، ${count} نشطة`,
     projects: {
       showAllSessions: 'عرض جميع الجلسات',
       sectionLabel: 'المشاريع',

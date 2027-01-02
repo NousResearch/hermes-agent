@@ -226,18 +226,21 @@ describe('ChatSidebar cold-start load failure', () => {
     $sessions.set([])
     $sessionsLoading.set(true)
     $sessionsLoadError.set(false)
+    $sidebarStatusFilter.set([])
   })
 
-  it('offers retry in place of the empty state', () => {
+  it('offers retry in place of the empty state even with a filter selected', () => {
     const retry = vi.fn(noopAsync)
     $sessions.set([])
     $sessionsLoading.set(false)
     $sessionsLoadError.set(true)
+    $sidebarStatusFilter.set(['working'])
 
     renderSidebar('/', 'chat', retry)
 
     expect(screen.getByText('Could not load sessions')).toBeTruthy()
     expect(screen.queryByText('No sessions yet')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(retry).toHaveBeenCalledTimes(1)
@@ -272,6 +275,12 @@ describe('ChatSidebar pinned empty state under filters', () => {
     expect(screen.queryByText('Shift-click a chat to pin')).toBeNull()
     // Pinned and Sessions both report the filter.
     expect(screen.getAllByText('No sessions match these filters')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Filters, 1 active' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+
+    expect(screen.getByText('Tile one')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Filters' })).toBeTruthy()
   })
 
   it('keeps the pin hint when nothing is pinned and no filter is on', () => {

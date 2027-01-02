@@ -122,6 +122,9 @@ export const zhHantChrome = {
     projectLoadFailed: '會話載入失敗',
     noSessions: '尚無工作階段',
     noFilterMatches: '沒有工作階段符合這些篩選條件',
+    clearFilters: '清除篩選',
+    activeFilters: labels => `目前篩選：${labels}`,
+    filtersAria: count => `篩選，${count} 項已啟用`,
     projects: {
       showAllSessions: '顯示所有工作階段',
       sectionLabel: '專案',

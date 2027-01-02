@@ -8,7 +8,9 @@ import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { AlertTriangle, ExternalLink } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { $sidebarActiveFilterKinds, clearSidebarFilters } from '@/store/layout'
 import { $corruptSessionStores } from '@/store/session'
+import { applySidebarHideMessagingChange } from '@/store/sidebar-messaging'
 
 import { SidebarRowCluster, SidebarRowShell, SidebarRowStack } from './chrome'
 
@@ -67,6 +69,34 @@ export function SidebarBlankState({ onNewProject }: { onNewProject: () => void }
   )
 }
 
+export function SidebarFilterEmptyState({ hideMessaging }: { hideMessaging: boolean }) {
+  const { t } = useI18n()
+  const s = t.sidebar
+  const kinds = useStore($sidebarActiveFilterKinds)
+  const labels = kinds.map(kind => s.filter[kind === 'pr' ? 'pullRequest' : kind])
+
+  if (hideMessaging) {
+    labels.push(s.filter.hideMessagingChats)
+  }
+
+  const onClear = () => {
+    applySidebarHideMessagingChange(false, 'click')
+    clearSidebarFilters()
+  }
+
+  return (
+    <div className="grid min-h-16 place-items-center rounded-lg px-2 text-center text-xs text-(--ui-text-tertiary)">
+      <div className="flex flex-col items-center gap-1.5">
+        <p>{s.noFilterMatches}</p>
+        {labels.length > 0 ? <p className="text-(--ui-text-quaternary)">{s.activeFilters(labels.join(' · '))}</p> : null}
+        <Button className="mt-0.5 text-(--ui-text-secondary)" onClick={onClear} size="sm" variant="ghost">
+          {s.clearFilters}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 // Pinned resolves against the filtered list, so a filter can hide every pin.
 // Say so, like the Sessions section does: the shift-click hint reads as "you
 // have no pins" to someone whose pins are all still there (#146510).
@@ -82,6 +112,55 @@ export function SidebarPinnedEmptyState({ archived, filtered }: { archived: bool
         <Codicon name="pin" size="0.75rem" />
       </span>
       <span>{filtered || archived ? t.sidebar.noFilterMatches : t.sidebar.shiftClickHint}</span>
+    </div>
+  )
+}
+
+interface SidebarRecentsEmptyStateProps {
+  filtersActive: boolean
+  hasPins: boolean
+  hideMessaging: boolean
+  inProject: boolean
+  onRetry: () => void
+  projectLoadFailed: boolean
+  projectLoading: boolean
+  sessionsLoadError: boolean
+  showSessionSkeletons: boolean
+}
+
+export function SidebarRecentsEmptyState({
+  filtersActive,
+  hasPins,
+  hideMessaging,
+  inProject,
+  onRetry,
+  projectLoadFailed,
+  projectLoading,
+  sessionsLoadError,
+  showSessionSkeletons
+}: SidebarRecentsEmptyStateProps) {
+  const { t } = useI18n()
+  const s = t.sidebar
+
+  if (inProject && projectLoadFailed) {
+    return null
+  }
+
+  if (showSessionSkeletons || (inProject && projectLoading)) {
+    return <SidebarSessionSkeletons />
+  }
+
+  if (!inProject && sessionsLoadError) {
+    return <SidebarLoadErrorState onRetry={onRetry} />
+  }
+
+  if (!inProject && filtersActive) {
+    return <SidebarFilterEmptyState hideMessaging={hideMessaging} />
+  }
+
+  return (
+    <div className="grid min-h-16 place-items-center rounded-lg px-2 text-center text-xs text-(--ui-text-tertiary)">
+      {inProject ? s.projectEmpty : hasPins ? s.allPinned : s.noSessions}
     </div>
   )
 }

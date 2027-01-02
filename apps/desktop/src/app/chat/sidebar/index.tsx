@@ -181,6 +181,7 @@ import {
   SidebarBlankState,
   SidebarLoadErrorState,
   SidebarPinnedEmptyState,
+  SidebarRecentsEmptyState,
   SidebarSessionSkeletons,
   SidebarStorageCorruptNotice
 } from './section-states'
@@ -388,7 +389,6 @@ export function ChatSidebar({
   const prDataWanted = useStore($sidebarPrDataWanted)
   const prBranchOverrides = useStore($prBranchBySession)
   const pullRequests = useStore($pullRequestsByBranch)
-  const filtersActive = useStore($sidebarFiltersActive)
   const showArchived = useStore($sidebarShowArchived)
   const cardRows = useStore($sidebarCardRows)
   const archivedSessions = useStore($archivedSessions)
@@ -522,6 +522,7 @@ export function ChatSidebar({
   // its own set rather than a filter over this one — a flat list of archived
   // rows, no project tree, no date or status dividers.
   const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(messagingSessions, displayScope)
+  const filtersActive = useStore($sidebarFiltersActive) || hideMessaging
 
   const scopedSessions = useMemo(() => {
     const pool = showArchived ? archivedSessions : sessions
@@ -1680,21 +1681,17 @@ export function ChatSidebar({
                 )}
                 dndSensors={dndSensors}
                 emptyState={
-                  inProject && projectLoadFailed ? null : showSessionSkeletons || (inProject && projectLoading) ? (
-                    <SidebarSessionSkeletons />
-                  ) : !inProject && sessionsLoadError ? (
-                    <SidebarLoadErrorState onRetry={() => void onRetrySessions()} />
-                  ) : (
-                    <div className="grid min-h-16 place-items-center rounded-lg px-2 text-center text-xs text-(--ui-text-tertiary)">
-                      {inProject
-                        ? s.projectEmpty
-                        : filtersActive
-                          ? s.noFilterMatches
-                          : pinnedSessions.length > 0
-                            ? s.allPinned
-                            : s.noSessions}
-                    </div>
-                  )
+                  <SidebarRecentsEmptyState
+                    filtersActive={filtersActive}
+                    hasPins={pinnedSessions.length > 0}
+                    hideMessaging={hideMessaging}
+                    inProject={inProject}
+                    onRetry={onRetrySessions}
+                    projectLoadFailed={projectLoadFailed}
+                    projectLoading={projectLoading}
+                    sessionsLoadError={Boolean(sessionsLoadError)}
+                    showSessionSkeletons={showSessionSkeletons}
+                  />
                 }
                 footer={
                   // Hidden only when workspace-grouped — those groups page

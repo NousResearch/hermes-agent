@@ -3141,6 +3141,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       guide: string
     }
     noFilterMatches: string
+    clearFilters: string
+    activeFilters: (labels: string) => string
+    filtersAria: (count: number) => string
     projects: SidebarProjectsTranslations
     newSessionIn: (label: string) => string
     showMoreIn: (count: number, label: string) => string

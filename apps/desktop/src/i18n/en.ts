@@ -3562,6 +3562,9 @@ export const en: Translations = {
       guide: 'Recovery guide'
     },
     noFilterMatches: 'No sessions match these filters',
+    clearFilters: 'Clear filters',
+    activeFilters: labels => `Active: ${labels}`,
+    filtersAria: count => `Filters, ${count} active`,
     projects: enProjects,
     newSessionIn: label => `New session in ${label}`,
     showMoreIn: (count, label) => `Show ${count} more in ${label}`,

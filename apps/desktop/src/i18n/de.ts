@@ -4109,6 +4109,9 @@ export const deOverrides = {
       guide: 'Wiederherstellungsanleitung'
     },
     noFilterMatches: 'Keine Sessions passen zu diesen Filtern',
+    clearFilters: 'Filter zurücksetzen',
+    activeFilters: labels => `Aktiv: ${labels}`,
+    filtersAria: count => `Filter, ${count} aktiv`,
     projects: deProjects,
     newSessionIn: label => `Neue Session in ${label}`,
     showMoreIn: (count, label) => `Noch ${count} mehr in ${label} anzeigen`,

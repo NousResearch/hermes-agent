@@ -1,6 +1,8 @@
+import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 
 import { sessionDotClassName } from '@/app/chat/session-status-dot'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -23,6 +25,7 @@ import { desktopGit } from '@/lib/desktop-git'
 import { cn } from '@/lib/utils'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import {
+  $sidebarActiveFilterCount,
   $sidebarCardRows,
   $sidebarFiltersActive,
   $sidebarGrouping,
@@ -134,6 +137,21 @@ function resetClassicSidebarView(): void {
   resetSidebarView()
 }
 
+function FilterTriggerIcon({ count }: { count: number }) {
+  return (
+    <span className="relative inline-flex">
+      <Codicon name="list-filter" size="0.75rem" />
+      {count > 0 ? (
+        <span className="pointer-events-none absolute -top-2.5 -right-1.5 z-1">
+          <Badge aria-hidden size="overlay" variant="solid">
+            {compactNumber(count)}
+          </Badge>
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
 function HideMessagingFilterOption({
   hideMessaging,
   label,
@@ -222,11 +240,13 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   const prFilter = useStore($sidebarPrFilter)
   const showArchived = useStore($sidebarShowArchived)
   const filtersActive = useStore($sidebarFiltersActive)
+  const selectedFilterCount = useStore($sidebarActiveFilterCount)
   const viewCustomized = useStore($sidebarViewCustomized)
   const { hasActiveFilter, hideMessaging, isCustomized, messagingEligible } = useSidebarHideMessagingState(
     filtersActive,
     viewCustomized
   )
+  const activeFilterCount = selectedFilterCount + Number(hideMessaging)
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
   const listGroupIds = useStore($sidebarListGroupIds)
   const allProjects = useStore($projectTree)
@@ -277,7 +297,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          aria-label={f.filters}
+          aria-label={activeFilterCount > 0 ? t.sidebar.filtersAria(activeFilterCount) : f.filters}
           className={cn(
             className,
             'data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground data-[state=open]:opacity-100',
@@ -290,7 +310,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
           type="button"
           variant="ghost"
         >
-          <Codicon name="list-filter" size="0.75rem" />
+          <FilterTriggerIcon count={activeFilterCount} />
         </Button>
       </DropdownMenuTrigger>
 

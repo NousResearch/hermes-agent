@@ -4100,6 +4100,9 @@ export const esOverrides = {
       guide: 'Guía de recuperación'
     },
     noFilterMatches: 'Ninguna sesión coincide con estos filtros',
+    clearFilters: 'Borrar filtros',
+    activeFilters: labels => `Filtros activos: ${labels}`,
+    filtersAria: count => `Filtros: ${count} en uso`,
     projects: esProjects,
     newSessionIn: label => `Nueva sesión en ${label}`,
     showMoreIn: (count, label) => `Mostrar ${count} más en ${label}`,

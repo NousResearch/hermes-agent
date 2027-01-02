@@ -4115,6 +4115,9 @@ export const frOverrides = {
       guide: 'Guide de récupération'
     },
     noFilterMatches: 'Aucune session ne correspond à ces filtres',
+    clearFilters: 'Effacer les filtres',
+    activeFilters: labels => `Filtres actifs : ${labels}`,
+    filtersAria: count => `Filtres : ${count} en cours d’utilisation`,
     projects: frProjects,
     newSessionIn: label => `Nouvelle session dans ${label}`,
     showMoreIn: (count, label) => `Afficher ${count} de plus dans ${label}`,

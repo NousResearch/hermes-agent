@@ -240,7 +240,7 @@ class _CuaDriverSession:
         self._startup_phase = "binary-check"
         try:
             driver_cmd = _driver.resolve_cua_driver_cmd()
-            sandbox_inv = _cb.sandbox_mcp_invocation()
+            sandbox_inv = _cb.sandbox_mcp_invocation(launch=True)
             if not driver_cmd and sandbox_inv is None:
                 raise RuntimeError(_driver.cua_driver_install_hint())
             self._startup_phase = "manifest-discovery"

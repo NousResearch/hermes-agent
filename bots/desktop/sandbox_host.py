@@ -10,7 +10,8 @@ so status() knows which terminal environment owns the screen without re-deriving
 
 The Desktop pane never sees a socket path: ``open_rfb_stream()`` returns a Popen whose stdin/stdout ARE the
 RFB byte stream, relayed by a 15-line Python script inside the sandbox (python3 is in every sandbox image;
-socat is not). cua-driver runs the same way: ``cua_mcp_argv()`` is the docker/ssh prefix + ``cua-driver mcp``.
+socat is not). cua-driver runs the same way: ``cua_invocation()`` is the docker/ssh prefix + the ``cua-driver``
+command line (for the MCP server launch, the ``mcp`` args the sandbox's driver declares in its manifest).
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from bots.desktop.lease import SANDBOX
 from terminal_backends import streams
+from tools.computer_use.cua_backend_driver import _CUA_DRIVER_ARGS, _json_object, _valid_mcp_args
 
 logger = logging.getLogger(__name__)
 
@@ -396,11 +398,34 @@ def open_rfb_stream(env: Any, profile: str) -> subprocess.Popen:
     return streams.open_stream(env, ["python3", "-c", _RELAY, f"{rdir}/rfb.sock"], user=_user_for(env))
 
 
-def cua_invocation(env: Any, published: dict[str, str], argv: list[str], *, interactive: bool) -> tuple[str, list[str]]:
+def _sandbox_mcp_args(env: Any, published: dict[str, str], user: Optional[str]) -> list[str]:
+    """The MCP args the SANDBOX's driver declares in ``cua-driver manifest`` (``mcp_invocation.args``), as the
+    local path asks the host driver (``cua_backend_driver._resolve_mcp_invocation``). cua-driver 0.77+ serves a
+    packed surface from bare ``mcp`` and the per-action tools Hermes calls (with their ``delivery_mode``
+    schemas) only under ``--legacy-mcp``; without the manifest's args every foreground rung is refused.
+    Falls back to ``["mcp"]`` for a driver without the verb or on any probe failure."""
+    try:  # a failed discovery hop must not stop the driver from starting
+        proc = streams.run_in(env, ["cua-driver", "manifest"], child_env=published, user=user, timeout=6.0)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        logger.debug("sandbox cua-driver manifest probe failed: %s", e)
+        return list(_CUA_DRIVER_ARGS)
+    out = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 and proc.stdout else ""
+    args = _valid_mcp_args((_json_object(out) or {}).get("mcp_invocation")) if out else None
+    return list(_CUA_DRIVER_ARGS) if not args else args
+
+
+def cua_invocation(env: Any, published: dict[str, str], argv: list[str], *, interactive: bool,
+                   resolve_mcp: bool = False) -> tuple[str, list[str]]:
     """``(command, args)`` running ``argv`` (a ``cua-driver`` command line) on the sandbox display: the backend's
     exec prefix with ``published`` exported first. ``interactive`` holds stdin open for the stdio server
-    (``mcp``); a one-shot (``call``) does not need it."""
-    command = streams.remote_command(env, argv, child_env=published, user=_user_for(env), interactive=interactive)
+    (``mcp``); a one-shot (``call``) does not need it. With ``resolve_mcp`` (the session's real launch, not a
+    placement check), a ``cua-driver mcp …`` command line is rewritten to the sandbox driver's declared
+    ``mcp_invocation`` args, keeping the caller's extra flags (``--no-overlay``)."""
+    user = _user_for(env)
+    if resolve_mcp and list(argv[:2]) == ["cua-driver", "mcp"]:
+        declared = _sandbox_mcp_args(env, published, user)
+        argv = ["cua-driver", *declared, *(a for a in argv[2:] if a not in declared)]
+    command = streams.remote_command(env, argv, child_env=published, user=user, interactive=interactive)
     if command is None:
         raise RuntimeError(f"{type(env).__name__} cannot host cua-driver")
     return command[0], command[1:]

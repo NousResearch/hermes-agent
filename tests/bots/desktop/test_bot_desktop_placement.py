@@ -79,6 +79,113 @@ def test_sandbox_rfb_and_cua_ride_the_exec_prefix(monkeypatch):
     assert "cua-driver mcp" in args[-1] and "export DISPLAY=:20" in args[-1]
 
 
+def _sandbox_mcp_script(monkeypatch, run_in) -> str:
+    """The remote script ``cua_invocation`` builds when the session launches ``cua-driver mcp --no-overlay``
+    and the sandbox's ``cua-driver manifest`` probe is answered by *run_in*."""
+    from bots.desktop import sandbox_host
+    monkeypatch.setattr(streams, "exec_prefix", lambda e, *, user=None, interactive=True:
+                        ["docker", "exec", "-i", e._container_id])
+    monkeypatch.setattr(sandbox_host, "_user_for", lambda e: "pn")
+    asked: list[tuple] = []
+
+    def _run_in(env, argv, **kw):
+        asked.append((list(argv), kw.get("child_env"), kw.get("user"), kw.get("timeout")))
+        return run_in(argv)
+
+    monkeypatch.setattr(streams, "run_in", _run_in)
+    _command, args = sandbox_host.cua_invocation(_FakeDocker(), {"DISPLAY": ":20"},
+                                                 ["cua-driver", "mcp", "--no-overlay"], interactive=True,
+                                                 resolve_mcp=True)
+    # Asked of the sandbox's driver once, as the server's user with the environment it gets, bounded like the
+    # host probe (6 s).
+    assert asked == [(["cua-driver", "manifest"], {"DISPLAY": ":20"}, "pn", 6.0)]
+    return args[-1]
+
+
+def _answer(stdout: bytes, returncode: int = 0):
+    return lambda argv: subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=b"")
+
+
+_LEGACY_MANIFEST = json.dumps({"mcp_invocation": {"command": "/usr/local/bin/cua-driver",
+                                                  "args": ["mcp", "--legacy-mcp"]}}).encode()
+
+
+def test_sandbox_cua_mcp_follows_the_sandbox_drivers_manifest(monkeypatch):
+    """cua-driver 0.77+ serves a packed apps/computer surface from bare ``mcp`` and the legacy per-action tools
+    (whose schemas carry ``delivery_mode``) only with ``--legacy-mcp``, which its manifest names. The sandbox
+    must launch what the sandbox's own driver declares, as the local path does, or every foreground rung is
+    refused as ``foreground_unsupported``."""
+    script = _sandbox_mcp_script(monkeypatch, _answer(_LEGACY_MANIFEST))
+    assert "cua-driver mcp --legacy-mcp --no-overlay" in script
+
+
+def test_sandbox_cua_mcp_does_not_repeat_a_flag_the_manifest_already_declares(monkeypatch):
+    manifest = json.dumps({"mcp_invocation": {"args": ["mcp", "--legacy-mcp", "--no-overlay"]}}).encode()
+    script = _sandbox_mcp_script(monkeypatch, _answer(manifest))
+    assert "cua-driver mcp --legacy-mcp --no-overlay" in script and script.count("--no-overlay") == 1
+
+
+def _probe_times_out(argv):
+    raise subprocess.TimeoutExpired(argv, 6.0)
+
+
+@pytest.mark.parametrize("run_in", [
+    _answer(b"usage: cua-driver ...", returncode=64),  # an older driver without the ``manifest`` verb
+    _answer(_LEGACY_MANIFEST, returncode=1),  # a failed run's stdout is not trusted, however well-formed
+    _answer(b"not json"),
+    _answer(json.dumps({"mcp_invocation": {"args": "mcp --legacy-mcp"}}).encode()),  # args not a list
+    _answer(json.dumps({"mcp_invocation": {"args": []}}).encode()),
+    _probe_times_out,
+], ids=["no-manifest-verb", "nonzero-exit-with-json", "not-json", "args-not-a-list", "empty-args", "probe-timeout"])
+def test_sandbox_cua_mcp_falls_back_to_bare_mcp_without_a_usable_manifest(monkeypatch, run_in):
+    """A driver whose manifest is missing or unusable keeps the previous launch; a failed discovery hop never
+    stops the driver from starting."""
+    script = _sandbox_mcp_script(monkeypatch, run_in)
+    assert "cua-driver mcp --no-overlay" in script and "--legacy-mcp" not in script
+
+
+def test_sandbox_cua_one_shot_call_skips_the_manifest_probe(monkeypatch):
+    """Only the ``mcp`` server launch is rewritten; a one-shot ``call`` runs as given without a probe."""
+    from bots.desktop import sandbox_host
+    monkeypatch.setattr(streams, "exec_prefix", lambda e, *, user=None, interactive=True:
+                        ["docker", "exec", e._container_id])
+    monkeypatch.setattr(sandbox_host, "_user_for", lambda e: None)
+    monkeypatch.setattr(streams, "run_in", lambda *a, **k: pytest.fail("probed the manifest for a one-shot"))
+    _command, args = sandbox_host.cua_invocation(_FakeDocker(), {"DISPLAY": ":20"},
+                                                 ["cua-driver", "call", "screenshot"], interactive=False,
+                                                 resolve_mcp=True)
+    assert "cua-driver call screenshot" in args[-1]
+
+
+def test_placement_checks_never_probe_the_sandbox_driver_only_the_launch_does(monkeypatch):
+    """``sandbox_mcp_invocation()`` doubles as the "is the driver in the sandbox?" check on capture and input
+    paths. Those checks must never run the manifest probe; only the session's real launch asks the sandbox
+    driver's manifest."""
+    from bots.desktop import sandbox_host
+    from tools.computer_use import cua_backend as cb
+    monkeypatch.setattr(runtime, "tool_placement", lambda: placement.TERMINAL)
+    monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":20"})
+    monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: _FakeDocker())
+    monkeypatch.setattr(runtime, "touch_activity", lambda: None)
+    monkeypatch.setattr(sandbox_host, "_user_for", lambda e: None)
+    monkeypatch.setattr(streams, "exec_prefix", lambda e, *, user=None, interactive=True:
+                        ["docker", "exec", "-i", e._container_id])
+    probes: list[list[str]] = []
+    manifest = json.dumps({"mcp_invocation": {"args": ["mcp", "--legacy-mcp"]}}).encode()
+
+    def _run_in(env, argv, **kw):
+        probes.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=manifest, stderr=b"")
+
+    monkeypatch.setattr(streams, "run_in", _run_in)
+    for _ in range(3):
+        assert cb.sandbox_mcp_invocation() is not None
+    assert probes == []
+    (_command, args), _client_env = cb.sandbox_mcp_invocation(launch=True)
+    assert probes == [["cua-driver", "manifest"]]
+    assert "cua-driver mcp --legacy-mcp --no-overlay" in args[-1]
+
+
 def test_sandbox_status_offers_the_image_switch_instead_of_a_config_hint(monkeypatch):
     """A docker sandbox kept on the previous default image (no desktop stack) is the common
     upgraded-install case: the blocker becomes the switch offer and ``image_switch`` carries what

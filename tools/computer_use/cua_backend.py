@@ -177,13 +177,15 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
         env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "1"
     return env
 
-def sandbox_invocation(argv: list[str], *, interactive: bool) -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
+def sandbox_invocation(argv: list[str], *, interactive: bool,
+                       resolve_mcp: bool = False) -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
     """``((command, args), client_env)`` running ``argv`` (a ``cua-driver`` command line) INSIDE the terminal
     backend when the Bot Desktop is placed there (the driver in the sandbox image drives the sandbox's own
     screen); None on a gateway-hosted desktop, where the local driver is used. Placement is the authority,
     whatever the cua-driver permission mode: a ``terminal`` placement gets its screen started here and a
     ``refused`` one raises — the host driver is never the fallback for a sandbox whose screen is down.
-    ``interactive`` keeps stdin open for the stdio server (``mcp``) and is False for a one-shot (``call``)."""
+    ``interactive`` keeps stdin open for the stdio server (``mcp``) and is False for a one-shot (``call``).
+    ``resolve_mcp`` asks the sandbox driver's manifest for its ``mcp`` args (see ``sandbox_host.cua_invocation``)."""
     from bots.desktop import placement, runtime as _bd_runtime  # health: allow PLC0415 -- like tool.py's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
     if _bd_runtime.tool_placement() == placement.GATEWAY:
         return None
@@ -195,14 +197,16 @@ def sandbox_invocation(argv: list[str], *, interactive: bool) -> Optional[tuple[
     if env is None:
         raise RuntimeError("the terminal backend's sandbox is not running, so there is nowhere to run cua-driver")
     command, args = sandbox_host.cua_invocation(env, {**published, _CUA_TELEMETRY_ENV_VAR: "0"}, argv,
-                                                interactive=interactive)
+                                                interactive=interactive, resolve_mcp=resolve_mcp)
     _bd_runtime.touch_activity()
     return (command, args), sandbox_host.cua_client_env(env)
 
 
-def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
-    """``sandbox_invocation`` for ``cua-driver mcp`` (the standard-mode MCP server)."""
-    return sandbox_invocation(["cua-driver", "mcp", "--no-overlay"], interactive=True)
+def sandbox_mcp_invocation(*, launch: bool = False) -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
+    """``sandbox_invocation`` for ``cua-driver mcp`` (the standard-mode MCP server). Without ``launch`` this is
+    the "is the driver in the sandbox?" check the capture and input paths make, so it never asks the sandbox
+    driver for its manifest; the session's real launch passes ``launch=True`` to use the args that driver declares."""
+    return sandbox_invocation(["cua-driver", "mcp", "--no-overlay"], interactive=True, resolve_mcp=launch)
 
 
 def refuse_manifest_in_sandbox(daemon: Optional[_EmbeddedCuaDaemon]) -> None:

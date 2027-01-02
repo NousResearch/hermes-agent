@@ -15,6 +15,7 @@ from functools import partial
 from typing import Any, Callable, Iterable, NamedTuple
 
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
+from agent.anthropic_thinking_policy import thinking_signature
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
 from session_rules.recovery import tool_may_have_side_effect
@@ -1007,10 +1008,7 @@ def native_anthropic_row_costs(messages: list[Any]) -> list[tuple[Any, int]]:
             for block in carrier
             if block.get("type") == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"]
         )
-        signed = any(
-            block.get("type") == "redacted_thinking" or (block.get("type") == "thinking" and block.get("signature"))
-            for block in carrier
-        )
+        signed = any(map(thinking_signature, carrier))
         if row_fate == "drop":
             thinking = 0
         elif signed and row_fate == "keep":

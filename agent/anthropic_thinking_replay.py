@@ -26,6 +26,7 @@ import hashlib
 import logging
 from typing import Any
 
+from agent.anthropic_thinking_policy import thinking_signature
 from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
@@ -38,11 +39,10 @@ def _fingerprint(block: Any) -> str | None:
     if not isinstance(block, dict) or block.get("type") not in _THINKING_TYPES:
         return None
     kind = block["type"]
-    value = block.get("signature" if kind == "thinking" else "data")
-    if value in (None, "", b""):
+    value = thinking_signature(block)
+    if value is None:
         return None
-    payload = value if isinstance(value, str) else repr(value)
-    return hashlib.sha256(f"{kind}\0{payload}".encode("utf-8", "replace")).hexdigest()
+    return hashlib.sha256(f"{kind}\0{value}".encode("utf-8", "replace")).hexdigest()
 
 
 def tracks_rejected_thinking(agent: Any) -> bool:

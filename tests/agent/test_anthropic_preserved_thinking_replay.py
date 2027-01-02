@@ -181,6 +181,32 @@ def _assistant_text_blocks(wire):
     ]
 
 
+@pytest.mark.parametrize("ordered", [True, False])
+def test_blank_signatures_are_unsigned_on_tool_replay(ordered):
+    """#163719: both the live tool loop and resumed history must work on the first request."""
+    from agent.anthropic_thinking_replay import thinking_retired_by_compaction
+    from agent.message_metadata import stamp_reasoning_tokens
+    from agent.message_sanitization import native_anthropic_accounting_projection
+
+    history = _carrier(thinking="brief")
+    row = history[1]
+    for blocks in (row["anthropic_content_blocks"], row["reasoning_details"]):
+        blocks[0]["signature"] = "   "
+        blocks[-1]["data"] = "\t\n"
+    if not ordered:
+        row.pop("anthropic_content_blocks")
+    stamp_reasoning_tokens(row, 8000)
+    before = copy.deepcopy(history)
+
+    _, wire = convert_messages_to_anthropic(history, model="claude-sonnet-4-6")
+    assert not _thinking_blocks(wire)
+    assert [b["text"] for b in _assistant_text_blocks(wire)] == ["brief", "answer"]
+    assert wire[1]["content"][-1]["id"] == wire[2]["content"][0]["tool_use_id"] == "tool_1"
+    assert native_anthropic_accounting_projection(history)[1] == (estimate_tokens_rough("brief"),)
+    assert not thinking_retired_by_compaction(history)
+    assert history == before
+
+
 def _reject_signatures(agent, history):
     """Drive production signature-rejection recovery; the canonical history is never mutated."""
     from agent.error_classifier import FailoverReason

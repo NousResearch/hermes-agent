@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_endpoints import _is_nous_portal_endpoint
-from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking, thinking_signature
 from session_rules.replay_blocks import without_closed_summary_reasoning
 
 _SIGNED_ROUTES = ("native", "minimax")  # routes that verify thinking signatures (anthropic_thinking_route)
@@ -322,7 +322,7 @@ def _replay_thinking(b: dict[str, Any]) -> dict[str, Any]:
 
 
 def _replay_redacted_thinking(b: dict[str, Any]) -> Optional[dict[str, Any]]:
-    return {"type": "redacted_thinking", "data": b["data"]} if b.get("data") else None
+    return {"type": "redacted_thinking", "data": b["data"]} if thinking_signature(b) else None
 
 
 def _replay_tool_use(b: dict[str, Any]) -> dict[str, Any]:
@@ -589,8 +589,7 @@ def _keep_valid_thinking(content: list[Any], signature_dead: bool) -> list[Any]:
             new_content.append(b)
             continue
         is_redacted = b.get("type") == "redacted_thinking"
-        signed = b.get("data") if is_redacted else b.get("signature")  # redacted 'data' IS the signature
-        if signed and not signature_dead:
+        if not signature_dead and thinking_signature(b):
             new_content.append(b)
         elif (signature_dead or not is_redacted) and b.get("thinking"):
             new_content.append(_text_block(b["thinking"]))  # demote to plain text; dataless redacted dropped

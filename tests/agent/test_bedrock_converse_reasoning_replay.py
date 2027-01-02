@@ -63,6 +63,23 @@ def _reasoning(blocks):
     return [b["reasoningContent"]["reasoningText"] for b in blocks if "reasoningContent" in b]
 
 
+@pytest.mark.parametrize("carrier", ["bedrock", "anthropic", "resumed"])
+def test_converse_never_replays_a_blank_signature(carrier):
+    history = _anthropic_bedrock_turn("Q", "   ", "t1")
+    if carrier == "resumed":
+        history[1].pop("anthropic_content_blocks")
+    elif carrier == "bedrock":
+        history = _converse_turn("Q", "step", "t1")
+        history[1]["reasoning_details"] = [{"type": "bedrock.native_assistant", "model": CLAUDE}]
+        history[1]["bedrock_content_blocks"][0]["reasoningContent"]["signature"] = "\t"
+
+    kwargs = BedrockTransport().build_kwargs(model=CLAUDE, messages=history)
+    blocks = kwargs["messages"][1]["content"]
+    assert not _reasoning(blocks)  # Signed models also reject a reasoningText with the signature removed.
+    assert [b["toolUse"]["toolUseId"] for b in blocks if "toolUse" in b] == ["t1"]
+    assert kwargs["messages"][2]["content"][0]["toolResult"]["toolUseId"] == "t1"
+
+
 @pytest.mark.parametrize(
     "model, prior, loop",
     [

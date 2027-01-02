@@ -1307,7 +1307,8 @@ class ClientLifecycleMixin:
 
     def _apply_user_default_headers(self) -> None:
         """Merge config ``model.default_headers`` onto the OpenAI client (user wins; WAFs rejecting SDK headers).
-        Delegates to ``agent.auxiliary_client`` so main and aux clients cannot drift. No-op for Anthropic/Bedrock."""
+        Delegates to ``agent.auxiliary_client`` so main and aux clients cannot drift. Anthropic applies
+        ``model.default_headers`` centrally in ``agent.anthropic_adapter._new_sdk_client``; no-op here for Anthropic/Bedrock."""
         if self.api_mode in ("anthropic_messages", "bedrock_converse"):
             return
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers

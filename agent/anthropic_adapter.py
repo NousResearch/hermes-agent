@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from copy import copy as _shallow_copy
 from typing import Any, Dict, List, Optional
@@ -546,29 +547,54 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     / OAuth / Entra / third-party endpoints (#26970, #105774). An ``Omit()`` default header is the
     SDK-sanctioned way to drop the other header, and unlike an attribute clear it survives
     ``with_options()``, which re-runs the constructor and re-reads the environment."""
-    merged = dict(headers)
+    merged: dict[str, Any] = dict(headers)
+    # Global ``model.default_headers`` (alias ``model.extra_headers``) sit above provider/beta
+    # defaults and below both single-credential ``Omit()`` sentinels and per-provider overrides,
+    # covering every Anthropic builder path (init, /model switch, rebuild, auxiliary, OAuth). (#9589)
+    route_url = route or kwargs.get("base_url")
+    merged = _apply_header_layer(merged, _user_default_headers(route_url))
     if "api_key" in kwargs and "auth_token" not in kwargs:
+        merged = {k: v for k, v in merged.items() if k.lower() != "authorization"}
         merged["Authorization"] = sdk.Omit()
     elif "auth_token" in kwargs and "api_key" not in kwargs:
+        merged = {k: v for k, v in merged.items() if k.lower() != "x-api-key"}
         merged["X-Api-Key"] = sdk.Omit()
     # Per-provider ``custom_providers[].extra_headers`` last: the most specific config level wins
     # over the SDK User-Agent and the attribution/beta sets above, on every builder path (init,
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
-    extra = merge_headers_ci(_custom_provider_extra_headers(
-        route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
-    for name in [n for n in extra if n.lower() == "anthropic-beta" and n != "anthropic-beta"]:
-        # Another spelling has always added to the built-in betas; only ``anthropic-beta`` itself replaces them.
-        # It keeps its spelling, so fast mode's own per-request list goes out beside it instead of over it.
-        betas = f"{merged.get('anthropic-beta', '')},{extra[name]}".split(",")
-        extra[name] = ",".join(dict.fromkeys(beta.strip() for beta in betas if beta.strip()))
-    replaced = {name.lower() for name in extra}  # case-insensitive; ``Omit()`` values above must survive as objects
-    merged = {**{k: v for k, v in merged.items() if k.lower() not in replaced}, **extra}
+    merged = _apply_header_layer(merged, _custom_provider_extra_headers(
+        route_url, *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
     if merged:
         kwargs["default_headers"] = merged
     client = install_llm_response_hook(sdk.Anthropic(**kwargs))
     if "http_client" in kwargs:  # the caller's transport (Entra bearer) keeps its own redirect policy
         return client
     return _refuse_cross_origin_redirects(client)
+
+
+def _apply_header_layer(merged: dict[str, Any], raw_headers: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Merge *raw_headers* over *merged* case-insensitively, keeping untouched key spellings."""
+    extra = merge_headers_ci(raw_headers)
+    if not extra:
+        return merged
+    for name in [n for n in extra if n.lower() == "anthropic-beta" and n != "anthropic-beta"]:
+        # Another spelling has always added to the built-in betas; only ``anthropic-beta`` itself replaces them.
+        # It keeps its spelling, so fast mode's own per-request list goes out beside it instead of over it.
+        betas = f"{merged.get('anthropic-beta', '')},{extra[name]}".split(",")
+        extra[name] = ",".join(dict.fromkeys(beta.strip() for beta in betas if beta.strip()))
+    replaced = {name.lower() for name in extra}  # case-insensitive; ``Omit()`` values must survive as objects
+    return {**{k: v for k, v in merged.items() if k.lower() not in replaced}, **extra}
+
+
+def _user_default_headers(base_url: Any) -> dict[str, str]:
+    """Global ``model.default_headers`` (alias ``model.extra_headers``), honoring typed-endpoint
+    suppression via ``agent.auxiliary_client._apply_user_default_headers``. SECURITY: never log."""
+    try:
+        from agent.auxiliary_client import _apply_user_default_headers as _resolve_user_headers
+        return _resolve_user_headers(None, base_url) or {}
+    except Exception:
+        logger.debug("model.default_headers skipped for Anthropic client", exc_info=True)
+        return {}
 
 
 def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None, api_key=None) -> dict[str, str]:

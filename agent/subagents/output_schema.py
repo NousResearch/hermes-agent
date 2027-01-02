@@ -126,8 +126,11 @@ def first_json_object(source: str) -> Optional[dict[str, Any]]:
 
 
 def extract_json_candidate(text: str, openers: str = "{[") -> str:
-    """Strip markdown fences and prose around the ``{...}``/``[...]`` answer. ``openers`` is the kind the
-    schema asks for; a value of the other kind is returned only when there is no such answer."""
+    """Keep complete JSON values, or strip fences and prose around a container.
+
+    For prose, ``openers`` is the kind the schema asks for. A value of the other kind is returned
+    only when there is no such answer.
+    """
     raw = (text or "").strip()
     if raw.startswith("```"):
         raw = raw.split("\n", 1)[-1]
@@ -136,6 +139,12 @@ def extract_json_candidate(text: str, openers: str = "{[") -> str:
         raw = raw.strip()
         if raw.lower().startswith("json\n"):
             raw = raw.split("\n", 1)[1]
+    # Brackets inside a complete JSON string belong to its value, not a nested answer.
+    try:
+        json.loads(raw)
+        return raw
+    except ValueError:
+        pass
     # Try each bracket kind's outermost span, earliest opener first, and keep the first that parses:
     # checking "{" before "[" unconditionally sliced a fenced array down to its first..last object and
     # rejected every valid array answer.

@@ -77,6 +77,12 @@ class TestValidateOutput:
         assert ok is False
         assert errors
 
+    @pytest.mark.parametrize("text, schema_type", [('"[]"', "array"), ('"{}"', "object")])
+    def test_json_string_does_not_validate_as_its_embedded_container(self, text, schema_type):
+        ok, errors = validate_output(text, {"type": schema_type})
+        assert ok is False
+        assert errors
+
     def test_fenced_json_with_trailing_prose_is_accepted(self):
         """A fenced answer followed by prose that itself contains a brace: the old extractor cut to
         the LAST closer in the text, so the span ran past the payload into the prose and the answer
@@ -221,6 +227,16 @@ class TestRunSingleChildSchemaValidation:
         assert entry["status"] == "completed"
         assert entry["schema_valid"] is True
         assert "schema_errors" not in entry
+        assert len(child.calls) == 1
+
+    @pytest.mark.parametrize("text", ['"a[0]"', '"{}"', '```json\n"a[0]"\n```'])
+    def test_string_output_preserves_brackets_without_retry(self, text):
+        child = _StubChild([text])
+        child._delegate_output_schema = {"type": "string"}
+        entry = _run(child)
+        assert entry["status"] == "completed"
+        assert entry["summary"] == text
+        assert entry["schema_valid"] is True
         assert len(child.calls) == 1
 
     def test_invalid_then_retry_then_valid(self):

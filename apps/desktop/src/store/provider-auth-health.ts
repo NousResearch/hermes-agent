@@ -183,7 +183,8 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
         })
       })
     }
-  } else if (entry.status === 'healthy' || entry.status === 'absent') {
+  } else {
+    // A dismissed failure can also supersede a different warning on this card.
     withdrawToast(id)
   }
 }
@@ -292,16 +293,24 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
     $providerAuthHealth.set(next)
 
     for (const [key, oldEntry] of Object.entries(prev.entries)) {
-      if (!next.entries[key] || next.entries[key].status === 'healthy') {
+      if (oldEntry.status === 'stale' && next.entries[key]?.status !== 'stale') {
         withdrawToast(toastId(oldEntry.provider, oldEntry.profile, oldEntry.connectionId))
       }
     }
 
     for (const [entryKey, entry] of Object.entries(next.entries)) {
+      // The reducer retains entries outside this snapshot. Replaying one would reopen
+      // another profile's warning after Sign in closed it.
+      if (entry === prev.entries[entryKey]) {
+        continue
+      }
+
       const key = providerAuthBannerKey(entry)
 
       if (key && !next.dismissedKeys.has(key)) {
         showStaleNotification(entry, refreshingKeys.has(entryKey))
+      } else if (key) {
+        withdrawToast(toastId(entry.provider, entry.profile, entry.connectionId))
       }
     }
   } catch {

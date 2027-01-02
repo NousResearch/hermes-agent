@@ -58,6 +58,20 @@ describe('provider-auth-health reducer', () => {
     expect(s3.state.dismissedKeys.size).toBe(0)
   })
 
+  it('preserves untouched entries by reference but replaces an accepted report even at the same timestamp', () => {
+    const work = { ...STALE_CODEX, profile: 'work' }
+    const key = providerAuthEntryKey(work.provider, work.profile, 'gw-a')
+    const first = hydrateProviderAuthState(EMPTY_PROVIDER_AUTH_HEALTH_STATE, [work], work.profile, 'gw-a')
+
+    const healthy = { ...STALE_CODEX, detail: null, reason: null, status: 'healthy' }
+    const other = hydrateProviderAuthState(first, [healthy], null, 'gw-a')
+    expect(other.entries[key]).toBe(first.entries[key])
+
+    const repeated = hydrateProviderAuthState(other, [work], work.profile, 'gw-a')
+    expect(repeated.entries[key]).toEqual(first.entries[key])
+    expect(repeated.entries[key]).not.toBe(first.entries[key])
+  })
+
   it('satisfies freshness, absent-tombstone, wire-connectionId, and connection-reset invariants over randomized streams', () => {
     // Deterministic PRNG (LCG high bits — avoids low-bit parity alternation) for 200-step verification.
     let seed = 0x51a7_c0de

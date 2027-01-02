@@ -44,7 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime
+from datetime import date
 
 from openpyxl import load_workbook
 from openpyxl.comments import Comment
@@ -52,6 +52,8 @@ from openpyxl.styles import Protection
 from openpyxl.utils import get_column_letter, range_boundaries
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.table import Table, TableStyleInfo
+
+from xlsx_common import excel_datetime
 
 
 def infer(text):
@@ -65,7 +67,7 @@ def infer(text):
             return caster(text)
         except ValueError:
             pass
-    for parser in (date.fromisoformat, datetime.fromisoformat):
+    for parser in (date.fromisoformat, excel_datetime):
         try:
             return parser(text)
         except ValueError:

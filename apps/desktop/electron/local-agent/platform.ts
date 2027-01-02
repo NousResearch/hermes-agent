@@ -17,6 +17,7 @@ import {
 import { provisionCliLinks, removeBundleCliLinks } from '../cli-provision'
 import type { PayloadInfo } from '../payload-backend'
 import { runChannelPowerShell } from '../updater/channel-native'
+import { asciiJson } from '../updater/msix-stage'
 import { packagedPayloads } from '../windows-package-alias'
 
 import { discardBuild, linkedInPlace, linkedPayloads, readPayload } from './store'
@@ -202,7 +203,7 @@ function win32(options: AgentPlatformOptions): AgentPlatform {
   const { root, hermesHome, log } = options
   const current = path.join(root, CURRENT)
   const folder = path.join(current, 'bin')
-  const setUserPath = (add: boolean) => runChannelPowerShell(USER_PATH_PS, JSON.stringify({ add, folder }))
+  const setUserPath = (add: boolean) => runChannelPowerShell(USER_PATH_PS, asciiJson({ add, folder }))
 
   return installedApp(options, {
     linkCli: async payload => {

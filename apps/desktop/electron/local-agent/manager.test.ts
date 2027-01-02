@@ -360,6 +360,17 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect((await launch(NEW).agent.act('state')).version).toBe(releaseTagVersion(NEW))
   })
 
+  test('an app that lands on an older release than was staged still gets its own agent', async () => {
+    const LATER = 'canary.20270103T000000Z-v1.0.0'
+    ;[OLD, NEW, LATER].forEach(tag => publish(tag))
+    const run = launch()
+    await run.install()
+    await run.agent.prepareUpdate(releaseTagVersion(LATER)!, () => undefined)
+
+    await launch(NEW).agent.catchUp()
+    expect((await launch(NEW).agent.act('state')).version).toBe(releaseTagVersion(NEW))
+  })
+
   test('damaged files are reported and repaired', async () => {
     publish(OLD)
     const run = launch()

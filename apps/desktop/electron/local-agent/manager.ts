@@ -717,7 +717,11 @@ export class LocalAgent {
     const { root } = this.host
     const builds = listBuilds(root)
 
-    if (!this.owned || builds.some(build => !isNewerRelease(version, build.version))) {
+    // A staged build newer than the app is never taken, so it does not stand in for the app's own.
+    const serves = (build: (typeof builds)[number]) =>
+      build.staged ? build.version === version : !isNewerRelease(version, build.version)
+
+    if (!this.owned || builds.some(serves)) {
       return
     }
 

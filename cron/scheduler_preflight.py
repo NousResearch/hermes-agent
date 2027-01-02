@@ -14,6 +14,7 @@ import errno
 import json
 import logging
 import os
+import re
 import threading
 from typing import Optional
 
@@ -627,6 +628,67 @@ def _preflight_check_skills(job: dict) -> Optional[str]:
                 f"{detail}. Provide the missing prerequisites or detach the "
                 "skill from this job."
             )
+    return None
+
+
+_REQUIRED_TOOL = re.compile(
+    r"(?:(?:you\s+)?must\s+(?P<verb>use|call|invoke)\s+(?P<label>(?:the\s+)?tool\s+)?"
+    r"`(?P<name>[A-Za-z_][A-Za-z0-9_]*)`|必ず\s*`(?P<ja>[A-Za-z_][A-Za-z0-9_]*)`\s*ツール)",
+    re.IGNORECASE)
+_OPTIONAL_TOOL = re.compile(
+    r"\b(?:if|unless|when|where|or|otherwise|alternatively|optional(?:ly)?|instead|except|fallback|"
+    r"preferably|possibly|maybe|fall\s+back)\b|場合|なら|または|もしくは|禁止|使わない|使用しない",
+    re.IGNORECASE)
+
+
+def _required_tools(prompt: str) -> set[str]:
+    """Recognize direct instructions only, never infer requirements from nearby code spans."""
+    required = set()
+    for sentence in re.split(r"[.!?。;\n]", prompt):
+        sentence = sentence.strip()
+        if not (_REQUIRED_TOOL.match(sentence) or re.match(r"(?:do not|never|avoid|don't)\b", sentence, re.I)):
+            continue
+        # A separate prohibition must neither add tools nor cancel an adjacent requirement.
+        for clause in re.split(r"(?:,|\b(?:but|and)\b|、)\s*(?=(?:do not|never|avoid|don't|(?:you )?must|必ず))",
+                               sentence, flags=re.IGNORECASE):
+            match = _REQUIRED_TOOL.match(clause.strip())
+            if not match or _OPTIONAL_TOOL.search(clause):
+                continue
+            name = match["name"] or match["ja"]
+            if match["verb"] and match["verb"].lower() == "use" and not match["label"] and not name.startswith("mcp__"):
+                # Bare "use" can introduce a format or command. Explicit tool labels and calls
+                # remain enforceable even if the tool never registered.
+                from tools.schemas import get_all_tool_names
+                if name not in get_all_tool_names():
+                    continue
+            required.add(name)
+    return required
+
+
+def _required_tool_error(prompt: str, cfg: dict, enabled: list[str], disabled: list[str]) -> Optional[str]:
+    """Check the stored prompt against the runtime catalog before tool-search deferral."""
+    required = _required_tools(prompt)
+    if not required:
+        return None
+    from tools.schemas import get_tool_definitions
+    from tools.mcp.manager import mcp_server_reconnecting
+    from tools.mcp.schema import sanitize_mcp_name_component
+    from tools.toolsets import enabled_mcp_server_names, is_parked_mcp_tool_selected
+
+    available = get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
+                                     quiet_mode=True, skip_tool_search_assembly=True)
+    missing = required.difference(tool["function"]["name"] for tool in available)
+    if not missing:
+        return None
+    for server in enabled_mcp_server_names(cfg):
+        prefix = f"mcp__{sanitize_mcp_name_component(server)}__"
+        if mcp_server_reconnecting(server):
+            missing = {name for name in missing if not (
+                name.startswith(prefix) and is_parked_mcp_tool_selected(name, server, enabled, disabled))}
+    if missing:
+        return (f"Required tool(s) unavailable: {', '.join(sorted(missing))}. Check enabled_toolsets "
+                f"({', '.join(enabled)}), disabled_toolsets ({', '.join(disabled)}), "
+                "tool registration and runtime prerequisites.")
     return None
 
 

@@ -166,6 +166,20 @@ validates that the job's configuration can actually produce a successful run:
   another agent owns under a multiplexer), or one parked on a permanent error
   such as revoked credentials, blocks the run.
 
+After MCP discovery, preflight also checks individual tools required by the
+**stored job prompt**. Start a clause with “Must call `mcp__reports__fetch`”
+or “Must use tool `fetch_report`”. Use exact names in backticks, one requirement
+per sentence. These forms work even if registration failed. “Must use `terminal`”
+also works for registered tools and `mcp__` names. “Must invoke” and the
+Japanese form “必ず `x_search` ツール” are supported too.
+
+Only the directly named tool is required. “Must use `read_file` but do not
+call `terminal`” checks only `read_file`. Alternatives such as “Use `terminal`
+if available, otherwise use `read_file`” impose no requirement. Script output
+and `context_from` data are never scanned. The check uses the job's effective
+toolsets and runtime availability, including tools accessible through tool
+search. The same temporary MCP reconnection exception applies.
+
 When validation fails, the job's `last_status` becomes `blocked_config`, ONE
 alert is delivered (it is not repeated every tick), and **no LLM call is
 made** — a misconfigured job never spends tokens. The next healthy run clears

@@ -5,8 +5,15 @@ import path from 'node:path'
 
 import electronUpdater, { type UpdateCheckResult } from 'electron-updater'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
-import type { UpdateInfoAndProvider } from 'electron-updater/out/AppUpdater'
+import type {
+  DownloadExecutorResult,
+  DownloadExecutorTask,
+  DownloadUpdateOptions,
+  UpdateInfoAndProvider
+} from 'electron-updater/out/AppUpdater'
 import type { InstallOptions } from 'electron-updater/out/BaseUpdater'
+import { FileWithEmbeddedBlockMapDifferentialDownloader } from 'electron-updater/out/differentialDownloader/FileWithEmbeddedBlockMapDifferentialDownloader'
+import type { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
 import { load } from 'js-yaml'
 import type { SemVer } from 'semver'
 
@@ -38,6 +45,7 @@ import { sameBaseCanaryFloorVersion } from './canary-version'
 import { channelPublicBase } from './channel-protocol'
 import { failStalledDownloads } from './download-stall'
 import { ExternalStrategy } from './external'
+import { downloadRanges, verifyDownload } from './range-executor'
 
 import type { UpdaterStrategy } from './index'
 
@@ -214,6 +222,8 @@ function isRelaunchChild(value: unknown): value is ChildProcess {
 }
 
 export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater {
+  // AppUpdater initializes this with its own session and proxy handling, but omits it from its .d.ts.
+  declare protected readonly httpExecutor: ElectronHttpExecutor
   private readonly installedVersion: SemVer
   private lastRelaunchChild: ChildProcess | null = null
   private pendingRollback: RelaunchRollback | undefined
@@ -260,6 +270,64 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
     }
 
     return result
+  }
+
+  // Upstream's own delta reads a whole-file answer to the end for every changed block. downloadDelta replaces it,
+  // so upstream is left only the full download.
+  protected override doDownloadUpdate(options: DownloadUpdateOptions): Promise<DownloadExecutorResult> {
+    return super.doDownloadUpdate({ ...options, disableDifferentialDownload: true })
+  }
+
+  protected override executeDownload(task: DownloadExecutorTask): Promise<DownloadExecutorResult> {
+    return super.executeDownload({
+      ...task,
+      task: async (destination, ...args) => {
+        if (!this.disableDifferentialDownload && (await this.downloadDelta(task, destination))) {
+          fs.chmodSync(destination, 0o755)
+        } else {
+          await task.task(destination, ...args)
+          await verifyDownload(destination, task.fileInfo.info.sha512)
+        }
+      }
+    })
+  }
+
+  private async downloadDelta(task: DownloadExecutorTask, destination: string): Promise<boolean> {
+    const { fileInfo, downloadUpdateOptions: options } = task
+    const { cancellationToken } = options
+    const oldFile: string | undefined = process.env.APPIMAGE
+
+    if (!oldFile) {
+      return false
+    }
+
+    try {
+      const output = { file: destination, sha512: fileInfo.info.sha512 }
+
+      await downloadRanges('Linux AppImage', this.httpExecutor, cancellationToken, this._logger, output, ranges =>
+        new FileWithEmbeddedBlockMapDifferentialDownloader(fileInfo.info, ranges, {
+          oldFile,
+          newFile: destination,
+          newUrl: fileInfo.url,
+          logger: this._logger,
+          requestHeaders: options.requestHeaders,
+          cancellationToken,
+          isUseMultipleRangeRequest: options.updateInfoAndProvider.provider.isUseMultipleRangeRequest,
+          onProgress: progress => this.emit('download-progress', progress)
+        }).download()
+      )
+
+      return true
+    } catch (error) {
+      if (cancellationToken.cancelled) {
+        // Rejects with the CancellationError that makes AppUpdater emit 'update-cancelled', not 'error'.
+        return cancellationToken.createPromise<boolean>(() => undefined)
+      }
+
+      this._logger.warn(`Cannot download the Linux delta, falling back to the full AppImage: ${error}`)
+
+      return false
+    }
   }
 
   /**

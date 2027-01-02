@@ -89,6 +89,7 @@ interface ServerStats {
   singleRangeRequests: number
   fullDownloads: number
   appImageBytesServed: number
+  ignoredRanges: number
 }
 
 let dir: string
@@ -99,6 +100,8 @@ let port: number
 let stats: ServerStats
 let servedYaml: string
 let servedImage: SyntheticImage
+/** Answer this ranged request (counted from 1) with the whole file, as some gateways and CDNs do. */
+let ignoresRange: (request: number) => boolean
 
 function createAppAdapter(currentVersion: string, resourcesDir: string, cacheDir: string): AppAdapter {
   return {
@@ -119,8 +122,9 @@ beforeEach(async (): Promise<void> => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appimage-r2-delta-'))
   savedAppImage = process.env.APPIMAGE
   savedResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
-  stats = { multiRangeRequests: 0, singleRangeRequests: 0, fullDownloads: 0, appImageBytesServed: 0 }
+  stats = { multiRangeRequests: 0, singleRangeRequests: 0, fullDownloads: 0, appImageBytesServed: 0, ignoredRanges: 0 }
   servedYaml = ''
+  ignoresRange = () => false
 
   server = http.createServer((req, res) => {
     const reqPath = (req.url ?? '').split('?')[0]
@@ -172,6 +176,15 @@ beforeEach(async (): Promise<void> => {
       return
     }
 
+    if (ignoresRange(stats.singleRangeRequests + stats.ignoredRanges + 1)) {
+      stats.ignoredRanges += 1
+      res.writeHead(200, { 'Accept-Ranges': 'bytes', 'Content-Length': String(servedImage.bytes.length) })
+      // Never finished: a client that reads this answer to the end, instead of closing it, hangs.
+      res.write(servedImage.bytes.subarray(1))
+
+      return
+    }
+
     const start = Number(match[1])
     const end = Number(match[2])
     const slice = servedImage.bytes.subarray(start, end + 1)
@@ -214,6 +227,7 @@ afterEach(async (): Promise<void> => {
   }
 
   vi.unstubAllEnvs()
+  vi.restoreAllMocks()
 
   await new Promise<void>(resolve => {
     server.closeAllConnections()
@@ -369,5 +383,86 @@ describe('Linux AppImage single-range differential downloads against R2-strict e
     expect(stats.fullDownloads).toBe(0)
     expect(stats.singleRangeRequests).toBeGreaterThanOrEqual(3)
     expect(stats.appImageBytesServed).toBeLessThan(newImage.bytes.length / 2)
+  })
+})
+
+describe('Linux AppImage updates when the server ignores Range', () => {
+  /** Update across eight changed blocks; the first ranged request reads the new image's block map. */
+  async function update(): Promise<void> {
+    const oldPath = path.join(dir, 'Hermes-1.0.0.AppImage')
+    servedImage = buildSyntheticAppImage(64, Object.fromEntries([3, 10, 17, 24, 31, 38, 45, 52].map(i => [i, 200])))
+    fs.writeFileSync(oldPath, buildSyntheticAppImage(64, {}).bytes)
+    fs.writeFileSync(path.join(dir, 'app-update.yml'), 'updaterCacheDirName: updater\n')
+    process.env.APPIMAGE = oldPath
+    servedYaml = dump({
+      version: '1.0.1',
+      files: [
+        {
+          url: 'Hermes-1.0.1.AppImage',
+          sha512: servedImage.sha512,
+          size: servedImage.bytes.length,
+          blockMapSize: servedImage.blockMapSize
+        }
+      ]
+    })
+
+    const updater = new RelaunchingAppImageUpdater(vi.fn(), createAppAdapter('1.0.0', dir, dir))
+    Object.assign(updater, { httpExecutor: new NodeLoopbackHttpExecutor() })
+    updater.autoDownload = false
+    updater.logger = null
+    updater.setFeedURL({
+      provider: 'generic',
+      url: `http://127.0.0.1:${port}/`,
+      channel: 'stable',
+      useMultipleRangeRequest: false
+    })
+    await updater.checkForUpdates()
+    const [file] = await updater.downloadUpdate()
+    expect(fs.readFileSync(file)).toEqual(servedImage.bytes)
+    expect(fs.statSync(file).mode & 0o111).toBe(0o111)
+  }
+
+  it('gives up after three whole-file answers and downloads the image once', async () => {
+    ignoresRange = request => request > 1
+    await update()
+    expect(stats).toMatchObject({ ignoredRanges: 3, fullDownloads: 1 })
+  })
+
+  it('keeps the small download when only one range is ignored', async () => {
+    ignoresRange = request => request === 4
+    await update()
+    expect(stats).toMatchObject({ ignoredRanges: 1, fullDownloads: 0 })
+  })
+
+  it('lets the stopped attempt finish writing before the next one opens its file', async () => {
+    ignoresRange = request => request === 4
+    // A slow disk: the first write completes once a later attempt writes too, or after a moment. Bytes still queued
+    // behind it must not reach the later attempt's file, which can get the same descriptor number.
+    const write = fs.write
+    let writes = 0
+    let finishFirst = () => {}
+    vi.spyOn(fs, 'write').mockImplementation(((...args: unknown[]) => {
+      if (++writes > 1) {
+        Reflect.apply(write, fs, args)
+        finishFirst()
+
+        return
+      }
+
+      const done = args.pop() as (...result: unknown[]) => void
+      Reflect.apply(write, fs, [
+        ...args,
+        (...result: unknown[]) => {
+          finishFirst = () => {
+            finishFirst = () => {}
+            done(...result)
+          }
+
+          setTimeout(() => finishFirst(), 250)
+        }
+      ])
+    }) as typeof fs.write)
+    await update()
+    expect(stats).toMatchObject({ ignoredRanges: 1, fullDownloads: 0 })
   })
 })

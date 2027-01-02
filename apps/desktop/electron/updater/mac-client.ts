@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs'
-import type { RequestOptions } from 'node:http'
 import path from 'node:path'
 
 import { autoUpdater as nativeUpdater } from 'electron'
@@ -12,7 +11,7 @@ import type {
   UpdateInfoAndProvider
 } from 'electron-updater/out/AppUpdater'
 import { GenericDifferentialDownloader } from 'electron-updater/out/differentialDownloader/GenericDifferentialDownloader'
-import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
+import type { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
 import { compare, SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
@@ -31,67 +30,7 @@ import { channelPublicBase } from './channel-protocol'
 import { failStalledDownloads } from './download-stall'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
 import { previousMacBlockMap, stageMacBlockMap } from './mac-blockmap'
-
-const MAX_RANGE_ATTEMPTS = 3
-
-// GenericDifferentialDownloader's multipart path doesn't observe cancellation, and Electron
-// never emits the Node 'socket' event that arms its timeout. Guard just the range requests.
-class MacRangeExecutor extends ElectronHttpExecutor {
-  rangeIgnored = false
-
-  constructor(
-    private readonly transport: ElectronHttpExecutor,
-    private readonly token: DownloadUpdateOptions['cancellationToken']
-  ) {
-    super()
-  }
-
-  override createRequest(options: RequestOptions, callback: (response: Electron.IncomingMessage) => void) {
-    return this.transport.createRequest(options, callback)
-  }
-
-  override addErrorAndTimeoutHandlers(request: Electron.ClientRequest, reject: (error: Error) => void): void {
-    this.transport.addErrorAndTimeoutHandlers(request, reject)
-    const stop = (reason: string) => {
-      reject(new Error(reason))
-      request.abort()
-    }
-    const cancel = () => stop('macOS delta cancelled')
-    const idle = setTimeout(() => stop('macOS delta stalled'), 120_000)
-
-    const settle = () => {
-      clearTimeout(idle)
-      this.token.removeListener('cancel', cancel)
-    }
-
-    // Electron emits the request's 'close' before its response arrives, so that can't end the guard.
-    request.once('abort', settle)
-    request.once('error', settle)
-    request.once('response', response => {
-      response.once('end', settle)
-      response.once('error', settle)
-      response.once('aborted', settle)
-      response.once('error', reject)
-      response.once('aborted', () => reject(new Error('macOS range response aborted')))
-      // A proxy can ignore Range and return the entire ZIP. Don't drain that body in parallel
-      // with MacUpdater's verified full download.
-      if (response.statusCode !== 206) {
-        this.rangeIgnored = response.statusCode === 200
-        stop(`Expected a partial macOS ZIP, got HTTP ${response.statusCode}`)
-
-        return
-      }
-
-      response.on('data', () => idle.refresh())
-    })
-
-    if (this.token.cancelled) {
-      queueMicrotask(cancel)
-    } else {
-      this.token.once('cancel', cancel)
-    }
-  }
-}
+import { downloadRanges, verifyDownload } from './range-executor'
 
 export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
   // AppUpdater initializes this with its own session and proxy handling, but omits it from its .d.ts.
@@ -146,8 +85,9 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
 
     return super.executeDownload({
       ...task,
-      task: async (...args) => {
-        await task.task(...args)
+      task: async (destination, ...args) => {
+        await task.task(destination, ...args)
+        await verifyDownload(destination, task.fileInfo.info.sha512)
         const cache = this.downloadedUpdateHelper
 
         // A DMG install has no ZIP, so MacUpdater skips differentialDownloadInstaller entirely.
@@ -192,9 +132,10 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
         options
       )
 
-      // The CDN sometimes answers a range request with the whole ZIP. The next request usually works.
-      for (let attempt = 1; ; attempt++) {
-        const ranges = new MacRangeExecutor(this.httpExecutor, options.cancellationToken)
+      const output = { file: installerPath, sha512: file.info.sha512 }
+      const token = options.cancellationToken
+
+      await downloadRanges('macOS ZIP', this.httpExecutor, token, this._logger, output, async ranges => {
         // Keep the upstream planner, multipart transfer and end-to-end SHA-512 verification.
         const downloader = new GenericDifferentialDownloader(file.info, ranges, {
           oldFile,
@@ -207,18 +148,8 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
           onProgress: progress => this.emit('download-progress', progress)
         })
 
-        try {
-          await downloader.download(previous, next)
-
-          break
-        } catch (error) {
-          if (!ranges.rangeIgnored || attempt === MAX_RANGE_ATTEMPTS || options.cancellationToken.cancelled) {
-            throw error
-          }
-
-          this._logger.warn(`The server ignored a macOS range request, retrying the delta: ${error}`)
-        }
-      }
+        await downloader.download(previous, next)
+      })
 
       return false
     } catch (error) {

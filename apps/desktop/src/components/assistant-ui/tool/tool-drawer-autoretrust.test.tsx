@@ -1,5 +1,5 @@
 import type { ThreadMessage } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
@@ -61,9 +61,9 @@ function singleRowMessage(id = 'assistant-drawer-row', status: 'complete' | 'run
   return runningMessage(id, [toolCall('term-row', 'terminal', { command: 'echo hi' }, { exit_code: 0, stdout: 'hi' })], status)
 }
 
-const Harness = ({ message }: { message: ThreadMessage }) => (
+const Harness = ({ message, sessionKey }: { message: ThreadMessage; sessionKey?: string }) => (
   <ThreadRuntime messages={[userMessage(), message]}>
-    <Thread />
+    <Thread sessionKey={sessionKey} />
   </ThreadRuntime>
 )
 
@@ -76,8 +76,9 @@ function mixedMessage(messageId = 'assistant-file-edit'): ThreadMessage {
   ])
 }
 
-const groupToggle = (container: HTMLElement) =>
-  container.querySelector<HTMLButtonElement>('[data-tool-summary] button[aria-expanded]')
+// A finished turn folds its work into one "Worked for" line; this opens it.
+const workToggle = (container: HTMLElement) =>
+  container.querySelector<HTMLButtonElement>('[data-slot="aui_turn-work-summary"] button[aria-expanded]')
 
 const rowToggle = (container: HTMLElement) =>
   container.querySelector<HTMLButtonElement>('[data-tool-row] button[aria-expanded]')
@@ -107,66 +108,26 @@ afterEach(() => {
 })
 
 describe('auto-retract on the next step', () => {
-  it('starts tool rows and groups closed', async () => {
+  it("lists a live turn's calls as closed one-line rows, with no summary or ticker", async () => {
     const { container } = render(<Harness message={groupMessage()} />)
 
-    await waitFor(() => expect(groupToggle(container)).not.toBeNull())
-    expect(groupToggle(container)?.getAttribute('aria-expanded')).toBe('false')
-    // Live, the collapsed run is the one-line ticker, not the step list.
-    expect(container.querySelector('[data-tool-ticker]')).not.toBeNull()
-    expect(container.querySelector('[data-tool-steps]')).toBeNull()
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
+    for (const toggle of container.querySelectorAll('[data-tool-row] button[aria-expanded]')) {
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    }
+    expect(container.querySelector('[data-tool-summary]')).toBeNull()
+    expect(container.querySelector('[data-tool-ticker]')).toBeNull()
   })
 
-  it('starts a settled group closed with no rows mounted', async () => {
+  it('folds a settled turn behind one closed line with no rows mounted', async () => {
     const { container } = render(<Harness message={groupMessage('assistant-drawer-settled', 'complete')} />)
 
-    await waitFor(() => expect(groupToggle(container)).not.toBeNull())
-    expect(groupToggle(container)?.getAttribute('aria-expanded')).toBe('false')
+    await waitFor(() => expect(workToggle(container)).not.toBeNull())
+    expect(workToggle(container)?.getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
-  })
 
-  it('keeps a group open while another call joins the same run', async () => {
-    const message = groupMessage()
-    const { container, rerender } = render(<Harness message={message} />)
-
-    await waitFor(() => expect(groupToggle(container)).not.toBeNull())
-    fireEvent.click(groupToggle(container)!)
+    fireEvent.click(workToggle(container)!)
     await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
-
-    rerender(
-      <Harness
-        message={runningMessage(message.id, [
-          ...(message.content as unknown[]),
-          toolCall('term-2', 'terminal', { command: 'pwd' })
-        ])}
-      />
-    )
-
-    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3))
-    expect(groupToggle(container)?.getAttribute('aria-expanded')).toBe('true')
-  })
-
-  it('lands a single-call drawer instantly when a live run grows into the ticker', async () => {
-    const message = singleRowMessage('assistant-grow-row')
-    const { container, rerender } = render(<Harness message={message} />)
-
-    await waitFor(() =>
-      expect(container.querySelector('[data-tool-group] [data-slot="tool-drawer-body"]')).not.toBeNull()
-    )
-
-    rerender(
-      <Harness
-        message={runningMessage(message.id, [
-          ...(message.content as unknown[]),
-          toolCall('term-grow-2', 'terminal', { command: 'pwd' })
-        ])}
-      />
-    )
-
-    await waitFor(() => expect(container.querySelector('[data-tool-ticker]')).not.toBeNull())
-    // The 1 → 2 hand-off is instant: the old list must not animate shut for
-    // 460ms underneath the incoming ticker.
-    expect(container.querySelector('[data-tool-group] [data-slot="tool-drawer-body"]')).toBeNull()
   })
 
   it('keeps a file-edit diff open when the agent moves on to its next step', async () => {
@@ -204,34 +165,13 @@ describe('auto-retract on the next step', () => {
     expect($toolDisclosureStates.get()['tool-diff:assistant-file-edit:tool:edit-1']).toBe(true)
   })
 
-  it('retracts an open group when a reasoning block starts', async () => {
-    const message = groupMessage()
+  it('retracts an open row when the reply starts streaming', async () => {
+    const message = singleRowMessage()
     const { container, rerender } = render(<Harness message={message} />)
 
-    await waitFor(() => expect(groupToggle(container)).not.toBeNull())
-    fireEvent.click(groupToggle(container)!)
-    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
-
-    rerender(
-      <Harness
-        message={runningMessage(message.id, [
-          ...(message.content as unknown[]),
-          { type: 'reasoning', text: 'I have what I need.' }
-        ])}
-      />
-    )
-
-    await waitFor(() => expect(groupToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
-    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0), { timeout: 2000 })
-  })
-
-  it('retracts an open group when the reply starts streaming', async () => {
-    const message = groupMessage()
-    const { container, rerender } = render(<Harness message={message} />)
-
-    await waitFor(() => expect(groupToggle(container)).not.toBeNull())
-    fireEvent.click(groupToggle(container)!)
-    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
+    await waitFor(() => expect(rowToggle(container)).not.toBeNull())
+    fireEvent.click(rowToggle(container)!)
+    await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('true'))
 
     rerender(
       <Harness
@@ -242,7 +182,7 @@ describe('auto-retract on the next step', () => {
       />
     )
 
-    await waitFor(() => expect(groupToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
+    await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
   })
 
   it('retracts a row the user opened when the turn settles', async () => {
@@ -255,6 +195,9 @@ describe('auto-retract on the next step', () => {
 
     rerender(<Harness message={singleRowMessage('assistant-drawer-row', 'complete')} />)
 
+    // The settled turn folds; opened again, the row it holds is closed.
+    await waitFor(() => expect(workToggle(container)).not.toBeNull())
+    fireEvent.click(workToggle(container)!)
     await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
     await waitFor(() => expect(rowDrawer(container)).toBeNull(), { timeout: 2000 })
   })
@@ -325,8 +268,54 @@ describe('history restores collapsed', () => {
 
     const { container } = render(<Harness message={message} />)
 
+    await waitFor(() => expect(workToggle(container)).not.toBeNull())
+    fireEvent.click(workToggle(container)!)
     await waitFor(() => expect(rowToggle(container)).not.toBeNull())
     expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false')
     expect($toolDisclosureStates.get()[id]).toBe(false)
+  })
+})
+
+describe('image viewer opened from a drawer', () => {
+  const IMAGE = 'https://example.com/shot.png'
+  const vision = toolCall('vision-1', 'vision_analyze', { image_url: IMAGE }, { success: true, analysis: 'A chart.' })
+  const analyzing = runningMessage('assistant-vision', [vision])
+  const answering = runningMessage('assistant-vision', [vision, { type: 'text', text: 'The chart shows' }])
+
+  async function openZoomedViewer(container: HTMLElement) {
+    await waitFor(() => expect(rowToggle(container)).not.toBeNull())
+    fireEvent.click(rowToggle(container)!)
+    await waitFor(() => expect(rowDrawer(container)?.querySelector('img')).toBeTruthy())
+    fireEvent.click(rowDrawer(container)!.querySelector('img')!)
+    fireEvent.click(await screen.findByRole('button', { name: /zoom in/i }))
+    expect(screen.getByText('125%')).toBeTruthy()
+
+    return screen.getByRole('dialog')
+  }
+
+  it('keeps the viewer and its zoom when the next step retracts the drawer (#177595)', async () => {
+    const { container, rerender } = render(<Harness message={analyzing} />)
+    const dialog = await openZoomedViewer(container)
+
+    rerender(<Harness message={answering} />)
+    await waitFor(() => expect(rowDrawer(container)).toBeNull())
+
+    expect(screen.getByRole('dialog')).toBe(dialog)
+    expect(within(dialog).getByText('125%')).toBeTruthy()
+
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('opens one viewer when two chats show the same image, and closes it with the session', async () => {
+    const first = render(<Harness message={analyzing} sessionKey="chat-1" />)
+    render(<Harness message={analyzing} sessionKey="chat-2" />)
+    await openZoomedViewer(first.container)
+
+    expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(1)
+
+    // The user opens another chat in the first pane: its stored chat changes, not only the runtime id.
+    first.rerender(<Harness message={analyzing} sessionKey="chat-3" />)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

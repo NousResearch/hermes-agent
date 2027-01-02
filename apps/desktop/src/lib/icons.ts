@@ -39,6 +39,7 @@ import {
   IconCommand,
   IconCopy,
   IconCornerDownLeft,
+  IconCornerDownRight,
   IconCpu,
   IconCreditCard,
   IconDatabase,
@@ -180,6 +181,7 @@ export const Command = shellIcon(IconCommand, 'Command')
 export const Copy = shellIcon(IconCopy, 'Copy')
 export const CopyIcon = shellIcon(IconCopy, 'CopyIcon')
 export const CornerDownLeft = shellIcon(IconCornerDownLeft, 'CornerDownLeft')
+export const CornerDownRight = shellIcon(IconCornerDownRight, 'CornerDownRight')
 export const Cpu = shellIcon(IconCpu, 'Cpu')
 export const CreditCard = shellIcon(IconCreditCard, 'CreditCard')
 export const Database = shellIcon(IconDatabase, 'Database')

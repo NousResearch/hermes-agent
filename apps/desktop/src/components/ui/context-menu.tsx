@@ -3,6 +3,7 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
 function ContextMenu({ ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
@@ -28,8 +29,15 @@ function ContextMenuGroup({ ...props }: React.ComponentProps<typeof ContextMenuP
   return <ContextMenuPrimitive.Group data-slot="context-menu-group" {...props} />
 }
 
-function ContextMenuContent({ className, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
+function ContextMenuContent({
+  className,
+  collisionPadding = 0,
+  ref,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
   const container = usePopoverPortalContainer()
+  // A right-click near the window top must not open the menu under the window controls.
+  const chrome = useWindowChromeCollision(collisionPadding, ref)
 
   return (
     <ContextMenuPrimitive.Portal container={container}>
@@ -38,7 +46,9 @@ function ContextMenuContent({ className, ...props }: React.ComponentProps<typeof
           'z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-(--ui-stroke-secondary) bg-[color-mix(in_srgb,var(--ui-bg-elevated)_96%,transparent)] p-1 text-[length:var(--conversation-text-font-size)] text-popover-foreground shadow-md backdrop-blur-md data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
           className
         )}
+        collisionPadding={chrome.collisionPadding}
         data-slot="context-menu-content"
+        ref={chrome.ref}
         {...props}
       />
     </ContextMenuPrimitive.Portal>
@@ -150,10 +160,12 @@ function ContextMenuSubTrigger({
 function ContextMenuSubContent({
   className,
   collisionPadding = 8,
+  ref,
   style,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
   const container = usePopoverPortalContainer()
+  const chrome = useWindowChromeCollision(collisionPadding, ref)
 
   return (
     // Portal the submenu out of the parent Content so it escapes that Content's
@@ -172,8 +184,9 @@ function ContextMenuSubContent({
           container ? 'z-(--z-modal-popover)' : 'z-50',
           className
         )}
-        collisionPadding={collisionPadding}
+        collisionPadding={chrome.collisionPadding}
         data-slot="context-menu-sub-content"
+        ref={chrome.ref}
         style={{ ...(container ? { pointerEvents: 'auto' } : null), ...style }}
         {...props}
       />

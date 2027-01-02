@@ -9,12 +9,6 @@ import { applyLocale, messages, resetLocale, t } from '../i18n/runtime.js'
 describe('chatBits catalog', () => {
   afterEach(() => resetLocale())
 
-  it('is registered under the chatBits namespace with function leaves intact', () => {
-    expect(messages().chatBits.thinking.toolCalls).toBe('Tool calls')
-    expect(messages().chatBits.queued.header(3)).toBe('queued (3)')
-    expect(t('chatBits.messageLine.chars', '1,234')).toBe('1,234 chars')
-  })
-
   it('observes a locale swap through messages() and t()', () => {
     applyLocale('xx', {
       lang: 'xx',

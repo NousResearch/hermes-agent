@@ -13,6 +13,7 @@ export const CommandCenterView = lazyView(async () => (await import('./command-c
 export const CronView = lazyView(async () => (await import('./cron')).CronView)
 export const DesignSystemView = lazyView(async () => (await import('./redesign/design-system')).DesignSystemView)
 export const InboxView = lazyView(async () => (await import('./inbox')).InboxView)
+export const MailView = lazyView(async () => (await import('./mail')).MailView)
 export const MessagingView = lazyView(async () => (await import('./messaging')).MessagingView)
 export const ProfilesView = lazyView(async () => (await import('./profiles')).ProfilesView)
 export const SettingsView = lazyView(async () => (await import('./agent-settings/entry')).SettingsView)
@@ -38,12 +39,16 @@ const RAIL_PAGE_PRELOADS: Record<string, (() => Promise<unknown>)[]> = {
     CapabilitiesView.preload,
     async () => (await import('./capabilities/prefetch')).prefetchCapabilitiesInventory()
   ],
-  artifacts: [ArtifactsView.preload, async () => (await import('@/store/item-index')).refreshItemIndex()],
+  // Only the chunk: the item index reads chat transcripts, which waits until Library opens (it paints
+  // the kept index at once and refreshes it from there).
+  artifacts: [ArtifactsView.preload],
   cron: [
     CronView.preload,
     // A delete a closed or crashed window was holding (Routines' Undo) is finished on the next launch.
     async () => (await import('./routines/routine-held-delete')).commitAbandonedRoutineDeletes()
   ],
+  inbox: [InboxView.preload],
+  mail: [MailView.preload],
   messaging: [MessagingView.preload],
   settings: [SettingsView.preload]
 }
@@ -91,8 +96,8 @@ export function preloadRailPagesWhenIdle(): () => void {
 }
 
 /** Warms the rail destinations while this window renders the redesign, whose global rail they are.
- *  Classic has no rail and loads each page (and its reads, e.g. the artifact index's transcripts)
- *  only when it opens, as on main. Returns a canceller. */
+ *  Classic has no rail and loads each page (and its reads) only when it opens, as on main. Returns
+ *  a canceller. */
 export function preloadRailPagesInRedesign(): () => void {
   let cancel: (() => void) | undefined
 

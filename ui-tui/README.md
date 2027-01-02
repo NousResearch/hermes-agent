@@ -221,7 +221,7 @@ Notes:
 - Completion requests are debounced by 60 ms. Input starting with `/` uses `complete.slash`. A trailing token that starts with `./`, `../`, `~/`, `/`, or `@` uses `complete.path`.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - `Cmd/Ctrl+G` (or `Alt+G` in VSCode/Cursor, which intercept the primary keystroke for Find Next) writes the current draft, including any multiline buffer, to a temp file, suspends Ink, launches `$EDITOR`, then restores the TUI and submits the saved text if the editor exits cleanly.
-- Input history is stored in `~/.hermes/.hermes_history` or under `HERMES_HOME`.
+- Input history is stored in `~/.hermes/.hermes_history` or under `HERMES_HOME`. A gateway on this machine, the dashboard's own included, does the saving (`prompt.history.add`) and leaves out a prompt with a credential in it. When it is down, or hangs while you quit, `gateway_bootstrap.py --save-prompts` saves with the same check. With `HERMES_TUI_GATEWAY_URL` set by you, the TUI writes the file itself, unchecked, and sends no draft to that gateway.
 
 ## Rendering
 
@@ -423,7 +423,6 @@ ui-tui/
       streamingAssistant.tsx     live streaming assistant row
       streamingMarkdown.tsx      streaming Markdown renderer
       textInput.tsx              custom line editor
-      themed.tsx                 theme-aware wrapper
       thinking.tsx               spinner, reasoning, tool activity
       todoPanel.tsx              todo list panel
 

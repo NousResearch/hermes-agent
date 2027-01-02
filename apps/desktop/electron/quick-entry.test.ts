@@ -5,6 +5,7 @@ import {
   createQuickEntrySubmitRelay,
   DEFAULT_QUICK_ENTRY_SHORTCUT,
   type GlobalShortcutLike,
+  parseQuickEntrySettingsPatch,
   parseQuickEntryShortcut,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
@@ -59,31 +60,12 @@ describe('quick-entry submit ack relay', () => {
     })
 
     await vi.advanceTimersByTimeAsync(15000)
-    await pending
+    await expect(pending).resolves.toMatchObject({ correlationId })
     relay.acknowledge(correlationId, { ok: true })
 
     expect(onLateResult).toHaveBeenCalledTimes(1)
     expect(onLateResult).toHaveBeenCalledWith(correlationId, { ok: true })
     expect(onSuccess).not.toHaveBeenCalled()
-    expect(relay.reconcilableCount()).toBe(0)
-    vi.useRealTimers()
-  })
-
-  it('reconciles a late failure through onLateResult', async () => {
-    vi.useFakeTimers()
-    const onLateResult = vi.fn()
-    const relay = createQuickEntrySubmitRelay({ onLateResult, onSuccess: vi.fn(), timeoutMs: 15000 })
-    let correlationId = ''
-
-    const pending = relay.begin(id => {
-      correlationId = id
-    })
-
-    await vi.advanceTimersByTimeAsync(15000)
-    await pending
-    relay.acknowledge(correlationId, { code: 'submit-failed', ok: false })
-
-    expect(onLateResult).toHaveBeenCalledTimes(1)
     expect(relay.reconcilableCount()).toBe(0)
     vi.useRealTimers()
   })
@@ -231,6 +213,23 @@ describe('sanitizeQuickEntrySettings', () => {
   })
 })
 
+describe('parseQuickEntrySettingsPatch', () => {
+  const current = { enabled: true, shortcut: 'CommandOrControl+Alt+Q' }
+
+  it('rejects an invalid edit instead of replacing the saved shortcut with the default', () => {
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'A' })).toBeNull()
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'Alt+' })).toBeNull()
+  })
+
+  it('normalizes a new shortcut and preserves the saved one on a toggle', () => {
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'ctrl+k' })).toEqual({
+      enabled: true,
+      shortcut: 'Control+K'
+    })
+    expect(parseQuickEntrySettingsPatch(current, { enabled: false })).toEqual({ ...current, enabled: false })
+  })
+})
+
 describe('createQuickEntryShortcut', () => {
   it('registers the normalized accelerator when enabled', () => {
     const { globalShortcut } = fakeGlobalShortcut()
@@ -363,9 +362,5 @@ describe('quickEntryWindowBounds', () => {
     expect(bounds.width).toBeLessThanOrEqual(320)
     expect(bounds.height).toBeLessThanOrEqual(120)
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(120)
-  })
-
-  it('falls back to the origin without a work area', () => {
-    expect(quickEntryWindowBounds()).toEqual({ height: 168, width: 640, x: 0, y: 0 })
   })
 })

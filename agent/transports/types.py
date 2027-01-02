@@ -18,7 +18,7 @@ class ToolCall:
 
     ``id`` is the protocol's canonical identifier (``tool_call_id`` / ``tool_use_id``);
     may be ``None`` when the provider omits it — the agent fills it via
-    ``_deterministic_call_id()`` before storing history.
+    ``agent.turn_tool_validation.fallback_call_id()`` before storing history.
     ``provider_data``: Codex ``{"call_id", "response_item_id"}``, Gemini
     ``{"extra_content": {"google": {"thought_signature": ...}}}``, else ``None``.
     """
@@ -72,6 +72,9 @@ class NormalizedResponse:
     reasoning: str | None = None
     usage: Usage | None = None
     provider_data: dict[str, Any] | None = field(default=None, repr=False)
+    # Internal only: explicit Google thoughts and signed blocks are never final answers,
+    # even on routes that normally return answers in a reasoning field.
+    reasoning_promotion_veto: bool = field(default=False, repr=False)
 
     # Back-compat accessors so NormalizedResponse passes through where the old
     # _nr_to_assistant_message() shim mapped these from provider_data.

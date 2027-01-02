@@ -4,10 +4,15 @@ import type { RedesignOverlay } from './types'
 export const enRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines.",
+      "This Inbox shows results that routines send here. Check a routine's delivery settings and recent runs in Routines.",
     newResultsTitle: (count: number) => `${count} new routine results`
   },
+  gatewayAutostart: {
+    changeLater: 'You can change this anytime in Settings → System → Startup.'
+  },
   sharedMetrics: {
+    collectedReliability:
+      'App health: crashes, startup and reply speed, updates, messaging connections, how many machines of each type you connect to, how they sign in and start up, and whether connecting works',
     collectedMilestones: 'Setup: which steps finished, provider connections, how many skills, plugins and routines',
     sending:
       'If you share, Hermes sends stats to Nous once a day with a random ID for this agent. Apart from a one-time note that Hermes was installed, stats from before you opt in are never sent. Change this anytime in Settings.',
@@ -103,8 +108,6 @@ export const enRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'Another Hermes installation is using this agent. Both installations share its settings and data, so changes can conflict. You can continue, or close the other installation before making changes.',
     errors: {
       gatewayAuthFailed:
         'This Hermes no longer accepts your saved sign-in. Open Machines and sign in again (or paste a new access token), then retry.'
@@ -220,13 +223,18 @@ export const enRedesign: RedesignOverlay = {
       }
     },
     backup: {
+      pitchPoints: [
+        'Always on: your agents keep working, answering and running routines when this computer is asleep or off.',
+        'Seamless on the mobile app: chat with the same agents, history included, from your phone.',
+        'Same agents everywhere: Desktop, web and mobile all talk to one place.',
+        "Your computer stays as it is: this copies your agents, it doesn't move them away."
+      ],
+      botNote: agent =>
+        `Messaging bots (Telegram, Discord…) arrive switched off on ${agent} and routines arrive paused, so this computer keeps answering. Sign-ins stay here: sign in again there.`,
       backupHelp:
         'One file with everything: every agent, settings, memory, skills, routines, chat history and keys. Keep it private.',
-      replaces: ['Memory', 'Persona', 'Skills', 'Conversations', 'Routines', 'Settings', 'API keys and logins'],
-      gatewayDown: agent =>
-        `The files arrived, but ${agent} did not start again, so its bots and routines are not running. Restart it from the Hermes Cloud portal, or run \`hermes gateway start\` on it.`,
       routinesPaused: (count, agent) =>
-        `${count} ${count === 1 ? 'routine' : 'routines'} came over paused on ${agent}, so each still runs only here. When you're ready, move them on the Routines page: pause here, resume there.`
+        `${count} ${count === 1 ? 'routine' : 'routines'} arrived paused on ${agent}, so each still runs only here. When you're ready, move them on the Routines page: pause here, resume there.`
     },
     vault: {
       otpHint:
@@ -278,8 +286,9 @@ export const enRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Machine update channel',
         heldBody: v =>
-          `This build is newer than stable release ${v}. Your chats already use a Hermes runtime that ${v} cannot open, so Hermes stays on this build until a newer stable release ships.`
+          `This build is newer than release ${v}. Your chats already use a Hermes runtime that ${v} cannot open, so Hermes stays on this build until a newer release ships.`
       }
     },
     connections: {
@@ -292,6 +301,7 @@ export const enRedesign: RedesignOverlay = {
       launchModeDesc: 'When off, Chats opens on the primary machine.',
       searchPlaceholder: 'Search machines…',
       noSearchResults: 'No machines match your search.',
+      addConnection: 'Add machine',
       kindRemote: 'Remote machine',
       kindRemoteDesc: 'A machine running Hermes reachable over HTTP(S) — LAN, Tailscale, or the internet.',
       urlTitle: 'Machine URL',
@@ -342,10 +352,6 @@ export const enRedesign: RedesignOverlay = {
       sshDesc: 'Connect to a machine over SSH.',
       remoteTitle: 'Remote machine',
       remoteAuthHint: 'Hosted machines use OAuth or a username and password; self-hosted ones may use a session token.',
-      cloudSavedTitle: 'Saved Cloud machines',
-      cloudSavedDesc:
-        'Use a saved machine without changing your default. Sign in below to add instances. Manage names and sign-in in the saved connections list.',
-      cloudUseSaved: 'Use machine',
       probing: 'Checking how this machine authenticates…',
       authSignedInPassword:
         'This machine uses a username and password. You are signed in; the session refreshes automatically.',
@@ -366,6 +372,11 @@ export const enRedesign: RedesignOverlay = {
       applyFailed: 'Could not apply machine settings',
       saveFailed: 'Could not save machine settings',
       webappHostTitle: 'Hermes machine'
+    },
+    providers: {
+      openDefaultProfile: 'Open the default agent’s accounts',
+      removeInherited: (provider, command) =>
+        `${provider} is signed in through the default agent; disconnect it there. \`${command}\` gives this agent a login of its own.`
     },
     profileScope: {
       editsProfile: profile => `Changes on this page apply to the “${profile}” agent.`
@@ -418,11 +429,11 @@ export const enRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         prompt: {
-          body: 'Let the agent browse with a snapshot of your default browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.'
+          body: 'Let the agent browse with a snapshot of your browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.'
         },
         description:
-          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new chats.",
-        enabledMessage: 'New chats will browse with a snapshot of your default browser profile.',
+          "Copies your browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new chats.",
+        enabledMessage: 'New chats will browse with a snapshot of your browser profile.',
         disabledMessage:
           'The profile snapshot will be deleted and the in-app browser signed out of it; new chats use a clean browser.'
       },
@@ -540,6 +551,11 @@ export const enRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Available at',
     hintGatewayStopped: 'Start Hermes from the status bar to connect.',
     gatewayStopped: 'Messaging is stopped',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart Hermes.`,
+      pluginNotLoaded: 'This plugin could not be loaded. See the Hermes logs for the cause.'
+    },
     restartToApply: 'This change takes effect after you restart Hermes.',
     restartToReconnect: 'New credentials take effect after you restart Hermes.',
     appliedLive: 'Applied without restarting Hermes.',
@@ -691,6 +707,8 @@ export const enRedesign: RedesignOverlay = {
       grouping: 'Machine & agent',
       aliasHint: 'Display name only; machine and agent names stay unchanged.'
     },
+    hidePinnedDetails: 'Hide agent and machine',
+    showPinnedDetails: 'Show agent and machine',
     profileRail: 'Agent rail',
     nav: {
       cron: 'Routines',
@@ -713,6 +731,8 @@ export const enRedesign: RedesignOverlay = {
       showAllCount: count => `Show all ${count} chats`
     },
     row: {
+      pinFailed: "Couldn't pin chat",
+      unpinFailed: "Couldn't unpin chat",
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Could not copy chat ID',
       sessionActions: 'Chat actions',
@@ -737,9 +757,16 @@ export const enRedesign: RedesignOverlay = {
     newSessionIn: label => `New chat in ${label}`
   },
   composer: {
-    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Make a routine with Hermes'],
+    portalPlaceholders: [
+      agent => `Ask ${agent} anything`,
+      agent => `Give ${agent} a task`,
+      agent => `Make a routine with ${agent}`
+    ],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to the agent)',
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delegates to the agent)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delegates to the agent)',
     commandDescs: {
       '/export': 'Export an agent (settings, skills, theme) to a shareable archive',
       '/import': 'Import an agent archive as a new agent',
@@ -829,7 +856,11 @@ export const enRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: 'Removed machine',
     terminalGatewayRemovedBody: "The machine this terminal ran on was removed, so it can't reopen. Close this tab.",
-    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab."
+    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab.",
+    terminalGatewayTooOldBody:
+      "This machine's Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.",
+    terminalGatewayUnresolvedBody:
+      "Desktop couldn't load its saved machines, so this terminal can't open yet. It opens once they load."
   },
   preview: {
     saveScopeChanged: 'Switch back to the original connection and agent to save this draft.',
@@ -897,7 +928,10 @@ export const enRedesign: RedesignOverlay = {
         'Approval timed out — the command was not run. Ask the agent to try again, or raise the limit in Settings → Safety → Approval timeout.',
       alwaysDescription: pattern =>
         `This adds the “${pattern}” pattern to your permanent allowlist (~/.hermes/config.yaml). The agent won’t ask again for commands like this — in this chat or any future one.`,
-      allowSession: 'Allow for this chat'
+      allowSession: 'Allow for this chat',
+      spoken: {
+        allowedSession: target => `Allowed for this chat: ${target}`
+      }
     },
     themePicker: {
       basicDetail: 'For talking to your agent.'
@@ -906,6 +940,20 @@ export const enRedesign: RedesignOverlay = {
       targetProfile: profile => `Installs for your ${profile} agent`
     },
     tool: {
+      cronRow: {
+        running: 'Setting up a routine',
+        leftOutUnnamed: 'Left out a routine',
+        done: {
+          create: name => `Set up "${name}"`
+        },
+        unnamed: {
+          create: 'Set up a routine',
+          update: 'Updated a routine',
+          remove: 'Removed a routine',
+          pause: 'Paused a routine',
+          resume: 'Resumed a routine'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',
@@ -954,7 +1002,8 @@ export const enRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Restart the desktop backend to apply cwd changes to this active chat.',
     sessionExported: 'Chat exported',
     sessionExportFailed: 'Could not export chat',
-    sessionOpenFailed: "Couldn't open this chat"
+    sessionOpenFailed: "Couldn't open this chat",
+    sessionReconnectFailed: "Couldn't reconnect to this chat"
   },
   tips: {
     items: {

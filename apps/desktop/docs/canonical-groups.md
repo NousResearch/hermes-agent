@@ -42,7 +42,7 @@ Desktop creates the group chat on its owner, invites each peer on its own gatewa
 
 Invitations allow dispatch for one day and request a 30-day renewal horizon only when advertised. While a group chat is open, Desktop re-seats joined peers after 20 hours or on the first open after restart; only an acknowledged registration makes renewed access fresh. Failed or unconfirmed renewals retry after five minutes, and a newly loaded connection retries immediately. A Send is journaled before waiting up to 45 seconds for renewal, and Stop still holds that Send back. The owner can renew on dispatch only while the current grant remains dispatch-valid. There is no Desktop background renewal loop: after more than a day idle, open the group chat with a reachable lender or use Retry. Re-seating does not revoke earlier grants; they expire or are covered by the gateway's scope revocation.
 
-These owner/lender rules apply to the canonical gateway (`hermes gateway run`), including when `hermes serve` forwards Desktop’s group calls to it. The home must report `driver: true`, `persistent_process: true` and `groups.peer.register` in `groups.capabilities.methods`; it does not need its own `room_link.enabled`. Each member must route consistently to one profile its gateway serves (any served profile, not only `default`; a named profile that inherits the gateway’s `room_link_url` is reached at its `/p/<profile>` mirror). That gateway must report `room_link.enabled: true` and list `groups.peer.invite` in `methods`, with a compatible text-only persistent catalog, matching installation identity and an advertised endpoint reachable from the owner (see [the Bot Mode guide](../../../website/docs/user-guide/bot-mode.md#bots-from-another-gateway-in-a-gateway-owned-group-chat)). Standalone `hermes serve` answering for its own group chats derives `persistent_process` from its lending catalog and skips API-server and endpoint checks for `room_link`; clients should not use it as a home for gateway-owned group chats.
+These owner/lender rules apply to the canonical gateway (`hermes gateway run`), including when `hermes serve` forwards Desktop’s group calls to it. The home must report `driver: true`, `persistent_process: true` and `groups.peer.register` in `groups.capabilities.methods`; it does not need its own `room_link.enabled`. Each member must route consistently to one profile its gateway serves (any served profile, not only `default`; a named profile that inherits the gateway’s `room_link_url` is reached at its `/p/<profile>` mirror). That gateway must report `room_link.enabled: true` and list `groups.peer.invite` in `methods`, with a compatible text-only persistent catalog, matching installation identity and an advertised endpoint reachable from the owner (see [the Bot Mode guide](../../../apps/docs/content/en/user-guide/bot-mode.md#bots-from-another-gateway-in-a-gateway-owned-group-chat)). Standalone `hermes serve` answering for its own group chats derives `persistent_process` from its lending catalog and skips API-server and endpoint checks for `room_link`; clients should not use it as a home for gateway-owned group chats.
 
 Approvals from bots on another gateway use the same pending-action cards. The home accepts `once` or `deny` and answers the exact observed prompt using the lender’s run generation.
 
@@ -56,6 +56,19 @@ A classic group chat that reaches `GroupExecutionGate` on a gateway connection i
 Under the gate, a classic group chat's earlier messages stay readable, read only and inert, like gateway group chat history below: no `MEDIA:` path, Markdown image, file link or directive card resolves, rich fences show their source, and only an explicit web link to a public host opens, on a click. They stay on this Desktop.
 
 ## The group chat workspace
+
+Use the folder menu in the status bar
+to choose a working directory or pick a project. Local terminals and Docker terminals mounting the
+host folder follow the selected path. Isolated terminals such as SSH keep their own working directory.
+**Reset to defaults** restores each member's default host directory. The setting follows the room ID
+across renames and restarts. Private
+Bot Chats, other rooms and the desktop's default folder keep their own settings.
+
+The owner gateway advertises `groups.workspace.set` and reports the folder in `groups.state.workspace`.
+A discussion uses the folder saved when its opening message arrived, including on a retry. Wait for
+pending work to finish before changing it. A missing directory stops the next turn from running in
+the wrong project. A member on another machine keeps its own folder. The menu is locked on gateways
+that do not list the method.
 
 The gateway owns the log and the work. Desktop polls `groups.state` and `groups.log` every two seconds while the group chat is visible. It reads the log after the last event it showed, and from the start again when the group chat's `authority_epoch` changes.
 

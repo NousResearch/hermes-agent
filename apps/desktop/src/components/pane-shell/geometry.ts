@@ -1,7 +1,7 @@
 /**
- * Pane geometry — AABB INTERSECTION → WINDOW-CONTROL AWARENESS. The native
- * window controls (macOS traffic lights top-left / Windows-WSLg overlay
- * top-right) are a rectangle in viewport pixels. Any region whose rect
+ * Pane geometry — AABB INTERSECTION → WINDOW-CONTROL AWARENESS. The window
+ * controls (macOS traffic lights top-left; the Windows/Linux/WSLg renderer-drawn
+ * cluster top-right) are a rectangle in viewport pixels. Any region whose rect
  * intersects it must reserve that space and expose a drag strip. One
  * `intersect()` call replaces per-layout inset special cases.
  *
@@ -13,7 +13,10 @@
 
 import { type RefObject, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 
-import { $layoutTree } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { onThemeRepaint } from '@/hooks/use-theme-epoch'
+import { browserUiScale, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { $paneStates } from '@/store/panes'
 import { $connection } from '@/store/session'
 import { $portalShell } from '@/store/shell-variant'
@@ -58,6 +61,32 @@ interface ConnectionLike {
   nativeChrome?: { start: number; top: number; end: number } | null
   nativeOverlayWidth?: number | null
   isFullscreen?: boolean | null
+  customWindowControls?: boolean | null
+}
+
+/**
+ * Whether min/max/close are a renderer-DRAWN cluster (Windows/Linux/WSLg) rather
+ * than native traffic lights. The cluster's stage is a real DOM surface with its
+ * own hit targets, so no layout may paint a `-webkit-app-region: drag` strip over
+ * its rectangle: Electron hit-tests window-drag regions before the page and the
+ * buttons would swallow no hover or press at all.
+ */
+export function windowControlsAreCustom(connection: ConnectionLike | null): boolean {
+  if (connection?.customWindowControls != null) {
+    return connection.customWindowControls
+  }
+
+  return typeof window !== 'undefined' && window.hermesDesktop?.windowControls?.custom === true
+}
+
+/**
+ * The overlap rect to paint as a window-drag strip, or null when min/max/close are renderer-drawn:
+ * that cluster is a live DOM target, and a drag region over its rect would swallow every hover and
+ * press before the page sees them (Windows/Linux/WSLg). macOS traffic lights stay native, so the
+ * strip remains for their overlap.
+ */
+export function windowControlsDragOverlap(overlap: Rect | null): Rect | null {
+  return overlap && !windowControlsAreCustom($connection.get()) ? overlap : null
 }
 
 /**
@@ -90,7 +119,8 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
     return null
   }
 
-  // Windows / WSLg fallback when nativeChrome is absent (older main/tests): native overlay on top-right.
+  // Windows / Linux / WSLg fallback when nativeChrome is absent (older main/tests): the
+  // renderer-drawn cluster owns the top-right corner.
   const overlayWidth = connection?.nativeOverlayWidth ?? 0
 
   if (overlayWidth > 0) {
@@ -183,7 +213,7 @@ function sameRect(a: Rect | null, b: Rect | null) {
 // suppressing the writes recovered 14fps → 51fps. The vars only align titlebar
 // chrome — republishing once on release is visually identical.
 let sashDragDepth = 0
-let onSashDragEnd: null | (() => void) = null
+const sashDragEndListeners = new Set<() => void>()
 
 export function beginSashDrag() {
   sashDragDepth += 1
@@ -193,11 +223,53 @@ export function endSashDrag() {
   sashDragDepth = Math.max(0, sashDragDepth - 1)
 
   if (sashDragDepth === 0) {
-    onSashDragEnd?.()
+    sashDragEndListeners.forEach(fn => fn())
   }
 }
 
-const sashDragging = () => sashDragDepth > 0
+export const sashDragging = () => sashDragDepth > 0
+
+/** Run `callback` at most once per animation frame after pane/visibility/resize
+ *  changes or sash-drag end, never during a sash drag. */
+export function subscribePaneLayoutFrame(
+  callback: () => void,
+  { includeTree = true, skip }: { includeTree?: boolean; skip?: () => boolean } = {}
+): { cancel: () => void; dispose: () => void; schedule: () => void } {
+  let frame = 0
+  const cancel = () => {
+    if (frame) {
+      cancelAnimationFrame(frame)
+      frame = 0
+    }
+  }
+  const schedule = () => {
+    if (frame || sashDragging() || skip?.()) {
+      return
+    }
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      if (!sashDragging() && !skip?.()) {
+        callback()
+      }
+    })
+  }
+  const unsubs = [
+    $hiddenTreePanes.listen(schedule),
+    $routeCollapsedPanes.listen(schedule),
+    $paneStates.listen(schedule),
+    ...(includeTree ? [$layoutTree.listen(schedule)] : [])
+  ]
+  sashDragEndListeners.add(schedule)
+  return {
+    cancel,
+    dispose: () => {
+      cancel()
+      unsubs.forEach(fn => fn())
+      sashDragEndListeners.delete(schedule)
+    },
+    schedule
+  }
+}
 
 /** The chat sidebar's pane (contrib/controller.tsx `sessionsPane`). */
 const CHAT_SIDEBAR_PANE = 'sessions'
@@ -212,32 +284,118 @@ const CHAT_SIDEBAR_PANE = 'sessions'
  * measured-var idiom (--composer-measured-height), not per-component JS
  * geometry. Call once from the tree root; returns the disposer.
  */
+/** True when the engine anchors `.portal-session-tab-cluster` and `.hermes-toast-region`
+ *  directly to `--portal-workspace`, so writing `--workspace-left/right` onto `:root`
+ *  (which invalidates style for the entire document on every pane toggle/resize) is unnecessary. */
+function supportsWorkspaceAnchor(): boolean {
+  return (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('right', 'anchor(--a right, 0px)') &&
+    CSS.supports('width', 'anchor-size(--a width, 0px)')
+  )
+}
+
+const CUSTOM_CSS_ID = 'hermes-desktop-custom-css'
+const WORKSPACE_EDGE_VAR_RE = /--workspace-(?:left|right)\b/
+
+function customSkinReadsWorkspaceEdges(): boolean {
+  return WORKSPACE_EDGE_VAR_RE.test(document.getElementById(CUSTOM_CSS_ID)?.textContent ?? '')
+}
+
+const SIDEBAR_GLASS_GROUP_SELECTOR =
+  "[data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions'])"
+
 export function publishWorkspaceGeometry(): () => void {
   const root = document.documentElement
+  const anchored = supportsWorkspaceAnchor()
+  let publishingEdges = false
   let el: HTMLElement | null = null
   let lastLeft = NaN
   let lastRight = NaN
+  let ro: ResizeObserver | null = null
+  let measureFrame = 0
+  const groupOrigins = new WeakMap<HTMLElement, string>()
+  const trackedGroups = new Set<HTMLElement>()
 
-  const ro = new ResizeObserver(() => measure())
+  const clearGroupOrigins = () => {
+    for (const group of trackedGroups) {
+      group.style.removeProperty('--artwork-origin-x')
+      group.style.removeProperty('--artwork-origin-y')
+      groupOrigins.delete(group)
+    }
 
-  const measure = () => {
-    // DEFER during a sash drag (see beginSashDrag above) — republished once on
-    // release via the onSashDragEnd hook registered below.
+    trackedGroups.clear()
+  }
+
+  const syncSidebarGlassGroupOrigins = () => {
     if (sashDragging()) {
       return
     }
 
+    if (!root.matches("[data-hermes-glass][data-hermes-glass-scope='sidebar']")) {
+      if (trackedGroups.size > 0) {
+        clearGroupOrigins()
+      }
+
+      return
+    }
+
+    const groups = Array.from(document.querySelectorAll<HTMLElement>(SIDEBAR_GLASS_GROUP_SELECTOR))
+    // Batch reads before writes to avoid interleaved layout reflow across split panes.
+    // A hidden group (0×0) paints nothing, so drop its origins instead of pinning 0,0.
+    const measured = groups.map(group => {
+      const rect = group.getBoundingClientRect()
+
+      if (!rect.width && !rect.height) {
+        return { group, left: NaN, top: NaN }
+      }
+
+      const scale = browserUiScale(group, rect)
+
+      return { group, left: Math.round(rect.left / scale), top: Math.round(rect.top / scale) }
+    })
+
+    const current = new Set(groups)
+    for (const group of trackedGroups) {
+      if (!current.has(group)) {
+        trackedGroups.delete(group)
+      }
+    }
+
+    for (const { group, left, top } of measured) {
+      if (Number.isNaN(left)) {
+        group.style.removeProperty('--artwork-origin-x')
+        group.style.removeProperty('--artwork-origin-y')
+        groupOrigins.delete(group)
+        trackedGroups.delete(group)
+        continue
+      }
+
+      const sig = `${left},${top}`
+
+      if (groupOrigins.get(group) !== sig) {
+        groupOrigins.set(group, sig)
+        group.style.setProperty('--artwork-origin-x', `${left}px`)
+        group.style.setProperty('--artwork-origin-y', `${top}px`)
+      }
+
+      trackedGroups.add(group)
+    }
+  }
+
+  const measureEdges = () => {
     const next = document.querySelector<HTMLElement>('[data-session-anchor="workspace"]')
 
     if (next !== el) {
       if (el) {
-        ro.unobserve(el)
+        ro?.unobserve(el)
       }
 
       el = next
 
       if (el) {
-        ro.observe(el)
+        ro?.observe(el)
       }
     }
 
@@ -246,8 +404,9 @@ export function publishWorkspaceGeometry(): () => void {
     }
 
     const r = el.getBoundingClientRect()
-    const left = Math.round(r.left)
-    const right = Math.round(window.innerWidth - r.right)
+    const scale = browserUiScale(el, r)
+    const left = Math.round(r.left / scale)
+    const right = Math.round((window.innerWidth - r.right) / scale)
 
     // Skip unchanged writes: a sash drag fires the RO every frame, and each
     // :root custom-property set dirties style for everything that reads them.
@@ -259,6 +418,23 @@ export function publishWorkspaceGeometry(): () => void {
     if (right !== lastRight) {
       lastRight = right
       root.style.setProperty('--workspace-right', `${right}px`)
+    }
+  }
+
+  const measure = () => {
+    // DEFER during a sash drag (see beginSashDrag above) — republished once on
+    // release via the sashDragEndListeners hook registered below.
+    if (sashDragging()) {
+      return
+    }
+
+    // The Window Glass artwork origins follow each glass panel's own rect, so they
+    // must sync on every pane layout change — even when the engine anchors the
+    // workspace edges itself and the :root vars stay unpublished.
+    syncSidebarGlassGroupOrigins()
+
+    if (publishingEdges) {
+      measureEdges()
     }
   }
 
@@ -285,30 +461,79 @@ export function publishWorkspaceGeometry(): () => void {
     }
   }
 
-  // Tree mutations move zones without resizing them (⌘\ flip) — re-measure a
-  // frame later, after the DOM committed. RO covers width changes (sash drags,
-  // side collapses); window resize covers the rest.
-  const unsubTree = $layoutTree.listen(() => requestAnimationFrame(measure))
-  const unsubPanes = $paneStates.subscribe(publishSidebarWidth)
-  const unsubShell = $portalShell.listen(publishSidebarWidth)
-  // Drag released → publish the final geometry the deferral above skipped.
-  onSashDragEnd = () =>
-    requestAnimationFrame(() => {
+  const setPublishingEdges = (enabled: boolean) => {
+    if (enabled === publishingEdges) {
+      return
+    }
+
+    publishingEdges = enabled
+
+    if (enabled) {
+      ro = ro ?? new ResizeObserver(measureEdges)
+      measureEdges()
+    } else {
+      ro?.disconnect()
+      ro = null
+      el = null
+      lastLeft = NaN
+      lastRight = NaN
+      root.style.removeProperty('--workspace-left')
+      root.style.removeProperty('--workspace-right')
+    }
+  }
+
+  // Coalesce every pane/visibility/resize signal into one frame: the geometry reads
+  // and the :root writes it makes each invalidate style for the whole document.
+  const scheduleMeasure = () => {
+    if (measureFrame || sashDragging()) {
+      return
+    }
+
+    measureFrame = requestAnimationFrame(() => {
+      measureFrame = 0
       measure()
       publishSidebarWidth()
     })
-  window.addEventListener('resize', measure)
+  }
+
+  // Pane flips, hides, and keyboard resizes move a glass group without resizing the
+  // workspace zone, so the origins get their own frame subscription.
+  const groupSync = subscribePaneLayoutFrame(syncSidebarGlassGroupOrigins, {
+    includeTree: false,
+    skip: () => Boolean(measureFrame)
+  })
+
+  const syncEdgePublishing = () => setPublishingEdges(!anchored || customSkinReadsWorkspaceEdges())
+  const unsubPanes = $paneStates.subscribe(publishSidebarWidth)
+  const unsubShell = $portalShell.listen(publishSidebarWidth)
+  const unsubTheme = anchored ? onThemeRepaint(syncEdgePublishing) : () => {}
+  // Tree mutations move zones without resizing them (⌘\ flip); stacked side panes can
+  // also shift on hide/collapse or keyboard resize without resizing workspace.
+  const unsubTree = $layoutTree.listen(scheduleMeasure)
+  const unsubZoom = onBrowserZoomSettled(scheduleMeasure)
+  sashDragEndListeners.add(scheduleMeasure)
+  const glassObserver = new MutationObserver(scheduleMeasure)
+  glassObserver.observe(root, { attributeFilter: ['data-hermes-glass', 'data-hermes-glass-scope'], attributes: true })
+  window.addEventListener('resize', scheduleMeasure)
+  syncEdgePublishing()
   measure()
 
   return () => {
+    if (measureFrame) {
+      cancelAnimationFrame(measureFrame)
+    }
+
+    groupSync.dispose()
+    sashDragEndListeners.delete(scheduleMeasure)
     unsubTree()
     unsubPanes()
     unsubShell()
-    onSashDragEnd = null
-    window.removeEventListener('resize', measure)
-    ro.disconnect()
-    root.style.removeProperty('--workspace-left')
-    root.style.removeProperty('--workspace-right')
+    unsubTheme()
+    unsubZoom()
+    glassObserver.disconnect()
+    window.removeEventListener('resize', scheduleMeasure)
+    setPublishingEdges(false)
+    clearGroupOrigins()
     root.style.removeProperty('--portal-sidebar-width')
   }
 }

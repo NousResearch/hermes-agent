@@ -74,3 +74,27 @@ def test_occurrences_resolve_fire_claim_constants_without_cached_jobs_exports():
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_pre_upgrade_queue_can_still_drain_after_loading_new_outcomes(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    script = """
+import inspect, sys
+from cron import delivery_queue as queue
+
+queue.enqueue("pending", {"id": "job"}, "answer")
+# A scheduler that loaded the queue before delivery reporting read it holds only the public
+# functions the queue had then; the reporter it lazy-loads from disk must not need any other.
+PRE_UPGRADE = {"queue_path", "enqueue", "get_status", "claim_next", "recover_abandoned", "drain",
+               "enqueue_and_wait"}
+for name, value in list(vars(queue).items()):
+    if (inspect.isfunction(value) and value.__module__ == queue.__name__
+            and not name.startswith("_") and name not in PRE_UPGRADE):
+        delattr(queue, name)
+sys.modules.pop("cron.delivery_outcome")
+sent = []
+queue.drain(lambda job, text, failed: sent.append(text))
+assert sent == ["answer"]
+assert queue.get_status("pending")["status"] == "delivered"
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[2], check=True)

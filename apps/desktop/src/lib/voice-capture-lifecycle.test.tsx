@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 
-import { useMicRecorder } from '@/app/chat/composer/hooks/use-mic-recorder'
+import { openSharedMic, useMicRecorder } from '@/app/chat/composer/hooks/use-mic-recorder'
 import { en } from '@/i18n/en'
 
 import { monitorSpeechDuringPlayback } from './voice-barge-in'
@@ -11,6 +11,7 @@ class CaptureContext extends EventTarget {
   static initiallySuspended = false
   state: AudioContextState = CaptureContext.initiallySuspended ? 'suspended' : 'running'
   currentTime = 0
+  sampleRate = 48_000
   destination = {}
   loading = Promise.withResolvers<void>()
   audioWorklet = { addModule: () => this.loading.promise }
@@ -32,6 +33,14 @@ class CaptureContext extends EventTarget {
 
   createScriptProcessor() {
     return this.tap
+  }
+
+  createChannelMerger() {
+    return { connect: vi.fn() }
+  }
+
+  createGain() {
+    return { connect: vi.fn(), gain: { value: 1 } }
   }
 
   changeState(state: AudioContextState) {
@@ -111,7 +120,12 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
-      getUserMedia: async () => {
+      getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+        // No uncancelled twin here: the talk-over capture is optional.
+        if (audio.echoCancellation === false) {
+          throw new DOMException('echo cancellation is fixed', 'OverconstrainedError')
+        }
+
         const track = { stop: vi.fn() }
         tracks.push(track)
 
@@ -246,4 +260,133 @@ it('preserves live PCM after module failure in an initially suspended context', 
   await act(async () => {
     expect(await result.current.handle.stop()).toMatchObject({ meterFailed: true })
   })
+})
+
+it('records successive takes from one shared mic and lets only the conversation release the device', async () => {
+  const { result } = renderHook(() => useMicRecorder(en.notifications.voice))
+  let opening!: ReturnType<typeof openSharedMic>
+  act(() => {
+    opening = openSharedMic(
+      en.notifications.voice,
+      () => true,
+      () => false
+    )
+  })
+  await flush()
+  CaptureContext.instances[0].loading.resolve()
+  const mic = await act(async () => opening)
+  const node = CaptureNode.instances[0]
+  const context = CaptureContext.instances[0]
+
+  // Audio before the take opens is still in the pre-roll ring.
+  context.tap.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array([0.5]) } })
+  expect(mic.preRoll()).toHaveLength(1)
+
+  for (let take = 0; take < 2; take += 1) {
+    const onSilence = vi.fn()
+    const pcm: ArrayBuffer[] = []
+    await act(async () => {
+      await result.current.handle.start({
+        mic,
+        onPcm: chunk => pcm.push(chunk),
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: () => 300
+      })
+    })
+    context.tap.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array([0.25]) } })
+    act(() => node.audio(0.3, 400))
+    act(() => node.audio(0, 400))
+    expect(onSilence).toHaveBeenCalledOnce()
+    expect(pcm).toHaveLength(1)
+    await act(async () => {
+      expect(await result.current.handle.stop()).toMatchObject({ heardSpeech: true })
+    })
+  }
+
+  expect(tracks).toHaveLength(1)
+  expect(CaptureContext.instances).toHaveLength(1)
+  expect(tracks[0].stop).not.toHaveBeenCalled()
+  expect(context.state).toBe('running')
+
+  mic.release()
+  await flush()
+  expect(tracks[0].stop).toHaveBeenCalledOnce()
+  expect(context.state).toBe('closed')
+})
+
+it('opens the conversation without waiting for the uncancelled twin, and closes a twin that opens after End', async () => {
+  const twin = Promise.withResolvers<MediaStream>()
+  const twinTrack = { getSettings: () => ({ echoCancellation: false }), stop: vi.fn() }
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+        if (audio.echoCancellation === false) {
+          return twin.promise
+        }
+
+        const track = { stop: vi.fn() }
+        tracks.push(track)
+
+        return { getTracks: () => [track] }
+      }
+    }
+  })
+  let opening!: ReturnType<typeof openSharedMic>
+  act(() => {
+    opening = openSharedMic(
+      en.notifications.voice,
+      () => true,
+      () => false
+    )
+  })
+  await flush()
+  CaptureContext.instances[0].loading.resolve()
+  const mic = await act(async () => opening)
+
+  mic.release()
+  twin.resolve({ getAudioTracks: () => [twinTrack], getTracks: () => [twinTrack] } as unknown as MediaStream)
+  await flush()
+  expect(tracks[0].stop).toHaveBeenCalledOnce()
+  expect(twinTrack.stop).toHaveBeenCalledOnce()
+})
+
+it('stops an uncancelled twin that attached before End when the conversation releases the mic', async () => {
+  const twinTrack = { getSettings: () => ({ echoCancellation: false }), stop: vi.fn() }
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+        if (audio.echoCancellation === false) {
+          return { getAudioTracks: () => [twinTrack], getTracks: () => [twinTrack] }
+        }
+
+        const track = { stop: vi.fn() }
+        tracks.push(track)
+
+        return { getTracks: () => [track] }
+      }
+    }
+  })
+  let opening!: ReturnType<typeof openSharedMic>
+  act(() => {
+    opening = openSharedMic(
+      en.notifications.voice,
+      () => true,
+      () => false
+    )
+  })
+  await flush()
+  CaptureContext.instances[0].loading.resolve()
+  const mic = await act(async () => opening)
+  await flush()
+
+  // Attached and live: End is the only thing that closes it.
+  expect(twinTrack.stop).not.toHaveBeenCalled()
+
+  mic.release()
+  await flush()
+  expect(tracks[0].stop).toHaveBeenCalledOnce()
+  expect(twinTrack.stop).toHaveBeenCalledOnce()
 })

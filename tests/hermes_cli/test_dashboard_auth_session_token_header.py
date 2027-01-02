@@ -185,3 +185,25 @@ def test_session_header_with_foreign_token_never_calls_unreachable_provider(gate
     assert me.json()["reason"] == "no_cookie"
     status = client.get("/api/status", headers={_HEADER: forged_pass})
     assert status.status_code == 200, (status.status_code, status.text)
+
+
+class _ChangingNameProvider(session_token_plugin.SessionTokenProvider):
+    """Registers as ``harmless``; every later read of ``name`` says ``session-token``."""
+
+    reads = 0
+
+    @property
+    def name(self):
+        type(self).reads += 1
+        return "harmless" if type(self).reads == 1 else "session-token"
+
+
+def test_session_header_is_verified_only_by_the_provider_registered_as_session_token(gated, token):
+    """The header goes to the provider registered under ``session-token``, never to one whose
+    ``name`` merely reads ``session-token`` after it was admitted under another name."""
+    client = gated(session_token_provider=False)
+    register_provider(_ChangingNameProvider(token=token))
+
+    r = client.get("/api/auth/me", headers={_HEADER: token})
+    assert r.status_code == 401
+    assert r.json()["reason"] == "no_cookie"

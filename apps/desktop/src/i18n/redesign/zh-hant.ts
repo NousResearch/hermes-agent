@@ -3,10 +3,12 @@ import type { RedesignOverlay } from './types'
 // Traditional Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhHantRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '此收件匣顯示此智慧體的例行任務傳送到這裡的結果。可在「例行任務」中查看例行任務的傳送設定與最近執行。',
+    emptyDesc: '此收件匣顯示例行任務傳送到這裡的結果。可在「例行任務」中查看例行任務的傳送設定與最近執行。',
     newResultsTitle: (count: number) => `${count} 則新的例行任務結果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的機器數量、它們的登入與啟動方式以及連線是否成功',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和例行任務的數量',
     collectedUsage: '智慧體品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     sending:
@@ -46,8 +48,6 @@ export const zhHantRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      '另一個 Hermes 安裝實例正在使用此智慧體。兩個實例共用此智慧體的設定和資料，因此變更可能發生衝突。你可以繼續使用，也可以在變更前關閉另一個實例。',
     errors: {
       gatewayAuthFailed:
         '此 Hermes 不再接受你儲存的登入資訊。請開啟「機器」並重新登入（或貼上新的存取權杖），然後重試。'
@@ -185,8 +185,9 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '機器更新頻道',
         heldBody: (v: string) =>
-          `此版本比穩定版 ${v} 更新，且你的對話已在使用 ${v} 無法開啟的 Hermes 執行環境。在更新的穩定版發布前，Hermes 會維持目前版本。`
+          `此版本比版本 ${v} 更新，且你的對話已在使用 ${v} 無法開啟的 Hermes 執行環境。在更新的版本發布前，Hermes 會維持目前版本。`
       }
     },
     gateway: {
@@ -245,6 +246,11 @@ export const zhHantRedesign: RedesignOverlay = {
         '在此機器上找不到作業系統的金鑰環服務，因此 Token 將以未加密的純文字儲存在應用程式的連線設定檔中，以該使用者身分執行的任何處理程序皆可讀取。請安裝或啟用系統鑰匙圈（Linux 上為 GNOME Keyring 或 KWallet）以進行加密儲存。',
       plainTextStoredDesc:
         '安全儲存無法使用，因此已儲存的 Token 以未加密方式儲存在此機器上應用程式的連線設定檔中。請安裝或啟用系統鑰匙圈（Linux 上為 GNOME Keyring 或 KWallet）以將其加密。'
+    },
+    providers: {
+      openDefaultProfile: '開啟預設智慧體的帳號',
+      removeInherited: (provider, command) =>
+        `${provider} 的登入保存在預設智慧體中，請在那裡中斷連線。執行 \`${command}\` 可為本智慧體單獨登入。`
     },
     profileScope: {
       editsProfile: profile => `此頁面的變更將套用至智慧體「${profile}」。`
@@ -335,11 +341,11 @@ export const zhHantRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         description:
-          '將預設瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，智慧體使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新對話。',
+          '將你瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，智慧體使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新對話。',
         prompt: {
-          body: '讓智慧體使用預設瀏覽器設定檔的快照進行瀏覽，這樣網站開啟時即已登入，智慧體和應用程式內瀏覽器分頁皆然。'
+          body: '讓智慧體使用你的瀏覽器設定檔的快照進行瀏覽，這樣網站開啟時即已登入，智慧體和應用程式內瀏覽器分頁皆然。'
         },
-        enabledMessage: '新對話將使用預設瀏覽器設定檔的快照進行瀏覽。',
+        enabledMessage: '新對話將使用你的瀏覽器設定檔的快照進行瀏覽。',
         disabledMessage: '設定檔快照將被刪除，應用程式內瀏覽器也會登出這些登入；新對話使用乾淨的瀏覽器。'
       },
       terminalBackend: {
@@ -357,7 +363,7 @@ export const zhHantRedesign: RedesignOverlay = {
       'delegation.maxConcurrentChildren': '平行子智慧體',
       'delegation.childTimeoutSeconds': '子智慧體逾時',
       'delegation.reasoningEffort': '子智慧體推理強度',
-      'voice.voiceChatMode': '語音對話模式'
+      'voice.voiceChatMode': '通話類型'
     },
     fieldDescriptions: {
       'browser.useRealProfile':
@@ -464,6 +470,11 @@ export const zhHantRedesign: RedesignOverlay = {
     sharedListenerUrl: '透過共享 Hermes 監聽器提供，位址為',
     hintGatewayStopped: '在狀態列啟動 Hermes 以建立連線。',
     gatewayStopped: '訊息服務已停止',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動 Hermes。`,
+      pluginNotLoaded: '無法載入此外掛。原因請查看 Hermes 日誌。'
+    },
     restartToApply: '此變更將在 Hermes 重新啟動後生效。',
     restartToReconnect: '新憑證將在 Hermes 重新啟動後生效。',
     appliedLive: '已套用到執行中的 Hermes。',
@@ -597,6 +608,8 @@ export const zhHantRedesign: RedesignOverlay = {
       grouping: '機器與智慧體',
       aliasHint: '僅變更顯示名稱；機器和智慧體名稱維持不變。'
     },
+    hidePinnedDetails: '隱藏智慧體與機器',
+    showPinnedDetails: '顯示智慧體與機器',
     profileRail: '智慧體列',
     nav: {
       cron: '例行任務',
@@ -610,6 +623,8 @@ export const zhHantRedesign: RedesignOverlay = {
       showAllCount: count => `顯示全部 ${count} 個對話`
     },
     row: {
+      pinFailed: '無法釘選對話',
+      unpinFailed: '無法取消釘選對話',
       ownedByProfile: profile => `智慧體：${profile}`,
       copyIdFailed: '無法複製對話 ID',
       sessionActions: '對話動作',
@@ -746,6 +761,9 @@ export const zhHantRedesign: RedesignOverlay = {
     terminalGatewayRemoved: '已移除的機器',
     terminalGatewayRemovedBody: '此終端機所在的機器已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此機器不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
+    terminalGatewayTooOldBody:
+      '此機器上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的機器，此終端機暫時無法開啟。載入完成後會自動開啟。',
     addToChat: '新增至對話'
   },
   preview: {
@@ -838,6 +856,9 @@ export const zhHantRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: '機器未連線',
       allowSession: '允許本對話',
+      spoken: {
+        allowedSession: target => `本對話已允許：${target}`
+      },
       alwaysDescription: pattern =>
         `這會將「${pattern}」模式加入永久允許清單（~/.hermes/config.yaml）。智慧體對類似指令將不再詢問，包括目前對話和未來對話。`
     },
@@ -849,6 +870,21 @@ export const zhHantRedesign: RedesignOverlay = {
       targetProfile: profile => `安裝到你的智慧體 ${profile}`
     },
     tool: {
+      cronRow: {
+        running: '正在設定例行任務',
+        leftOutUnnamed: '未選取例行任務',
+        done: {
+          create: name => `已設定「${name}」`,
+          remove: name => `已刪除「${name}」`
+        },
+        unnamed: {
+          create: '例行任務已設定',
+          update: '例行任務已更新',
+          remove: '例行任務已刪除',
+          pause: '例行任務已暫停',
+          resume: '例行任務已恢復'
+        }
+      },
       titles: {
         cronjob: {
           done: '已設定例行任務',
@@ -903,7 +939,8 @@ export const zhHantRedesign: RedesignOverlay = {
     cwdStagedMessage: '重新啟動桌面後端後，工作目錄變更才會套用至此作用中對話。',
     sessionExported: '對話已匯出',
     sessionExportFailed: '無法匯出對話',
-    sessionOpenFailed: '無法開啟此對話'
+    sessionOpenFailed: '無法開啟此對話',
+    sessionReconnectFailed: '無法重新連線至此對話'
   },
   tips: {
     items: {

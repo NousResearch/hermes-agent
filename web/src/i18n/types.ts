@@ -222,6 +222,7 @@ export interface Translations {
     noMatch: string;
     startConversation: string;
     noMessages: string;
+    showEarlier: string;
     untitledSession: string;
     deleteSession: string;
     confirmDeleteTitle: string;
@@ -289,7 +290,6 @@ export interface Translations {
   // ── Models page ──
   models: {
     modelsUsed: string;
-    estimatedCost: string;
     tokens: string;
     sessions: string;
     avgPerSession: string;
@@ -492,6 +492,7 @@ export interface Translations {
     editDescription?: string;
     descriptionSaved?: string;
     reviewBadge?: string;
+    unfinishedDelete?: string;
     autoGenerate?: string;
     generating?: string;
     describeFailed?: string;
@@ -955,6 +956,12 @@ export interface Translations {
   };
 
   // ── Channels page: catalog platforms not installed yet ──
+  mcpSignIn: {
+    kept: (name: string) => string;
+    keep: string;
+    signOut: string;
+    signedOut: (name: string) => string;
+  };
   channelsCatalog: {
     title: string;
     hint: string;
@@ -962,6 +969,8 @@ export interface Translations {
     badgeVerified: string;
     disclosure: string;
     lazyInstallsOff: string;
+    pluginNeedsPackage: (module: string) => string;
+    pluginNotLoaded: string;
     run: string;
     install: string;
     installing: string;

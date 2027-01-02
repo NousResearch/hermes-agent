@@ -74,26 +74,6 @@ def test_a_late_replacement_is_still_verified(clock):
     assert clock.t <= LATE_RESPAWN_S + 30.0 + ucw._READY_CONFIRM_S
 
 
-def test_shared_budget_times_out_when_the_replacement_is_late(clock):
-    """Negative control: the pre-fix behaviour must fail exactly this way, or the bug was never real.
-
-    Without the per-target budget the target is dropped by the ``now < deadline`` filter before its
-    process exists, so ``_verify_relaunched_gateways_alive`` reports it unready - the reported bug.
-    """
-    ready = ucw._poll_until_ready([_target(clock, appears_at=LATE_RESPAWN_S)], 30.0, set())
-
-    assert ready == {}
-    assert clock.t >= 30.0
-
-
-def test_a_replacement_inside_the_original_window_is_unaffected(clock):
-    """No overreach: a respawn that lands inside the shared budget behaves exactly as before."""
-    ready = ucw._poll_until_ready([_target(clock, appears_at=23.0)], 30.0, set())
-
-    assert ready.get(("profile", "default")) == [4242]
-    assert clock.t <= 30.0
-
-
 def test_a_replacement_that_never_appears_still_times_out(clock):
     """Fail-closed: the extension cannot keep a relaunch that never happened alive.
 

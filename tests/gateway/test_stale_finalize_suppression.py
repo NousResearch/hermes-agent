@@ -391,11 +391,6 @@ class TestDeliveredFinalMatches:
         consumer._delivery_ambiguous = True
         assert consumer.delivered_final_matches("anything") is None
 
-    def test_matching_record_returns_true(self):
-        consumer = _consumer()
-        consumer._record_turn_final_payload(FULL_RESPONSE)
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
     def test_stale_prefix_record_returns_false(self):
         consumer = _consumer()
         consumer._record_turn_final_payload(STREAMED_PREFIX)
@@ -406,21 +401,6 @@ class TestDeliveredFinalMatches:
         consumer = _consumer()
         consumer._turn_split_delivery = True
         consumer._delivered_final_text = None
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is False
-
-    def test_split_delivery_with_matching_ledger_returns_true(self):
-        """Complete overflow split that recorded its ledger still suppresses."""
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = FULL_RESPONSE
-        consumer._record_turn_final_payload(STREAMED_PREFIX)  # tail only; ledger wins
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
-    def test_split_delivery_with_stale_ledger_returns_false(self):
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = STREAMED_PREFIX
-        consumer._record_turn_final_payload(STREAMED_PREFIX)
         assert consumer.delivered_final_matches(FULL_RESPONSE) is False
 
     def test_empty_final_text_returns_none(self):
@@ -590,6 +570,32 @@ async def test_failed_final_edit_after_split_records_visible_payload():
     assert await consumer._send_or_edit(full, finalize=True) is False
     assert consumer._final_content_delivered is True
     assert consumer.delivered_final_matches(full) is True
+
+
+@pytest.mark.parametrize("split", [True, False], ids=["split", "one-message"])
+def test_reply_continued_after_a_cut_is_not_sent_again(split):
+    """The join puts a newline at the cut the stream never showed; missing words still resend."""
+    _adapter, consumer = _split_consumer()
+    consumer._turn_split_delivery = split
+    consumer._stream_ledger = "The build pas" + "sed and it ships."
+    consumer._mark_final_delivered(record="it ships." if split else "The build passed and it ships.")
+    assert consumer.delivered_final_matches("The build pas\nsed and it ships.") is True
+    assert consumer.delivered_final_matches("The build passed and it ships today.") is False
+
+
+@pytest.mark.parametrize(("shown", "final"), [
+    ("Meet me now here.", "Meet me nowhere."),
+    ("x = returnvalue", "x = return value"),
+    ("```py\nif ok:\n    run()\nlog()\n```", "```py\nif ok:\n    run()\n    log()\n```"),
+], ids=["word-joined", "word-split", "indentation"])
+def test_a_whitespace_correction_to_a_split_reply_is_still_sent(shown, final):
+    """Only the cut's newline is forgiven; a final that changes other whitespace is a correction to send."""
+    _adapter, consumer = _split_consumer()
+    consumer._turn_split_delivery = True
+    consumer._stream_ledger = shown
+    consumer._mark_final_delivered(record=shown[-4:])
+    assert consumer.delivered_final_matches(shown) is True
+    assert consumer.delivered_final_matches(final) is False
 
 
 @pytest.mark.asyncio

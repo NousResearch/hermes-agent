@@ -1,12 +1,17 @@
+import { withoutLineReference } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useRevealLabel } from '@/components/chat/show-in-folder'
+import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useI18n } from '@/i18n'
-import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { resolveAgentHostPath } from '@/lib/agent-path'
+import { openExternalLink } from '@/lib/external-link'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
+import { fileBelongsHere, type FileOrigin, findLocalFile, isUserDeviceFile, settledOrigin } from '@/lib/local-file'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { downloadGatewayMediaFile } from '@/lib/media'
+import { deferNetworkPreview, downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
 import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
@@ -14,22 +19,50 @@ import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/
 /** What the Electron main process said about this target's LOCAL filesystem
  * state (#101683). `null` keeps the stock card — remote-backend targets keep
  * Download, and a bridge-less dev server can't classify. */
-type LocalTargetState = { path: string; type: 'directory' | 'file' } | { type: 'missing' } | null
+type LocalTargetState =
+  /** `reached`: an agent on another machine put it here, so its gateway cannot preview or download it. */
+  { path: string; reached?: boolean; type: 'directory' | 'file' } | { type: 'missing' } | null
 
-async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Promise<LocalTargetState> {
+async function classifyLocalTarget(rawTarget: string, from: FileOrigin, sessionId: string): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
 
-  // Only the Electron host's filesystem is knowable here; a remote backend's
-  // paths are not on this machine, so they keep the gateway-backed actions.
-  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode()) {
+  // Only files on this computer are knowable here; another machine's paths keep
+  // the gateway-backed actions, unless its agent put the file here itself.
+  // As with inline media, defer network shares to an explicit action.
+  if (!bridge?.normalizePreviewTarget || deferNetworkPreview(rawTarget)) {
     return null
   }
 
-  try {
-    const resolved = await bridge.normalizePreviewTarget(rawTarget, cwd || undefined)
+  const origin = await settledOrigin(from)
 
-    if (!resolved || resolved.previewKind === 'missing') {
-      return { type: 'missing' }
+  if (!fileBelongsHere(rawTarget, origin)) {
+    return null
+  }
+
+  if (isUserDeviceFile(rawTarget, origin)) {
+    const file = await findLocalFile(rawTarget, origin)
+
+    return file && { path: file.path, reached: true, type: file.directory ? 'directory' : 'file' }
+  }
+
+  try {
+    const resolved = await bridge.normalizePreviewTarget(rawTarget, origin.cwd || undefined, 'automatic')
+
+    // A deferred automatic probe has no classification. Only a confirmed
+    // miss should disable the explicit preview action.
+    if (!resolved) {
+      return null
+    }
+
+    if (resolved.previewKind === 'missing') {
+      // A docker agent's container path: the gateway knows the host file behind it (#143098).
+      const file = withoutLineReference(rawTarget)
+
+      const hostPath =
+        (await resolveAgentHostPath(rawTarget, { sessionId })) ??
+        (file && (await resolveAgentHostPath(file, { sessionId })))
+
+      return hostPath ? { path: hostPath, type: 'file' } : { type: 'missing' }
     }
 
     if (resolved.previewKind === 'directory' && resolved.path) {
@@ -46,11 +79,19 @@ async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Prom
   return null
 }
 
+/** The preview pane reads through the chat's gateway, which does not have a file its agent put on
+ *  this computer: that one opens in its own app. */
+const reachedPath = (target: LocalTargetState) =>
+  target?.type === 'file' && target.reached ? target.path : null
+
 export function PreviewAttachment({ target }: { target: string }) {
   const { t } = useI18n()
   // This link lives in one session's transcript; resolve it against THAT
   // session's cwd, not the primary chat's.
   const view = useSessionView()
+  const origin = useTranscriptOrigin()
+  const revealLabel = useRevealLabel()
+  const busy = useStore(view.$busy)
   const cwd = useStore(view.$cwd)
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
@@ -66,6 +107,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   const targetRef = useRef(target)
   const name = previewName(target)
   const isActive = openSources.includes(target)
+  const reached = reachedPath(localTarget)
 
   cwdRef.current = cwd
   targetRef.current = target
@@ -84,15 +126,15 @@ export function PreviewAttachment({ target }: { target: string }) {
   useEffect(() => {
     requestTokenRef.current += 1
     setOpening(false)
+    setLocalTarget(null)
   }, [cwd, target])
 
   // Classify the target against the local filesystem so the card offers the
   // native action instead of a Download this machine already has (#101683).
   useEffect(() => {
     let current = true
-    setLocalTarget(null)
 
-    void classifyLocalTarget(target, cwd).then(state => {
+    void classifyLocalTarget(target, origin, sessionId).then(state => {
       if (current) {
         setLocalTarget(state)
       }
@@ -101,7 +143,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     return () => {
       current = false
     }
-  }, [cwd, target])
+  }, [busy, origin, sessionId, target])
 
   async function openInFileManager(path: string, directory: boolean) {
     if (opening) {
@@ -161,7 +203,12 @@ export function PreviewAttachment({ target }: { target: string }) {
     setOpening(true)
 
     try {
-      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
+      const preview = await normalizeOrLocalPreviewTarget(
+        requestTarget,
+        requestCwd || undefined,
+        { sessionId },
+        { includeLocalDirectory: true }
+      )
 
       if (
         !mountedRef.current ||
@@ -174,6 +221,12 @@ export function PreviewAttachment({ target }: { target: string }) {
 
       if (!preview) {
         throw new Error(`Could not open preview target: ${requestTarget}`)
+      }
+
+      if (preview.previewKind === 'directory' && preview.path) {
+        await openInFileManager(preview.path, true)
+
+        return
       }
 
       openPreview(preview)
@@ -206,7 +259,7 @@ export function PreviewAttachment({ target }: { target: string }) {
       // Works in both modes: the Electron main process fetches the bytes
       // through the session's backend connection (local gateway or remote)
       // and prompts for a save location.
-      const result = await downloadGatewayMediaFile(target, sessionId ? { sessionId } : undefined)
+      const result = await downloadGatewayMediaFile(withoutLineReference(target) ?? target, sessionId ? { sessionId } : undefined)
 
       if (mountedRef.current && result.saved) {
         setDownloaded(true)
@@ -214,7 +267,7 @@ export function PreviewAttachment({ target }: { target: string }) {
       }
     } catch (error) {
       if (mountedRef.current) {
-        notifyError(error, t.fileMenu.downloadFailed)
+        notifyError(error, t.fileMenu.downloadFailed, { durationMs: 0 })
       }
     } finally {
       if (mountedRef.current) {
@@ -265,7 +318,7 @@ export function PreviewAttachment({ target }: { target: string }) {
           type="button"
         >
           <FolderOpen className="size-3" />
-          {t.fileMenu.revealFileManager}
+          {revealLabel}
         </button>
       ) : (
         <button
@@ -279,20 +332,30 @@ export function PreviewAttachment({ target }: { target: string }) {
           {downloaded ? t.fileMenu.downloadSaved : t.fileMenu.download}
         </button>
       )}
-      <button
-        className="shrink-0 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
-        disabled={opening}
-        onClick={() => void togglePreview()}
-        type="button"
-      >
-        {opening
-          ? t.preview.opening
-          : localTarget?.type === 'missing'
-            ? t.preview.unavailable
-            : isActive
-              ? t.preview.hide
-              : t.preview.openPreview}
-      </button>
+      {reached ? (
+        <button
+          className="shrink-0 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground"
+          onClick={() => openExternalLink(reached)}
+          type="button"
+        >
+          {t.artifactCard.open}
+        </button>
+      ) : (
+        <button
+          className="shrink-0 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
+          disabled={opening}
+          onClick={() => void togglePreview()}
+          type="button"
+        >
+          {opening
+            ? t.preview.opening
+            : localTarget?.type === 'missing'
+              ? t.preview.unavailable
+              : isActive
+                ? t.preview.hide
+                : t.preview.openPreview}
+        </button>
+      )}
     </div>
   )
 }

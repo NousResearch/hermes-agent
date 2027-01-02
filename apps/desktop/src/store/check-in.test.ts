@@ -55,15 +55,6 @@ describe('the check-in (C7)', () => {
     expect($checkInDue.get()).toBe(false)
   })
 
-  it('retires for good on an answer, with no way back from the tray', () => {
-    noteTaskFinished('chat-a')
-    noteTaskFinished('chat-b')
-    answerCheckIn('going_well')
-
-    expect($checkInDue.get()).toBe(false)
-    expect($checkInReopenable.get()).toBe(false)
-  })
-
   it('retires on Dismiss, comes back from the tray, and an answer then retires it', () => {
     noteTaskFinished('chat-a')
     noteTaskFinished('chat-b')

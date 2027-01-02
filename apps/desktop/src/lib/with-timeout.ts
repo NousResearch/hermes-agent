@@ -1,3 +1,5 @@
+import { errorMessageOf, GatewayReauthRequiredError, isGatewayReauthRequired } from '@hermes/shared'
+
 /** Shared budget for any renderer await that rides out a primary backend
  * cold boot (initial getConnection(), the registry restore's descriptor
  * wait). Matches the main-process spawn budget
@@ -18,6 +20,11 @@ export { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../../shared/src/desktop-wait-b
 // stuck revalidation after a liveness-probe trip) otherwise hangs an awaiting
 // caller forever. Every caller of these bounds them with this shared budget.
 export const RECONNECT_ATTEMPT_TIMEOUT_MS = 20_000
+
+/** Added to the limit around a WebSocket URL of this computer's gateway: main waits 10 s, not 5 s, for a
+ * busy one's ticket (electron/local-gateway.ts), and starting a hung one again after that still has to
+ * fit (#170866). A remote gateway mints its own way and keeps its limit. */
+export const localTicketWaitMs = (connection: { mode?: string }) => (connection.mode === 'local' ? 5_000 : 0)
 
 /** Budget for each bounded step of a source switch (store/connections
  * selectConnection): the phase-1 open of the target, the OAuth REST probe and
@@ -43,7 +50,7 @@ export const RECONNECT_ATTEMPT_TIMEOUT_MS = 20_000
  * then connected anyway (withTimeout does not cancel the dial), which read as a
  * failure the user had to retry. The per-IPC budget still catches the #93454
  * class from inside the dial; this one only has to outlast a legitimate dial. */
-export { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
+export { CLOUD_WAKE_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
 
 /** Rejection raised by withTimeout. The bounded work is NOT cancelled — the
  * caller decides what a straggler that settles later means. */
@@ -56,6 +63,14 @@ export class TimeoutError extends Error {
 
 export function isTimeoutError(error: unknown): error is TimeoutError {
   return error instanceof TimeoutError
+}
+
+/** A gateway re-auth crosses preload as a plain object. Every connection lookup is bounded here, so
+ * this is where it becomes an Error again (the history read does the same): callers print `error.message`. */
+export function gatewayReauthAsError(error: unknown): unknown {
+  return isGatewayReauthRequired(error) && !(error instanceof Error)
+    ? new GatewayReauthRequiredError(errorMessageOf(error))
+    : error
 }
 
 /** Settle with `promise`, or reject with a TimeoutError after `ms`.
@@ -90,7 +105,7 @@ export function withTimeout<T>(
       },
       err => {
         clearTimeout(timer)
-        reject(err)
+        reject(gatewayReauthAsError(err))
       }
     )
   })
@@ -218,7 +233,7 @@ export function withPausableTimeout<T>(
 
         settled = true
         cleanup()
-        reject(err)
+        reject(gatewayReauthAsError(err))
       }
     )
   })

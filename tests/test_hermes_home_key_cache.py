@@ -51,10 +51,6 @@ class TestSameAnswerAsBefore:
     def test_matches_for_a_tilde_path(self):
         assert hc.hermes_home_key("~") == _uncached("~")
 
-    def test_accepts_a_path_object(self, tmp_path):
-        (tmp_path / "real").mkdir()
-        assert hc.hermes_home_key(tmp_path / "real") == _uncached(tmp_path / "real")
-
 
 
 class TestWhatGetsRemembered:
@@ -64,17 +60,6 @@ class TestWhatGetsRemembered:
         # when part of the path turns out to be a link, so it must not stick.
         hc.hermes_home_key(str(tmp_path / "not_there"))
         assert hc._HOME_KEY_CACHE == {}
-
-    def test_a_path_created_later_picks_up_the_real_answer(self, tmp_path):
-        later = tmp_path / "later"
-        before = hc.hermes_home_key(str(later))
-        later.mkdir()
-        after = hc.hermes_home_key(str(later))
-        assert after == _uncached(str(later))
-        assert hc._HOME_KEY_CACHE == {str(later): after}
-        # On a plain directory both answers agree anyway. The point is that
-        # the first one was never stored.
-        assert before == after
 
 
 

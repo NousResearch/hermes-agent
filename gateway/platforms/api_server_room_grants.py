@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 import time
 import uuid
@@ -73,12 +72,17 @@ def _local_target(claims: dict[str, Any] | None, _api_request_profile) -> tuple[
 
 def _local_room_catalog(self, profile: str, installation_id: str) -> tuple[dict, dict]:
     """Return ``(execution_policy, catalog)`` for this gateway's *profile*."""
-    from gateway.hosted_room_peer import PROTOCOL_VERSION, catalog_mapping
+    from gateway.hosted_room_peer import PROTOCOL_VERSION, catalog_mapping, served_room_link_endpoint
     from gateway.hosted_room_execution_policy import execution_policy_mapping
     with self._profile_scope(profile):
         execution_policy = execution_policy_mapping(target_profile=profile)
+    endpoint = served_room_link_endpoint(profile)
+    # The digest rooms pinned covers link_modes: with an address it stays "direct" as it always was, or
+    # every room joined before saved-machine links would need its bots added again after an update.
+    # groups.capabilities' ``saved_machine_link`` feature says relay works too.
     catalog = catalog_mapping(
-        installation_id=installation_id, protocol_versions=(PROTOCOL_VERSION,), link_modes=("direct",),
+        installation_id=installation_id, protocol_versions=(PROTOCOL_VERSION,), endpoint=endpoint,
+        link_modes=("direct",) if endpoint["available"] else ("relay",),
         persistent_process=True, text=True, attachments=False, target_profile=profile,
         execution_policy=execution_policy)
     return execution_policy, catalog
@@ -298,8 +302,9 @@ async def _handle_room_member_run_close(self, request: web.Request) -> web.Respo
             or type(generation) is not int or generation < 1):
         return _json_error(_openai_error, "Run close takes task_id and execution_generation.",
                            code="invalid_room_run_close", status=400)
+    from gateway.platforms.api_server_drain import drain_gate
     try:
-        outcome, record = await asyncio.to_thread(
+        outcome, record = await drain_gate(self).to_thread(
             self._run_idempotency_store.find_or_close, room_run_scope(claims), f"room:{task_id}:{generation}")
     except (sqlite3.Error, OSError):
         return _json_error(

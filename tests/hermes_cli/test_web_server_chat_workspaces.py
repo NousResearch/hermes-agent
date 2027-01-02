@@ -78,3 +78,74 @@ def test_resolve_chat_cwd_fails_closed_and_reaches_the_tui_env(monkeypatch, tmp_
 
     _argv, _cwd, env = web_server_chat._resolve_chat_argv()
     assert "HERMES_TUI_CWD" not in env
+
+
+def test_workspaces_scan_expands_tilde_roots_and_reconciles_policy_changes(client, tmp_path, monkeypatch):
+    """``GET /api/chat/workspaces?scan=1`` expands ``~`` in scan roots/exclusions, surfaces
+    zero-session git repos, and reconciles stale cached repos when discovery policy changes."""
+    import subprocess
+    from hermes_cli import config as config_mod
+    from hermes_cli import projects_db as pdb
+    from hermes_constants import get_hermes_home
+    from tui_gateway import server as gateway
+
+    monkeypatch.setattr(gateway, "_hermes_home", get_hermes_home())
+
+    fake_home = tmp_path / "home"
+    scan_root = fake_home / "code"
+    kept_repo = scan_root / "alpha-repo"
+    excluded_repo = scan_root / "vendor" / "ignored-repo"
+    empty_root = fake_home / "empty-code"
+    stale_repo = tmp_path / "old-root" / "stale-repo"
+    for path in (kept_repo, excluded_repo, stale_repo):
+        path.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+    empty_root.mkdir(parents=True)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))  # what expanduser reads on Windows
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    with pdb.connect_closing() as conn:
+        pdb.record_discovered_repos(conn, [(str(stale_repo), "stale-repo")], replace=True, policy_key="old-policy")
+
+    config_mod.save_config({
+        "desktop": {
+            "repo_scan_enabled": True,
+            "repo_scan_roots": ["~/code"],
+            "repo_scan_exclude_paths": ["~/code/vendor"],
+        }
+    })
+
+    scanned = client.get("/api/chat/workspaces?scan=1").json()
+    roots = {r["root"] for r in scanned["repos"]}
+    assert scanned["scan_enabled"] is True
+    assert str(kept_repo) in roots
+    assert str(excluded_repo) not in roots
+    assert str(stale_repo) not in roots
+
+    # Changing roots to an empty directory must clear the previously cached repos via policy
+    # reconciliation even though the new scan yields zero repos.
+    config_mod.save_config({
+        "desktop": {
+            "repo_scan_enabled": True,
+            "repo_scan_roots": ["~/empty-code"],
+            "repo_scan_exclude_paths": [],
+        }
+    })
+
+    cleared = client.get("/api/chat/workspaces?scan=1").json()
+    assert cleared["scan_enabled"] is True
+    assert str(kept_repo) not in {r["root"] for r in cleared["repos"]}
+
+    # Disabling discovery returns scan_enabled=False and drops cached repos.
+    config_mod.save_config({
+        "desktop": {
+            "repo_scan_enabled": False,
+            "repo_scan_roots": ["~/code"],
+            "repo_scan_exclude_paths": [],
+        }
+    })
+    disabled = client.get("/api/chat/workspaces?scan=1").json()
+    assert disabled["scan_enabled"] is False
+    assert str(kept_repo) not in {r["root"] for r in disabled["repos"]}

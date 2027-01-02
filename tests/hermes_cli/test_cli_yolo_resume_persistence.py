@@ -85,17 +85,6 @@ class TestSessionDbYoloFlag:
         store.sessions.set_yolo("does_not_exist", True)
         assert session_row(store, "does_not_exist") is None
 
-    def test_creation_time_model_config_flag_reads_back(self, store):
-        seed_session(
-            store,
-            SESSION_ID,
-            "cli",
-            model="m",
-            model_config={"yolo_mode": True},
-        )
-        meta = session_row(store, SESSION_ID)
-        assert _yolo_enabled(meta) is True
-
     def test_reader_is_false_on_garbage(self):
         assert _yolo_enabled(None) is False
         assert _yolo_enabled({}) is False

@@ -177,3 +177,59 @@ def test_unresolvable_review_provider_falls_back_with_visible_warning(caplog):
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert warnings and all("no-such-provider" in w and "review-model" in w for w in warnings)
     assert len(emitted) == 1 and "no-such-provider" in emitted[0]  # once per agent on the user rail
+
+
+# ---------------------------------------------------------------------------
+# The slot's own api_mode beats the gateway's resolved mode (#180500 follow-up)
+# ---------------------------------------------------------------------------
+
+_REVIEW_GATEWAY_MODEL = {"provider": "custom", "default": "claude-sonnet-4",
+                         "base_url": "http://127.0.0.1:8080", "api_mode": "anthropic_messages"}
+
+
+class _GatewayParent:
+    """A parent on another provider, so the slot's custom review model is a routed route."""
+
+    provider = "openrouter"
+    model = "gpt-5.5"
+    _credential_pool: Any = None
+    request_overrides: dict[str, Any] = {}
+    max_tokens = None
+
+    def _current_main_runtime(self):
+        return {"api_key": "parent-key", "base_url": "https://openrouter.ai/api/v1",
+                "api_mode": "chat_completions"}
+
+
+def _resolve_review_slot(monkeypatch, slot: dict[str, Any]) -> dict[str, Any]:
+    cfg = {"model": dict(_REVIEW_GATEWAY_MODEL), "auxiliary": {"background_review": slot}}
+    monkeypatch.setattr("hermes_cli.runtime_provider._get_model_config", lambda: dict(_REVIEW_GATEWAY_MODEL))
+    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda *a, **k: cfg)
+    with patch("hermes_cli.config.load_config", return_value=cfg), \
+         patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+        return br._resolve_review_runtime(_GatewayParent())
+
+
+def test_review_slot_api_mode_overrides_the_gateways_messages_mode(monkeypatch):
+    """A different review model pointed at the same Anthropic-Messages gateway."""
+    rt = _resolve_review_slot(monkeypatch, {"provider": "custom", "model": "review-fast",
+                                            "api_mode": "chat_completions"})
+
+    assert rt["routed"] is True
+    assert rt["api_mode"] == "chat_completions"
+
+
+def test_review_slot_api_mode_overrides_the_configured_default_model(monkeypatch):
+    """The gateway's own configured model, still with the slot's explicit wire."""
+    rt = _resolve_review_slot(monkeypatch, {"provider": "custom", "model": "claude-sonnet-4",
+                                            "api_mode": "chat_completions"})
+
+    assert rt["routed"] is True
+    assert rt["api_mode"] == "chat_completions"
+
+
+def test_review_slot_without_api_mode_keeps_the_resolved_mode(monkeypatch):
+    rt = _resolve_review_slot(monkeypatch, {"provider": "custom", "model": "claude-sonnet-4"})
+
+    assert rt["routed"] is True
+    assert rt["api_mode"] == "anthropic_messages"

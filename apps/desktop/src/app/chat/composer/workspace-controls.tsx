@@ -1,8 +1,16 @@
 import { useStore } from '@nanostores/react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { ApprovalMenuNotes } from '@/app/shell/approval-menu-notes'
+import {
+  approvalOwnerOf,
+  selectApprovalModeForOwner,
+  useActiveRouteConnectionId,
+  useApprovalOwnerRequester
+} from '@/app/shell/approval-owner'
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,13 +26,23 @@ import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
-import { Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
+import { AlertTriangle, Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff, Zap } from '@/lib/icons'
+import { isSamePath } from '@/lib/path-compare'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/store/approval-mode'
+import {
+  $approvalModes,
+  $approvalModesManaged,
+  type ApprovalMode,
+  approvalModeIn,
+  approvalModeManagedIn,
+  approvalModeRead,
+  type ApprovalOwner
+} from '@/store/approval-mode'
 import { copyFilePath } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
   openProjectAddFolder,
@@ -34,9 +52,14 @@ import {
   projectNameForCwd,
   projectRootCwd,
   refreshProjectTree,
+  requestStartHomeSession,
+  scanAndRecordRepos,
   setActiveProject
 } from '@/store/projects'
-import { $currentCwd, $gatewayState } from '@/store/session'
+import { $currentCwd, $gatewayState, $yoloActive } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
+
+import { useComposerScope } from './scope'
 
 const PILL = cn(
   'h-(--composer-control-size) min-w-0 shrink gap-1 rounded-md px-2 text-xs font-normal',
@@ -95,19 +118,23 @@ export function ComposerProjectPill({
   const projects = useStore($projectTree)
   const [open, setOpen] = useState(false)
 
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
+
   const effectiveCwd = (cwdProp || viewCwd || globalCwd || '').trim()
 
-  if (!effectiveCwd) {
-    return null
-  }
-
-  const projectName = projectNameForCwd(effectiveCwd)
+  const isHome = !effectiveCwd
+  const projectName = isHome ? '' : projectNameForCwd(effectiveCwd)
   const activeProjectId = projectIdForCwd(effectiveCwd)
   const activeProject = activeProjectId ? projects.find(project => project.id === activeProjectId) : undefined
-  const label = projectName || pathLeaf(effectiveCwd)
-  const fullPath = displayPath(effectiveCwd)
+  const label = isHome ? t.sidebar.projects.home : projectName || pathLeaf(effectiveCwd)
+  const fullPath = isHome ? t.sidebar.projects.home : displayPath(effectiveCwd)
 
-  const pickableProjects = projects
+  const pickableProjects = withoutArchivedProjects(projects, effectiveCwd)
+    .filter(project => !project.isNoProject)
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
 
@@ -115,7 +142,7 @@ export function ComposerProjectPill({
     setOpen(next)
 
     if (next && projects.length === 0) {
-      void refreshProjectTree()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
     }
 
     if (!next) {
@@ -129,7 +156,7 @@ export function ComposerProjectPill({
     }
 
     const [dir] = await selectDesktopPaths({
-      defaultPath: effectiveCwd,
+      defaultPath: effectiveCwd || undefined,
       directories: true,
       multiple: false,
       title: t.rightSidebar.changeCwdTitle
@@ -152,7 +179,11 @@ export function ComposerProjectPill({
             type="button"
             variant="ghost"
           >
-            <FolderOpen className="size-3 shrink-0 opacity-70" />
+            {isHome ? (
+              <Codicon className="shrink-0 opacity-70" name="home" size="0.75rem" />
+            ) : (
+              <FolderOpen className="size-3 shrink-0 opacity-70" />
+            )}
             <span className="truncate">{label}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
           </Button>
@@ -163,18 +194,37 @@ export function ComposerProjectPill({
           {fullPath}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          disabled={busy}
+          onSelect={() => {
+            if (!isHome) {
+              requestStartHomeSession({ openTab: true })
+            }
+          }}
+        >
+          <Codicon className="shrink-0 opacity-70" name="home" size="0.875rem" />
+          <span className="min-w-0 flex-1 truncate">{t.sidebar.projects.home}</span>
+          {isHome && <Check className="size-3.5 shrink-0 opacity-80" />}
+        </DropdownMenuItem>
         {onChangeCwd && pickableProjects.length > 0 && (
           <>
             {pickableProjects.slice(0, 8).map(({ cwd: projectCwd, project }) => {
-              const isCurrent = project.id === activeProjectId
+              const isCurrent = !isHome && project.id === activeProjectId
+              // A worktree or subfolder chat belongs to the project without
+              // sitting at its root, so picking the project still moves it.
+              const atProjectRoot = !isHome && isSamePath(projectCwd, effectiveCwd)
 
               return (
                 <DropdownMenuItem
                   disabled={busy}
                   key={project.id}
                   onSelect={() => {
+                    if (atProjectRoot) {
+                      return
+                    }
+
                     if (!project.isAuto) {
-                      void setActiveProject(project.id)
+                      void setActiveProject(project.id).catch(() => undefined)
                     }
 
                     void onChangeCwd(projectCwd, sessionId ?? undefined)
@@ -216,10 +266,10 @@ export function ComposerProjectPill({
           </>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void copyFilePath(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => void copyFilePath(effectiveCwd)}>
           <span>{t.fileMenu.copyPath}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => revealFileInTree(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => revealFileInTree(effectiveCwd)}>
           <span>{t.fileMenu.revealInSidebar}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -227,22 +277,76 @@ export function ComposerProjectPill({
   )
 }
 
+/** The agent a composer's approval pill describes and writes: the composer scope's owner (a
+ *  tile's agent, or the main chat's owner when it is not the window's active agent), else
+ *  `profile` on the active connection. A bare profile name would read whichever gateway's
+ *  same-named agent was cached (#166589). */
+export function useComposerApprovalOwner(profile?: null | string): ApprovalOwner {
+  const scope = useComposerScope()
+  const activeConnectionId = useActiveRouteConnectionId()
+  const activeProfile = useStore($activeGatewayProfile)
+
+  return scope.profile
+    ? approvalOwnerOf(scope.connectionId, scope.profile, activeConnectionId, activeProfile)
+    : approvalOwnerOf(null, profile, activeConnectionId, activeProfile)
+}
+
+/** The composer's read of its agent's approval mode, or null while unread: never read yet, or
+ *  dropped because that agent's gateway went away. A safety indicator never shows a mode it has
+ *  not read, so callers label null as Unknown rather than as Smart. */
+export function useComposerApprovalMode(profile?: null | string): {
+  managed: boolean
+  mode: ApprovalMode | null
+  owner: ApprovalOwner
+  /** This composer's chat bypasses approvals although its agent's mode would ask. */
+  yolo: boolean
+} {
+  const owner = useComposerApprovalOwner(profile)
+  const modes = useStore($approvalModes)
+  const managedModes = useStore($approvalModesManaged)
+  const read = approvalModeRead(modes, owner)
+  const mode = read ? approvalModeIn(modes, owner) : null
+  const { $runtimeId, kind } = useSessionView()
+  const runtimeId = useStore($runtimeId)
+
+  // A draft has no session yet: `$yoloActive` is what its first message will run with.
+  const chatYolo = useStoresSelector([$sessionStates, $yoloActive], () => {
+    const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
+
+    return state?.yolo ?? (kind === 'primary' && $yoloActive.get())
+  })
+
+  return {
+    managed: read && approvalModeManagedIn(managedModes, owner),
+    mode,
+    owner,
+    yolo: chatYolo && mode !== null && mode !== 'off'
+  }
+}
+
 export function ComposerApprovalPill({
   disabled,
-  profile
+  profile,
+  triggerLabel,
+  warning = false
 }: {
   disabled: boolean
   profile?: null | string
+  triggerLabel?: string
+  warning?: boolean
 }) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
-  const activeProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
-  const modes = useStore($approvalModes)
+  const { managed, mode, owner, yolo } = useComposerApprovalMode(profile)
+  const requestGateway = useApprovalOwnerRequester(owner)
   const [open, setOpen] = useState(false)
 
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const mode: ApprovalMode = modes[targetProfile] ?? 'smart'
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
 
   const labels = useMemo<Record<ApprovalMode, string>>(
     () => ({ manual: copy.manual, smart: copy.smart, off: copy.off }),
@@ -266,46 +370,55 @@ export function ComposerApprovalPill({
     }
   }
 
-  const label = labels[mode]
-  const title = `${copy.title}: ${label}`
+  const label = mode ? labels[mode] : copy.unread
+  const modeTitle = managed ? `${copy.title}: ${label} — ${copy.managedDescription}` : `${copy.title}: ${label}`
+  const title = yolo ? `${t.desktop.yoloSystem(true)} · ${modeTitle}` : modeTitle
+  const shownLabel = triggerLabel ?? (yolo ? 'YOLO' : label)
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
       <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label={title}
-            className={cn(PILL, 'shrink-0', mode === 'off' && 'text-foreground')}
+            aria-label={warning ? (managed ? `${shownLabel} — ${copy.managedDescription}` : shownLabel) : title}
+            className={cn(
+              PILL,
+              'shrink-0',
+              (mode === 'off' || yolo) && 'text-foreground',
+              warning && 'portal-approvals-off'
+            )}
             data-testid="composer-approval-pill"
+            data-warning={warning ? '' : undefined}
             disabled={disabled || gatewayState !== 'open'}
             type="button"
             variant="ghost"
           >
-            {mode === 'off' ? (
+            {warning ? (
+              <AlertTriangle className="size-3 shrink-0" />
+            ) : yolo ? (
+              <Zap className="size-3 shrink-0" />
+            ) : mode === 'off' ? (
               <ShieldOff className="size-3 shrink-0" />
             ) : (
-              <Shield className="size-3 shrink-0 opacity-70" />
+              <Shield className={cn('size-3 shrink-0', mode ? 'opacity-70' : 'opacity-40')} />
             )}
-            <span>{label}</span>
+            <span>{shownLabel}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
           </Button>
         </DropdownMenuTrigger>
       </Tip>
       <DropdownMenuContent align="start" className="w-72 p-1" side="top" sideOffset={8}>
         <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
+        <ApprovalMenuNotes managed={managed} read={mode !== null} yolo={yolo} />
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            void setApprovalModeForProfile(
-              (method, params) => requestGatewayForActiveRoute(targetProfile, method, params),
-              targetProfile,
-              value as ApprovalMode
-            ).catch(() => undefined)
+            void selectApprovalModeForOwner(requestGateway, owner, value as ApprovalMode, labels, copy)
           }}
-          value={mode}
+          value={mode ?? ''}
         >
           {(['manual', 'smart', 'off'] as const).map(value => (
-            <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>
+            <DropdownMenuRadioItem className="items-start gap-2" disabled={managed} key={value} value={value}>
               <div className="min-w-0">
                 <div className="font-medium text-foreground">{labels[value]}</div>
                 <div className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{descriptions[value]}</div>

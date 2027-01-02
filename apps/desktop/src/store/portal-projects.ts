@@ -5,7 +5,18 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { matchActiveFolderPortalProject } from '@/store/portal-project-folder-match'
-import { dropPortalCarriedSessions, rekeyPortalCarriedSessions } from '@/store/portal-projects-carried'
+import {
+  countUnfetchedLocalProjectIds,
+  countUnhydratedPortalProjectIds,
+  dropPortalCarriedSessions,
+  explicitLocalSessionFiling,
+  findLiveSessionByIdentity,
+  localFiledSessionIdsForProject,
+  pruneRemovedPortalCarriedConnections,
+  rekeyPortalCarriedSessions,
+  seedMergedLiveRows,
+  tagPortalProjectTreeSession
+} from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -24,6 +35,7 @@ export interface BackendProjectRecord {
   icon?: string | null
   created_at?: number | null
   archived?: boolean | null
+  agents?: null | string[]
 }
 /** New project names are capped at 25 characters so they fit cleanly in the sidebar (Figma 1715:9972).
  *  Existing names longer than 25 characters remain intact and truncate with a hover tooltip (1719:9980). */
@@ -43,6 +55,8 @@ export interface PortalProject {
   backend?: boolean
   /** True when archived on the backend (excluded from active membership ownership). */
   archived?: boolean
+  /** Agents (profiles) this backend project is shared with; absent on older gateways. */
+  agents?: string[]
 }
 export interface AgentPortalProjects {
   projects: PortalProject[]
@@ -61,6 +75,10 @@ export interface PortalCreateProjectRequest {
   /** Opened from a session menu without an owner route (chat header, tabs): `owner` names no
    *  connection, so the chat's row is looked up by id alone. */
   unrouted?: boolean
+  /** Prefills the name field. */
+  name?: string
+  /** Runs once the project exists (the composer files its unsent chat in it). */
+  onCreated?: (project: PortalProject) => void
 }
 
 const EMPTY_AGENT_PROJECTS: AgentPortalProjects = {
@@ -92,7 +110,14 @@ function sanitizePortalProject(value: unknown): PortalProject | null {
     ...(typeof raw.color === 'string' && raw.color.trim() ? { color: raw.color } : {}),
     ...(typeof raw.icon === 'string' && raw.icon.trim() ? { icon: raw.icon } : {}),
     ...(raw.backend === true ? { backend: true } : {}),
-    ...(raw.archived === true ? { archived: true } : {})
+    ...(raw.archived === true ? { archived: true } : {}),
+    ...(Array.isArray(raw.agents)
+      ? {
+          agents: Array.from(
+            new Set(raw.agents.filter((agent): agent is string => typeof agent === 'string' && !!agent.trim()))
+          )
+        }
+      : {})
   }
 }
 function parseAgentProjects(value: unknown): AgentPortalProjects | null {
@@ -169,6 +194,8 @@ export interface PendingPortalProjectNewChat {
   leftArmedSession: boolean
   /** True when the target project is backed by `projects.db` (sends `project_id` on `session.create`). */
   backend?: boolean
+  /** Chosen on the unsent chat's own composer: it lasts as long as that draft's folder does. */
+  fromComposer?: boolean
 }
 
 /** Armed when the user starts a new chat from inside a project; files the first newly created
@@ -182,12 +209,13 @@ export function armPortalProjectNewChat(
   projectId: string,
   existingSessionIds: Iterable<string>,
   armedAtSessionId: string | null = null,
-  options?: { backend?: boolean }
+  options?: { backend?: boolean; fromComposer?: boolean }
 ): void {
   setPortalProjectExpanded(projectId, true)
   $pendingPortalProjectForNewChat.set({
     armedAtSessionId,
     ...(options?.backend !== undefined ? { backend: options.backend } : {}),
+    ...(options?.fromComposer ? { fromComposer: true } : {}),
     baselineIds: new Set(existingSessionIds),
     id: ++lastPendingPortalProjectNewChatId,
     leftArmedSession: armedAtSessionId === null,
@@ -226,6 +254,18 @@ export function claimPendingPortalProjectSession(owner: AgentSidebarOwner, sessi
 
   return true
 }
+
+/** The first real chat an armed project New chat may claim: one listed after the
+ *  click and absent from its baseline. A provisional draft (`__hermes-new-session-draft__`
+ *  or an unsent tab stub) has no stored session to file, so it never settles the
+ *  arm or enters localStorage membership. */
+export function pendingProjectClaimCandidate(
+  rows: readonly SessionInfo[],
+  baselineIds: ReadonlySet<string>
+): SessionInfo | undefined {
+  return rows.find(row => row.id.length > 0 && !row.provisional && !baselineIds.has(row.id))
+}
+
 export function openPortalCreateProjectDialog(request: PortalCreateProjectRequest): void {
   $portalCreateProjectDialog.set(request)
 }
@@ -254,6 +294,23 @@ export const DETACHED_PORTAL_PROJECT = ''
 /** Positive per-owner capability map: true = backend exposes `sessions.project_id`,
  *  false = positively detected older backend lacking it, absent = undetermined (fail-closed to legacy). */
 export const $portalProjectBackendSupport = atom<Record<string, boolean>>({})
+
+/** Per-owner knowledge that the backend can share projects (`projects.set_agents` / `agents` rows).
+ *  Only ever ratchets true: an older gateway hides sharing; a transient sync failure does not. */
+export const $portalProjectSharingSupport = atom<Record<string, boolean>>({})
+
+export function recordPortalProjectSharingSupport(owner: AgentSidebarOwner, supported: boolean): void {
+  const key = agentSidebarKey(owner)
+  const current = $portalProjectSharingSupport.get()
+  if (current[key] === supported) { return }
+  $portalProjectSharingSupport.set({ ...current, [key]: supported })
+}
+export function ownerSupportsProjectSharing(
+  owner: AgentSidebarOwner,
+  support: Readonly<Record<string, boolean>> = $portalProjectSharingSupport.get()
+): boolean {
+  return support[agentSidebarKey(owner)] === true
+}
 
 export function recordPortalBackendProjectSupport(owner: AgentSidebarOwner, supported: boolean): void {
   const key = agentSidebarKey(owner)
@@ -431,6 +488,8 @@ export interface PortalProjectBackendSessions {
   paged?: boolean
   /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
   shelfSessions?: SessionInfo[]
+  /** Chats the newest answer about them called running. Rows of older pages keep a flag nobody took back. */
+  runningIds?: string[]
   /** Tombstone generation snapshot when older pages were cached, so removals stay pruned even after
    *  `applyProjectTreePayload` clears `$removedSessionIds`. */
   tailRemovalSnapshot?: SessionTombstoneGenerationSnapshot
@@ -442,7 +501,7 @@ export const $portalNonExplicitShelfSessions = atom<Record<string, SessionInfo[]
 
 export function setPortalNonExplicitShelfSessions(owner: AgentSidebarOwner, rows: SessionInfo[]): void {
   const key = agentSidebarKey(owner)
-  const tagged = dedupeSessionsById(rows.map(row => tagOwnedSession(row, owner)))
+  const tagged = dedupeSessionsById(rows.map(row => tagPortalProjectTreeSession(row, owner)))
   const current = $portalNonExplicitShelfSessions.get()
 
   if (tagged.length === 0 && !(key in current)) {
@@ -603,6 +662,7 @@ export function pruneRemovedPortalConnections(liveConnectionIds: ReadonlySet<str
 
   pruneConnectionEntries($portalNonExplicitShelfSessions, liveConnectionIds, removedIds)
   pruneConnectionEntries($portalProjectSessions, liveConnectionIds, removedIds)
+  pruneRemovedPortalCarriedConnections(liveConnectionIds, removedIds, connectionIdFromPortalKey)
 
   for (const removedId of removedIds) {
     bumpPortalConnectionEpoch(removedId)
@@ -624,6 +684,10 @@ export interface BackendProjectTreeSummary {
 export const $portalProjectSessions = atom<Record<string, PortalProjectBackendSessions>>({})
 
 export interface PortalLocalProjectReads {
+  /** Filed ids whose lookup failed transiently and are awaiting retry. */
+  failedIds?: string[]
+  /** True while a by-id lookup batch for this local-only project is in flight. */
+  loading?: boolean
   /** `filedId` is the id the chat is filed under, which the read row may report under a later id. */
   rows: { filedId: string; row: SessionInfo; tombstones: SessionTombstoneGenerationSnapshot }[]
   sessionIds: string[]
@@ -638,49 +702,8 @@ export function portalProjectCacheKey(owner: AgentSidebarOwner, projectId: strin
   return `${agentSidebarKey(owner)}::${projectId}`
 }
 
-/** Map of sessionId -> projectId from backend `projects.tree` / `projects.project_sessions` for one owner. */
-export function backendProjectOwnerMapForAgent(
-  cache: Readonly<Record<string, PortalProjectBackendSessions>>,
-  owner: AgentSidebarOwner,
-  validProjectIds: ReadonlySet<string>
-): Map<string, string> {
-  const prefix = `${agentSidebarKey(owner)}::`
-  const out = new Map<string, string>()
-
-  for (const [key, entry] of Object.entries(cache)) {
-    if (!key.startsWith(prefix)) {
-      continue
-    }
-
-    const projectId = key.slice(prefix.length)
-
-    if (!validProjectIds.has(projectId)) {
-      continue
-    }
-
-    for (const sid of entry.sessionIds) {
-      if (sid && !out.has(sid)) {
-        out.set(sid, projectId)
-      }
-    }
-  }
-
-  return out
-}
-
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
-}
-
-function tagOwnedSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
 }
 
 function dedupeSessionsById(rows: readonly SessionInfo[]): SessionInfo[] {
@@ -725,6 +748,20 @@ function collectRowIdentityIds(rows: readonly SessionInfo[]): Set<string> {
 function rowSharesIdentity(row: SessionInfo, ids: ReadonlySet<string>): boolean {
   return tombstoneRowIds(row).some(id => Boolean(id) && ids.has(id))
 }
+
+/** Where "Load more" goes on below a kept older tail: at the tail's own cursor. An unpaged list has none, so where it
+ *  ends short of the total, only the fresh page can load the rest. */
+function pagingAfterOlderTail(
+  prev: PortalProjectBackendSessions | undefined,
+  shownCount: number,
+  input: PagedPortalHeadInput
+): Pick<PagedPortalHeadInput, 'hasMore' | 'nextCursor'> {
+  const endsShort = prev?.paged === false && shownCount < input.freshSessionCount
+
+  return endsShort ? input : { hasMore: Boolean(prev?.hasMore), nextCursor: prev?.nextCursor ?? null }
+}
+
+const runningIdsOf = (rows: readonly SessionInfo[]) => rows.filter(row => row.is_running).map(row => row.id)
 
 /** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
  *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
@@ -780,8 +817,7 @@ function mergePagedPortalProjectHead(
       : []
   const keptOlderTail = olderTail.length > 0
   const mergedSessions = keptOlderTail ? dedupeSessionsById([...freshRows, ...olderTail]) : freshRows
-  const hasMore = keptOlderTail ? Boolean(prev?.hasMore) : input.hasMore
-  const nextCursor = keptOlderTail ? (prev?.nextCursor ?? null) : input.nextCursor
+  const { hasMore, nextCursor } = keptOlderTail ? pagingAfterOlderTail(prev, mergedSessions.length, input) : input
   const combinedIds = Array.from(
     new Set([...input.freshSessionIds, ...mergedSessions.map(row => row.id), ...shelfSessions.map(row => row.id)])
   )
@@ -796,6 +832,7 @@ function mergePagedPortalProjectHead(
     loadingMore: input.loadingMore,
     nextCursor,
     paged: true,
+    runningIds: runningIdsOf([...freshRows, ...shelfSessions]),
     sessionCount: Math.max(mergedSessions.length, input.freshSessionCount),
     sessionIds: combinedIds,
     sessions: mergedSessions,
@@ -812,8 +849,12 @@ function buildPagedPortalProjectEntry(
   sessionCount: number,
   removalSnapshot?: SessionTombstoneGenerationSnapshot
 ): PortalProjectBackendSessions {
-  const freshRows = dedupeSessionsById((node.previewSessions ?? []).map(row => tagOwnedSession(row, owner)))
-  const shelfSessions = dedupeSessionsById((node.shelfSessions ?? []).map(row => tagOwnedSession(row, owner)))
+  const freshRows = dedupeSessionsById(
+    (node.previewSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
+  )
+  const shelfSessions = dedupeSessionsById(
+    (node.shelfSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
+  )
 
   return mergePagedPortalProjectHead(prev, {
     freshRows,
@@ -990,6 +1031,7 @@ export function setPortalProjectSessionsLoaded(
       loadingMore: false,
       nextCursor: null,
       paged: false,
+      runningIds: runningIdsOf(sessions),
       sessionCount,
       sessionIds,
       sessions
@@ -1051,6 +1093,10 @@ export function appendPortalProjectSessionsPage(
       loadingMore: false,
       nextCursor: meta.nextCursor,
       paged: true,
+      runningIds: [
+        ...(prev?.runningIds ?? []).filter(id => !pageRows.some(row => row.id === id)),
+        ...runningIdsOf(pageRows)
+      ],
       sessionCount: Math.max(merged.length, meta.sessionCount),
       sessionIds: combinedIds,
       sessions: merged,
@@ -1192,80 +1238,6 @@ function computePagedPortalProjectCount(params: {
   return Math.max(visibleCount, backendEntry.sessionCount - excludedBackendIds.size + liveAddedCount)
 }
 
-function pagedTailBoundary(rows: readonly SessionInfo[]): { id: string; ts: number } | null {
-  if (!rows.length) {
-    return null
-  }
-
-  let tailTs = Number.POSITIVE_INFINITY
-  let tailId = ''
-
-  for (const row of rows) {
-    const ts = sessionTimestamp(row)
-
-    if (ts < tailTs || (ts === tailTs && (!tailId || row.id < tailId))) {
-      tailTs = ts
-      tailId = row.id
-    }
-  }
-
-  return { id: tailId, ts: tailTs }
-}
-
-function rowBelongsInPagedWindow(
-  row: SessionInfo,
-  backendRowIds: ReadonlySet<string>,
-  tail: { id: string; ts: number } | null,
-  optimisticTarget: string | null | undefined,
-  projectId: string
-): boolean {
-  if (backendRowIds.has(row.id) || optimisticTarget === projectId || row.is_active || !tail) {
-    return true
-  }
-
-  const ts = sessionTimestamp(row)
-
-  return ts > tail.ts || (ts === tail.ts && row.id > tail.id)
-}
-
-function seedMergedLiveRows(params: {
-  archivedIds: ReadonlySet<string>
-  backendEntry: PortalProjectBackendSessions
-  filtering?: boolean
-  loadedProjectSessions: readonly SessionInfo[]
-  optimisticFor: (id: string) => string | null | undefined
-  projectId: string
-  removedIds: ReadonlySet<string>
-}): Map<string, SessionInfo> {
-  const { archivedIds, backendEntry, filtering, loadedProjectSessions, optimisticFor, projectId, removedIds } = params
-  const mergedById = new Map<string, SessionInfo>()
-  // Do not clip already-loaded live matches while a status filter is active: a matching
-  // row (e.g. an unread chat behind page 1's tail) must stay visible in the filtered view.
-  const clipToPagedWindow =
-    !filtering && backendEntry.sessions !== null && Boolean(backendEntry.hasMore) && backendEntry.sessions.length > 0
-  const backendRowIds = clipToPagedWindow
-    ? new Set([
-        ...(backendEntry.sessions ?? []).map(row => row.id),
-        ...(backendEntry.shelfSessions ?? []).map(row => row.id)
-      ])
-    : null
-  const pageTail = clipToPagedWindow && backendEntry.sessions ? pagedTailBoundary(backendEntry.sessions) : null
-
-  for (const row of loadedProjectSessions) {
-    if (removedIds.has(row.id) || archivedIds.has(row.id) || row.archived) {
-      continue
-    }
-
-    if (backendRowIds && !rowBelongsInPagedWindow(row, backendRowIds, pageTail, optimisticFor(row.id), projectId)) {
-      continue
-    }
-
-    mergedById.set(row.id, row)
-  }
-
-  return mergedById
-}
-
 function buildHydratedPortalProjectView(params: {
   allAgentSessionsById: ReadonlyMap<string, SessionInfo>
   backendEntry: PortalProjectBackendSessions
@@ -1372,27 +1344,18 @@ export function mergePortalProjectView(params: {
     removedIds,
     searching
   } = params
-  if (searching || (!project.backend && !backendEntry?.sessions)) {
+  // An unsaved draft is never a project member: it has no session row and
+  // settles no project count, so it must not inflate this view's totals.
+  const projectSessions = loadedProjectSessions.filter(row => !row.provisional)
+  if (searching || (project.backend && !backendEntry)) {
     return {
-      count: loadedProjectSessions.length,
+      count: projectSessions.length,
       failed: false,
       hasMore: false,
-      hydrated: true,
+      hydrated: searching,
       loading: false,
       loadingMore: false,
-      sessions: [...loadedProjectSessions]
-    }
-  }
-
-  if (!backendEntry) {
-    return {
-      count: loadedProjectSessions.length,
-      failed: false,
-      hasMore: false,
-      hydrated: false,
-      loading: false,
-      loadingMore: false,
-      sessions: [...loadedProjectSessions]
+      sessions: [...projectSessions]
     }
   }
 
@@ -1408,9 +1371,9 @@ export function mergePortalProjectView(params: {
     }
 
     const optimistic = optimisticFor(id)
-    const live = allAgentSessionsById.get(id)
+    const live = findLiveSessionByIdentity(allAgentSessionsById, id)
 
-    if (live && (live.archived || isPinned(id, live))) {
+    if (live && (removedIds.has(live.id) || archivedIds.has(live.id) || live.archived || isPinned(live.id, live))) {
       return true
     }
 
@@ -1430,56 +1393,70 @@ export function mergePortalProjectView(params: {
     archivedIds,
     backendEntry,
     filtering,
-    loadedProjectSessions,
+    loadedProjectSessions: projectSessions,
     optimisticFor,
     projectId: project.id,
     removedIds
   })
 
-  if (backendEntry.sessions !== null) {
-    return buildHydratedPortalProjectView({
+  if (backendEntry && backendEntry.sessions !== null) {
+    const view = buildHydratedPortalProjectView({
       allAgentSessionsById,
       backendEntry,
       backendOwnerMap,
       excludedByState,
       filtering,
       filterSession,
-      loadedProjectSessions,
+      loadedProjectSessions: projectSessions,
       mergedById,
       projectId: project.id
     })
+
+    if (project.backend || filtering) {
+      return view
+    }
+
+    const unfetched = countUnfetchedLocalProjectIds({
+      attemptedIds: new Set(backendEntry.sessionIds),
+      excludedByState,
+      projectId: project.id,
+      sessionProject: agentProjects.sessionProject,
+      shownIdentities: collectRowIdentityIds(view.sessions)
+    })
+
+    return unfetched > 0 ? { ...view, count: view.count + unfetched } : view
+  }
+
+  const loading = backendEntry?.loading ?? false
+  const baseFlags = {
+    failed: backendEntry?.failed ?? false,
+    hasMore: Boolean(backendEntry?.hasMore),
+    loading,
+    loadingMore: Boolean(backendEntry?.loadingMore)
   }
 
   if (filtering) {
-    const sessions = loadedProjectSessions.filter(row => mergedById.has(row.id))
+    const sessions = projectSessions.filter(row => mergedById.has(row.id))
 
-    return {
-      count: sessions.length,
-      failed: backendEntry.failed,
-      hasMore: Boolean(backendEntry.hasMore),
-      hydrated: false,
-      loading: backendEntry.loading,
-      loadingMore: Boolean(backendEntry.loadingMore),
-      sessions
-    }
+    return { ...baseFlags, count: sessions.length, hydrated: false, sessions }
   }
 
-  const countedIds = new Set<string>(mergedById.keys())
+  const candidateIds = project.backend
+    ? (backendEntry?.sessionIds ?? [])
+    : localFiledSessionIdsForProject(agentProjects.sessionProject, project.id)
+  const counted = countUnhydratedPortalProjectIds({
+    candidateIds,
+    excludedByState,
+    loadedIdentities: collectRowIdentityIds([...mergedById.values()]),
+    mergedKeys: mergedById.keys()
+  })
+  const overflow =
+    project.backend && backendEntry ? Math.max(0, backendEntry.sessionCount - backendEntry.sessionIds.length) : 0
 
-  for (const id of backendEntry.sessionIds) {
-    if (!countedIds.has(id) && !excludedByState(id)) {
-      countedIds.add(id)
-    }
-  }
-
-  const overflow = Math.max(0, backendEntry.sessionCount - backendEntry.sessionIds.length)
   return {
-    count: countedIds.size + overflow,
-    failed: backendEntry.failed,
-    hasMore: Boolean(backendEntry.hasMore),
-    hydrated: false,
-    loading: backendEntry.loading,
-    loadingMore: Boolean(backendEntry.loadingMore),
+    ...baseFlags,
+    count: counted + overflow,
+    hydrated: !project.backend && !loading && counted === mergedById.size,
     sessions: [...mergedById.values()]
   }
 }
@@ -1530,7 +1507,7 @@ function isSessionExcludedFromProject(params: {
  *  Returns a project id, `null` (explicitly detached), or `undefined` to fall through to folder inference. */
 function resolveExplicitPortalProject(
   entry: AgentPortalProjects,
-  session: { id: string; project_id?: string | null },
+  session: { _lineage_ids?: null | string[]; _lineage_root_id?: null | string; id: string; project_id?: string | null },
   supportsBackend: boolean,
   optimistic: string | null | undefined
 ): string | null | undefined {
@@ -1552,7 +1529,7 @@ function resolveExplicitPortalProject(
     }
   }
 
-  const explicit = entry.sessionProject[session.id]
+  const explicit = explicitLocalSessionFiling(entry.sessionProject, session)
 
   if (!supportsBackend) {
     if (explicit === DETACHED_PORTAL_PROJECT) {
@@ -1582,7 +1559,14 @@ function resolveExplicitPortalProject(
  *     deepest active workspace folder match across `[cwd, git_repo_root]` -> `backendOwnerMap` -> null. */
 export function resolvePortalProjectForSession(
   entry: AgentPortalProjects,
-  session: { id: string; cwd?: string | null; git_repo_root?: string | null; project_id?: string | null },
+  session: {
+    _lineage_ids?: null | string[]
+    _lineage_root_id?: null | string
+    id: string
+    cwd?: string | null
+    git_repo_root?: string | null
+    project_id?: string | null
+  },
   backendOwnerMap?: ReadonlyMap<string, string>,
   options?: { optimistic?: string | null; backendSupportsProjectId?: boolean }
 ): string | null {
@@ -1623,6 +1607,9 @@ export function projectInfoToPortalProject(project: BackendProjectRecord): Porta
     icon: project.icon ?? null,
     id: project.id,
     name: project.name || project.id,
+    ...(Array.isArray(project.agents)
+      ? { agents: Array.from(new Set(project.agents.filter(agent => typeof agent === 'string' && !!agent.trim()))) }
+      : {}),
     ...(primary ? { path: primary } : {})
   }
 }
@@ -1635,6 +1622,7 @@ function projectSignature(project: PortalProject): string {
     project.folders ?? null,
     project.color ?? null,
     project.icon ?? null,
+    project.agents ?? null,
     Boolean(project.backend),
     Boolean(project.archived)
   ])
@@ -1715,7 +1703,7 @@ export function upsertPortalProject(
 export function patchPortalProject(
   owner: AgentSidebarOwner,
   projectId: string,
-  patch: Partial<Pick<PortalProject, 'color' | 'folders' | 'icon' | 'name' | 'path'>>
+  patch: Partial<Pick<PortalProject, 'agents' | 'color' | 'folders' | 'icon' | 'name' | 'path'>>
 ): boolean {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
 
@@ -1784,6 +1772,13 @@ export function deletePortalProject(
 ): void {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
   const projects = entry.projects.filter(project => project.id !== projectId)
+  const pending = $pendingPortalProjectForNewChat.get()
+
+  // An unsent chat must not be sent into the project that is going away.
+  if (pending?.projectId === projectId && agentSidebarKey(pending.owner) === agentSidebarKey(owner)) {
+    clearPendingPortalProjectNewChat(pending.id)
+  }
+
   const sessionProject: Record<string, string> = {}
 
   for (const [sessionId, assignedId] of Object.entries(entry.sessionProject)) {
@@ -1876,6 +1871,22 @@ export function renamePortalProject(owner: AgentSidebarOwner, projectId: string,
 
 export function setPortalProjectExpanded(projectId: string, open: boolean): void {
   $portalProjectExpanded.set({ ...$portalProjectExpanded.get(), [projectId]: open })
+}
+
+/** The user just moved the chat on screen from folder `from` to `to`: open the project `to`
+ *  files it under in `owner`'s block, as a move through the project menu does. A collapsed
+ *  project renders none of its chats, so the moved chat would otherwise have no row. Only a
+ *  move into another project opens one: a folder change inside the same project, or a folder
+ *  restored at boot (which never runs this), leaves a project the user collapsed as it is.
+ *  Another agent's project on the same folder holds none of this chat's rows, so it stays. */
+export function openPortalProjectForFolderMove(owner: AgentSidebarOwner, from: string, to: string): void {
+  const projects = activePortalProjects(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects)
+  const projectId = matchActiveFolderPortalProject(projects, [to])
+  const movedIn = projectId !== matchActiveFolderPortalProject(projects, [from])
+
+  if (projectId && movedIn && !$portalProjectExpanded.get()[projectId]) {
+    setPortalProjectExpanded(projectId, true)
+  }
 }
 
 /** Move one owner's `portalProjectCacheKey` entries to `toKey`, or drop them with no `toKey`. */

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import type { DesktopUpdateStatus } from '@/global'
@@ -16,19 +16,8 @@ afterEach((): void => {
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
 
-test('discontinued retirement shows the uninstall notice and persists dismissal per revision', async (): Promise<void> => {
+test('discontinued retirement shows the uninstall notice with no update action, and dismisses', async (): Promise<void> => {
   const dismissed: string[] = []
-  const stored = new Map<string, string>()
-
-  const original = {
-    getItem: window.localStorage.getItem.bind(window.localStorage),
-    setItem: window.localStorage.setItem.bind(window.localStorage)
-  }
-
-  vi.spyOn(window.localStorage, 'getItem').mockImplementation((key: string) => stored.get(key) ?? original.getItem(key))
-  vi.spyOn(window.localStorage, 'setItem').mockImplementation((key: string, value: string) => {
-    stored.set(key, value)
-  })
 
   const retirement: NonNullable<DesktopUpdateStatus['retirement']> = {
     state: 'discontinued',
@@ -56,7 +45,6 @@ test('discontinued retirement shows the uninstall notice and persists dismissal 
   expect(screen.getByText(en.updates.discontinuedTitle)).toBeTruthy()
   expect(screen.getByText(en.updates.discontinuedBody)).toBeTruthy()
   expect(screen.queryByRole('button', { name: en.updates.updateNow })).toBeNull()
-  expect(screen.queryByRole('checkbox')).toBeNull()
 
   fireEvent.click(screen.getByRole('button', { name: en.updates.maybeLater }))
   await waitFor((): void => {

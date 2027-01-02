@@ -20,6 +20,7 @@ from typing import Optional
 from cron import inbox as _inbox
 from cron.env_settings import cron_env_setting
 from cron.job_args import cron_send_base_url
+from hermes_cli.profile_env import is_process_home
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
@@ -55,6 +56,8 @@ def _is_transient_provider_resolve_error(exc: BaseException) -> bool:
         getattr(socket, n) for n in ("EAI_NONAME", "EAI_AGAIN", "EAI_FAIL", "EAI_NODATA")
         if hasattr(socket, n)
     }
+    from hermes_cli.auth_constants import is_transient_auth_error
+
     # Walk the cause chain; the scheduler wraps raw transport errors.
     seen: set[int] = set()
     cur: Optional[BaseException] = exc
@@ -62,7 +65,9 @@ def _is_transient_provider_resolve_error(exc: BaseException) -> bool:
         seen.add(id(cur))
         module = type(cur).__module__ or ""
         msg = str(cur).lower()
-        if type(cur).__name__ in _TRANSIENT_NET_EXC_NAMES:
+        # An OAuth token endpoint that failed transiently (5xx, reset) during the resolve: the
+        # sign-in is kept, so the run is as re-runnable as one that lost DNS.
+        if type(cur).__name__ in _TRANSIENT_NET_EXC_NAMES or is_transient_auth_error(cur):
             return True
         if any(m in module for m in ("httpx", "httpcore", "aiohttp")) and any(
             needle in msg for needle in _TRANSIENT_HTTP_NEEDLES):
@@ -94,31 +99,36 @@ def cron_default_provider(cfg: dict) -> str:
     return str(cron.get("model_provider") or "").strip() if isinstance(cron, dict) else ""
 
 
-def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
+def _preflight_check_provider_key(job: dict, cfg: dict, on_error: Optional[str] = None) -> Optional[str]:
     """READ-ONLY probe: would provider resolution fail for lack of a key? Mirrors run_job's
     requested-provider computation. Skipped when the job has a fallback chain — auth-fallback may
     legitimately rescue a missing primary key. A pinned job has none (``_job_fallback_chain``), so
-    its missing key blocks even when the global chain is configured."""
+    its missing key blocks even when the global chain is configured. ``on_error`` is returned when
+    the probe itself breaks (the scheduler fails open with None; `cron doctor` passes a reason so
+    an unfinished check never reads as recovery)."""
     try:
         if _sched._job_fallback_chain(job, cfg):
             return None
     except Exception:
-        return None  # fail-open: never block on a preflight-internal error
+        return on_error  # scheduler: fail-open, never block on a preflight-internal error
 
     requested = job.get("provider") or cron_default_provider(cfg) or None
     model = job.get("model") or cron_env_setting("HERMES_MODEL") or ""
 
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    from hermes_cli.auth_constants import is_transient_auth_error
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         kwargs = {"requested": requested, "target_model": model}
         if job.get("base_url"):
             kwargs["explicit_base_url"] = cron_send_base_url(job.get("provider"), job["base_url"])
+        kwargs = _sched._default_alias_request(job, cfg) or kwargs  # the route the run sends
         resolve_runtime_provider(**kwargs)
     except AuthError as exc:
-        if is_rate_limited_auth_error(exc):
+        if is_rate_limited_auth_error(exc) or is_transient_auth_error(exc):
             # Quota/rate-limit is not a missing credential: let the real path report it and hold
-            # the job through the provider's window (cron/quota_hold.py, #89376).
+            # the job through the provider's window (cron/quota_hold.py, #89376). Neither is a
+            # token endpoint that failed transiently: the sign-in is kept, the run retries it.
             return None
         return (
             f"provider credential missing: {exc} {_credential_store_scope_label()}. "
@@ -127,7 +137,7 @@ def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
             f"{job.get('id')} --provider <p>`."
         )
     except Exception:
-        return None  # non-auth errors are not a missing-credential verdict; real path reports them
+        return on_error  # non-auth errors are not a missing-credential verdict; real path reports them
     return None
 
 
@@ -278,9 +288,8 @@ def _primary_routes(primary_home, *, strict_managed: bool = False) -> list:
     # Bind only home + secrets: the terminal policy is not read here, and hydrating external
     # secret sources every housekeeping tick is the primary's boot job, not this read's.
     from agent.runtime_scope import bind_state, scope_for_profile
-    from agent.secret_scope import _is_process_home
     with bind_state(scope_for_profile(primary_home), hydrate_secrets=False, terminal=False,
-                    stamp_home=not _is_process_home(primary_home)):
+                    stamp_home=not is_process_home(primary_home)):
         layered = read_yaml_layers(primary_home.expanduser(), strict_managed=strict_managed)
     routes_raw = layered.get("profile_routes")
     if routes_raw is None and isinstance(layered.get("gateway"), dict):
@@ -311,9 +320,23 @@ _CHAT_SCOPED_THREAD_PLATFORMS = frozenset({"telegram", "slack", "matrix", "matte
 _READ_DISPATCH_ROUTES = object()  # default: read the primary home's table; None means the read failed
 
 
+def _platform_key(platform) -> str:
+    return str(getattr(platform, "value", platform)).lower()
+
+
+def _snapshot(items) -> tuple:
+    """Thread-safe snapshot of a live dict/set the gateway loop mutates concurrently."""
+    for _ in range(3):
+        try:
+            return tuple(items)
+        except RuntimeError:
+            continue
+    return tuple(items)
+
+
 class SharedRouteAdapters:
-    """Read-only adapter map for a credentialless satellite profile. ``get(platform, target)``
-    resolves the PRIMARY adapter iff the inbound route matcher (``ProfileRoute.matches``) accepts
+    """Read-only adapter map for a secondary profile. On unowned platforms, ``get(platform, target)``
+    resolves the primary native bot only if the inbound route matcher (``ProfileRoute.matches``) accepts
     the target; anything else (unmatched target, disabled route, other profile, or target-less
     ``get(platform)``) is a miss — fail closed, never the default bot. ``dispatch_routes`` are the
     shared bot's routes for every profile (default: the primary home's; ``None`` — the read failed —
@@ -321,29 +344,75 @@ class SharedRouteAdapters:
     the same profile, as dispatch would pick it. Build cron's view with
     ``shared_route_adapters_for_current_home`` so both tables come from one read.
 
+    On platforms in ``own_adapters`` or ``owned``, only the profile's own adapter may send, even
+    if that bot disconnects. Other platforms may use a routed native bot or the shared Relay.
+    This preserves the per-platform credential boundary of
+    ``GatewayRunner._is_shared_bot_satellite(profile, platform)``. Live references (or zero-arg
+    callables returning them) are kept rather than snapshotted so in-flight jobs see reconnects and
+    credential hot-adds before delivery.
+
     See #101113.
     """
 
-    def __init__(self, primary_adapters, routes, dispatch_routes=_READ_DISPATCH_ROUTES) -> None:
-        self._primary = dict(primary_adapters or {})
+    def __init__(self, primary_adapters, routes, dispatch_routes=_READ_DISPATCH_ROUTES,
+                 own_adapters=None, owned=None) -> None:
+        self._own = own_adapters
+        self._owned = (
+            owned
+            if (owned is None or callable(owned) or isinstance(owned, (set, frozenset, list, tuple, dict)))
+            else tuple(owned)
+        )
+        self._primary = primary_adapters if primary_adapters is not None else {}
         self._routes = list(routes or [])
         if dispatch_routes is _READ_DISPATCH_ROUTES:
             dispatch_routes = _primary_route_tables_for_current_home()[1]
         self._dispatch_routes = None if dispatch_routes is None else list(dispatch_routes)
 
+    def _live_own(self):
+        own = self._own() if callable(self._own) else self._own
+        return own if own is not None else {}
+
+    def _live_owned(self):
+        owned = self._owned() if callable(self._owned) else self._owned
+        return owned if owned is not None else ()
+
     def __bool__(self) -> bool:
-        return bool(self._primary) and bool(self._routes)
+        return bool(self.relay_adapters()) or (bool(self._primary) and bool(self._routes))
+
+    def relay_adapters(self) -> dict:
+        """Expose only the shared Relay; delivery checks fronting and this profile's opt-out."""
+        from gateway.config import Platform
+
+        relay = self._primary.get(Platform.RELAY)
+        return {Platform.RELAY: relay} if relay is not None else {}
+
+    def owns(self, platform) -> bool:
+        """Whether the profile has a bot of its own on *platform* (connected or not)."""
+        platform_key = _platform_key(platform)
+        if platform_key == "local":
+            return False
+        own = self._live_own()
+        if own and (platform in own or any(_platform_key(p) == platform_key for p in _snapshot(own))):
+            return True
+        owned = self._live_owned()
+        return bool(owned) and (
+            platform in owned or any(_platform_key(p) == platform_key for p in _snapshot(owned))
+        )
 
     def get(self, platform, target=None, default=None):
+        if _platform_key(platform) == "local":
+            return default
+        if self.owns(platform):
+            return self._live_own().get(platform, default)
         adapter = self._primary.get(platform)
         return adapter if adapter is not None and self.serves(platform, target) else default
 
     def serves(self, platform, target) -> bool:
         """True when an exact route maps *target* to this profile and dispatch would pick it too;
         the adapter-free half of ``get``, so preflight asks the same question delivery does."""
-        if not target or self._dispatch_routes is None:
+        if not target or self._dispatch_routes is None or self.owns(platform):
             return False
-        platform_key = str(getattr(platform, "value", platform)).lower()
+        platform_key = _platform_key(platform)
         chat_id = str(target.get("chat_id") or "") or None
         thread_id = target.get("thread_id")
         thread_id = str(thread_id) if thread_id else None
@@ -390,11 +459,28 @@ class SharedRouteAdapters:
                      if r.matches(str(route.platform), **{**matched, "guild_id": r.guild_id})), route)
 
 
-def shared_route_adapters_for_current_home(primary_adapters) -> SharedRouteAdapters:
-    """Cron's view of the primary's bots for the profile being served, with its own routes and the
-    dispatch routes taken from one read; falsy when no route maps here (or the read failed)."""
+def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, owned=None) -> SharedRouteAdapters:
+    """Read profile and dispatch routes together. The shared Relay needs no native route."""
     routes, dispatch_routes = _primary_route_tables_for_current_home()
-    return SharedRouteAdapters(primary_adapters, routes, dispatch_routes=dispatch_routes)
+    return SharedRouteAdapters(primary_adapters, routes, dispatch_routes=dispatch_routes,
+                               own_adapters=own_adapters, owned=owned)
+
+
+def _resolve_own_adapters(own_adapters):
+    if callable(own_adapters):
+        resolved = own_adapters()
+        return {} if resolved is None else resolved
+    return own_adapters
+
+
+def cron_delivery_adapters(own_adapters, owned, primary_adapters):
+    """Use the profile's own bots on platforms it owns. On other platforms the tick and restart-safe
+    drain may use the primary's route-matched native bot or the shared Relay."""
+    if not primary_adapters:
+        return _resolve_own_adapters(own_adapters)
+    shared = shared_route_adapters_for_current_home(
+        primary_adapters, own_adapters=own_adapters, owned=owned)
+    return shared if shared else _resolve_own_adapters(own_adapters)
 
 
 def has_credential_platform(adapters, owned=None) -> bool:
@@ -409,8 +495,9 @@ def has_credential_platform(adapters, owned=None) -> bool:
 
 def shared_route_serves(target: dict) -> bool:
     """The primary's bot serves *target* for the profile being served: an exact primary route maps it here
-    (``SharedRouteAdapters.serves``) and the profile has no bot of its own, so cron rides the primary's
-    adapters (``has_credential_platform`` on the configured platforms, as the ticker reads the live ones)."""
+    (``SharedRouteAdapters.serves``) and the profile has no connected bot of its own on
+    ``target["platform"]``, so cron rides the primary's adapter for that platform (per-platform
+    ownership, matching ``cron_delivery_adapters``)."""
     routes, dispatch_routes = _primary_route_tables_for_current_home()
     if not SharedRouteAdapters({}, routes, dispatch_routes=dispatch_routes).serves(target["platform"], target):
         return False
@@ -420,7 +507,10 @@ def shared_route_serves(target: dict) -> bool:
     except Exception:
         logger.debug("shared-route check: gateway config unavailable", exc_info=True)
         return True  # the route decides, as when nothing reads this profile's bots
-    return not has_credential_platform(connected)
+    platform_key = _platform_key(target["platform"])
+    return platform_key not in {
+        _platform_key(p) for p in (connected or ()) if _platform_key(p) != "local"
+    }
 
 
 def _preflight_check_delivery(job: dict) -> Optional[str]:

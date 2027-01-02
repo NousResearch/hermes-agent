@@ -65,11 +65,25 @@ def test_the_managed_env_beats_the_homes_env_as_in_load_hermes_dotenv(tmp_path, 
     "TERMINAL_ENV=${UNSET_BACKEND:-singularity}\n",
 ])
 def test_dotenv_references_resolve_as_in_load_hermes_dotenv(tmp_path, monkeypatch, env):
-    # load_hermes_dotenv expands ${VAR} / ${VAR:-default} against the file's earlier lines and the
-    # process environment before TERMINAL_ENV picks the backend.
+    # load_hermes_dotenv expands ${VAR} / ${VAR:-default} against the file's earlier lines and, for the
+    # launch home, the process environment before TERMINAL_ENV picks the backend.
+    home = _home(tmp_path, env=env)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("SITE_BACKEND", "singularity")
     monkeypatch.delenv("UNSET_BACKEND", raising=False)
-    assert lcm.singularity_in_use(_home(tmp_path, env=env)) is True
+    assert lcm.singularity_in_use(home) is True
+
+
+def test_a_served_homes_reference_never_reads_the_launch_environment(tmp_path, monkeypatch):
+    # Another served home's ${VAR} falls back to process-global names only: the launch process's
+    # SITE_BACKEND is the launch profile's, not this home's.
+    launch = _home(tmp_path)
+    secondary = tmp_path / "profiles" / "work"
+    secondary.mkdir(parents=True)
+    (secondary / ".env").write_text("TERMINAL_ENV=${SITE_BACKEND:-local}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.setenv("SITE_BACKEND", "singularity")
+    assert lcm.singularity_in_use(secondary) is False
 
 
 def test_process_env_backend_counts_only_for_the_launch_home(tmp_path, monkeypatch):

@@ -22,6 +22,7 @@ from persistence.housekeeping.maintenance import (
     IMPORT_MAX_TOTAL_MESSAGES, ForeignImportResult, ForeignOrigin, ForeignTurn, ImportResult, SessionExport,
     SessionExportRow, SessionLineageExport,
 )
+from session_rules.activity import session_is_active
 from session_rules.session_ids import new_session_id
 from utils import safe_json_loads
 
@@ -31,7 +32,7 @@ from ..conversation._store.messages import (
     _active_clause, _insert_message_rows, _prune_shadowed_checkpoints, _row_to_message_dict, get_messages,
 )
 from ..conversation._store.messages_sql import _parse_tool_calls, _tool_calls_count
-from ..conversation._store.portability import _SQLITE_INT_MAX, _SQLITE_INT_MIN
+from ..conversation._store.portability import _SQLITE_INT_MAX, _SQLITE_INT_MIN, session_last_active
 from ..conversation._store.retirement import retired_in
 from ..conversation._store.rules import coerce_epoch
 from ..conversation._store.sessions import get_session, search_sessions
@@ -60,7 +61,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            billing_provider, billing_base_url, billing_mode,
                            estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
                            pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden,
-                           project_id
+                           project_id, compression_count, runtime_generation
                        )
                        VALUES (
                            :id, :source, :user_id, :model, :model_config,
@@ -72,7 +73,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            :estimated_cost_usd, :actual_cost_usd, :cost_status,
                            :cost_source, :pricing_version, :title,
                            :api_call_count, :archived, :auto_archived, :pinned, :hidden,
-                           :project_id
+                           :project_id, :compression_count, :runtime_generation
                        )"""
 # Columns copied verbatim from the payload; typed columns are converted below.
 _IMPORT_PASSTHROUGH_COLS = (
@@ -81,6 +82,7 @@ _IMPORT_PASSTHROUGH_COLS = (
 )
 _IMPORT_INT_COLS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "api_call_count",
+    "compression_count",  # #146153: a restored session continues its compaction count
 )
 _IMPORT_FLOAT_COLS = ("ended_at", "estimated_cost_usd", "actual_cost_usd")
 # Flags a restore must keep: pinned/hidden/auto_archived drive the prune, listings and resume-unarchive.
@@ -89,8 +91,14 @@ _IMPORT_FLAG_COLS = ("archived", "auto_archived", "pinned", "hidden")
 _EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExportRow)[:-3])
 
 
-def _export_row(session: dict[str, Any]) -> SessionExportRow:
-    """The contract record of one session row dict (the ``get_session`` / ``search_sessions`` shape)."""
+def _export_row(session: dict[str, Any], recency: Optional[float] = None) -> SessionExportRow:
+    """The contract record of one session row dict: the ``search_sessions`` shape, or the ``get_session`` one with its
+    ``recency`` beside it. A session that is not active exports no ``turn_started_at``: its process was killed mid-turn."""
+    # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks them.
+    session = {"turn_started_at": None, "compression_count": 0, **session}
+    if session["turn_started_at"] is not None and not session_is_active(
+            session["ended_at"], session.get("last_active", recency), time.time()):
+        session["turn_started_at"] = None
     return SessionExportRow(
         **{column: session[column] for column in _EXPORT_COLUMNS}, last_active=session.get("last_active"),
         reset_from=session.get("_reset_from"), branched_from=session.get("_branched_from"),
@@ -314,6 +322,9 @@ def _validate_import_session(raw: Any, session_id: str, seen_ids: set, totals: d
         raise ValueError("session must be an object")
     if not session_id:
         raise ValueError("session id is required")
+    # Launchers write the id into script lines (Desktop's Open in Terminal); a line break would split one.
+    if any(ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F for char in session_id):
+        raise ValueError("session id contains control characters")
     if session_id in seen_ids:
         raise ValueError("duplicate session id")
     messages = raw.get("messages") or []
@@ -367,6 +378,9 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
         "id": session_id, "source": str(raw.get("source") or "import"),
         "system_prompt_hash": holder._store_system_prompt(conn, raw.get("system_prompt")),
         "started_at": time.time() if started_at is None else started_at, "project_id": project_id,
+        # A one-shot run's turns: the lists tell a continued run from a bare one by this count (_NOT_A_BARE_ONESHOT_SQL).
+        "runtime_generation": sum(msg.get("role") == "user" and not msg.get("display_kind") for msg in messages)
+        if raw.get("source") == "oneshot" else 0,
         **{col: 1 if _coerce_or(raw.get(col), int, 0) else 0 for col in _IMPORT_FLAG_COLS},
         **{col: raw.get(col) for col in _IMPORT_PASSTHROUGH_COLS},
         **{col: _import_float_or_finite(raw.get(col), col) for col in _IMPORT_FLOAT_COLS},
@@ -445,7 +459,8 @@ class SessionPortability:
                        include_inactive: bool = False) -> SessionExport:
         messages = get_messages(holder, session["id"], include_inactive=include_inactive,
                                 include_compacted=include_compacted)
-        return SessionExport(session=_export_row(session), messages=tuple(map(_transcript_row, messages)))
+        recency = None if "last_active" in session else session_last_active(holder, session["id"])
+        return SessionExport(session=_export_row(session, recency), messages=tuple(map(_transcript_row, messages)))
 
     @classmethod
     def _export_session(cls, holder, session_id: SessionId, include_compacted: bool = False,

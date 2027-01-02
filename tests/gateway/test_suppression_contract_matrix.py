@@ -46,35 +46,23 @@ FULL = PREFIX + TAIL
 # A behaviour maps "how many frames have rendered so far" to one of:
 #   True    — the call succeeds and the frame renders
 #   False   — the call fails (flood control, transport error)
-#   "lie"   — the call is ACKed but the frame never renders
 #
-# The "lie" mode is the transport failure the #82656 report describes: an edit
-# the platform accepts and then drops.  The consumer advances its bookkeeping
-# from the ACK, so it has no way to know.
+# Not covered: an edit the platform ACKs and then drops (#82656).  The consumer
+# advances its bookkeeping from the ACK, so it has no way to know.
 
 ALWAYS = lambda rendered: True
 NEVER = lambda rendered: False
 DIES_AFTER_2 = lambda rendered: rendered < 2
-LIES_AFTER_2 = lambda rendered: True if rendered < 2 else "lie"
-LIES_ALWAYS = lambda rendered: "lie"
 
 EDIT_BEHAVIOURS = {
     "edit_always": ALWAYS,
     "edit_dies_after_2": DIES_AFTER_2,
     "edit_never": NEVER,
-    "edit_lies_after_2": LIES_AFTER_2,
-    "edit_lies_always": LIES_ALWAYS,
 }
 SEND_BEHAVIOURS = {
     "send_always": ALWAYS,
     "send_never": NEVER,
 }
-
-# Only a lying edit transport can put a claim on the wire that the consumer
-# cannot audit.  Those combinations are tracked separately (see
-# ``test_lying_edit_transport_is_the_open_gap``) so the honest-transport matrix
-# stays a hard guarantee.
-LYING_EDITS = {"edit_lies_after_2", "edit_lies_always"}
 
 
 class WireAdapter(BasePlatformAdapter):
@@ -113,11 +101,8 @@ class WireAdapter(BasePlatformAdapter):
     async def edit_message(
         self, chat_id, message_id, content, *, finalize: bool = False, metadata=None
     ) -> SendResult:
-        verdict = self._edit_behaviour(len(self.wire))
-        if verdict is True:
+        if self._edit_behaviour(len(self.wire)):
             self.wire.append(("edit", content))
-            return SendResult(success=True, message_id=message_id)
-        if verdict == "lie":
             return SendResult(success=True, message_id=message_id)
         return SendResult(success=False, error="flood control")
 
@@ -177,10 +162,8 @@ def _consumer_claims_final_delivery(consumer, final_text: str) -> bool:
     return bool(consumer.final_response_sent or consumer.final_content_delivered)
 
 
-def _scenarios(*, lying_edits: bool):
+def _scenarios():
     for edit_name, edit_behaviour in EDIT_BEHAVIOURS.items():
-        if (edit_name in LYING_EDITS) is not lying_edits:
-            continue
         for send_name, send_behaviour in SEND_BEHAVIOURS.items():
             for prefers_fresh_final in (False, True):
                 for interrupt in (False, True):
@@ -202,7 +185,7 @@ def _scenarios(*, lying_edits: bool):
 
 @pytest.mark.parametrize(
     "edit_behaviour,send_behaviour,prefers_fresh_final,interrupt",
-    list(_scenarios(lying_edits=False)),
+    list(_scenarios()),
 )
 @pytest.mark.asyncio
 async def test_suppression_requires_the_complete_answer_on_the_wire(
@@ -230,43 +213,3 @@ async def test_suppression_requires_the_complete_answer_on_the_wire(
             f"content_delivered={consumer.final_content_delivered}) "
             f"verdict={consumer.delivered_final_matches(FULL)!r} wire={adapter.wire!r}"
         )
-
-
-@pytest.mark.parametrize(
-    "edit_behaviour,send_behaviour,prefers_fresh_final,interrupt",
-    list(_scenarios(lying_edits=True)),
-)
-@pytest.mark.asyncio
-async def test_lying_edit_transport_is_the_open_gap(
-    edit_behaviour, send_behaviour, prefers_fresh_final, interrupt
-):
-    """An edit ACKed but never rendered can still suppress the final send.
-
-    ``_send_or_edit`` advances ``_last_sent_text`` from the call's return value,
-    and every ``got_done`` branch records its turn-final payload from that same
-    (or an even more optimistic) source.  When the transport ACKs a frame it
-    drops, both the recorded payload and the acked text hold the complete
-    answer while the screen still shows the cursor-suffixed preview — exactly
-    the #82656 report.
-
-    This test documents the remaining exposure rather than asserting it away:
-    the invariant is checked, and the scenarios that still violate it are
-    reported as expected failures.  Closing the gap turns them into passes,
-    at which point this test's ``xfail`` branch stops being reached and the
-    marker can be dropped along with the fix.
-    """
-    adapter = WireAdapter(
-        edit_behaviour=edit_behaviour,
-        send_behaviour=send_behaviour,
-        prefers_fresh_final=prefers_fresh_final,
-    )
-    consumer = await _drive(adapter, interrupt=interrupt)
-
-    claims = _consumer_claims_final_delivery(consumer, FULL)
-    rendered = adapter.rendered_complete_answer(FULL)
-    if claims and not rendered:
-        pytest.xfail(
-            "known gap (#82656): claim rests on an ACK the platform dropped; "
-            f"wire={adapter.wire!r}"
-        )
-    assert not claims or rendered

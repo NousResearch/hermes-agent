@@ -10,14 +10,16 @@ which composes these helpers.
 import json
 import logging
 import os
+import shlex
 import shutil
 import sqlite3
-import stat
 import sys
 import tempfile
 import zipfile
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -28,10 +30,16 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 
 drop_stale_root_modules()
 
+from agent.redact_approval_display import sanitize_command_for_display
+from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.backup_members import restored_file_mode, sandbox_location
+from hermes_cli.home_data_layout import external_lands_on_proxy_token
+from hermes_cli.import_record import protected_destination
+from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
-from hermes_cli.config_backend import drop_other_access
+from hermes_cli.config_backend import drop_other_access, nixos_manages_config_mode
 from utils import (
     atomic_replace, mkstemp_beside, preserve_file_mode, preserve_file_owner, restore_file_mode,
     restore_file_owner,
@@ -42,6 +50,13 @@ logger = logging.getLogger(__name__)
 # The database files the storage backend owns, by the names they keep in backups and snapshots: each profile's
 # state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
 _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
+
+# Under a home's ``cache/``: the full tool outputs its state.db points at by path.
+SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
+
+# The memory store's lock files are never archived or restored: a new file in place of the one a running save
+# holds would let that save write over the restored memory.
+MEMORY_LOCK_NAMES = frozenset({"MEMORY.md.lock", "USER.md.lock"})
 
 
 def _is_store_file(path: Path) -> bool:
@@ -263,7 +278,14 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
     from hermes_cli.sqlite_safe_read import connect_tracked
 
     dst_conn: Optional[sqlite3.Connection] = None
+    widest_mode = 0o700  # of the restored file: a new one is owner-only, an existing one keeps its group bits
     try:
+        if dst.exists():
+            widest_mode = dst.stat().st_mode & 0o770
+        else:
+            # SQLite would create it with the umask's mode, and an interrupted restore would leave it that way.
+            # The resolved path: O_EXCL refuses a link, and SQLite creates the file a dangling link names.
+            os.close(os.open(os.path.realpath(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
         try:
             # Force a WAL checkpoint so the backup starts from a clean
@@ -278,9 +300,10 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
         finally:
             src_conn.close()
         dst_conn.close()
-        # Restore original file permissions from the snapshot
+        # Restore original file permissions from the snapshot, never wider than the live file's: snapshots
+        # written by older releases are 0644 and would open up a live 0600 database.
         try:
-            mode = src.stat().st_mode
+            mode = src.stat().st_mode & widest_mode
             dst.chmod(mode)
         except OSError as exc:
             # The data is restored; only the snapshot's file mode could not be carried over.
@@ -351,7 +374,7 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                     tmp.unlink(missing_ok=True)
                     logger.error("Refusing unlink+move restore of %s: no verified copy of %s", dst, src)
                     return False
-                tmp.chmod(src.stat().st_mode)
+                tmp.chmod(src.stat().st_mode & widest_mode)
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``
@@ -400,6 +423,9 @@ def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
             if not _restore_auth_json(src, dst):
                 logger.error("Failed to restore %s safely", rel)
                 return False
+        elif nixos_manages_config_mode(dst) and dst.is_file():
+            # Activation owns the live mode; the snapshot may predate sharing.
+            shutil.copyfile(src, dst)
         else:
             shutil.copy2(src, dst)
             if dst.name == "config.yaml":  # the snapshot copy carries the mode it was taken with
@@ -463,6 +489,280 @@ def _detect_prefix(zf: zipfile.ZipFile) -> str:
     return ""
 
 
+class _Undeclared(ValueError):
+    """No installed memory provider declares the path."""
+
+
+class _LocalState(ValueError):
+    """Local state an import never restores, whoever declares it."""
+
+
+_RERUN_REASON = ("left out because no memory provider installed when this import started declares this path; "
+                 "this import installed memory provider plugin{} {}, so running the same import again may restore "
+                 "this file")
+RERUN_LINE = "Run the same import again; it may restore them."  # the closing line when nothing else failed
+
+
+def display_text(text: str) -> str:
+    """Archive-controlled ``text`` as one terminal line: its tabs, line breaks, other control
+    characters and text-direction overrides shown as escapes."""
+    return sanitize_command_for_display(text.replace("\t", "\\t").replace("\n", "\\n"), prose=True)
+
+
+def _profile_reproduces(home: Path) -> bool:
+    """Whether a profile name alone reaches ``home`` from a shell that sets no ``HERMES_HOME``: its
+    root is the platform default (``home=""`` asks for the root without that variable)."""
+    return get_default_hermes_root(home=home).resolve() == get_default_hermes_root(home="").resolve()
+
+
+def rerun_lines(args: Any, archive: Path) -> list[str]:
+    """How to run this import again: a POSIX command naming the home it restored into by profile
+    (``default`` too, so a saved profile choice cannot redirect it), its flags, and the archive by
+    absolute path after ``--``. On Windows, for a home a profile name alone does not reach (under a
+    root ``HERMES_HOME`` set), or when an operand would not show as typed, the instruction and the
+    archive path instead."""
+    from hermes_platform.host.facts import os_family
+    home = get_hermes_home()
+    profile = profile_name_for_home(home) if _profile_reproduces(home) else None
+    flags = [flag for attr, flag in (("keep_host", "--keep-host"), ("messaging_off", "--messaging-off"),
+                                     ("routines_paused", "--routines-paused")) if getattr(args, attr, False)]
+    argv = ["hermes", "-p", profile or "", "import", "--force", *flags, "--", str(archive)]
+    if profile and os_family() != "win32" and all(display_text(arg) == arg for arg in argv):
+        return [shlex.join(argv)]
+    return ["the same `hermes import` command again, adding --force; the archive:", display_text(str(archive))]
+
+
+@dataclass(frozen=True)
+class ExternalRestoreRoots:
+    """Where ``_external/`` members may restore: the paths, relative to the user's home, that the
+    memory providers installed on this machine declare in ``backup_paths()``. Built before the
+    restore writes anything, so plugins arriving in the archive cannot widen it."""
+
+    home: Path
+    roots: frozenset[Path]  # resolved, under ``home``
+    hermes_root: Path  # the Hermes home the import restores into; its installation's proxy tokens are never written
+    installed: frozenset[str] = frozenset()  # the memory providers installed when the import started
+    turned_off: tuple[str, ...] = ()  # those of them in plugins.disabled: not loaded, so their paths are unknown
+
+    def target(self, rel: str) -> Path:
+        """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
+        the one the file lands in; ``ValueError`` naming why it may not be restored. A proxy token is
+        judged first (:class:`_LocalState`), so it is never reported as an undeclared path."""
+        try:
+            lexical = self.home.joinpath(*normalize_archive_parts(rel))
+            target = lexical.parent.resolve() / lexical.name
+            inside = target.resolve().is_relative_to(self.home)
+            token = inside and external_lands_on_proxy_token(target, self.hermes_root)
+        except OSError as exc:  # a folder that cannot be resolved: reported with its own error
+            raise ValueError(str(exc)) from exc
+        except (RuntimeError, ValueError) as exc:
+            raise ValueError("path traversal blocked") from exc
+        if not inside:
+            raise ValueError("path traversal blocked")
+        if token:
+            raise _LocalState("a profile's proxy token is never restored")
+        if protected_destination(target) and target.is_relative_to(self.hermes_root.resolve()):
+            raise _LocalState("local import state is never restored")
+        if not any(target.is_relative_to(root) for root in self.roots):
+            if self.turned_off:
+                names = ", ".join(f"'{display_text(name)}'" for name in self.turned_off)
+                raise _Undeclared(f"no memory provider that is turned on declares this path, and {names} "
+                                  f"{'are' if len(self.turned_off) > 1 else 'is'} turned off; "
+                                  "turn the provider it belongs to back on, then re-run the import")
+            raise _Undeclared("no installed memory provider declares this path; "
+                              "install the provider, then re-run the import")
+        return target
+
+    def plan(self, members: list[str], prefix: str) -> "ExternalPlan":
+        """Judge every ``prefix`` (``_external/``) member once, before the restore writes anything."""
+        targets: dict[str, Path] = {}
+        refused: dict[str, str] = {}
+        undeclared: set[str] = set()
+        skipped: set[str] = set()
+        for member in (m for m in members if m.startswith(prefix)):
+            try:
+                targets[member] = self.target(member[len(prefix):])
+            except _LocalState:
+                skipped.add(member)
+            except ValueError as exc:
+                refused[member] = str(exc)
+                if isinstance(exc, _Undeclared):
+                    undeclared.add(member)
+        return ExternalPlan(self, prefix, targets, refused, frozenset(undeclared), skipped=frozenset(skipped))
+
+
+@dataclass(frozen=True)
+class ExternalPlan:
+    """The ``_external/`` members an import restores, each with the path judged for it, and the ones it
+    does not with why. The integrity check, ``--keep-host`` and the writer all use this one plan."""
+
+    roots: ExternalRestoreRoots
+    prefix: str
+    targets: Mapping[str, Path]  # member -> the path it is written to
+    refused: Mapping[str, str]  # member -> why it is not restored
+    undeclared: frozenset[str] = frozenset()  # refused: no installed memory provider declares them
+    skipped: frozenset[str] = frozenset()  # proxy tokens: left out without a warning, as on a plain restore
+    rerun: frozenset[str] = frozenset()  # undeclared members a second run of the same import may restore
+    arrived: tuple[str, ...] = ()  # memory provider plugin folders this import added
+
+    def refusal(self, member: str, reason: object) -> str:
+        """The warning line for ``member``, which the import does not restore for ``reason``."""
+        return f"  {display_text(member)}: {reason}"
+
+    def settled(self, errors: list[str]) -> tuple["ExternalPlan", list[str]]:
+        """After the restore: when undeclared members were left out and this import added memory
+        provider plugin folders, the plan marking those members for a second run of the same import,
+        and ``errors`` with their warning lines naming the folders. The folders are told apart on disk,
+        as discovery lists them; no plugin is loaded, so nothing the archive brought runs here. The
+        next run loads them as on any start: a provider that declares none of the files leaves them
+        out again without asking for another run."""
+        if not self.undeclared:
+            return self, errors
+        from plugins.memory import list_memory_provider_names
+        arrived = tuple(name for name in list_memory_provider_names() if name not in self.roots.installed)
+        if not arrived:
+            return self, errors
+        reason = _RERUN_REASON.format("s" if len(arrived) > 1 else "", ", ".join(f"'{display_text(n)}'" for n in arrived))
+        lines = {self.refusal(m, self.refused[m]): self.refusal(m, reason) for m in self.undeclared}
+        return replace(self, rerun=self.undeclared, arrived=arrived), [lines.get(line, line) for line in errors]
+
+    def _turned_off_lines(self) -> list[str]:
+        """For left-out files a turned-off provider may own: how to turn each such provider back on. Read
+        after the restore, which may have replaced the ``plugins.disabled`` that listed it."""
+        if not self.undeclared:
+            return []
+        from plugins.memory import parked_provider_notice
+        return [parked_provider_notice(name) or f"Memory provider '{display_text(name)}' is no longer turned off "
+                "in the restored configuration; re-running the import may restore its files."
+                for name in self.roots.turned_off]
+
+    def unless_rerun(self, step: Callable[..., None], *args: Any) -> None:
+        """Run ``step`` unless the import has to run again; that run does it."""
+        if not self.rerun:
+            step(*args)
+
+    def incomplete(self, skipped: int, args: Any, archive: Path) -> str:
+        """The closing lines of an import that did not restore ``skipped`` members: how to run it again
+        when this import added memory provider plugins, ending with :data:`RERUN_LINE` when nothing
+        else failed."""
+        head = f"Import incomplete: {skipped} file(s) were not restored (see Warnings above)."
+        if not self.rerun:
+            return "\n".join([f"{head} Fix the cause and re-run the import.", *self._turned_off_lines()])
+        others = skipped - len(self.rerun)
+        plugins = ", ".join(f"'{display_text(name)}'" for name in self.arrived)
+        # On an s6 host --keep-host starts the gateway again after each run and pauses it for the next.
+        held = "" if getattr(args, "keep_host", False) else ". The gateway service was not started, so it cannot refuse that run"
+        return "\n".join([
+            f"{head} This import installed memory provider plugin{'s' if len(self.arrived) > 1 else ''} {plugins}; "
+            f"running the same import again may restore {len(self.rerun)} of them{held}:",
+            *(f"  {line}" for line in rerun_lines(args, archive)),
+            f"Fix the cause for the other {others}, then run the same import again; it may restore the "
+            f"{len(self.rerun)} left out for now." if others else RERUN_LINE])
+
+    def restorable(self, members: list[str]) -> list[str]:
+        """``members`` without the ``_external/`` ones the restore skips."""
+        return [m for m in members if not m.startswith(self.prefix) or m in self.targets]
+
+    def confirm(self, member: str) -> Path:
+        """The planned path of ``member``, judged again when it is written: ``ValueError`` when it was
+        not planned, or its folder no longer resolves to the planned path."""
+        planned = self.targets.get(member)
+        if planned is None:
+            raise ValueError(self.refused.get(member, "not checked before the import started"))
+        if self.roots.target(member[len(self.prefix):]) != planned:
+            raise ValueError("its folder changed after the import checked it")
+        return planned
+
+    def undo_names(self) -> dict[str, Path]:
+        """Each planned path under the name an undo point stores its current bytes as: its path
+        relative to the home when that name restores to this same path, else the member's own name
+        (which the plan resolved to it), e.g. under a declared link to a folder named ``a\\b``."""
+        names: dict[str, Path] = {}
+        for member, target in self.targets.items():
+            name = target.relative_to(self.roots.home).as_posix()
+            try:
+                same = self.roots.target(name) == target
+            except ValueError:
+                same = False
+            if not same:
+                name = "/".join(normalize_archive_parts(member[len(self.prefix):]))
+            names.setdefault(self.prefix + name, target)
+        return names
+
+
+def _declared_roots(declared: Any, home: Path) -> set[Path]:
+    """A provider's ``backup_paths()`` resolved: each absolute path strictly under ``home`` (never home
+    itself: a provider may not claim all of it). ``TypeError`` unless every entry is a path."""
+    if isinstance(declared, (str, bytes, Mapping)) or not isinstance(declared, Iterable):
+        raise TypeError(f"backup_paths() returned {type(declared).__name__}, not a list of paths")
+    paths = [Path(raw).expanduser() for raw in declared]  # TypeError on any entry that is not a path
+    return {path.resolve() for path in paths
+            if path.is_absolute() and path.resolve() != home and path.resolve().is_relative_to(home)}
+
+
+def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
+    """Collect the ``backup_paths()`` of every installed memory provider (not only the active one:
+    a restore brings back the archive's provider choice, which may differ from this machine's).
+    Providers are loaded only when the archive carries ``_external/`` members; one in
+    ``plugins.disabled`` stays unloaded and is recorded as turned off."""
+    from plugins.memory import list_memory_provider_names, load_memory_provider, memory_provider_turned_off
+    home = Path.home().resolve()
+    roots: set[Path] = set()
+    names = list_memory_provider_names() if has_external else []
+    turned_off = tuple(name for name in names if memory_provider_turned_off(name))
+    for name in (name for name in names if name not in turned_off):
+        try:
+            provider = load_memory_provider(name, register_skills=False)
+            roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
+        except Exception as exc:  # one broken plugin must not block the rest of the restore
+            logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
+    return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names), turned_off)
+
+
+def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The home (as archive parts, ``()`` for the root) a saved tool result belongs to; None for any other member."""
+    start = 2 if parts and parts[0] == "profiles" else 0
+    home = parts[start:]
+    if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
+        return parts[:start]
+    return None
+
+
+class ResultRestore:
+    """Publish databases before saved results. A retained state.db must never receive another home's outputs."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.restored: set[Path] = set()
+
+    def keep_existing(self, parts: tuple[str, ...]) -> bool:
+        home = result_home(parts)
+        if home is None:
+            return False
+        db = self.root.joinpath(*home, "state.db")
+        return db not in self.restored and db.exists()
+
+
+def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
+    """Why the member at *parts* may not be written below *root*, or None.
+
+    Every destination has to resolve inside the home. The host folders of a terminal sandbox
+    (``sandboxes/<backend>/<task>/workspace`` and ``home``) are also its container's ``/workspace``
+    and ``/root``: the container can replace any entry there with a link into the home, which still
+    resolves inside it, and a restore through that link would put the sandbox's files among Hermes'
+    own. So nothing below a task folder is restored through a link. The container cannot reach the
+    task folder or anything above it: a link there is the user's own layout and is followed, like
+    every other link that stays inside the home.
+    """
+    home, resolved = root.resolve(), root.joinpath(*parts).resolve()
+    if not resolved.is_relative_to(home):
+        return "path traversal blocked"
+    sandbox = sandbox_location(home.joinpath(*parts), parts)
+    if sandbox and resolved != sandbox.task.resolve().joinpath(*sandbox.below):
+        return "not restored, a link has replaced part of this sandbox path"
+    return None
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -484,13 +784,20 @@ def _default_new_file_mode() -> Optional[int]:
     return 0o666 & ~current
 
 
+_before_member_publish: ContextVar[Callable[[Path, Path], None] | None] = ContextVar("before_member_publish", default=None)
+
+
 def _extract_member_atomically(
     zf: zipfile.ZipFile,
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
+    *, content: bytes | None = None,
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
+
+    Saved tool results are not flushed one by one: a home holds them by the hundred thousand, a flush
+    each turns their restore into most of an hour, and the archive still has them.
 
     ``open(target, "wb")`` truncates the user's existing file to zero *before*
     any replacement bytes exist.  A Ctrl-C, an ENOSPC, a corrupt member, or a
@@ -550,11 +857,18 @@ def _extract_member_atomically(
                     os.chmod(tmp_name, mode)
             # Stream instead of ``src.read()``: a multi-gigabyte state.db member
             # must not be held in memory in one piece.
-            with zf.open(member) as src:
-                shutil.copyfileobj(src, dst)
+            if content is not None:
+                dst.write(content)
+            else:
+                with zf.open(member) as src:
+                    shutil.copyfileobj(src, dst)
             dst.flush()
-            os.fsync(dst.fileno())
-        real_path = Path(atomic_replace(tmp_name, target))
+            if target.parent.name not in SAVED_TOOL_RESULTS or target.parent.parent.name != "cache":
+                os.fsync(dst.fileno())
+        if before := _before_member_publish.get():
+            before(Path(tmp_name), target)
+        with _memory_store_lock(target):
+            real_path = Path(atomic_replace(tmp_name, target))
         _apply_restored_file_metadata(real_path, owner, mode)
     except BaseException:
         try:
@@ -562,6 +876,14 @@ def _extract_member_atomically(
         except OSError:
             pass
         raise
+
+
+def _memory_store_lock(target: Path):
+    """The memory store's lock when *target* is one of its files, so a save in progress finishes first."""
+    if target.parent.name != "memories" or f"{target.name}.lock" not in MEMORY_LOCK_NAMES:
+        return nullcontext()
+    from tools.memory_tool_store import store_file_lock  # health: allow PLC0415 -- only a restore of memory needs it
+    return store_file_lock(target)
 
 
 def _restored_file_metadata(
@@ -573,26 +895,7 @@ def _restored_file_metadata(
     # ``preserve_file_mode`` returns None when the target does not exist (or
     # cannot be stat'd), in which case the umask-derived create-mode applies —
     # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
-    mode = preserve_file_mode(target)
-    owner = preserve_file_owner(target)
-    if mode is None:
-        if new_file_mode is None:
-            return owner, None
-        # A fresh home would otherwise lose +x on every script (systemd units
-        # then fail 203/EXEC).  Only the execute bits come from the archive,
-        # and only where the umask lets the matching read bit through; never
-        # setuid/setgid/sticky, for the reason below.
-        return owner, new_file_mode | (archive_mode & 0o111 & (new_file_mode >> 2))
-    # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
-    # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
-    # bits, and the content replacing this file comes from the archive.
-    # Carrying the elevated bits across would let archive-controlled bytes
-    # take over an existing setuid/setgid file, so ``hermes import`` would
-    # hand whoever produced the zip the identity that file runs as.  Nothing
-    # constrains that to Hermes' own state either: the ``_external/`` branch
-    # of ``run_import`` publishes members anywhere under ``$HOME``.  The
-    # sticky bit is kept — it is inert on a regular file.
-    return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
+    return preserve_file_owner(target), restored_file_mode(preserve_file_mode(target), new_file_mode, archive_mode)
 
 
 def _apply_restored_file_metadata(path: Path, owner: Optional[tuple[int, int]], mode: Optional[int]) -> None:
@@ -661,6 +964,16 @@ def _print_replaced_data_warnings(
         for rel, before, after in rows:
             print(f"    {rel}: {before[0]} {units[0]} / {before[1]} {units[1]} -> {after[0]} / {after[1]}")
         print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
+
+
+def _secure_restored_file(target: Path) -> None:
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and owner the gateway's own
+    writes give it; a file of that name outside a ``state`` folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
+    if target.name != INDEX_FILENAME:
+        os.chmod(target, 0o600)
+    elif target.parent.name == "state":
+        os.chmod(target, claim_index_mode(str(target)))
 
 
 def _import_db_member(

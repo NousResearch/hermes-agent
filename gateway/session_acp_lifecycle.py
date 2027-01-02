@@ -13,21 +13,29 @@ from persistence.core.errors import AuthorityRefusal
 ACP_END_REASON = 'acp_disconnect'
 
 
-def end_idle_acp_session(authority, session_id):
-    """End *session_id* iff it is an ACP-created local session with no viewer and an idle FIFO."""
+def end_idle_acp_session(authority, session_id, *, target_id=None):
+    """End *session_id* iff it is an ACP-created local session with no viewer and an idle FIFO. A *target_id*
+    the sweep already read from the receipt (``acp_session_targets``) skips the per-session receipt read."""
     live = authority.sessions.get(session_id)
     if live is not None and live.subscribers:
         return False
     store = authority_persistence(authority)
+    receipt = None
+    if target_id is None:
+        try:
+            receipt = store.bindings.receipt(session_id)
+        except AuthorityRefusal:
+            return False  # not a local session: no ACP policy to end
+        if receipt.policy.get('source') != 'acp':
+            return False
     try:
-        receipt = store.bindings.receipt(session_id)
-    except AuthorityRefusal:
-        return False  # not a local session: no ACP policy to end
-    if receipt.policy.get('source') != 'acp':
-        return False
-    try:
+        # Without it the receipt names the target, and a receipt naming none (a non-object entry, a
+        # missing key) ends nothing rather than failing its caller.
+        if receipt is not None:
+            target_id = receipt.entry['session_id']
         return bool(store.bindings.end_idle(epoch=authority.epoch, session_id=session_id,
-                                            target_id=receipt.entry['session_id'], reason=ACP_END_REASON))
+                                            target_id=target_id, reason=ACP_END_REASON,
+                                            require_current_target=True))
     except (AuthorityRefusal, KeyError, TypeError):
         logging.getLogger(__name__).warning('ACP session %s not ended', session_id, exc_info=True)
         return False
@@ -68,6 +76,9 @@ async def reopen_if_reattached(authority, session_id, ended):
 
 
 def end_idle_acp_sessions(authority):
-    """Gateway shutdown: every ACP session nobody is viewing, attached this run or not."""
-    ids = authority_persistence(authority).bindings.local_session_ids()
-    return sum(end_idle_acp_session(authority, sid) for sid in ids)
+    """Gateway shutdown: every ACP session nobody is viewing, attached this run or not.
+
+    One store read: each ACP receipt with the target it names (``acp_session_targets``), so no receipt is
+    read per session and the receipts of every other surface are never parsed."""
+    targets = authority_persistence(authority).bindings.acp_session_targets()
+    return sum(end_idle_acp_session(authority, sid, target_id=target) for sid, target in targets)

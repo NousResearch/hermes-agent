@@ -151,7 +151,7 @@ runtime = dict(
     provider="openai-compat",
     api_mode="chat_completions",
 )
-gateway_run._resolve_runtime_agent_kwargs = lambda: runtime
+gateway_run._resolve_runtime_agent_kwargs = lambda *_a: runtime  # ty: ignore[invalid-assignment]
 import run_agent
 
 

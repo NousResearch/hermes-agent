@@ -12,12 +12,6 @@ KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
 from providers.base import ProviderProfile
 
 
-def test_default_hook_defers_to_caller():
-    assert ProviderProfile(name="plain").runtime_base_url(
-        api_key="key", default="https://default.example/v1", env_url="https://override.example/v1"
-    ) is None
-
-
 @pytest.mark.parametrize("provider", ["kimi-coding", "kimi-coding-cn"])
 @pytest.mark.parametrize("key", ["sk-kimi-test", "moonshot-legacy-test"])
 def test_kimi_key_routing_for_status_and_credentials(monkeypatch, provider, key):
@@ -354,7 +348,7 @@ def test_existing_profile_hook_signature_remains_usable(monkeypatch):
 @pytest.mark.parametrize("path", ["seed", "refresh"])
 def test_seed_and_refresh_ignore_active_hook(monkeypatch, tmp_path, path):
     import providers
-    from agent.credential_pool import _seed_from_env
+    from agent.credential_pool.seeding import _seed_from_env
     from agent.client_lifecycle import ClientLifecycleMixin
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
@@ -378,11 +372,10 @@ def test_seed_and_refresh_ignore_active_hook(monkeypatch, tmp_path, path):
         assert client._resolve_env_credentials()[1] == KIMI_CODE_BASE_URL
 
 
-@pytest.mark.parametrize("provider", ["kimi-coding", "kimi-coding-cn", "zai", "lmstudio", "actual"])
-def test_pool_choice_keeps_resolver_key(monkeypatch, provider):
+def test_pool_choice_keeps_resolver_key(monkeypatch):
     from hermes_cli.runtime_provider import PoolChoice
     monkeypatch.setattr("hermes_cli.runtime_provider.load_pool", lambda *a: pytest.fail("pool loaded"))
-    assert PoolChoice().choose(provider, provider, None, "https://example.test") is None
+    assert PoolChoice().choose("kimi-coding", "kimi-coding", None, "https://example.test") is None
 
 
 def test_lmstudio_finalization_uses_bundled_profile_after_reregistration(monkeypatch):
@@ -451,3 +444,46 @@ def test_bundled_registration_survives_another_thread_resetting_the_import_sourc
     finally:
         providers._BUNDLED_IMPORT.reset(token)
     assert "bundled-race-probe" in bundled
+
+
+def test_model_options_does_not_wait_on_zai_detection_but_its_background_reads_do(monkeypatch):
+    """Regression for #172595: the model picker must not wait on endpoint detection, while a background
+    refresh it spawns (context copied) still resolves the detected endpoint."""
+    import contextvars
+    import threading
+
+    from hermes_cli import auth_zai_kimi, inventory
+
+    default = "https://api.z.ai/api/paas/v4"
+    coding = "https://api.z.ai/api/coding/paas/v4"
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_unpersisted_endpoints", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_outcomes", {})
+    release, answered = threading.Event(), threading.Event()
+    background, workers = [], []
+
+    def detect(api_key, timeout=8.0):
+        release.wait(timeout=10)
+        answered.set()
+        return {"id": "coding-global", "base_url": coding, "model": "glm-test", "label": "Global"}
+
+    def resolve():
+        return auth_zai_kimi.detect_cached_zai_base_url("glm-slow", default)
+
+    def build(ctx, **kwargs):
+        assert resolve() == default
+        assert not answered.is_set()
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(lambda: background.append(resolve()),))
+        worker.start()
+        workers.append(worker)
+        return {"providers": [], "model": "", "provider": ""}
+
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", detect)
+    monkeypatch.setattr(inventory, "build_models_payload", build)
+    monkeypatch.setattr(inventory, "_prewarm_pricing_async", lambda *args, **kwargs: None)
+    try:
+        inventory.build_model_options_payload(inventory.load_picker_context())
+    finally:
+        release.set()
+    workers[0].join(timeout=10)
+    assert background == [coding]

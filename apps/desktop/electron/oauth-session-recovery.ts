@@ -53,6 +53,7 @@
 
 import { readJsonErrorBody, readStatusCode } from './api-transport'
 import { isSessionTokenCookieName } from './connection-config'
+import { SilentLoginSuppressedError } from './oauth-login-flights'
 import { retryCookie401WithLogin } from './oauth-rest-request'
 import { originKeyFor, type RemoteSessionCookieStore } from './remote-session-cookies'
 
@@ -82,6 +83,12 @@ export interface SessionCookieRecoveryDeps<T> {
    * caller supplied its own or none was sent).
    */
   attempt: (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void) => Promise<T>
+  /**
+   * False for addresses that never sign in with cookies (Hermes Cloud agents
+   * hold exchanged bearers): a refused request there is not retried through
+   * a cookie login window. Defaults to true.
+   */
+  cookieLoginAllowed?: boolean
   log: (message: string) => void
   /** The silent re-login for a refused request; rejects when it did not sign in. */
   login: (origin: string) => Promise<unknown>
@@ -95,7 +102,7 @@ export interface SessionCookieRecoveryDeps<T> {
 }
 
 /** The session-token cookies in a `Cookie` header Desktop built, name to value. */
-function sessionCookiesIn(cookieHeader: string): Map<string, string> {
+export function sessionCookiesIn(cookieHeader: string): Map<string, string> {
   const sent = new Map<string, string>()
 
   for (const pair of cookieHeader.split(';')) {
@@ -212,6 +219,7 @@ export function requestWithSessionCookieRecovery<T>(
 
   return attempt().catch(error =>
     retryCookie401WithLogin(error, options, {
+      cookieLoginAllowed: deps.cookieLoginAllowed,
       // The mirror of the jar the sign-in is about to fill, looked up now. One
       // burst shares one clear: a joiner must not wipe it under the running window.
       clearCookies: () => {
@@ -225,9 +233,11 @@ export function requestWithSessionCookieRecovery<T>(
         try {
           await deps.login(origin)
         } catch (reloginError) {
-          deps.log(
-            `Remote session re-login after 401 failed for ${new URL(url).host}: ${(reloginError as Error)?.message || reloginError}`
-          )
+          if (!(reloginError instanceof SilentLoginSuppressedError)) {
+            deps.log(
+              `Remote session re-login after 401 failed for ${new URL(url).host}: ${(reloginError as Error)?.message || reloginError}`
+            )
+          }
 
           throw reloginError
         }

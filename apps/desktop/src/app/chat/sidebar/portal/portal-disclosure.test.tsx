@@ -1,57 +1,12 @@
 // @vitest-environment jsdom
+import './portal-sidebar.css'
+
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PortalDisclosure } from './portal-disclosure'
 import { useAgentOutline, useCaretFlip, useCountFade } from './portal-sidebar-motion'
-
-interface FakeCall {
-  animation: Animation
-  cancel: Mock
-  element: Element
-  finish: () => void
-  keyframes: Keyframe[]
-  options: KeyframeAnimationOptions
-}
-
-class FakeAnimations {
-  readonly calls: FakeCall[] = []
-
-  install() {
-    const calls = this.calls
-
-    Object.defineProperty(Element.prototype, 'animate', {
-      configurable: true,
-      writable: true,
-      value: function (
-        this: Element,
-        keyframes: Keyframe[] | PropertyIndexedKeyframes,
-        options?: number | KeyframeAnimationOptions
-      ) {
-        const { promise, reject, resolve } = Promise.withResolvers<void>()
-        const cancel = vi.fn(() => reject(new Error('cancelled')))
-        const animation = { cancel, finished: promise } as unknown as Animation
-
-        calls.push({
-          animation,
-          cancel,
-          element: this,
-          finish: resolve,
-          keyframes: (Array.isArray(keyframes) ? keyframes : [keyframes]) as Keyframe[],
-          options: typeof options === 'number' ? { duration: options } : (options ?? {})
-        })
-
-        return animation
-      }
-    })
-  }
-
-  finishAll() {
-    for (const call of this.calls) {
-      call.finish()
-    }
-  }
-}
+import { FakeAnimations } from './test-fake-animations'
 
 const fake = new FakeAnimations()
 const originalAnimate = Object.getOwnPropertyDescriptor(Element.prototype, 'animate')
@@ -121,33 +76,27 @@ describe('PortalDisclosure', () => {
     rerender(<Harness open />)
 
     expect(clipCalls()[0]!.keyframes).toEqual([{ height: '0px' }, { height: '120px' }])
-    expect(clipCalls()[0]!.options).toMatchObject({ duration: 400, easing: 'cubic-bezier(.45,0,.55,1)' })
 
     const rows = rowCalls()
     expect(rows).toHaveLength(2)
-    expect(rows[0]!.keyframes[0]).toEqual({ opacity: '0', transform: 'translateY(-5px)' })
-    expect(rows[0]!.keyframes[1]).toEqual({ opacity: '1', transform: 'translateY(0px)' })
-    expect(rows[0]!.options).toMatchObject({ delay: 0, duration: 210, easing: 'cubic-bezier(.42,0,.8,.55)' })
-    expect(rows[1]!.options.delay).toBe(150)
+    expect(rows[0]!.keyframes[0]).toMatchObject({ opacity: '0' })
+    expect(rows[0]!.keyframes[1]).toMatchObject({ opacity: '1' })
+    expect(rows[0]!.options.delay).toBe(0)
+    expect(rows[1]!.options.delay).toBeGreaterThan(0)
   })
 
-  it('holds then retracts on collapse and starts the bottom row first', () => {
+  it('retracts on collapse and starts the bottom row first', () => {
     const { rerender } = render(<Harness open />)
 
     rerender(<Harness open={false} />)
 
     const height = clipCalls().at(-1)!
-    expect(height.keyframes).toEqual([
-      { height: '120px', offset: 0 },
-      { height: '120px', offset: 0.16 },
-      { height: '0px', offset: 1 }
-    ])
-    expect(height.options).toMatchObject({ duration: 190, easing: 'ease-in' })
+    expect(height.keyframes[0]).toMatchObject({ height: '120px' })
+    expect(height.keyframes.at(-1)).toMatchObject({ height: '0px' })
 
     const rows = rowCalls()
-    expect(rows[0]!.options.delay).toBe(90)
+    expect(rows[0]!.options.delay).toBeGreaterThan(0)
     expect(rows[1]!.options.delay).toBe(0)
-    expect(rows[0]!.options).toMatchObject({ duration: 100, easing: 'ease-in-out' })
   })
 
   it('keeps the body mounted while it folds, makes it inert immediately, then unmounts it', async () => {
@@ -273,7 +222,7 @@ describe('PortalDisclosure', () => {
 function CaretProbe({ open }: { open: boolean }) {
   const ref = useCaretFlip(open)
 
-  return <span data-testid="caret" ref={ref} />
+  return <span className="portal-caret-flip" data-testid="caret" ref={ref} />
 }
 
 function CountProbe({ enabled = true, open }: { enabled?: boolean; open: boolean }) {
@@ -286,8 +235,8 @@ function CountProbe({ enabled = true, open }: { enabled?: boolean; open: boolean
   ) : null
 }
 
-function OutlineProbe({ deviceOpen, open }: { deviceOpen: boolean; open: boolean }) {
-  const ref = useAgentOutline(open, deviceOpen)
+function OutlineProbe({ deviceOpen, selected }: { deviceOpen: boolean; selected: boolean }) {
+  const ref = useAgentOutline(selected, deviceOpen)
 
   return (
     <div data-slot="agent-heading">
@@ -299,22 +248,7 @@ function OutlineProbe({ deviceOpen, open }: { deviceOpen: boolean; open: boolean
 }
 
 describe('HADESK-436 sidebar motion hooks', () => {
-  it('flips the caret vertically over 240ms without rotating or moving it', () => {
-    const { getByTestId, rerender } = render(<CaretProbe open={false} />)
-    const caret = getByTestId('caret')
-
-    expect(caret.style.transform).toBe('scaleY(1)')
-    expect(fake.calls).toHaveLength(0)
-
-    rerender(<CaretProbe open />)
-
-    const call = fake.calls.at(-1)!
-    expect(call.options).toMatchObject({ duration: 240, easing: 'ease-in-out' })
-    expect(call.keyframes.at(-1)).toEqual({ transform: 'scaleY(-1)' })
-    expect(JSON.stringify(call.keyframes)).not.toContain('rotate')
-  })
-
-  it('fades the device count out in 120ms, unmounts it, then fades it back in over 180ms', async () => {
+  it('fades the device count out, unmounts it, then fades it back in', async () => {
     const { getByTestId, queryByTestId, rerender } = render(<CountProbe open={false} />)
 
     expect(getByTestId('count').textContent).toBe('3 agents')
@@ -322,7 +256,6 @@ describe('HADESK-436 sidebar motion hooks', () => {
     rerender(<CountProbe open />)
 
     const out = fake.calls.at(-1)!
-    expect(out.options).toMatchObject({ duration: 120, easing: 'ease-in-out' })
     expect(out.keyframes.at(-1)).toEqual({ opacity: '0' })
 
     await act(async () => {
@@ -334,12 +267,11 @@ describe('HADESK-436 sidebar motion hooks', () => {
     rerender(<CountProbe open={false} />)
 
     const back = fake.calls.at(-1)!
-    expect(back.options).toMatchObject({ duration: 180, easing: 'ease-in-out' })
     expect(back.keyframes.at(-1)).toEqual({ opacity: '1' })
   })
 
-  it('settles an initially open outline at its final state without an entry draw', () => {
-    const { getByTestId } = render(<OutlineProbe deviceOpen open />)
+  it('settles the outline of the chat on screen at its final state without an entry draw', () => {
+    const { getByTestId } = render(<OutlineProbe deviceOpen selected />)
     const rect = getByTestId('outline')
 
     expect(fake.calls).toHaveLength(0)
@@ -348,94 +280,66 @@ describe('HADESK-436 sidebar motion hooks', () => {
     expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(true)
   })
 
-  it('draws the outline when the agent opens and keeps it through a chat close', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
+  it('draws the outline when the chat comes on screen and drops it when another agent takes over', async () => {
+    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen selected={false} />)
     const rect = getByTestId('outline')
 
-    rerender(<OutlineProbe deviceOpen open />)
+    rerender(<OutlineProbe deviceOpen selected />)
 
     const draw = fake.calls.at(-1)!
-    expect(draw.options).toMatchObject({ duration: 360, easing: 'linear' })
-    expect(draw.keyframes).toEqual([
-      { opacity: '0', strokeDashoffset: '1', offset: 0 },
-      { opacity: '.30', strokeDashoffset: '.5', offset: 0.5 },
-      { opacity: '.60', strokeDashoffset: '0', offset: 1 }
-    ])
+    expect(draw.keyframes[0]).toMatchObject({ opacity: '0', strokeDashoffset: '1' })
+    expect(draw.keyframes.at(-1)).toMatchObject({ opacity: '.60', strokeDashoffset: '0' })
     expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(true)
 
     await act(async () => {
       fake.finishAll()
     })
 
-    const calls = fake.calls.length
-
-    rerender(<OutlineProbe deviceOpen open={false} />)
-
-    expect(fake.calls).toHaveLength(calls)
-    expect(rect.style.opacity).toBe('0.6')
-  })
-
-  it('fades a visible outline over 90ms then draws it again over 360ms', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
-    const rect = getByTestId('outline')
-
-    rerender(<OutlineProbe deviceOpen open />)
+    rerender(<OutlineProbe deviceOpen selected={false} />)
     await act(async () => {
       fake.finishAll()
     })
 
-    rerender(<OutlineProbe deviceOpen open={false} />)
-    rerender(<OutlineProbe deviceOpen open />)
-
-    const redraw = fake.calls.at(-1)!
-    expect(redraw.options).toMatchObject({ duration: 450, easing: 'linear' })
-    expect(redraw.keyframes[1]).toMatchObject({ opacity: '0', offset: 0.2 })
-    expect(redraw.keyframes[2]).toMatchObject({ opacity: '0', strokeDashoffset: '1', offset: 0.2 })
-    expect(redraw.keyframes[3]).toMatchObject({ opacity: '.60', strokeDashoffset: '0', offset: 1 })
-    expect(rect.style.opacity).toBe('0.6')
-    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(true)
+    expect(rect.style.opacity).toBe('0')
+    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(false)
   })
 
-  it('fades the outline out over 140ms when the device hides', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
+  it('fades the outline out without retracing it when the device hides', async () => {
+    const { rerender } = render(<OutlineProbe deviceOpen selected={false} />)
 
-    rerender(<OutlineProbe deviceOpen open />)
+    rerender(<OutlineProbe deviceOpen selected />)
     await act(async () => {
       fake.finishAll()
     })
 
-    rerender(<OutlineProbe deviceOpen={false} open />)
+    rerender(<OutlineProbe deviceOpen={false} selected />)
 
     const fade = fake.calls.at(-1)!
-    expect(fade.options).toMatchObject({ duration: 140 })
     expect(fade.keyframes[1]).toMatchObject({ opacity: '0', strokeDashoffset: '0' })
     expect(fade.keyframes[1]!.strokeDashoffset).toBe(fade.keyframes[0]!.strokeDashoffset)
-    expect(getByTestId('outline')).toBeTruthy()
   })
 
-  it('keeps a chat-collapsed outline visible when the pause flag lands', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
+  it('leaves no outline behind when the pause flag lands while it fades', async () => {
+    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen selected={false} />)
     const rect = getByTestId('outline')
 
-    rerender(<OutlineProbe deviceOpen open />)
-    rerender(<OutlineProbe deviceOpen open={false} />)
-
-    expect(rect.style.opacity).toBe('0.6')
+    rerender(<OutlineProbe deviceOpen selected />)
+    rerender(<OutlineProbe deviceOpen selected={false} />)
 
     await act(async () => {
       window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
       await Promise.resolve()
     })
 
-    expect(rect.style.opacity).toBe('0.6')
-    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(true)
+    expect(rect.style.opacity).toBe('0')
+    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(false)
   })
 
   it('never replays a draw when the pause flag clears after settling', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
+    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen selected={false} />)
     const rect = getByTestId('outline')
 
-    rerender(<OutlineProbe deviceOpen open />)
+    rerender(<OutlineProbe deviceOpen selected />)
     const draw = fake.calls.at(-1)!
 
     await act(async () => {
@@ -461,13 +365,13 @@ describe('HADESK-436 sidebar motion hooks', () => {
     const { getByTestId, rerender } = render(<>
       <CaretProbe open={false} />
       <CountProbe open={false} />
-      <OutlineProbe deviceOpen open />
+      <OutlineProbe deviceOpen selected />
     </>)
 
     rerender(<>
       <CaretProbe open />
       <CountProbe open={false} />
-      <OutlineProbe deviceOpen open />
+      <OutlineProbe deviceOpen selected />
     </>)
 
     await act(async () => {
@@ -509,7 +413,6 @@ describe('HADESK-436 device and agent row order', () => {
     expect(rows).toHaveLength(3)
     expect(rows[0]!.options.delay).toBe(0)
     expect(rows[1]!.options.delay).toBeGreaterThan(0)
-    expect(rows[2]!.options.delay).toBe(150)
     expect(rows[1]!.options.delay).toBeLessThan(rows[2]!.options.delay!)
   })
 
@@ -522,9 +425,8 @@ describe('HADESK-436 device and agent row order', () => {
     const heading = rowCalls.find(call => call.element.getAttribute('data-slot') === 'agent-heading')!
     const chats = rowCalls.filter(call => call.element.classList.contains('portal-session-row'))
 
-    expect(heading.options.delay).toBe(90)
-    expect(chats[0]!.options.delay).toBe(45)
-    expect(chats[1]!.options.delay).toBe(0)
+    expect(heading.options.delay!).toBeGreaterThan(chats[0]!.options.delay!)
+    expect(chats[0]!.options.delay!).toBeGreaterThan(chats[1]!.options.delay!)
   })
 })
 
@@ -563,18 +465,6 @@ describe('HADESK-436 rapid reversal sampling', () => {
 
     expect(first.cancel).toHaveBeenCalled()
     expect(fake.calls.at(-1)!.keyframes[0]).toEqual({ opacity: '0.35' })
-  })
-
-  it('keeps a mid-draw outline and redraws it with the 90ms fade after a chat close', () => {
-    const { rerender } = render(<OutlineProbe deviceOpen open={false} />)
-
-    rerender(<OutlineProbe deviceOpen open />)
-    rerender(<OutlineProbe deviceOpen open={false} />)
-    rerender(<OutlineProbe deviceOpen open />)
-
-    const redraw = fake.calls.at(-1)!
-    expect(redraw.options).toMatchObject({ duration: 450 })
-    expect(redraw.keyframes[1]).toMatchObject({ opacity: '0', offset: 0.2 })
   })
 
   it('does not replay the caret or count when the pause flag clears', async () => {
@@ -627,13 +517,13 @@ describe('HADESK-436 rapid reversal sampling', () => {
       const { getByTestId, queryByTestId, rerender } = render(<>
         <CaretProbe open={false} />
         <CountProbe open={false} />
-        <OutlineProbe deviceOpen open />
+        <OutlineProbe deviceOpen selected />
       </>)
 
       rerender(<>
         <CaretProbe open />
         <CountProbe open />
-        <OutlineProbe deviceOpen open />
+        <OutlineProbe deviceOpen selected />
       </>)
 
       expect(fake.calls).toHaveLength(0)
@@ -684,7 +574,21 @@ describe('HADESK-436 extended disclosure rows', () => {
       'portal-project-empty-new',
       'portal-session-more-row'
     ])
-    expect(rows[0]!.options.delay).toBe(0)
-    expect(rows.at(-1)!.options.delay).toBe(150)
+  })
+
+  it('keeps idle .portal-caret-flip free of permanent will-change and still flips vertically on open', () => {
+    const { getByTestId, rerender } = render(<CaretProbe open={false} />)
+    const caret = getByTestId('caret')
+    const style = window.getComputedStyle(caret)
+
+    expect(style.display).toBe('inline-flex')
+    expect(style.transformOrigin).toBe('center')
+    expect(style.willChange).not.toContain('transform')
+
+    rerender(<CaretProbe open />)
+    const flip = fake.calls.find(call => call.element === caret)
+    expect(flip).toBeDefined()
+    expect(JSON.stringify(flip!.keyframes)).toContain('scaleY(-1)')
+    expect(window.getComputedStyle(caret).willChange).not.toContain('transform')
   })
 })

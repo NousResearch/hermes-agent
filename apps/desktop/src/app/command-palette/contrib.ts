@@ -38,8 +38,11 @@ export interface PaletteContribution {
 const actionOffered = (action: string | undefined, offered: readonly KeybindActionMeta[]): boolean =>
   !action || !keybindAction(action) || offered.some(meta => meta.id === action)
 
+/** A contributed palette row with its stable render key. */
+export type PaletteContributionRow = PaletteContribution & { key: string }
+
 /** Contributed palette rows, with stable render keys. */
-export function usePaletteContributions(): Array<PaletteContribution & { key: string }> {
+export function usePaletteContributions(): PaletteContributionRow[] {
   const offered = useStore($offeredKeybindActions)
 
   return useContributions(PALETTE_AREA)

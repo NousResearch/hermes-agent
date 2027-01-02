@@ -44,6 +44,7 @@ vi.mock('@/components/prompt-overlays', () => ({ PromptOverlays: () => null }))
 vi.mock('@/components/chat/vibe-hearts', () => ({ COMPOSER_HEART_CONFIG: {}, HeartField: () => null }))
 vi.mock('@/lib/model-options', () => ({
   currentModelCapabilities: () => undefined,
+  findCatalogProvider: () => undefined,
   modelOptionsQueryKey: (...parts: unknown[]) => ['model-options', ...parts],
   requestModelOptions: vi.fn(async () => ({ models: [] }))
 }))
@@ -57,8 +58,13 @@ vi.mock('./sidebar/session-actions-menu', async () => {
   const React = await import('react')
 
   return {
-    SessionActionsMenu: ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', { 'data-testid': 'session-actions-menu' }, children)
+    SessionActionsMenu: ({ children, onPin }: { children: React.ReactNode; onPin?: () => void }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'session-actions-menu' },
+        onPin ? React.createElement('button', { 'data-testid': 'pin-action', onClick: onPin, type: 'button' }) : null,
+        children
+      )
   }
 })
 
@@ -109,7 +115,6 @@ describe('ChatView render isolation', () => {
   it('does not re-render chat history when an unrelated parent idle tick updates', () => {
     const props = {
       gateway: null,
-      maxVoiceRecordingSeconds: 120,
       onAddContextRef: vi.fn(),
       onAddUrl: vi.fn(),
       onAttachDroppedItems: vi.fn(),
@@ -161,5 +166,49 @@ describe('ChatView render isolation', () => {
     // memo(ChatView) with stable props must absorb the parent's idle tick —
     // the transcript (Thread) must not re-render. This is PR #38470's contract.
     expect(threadRenderCount.current).toBe(1)
+  })
+
+  it('hands the chat header pin toggle the open chat row, not just its id', () => {
+    const stored = { id: 'session-pin', message_count: 2, title: 'Pinned chat' }
+    const onToggleSelectedPin = vi.fn()
+    $sessions.set([stored as never])
+    $activeSessionId.set('runtime-pin')
+    $selectedStoredSessionId.set('session-pin')
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/session-pin']}>
+          <ChatView
+            gateway={null}
+            onAddContextRef={vi.fn()}
+            onAddUrl={vi.fn()}
+            onAttachDroppedItems={vi.fn()}
+            onAttachImageBlob={vi.fn()}
+            onBranchInNewChat={vi.fn()}
+            onCancel={vi.fn()}
+            onDeleteSelectedSession={vi.fn()}
+            onEdit={vi.fn()}
+            onPasteClipboardImage={vi.fn()}
+            onPickFiles={vi.fn()}
+            onPickFolders={vi.fn()}
+            onPickImages={vi.fn()}
+            onReload={vi.fn()}
+            onRemoveAttachment={vi.fn()}
+            onRetryResume={vi.fn()}
+            onSteer={vi.fn()}
+            onSubmit={vi.fn()}
+            onThreadMessagesChange={vi.fn()}
+            onToggleSelectedPin={onToggleSelectedPin}
+            onTranscribeAudio={vi.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(screen.getByTestId('pin-action'))
+
+    expect(onToggleSelectedPin).toHaveBeenCalledWith(stored)
   })
 })

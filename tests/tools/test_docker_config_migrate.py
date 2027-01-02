@@ -221,6 +221,24 @@ def test_docker_config_migrate_restores_backups_when_version_does_not_advance(
     assert env_path.read_text(encoding="utf-8") == original_env
 
 
+def test_docker_config_migrate_leaves_file_untouched_on_unreadable_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient FailedConfigRead reports failed_step and exits cleanly without overwriting config."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    module = _load_script_module()
+    config_path = tmp_path / "config.yaml"
+    original = yaml.safe_dump({"_config_version": 40, "custom_setting": "preserved"})
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: FailedConfigRead(error=OSError("EIO")))
+
+    assert module.main() == 0
+    assert config_path.read_text(encoding="utf-8") == original
+
+
 def test_docker_config_migrate_second_boot_preserves_env_byte_for_byte(tmp_path: Path) -> None:
     """Regression for #51579: booting ``gateway run`` twice (i.e. a host
     reboot under ``--restart unless-stopped``) must not strip or rewrite
@@ -274,3 +292,41 @@ def test_docker_config_migrate_second_boot_preserves_env_byte_for_byte(tmp_path:
     # config.yaml is untouched by the second boot, and no new backup is made.
     assert config_path.read_bytes() == config_after_first
     assert sorted((tmp_path / "backups" / "config").glob("config.yaml.pre-docker-migrate.*")) == first_boot_backups
+
+
+@pytest.mark.platforms("posix")
+def test_docker_config_migrate_narrows_the_backup_but_not_the_restored_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    module = _load_script_module()
+    env_path = tmp_path / ".env"
+    env_path.write_text("A=before\n", encoding="utf-8")
+    env_path.chmod(0o644)
+
+    backups = module._backup_existing([env_path])
+    env_path.write_text("A=half-migrated\n", encoding="utf-8")
+    module._restore_backups(backups)
+
+    assert backups[env_path].stat().st_mode & 0o777 == 0o640
+    assert env_path.read_text(encoding="utf-8") == "A=before\n"
+    assert env_path.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.platforms("posix")
+def test_docker_config_migrate_rollback_keeps_the_mode_of_an_env_it_normalized(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("_config_version: 30\n", encoding="utf-8")
+    env_path = tmp_path / ".env"
+    env_path.write_text("A=before", encoding="utf-8")  # no final newline: the migration rewrites it
+    env_path.chmod(0o644)
+
+    def disk_full(_config):
+        assert env_path.read_text(encoding="utf-8") == "A=before\n"
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("hermes_cli.config._persist_migration", disk_full)
+    with pytest.raises(OSError, match="No space left on device"):
+        _load_script_module().main()
+
+    assert env_path.read_text(encoding="utf-8") == "A=before"
+    assert env_path.stat().st_mode & 0o777 == 0o644

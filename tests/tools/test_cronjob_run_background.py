@@ -40,6 +40,27 @@ def _job(job_id):
     return {"id": job_id, "name": f"bg run {job_id}", "prompt": "hi",
             "schedule": {"kind": "cron", "expr": "0 9 * * *"}}
 
+def _take_completion(delegation_id):
+    """Wait for, and consume, *delegation_id*'s completion event.
+
+    The queue is process-wide: an event a test leaves behind is read by the next
+    file's ``completion_queue.empty()`` checks in a pooled worker. Other tests'
+    events are put back.
+    """
+    from terminal_backends.process_registry import process_registry
+
+    def _ours():
+        try:
+            evt = process_registry.completion_queue.get_nowait()
+        except Exception:
+            return None
+        if evt.get("delegation_id") == delegation_id:
+            return evt
+        process_registry.completion_queue.put(evt)
+        return None
+
+    return wait_until(_ours, timeout=10, what=f"completion event for {delegation_id}")
+
 def _bound_session_key(key="agent:main:telegram:dm:123"):
     """Context manager binding the approval session key contextvar."""
     import contextlib
@@ -73,17 +94,19 @@ class TestBackgroundDispatch:
                  patch("tools.cronjob_tools.get_job",
                        return_value={"last_status": "ok", "last_error": None}):
                 res = _try_dispatch_background_run(_job('job-bg-01'))
-
-        try:
-            # Returned BEFORE the job finished — that's the whole point.
-            assert res is not None
-            assert res["claimed"] is True
-            assert res["dispatched"] is True
-            assert res["delegation_id"]
-            # The job actually starts on the daemon executor.
-            assert run_started.wait(timeout=5.0), "job never started in background"
-        finally:
-            run_release.set()
+                # Everything below stays inside the patches: the daemon worker imports
+                # run_one_job / get_job when it starts, possibly after this returns.
+                try:
+                    # Returned BEFORE the job finished — that's the whole point.
+                    assert res is not None
+                    assert res["claimed"] is True
+                    assert res["dispatched"] is True
+                    assert res["delegation_id"]
+                    # The job actually starts on the daemon executor.
+                    assert run_started.wait(timeout=5.0), "job never started in background"
+                finally:
+                    run_release.set()
+                _take_completion(res["delegation_id"])
 
     def test_completion_event_reaches_shared_queue(self):
         """The finished run pushes a type='async_delegation' event carrying
@@ -135,11 +158,11 @@ class TestBackgroundDispatch:
         from tools.cronjob_tools import _manual_run_completion
 
         refreshed = {"last_status": "ok", "last_delivery_error": delivery_error,
-                     "last_delivery_reached_none": reached_none}
+                     "last_delivery_reached_none": reached_none, "last_delivery_reached_none_execution_id": "run1"}
         with patch("tools.cronjob_tools.get_job", return_value=refreshed), \
              patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
             out = _manual_run_completion(
-                {"success": True}, "j1", "nightly", "telegram:-100999", time.time())
+                {"success": True}, "j1", "nightly", "telegram:-100999", time.time(), "run1")
         assert ("THE REPORT" in out["summary"]) is echoed
 
     def test_external_delivery_completion_does_not_echo_job_output(self):
@@ -256,6 +279,7 @@ class TestSyncFallbacks:
         assert res["dispatched"] is False
         assert res["success"] is True
         m_run.assert_called_once()   # ran inline on this thread
+        assert m_run.call_args.args[0]["fire_claim"]["by"] == "bg-owner"
 
 class TestInFlightDedupe:
     """Manual runs must not double-fire a job that is already mid-run
@@ -350,6 +374,8 @@ class TestCronjobRunToolIntegration:
                        return_value={"id": "job-bg-12", "name": "bg run",
                                      "last_status": "ok", "last_error": None}):
                 out = json.loads(cronjob(action="run", job_id="job-bg-12"))
+                # The background run must finish under these patches, not the real scheduler's.
+                _take_completion(out["job"]["delegation_id"])
 
         assert out["success"] is True
         assert out["job"]["executed"] is True

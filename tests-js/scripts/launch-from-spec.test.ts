@@ -4,13 +4,24 @@ import path from 'node:path'
 
 import { expect, test } from 'vitest'
 
-import { isolatedElectronArgs, isolateUpdateWindowEnvironment, smokeEnvironment } from '../../tests/install/e2e-assets/smoke-env.mjs'
+import { isolatedElectronArgs, isolatedKeychainArgs, isolateUpdateWindowEnvironment, smokeEnvironment } from '../../tests/install/e2e-assets/smoke-env.mjs'
 
 test('the update window pins its isolated route before Electron requests the singleton lock', (): void => {
   expect(isolatedElectronArgs(
     ['--no-sandbox', '--user-data-dir=/stale/route', '--inspect=0'],
     '/isolated/route',
+    'linux',
   )).toEqual(['--user-data-dir=/isolated/route', '--no-sandbox', '--inspect=0'])
+})
+
+test('macOS launches never reach the sandboxed HOME\'s missing keychain', (): void => {
+  // A safeStorage touch against the absent login keychain raises a native
+  // modal that blocks Electron's main loop until the job times out.
+  expect(isolatedElectronArgs(['--no-sandbox'], '/isolated/route', 'darwin'))
+    .toEqual(['--user-data-dir=/isolated/route', '--no-sandbox', '--use-mock-keychain'])
+  expect(isolatedKeychainArgs(['--use-mock-keychain'], 'darwin')).toEqual(['--use-mock-keychain'])
+  expect(isolatedKeychainArgs(['--no-sandbox'], 'linux')).toEqual(['--no-sandbox'])
+  expect(isolatedKeychainArgs(['--no-sandbox'], 'win32')).toEqual(['--no-sandbox'])
 })
 
 test.runIf(process.platform !== 'win32')('the launch environment keeps Chromium singleton sockets below the Unix path limit', (): void => {

@@ -9,7 +9,8 @@ import json
 import logging
 import threading
 import time
-from agent.turn_context import extract_api_content_sidecar
+from gateway.session_routing_state import SessionStoreHost
+from session_rules.api_content import extract_api_content_sidecar
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
     return kwargs
 
 
-class SessionTranscriptMixin:
+class SessionTranscriptMixin(SessionStoreHost):
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
     compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
 
@@ -107,10 +108,15 @@ class SessionTranscriptMixin:
     # no longer a transient blip and needs operator attention.
     _TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD = 3
 
-    def _compression_tip_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
+    def _compression_tip_for_session_id(
+        self, session_id: Optional[str], *, session_key: Optional[str] = None,
+    ) -> Optional[str]:
         """Latest compression continuation for *session_id* (heals a mapping left pointing at a
         compressed parent by a restart or failed send)."""
-        store = self._persistence_for_session_id(session_id) if session_id else None
+        store = (
+            self._persistence_for_key(session_key)
+            if session_key else self._persistence_for_session_id(session_id)
+        ) if session_id else None
         if store is None:
             return session_id
         try:
@@ -142,16 +148,38 @@ class SessionTranscriptMixin:
         must fail closed."""
         if not session_key or not expected_session_id or not target_session_id:
             return None
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None:
                 return None
             if entry.session_id == target_session_id:
                 return entry
             if not self._heal_compression_tip_locked(entry, expected_session_id, target_session_id):
                 return None  # route moved (session_id != expected) or nothing to heal
-            self._save()  # bookkeeping, not user activity: leave ``updated_at`` alone
-            return entry
+            save = self._routing_save_locked(session_key)  # bookkeeping: ``updated_at`` stays
+        self._persist_routing_data(*save)
+        return entry
+
+    def _move_transcript_state(self, old: str, new: Optional[str]) -> None:
+        """Profile *old* is now called *new* (None: deleted): its unsaved rows and their bookkeeping follow.
+        Drain lock held, so no append is between looking up its owner and using it."""
+        def follow(state: dict[str, Any]) -> None:
+            for queue_id in list(state):
+                profile, session_id = self._split_queue_id(queue_id)
+                if profile == old:
+                    value = state.pop(queue_id)
+                    if new is not None:
+                        state[self._profile_queue_id(session_id, new)] = value
+
+        with self._transcript_retry_lock:
+            follow(self._dirty_transcripts)
+            follow(self._transcript_append_failures)
+            follow(self._transcript_reroutes)
+            spooled = dict.fromkeys(self._lazy("_spooled_drop_sessions", set))
+            follow(spooled)
+            self._spooled_drop_sessions = set(spooled)
+        self._profile_home_cache.pop(old, None)
 
     def _get_transcript_drain_lock(self):
         """Return the lock that serializes pending-queue drain boundaries."""
@@ -165,29 +193,43 @@ class SessionTranscriptMixin:
         if skip_db:
             return
         with self._get_transcript_drain_lock():
-            self._append_to_transcript_serialized(self._follow_reroutes(session_id), message)
+            owner_key = self._owner_key_for_session_id(session_id)
+            self._append_to_transcript_serialized(self._follow_reroutes(session_id, owner_key), message, owner_key)
 
-    def _follow_reroutes(self, session_id: str) -> str:
-        """Follow the compression reroute chain (cycle-guarded)."""
+    def _follow_reroutes(self, session_id: str, owner_key: Optional[str] = None) -> str:
+        """Follow the owning profile's compression reroute chain (cycle-guarded)."""
         reroutes = self._lazy("_transcript_reroutes", dict)
+        owner_key = owner_key or self._owner_key_for_session_id(session_id)
         seen = set()
-        while session_id in reroutes and session_id not in seen:
-            seen.add(session_id)
-            session_id = reroutes[session_id]
+        while (queue_id := self._transcript_queue_id(session_id, owner_key)) in reroutes and queue_id not in seen:
+            seen.add(queue_id)
+            session_id = reroutes[queue_id]
         return session_id
 
-    def _enqueue_transcript_message(self, session_id: str, message: dict[str, Any]) -> list:
+    def _spool_for_owner(self, session_id: str, message: dict[str, Any], owner_key: Optional[str]):
+        """``_spool_dropped`` into the owning profile's home; None (not spooled) when it has none."""
+        try:
+            with self._owner_home_scope(owner_key):
+                return _spool_dropped(session_id, message)
+        except Exception:
+            logger.debug("No spool home for the transcript of %s", session_id, exc_info=True)
+            return None
+
+    def _enqueue_transcript_message(
+        self, session_id: str, message: dict[str, Any], owner_key: Optional[str]) -> list:
         """Queue *message* (retry lock held); evicts + spools the oldest past the cap."""
-        pending = self._dirty_transcripts.setdefault(session_id, [])
+        queue_id = self._transcript_queue_id(session_id, owner_key)
+        pending = self._dirty_transcripts.setdefault(queue_id, [])
         pending.append(dict(message))
         # Cap pending messages per session to avoid unbounded memory growth when the DB is persistently
         # broken. Spool the evicted oldest message to the on-disk pending spool (same machinery
         # flush_pending_to_file uses at shutdown) so a runtime cap rotation does not silently discard it
-        # (#78182); it is replayed on the next successful transcript flush.
-        if len(pending) > self._MAX_PENDING_PER_SESSION:
-            spool_path = _spool_dropped(session_id, pending.pop(0))
+        # (#78182); it is replayed on the next successful transcript flush. A profile with no home has
+        # no spool to rotate into, so its rows all stay in memory until the home resolves.
+        if len(pending) > self._MAX_PENDING_PER_SESSION and not self._home_unresolved(owner_key):
+            spool_path = self._spool_for_owner(session_id, pending.pop(0), owner_key)
             if spool_path is not None:
-                self._lazy("_spooled_drop_sessions", set).add(session_id)
+                self._lazy("_spooled_drop_sessions", set).add(queue_id)
                 logger.warning(
                     "Session DB transcript pending queue full for %s (cap=%d); spooled oldest "
                     "message to %s for replay after DB recovery", session_id,
@@ -200,7 +242,7 @@ class SessionTranscriptMixin:
         return pending
 
     def _divert_transcript_after_db_replaced(
-        self, session_id: str, queue_session_id: str, exc: Exception
+        self, session_id: str, queue_id: str, owner_key: Optional[str], exc: Exception
     ) -> None:
         """Stop SQLite writes on a replaced/quarantined handle and divert the backlog to the on-disk
         spool + JSONL fallback: retrying cannot succeed and the FTS rebuild must never run here."""
@@ -209,29 +251,28 @@ class SessionTranscriptMixin:
             "and diverting pending transcripts to the on-disk fallback: %s", session_id,
             type(exc).__name__, exc)
         with self._transcript_retry_lock:
-            remaining = list(self._dirty_transcripts.get(queue_session_id, []))
-            self._dirty_transcripts.pop(queue_session_id, None)
-            self._transcript_append_failures.pop(session_id, None)
+            remaining = list(self._dirty_transcripts.get(queue_id, []))
+            self._dirty_transcripts.pop(queue_id, None)
+            self._transcript_append_failures.pop(queue_id, None)
         for dropped in remaining:
-            if _spool_dropped(session_id, dropped) is None:
-                logger.warning(
-                    "pending fallback failed for replaced state.db transcript on %s", session_id,
-                    exc_info=True)
+            if self._spool_for_owner(session_id, dropped, owner_key) is None:
+                logger.warning("pending fallback failed for replaced state.db transcript on %s", session_id)
         try:
             from hermes_constants import get_hermes_home
             from session_rescue import divert_session_transcript_jsonl
-            divert_session_transcript_jsonl(session_id, remaining, sessions_dir=get_hermes_home() / "sessions")
+            with self._owner_home_scope(owner_key):
+                divert_session_transcript_jsonl(session_id, remaining, sessions_dir=get_hermes_home() / "sessions")
         except Exception:
             logger.warning(
                 "JSONL divert failed for replaced state.db transcript on %s", session_id,
                 exc_info=True)
 
-    def _live_compression_child(self, session_id: str) -> str:
+    def _live_compression_child(self, session_id: str, owner_key: Optional[str]) -> str:
         """Transitive compression tip of *session_id* if it is a different, still-live row, else ""
         (a depth-1 lookup misses multi-hop lineages). Uses the PARENT's proven owner handle: the
         child's id is unpublished until its write succeeds, so a by-id lookup would hit the ambient
         store."""
-        owner = self._persistence_for_session_id(session_id)
+        owner = self._persistence_for_key(owner_key)
         tip = owner.lineage.tip(session_id) if owner is not None else None
         if tip and tip != session_id:
             tip_row = owner.sessions.get(tip)
@@ -240,7 +281,7 @@ class SessionTranscriptMixin:
         return ""
 
     def _migrate_transcript_queue_to_child(
-        self, session_id: str, queue_session_id: str, child_id: str, pending: list, msg
+        self, queue_id: str, child_id: str, child_queue_id: str, pending: list, msg
     ) -> list:
         """Move the retry queue + failure counter from parent to child and record the reroute (retry
         lock held); returns the child's pending list. Older parent backlog must precede messages
@@ -248,30 +289,37 @@ class SessionTranscriptMixin:
         (caller), so new child writes cannot bypass older parent backlog."""
         if pending and pending[0] is msg:
             pending.pop(0)
-        existing_child_pending = self._dirty_transcripts.get(child_id, [])
+        existing_child_pending = self._dirty_transcripts.get(child_queue_id, [])
         if pending:
             pending.extend(existing_child_pending)
-            self._dirty_transcripts[child_id] = pending
+            self._dirty_transcripts[child_queue_id] = pending
         elif existing_child_pending:
             pending = existing_child_pending
-        self._dirty_transcripts.pop(queue_session_id, None)
-        previous_failures = self._transcript_append_failures.pop(queue_session_id, 0)
+        self._dirty_transcripts.pop(queue_id, None)
+        previous_failures = self._transcript_append_failures.pop(queue_id, 0)
         if previous_failures:
-            self._transcript_append_failures[child_id] = max(
-                previous_failures, self._transcript_append_failures.get(child_id, 0))
-        self._transcript_reroutes[session_id] = child_id
+            self._transcript_append_failures[child_queue_id] = max(
+                previous_failures, self._transcript_append_failures.get(child_queue_id, 0))
+        self._transcript_reroutes[queue_id] = child_id
         return pending
 
-    def _publish_transcript_reroute(self, session_id: str, child_id: str) -> None:
-        """Repoint every route at the compression child and save (index authoritative again)."""
+    def _publish_transcript_reroute(
+        self, session_id: str, child_id: str, owner_key: Optional[str] = None) -> None:
+        """Repoint the owning profile's routes at the compression child and save (index authoritative
+        again). Another profile's route on the same id keeps its own, uncompressed session."""
+        self._ensure_loaded()
+        queue_id = self._transcript_queue_id(session_id, owner_key)
         with self._lock:
-            for entry in self._entries.values():
-                if entry.session_id == session_id:
-                    entry.session_id = child_id
-            self._save()
-        (getattr(self, "_session_owner_hints", None) or {}).pop(child_id, None)
+            repointed = [key for key, entry in self._entries.items() if entry.session_id == session_id
+                         and self._transcript_queue_id(session_id, key) == queue_id]
+            for key in repointed:
+                self._entries[key].session_id = child_id
+            save = self._routing_save_locked(*repointed)
+        self._persist_routing_data(*save)
+        self._session_owner_hints.pop(child_id, None)
 
-    def _append_to_transcript_serialized(self, session_id: str, message: dict[str, Any]) -> None:
+    def _append_to_transcript_serialized(
+        self, session_id: str, message: dict[str, Any], owner_key: Optional[str]) -> None:
         """Append a message to a session's transcript (SQLite), draining the per-session retry
         queue.
 
@@ -279,56 +327,55 @@ class SessionTranscriptMixin:
         SQLite via its own _flush_messages_to_session_db(), preventing the duplicate-write bug (#860).
         """
         with self._transcript_retry_lock:
-            pending = self._enqueue_transcript_message(session_id, message)
+            pending = self._enqueue_transcript_message(session_id, message, owner_key)
             msg = pending[0]
-        queue_session_id = session_id
+        queue_id = self._transcript_queue_id(session_id, owner_key)
 
         def _ack_head() -> bool:
             """Pop the acknowledged head (retry lock held). True if queue drained."""
             if pending and pending[0] is msg:
                 pending.pop(0)
             if not pending:
-                self._dirty_transcripts.pop(queue_session_id, None)
-                self._transcript_append_failures.pop(session_id, None)
+                self._dirty_transcripts.pop(queue_id, None)
+                self._transcript_append_failures.pop(queue_id, None)
                 return True
             return False
 
         # DB write outside the retry lock so other sessions can append.
         while True:
-            spool_exc = None
             try:
                 # Spooled backlog (cap eviction, a stalled session, a boot hold-back) is older than
                 # ``msg``: replay it first. While any of it stays on disk ``msg`` stays queued, since
                 # writing it now would give it a lower row id than that backlog for good. The replay's
                 # own error is raised so the repair/divert handling below still classifies it.
-                spool_exc = self._drain_spooled_drops(session_id)
+                spool_exc = self._drain_spooled_drops(session_id, owner_key)
                 if spool_exc is not None:
                     raise spool_exc
-                self._append_transcript_message(session_id, msg)
+                self._append_transcript_message(session_id, msg, owner_key)
             except Exception as exc:
                 from persistence.core.errors import CompressionClosed, StoreQuarantined, StoreReplaced
                 if isinstance(exc, (StoreReplaced, StoreQuarantined)):
-                    self._divert_transcript_after_db_replaced(session_id, queue_session_id, exc)
+                    self._divert_transcript_after_db_replaced(session_id, queue_id, owner_key, exc)
                     return
                 if isinstance(exc, CompressionClosed):
                     # Adopt only a different, still-live compression tip, else fail closed.
-                    _owner_key = self._owner_key_for_session_id(session_id)
-                    child_id = self._live_compression_child(session_id)
+                    child_id = self._live_compression_child(session_id, owner_key)
                     if child_id:
                         # Record the child's owner BEFORE writing to it (the reroute is published
                         # only after the write succeeds — load-bearing for backlog order).
-                        if _owner_key:
-                            self._lazy("_session_owner_hints", dict)[child_id] = _owner_key
+                        if owner_key:
+                            self._session_owner_hints[child_id] = owner_key
                         try:
-                            self._append_transcript_message(child_id, msg)
+                            self._append_transcript_message(child_id, msg, owner_key)
                         except Exception as reroute_exc:
                             exc = reroute_exc
                         else:
+                            child_queue_id = self._transcript_queue_id(child_id, owner_key)
                             with self._transcript_retry_lock:
                                 pending = self._migrate_transcript_queue_to_child(
-                                    session_id, queue_session_id, child_id, pending, msg)
-                                queue_session_id = child_id
-                            self._publish_transcript_reroute(session_id, child_id)
+                                    queue_id, child_id, child_queue_id, pending, msg)
+                                queue_id = child_queue_id
+                            self._publish_transcript_reroute(session_id, child_id, owner_key)
                             if not pending:
                                 return
                             msg = pending[0]
@@ -343,22 +390,13 @@ class SessionTranscriptMixin:
                             "Session DB transcript append rejected for compression-ended %s with "
                             "no unique live child; not retrying", session_id)
                         return
-                if self._is_fts_corruption_error(exc) and self._rebuild_fts_once():
-                    if spool_exc is not None:
-                        continue  # repaired: drain the older spool again before ``msg``
-                    try:
-                        self._append_transcript_message(session_id, msg)
-                    except Exception as retry_exc:
-                        exc = retry_exc
-                    else:
-                        with self._transcript_retry_lock:
-                            _ack_head()
-                        continue
+                if self._is_fts_corruption_error(exc) and self._rebuild_fts_once(owner_key):
+                    continue  # repaired: drain the older spool again, then ``msg``; the cooldown bounds this
                 with self._transcript_retry_lock:
-                    failures = self._transcript_append_failures.get(session_id, 0) + 1
-                    self._transcript_append_failures[session_id] = failures
+                    failures = self._transcript_append_failures.get(queue_id, 0) + 1
+                    self._transcript_append_failures[queue_id] = failures
                 if failures >= self._TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD:
-                    spooled = self._spool_stalled_backlog(session_id, queue_session_id)
+                    spooled = self._spool_stalled_backlog(session_id, queue_id, owner_key)
                     logger.error(
                         "Session DB transcript append failed for %s (failure_count=%d, "
                         "pending=%d, spooled_to_disk=%d); session is stalled and needs operator "
@@ -377,39 +415,40 @@ class SessionTranscriptMixin:
                     return
                 continue
 
-    def _spool_stalled_backlog(self, session_id: str, queue_session_id: str) -> int:
+    def _spool_stalled_backlog(self, session_id: str, queue_id: str, owner_key: Optional[str]) -> int:
         """Move a stalled session's in-memory backlog (oldest first) to the on-disk pending spool so
         a crash/restart during the outage no longer loses it (#114266): ``recover_pending_to_db``
         replays it at boot, ``_drain_spooled_drops`` before the next live write. Stops at the first
         spool failure so order holds; whatever stays in memory remains under the cap."""
         with self._transcript_retry_lock:
-            pending = self._dirty_transcripts.get(queue_session_id, [])
+            pending = self._dirty_transcripts.get(queue_id, [])
             backlog = list(pending)
         spooled = 0
         for message in backlog:
-            if _spool_dropped(session_id, message) is None:
+            if self._spool_for_owner(session_id, message, owner_key) is None:
                 break
             spooled += 1
         if spooled:
             with self._transcript_retry_lock:
-                self._lazy("_spooled_drop_sessions", set).add(session_id)
+                self._lazy("_spooled_drop_sessions", set).add(queue_id)
                 del pending[:spooled]
                 if not pending:
-                    self._dirty_transcripts.pop(queue_session_id, None)
+                    self._dirty_transcripts.pop(queue_id, None)
         return spooled
 
-    def _drain_spooled_drops(self, session_id: str) -> Exception | None:
+    def _drain_spooled_drops(self, session_id: str, owner_key: Optional[str]) -> Exception | None:
         """Replay cap-dropped spooled transcript messages after DB recovery; return the replay
         failure while some of them are still on disk, else None. Best-effort: replay failures keep
         the spool files for the next successful flush; nothing here may raise."""
         spooled_sessions = getattr(self, "_spooled_drop_sessions", None)
-        if not spooled_sessions or session_id not in spooled_sessions:
+        queue_id = self._transcript_queue_id(session_id, owner_key)
+        if not spooled_sessions or queue_id not in spooled_sessions:
             return None
         failures: list[Exception] = []
 
         def replay(message: dict[str, Any]) -> None:
             try:
-                self._append_transcript_message(session_id, message)
+                self._append_transcript_message(session_id, message, owner_key)
             except Exception as exc:
                 failures.append(exc)
                 raise
@@ -419,12 +458,13 @@ class SessionTranscriptMixin:
             # Inside an outage the append that follows logs/escalates the same failure; the
             # replay attempt is only the order-preserving probe, so its failure stays at DEBUG.
             with self._transcript_retry_lock:
-                known_failing = bool(self._transcript_append_failures.get(session_id))
-            _replayed, remaining = drain_transcript_spool(
-                session_id, replay, db_known_failing=known_failing)
+                known_failing = bool(self._transcript_append_failures.get(queue_id))
+            with self._owner_home_scope(owner_key):
+                _replayed, remaining = drain_transcript_spool(
+                    session_id, replay, db_known_failing=known_failing)
             if not remaining:
                 with self._transcript_retry_lock:
-                    spooled_sessions.discard(session_id)
+                    spooled_sessions.discard(queue_id)
                 return None
             return failures[-1] if failures else RuntimeError(
                 f"older spooled transcript rows for {session_id} still pending")
@@ -432,17 +472,20 @@ class SessionTranscriptMixin:
             logger.warning("Failed to drain transcript spool for %s: %s", session_id, exc)
             return None
 
-    def mark_spooled_drop_sessions(self, session_ids) -> None:
+    def mark_spooled_drop_sessions(self, session_ids, profile: Optional[str] = None) -> None:
         """Have each session's next transcript write drain the on-disk spool first. Boot recovery marks
-        the sessions it held back, so their next live row cannot land ahead of those files."""
+        the sessions it held back, so their next live row cannot land ahead of those files. *profile*
+        is the one whose home holds the files (None: the launch home's default sessions)."""
         if not session_ids:
             return
         with self._transcript_retry_lock:
-            self._lazy("_spooled_drop_sessions", set).update(session_ids)
+            self._lazy("_spooled_drop_sessions", set).update(
+                self._profile_queue_id(session_id, profile) for session_id in session_ids)
 
-    def _append_transcript_message(self, session_id: str, message: dict[str, Any]) -> None:
-        """Write one transcript row. Caller handles retry queuing."""
-        store = self._persistence_for_session_id(session_id)
+    def _append_transcript_message(
+        self, session_id: str, message: dict[str, Any], owner_key: Optional[str] = None) -> None:
+        """Write one transcript row to *owner_key*'s store. Caller handles retry queuing."""
+        store = self._persistence_for_key(owner_key) if owner_key else self._persistence_for_session_id(session_id)
         if store is None:
             # Named profile with no resolvable home yet: defer (caller queues) instead of writing
             # into the ambient store.
@@ -469,7 +512,7 @@ class SessionTranscriptMixin:
         from persistence.core.errors import SearchIndexCorrupt
         return isinstance(exc, SearchIndexCorrupt)
 
-    def _rebuild_fts_once(self) -> bool:
+    def _rebuild_fts_once(self, owner_key: Optional[str] = None) -> bool:
         """Attempt FTS5 ``rebuild``, at most once per ``_FTS_REBUILD_COOLDOWN_SECONDS`` window;
         True if any index was rebuilt.
 
@@ -483,7 +526,8 @@ class SessionTranscriptMixin:
         last_attempt = self._fts_rebuild_last_attempt_at
         if last_attempt is not None and (now - last_attempt) < self._FTS_REBUILD_COOLDOWN_SECONDS:
             return False
-        store = self._scoped_persistence()
+        # The store whose append failed, not the one of whichever profile's scope is bound.
+        store = self._persistence_for_key(owner_key) if owner_key else self._scoped_persistence()
         if store is None or not store.capabilities.full_text_search:
             return False
         self._fts_rebuild_last_attempt_at = now
@@ -493,15 +537,18 @@ class SessionTranscriptMixin:
         except Exception as exc:
             logger.warning("Session DB FTS rebuild failed: %s", exc)
             return False
+        finally:  # from its end: the writer retries at once, and a long rebuild must not use the cooldown up
+            self._fts_rebuild_last_attempt_at = time.monotonic()
         if rebuilt:
             logger.warning("Rebuilt %d Session DB FTS index(es) after append corruption", rebuilt)
         return rebuilt > 0
 
-    def _clear_dirty_transcript(self, session_id: str) -> None:
-        """Drop queued pending messages so a rewrite/rewind doesn't re-insert them."""
+    def _clear_dirty_transcript(self, session_id: str, owner_key: Optional[str] = None) -> None:
+        """Drop the owning profile's queued pending messages so a rewrite/rewind doesn't re-insert them."""
+        queue_id = self._transcript_queue_id(session_id, owner_key or self._owner_key_for_session_id(session_id))
         with self._transcript_retry_lock:
-            self._dirty_transcripts.pop(session_id, None)
-            self._transcript_append_failures.pop(session_id, None)
+            self._dirty_transcripts.pop(queue_id, None)
+            self._transcript_append_failures.pop(queue_id, None)
 
     def has_platform_message_id(self, session_id: str, platform_message_id: str) -> bool:
         """Whether a message with this platform_message_id is persisted (False without a DB).
@@ -516,6 +563,28 @@ class SessionTranscriptMixin:
             return store.messages.has_platform_message_id(session_id, platform_message_id)
         except Exception:
             logger.debug("has_platform_message_id lookup failed", exc_info=True)
+            return False
+
+    def tool_attempt_counts(self, session_id: str, message_uid: str) -> dict[str, int]:
+        tip = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(tip) if tip else None
+        if not tip or store is None:
+            # No store to ask is "could not read", never "nothing recorded".
+            raise TranscriptReadError(session_id)
+        return store.messages.tool_attempt_counts(tip, message_uid)
+
+    def set_reply_display(self, session_id: str, row_id: int, metadata: dict[str, Any]) -> bool:
+        """Keep what a reply is shown with (runtime footer, added media lines) on its stored row: display
+        metadata, never replayed to the model. False when that row is not a live row of the session or
+        the store refused."""
+        store = self._persistence_for_session_id(session_id)
+        if not store:
+            return False
+        try:
+            return store.messages.merge_message_display_metadata(
+                session_id, row_id, display_kind=None, display_metadata=metadata)
+        except Exception:
+            logger.debug("Could not store %s of row %s", ", ".join(metadata), row_id, exc_info=True)
             return False
 
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
@@ -539,7 +608,8 @@ class SessionTranscriptMixin:
         reject_active_turn_lease: bool = False) -> bool:
         """Replace a session's transcript (/retry, /compress). DESTRUCTIVE by default:
         ``active_only=False`` DELETEs every row incl. soft-archived compaction history (pass
-        ``active_only=True`` for sessions that may carry archived rows). True when the write lands
+        ``active_only=True`` for sessions that may carry archived rows: the live rows it drops are marked
+        removed, so an archived or parent copy of a retried message is not shown again). True when the write lands
         or there is no DB, False on failure — callers committing a destructive change on top
         (/compress repointing) must check it. ``reject_active_turn_lease`` is for user-initiated
         rewrites that do not own the cross-process turn lease."""
@@ -560,15 +630,17 @@ class SessionTranscriptMixin:
                 # into the destructive replace on any DB error and can race a concurrent archive_and_compact
                 # — the same probe failure mode #80216's /retry fix (gateway/slash_commands.py) deliberately
                 # avoids.
+                from session_rules.recovery import without_projected_orphans
+                durable = without_projected_orphans(messages)
                 replaced = store.messages.replace_transcript(
-                    session_id, [NewMessage.from_live(message) for message in messages],
-                    ReplaceMode.PRESERVE_EXISTING_ARCHIVE if active_only else ReplaceMode.DESTRUCTIVE,
+                    session_id, [NewMessage.from_live(message) for message in durable],
+                    ReplaceMode.ARCHIVE_DROPPED if active_only else ReplaceMode.DESTRUCTIVE,
                     reject_active_turn_lease=reject_active_turn_lease)
             except Exception as e:
                 logger.debug("Failed to rewrite transcript in DB: %s", e)
                 return False
             # Each written row's identity goes back onto its message dict, as a stored insert stamps it.
-            for message, row in zip(messages, replaced.rows):
+            for message, row in zip(durable, replaced.rows):
                 message["message_uid"] = row.message_uid
                 if row.tool_call_uids:
                     message["_tool_call_uids"] = dict(row.tool_call_uids)
@@ -651,10 +723,13 @@ class SessionTranscriptMixin:
         row_id = store.messages.gateway_input_owner_row(current, owner)
         return None if row_id is None else (current, row_id)
 
-    def load_transcript(self, session_id: str) -> list[dict[str, Any]]:
+    def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —
-        otherwise the transcript "vanishes" while every message sits under the child."""
+        otherwise the transcript "vanishes" while every message sits under the child.
+
+        ``repair_alternation`` (default) heals a durable user;user wedge once for live replay. The restart
+        resume note passes False: that repair prunes the unanswered tool calls the note has to name."""
         if not self._persistence_for_session_id(session_id):
             return []
         session_id = self._follow_reroutes(session_id)
@@ -664,10 +739,9 @@ class SessionTranscriptMixin:
             session_id = store.lineage.tip(session_id) or session_id
         try:
             from persistence.conversation.messages import ConversationRequest
-            # repair_alternation: this feeds LIVE REPLAY; heal a durable user;user wedge once here.
             store = self._persistence_for_session_id(session_id)
             return [m.as_openai_message() for m in store.messages.read_conversation(
-                session_id, ConversationRequest(repair_alternation=True))]
+                session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as e:
             # Empty history is valid data; a failed canonical read is not — live-replay callers
             # must fail closed, not start from [].
@@ -729,6 +803,9 @@ class SessionTranscriptMixin:
                 logger.debug("rewind_session: rewind failed: %s", e)
                 return None
             self._clear_dirty_transcript(session_id)
+            # The removed turn may hold the result an "unchanged" stub points at.
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(session_id, session_id=session_id)
             from agent.checkpoints.undo_hint import undo_span_start
             return {"rewound_count": outcome.rewound_count, "turns_undone": outcome.turns_undone,
                     "target_text": outcome.live_text,

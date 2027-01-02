@@ -9,7 +9,7 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/compon
 import type { MessagingCatalogPlatform, MessagingPlatformInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { ShieldCheck, Star } from '@/lib/icons'
-import { platformStatusTone } from '@/lib/platform-status'
+import { platformInUse, platformStatusTone } from '@/lib/platform-status'
 import { normalize, prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
 
@@ -62,7 +62,7 @@ export function clampMessagingFilter(
 
 /** Team Gateway owns the platform's connection, so it is set up from the relay, not a direct bot. */
 const platformIsSetUp = (platform: MessagingPlatformInfo) =>
-  platform.configured || Boolean(platform.relay_exclusive)
+  platformInUse(platform) || Boolean(platform.relay_exclusive)
 
 const CHIP_TONES: Record<StatusTone, 'danger' | 'good' | 'neutral' | 'warn'> = {
   bad: 'danger',
@@ -82,7 +82,7 @@ export function platformChip(
     return { label: m.relayLink.title, tone: 'good' }
   }
 
-  if (!platform.configured) {
+  if (!platformInUse(platform)) {
     return { label: m.needsSetup, tone: 'warn' }
   }
 
@@ -265,6 +265,7 @@ function MessagingRow({
 }) {
   const { t } = useI18n()
   const m = t.messaging
+  const setup = platformIsSetUp(platform)
 
   return (
     <div className="conn-app-row msg-app-row">
@@ -279,13 +280,14 @@ function MessagingRow({
         <span className="conn-app-text">
           <span className="msg-app-name-row">
             <span className="conn-app-name">{platform.name}</span>
-            <MessagingChips pending={pending} platform={platform} />
+            {/* A "Not set up" row is its own state: its Set up button is the only cue it needs. */}
+            {setup ? <MessagingChips pending={pending} platform={platform} /> : null}
           </span>
           <span className="conn-app-desc msg-app-desc">{platform.description}</span>
         </span>
       </button>
       <button className="conn-cta-btn is-manage msg-row-action" onClick={onOpen} type="button">
-        {platformIsSetUp(platform) ? m.manage : m.setUp}
+        {setup ? m.manage : m.setUp}
       </button>
     </div>
   )

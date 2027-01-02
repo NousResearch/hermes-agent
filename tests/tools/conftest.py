@@ -8,6 +8,9 @@ depend on the registry being populated should use it explicitly or via
 ``@pytest.mark.usefixtures("web_registry_populated")``.
 """
 
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
@@ -32,6 +35,14 @@ def _no_host_browser_use_cli():
         bu_cli._find_cli_unpatched = bu_cli._find_cli
     with patch.object(bu_cli, "_find_cli", lambda: None):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_refused_bearers_across_tests():
+    """A fake gateway's 401 refuses its fixture bearer for the process; the next test starts clean."""
+    yield
+    if (gateway := sys.modules.get("tools.managed_tool_gateway")) is not None:
+        gateway._REFUSED_BEARERS.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -172,3 +183,48 @@ def web_registry_populated():
     yield
     from agent.web_search_registry import _reset_for_tests
     _reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_file_tool_state():
+    """Give each test in tests/tools/ a clean FileLedger, ops cache, and read tracker."""
+    from agent import redact
+    from tools.builtin.files import state as file_state, tool as file_tools, tracking as file_tools_read_tracking
+
+    ledger = file_state.FileLedger()
+    file_tools.clear_file_ops_cache()
+    file_tools_read_tracking.reset_file_dedup()
+    redact._ENV_POLICY_BY_HOME.clear()
+    redact._CONFIG_POLICY_BY_HOME.clear()
+    with file_state.use_ledger(ledger):
+        yield ledger
+    file_tools.clear_file_ops_cache()
+    file_tools_read_tracking.reset_file_dedup()
+    redact._ENV_POLICY_BY_HOME.clear()
+    redact._CONFIG_POLICY_BY_HOME.clear()
+    assert not ledger._path_locks, f"leaked path locks after test: {list(ledger._path_locks)}"
+
+
+@pytest.fixture
+def schema_server():
+    """Loopback server that records every request and serves a string schema."""
+    requests = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            body = b'{"type": "string"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", requests
+    server.shutdown()
+    server.server_close()

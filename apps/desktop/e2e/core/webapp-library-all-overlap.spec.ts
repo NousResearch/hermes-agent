@@ -14,6 +14,9 @@ const GUIDANCE = {
   usageStatsOffer: 'cleared'
 } as const
 
+/** 6rem. What it keeps beside Pinned and Group chats: webapp-portal-sidebar-agents-floor.spec.ts. */
+const AGENTS_FLOOR_PX = 96
+
 interface LibrarySectionRect {
   label: string
   top: number
@@ -157,8 +160,8 @@ async function setColorMode(page: Page, mode: 'dark' | 'light') {
   await page.evaluate(() => {
     window.location.hash = '#/settings?tab=config:appearance'
   })
-  await expect(page.locator('.discovery-theme-controls')).toBeVisible({ timeout: 15_000 })
-  await page.locator(`label.discovery-theme-mode:has(input[value="${mode}"])`).click()
+  await expect(page.getByRole('group', { name: 'Color mode', exact: true })).toBeVisible({ timeout: 15_000 })
+  await page.locator(`label.appearance-thumb:has(input[value="${mode}"])`).click()
 
   if (mode === 'dark') {
     await expect(page.locator('html')).toHaveClass(/\bdark\b/)
@@ -352,7 +355,6 @@ async function assertSidebarSectionsPreserved(page: Page, shotDir: string) {
   const agentSection = page.locator('.portal-sidebar [data-slot="agent-section"]')
   await expect(agentSection).toHaveCSS('gap', 'normal')
   await expect(agentSection).toHaveCSS('flex-shrink', '1')
-  await expect(agentSection).toHaveCSS('min-height', '96px')
   await settleLayout(page, '.portal-sidebar .portal-section')
 
   const openReport = await measureSidebarSections(page)
@@ -367,15 +369,26 @@ async function assertSidebarSectionsPreserved(page: Page, shotDir: string) {
     openReport.containerBottom + 1
   )
 
-  // Collapse Agents to confirm `.portal-sidebar .portal-section`'s base `min-height: 0` rule still binds.
-  const toggle = page.locator('.portal-sidebar [data-slot="agent-section"] .portal-section-title').first()
-  await toggle.click()
-  await expect(agentSection).toHaveAttribute('data-open', 'false')
-  await expect(agentSection).toHaveCSS('min-height', '0px')
+  // Squeezed into a column with no room at all, the section still keeps its floor: a caption and a few rows.
+  const squeezed = await agentSection.evaluate(section => {
+    const column = section.closest<HTMLElement>('.portal-sidebar-sections')!
+    const before = column.style.cssText
+    column.style.cssText += ';flex:none;height:40px;min-height:0'
+    const heights = { column: column.clientHeight, section: section.getBoundingClientRect().height }
+    column.style.cssText = before
 
-  await toggle.click()
-  await expect(agentSection).toHaveAttribute('data-open', 'true')
-  await expect(agentSection).toHaveCSS('min-height', '96px')
+    return heights
+  })
+  expect(squeezed.column, 'the column is squeezed below the floor').toBeLessThan(AGENTS_FLOOR_PX)
+  expect(squeezed.section, 'sidebar agent-section keeps its floor').toBeGreaterThanOrEqual(AGENTS_FLOOR_PX)
+  // Agents header is a plain caption (no collapse toggle, e032882f8a7), so its section stays open. A toggle
+  // would be the title itself (`button.portal-section-title`), and the child combinators skip the
+  // collapsible Bot Mode section headers nested in the section's body.
+  const agentsTitle = page.locator(
+    '.portal-sidebar [data-slot="agent-section"] > .portal-section-header > .portal-section-title'
+  )
+  await expect(agentsTitle).toHaveCount(1)
+  await expect(agentsTitle).not.toHaveRole('button')
 }
 
 async function measureSiblingPageSections(page: Page): Promise<SiblingPageReport> {

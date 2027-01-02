@@ -1,0 +1,113 @@
+/* The unsent chat's project tab. It and the card are ONE outline, as the status tray and the card are
+   (portal-composer.css): the card's own fill and hairline, laid over the card's top edge so no line runs
+   between them. */
+.portal-project-tab {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  /* Past the card's corner (the composer root's 5px grab margin, then the card's radius). */
+  padding-inline: calc(5px + var(--portal-radius-composer));
+  margin-block-end: -1px;
+}
+
+/* The grab band above the card would hold the two apart, so it stands down as it does for the tray. */
+:root[data-shell='portal']
+  [data-slot='composer-dock'][data-redesigned-composer]
+  > .portal-project-tab
+  ~ [data-slot='composer-root'][data-portal-composer] {
+  padding-block-start: 0;
+}
+
+.portal-project-tab-trigger {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  height: 2rem;
+  align-items: center;
+  gap: 0.375rem;
+  padding-inline: 0.625rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-block-end: 0;
+  border-radius: var(--portal-radius-composer-control) var(--portal-radius-composer-control) 0 0;
+  background: var(--portal-composer-fill);
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+}
+
+/* The card's hairline in each of its states. */
+.dark .portal-project-tab-trigger {
+  border-color: var(--portal-stroke-hairline);
+}
+
+[data-surface-focused] > .portal-project-tab > .portal-project-tab-trigger {
+  border-color: var(--portal-stroke-field);
+}
+
+.portal-project-tab-trigger:is(:hover, [aria-expanded='true']):not(:disabled) {
+  color: var(--portal-text-primary);
+}
+
+.portal-project-tab-trigger:focus-visible {
+  outline: 2px solid var(--portal-stroke-field);
+  outline-offset: -2px;
+}
+
+/* What it holds fades, not its fill: the card's top line would show through. */
+.portal-project-tab-trigger:disabled > * {
+  opacity: 0.6;
+}
+
+.portal-project-tab-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--portal-weight-medium);
+}
+
+/* The path gives way first: the project's name is what identifies it. The shrink factor is this large so the
+   name does not lose even the fraction of a pixel that would draw its ellipsis while a path is still showing. */
+.portal-project-tab-path {
+  flex: 0 1000000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--portal-text-tertiary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.6875rem;
+}
+
+.portal-project-tab-chevron {
+  flex-shrink: 0;
+  opacity: 0.7;
+  transition: transform var(--portal-motion-fast) var(--portal-ease);
+}
+
+.portal-project-tab-trigger[aria-expanded='true'] > .portal-project-tab-chevron {
+  transform: rotate(180deg);
+}
+
+/* A row's folder, and the "no match" line. */
+.portal-project-tab-note {
+  color: var(--portal-text-tertiary);
+  font-size: 0.6875rem;
+}
+
+.portal-project-tab-empty {
+  padding: 0.375rem 0.5rem;
+}
+
+/* The two ways to add a project stay in sight under a long list, and a row reached by keyboard scrolls clear of
+   them. */
+.portal-project-tab-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--popover-surface);
+}
+
+.portal-project-tab-list {
+  scroll-padding-block-end: 5rem;
+}

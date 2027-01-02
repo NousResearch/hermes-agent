@@ -1,11 +1,11 @@
+import { LIVENESS_PROBE_TIMEOUT_MS, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HermesGateway } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { LIVENESS_PROBE_TIMEOUT_MS, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
 import { $desktopBoot } from '@/store/boot'
-import { closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
+import { activeGateway, closeSecondaryGateways, ensureGatewayForAgent, ensureGatewayForProfile } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
@@ -18,6 +18,9 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
+
+// These sockets die while the gateway itself is fine: it answers a fresh connection.
+vi.mock(import('@/api/fresh-gateway-answer'), () => ({ freshGatewayAnswer: async () => true }))
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -94,7 +97,8 @@ function fakeDesktop() {
       }
     }),
     onPowerResume: vi.fn(() => () => undefined),
-    revalidateConnection: vi.fn(async () => ({ ok: true, rebuilt: false })),
+    revalidateConnection: vi.fn(async (_options?: { force?: boolean }) => ({ ok: true, rebuilt: false })),
+    gatewayConnected: vi.fn(),
     onWindowStateChanged: vi.fn(() => () => undefined),
     profile: { get: vi.fn(async () => ({ profile: 'default' })) }
   }
@@ -262,43 +266,27 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
-  it('closes and rebuilds an active-turn socket only after the spaced second probe also times out', async () => {
+  it('keeps the socket of an idle window and its pending request when a busy gateway answers late (#175102)', async () => {
     render(<Harness />)
     await flushAsync()
+    const socket = FakeWebSocket.instances[0]
+    const settled = vi.fn()
 
-    act(() => {
-      publishSessionState('rt-dead-turn', {
-        ...createClientSessionState(null),
-        busy: true,
-        storedSessionId: 's-dead-turn'
-      })
-    })
-
+    // The branch's own resume is still being answered, and no turn is running.
+    void activeGateway()!.request('session.resume', {}, 60_000).then(settled, settled)
     FakeWebSocket.pingMode = 'silent'
-    const originalSocket = FakeWebSocket.instances[0]
-
     act(() => dispatchPairedTabWake())
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LIVENESS_PROBE_TIMEOUT_MS + 100)
     })
-
-    expect(originalSocket.readyState).toBe(FakeWebSocket.OPEN)
-    expect(RecordingWebSocket.pingFramesSent).toBe(1)
-
+    FakeWebSocket.pingMode = 'pong'
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS + LIVENESS_PROBE_TIMEOUT_MS)
     })
 
-    expect(RecordingWebSocket.pingFramesSent).toBe(2)
-    expect(originalSocket.readyState).toBe(FakeWebSocket.CLOSED)
-
-    FakeWebSocket.pingMode = 'pong'
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000)
-    })
-
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-    expect($gatewayState.get()).toBe('open')
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+    expect(settled).not.toHaveBeenCalled()
+    expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
   it('fences a stale probe verdict so it cannot close a replacement socket or poison its failure streak', async () => {
@@ -559,6 +547,104 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(mintCalls).toBe(2)
   })
 
+  // A Cloud machine as the primary whose pass this Nous login is refused (Desktop main's structured
+  // IPC rejection): one prompt, and no automatic redial at all (backoff, focus, tab wake) until the
+  // user's own open, which tries exactly once.
+  it("parks a Cloud primary's refused Nous login until the user's own open", async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+    const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+    const { $notifications } = await import('@/store/notifications')
+    const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
+    const stopListening = listenForCloudSignIn(() => undefined)
+
+    const refusal = () => {
+      try {
+        unwrapCloudSignInIpc(
+          cloudSignInIpcSentinel({ connectionId: 'primary-vps', detail: 'x', reason: 'insufficient_scope' })
+        )
+      } catch (error) {
+        return error
+      }
+    }
+
+    const desktop = fakeDesktop()
+    let mintCalls = 0
+
+    desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
+    desktop.getGatewayWsUrl.mockImplementation(() => {
+      mintCalls += 1
+
+      return mintCalls === 1 ? Promise.resolve(primaryConn.wsUrl) : Promise.reject(refusal())
+    })
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(mintCalls).toBe(2)
+
+    for (let round = 0; round < 3; round += 1) {
+      act(() => dispatchPairedTabWake())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+    }
+
+    expect(mintCalls).toBe(2)
+    expect($notifications.get().filter(n => n.id === 'cloud-signin:primary-vps')).toHaveLength(1)
+
+    await act(async () => {
+      void reconnectGateway().catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(mintCalls).toBe(3)
+    stopListening()
+  })
+
+  // A Cloud machine as the primary, asleep or still cold-starting at app start: it is available, so
+  // the start never fails or blocks on it ("Hermes couldn't start", the connecting overlay) and
+  // never redials it by itself; the user's own reconnect is the wake.
+  it('renders the shell for a Cloud primary that cannot be reached at app start', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    $connectionsRegistry.set({
+      connections: [
+        { cloudAccountId: 'a', cloudMachineId: 'm', id: 'primary-vps', kind: 'remote', label: 'Night owl' }
+      ],
+      primary: 'primary-vps'
+    } as never)
+    const desktop = fakeDesktop()
+    desktop.getConnection.mockRejectedValue(
+      new Error('Could not reach the remote Hermes gateway while refreshing its WebSocket ticket. Try reconnecting.')
+    )
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+
+    expect($desktopBoot.get().error).toBeNull()
+    expect($desktopBoot.get().running).toBe(false)
+    expect(desktop.getConnection).toHaveBeenCalledTimes(1)
+    expect(desktop.gatewayConnected).not.toHaveBeenCalled()
+
+    desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
+    await act(async () => {
+      void reconnectGateway().catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect($gatewayState.get()).toBe('open')
+    expect(desktop.gatewayConnected).toHaveBeenCalled()
+    $connectionsRegistry.set(null)
+  })
+
   it('runs post-reconnect refreshHermesConfig and refreshSessions in parallel with independent error isolation', async () => {
     const heldConfigRefresh = deferred<void>()
     let configCalls = 0
@@ -721,6 +807,57 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances.at(-1)).toBe(switchedSocket)
   })
 
+  it('drops a queued forced retry for the outgoing primary once a switch applies', async () => {
+    const switchedConn = { ...secondaryConn, profile: 'default' }
+    let switched = false
+    const desktop = fakeDesktop()
+    desktop.getConnection.mockImplementation(async () => (switched ? switchedConn : primaryConn))
+    desktop.getGatewayWsUrl.mockImplementation(async () => (switched ? switchedConn.wsUrl : primaryConn.wsUrl))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    // The outgoing primary's reconnect is stuck on its connection lookup.
+    const lookup = deferred<typeof primaryConn>()
+    desktop.getConnection.mockReturnValueOnce(lookup.promise)
+
+    let interrupted!: Promise<void>
+    act(() => {
+      interrupted = reconnectGateway()
+    })
+    await flushAsync()
+
+    let queued!: Promise<void>
+    act(() => {
+      queued = reconnectGateway({ forceRevalidate: true })
+    })
+    await flushAsync()
+
+    // Settings → Gateway commits a new primary machine. The client object is
+    // reused across that switch, so only the primary generation separates them.
+    switched = true
+    act(() => connectionApplied?.())
+    await flushAsync()
+    await flushAsync()
+
+    const switchedSocket = FakeWebSocket.instances.at(-1)!
+    expect(switchedSocket.url).toBe(switchedConn.wsUrl)
+    expect(switchedSocket.readyState).toBe(FakeWebSocket.OPEN)
+    const forcedRevalidations = desktop.revalidateConnection.mock.calls.filter(([options]) => options?.force).length
+
+    await act(async () => {
+      lookup.resolve(primaryConn)
+      await vi.advanceTimersByTimeAsync(0)
+      await interrupted
+      await queued
+    })
+
+    expect(desktop.revalidateConnection.mock.calls.filter(([options]) => options?.force).length).toBe(forcedRevalidations)
+    expect(switchedSocket.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
   it('runs at most one prompt retry for multiple wake events during reconnecting and falls back to backoff', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(1)
 
@@ -827,6 +964,106 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect($gatewayState.get()).not.toBe('open')
   })
 
+  it('redials when the secondary is re-picked during forced recovery', async () => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    await act(async () => {
+      const selected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await selected).toBe(true)
+    })
+    const coderSocket = FakeWebSocket.instances.at(-1)!
+    expect(coderSocket.url).toBe(secondaryConn.wsUrl)
+    expect(coderSocket.readyState).toBe(FakeWebSocket.OPEN)
+
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValueOnce(revalidated.promise)
+
+    let reconnect!: Promise<void>
+    await act(async () => {
+      reconnect = reconnectGateway({ forceRevalidate: true })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(desktop.revalidateConnection).toHaveBeenCalledTimes(1)
+
+    // Re-picking the route already serving bumps the activation epoch but moves
+    // no socket: it is still the route to redial once the revalidation lands.
+    await act(async () => {
+      const reselected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await reselected).toBe(true)
+    })
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(0)
+      await reconnect
+    })
+
+    expect(coderSocket.readyState).toBe(FakeWebSocket.CLOSED)
+    const redialed = FakeWebSocket.instances.at(-1)!
+    expect(redialed).not.toBe(coderSocket)
+    expect(redialed.url).toBe(secondaryConn.wsUrl)
+    expect(redialed.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
+  it.each([false, true])('isolates a returned secondary from its old recovery (retry: %s)', async retry => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    const coderSockets = () => FakeWebSocket.instances.filter(socket => socket.url === secondaryConn.wsUrl)
+    const selectCoder = async () => {
+      await act(async () => {
+        const selected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(await selected).toBe(true)
+      })
+    }
+
+    await selectCoder()
+    expect(coderSockets()).toHaveLength(1)
+
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValueOnce(revalidated.promise)
+
+    let interrupted!: Promise<void>
+    await act(async () => {
+      interrupted = reconnectGateway({ forceRevalidate: true })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // Leaving the secondary cancels the recovery it started, even though its
+    // client is retained and comes back unchanged.
+    await act(async () => {
+      await ensureGatewayForProfile('default')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await selectCoder()
+
+    let retried: Promise<void> = Promise.resolve()
+    if (retry) {
+      await act(async () => {
+        retried = reconnectGateway({ forceRevalidate: true })
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(0)
+      await interrupted
+      await retried
+    })
+
+    expect(coderSockets()).toHaveLength(retry ? 2 : 1)
+    expect(coderSockets().at(-1)?.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
   it('keeps manual reconnect refreshes inside the active-route guard when the user switched routes', async () => {
     const desktop = fakeDesktop()
     const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
@@ -864,5 +1101,224 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
     expect(configCalls).toBe(1)
     expect(sessionCalls).toBe(1)
+  })
+
+  it.each(['queued', 'revalidating'] as const)('keeps a %s auth retry off the newly selected socket', async stage => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    const select = async (id: string, profile: string) => {
+      const selected = ensureGatewayForAgent(id, profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await selected).toBe(true)
+    }
+    const primary = FakeWebSocket.instances[0]
+    const held = deferred<{ ok: boolean; rebuilt: boolean }>()
+    await act(async () => {
+      if (stage === 'revalidating') {
+        await select(secondaryConn.connectionId, secondaryConn.profile)
+      }
+
+      desktop.revalidateConnection.mockReturnValueOnce(held.promise)
+      const first = reconnectGateway(stage === 'queued' ? undefined : { forceRevalidate: true })
+      await vi.advanceTimersByTimeAsync(0)
+      const queued = stage === 'queued' ? reconnectGateway({ forceRevalidate: true }) : first
+      // Switch machines while the first recovery is still waiting on revalidation.
+      await (stage === 'queued'
+        ? select(secondaryConn.connectionId, secondaryConn.profile)
+        : select(primaryConn.connectionId, primaryConn.profile))
+      const foreground = stage === 'queued' ? FakeWebSocket.instances.at(-1)! : primary
+      expect(foreground.readyState).toBe(FakeWebSocket.OPEN)
+      held.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(10)
+      await Promise.all([first, queued])
+      expect(foreground.readyState).toBe(FakeWebSocket.OPEN)
+    })
+  })
+
+  it('joins an in-flight reconnect instead of resolving while revalidation is still pending', async () => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    const held = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValueOnce(held.promise)
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(desktop.revalidateConnection).toHaveBeenCalledTimes(1)
+
+    let completed = false
+    let joined!: Promise<void>
+    await act(async () => {
+      joined = reconnectGateway().then(() => {
+        completed = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(completed).toBe(false)
+    expect($gatewayState.get()).not.toBe('open')
+
+    await act(async () => {
+      held.resolve({ ok: true, rebuilt: false })
+      await vi.advanceTimersByTimeAsync(0)
+      await joined
+    })
+    expect(completed).toBe(true)
+    expect($gatewayState.get()).toBe('open')
+  })
+
+  it('never closes a newly activated socket when the previous route’s forced revalidation lands late', async () => {
+    const scoutConn = {
+      ...secondaryConn,
+      connectionId: 'scout-remote',
+      profile: 'scout',
+      wsUrl: 'wss://scout.example.com/api/ws?token=s'
+    }
+    const scoutWsUrl = deferred<string>()
+    const desktop = fakeDesktop()
+    desktop.getConnectionFor.mockImplementation(async (request?: { profile?: string }) =>
+      request?.profile === 'scout' ? scoutConn : secondaryConn
+    )
+    desktop.getGatewayWsUrlFor.mockImplementation(async (request?: { profile?: string }) =>
+      request?.profile === 'scout' ? scoutWsUrl.promise : secondaryConn.wsUrl
+    )
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+
+    await act(async () => {
+      const selected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await selected).toBe(true)
+    })
+    const coderSocket = FakeWebSocket.instances.at(-1)!
+    expect(coderSocket.url).toBe(secondaryConn.wsUrl)
+    expect(coderSocket.readyState).toBe(FakeWebSocket.OPEN)
+
+    // Picking the scout agent moves the activation epoch NOW; the active socket
+    // only follows when that dial finishes.
+    let switching!: Promise<boolean>
+    await act(async () => {
+      switching = ensureGatewayForAgent(scoutConn.connectionId, scoutConn.profile)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValue(revalidated.promise)
+    let reconnect!: Promise<void>
+    await act(async () => {
+      reconnect = reconnectGateway({ forceRevalidate: true }).catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(desktop.revalidateConnection).toHaveBeenCalled()
+
+    // The switch lands while the previous route's revalidation is still pending.
+    await act(async () => {
+      scoutWsUrl.resolve(scoutConn.wsUrl)
+      await vi.advanceTimersByTimeAsync(0)
+      await switching
+    })
+    const scoutSocket = FakeWebSocket.instances.at(-1)!
+    expect(scoutSocket.url).toBe(scoutConn.wsUrl)
+    expect(scoutSocket.readyState).toBe(FakeWebSocket.OPEN)
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(0)
+      await reconnect
+    })
+
+    expect(scoutSocket.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
+  it('recovers a token-rotated remote descriptor on cron auth recovery and stops before cron refresh when sign-in is required', async () => {
+    const { recoverCronAuth, refreshCronJobs } = await import('@/app/cron/cron-actions')
+    const { isCronAuthError } = await import('@/store/cron')
+
+    let cached = { ...primaryConn }
+    let rotated = false
+    let resets = 0
+    const desktop = {
+      ...fakeDesktop(),
+      api: async (req: { path: string }) => {
+        if (req.path === '/api/status') {
+          return { ok: true }
+        }
+
+        if (rotated && cached.token === primaryConn.token) {
+          throw Object.assign(new Error('401: {"detail":"Unauthorized"}'), { statusCode: 401 })
+        }
+
+        return [{ id: 'daily' }]
+      },
+      getConnection: vi.fn(async () => cached)
+    }
+    desktop.revalidateConnection.mockImplementation(async (opts?: { force?: boolean }) => {
+      if (opts?.force) {
+        resets += 1
+        cached = {
+          ...cached,
+          token: 'replacement',
+          wsUrl: 'wss://vps.example.com/api/ws?token=replacement'
+        }
+
+        return { ok: true, rebuilt: true }
+      }
+
+      // Non-forced revalidation probes public /api/status, which stays 200 after token rotation.
+      await desktop.api({ path: '/api/status' })
+
+      return { ok: true, rebuilt: false }
+    })
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    rotated = true
+    const before = await refreshCronJobs('default')
+    expect(isCronAuthError(before.refreshError)).toBe(true)
+
+    // Plain reconnect without force keeps the stale token when /api/status stays 200;
+    // recoverCronAuth() requests forced revalidation so the rotated descriptor is reset.
+    let ready = false
+    await act(async () => {
+      const recovery = recoverCronAuth()
+      await vi.advanceTimersByTimeAsync(0)
+      ready = await recovery
+    })
+    expect(ready).toBe(true)
+    expect(resets).toBe(1)
+    expect(desktop.revalidateConnection).toHaveBeenLastCalledWith({
+      connectionId: primaryConn.connectionId,
+      force: true,
+      primary: true
+    })
+
+    const after = await refreshCronJobs('default')
+    expect(after.refreshError).toBeNull()
+    expect(after.jobs).toEqual([{ id: 'daily' }])
+
+    // When an OAuth remote requires interactive sign-in, recoverCronAuth surfaces sign-in and returns false.
+    cached = { ...cached, authMode: 'oauth' }
+    desktop.getGatewayWsUrl.mockRejectedValueOnce(
+      Object.assign(new Error('Sign in again'), { needsOauthLogin: true })
+    )
+    let oauthReady = true
+    await act(async () => {
+      const recovery = recoverCronAuth()
+      await vi.advanceTimersByTimeAsync(0)
+      oauthReady = await recovery
+    })
+    expect(oauthReady).toBe(false)
+    expect($desktopBoot.get().error).toContain('session has expired')
   })
 })

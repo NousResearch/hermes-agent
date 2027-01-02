@@ -56,6 +56,7 @@ def cold_review_parent(runner, source, session_key, session_id):
     from gateway.session_authorities import active_authority
     from gateway.session_policy import policy_for_source, policy_scope, policy_turn_toolsets
     from gateway.session_worker_construct import session_prefill, session_routing
+    from gateway.session_execution import coding_score_floor
     from run_agent import AIAgent
     policy = policy_for_source(runner, source)
     authority = active_authority(runner) if policy else None
@@ -85,12 +86,13 @@ def cold_review_parent(runner, source, session_key, session_id):
             providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
             provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
             provider_data_collection=pr.get("data_collection"),
+            openrouter_min_coding_score=coding_score_floor(None, user_config, policy),
             session_id=session_id, platform=platform_key, gateway_session_key=session_key,
             persistence=getattr(runner, "persistence", None),
             # The session's backup providers, as its next turn would carry them: the reviewer inherits the chain.
             fallback_model=None if api_runtime_locked() else runner._refresh_fallback_model(),
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
-            skip_memory=True)
+            skip_memory=True, skip_memory_prompt=bool(policy and policy.ignore_rules))
         agent._end_session_on_close = False
         try:
             yield agent
@@ -99,13 +101,14 @@ def cold_review_parent(runner, source, session_key, session_id):
                 agent.release_clients()
 
 
-def start_cold_refine(runner, source, session_key, session_id, history, focus):
+def start_cold_refine(runner, source, session_key, session_id, history, focus, *, media=None):
     """``/refine`` for a messaging session whose cached agent is gone: the resident path's own
     ``_spawn_background_review`` call, made from the cold parent. A resident agent sends its review
     summary into the chat through its last turn's callback (``run_turn_runner._make_bg_review_callbacks``);
     this one sends it to the same chat and thread directly. Returns a future that resolves once the review
     is spawned (or raises its start error); the parent's clients are released when the review's request ends,
-    on the thread that built it."""
+    on the thread that built it. ``media`` (``(path, mime)`` evidence) is checked against the cold parent's
+    route before the review spawns: a refusal is the future's exception, and nothing starts."""
     from agent.async_utils import safe_schedule_threadsafe
     from agent.memory_provider import spawn_context_thread
     from gateway.run import _interim_metadata, _non_conversational_metadata
@@ -125,10 +128,14 @@ def start_cold_refine(runner, source, session_key, session_id, history, focus):
         try:
             with cold_review_parent(runner, source, session_key, session_id) as parent:
                 parent.background_review_callback = deliver
+                prepared = None
+                if media:  # built here, before the future resolves; the fork sends these parts
+                    from agent.background_review import prepare_review_media
+                    prepared = prepare_review_media(parent, media)
                 parent._spawn_background_review(
                     messages_snapshot=history, review_memory=True,
                     review_skills="skill_manage" in getattr(parent, "valid_tool_names", set()), focus=focus or None,
-                    explicit=True)
+                    explicit=True, **({"media": prepared} if prepared else {}))
                 started.set_result(None)
                 run = getattr(parent, "_background_review_run", None)
                 if run is not None:

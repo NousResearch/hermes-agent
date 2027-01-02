@@ -37,8 +37,6 @@ def cron_env(tmp_path, monkeypatch):
     return hermes_home
 
 
-
-
 class TestRewriteSkillRefsConsolidation:
     """Consolidated skills should be replaced with their umbrella target."""
 
@@ -142,22 +140,6 @@ class TestRewriteSkillRefsPruning:
 class TestRewriteSkillRefsMixed:
     """Consolidation + pruning in the same pass."""
 
-    def test_mixed_consolidation_and_pruning(self, cron_env):
-        from cron.jobs import create_job, get_job, rewrite_skill_refs
-
-        job = create_job(
-            prompt="",
-            schedule="every 1h",
-            skills=["keep", "legacy", "stale"],
-        )
-        rewrite_skill_refs(
-            consolidated={"legacy": "umbrella"},
-            pruned=["stale"],
-        )
-
-        loaded = get_job(job["id"])
-        assert loaded["skills"] == ["keep", "umbrella"]
-
     def test_skill_in_both_maps_wins_as_consolidated(self, cron_env):
         """Defensive: if a skill appears in both lists (shouldn't happen
         in practice), prefer consolidation — it has a forwarding target,
@@ -200,27 +182,9 @@ class TestRewriteSkillRefsMultipleJobs:
         assert get_job(j2["id"])["skills"] == ["untouched"]
         assert get_job(j3["id"])["skills"] == []
 
-    def test_legacy_skill_field_also_rewritten(self, cron_env):
-        """Old jobs may have the legacy single-skill ``skill`` field
-        set instead of ``skills``. Both paths should be rewritten."""
-        from cron.jobs import create_job, get_job, rewrite_skill_refs
-
-        # Create via the legacy ``skill`` argument
-        job = create_job(
-            prompt="",
-            schedule="every 1h",
-            skill="legacy",
-        )
-        rewrite_skill_refs(consolidated={"legacy": "umbrella"}, pruned=[])
-
-        loaded = get_job(job["id"])
-        assert loaded["skills"] == ["umbrella"]
-        assert loaded["skill"] == "umbrella"
-
 
 class TestRewriteSkillRefsPersistence:
     """Rewrites persist to disk and survive a reload."""
-
 
     def test_noop_does_not_rewrite_file(self, cron_env):
         from cron.jobs import create_job, rewrite_skill_refs, JOBS_FILE

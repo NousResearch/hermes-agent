@@ -159,7 +159,7 @@ function notifyLegacyImportSummary(summary: LegacyPortalImportSummary): void {
   const copy = portalProjectsCopy(getRuntimeI18nLocale())
 
   if (summary.failed > 0) {
-    notify({ durationMs: 5_000, kind: 'error', message: copy.importPartial(summary.imported, summary.failed) })
+    notify({ durationMs: 0, kind: 'error', message: copy.importPartial(summary.imported, summary.failed) })
   } else if (summary.imported > 0) {
     notify({ durationMs: 4_000, kind: 'success', message: copy.importDone(summary.imported) })
   } else {

@@ -126,10 +126,11 @@ class TestForegroundScopeSweep:
         import shutil
         import subprocess
 
-        import gateway.status
+        from terminal_backends import local
 
         live = os.getpid()  # this test process: alive on purpose
-        monkeypatch.setattr(gateway.status, "_pid_exists", lambda pid: pid == live)
+        # The sweep's own from-import binding: patching gateway.status misses it once imported.
+        monkeypatch.setattr(local, "_pid_exists", lambda pid: pid == live)
         units = [
             "hermes-fg-4242-c0ffee01.scope",  # a gateway that is gone: its command stops
             f"hermes-fg-{live}-c0ffee02.scope",  # a live gateway: it keeps its command

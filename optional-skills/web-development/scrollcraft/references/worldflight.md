@@ -331,8 +331,8 @@ It reports:
 
 ```bash
 node scripts/serve.mjs --root builds/<name> --port 45XX
-node scripts/shoot.mjs --url http://localhost:45XX --out lab/<name>-shots --per-act 8
-node scripts/shoot.mjs --url http://localhost:45XX --out lab/<name>-reduced --reduced-motion
+node scripts/shoot.mjs --url http://127.0.0.1:45XX --out lab/<name>-shots --per-act 8
+node scripts/shoot.mjs --url http://127.0.0.1:45XX --out lab/<name>-reduced --reduced-motion
 ```
 
 The mechanical assertions ship with the skill as
@@ -342,7 +342,7 @@ convergence and non-overshoot, seam monotonicity, the copy transform cap, and
 the reduced-motion contract.
 
 ```bash
-node <skill>/scripts/worldflight-assert.mjs --url http://localhost:45XX
+node <skill>/scripts/worldflight-assert.mjs --url http://127.0.0.1:45XX
 ```
 
 Run it against your own build before the contact sheet. It answers "does the

@@ -4,10 +4,12 @@ import type { RedesignOverlay } from './types'
 export const frRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
+      "Cette boîte de réception affiche les résultats que les routines envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
+    collectedReliability:
+      'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie, combien de machines de chaque type vous connectez, comment elles se connectent et démarrent, et si la connexion réussit',
     sending:
       'Si vous partagez, Hermes envoie les statistiques à Nous une fois par jour avec un identifiant aléatoire propre à cet agent. Hormis une note unique indiquant que Hermes a été installé, les statistiques d’avant votre accord ne sont jamais envoyées. Modifiez ce choix à tout moment dans les Paramètres.',
     sendDesc:
@@ -254,8 +256,9 @@ export const frRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Canal de mise à jour de la machine',
         heldBody: (v: string) =>
-          `Cette version est plus récente que la version stable ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version stable.`
+          `Cette version est plus récente que la version ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version.`
       }
     },
     connections: {
@@ -320,10 +323,6 @@ export const frRedesign: RedesignOverlay = {
       remoteTitle: 'Machine distante',
       remoteAuthHint:
         'Les machines hébergées utilisent OAuth ou un nom d’utilisateur et un mot de passe ; les machines auto-hébergées peuvent utiliser un jeton de session.',
-      cloudSavedTitle: 'Machines Cloud enregistrées',
-      cloudSavedDesc:
-        'Utilisez une machine enregistrée sans modifier celle par défaut. Connectez-vous ci-dessous pour ajouter des instances. Gérez leurs noms et leur connexion dans la liste des connexions enregistrées.',
-      cloudUseSaved: 'Utiliser la machine',
       probing: 'Vérification de la méthode d’authentification de cette machine…',
       probeError:
         "Impossible d'atteindre cet ordinateur pour le moment. Vérifiez l'URL — la méthode d'authentification apparaîtra une fois qu'il répondra.",
@@ -349,6 +348,11 @@ export const frRedesign: RedesignOverlay = {
       saveFailed: 'Impossible d’enregistrer les paramètres de la machine',
       webappHostTitle: 'Machine Hermes',
       envOverrideTitle: 'Cette connexion a été imposée par la façon dont Hermes a été lancé.'
+    },
+    providers: {
+      openDefaultProfile: 'Ouvrir les comptes de l’agent par défaut',
+      removeInherited: (provider, command) =>
+        `${provider} est connecté via l’agent par défaut ; déconnectez-le là-bas. \`${command}\` donne à cet agent une connexion qui lui est propre.`
     },
     profileScope: {
       editsProfile: profile => `Les modifications de cette page s’appliquent à l’agent « ${profile} ».`
@@ -417,11 +421,11 @@ export const frRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         prompt: {
-          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
+          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
         },
         description:
-          'Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
-        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur par défaut.',
+          'Copie les identifiants de connexion et les cookies de votre navigateur dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
+        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur.',
         disabledMessage:
           'L’instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles discussions utiliseront un navigateur vierge.'
       },
@@ -432,7 +436,7 @@ export const frRedesign: RedesignOverlay = {
       fileReadMaxChars: 'Nombre maximal de caractères que l’agent peut lire dans une demande de fichier.',
       'approvals.mode': 'Comment l’agent gère les commandes nécessitant une approbation explicite.',
       'voice.voiceChatMode':
-        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
+        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
       'voice.gptLive.instructions':
         'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). L’agent conserve ses propres instructions système.',
       'display.personality': 'Style par défaut de l’assistant pour les nouvelles discussions.',
@@ -533,6 +537,11 @@ export const frRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Servi sur le point d’écoute partagé de Hermes à',
     hintGatewayStopped: "Démarrez Hermes depuis la barre d'état pour vous connecter.",
     gatewayStopped: 'La messagerie est arrêtée',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Ce plugin a besoin du paquet Python ${module}, qui n’est pas installé. Mettez à jour ou réinstallez le plugin, puis redémarrez Hermes.`,
+      pluginNotLoaded: 'Impossible de charger ce plugin. Consultez les journaux de Hermes pour en connaître la cause.'
+    },
     restartToApply: 'Ce changement prend effet après un redémarrage de Hermes.',
     restartToReconnect: 'Les nouveaux identifiants prennent effet après un redémarrage de Hermes.',
     appliedLive: 'Appliqué à Hermes en cours d’exécution.',
@@ -695,6 +704,8 @@ export const frRedesign: RedesignOverlay = {
       grouping: 'Machine et agent',
       aliasHint: 'Seul le nom d’affichage change ; les noms de la machine et de l’agent restent inchangés.'
     },
+    hidePinnedDetails: 'Masquer l’agent et la machine',
+    showPinnedDetails: 'Afficher l’agent et la machine',
     profileRail: 'Barre des agents',
     nav: {
       cron: 'Routines',
@@ -717,6 +728,8 @@ export const frRedesign: RedesignOverlay = {
       showAllCount: count => `Afficher les ${count} discussions`
     },
     row: {
+      pinFailed: 'Impossible d’épingler la discussion',
+      unpinFailed: 'Impossible de désépingler la discussion',
       ownedByProfile: profile => `Agent : ${profile}`,
       copyIdFailed: 'Impossible de copier l’ID de discussion',
       sessionActions: 'Actions de discussion',
@@ -744,6 +757,9 @@ export const frRedesign: RedesignOverlay = {
     placeholderReconnecting: 'Reconnexion à l’agent…',
     voiceEngineChained: 'Reconnaissance vocale + voix de l’agent',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à l’agent)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (duplex intégral, délègue à l’agent)',
     commandDescs: {
       '/export': 'Exporter un agent (configuration, skills, thème) dans une archive partageable',
       '/import': 'Importer une archive d’agent partagée comme nouvel agent',
@@ -848,7 +864,11 @@ export const frRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'La machine sur laquelle ce terminal tournait a été supprimée ; le terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
-      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.'
+      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
+    terminalGatewayTooOldBody:
+      'Le Hermes de cette machine est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody:
+      'Desktop n’a pas pu charger ses machines enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.'
   },
   preview: {
     saveScopeChanged: 'Revenez à la connexion et à l’agent d’origine pour enregistrer ce brouillon.',
@@ -920,7 +940,10 @@ export const frRedesign: RedesignOverlay = {
         'Le délai d’approbation a expiré — la commande n’a pas été exécutée. Demandez à l’agent de réessayer ou augmentez la limite dans Paramètres → Sécurité → Délai d’approbation.',
       alwaysDescription: pattern =>
         `Cela ajoute le motif « ${pattern} » à votre liste d’autorisation permanente (~/.hermes/config.yaml). L’agent ne redemandera plus pour ce type de commande — que ce soit dans cette discussion ou dans une discussion future.`,
-      allowSession: 'Autoriser pour cette discussion'
+      allowSession: 'Autoriser pour cette discussion',
+      spoken: {
+        allowedSession: target => `Autorisé pour cette discussion : ${target}`
+      }
     },
     clarify: {
       gatewayDisconnected: "Hermes n'est pas connecté"
@@ -937,6 +960,21 @@ export const frRedesign: RedesignOverlay = {
         'Serveur enregistré, mais le rechargement des outils MCP a échoué — ils seront chargés dans la prochaine discussion'
     },
     tool: {
+      cronRow: {
+        running: 'Configuration d’une routine en cours',
+        leftOutUnnamed: 'Routine écartée',
+        done: {
+          create: name => `« ${name} » configurée`,
+          update: name => `« ${name} » mise à jour`
+        },
+        unnamed: {
+          create: 'Routine configurée',
+          update: 'Routine mise à jour',
+          remove: 'Routine supprimée',
+          pause: 'Routine en pause',
+          resume: 'Routine reprise'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',
@@ -990,7 +1028,8 @@ export const frRedesign: RedesignOverlay = {
     sessionExported: 'Discussion exportée',
     sessionExportFailed: 'Impossible d’exporter la discussion',
     yoloSystem: active => `YOLO ${active ? 'on' : 'off'} pour cette discussion`,
-    sessionOpenFailed: 'Impossible d’ouvrir cette discussion'
+    sessionOpenFailed: 'Impossible d’ouvrir cette discussion',
+    sessionReconnectFailed: 'Impossible de reconnecter cette discussion'
   },
   tips: {
     items: {

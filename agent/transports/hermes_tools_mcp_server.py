@@ -83,6 +83,9 @@ def _build_server() -> Any:
     except ImportError as exc:  # pragma: no cover - install hint
         raise ImportError(f"hermes-tools MCP server requires the 'mcp' package: {exc}") from exc
 
+    from agent.delegation_context import owned_kanban_task
+    from agent.skill_utils import parse_config_string_list
+    from hermes_cli.config import load_config_readonly
     from tools.schemas import get_tool_definitions
     from tools.calls import handle_function_call
 
@@ -97,10 +100,17 @@ def _build_server() -> Any:
         ),
     )
 
-    # Authoritative Hermes schemas so MCP clients see the same parameter docs the model does.
+    # Authoritative Hermes schemas so MCP clients see the same parameter docs the model does. A tool in
+    # agent.disabled_toolsets is never registered, so it is neither listed nor callable (#165766).
+    agent_cfg = load_config_readonly().get("agent") or {}
+    disabled = parse_config_string_list(agent_cfg.get("disabled_toolsets")) or None
+    # The exception is a card's own worker: without its Kanban tools it cannot report its result. They are
+    # read without Tool Search deferral, since Codex has no tool_search to reach a deferred tool with.
+    card_defs = get_tool_definitions(
+        enabled_toolsets=["kanban"], quiet_mode=True, skip_tool_search_assembly=True) if owned_kanban_task() else []
     all_defs = {
         td["function"]["name"]: td["function"]
-        for td in (get_tool_definitions(quiet_mode=True) or [])
+        for td in [*card_defs, *(get_tool_definitions(disabled_toolsets=disabled, quiet_mode=True) or [])]
         if isinstance(td, dict) and td.get("type") == "function"
     }
 
@@ -145,26 +155,31 @@ def main(argv: Optional[list[str]] = None) -> int:
     """Entry point for `python -m agent.transports.hermes_tools_mcp_server`."""
     argv = argv or sys.argv[1:]
     verbose = "--verbose" in argv or "-v" in argv
-    from hermes_logging import DisplayNameFormatter
-    stderr_handler = logging.StreamHandler(sys.stderr)  # MCP uses stdio for protocol — logs MUST go to stderr
-    stderr_handler.setFormatter(DisplayNameFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
-    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING, handlers=[stderr_handler])
     # Keep Hermes' own banners off stdout (the MCP wire).
     os.environ.setdefault("HERMES_QUIET", "1")
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")
+    # Imported here: agent.redact reads HERMES_REDACT_SECRETS when it is imported.
+    from agent.redact import RedactingFormatter, redact_log_urls, redact_sensitive_text
+    stderr_handler = logging.StreamHandler(sys.stderr)  # MCP uses stdio for protocol — logs MUST go to stderr
+    stderr_handler.setFormatter(RedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING, handlers=[stderr_handler])
+
+    def _say(what: str, exc: Exception) -> None:
+        # Not a log record, so the handler's formatter does not mask it.
+        sys.stderr.write(f"hermes-tools MCP server {what}: {redact_log_urls(redact_sensitive_text(str(exc)))}\n")
 
     try:
-        server = _build_server()
-    except ImportError as exc:
-        sys.stderr.write(f"hermes-tools MCP server cannot start: {exc}\n")
-        return 2
-    try:
+        try:
+            server = _build_server()
+        except ImportError as exc:
+            _say("cannot start", exc)
+            return 2
         server.run()  # defaults to stdio transport, which codex spawns us on
     except KeyboardInterrupt:
         pass
     except Exception as exc:
         logger.exception("hermes-tools MCP server crashed")
-        sys.stderr.write(f"hermes-tools MCP server error: {exc}\n")
+        _say("error", exc)
         return 1
     return 0
 

@@ -29,6 +29,7 @@ from gateway.platforms.helpers import clarify_text_with_choices
 from agent.i18n import t
 from gateway.relay.adapter_auth import RelayAuthLifecycleMixin
 from gateway.relay.adapter_discord_interaction import RelayDiscordInteractionMixin
+from gateway.relay.adapter_routing import with_cached_scope
 from gateway.relay.admitted_authors import note_delivered
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.egress import (
@@ -37,9 +38,10 @@ from gateway.relay.egress import (
     is_egress_decline,
     log_decline,
 )
+from gateway.relay.inbound_admission import admit_relay_delivery, mark_configured_bot
 from gateway.relay.media import RelayMediaClient
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
-from datetime import UTC
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 # Native admission refusals a redelivery cannot change (sender, route or payload).
@@ -881,6 +883,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             self._seen_inbound[dedupe_key] = None
             self._evict_oldest(self._seen_inbound, self._SEEN_INBOUND_MAX)
         try:
+            mark_configured_bot(self, event.source)
             self._capture_ingress_scope(event)
             note_delivered(event.source)  # a delivered Discord message: its author is admitted here
             await self._remember_discord_labels(event.source)
@@ -897,8 +900,6 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
                 self._seen_inbound.pop(dedupe_key, None)
             raise
         if native:
-            from datetime import datetime
-            from gateway.relay.inbound_admission import admit_relay_delivery
             # The connector does not transmit a provider timestamp. Local arrival
             # time must not change the fingerprint of a retried provider identity.
             event.timestamp = datetime.fromtimestamp(0, UTC)
@@ -1015,8 +1016,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
 
     async def _localize_inbound_media(self, event) -> None:
         """Download connector attachments, retaining metadata for each surviving file."""
-        from gateway.relay.adapter_inbound_media import localize_inbound_media
-        await localize_inbound_media(event, self._get_media_client)
+        from gateway.relay.adapter_inbound_media import localize_for_route
+        await localize_for_route(self, event)
 
     def prime_routing_cache(self, event) -> None:
         """Fill cold scope/user egress caches for a restored turn; preserve newer live routing."""
@@ -1062,22 +1063,15 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         except Exception:
             pass
 
-    def _with_scope(self, chat_id: str, metadata: Optional[dict[str, Any]]) -> dict[str, Any]:
-        """Outbound metadata carrying the tenant discriminators (see _capture_scope).
-        Both are attached when known and not already set; the connector tries scope_id
-        first and only falls back to user_id on a route miss, so carrying both never
-        overrides routing-table resolution."""
-        meta: dict[str, Any] = dict(metadata or {})
-        # ``getattr``: relay tests build bare adapters via ``__new__`` without ``__init__``.
-        for key, cache in (
-            ("scope_id", self._scope_by_chat), ("user_id", self._dm_user_by_chat),
-            ("profile", getattr(self, "_profile_by_chat", {})),
-        ):
-            if not meta.get(key):
-                value = cache.get(str(chat_id))
-                if value:
-                    meta[key] = value
-        return meta
+    def _with_scope(self, chat_id: str, metadata: Optional[dict[str, Any]], platform=None) -> dict[str, Any]:
+        return with_cached_scope(self, chat_id, metadata, platform)
+
+    def _final_delivery_metadata(self, source, metadata):
+        metadata = dict(metadata or {})
+        for key in ("scope_id", "user_id", "profile"):
+            if value := getattr(source, key, None):
+                metadata.setdefault(key, value)
+        return self._with_scope(source.chat_id, metadata)
 
     def fronts_platform(self, platform: Any) -> bool:
         """Whether the authenticated relay transport advertises ``platform`` — a
@@ -1197,11 +1191,14 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         content: str,
         reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
+        *,
+        replay: bool = False,
     ) -> SendResult:
         """Send to an explicitly advertised logical platform over Relay. Scheduled and
         persisted-home deliveries have no fresh inbound event to populate
         ``_platform_by_chat``. The delivery resolver calls this only after
-        ``fronts_platform`` succeeds; repeated here fail-closed."""
+        ``fronts_platform`` succeeds; repeated here fail-closed. A persisted replay
+        uses its saved routing and cannot seal a newer turn's live stream."""
         platform_value = str(getattr(logical_platform, "value", logical_platform))
         if not self.fronts_platform(platform_value):
             return SendResult(success=False, error=f"relay does not front platform {platform_value}")
@@ -1210,23 +1207,23 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         _interim = bool(_sfp_metadata.pop("_interim_send", False))
         # The delivery resolver calls THIS method directly, bypassing send() — an
         # open native stream must absorb the turn-final here too.
-        seal = await self._absorb_into_open_draft(chat_id, content, _sfp_metadata, _interim)
-        if seal is not None:
-            return seal
+        if not replay:
+            seal = await self._absorb_into_open_draft(chat_id, content, _sfp_metadata, _interim)
+            if seal is not None:
+                return seal
         if self._transport is None:
             return SendResult(success=False, error="no transport")
         self._stamp_slack_unfurl(platform_value, _sfp_metadata)
+        _sfp_metadata = self._with_format_hints_for_platform(platform_value, _sfp_metadata)
+        if not replay:
+            _sfp_metadata = self._with_scope(chat_id, _sfp_metadata, platform_value)
         result = await self._transport.send_outbound(
             {
                 "op": "send",
                 "chat_id": chat_id,
                 "content": content,
                 "reply_to": reply_to,
-                # format_hints on the explicit-platform lane too: the cron brief
-                # must render blocks exactly like an interactive send.
-                "metadata": self._with_scope(
-                    chat_id, self._with_format_hints_for_platform(platform_value, _sfp_metadata)
-                ),
+                "metadata": _sfp_metadata,
             },
             platform=platform_value,
         )
@@ -1673,7 +1670,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             "source_url": source_url,
             "content": caption or "",
             "reply_to": effective_reply_to,
-            "metadata": self._with_scope(chat_id, media_metadata),
+            "metadata": self._with_scope(chat_id, media_metadata, platform),
         }
         if filename:
             action["filename"] = filename
@@ -1764,7 +1761,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             return shown
         return SendResult(
             success=False, message_id=shown.message_id, error=f"attachment not delivered: {result.reason}",
-            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response},
+            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response, "caption_sent": bool((shown.raw_response or {}).get("caption_sent"))},
         )
 
     # ── Phase 3 interactive: prompt + react ──────────────────────────────
@@ -1884,7 +1881,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         options = [{"id": choice, "label": label, **({"style": style} if style else {})}
                    for label, choice, style in prompt.actions]
         result = await self._mint_and_send_prompt(
-            "exec_approval", {"session_key": prompt.session_key, "request_id": prompt.request_id},
+            "exec_approval", {"session_key": prompt.session_key, "request_id": prompt.request_id, "approval_kind": prompt.kind},
             prompt.chat_id, prompt_kind="approval",
             text=prompt.text, options=options, metadata=prompt.metadata,
         )

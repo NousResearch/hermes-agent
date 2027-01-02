@@ -51,13 +51,13 @@ export function useImageDownload(src?: string) {
           await startBrowserDownload(src)
           notify({ kind: 'info', title: copy.downloadStarted, message: copy.restartToUseSaveImage })
         } catch (fallbackError) {
-          notifyError(fallbackError, copy.restartToSaveImages)
+          notifyError(fallbackError, copy.restartToSaveImages, { durationMs: 0 })
         }
 
         return
       }
 
-      notifyError(error, copy.imageDownloadFailed)
+      notifyError(error, copy.imageDownloadFailed, { durationMs: 0 })
     } finally {
       setSaving(false)
     }

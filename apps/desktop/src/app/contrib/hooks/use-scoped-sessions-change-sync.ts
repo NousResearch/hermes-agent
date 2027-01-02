@@ -23,7 +23,7 @@ import {
 } from '@/store/session-delta-patch'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionTiles, type SessionTile } from '@/store/session-states'
-import { loadArchivedSessions } from '@/store/sidebar-archive'
+import { refreshArchivedSessionsSoon } from '@/store/sidebar-archive'
 
 // Coalesce tick-driven sidebar list refreshes: sessions.changed fires (floored
 // to 2s server-side) on every state.db write during a streaming turn, and the
@@ -119,7 +119,7 @@ function runDeltaFollowUps(
     if (result.fallbackToFullRefresh) {
       runFullListRefresh()
     } else if (result.touchedArchived && $sidebarShowArchived.get()) {
-      void loadArchivedSessions()
+      refreshArchivedSessionsSoon()
     }
   }
 
@@ -135,11 +135,14 @@ function executeScopedSessionsChangeBatch(
   ctx: ScopedSessionsChangeSyncParams
 ): void {
   const runFullListRefresh = () => {
-    void ctx.refreshSessions()
-    void ctx.refreshMessagingSessions()
+    // refreshSessions() already fetches and publishes the messaging slice via
+    // listSidebarSessions; only fall back to refreshMessagingSessions() if it fails.
+    void Promise.resolve(ctx.refreshSessions()).catch(() => {
+      void ctx.refreshMessagingSessions()
+    })
 
     if ($sidebarShowArchived.get()) {
-      void loadArchivedSessions()
+      refreshArchivedSessionsSoon()
     }
   }
 

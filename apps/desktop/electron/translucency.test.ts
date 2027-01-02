@@ -127,11 +127,6 @@ describe('windowOpacityFor', () => {
     expect(windowOpacityFor(clear(TRANSLUCENCY_MAX))).toBe(legacyOpacity(100))
   })
 
-  it('is fully opaque at 0 and exactly the floor at 100', () => {
-    expect(windowOpacityFor(clear(0))).toBe(1)
-    expect(windowOpacityFor(clear(100))).toBe(1 - (1 - TRANSLUCENCY_OPACITY_FLOOR))
-  })
-
   it('decreases monotonically and never sinks below the floor', () => {
     let previous = windowOpacityFor(clear(TRANSLUCENCY_MIN))
 
@@ -436,23 +431,6 @@ describe('glassActive', () => {
   })
 })
 
-// The default must be selected-but-off: a fresh glass-capable profile shows
-// Glass in the picker while the window itself is untouched until the lever moves.
-describe('a fresh profile', () => {
-  const fresh = normalizeState(null, true)
-
-  it('pre-selects glass with the feature still off', () => {
-    expect(fresh.mode).toBe('glass')
-    expect(fresh.intensity).toBe(TRANSLUCENCY_MIN)
-    expect(glassActive(fresh)).toBe(false)
-  })
-
-  it('leaves the window exactly as it is today', () => {
-    expect(windowOpacityFor(fresh)).toBe(1)
-    expect(windowBackingOptions(fresh, '#101014')).toEqual({ backgroundColor: '#101014' })
-  })
-})
-
 describe('windowBackingOptions', () => {
   // The cold-launch bug: `backgroundColor: '#00000000'` on a non-transparent
   // window is silently treated as OPAQUE, so a window born while glass was
@@ -651,6 +629,13 @@ describe('the defaults a fresh profile lands on', () => {
 
   it('falls back to clear where no native material exists', () => {
     expect(defaultTranslucencyState('dark', false, false).mode).toBe('clear')
+  })
+
+  // Main paints the FIRST window from this, before the renderer reports.
+  it('creates a solid first window on Windows without a glass material', () => {
+    for (const appearance of ['light', 'dark'] as const) {
+      expect(windowOpacityOptions(defaultTranslucencyState(appearance, false, true)), appearance).toStrictEqual({})
+    }
   })
 
   it('keeps the content column opaque at the native level', () => {

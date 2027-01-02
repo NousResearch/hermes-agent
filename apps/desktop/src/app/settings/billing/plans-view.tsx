@@ -95,7 +95,10 @@ function DowngradeConfirm({ flow, tier }: { flow: DowngradeFlow; tier: BillingPl
 
       <BillingRefusalInline refusal={refusal} />
 
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <Button disabled={busy} onClick={flow.cancel} size="sm" type="button" variant="outline">
+          {bp.cancel}
+        </Button>
         {phase.kind === 'previewFailed' ? (
           <Button disabled={busy} onClick={flow.retryPreview} size="sm" type="button">
             {bp.tryAgain}
@@ -109,9 +112,6 @@ function DowngradeConfirm({ flow, tier }: { flow: DowngradeFlow; tier: BillingPl
                 : bp.confirmDowngrade}
           </Button>
         ) : null}
-        <Button disabled={busy} onClick={flow.cancel} size="sm" type="button" variant="outline">
-          {bp.cancel}
-        </Button>
       </div>
     </div>
   )

@@ -57,4 +57,12 @@
   --color-ds-text-4: var(--portal-text-quaternary);
   --color-ds-brand-ink: var(--portal-text-brand);
   --color-ds-on-brand: var(--portal-text-on-brand);
+
+  /* Status roles (`text-ds-success`, `bg-ds-warning/10`, `border-ds-danger/40`). Unlike the roles
+     above they are meant for mixed markup too: shared components wear them in both shells, so each
+     falls back, outside the redesign where the portal role is undefined, to classic's own semantic
+     ink (`--ui-green`, `--ui-status-warning` and the skin's `--dt-destructive`, from styles.css). */
+  --color-ds-success: var(--portal-status-online, var(--ui-green));
+  --color-ds-warning: var(--portal-status-attention, var(--ui-status-warning));
+  --color-ds-danger: var(--portal-text-danger, var(--dt-destructive));
 }

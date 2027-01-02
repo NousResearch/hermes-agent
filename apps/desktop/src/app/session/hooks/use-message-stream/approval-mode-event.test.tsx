@@ -1,7 +1,7 @@
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $approvalModes, approvalModeForProfile } from '@/store/approval-mode'
+import { $approvalModes, approvalModeForOwner } from '@/store/approval-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
@@ -36,8 +36,8 @@ describe('live session.info approval mode reconciliation', () => {
       })
     )
 
-    expect(approvalModeForProfile('work')).toBe('off')
-    expect(approvalModeForProfile('default')).toBe('smart')
+    expect(approvalModeForOwner({ profile: 'work' })).toBe('off')
+    expect(approvalModeForOwner({ profile: 'default' })).toBe('smart')
   })
 
   it('ignores stale session.info from a non-active session on the active gateway', () => {
@@ -52,7 +52,7 @@ describe('live session.info approval mode reconciliation', () => {
       })
     )
 
-    expect(approvalModeForProfile('work')).toBe('smart')
+    expect(approvalModeForOwner({ profile: 'work' })).toBe('smart')
   })
 
   it('does not cache an event under a different active profile when its source profile is absent', () => {
@@ -61,7 +61,7 @@ describe('live session.info approval mode reconciliation', () => {
 
     act(() => stream.handleEvent({ payload: { approval_mode: 'off' }, session_id: ACTIVE_SID, type: 'session.info' }))
 
-    expect(approvalModeForProfile('personal')).toBe('smart')
-    expect(approvalModeForProfile('work')).toBe('smart')
+    expect(approvalModeForOwner({ profile: 'personal' })).toBe('smart')
+    expect(approvalModeForOwner({ profile: 'work' })).toBe('smart')
   })
 })

@@ -1,3 +1,4 @@
+import { arPromptCache } from './ar_prompt_cache'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChrome = {
@@ -60,7 +61,8 @@ export const arChrome = {
       profiles: 'الملفات الشخصية',
       session: 'الجلسة',
       navigation: 'التنقل',
-      view: 'العرض'
+      view: 'العرض',
+      editor: 'محرر الملفات (مفاتيح ثابتة)'
     },
     actions: {
       'keybinds.openPanel': 'فتح اختصارات لوحة المفاتيح',
@@ -102,7 +104,7 @@ export const arChrome = {
       'composer.reasoningUp': 'رفع مستوى التفكير',
       'composer.reasoningDown': 'خفض مستوى التفكير',
       'view.toggleSidebar': 'تبديل الشريط الجانبي للجلسات',
-      'view.toggleRightSidebar': 'تبديل متصفح الملفات',
+      'view.toggleRightSidebar': 'تبديل الشريط الأيمن',
       'view.toggleReview': 'تبديل لوحة المراجعة',
       'view.showFiles': 'إظهار متصفح الملفات',
       'view.showBrowser': 'تبديل المتصفح',
@@ -110,6 +112,7 @@ export const arChrome = {
       'view.closeTab': 'إغلاق علامة التبويب',
       'view.reopenTab': 'إعادة فتح علامة التبويب المغلقة',
       'view.selectionToComposer': 'إرسال التحديد إلى المحرّر',
+      'view.editPreview': 'تحرير الملف في المعاينة',
       'view.terminalCopy': 'نسخ تحديد الطرفية',
       'view.terminalPaste': 'لصق في الطرفية',
       'view.flipPanes': 'تبديل جانبي الشريط الجانبي',
@@ -146,7 +149,20 @@ export const arChrome = {
       'composer.slash': 'لوحة الأوامر المائلة',
       'composer.help': 'مساعدة سريعة',
       'composer.history': 'التنقل في النافذة المنبثقة / السجل',
-      'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل'
+      'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل',
+      'browser.reload': 'صفحة المتصفح: إعادة التحميل',
+      'browser.hardReload': 'صفحة المتصفح: إعادة التحميل دون ذاكرة التخزين المؤقت',
+      'browser.address': 'صفحة المتصفح: الانتقال إلى حقل العنوان',
+      'browser.print': 'صفحة المتصفح: طباعة إلى PDF',
+      'editor.save': 'حفظ الملف',
+      'editor.comment': 'تعليق الأسطر أو إلغاء تعليقها',
+      'editor.indent': 'زيادة المسافة البادئة',
+      'editor.outdent': 'تقليل المسافة البادئة',
+      'editor.moveLine': 'نقل السطر لأعلى / لأسفل',
+      'editor.deleteLine': 'حذف السطر',
+      'editor.undo': 'تراجع',
+      'editor.redo': 'إعادة',
+      'editor.cancel': 'إلغاء التحرير'
     }
   },
   sidebar: {
@@ -162,6 +178,9 @@ export const arChrome = {
       profile: 'الملف الشخصي',
       project: 'المشروع',
       archived: 'مؤرشف',
+      source: 'المصدر',
+      hideMessagingChats: 'إخفاء محادثات المراسلة',
+      messagingChatsHidden: 'محادثات المراسلة مخفية',
       resetToDefaults: 'إعادة تعيين إلى الافتراضي',
       expandAll: 'توسيع الكل',
       collapseAll: 'طي الكل',
@@ -169,7 +188,6 @@ export const arChrome = {
       updated: 'محدّث',
       created: 'أُنشئ',
       tokens: 'الرموز',
-      cost: 'التكلفة',
       manual: 'يدوي',
       preview: 'معاينة',
       pr: 'PR',
@@ -208,6 +226,10 @@ export const arChrome = {
     noMatch: query => `لا توجد جلسات تطابق "${query}"`,
     results: 'النتائج',
     pinned: 'المثبتة',
+    resizePinned: 'تغيير حجم المثبتة (انقر نقرًا مزدوجًا لإعادة الضبط)',
+    resizeGroupChats: 'تغيير حجم محادثات المجموعات (انقر نقرًا مزدوجًا لإعادة الضبط)',
+    hidePinnedDetails: 'إخفاء الملف الشخصي والبوابة',
+    showPinnedDetails: 'إظهار الملف الشخصي والبوابة',
     sessions: 'الجلسات',
     terminal: 'الطرفية',
     files: 'الملفات',
@@ -253,8 +275,10 @@ export const arChrome = {
       menuRename: 'إعادة تسمية…',
       menuAppearance: 'المظهر',
       noColor: 'بلا لون',
+      defaultIcon: 'الأيقونة الافتراضية',
       menuAddFolder: 'إضافة مجلد',
       menuSetActive: 'تعيين كنشط',
+      menuClearActive: 'إلغاء التعيين كنشط',
       menuDelete: 'حذف',
       reveal: 'إظهار في المجلد',
       copyPath: 'نسخ المسار',
@@ -272,6 +296,19 @@ export const arChrome = {
       startWorkFailed: 'تعذّر إنشاء شجرة العمل',
       worktreeStaleBackend:
         'حدِّث خادم Hermes لإنشاء أشجار العمل عبر هذا الاتصال البعيد — فهو أقدم من واجهة git worktree.',
+      lowDiskTitle: 'لا توجد مساحة كافية على القرص لشجرة عمل جديدة',
+      lowDiskBody: (free, need) =>
+        `تحتاج شجرة العمل الجديدة إلى ${need} من المساحة الحرة على هذا القرص، والمتبقي ${free} فقط. حرّر مساحة بالأمر \`hermes worktree prune --emergency\`، أو اضبط \`worktree_min_free_gb: 0\` في config.yaml لإيقاف هذا الفحص.`,
+      lowDiskFree: 'الحر',
+      lowDiskNeeded: 'المطلوب',
+      lowDiskRepo: 'المستودع',
+      lowDiskCreateAnyway: 'أنشئ على أي حال',
+      lowDiskCreating: 'جارٍ الإنشاء…',
+      gitInitTitle: 'هل تريد تهيئة Git في هذا المجلد؟',
+      gitInitBody:
+        'هذا المجلد ليس مستودع Git بعد. يمكن لـ Hermes تهيئة مستودع هنا مع إيداع أول فارغ لإنشاء شجرة العمل. تبقى ملفاتك كما هي ولا يتم إيداعها. ستبدأ شجرة العمل الجديدة فارغة، ولن تحتوي على الملفات الموجودة حاليًا في هذا المجلد.',
+      gitInitFolder: 'المجلد',
+      gitInitConfirm: 'تهيئة Git',
       worktreeProjectLabel: 'المشروع',
       worktreeProjectPlaceholder: 'ابحث في المشاريع…',
       worktreeProjectNone: 'لا توجد مشاريع بمجلد',
@@ -297,6 +334,19 @@ export const arChrome = {
       reorder: label => `إعادة ترتيب ${label}`,
       toggle: (label, open) => `${open ? 'إظهار' : 'إخفاء'} جلسات ${label}`,
       showAllCount: count => `إظهار كل الجلسات (${count})`,
+      shareAgents: 'المشاركة مع الوكلاء…',
+      shareAgentsTitle: name => `مشاركة «${name}»`,
+      shareAgentsHint: 'اختر الوكلاء على هذا الجهاز الذين يمكنهم رؤية هذا المشروع.',
+      shareAgentsRequired: 'أبقِ وكيلًا واحدًا على الأقل مرتبطًا.',
+      shareAgentsSave: 'حفظ',
+      sharedWith: agents => `مشترك مع ${agents}`,
+      deleteSharedTitle: name => `حذف «${name}»؟`,
+      deleteSharedBody:
+        'هذا المشروع مشترك مع أكثر من وكيل. أزله من هذا الوكيل فقط، أو احذفه من كل الوكلاء.',
+      removeFromAgent: agent => `إزالة من ${agent}`,
+      deleteForAllAgents: 'حذف من كل الوكلاء',
+      createShareAgents: 'المشاركة مع الوكلاء',
+      createShareHint: 'اختياري — الوكلاء المحددون يرون هذا المشروع أيضًا.',
       back: 'كل المشاريع'
     },
     newSessionIn: label => `جلسة جديدة في ${label}`,
@@ -308,12 +358,15 @@ export const arChrome = {
     row: {
       pin: 'تثبيت',
       unpin: 'إلغاء التثبيت',
+      pinFailed: 'تعذر تثبيت الجلسة',
+      unpinFailed: 'تعذر إلغاء تثبيت الجلسة',
       markUnread: 'وضع علامة كغير مقروء',
       markRead: 'وضع علامة كمقروء',
       unreadFailed: 'تعذر تحديث حالة القراءة',
       copyId: 'نسخ المعرف',
       export: 'تصدير',
       branchFrom: 'فرع',
+      branchTag: branch => `الفرع ${branch}`,
       rename: 'إعادة تسمية…',
       archive: 'أرشفة',
       unarchive: 'إلغاء الأرشفة',
@@ -332,8 +385,6 @@ export const arChrome = {
       statusNeedsInput: 'يتطلب إدخالاً',
       statusDelegatingSimple: count => `${count} قيد التشغيل`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'}`,
-      statusBackgroundSimple: 'قيد التشغيل',
-      statusBackgroundAdvanced: 'مهمة خلفية',
       popoverWorkingSimple: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'مهمة' : 'مهام'} قيد التشغيل`,
       popoverWorkingAdvanced: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
       popoverDelegatingSimple: count => `قيد الإنهاء · متبقي ${count}`,
@@ -351,6 +402,8 @@ export const arChrome = {
       hideTabBar: 'إخفاء شريط التبويبات',
       openInNewTab: 'فتح في تبويب جديد',
       openInSplit: 'فتح في تقسيم',
+      alreadyOpen: 'مفتوح بالفعل',
+      openInNewTabAlreadyOpen: 'فتح في تبويب جديد، غير متاح، مفتوح بالفعل',
       ownedByProfile: profile => `مملوكة للملف الشخصي ${profile}`,
       untitledChat: id => `محادثة ${id}`,
       handoffOrigin: platform => `قادمة من ${platform}`,
@@ -380,6 +433,10 @@ export const arChrome = {
       editModels: 'تحرير النماذج',
       followDefault: 'استخدام الافتراضي من الإعدادات',
       refreshModels: 'تحديث النماذج',
+      refreshModelsUpdated: 'تم تحديث قائمة النماذج.',
+      refreshModelsUnchanged: 'لا تغييرات في قائمة النماذج.',
+      refreshModelsFailed: 'تعذّر تحديث قائمة النماذج.',
+      refreshModelsUnreachable: (names: string) => `تعذّر الوصول إلى: ${names}`,
       favorites: 'المفضلة',
       addFavorite: 'إضافة إلى المفضلة',
       removeFavorite: 'إزالة من المفضلة',
@@ -402,12 +459,20 @@ export const arChrome = {
           : `بلغ ${provider} حد الاستخدام. يمكنك اختيار نموذج لما بعد إعادة الضبط من الآن.`,
       modelResets: (time: string) => `يعود ${time}`,
       modelLimitedTip: (time: string) => `بلغ هذا النموذج حده الخاص ويعود في ${time}. النماذج الأخرى هنا ما زالت تعمل.`,
+      allowanceUsed: (percent: string) => `${percent}٪ مستخدم`,
+      allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
+      modelShares: 'نسبة الاستخدام حسب النموذج',
+      usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
+      usageLastKnown: (percent: number, ago: string) => `متبقٍ ${percent}% حسب قراءة ${ago}`,
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,
       poolLimited: (limited: number, total: number) => `${limited}/${total} من الحسابات محدودة`,
       poolAccount: (number: number) => `الحساب ${number}`,
       poolUnknown: 'بيانات الاستخدام غير متاحة',
+      sessionExpired: 'انتهت صلاحية الجلسة',
+      sessionExpiredDetail: 'انتهت صلاحية جلستك. أعِد الاتصال للمتابعة.',
+      signInExpired: (provider: string) => (provider ? `انتهت صلاحية تسجيل الدخول إلى ${provider}` : 'انتهت صلاحية تسجيل الدخول'),
       poolUnavailable: 'سجّل الدخول مجددًا',
       usageTip: (provider: string) => `${provider} يقترب من حد الاستخدام.`,
       usageWindow: (label: string, percent: number, time: null | string) =>
@@ -426,6 +491,7 @@ export const arChrome = {
       medium: 'متوسط',
       high: 'عالٍ',
       max: 'أقصى',
+      persistent: 'مستمر',
       sendsOnRoute: (level: string) => `يُرسل ${level} على هذا المسار`,
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
@@ -453,6 +519,7 @@ export const arChrome = {
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
 
       address: 'العنوان',
+      cloudMachine: 'جهاز Hermes Cloud',
       deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
       expandAgentsFor: device => `توسيع وكلاء ${device}`,
       collapseAgentsFor: device => `طي وكلاء ${device}`,
@@ -469,10 +536,20 @@ export const arChrome = {
     },
     approvalMode: {
       perProfile: 'حسب الملف الشخصي',
-      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.'
+      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
+      unread: 'غير معروف',
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.',
+      managedDescription: 'حدّده المسؤول أو مدير الحزم الذي ثبّت Hermes، لذا لا يمكن تغييره هنا.',
+      notSaved: 'تعذّر حفظ الوضع الجديد في إعدادات هذا الوكيل.',
+      yoloDescription:
+        'وضع YOLO مفعّل لهذه المحادثة، لذا تعمل دون طلبات موافقة. اكتب /yolo في المحادثة لإيقافه. الوضع أدناه يخص محادثات هذا الوكيل الأخرى.',
+      unchangedTitle: 'لم يتغير وضع الموافقة',
+      unchangedMessage: mode => `يبقى وضع الموافقة على ${mode}؛ لم يدخل التغيير المطلوب حيّز التنفيذ.`,
+      updateFailed: mode => `يبقى وضع الموافقة على ${mode}`
     },
     statusbar: {
       unknown: 'غير معروف',
+      moreProjects: 'مشاريع أخرى',
       restart: 'إعادة تشغيل',
       update: 'تحديث',
       updateInProgress: 'التحديث جار',
@@ -487,12 +564,7 @@ export const arChrome = {
       closeCommandCenter: 'إغلاق مركز الأوامر',
       openCommandCenter: 'فتح مركز الأوامر',
       showTerminal: 'إظهار الطرفية',
-      promptCacheLive: 'الذاكرة المؤقتة نشطة',
-      promptCacheCold: 'الذاكرة المؤقتة باردة',
-      promptCacheLiveTitle: until =>
-        `تبقى ذاكرة الموجّه المؤقتة نشطة حتى ${until} — رسالتك التالية تعيد استخدامها فتكلّف أقل وتبدأ أسرع`,
-      promptCacheColdTitle: 'ذاكرة الموجّه المؤقتة باردة — رسالتك التالية ستعيد معالجة الموجّه كاملًا بالسعر الكامل',
-      togglePromptCache: 'ذاكرة الموجّه المؤقتة',
+      promptCache: arPromptCache,
       hideTerminal: 'إخفاء الطرفية',
       gateway: 'البوابة',
       backend: 'الخلفية',
@@ -518,6 +590,16 @@ export const arChrome = {
       contextUsage: 'استخدام السياق',
       compressions: count => `مرات الضغط: ${count}`,
       contextUsagePanel: {
+        allowance: {
+          failed: when => `تعذر تحديث الاستخدام (المحاولة التالية ${when})`,
+          freshChat: 'تشترك فيها كل المحادثات على هذه الخطة. المحادثة الجديدة تُفرغ السياق، لا الحصة.',
+          lastRead: ago => `آخر قراءة ${ago}، ليست مباشرة.`,
+          resetsIn: when => `تُعاد بعد ${when}`,
+          throttled: when => `قراءات الاستخدام محدودة المعدل (المحاولة التالية ${when})`,
+          title: 'حصة الخطة',
+          unavailable: 'الاستخدام غير متاح حاليًا',
+          used: percent => `${percent} مستخدم`
+        },
         compact: {
           action: 'ضغط المحادثة',
           busyHint: 'أكمل الرد الحالي أو أوقفه أولًا',
@@ -589,7 +671,16 @@ export const arChrome = {
       'حُذفت البوابة التي كانت تعمل عليها هذه الطرفية، لذا لا يمكن إعادة فتحها. أغلق علامة التبويب هذه.',
     terminalGatewayNoShellBody:
       'لا توفر هذه البوابة وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
+    terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'يعمل Hermes هناك كلوحة تحكم بلا طرفيات. شغّل على ذلك الحاسوب `hermes gateway migrate --backends --apply`، ثم افتح طرفية جديدة.',
+    terminalGatewayNoTerminalBody:
+      'لم يفتح هذا العنوان طرفية ولم يذكر السبب: قد لا يوفّر طرفيات، أو قد يكون Hermes هناك قديمًا جدًا. تحقّق من العنوان وحدّث Hermes هناك.',
+    terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
+    terminalPasteRefused: 'حظر المتصفح اللصق. اضغط Shift+Insert، أو اسمح باللصق في إعدادات المتصفح ثم حاول مرة أخرى.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `انتهت الصدفة (${code ? `رمز الخروج ${code}` : `الإشارة ${signal}`}). اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.`,
     addToChat: 'إضافة للمحادثة'
   },
   zones: {
@@ -600,6 +691,7 @@ export const arChrome = {
     zoneMenuLabel: title => `خيارات المنطقة لـ ${title}`,
     lastTabKeptTitle: 'يبقى آخر تبويب',
     resizePanes: 'تغيير حجم الأجزاء',
+    closePane: 'إغلاق الجزء والاحتفاظ بعلامات التبويب',
     lastTabKeptBody:
       'تحتاج هذه المنطقة إلى تبويب مرئي واحد على الأقل. أظهر تبويبا آخر أولا، أو اطو الشريط الجانبي بأكمله.',
     toggleStripTab: title => `تبديل تبويب ${title}`,
@@ -662,6 +754,8 @@ export const arChrome = {
     },
     page: {
       copyPageUrl: 'نسخ رابط الصفحة',
+      print: 'طباعة إلى PDF…',
+      saveAs: 'حفظ الصفحة باسم…',
       inspectElement: 'فحص العنصر'
     }
   }

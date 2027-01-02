@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator, model_validator
 
 
 #: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
@@ -209,6 +209,16 @@ class FsWriteText(BaseModel):
     content: str
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
+    #: *content* carries the file's own line endings: write it as is, with no newline translation.
+    exact: bool = False
+
+
+class ReportExportBody(BaseModel):
+    """A previewed Markdown report to export: *content* is the exact text the user approved."""
+    path: str
+    content: str
+    formats: list[str] = ["md", "docx", "pdf"]
+    session_id: Optional[str] = None
 
 
 class FsRename(BaseModel):
@@ -231,6 +241,12 @@ class GitPrListBody(BaseModel):
 class SessionPrScanBody(BaseModel):
     ids: list[str] = []
 
+
+class SessionLocateBody(BaseModel):
+    # Refused past the caps, never cut short: an id left out would read as looked for.
+    ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=200)
+    rows: bool = False
+
 class GitCommitBody(BaseModel):
     path: str
     message: str
@@ -242,6 +258,8 @@ class GitWorktreeAddBody(BaseModel):
     branch: Optional[str] = None
     base: Optional[str] = None
     existingBranch: Optional[str] = None
+    ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
+    initGit: StrictBool = False  # the user agreed to make a non-empty non-Git folder a repo
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str
@@ -265,21 +283,38 @@ class LearningNodeEdit(BaseModel):
     profile: Optional[str] = None
 
 class DebugShareRequest(BaseModel):
-    # Set by the client only after the user confirmed the public upload; missing/false is refused
-    # so an empty POST can never publish logs (#94876).
-    consent: bool = False
-    # Accepted for compatibility: the public summary carries no log text, so it is always "redacted".
-    redact: bool = True
-    lines: int = 200  # recent log lines scanned for the summary's error counts
+    # Set by the client only after the user confirmed the Nous-private notice (full logs go to
+    # Nous-internal storage); missing/false is refused so an empty POST uploads nothing (#94876).
+    # A legacy ``consent: true`` agreed to the old public-paste summary, not to sending full logs,
+    # so it is not accepted in its place, and an older backend refuses this body for lacking it.
+    nous_consent: bool = False
+    lines: int = 200  # log lines per file in the report section of the bundle
 
 class TTSSpeakRequest(BaseModel):
     text: str
+    # A browser that cannot decode Ogg (Safari on iOS before 18.4 and macOS before 15.4) says so and gets MP3.
+    plays_ogg: bool = True
 
 class VoiceLiveSessionRequest(BaseModel):
-    """POST /api/audio/voice-live/session: the renderer's WebRTC SDP offer plus optional prior
-    text turns (``{"type":"message","role":..,"content":[..]}``) to seed the live voice model."""
-    sdp: str
-    history: Optional[list[dict[str, Any]]] = None
+    """POST /api/audio/voice-live/session: open a session on one live voice engine.
+
+    ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
+    absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
+    the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
+    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    engine: str = "gpt-live"
+    sdp: str = ""
+    history: Optional[list[Any]] = None
+    model: Optional[str] = None
+    voice: Optional[str] = None
+    resume_handle: str = ""
+    no_search: bool = False
+
+class VoiceLiveReleaseRequest(BaseModel):
+    """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the
+    backend opened for it (``release_id`` from the session answer: GPT-Live on Nous credits)."""
+    engine: str = "gpt-live"
+    release_id: str = ""
 
 class TTSLeaseRequest(BaseModel):
     """POST /api/audio/tts-lease: ``lease`` names the toggle/surface holding the lease
@@ -297,6 +332,11 @@ class STTLeaseRequest(BaseModel):
 class OAuthSubmitBody(BaseModel):
     session_id: str
     code: str
+
+class OAuthStartBody(BaseModel):
+    # An external CLI's sign-in only: "primary" (the profile's own login, the default), "new" (another
+    # account joining the pool) or a pool row id (sign that account in again).
+    account: Optional[str] = None
 
 class BulkDeleteSessions(BaseModel):
     ids: list[str]
@@ -353,12 +393,20 @@ class SessionPrune(BaseModel):
     branch_like: Optional[str] = None
     min_tokens: Optional[int] = None
     max_tokens: Optional[int] = None
-    min_cost: Optional[float] = None
-    max_cost: Optional[float] = None
     min_tool_calls: Optional[int] = None
     max_tool_calls: Optional[int] = None
     include_archived: bool = False
     dry_run: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_removed_cost_filters(cls, data):
+        """Unknown fields are ignored by default; ignoring these would widen what gets deleted."""
+        from hermes_cli.session_filters import REMOVED_COST_FILTERS, removed_cost_filter_error
+        for name in REMOVED_COST_FILTERS:
+            if isinstance(data, dict) and data.get(name) is not None:
+                raise ValueError(removed_cost_filter_error(name))
+        return data
 
 class CronJobCreate(BaseModel):
     paused: StrictBool = False
@@ -405,6 +453,8 @@ class MCPServerCreate(BaseModel):
     auth: Optional[str] = None  # "none" | "oauth" | "header" | None
     # One-time provisioning input; persisted only to the profile's .env.
     bearer_token: Optional[SecretStr] = None
+    enabled: bool = True  # False saves the entry without starting it until the user turns it on
+    sampling: bool = True  # False saves the entry without the server's use of the user's model
     profile: Optional[str] = None
 
 class MCPServersReplace(BaseModel):
@@ -462,6 +512,8 @@ class MemoryReset(BaseModel):
 
 class BackupRequest(BaseModel):
     output: Optional[str] = None  # defaults to a timestamped zip in the home dir
+    # `hermes backup --routines-paused`: the archive's jobs arrive paused on any receiver (a transfer).
+    routines_paused: bool = False
 
 class ImportRequest(BaseModel):
     archive: str
@@ -470,6 +522,8 @@ class ImportRequest(BaseModel):
     force: bool = False
     # --keep-host: replace the agent but keep what its host provisioned (Hermes Cloud transfer/undo).
     keep_host: bool = False
+    # The same key again answers with the import it started (web_routers/import_ops.py).
+    request_key: Optional[str] = None
 
 class HookCreate(BaseModel):
     event: str
@@ -488,6 +542,10 @@ class SkillInstallRequest(BaseModel):
     profile: Optional[str] = None
 
 class SkillUninstallRequest(BaseModel):
+    name: str
+    profile: Optional[str] = None
+
+class SkillUpdateOneRequest(BaseModel):
     name: str
     profile: Optional[str] = None
 
@@ -516,6 +574,53 @@ class ProfileCreate(BaseModel):
     # Installed async via `hermes -p <name> skills install` (skills_hub.SKILLS_DIR is import-time-bound,
     # so HERMES_HOME can't redirect it); PIDs go back for the UI to poll.
     hub_skills: list[str] = []
+
+class ProfileCatalogInstall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    display_name: Optional[str] = None
+    expected_version: Optional[str] = None
+    expected_sha: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    use_model_key: bool = False  # copy the selected model's key to this one agent
+
+    @field_validator("use_model_key", mode="before")
+    @classmethod
+    def _only_true(cls, value: Any) -> bool:
+        return value is True  # never read a copy of a key into "true" or 1
+
+    @field_validator("display_name")
+    @classmethod
+    def _display_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        title = value.strip()
+        if not value.isprintable() or not 1 <= len(title) <= 64:
+            raise ValueError("Use 1 to 64 printable characters on one line for the display name.")
+        return title
+
+
+class ProfileCatalogSetup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    plugin: str = Field(min_length=1)
+    ref: str = Field(pattern=r"^[0-9a-f]{40}$")
+    phase: Literal["prepare", "verify", "approve"]
+    outcome: Literal["done", "declined", "failed", "uncertain", "restart_required"] = "done"
+    expected_token: Optional[str] = Field(default=None, pattern=r"\S")
+    capabilities: Optional[list[str]] = None
+    installed_ref: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+
+
+class ProfileCatalogUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    expected_token: str = Field(pattern=r"\S")
+    keep_running: list[str] = []  # changed routines the user chose to leave on
+    accept_source: bool = False  # a yes to the repository the agent now comes from
+
 
 class ProfileRename(BaseModel):
     new_name: str
@@ -548,11 +653,13 @@ class SkillToggle(BaseModel):
     name: str
     enabled: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillLock(BaseModel):
     name: str
     locked: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillCreate(BaseModel):
     name: str
@@ -564,6 +671,7 @@ class SkillContentUpdate(BaseModel):
     name: str
     content: str
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class ToolsetToggle(BaseModel):
     enabled: bool
@@ -616,6 +724,11 @@ class ThemeSetBody(BaseModel):
 class FontSetBody(BaseModel):
     font: str
 
+class _PluginCapabilityConsentBody(BaseModel):
+    sha: str
+    hash: str
+
+
 class _AgentPluginInstallBody(BaseModel):
     identifier: str
     force: bool = False
@@ -624,6 +737,8 @@ class _AgentPluginInstallBody(BaseModel):
     catalog_name: Optional[str] = None
     # Pin a custom source to one full 40-hex commit SHA (same contract as ``--ref``).
     ref: Optional[str] = None
+    inspected_sha: Optional[str] = None
+    capability_consent: Optional[_PluginCapabilityConsentBody] = None
 
 class _PluginProvidersPutBody(BaseModel):
     memory_provider: Optional[str] = None
@@ -635,3 +750,16 @@ class _PluginVisibilityBody(BaseModel):
 class _PluginAutoUpdateBody(BaseModel):
     enabled: bool
 
+
+
+class CloudMachinesRefresh(BaseModel):
+    """``POST /api/cloud/machines/refresh``: one account, or every account when omitted."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    accountId: Optional[str] = Field(None, min_length=1, max_length=512)
+
+
+class CloudAgentTokenRequest(BaseModel):
+    """``POST /api/cloud/agents/{id}/token``: ``rejectedToken`` names the pass the machine just
+    answered 401 to, so the answer is never that pass again."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    rejectedToken: Optional[str] = Field(None, max_length=16384)

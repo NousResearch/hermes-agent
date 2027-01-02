@@ -7,6 +7,12 @@ export const BACKUP_SETTINGS_HREF = '/settings?tab=backup'
 /** The query param naming the cloud agent to preselect in the transfer list. */
 export const CLOUD_AGENT_PARAM = 'cloudAgent'
 
+/** `?section=transfer` lands on the Transfer to Hermes Cloud section (its machine step), not the top. */
+export const BACKUP_SECTION_PARAM = 'section'
+export const TRANSFER_SECTION = 'transfer'
+export const TRANSFER_SECTION_ID = 'backup-transfer-to-cloud'
+export const TRANSFER_SETTINGS_HREF = `${BACKUP_SETTINGS_HREF}&${BACKUP_SECTION_PARAM}=${TRANSFER_SECTION}`
+
 /** The old `/move-to-cloud?agent=<name>` route (the portal's `hermes://open/move-to-cloud` link)
  *  → Settings ▸ Backup & Transfer, keeping the agent it names. */
 export function backupSettingsHrefForLegacy(search: string): string {

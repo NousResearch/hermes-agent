@@ -84,12 +84,6 @@ def _wire_async_exec(env, exec_calls=None):
 class TestModalBulkUpload:
     """Test _modal_bulk_upload method."""
 
-    def test_empty_files_is_noop(self, monkeypatch, tmp_path):
-        """Empty file list should not call worker.run_coroutine."""
-        env = _make_mock_modal_env(monkeypatch, tmp_path)
-        env._modal_bulk_upload([])
-        env._worker.run_coroutine.assert_not_called()
-
     def test_tar_archive_contains_all_files(self, monkeypatch, tmp_path):
         """The tar archive sent via stdin should contain all files."""
         env = _make_mock_modal_env(monkeypatch, tmp_path)

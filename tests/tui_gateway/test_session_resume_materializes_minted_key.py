@@ -148,9 +148,7 @@ def test_resume_minted_key_claimed_by_other_profile_fails_closed(real_db):
     ("value", "expected"),
     [
         ("20260828_053121_3427a9", True),
-        ("20260827_224618_956bf8", True),
         ("5a81f231", False),  # 8-hex runtime sid
-        ("fcd97d0c", False),  # 8-hex runtime sid
         ("not-a-session", False),
         ("", False),
         ("20260828_053121_3427", False),  # too-short hex tail

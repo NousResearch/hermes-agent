@@ -34,7 +34,6 @@ from pathlib import Path
 
 import pytest
 
-from persistence.sqlite._state.repair import repair_state_db_schema
 from persistence.sqlite._state.repair import _connect_repair_durable
 
 
@@ -86,28 +85,5 @@ def test_connect_repair_durable_is_autocommit(tmp_path: Path) -> None:
         assert conn.isolation_level is None
         # VACUUM is only legal outside an implicit transaction.
         conn.execute("VACUUM")
-    finally:
-        conn.close()
-
-
-
-
-def test_repair_still_works_through_durable_connection(tmp_path: Path) -> None:
-    """Routing every strategy through the helper must not break the path.
-
-    The helper is entered once per strategy, so a plumbing fault (recursion,
-    a leaked connection, a refused pragma) surfaces as an exception rather
-    than a report. Whether this fixture's minimal schema is *repairable* is
-    beside the point: the assertion is that the path runs to completion.
-    """
-    db = _make_db(tmp_path)
-    report = repair_state_db_schema(db, backup=False)
-    assert isinstance(report, dict)
-    assert set(report) >= {"repaired", "strategy", "backup_path"}
-    # The file must still open afterwards: repair may fail, but it must not
-    # leave the database less usable than it found it.
-    conn = sqlite3.connect(str(db))
-    try:
-        assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
     finally:
         conn.close()

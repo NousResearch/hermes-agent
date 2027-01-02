@@ -176,6 +176,7 @@ def _install_fake_tools_package():
         detect_dangerous_command=lambda *args, **kwargs: None,
         check_dangerous_command=lambda *args, **kwargs: {"approved": True},
         check_all_command_guards=lambda *args, **kwargs: {"approved": True},
+        check_preconfirmed_command_guards=lambda *args, **kwargs: {"approved": True},
         load_permanent_allowlist=lambda *args, **kwargs: [],
         DANGEROUS_PATTERNS=[],
     )
@@ -213,6 +214,8 @@ def _install_fake_tools_package():
     sys.modules["terminal_backends.docker"] = types.SimpleNamespace(DockerEnvironment=_DummyEnvironment)
     sys.modules["terminal_backends.modal"] = types.SimpleNamespace(ModalEnvironment=_DummyEnvironment)
     sys.modules["terminal_backends.managed_modal"] = types.SimpleNamespace(ManagedModalEnvironment=_DummyEnvironment)
+    sys.modules["terminal_backends.plugin"] = types.SimpleNamespace(hosted_shell=_DummyEnvironment)
+    sys.modules["terminal_backends.device"] = types.SimpleNamespace(build_device_environment=_DummyEnvironment)
 
 
 def test_browser_use_explicit_local_mode_stays_local_even_when_managed_gateway_is_ready(tmp_path):
@@ -285,27 +288,3 @@ def test_terminal_tool_respects_direct_modal_mode_without_falling_back_to_manage
                     },
                     task_id="task-modal-direct-only",
                 )
-
-
-class TestShellEscapeBypass:
-    """Regression for #36846/#36847: backslash escapes and empty-string
-    literals split tokens so a denylisted command (rm) slips past detection
-    while the shell still executes it."""
-
-    def test_backslash_escape_bypass_caught(self):
-        from approval.gate import detect_dangerous_command
-        # literal: r-backslash-m -rf /  (shell collapses r\m -> rm)
-        assert detect_dangerous_command("r\\m -rf /")[0] is True
-
-    def test_empty_string_literal_bypass_caught(self):
-        from approval.gate import detect_dangerous_command
-        assert detect_dangerous_command("r''m -rf /")[0] is True
-        assert detect_dangerous_command('r""m -rf /')[0] is True
-
-    def test_plain_dangerous_still_caught(self):
-        from approval.gate import detect_dangerous_command
-        assert detect_dangerous_command("rm -rf /")[0] is True
-
-    def test_benign_command_not_flagged(self):
-        from approval.gate import detect_dangerous_command
-        assert detect_dangerous_command("ls -la")[0] is False

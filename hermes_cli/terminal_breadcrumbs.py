@@ -55,8 +55,9 @@ def is_enabled() -> bool:
     """Config gate: ``session.terminal_continue`` (default true)."""
     try:
         from hermes_cli.config import load_config
+        from hermes_cli.config_schema import SessionSection
 
-        return bool((load_config().get("session") or {}).get("terminal_continue", True))
+        return SessionSection.from_config(load_config()).terminal_continue
     except Exception:
         return True
 

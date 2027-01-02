@@ -38,7 +38,10 @@ export const arCommandCenter = {
       generatedTag: 'مُولّد',
       adoptFailed: 'تعذّر تبنّي ذلك الحيوان الأليف.',
       toggleFailed: enabled => `تعذّر ${enabled ? 'تشغيل' : 'إيقاف'} الحيوان الأليف.`,
-      noneAvailable: 'لا توجد حيوانات أليفة متاحة — اختر واحدا أدناه لتثبيته.'
+      noneAvailable: 'لا توجد حيوانات أليفة متاحة — اختر واحدا أدناه لتثبيته.',
+      otherConnection: machine => `تعمل هذه المحادثة على ${machine}. انتقل إلى ${machine} لتغيير حيوانها الأليف.`,
+      unclearConnection: 'لا يمكن تحديد الجهاز الذي تعمل عليه هذه المحادثة. افتح محادثة أخرى لتغيير الحيوان الأليف.',
+      madeElsewhere: machine => `أُنشئ هذا الحيوان الأليف على ${machine}. انتقل إلى ${machine} لإكماله.`
     },
     generatePet: {
       title: 'توليد حيوان أليف',
@@ -122,7 +125,7 @@ export const arCommandCenter = {
       },
       usage: {
         title: 'لوحة الاستخدام',
-        detail: 'نشاط الرموز والتكلفة والمهارات'
+        detail: 'نشاط الرموز والمهارات'
       }
     },
     providerNavigate: 'فتح المزود',
@@ -160,8 +163,6 @@ export const arCommandCenter = {
     statSessions: 'الجلسات',
     statApiCalls: 'نداءات API',
     statTokens: 'الرموز',
-    statCost: 'التكلفة',
-    actualCost: cost => `التكلفة الفعلية ${cost}`,
     loadingUsage: 'جار تحميل الاستخدام',
     noUsage: period => `لا يوجد استخدام خلال ${period} يوم`,
     retry: 'إعادة المحاولة',
@@ -175,9 +176,26 @@ export const arCommandCenter = {
     noSkillActivity: 'لا يوجد نشاط مهارات',
     actions: count => `${count} إجراء`,
     maintenance: {
-      debugShareConfirm: 'رفع تقرير التصحيح إلى خدمة لصق عامة؟',
+      debugShare: 'مشاركة التصحيح',
+      debugShareDesc:
+        'إرسال حزمة تصحيح تضم السجلات الكاملة إلى فريق Nous بشكل خاص (ليست خدمة لصق عامة؛ تُحذف تلقائيا بعد 14 يوما)',
+      debugShareConfirm: 'إرسال تقرير التصحيح إلى فريق Nous بشكل خاص؟',
       debugShareConfirmDesc:
-        'يرفع ملخصا إلى خدمة لصق عامة: إصدارات Hermes وPython ونظام التشغيل، وأسماء المنصات المتصلة ومجموعات الأدوات، وأسماء مفاتيح الإعداد (دون قيمها)، وأعداد التحذيرات والأخطاء. لا يحتوي على أي أسطر من السجلات أو نصوص الرسائل. تُحذف اللصقات تلقائيا بعد 6 ساعات؛ وإذا تعذّر الوصول إلى paste.rs فإن البديل dpaste.com يبقيها عامة ليوم واحد ولا يمكن حذفها قبل ذلك.'
+        'يرفع حزمة تصحيح إلى التخزين الداخلي لدى Nous، لا إلى خدمة لصق عامة. تتضمن معلومات النظام (نظام التشغيل، وإصدارا Python وHermes، والمزوّد، ومفاتيح API المُعدّة دون المفاتيح نفسها)، والسجلات الكاملة للوكيل وخدمة Hermes وسطح المكتب (حتى 512 كيلوبايت لكل منها، إضافة إلى سجلات التحديث إن وُجدت)، والتي يُرجّح أن تحتوي على محتوى المحادثات ومخرجات الأدوات ومسارات الملفات. تُحجب الأسرار قبل الرفع. لا يمكن الاطلاع عليها إلا لموظفي Nous ومشرفي Discord المعتمدين، وتُحذف تلقائيا بعد 14 يوما.',
+      debugShareSend: 'إرسال إلى Nous',
+      debugShareRunning: 'جار الإرسال إلى Nous...',
+      debugShareSent: 'أُرسلت إلى فريق Nous بشكل خاص',
+      debugShareSentDesc:
+        'لا يمكن فتح هذا الرابط إلا لموظفي Nous. شارك الرابط أو المعرّف المرجعي في محادثة الدعم. تُحذف الحزمة تلقائيا بعد 14 يوما.',
+      debugShareViewLink: 'رابط الموظفين',
+      debugShareReference: 'المعرّف المرجعي',
+      debugShareFailed: 'فشلت مشاركة التصحيح',
+      debugShareBackendTooOld:
+        'لم يُرسل: إصدار Hermes المتصل به هذا التطبيق قديم ولا يدعم مشاركة التصحيح الخاصة. حدّث Hermes على ذلك الجهاز ثم أعد المحاولة.',
+      copyLink: 'نسخ الرابط',
+      linkCopied: 'تم نسخ الرابط',
+      copyId: 'نسخ المعرّف',
+      idCopied: 'تم نسخ المعرّف المرجعي'
     }
   },
   messaging: {
@@ -205,6 +223,8 @@ export const arCommandCenter = {
       installedDetail: 'أدخل بيانات الاعتماد لربطها.',
       installFailed: (name: string) => `تعذّر تثبيت ${name}`,
       lazyOff: 'التثبيت التلقائي للإضافات متوقف (security.allow_lazy_installs)، لذا لا يثبّتها Hermes من هنا.',
+      pluginNeedsPackage: module => `تحتاج هذه الإضافة إلى حزمة Python ‏${module}، وهي غير مثبّتة. حدّث الإضافة أو أعد تثبيتها، ثم أعد تشغيل البوابة.`,
+      pluginNotLoaded: 'تعذّر تحميل هذه الإضافة. راجع سجل البوابة لمعرفة السبب.',
       runCommand: 'ثبّتها من الطرفية:',
     },
     search: 'بحث',
@@ -465,6 +485,7 @@ export const arCommandCenter = {
     exportProfile: 'تصدير ملف شخصي…',
     exportMenu: 'تصدير…',
     imported: 'تم استيراد الملف الشخصي',
+    importLeftOut: 'لم يُنسخ من config.yaml المشترك (اضبطه بنفسك إذا احتجت إليه)',
     exported: 'تم تصدير الملف الشخصي',
     failedImport: 'فشل استيراد الملف الشخصي',
     failedExport: 'فشل تصدير الملف الشخصي',
@@ -585,6 +606,7 @@ export const arCommandCenter = {
     failedDelete: 'فشل الحذف',
     failedCopy: 'فشل النسخ',
     failedLoadSoul: 'فشل تحميل التعليمات',
+    unfinishedDelete: 'لم يكتمل الحذف',
     failedSaveSoul: 'فشل حفظ التعليمات',
     failedCreate: 'فشل الإنشاء',
     failedRename: 'فشل إعادة التسمية'
@@ -605,6 +627,7 @@ export const arCommandCenter = {
     },
     deliveryLabels: {
       local: 'سطح المكتب هذا',
+      inbox: 'صندوق الوارد',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

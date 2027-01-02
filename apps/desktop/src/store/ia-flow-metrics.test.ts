@@ -14,7 +14,7 @@ import { $freeTierSignIn, type FreeTierSignInState } from './free-tier-sign-in'
 import { observeIaFlows } from './ia-flow-metrics'
 import { $newVersionReady } from './new-version'
 import { $shellChoice } from './shell-variant'
-import { $backendUpdateApply, $updateApply, type UpdateApplyState } from './updates'
+import { $backendUpdateApply, $updateApply, confirmRunningWork, type UpdateApplyState } from './updates'
 
 /** Today's recorded counts of `prefix` actions, by action|via. */
 async function recorded(prefix: string): Promise<Record<string, number>> {
@@ -139,6 +139,15 @@ describe('the update', () => {
     $updateApply.set(apply({ error: 'updater-spawn-failed', stage: 'error' }))
 
     expect(await recorded('ia.update.')).toEqual({ 'ia.update.failed|state': 1, 'ia.update.started|state': 1 })
+  })
+
+  it('counts no ending for an install that stopped to ask about running work', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+    $updateApply.set(apply({ applying: true, stage: 'prepare' }))
+    confirmRunningWork([{ kind: 'chat' }])
+
+    expect(await recorded('ia.update.')).toEqual({ 'ia.update.started|state': 1 })
   })
 
   it('counts a restart hand-off as finished when the updater closes the window', async () => {

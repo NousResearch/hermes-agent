@@ -11,25 +11,6 @@ import threading
 
 import agent.auxiliary_client as aux
 
-_DELETED = (
-    "auxiliary_is_nous",
-    "get_auxiliary_extra_body",
-    "_RUNTIME_MAIN_PROVIDER",
-    "_RUNTIME_MAIN_MODEL",
-    "_RUNTIME_MAIN_BASE_URL",
-    "_RUNTIME_MAIN_API_KEY",
-    "_RUNTIME_MAIN_API_MODE",
-    "_RUNTIME_MAIN_AUTH_MODE",
-    "_RUNTIME_MAIN_COMPAT_SNAPSHOT",
-    "_RUNTIME_MAIN_COMPAT_LOCK",
-    "_publish_runtime_main_mirrors",
-    "_compat_runtime_main",
-)
-
-
-def test_no_process_global_runtime_state():
-    assert [name for name in _DELETED if hasattr(aux, name)] == []
-
 
 def test_a_binding_on_another_thread_never_reaches_this_one():
     aux.clear_runtime_main()

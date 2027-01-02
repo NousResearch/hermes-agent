@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
 from hermes_cli.config import load_config, save_config
 from tests.hermes_cli.test_goal_dispatch import _surface
 

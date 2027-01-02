@@ -31,6 +31,7 @@ vi.mock('../page-views', () => ({
   ConnectionsView: () => <div data-testid="connections-view" />,
   DesignSystemView: () => null,
   InboxView: () => null,
+  MailView: () => null,
   MessagingView: () => null
 }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
@@ -45,6 +46,10 @@ vi.mock('../shell/hooks/use-statusbar-items', () => ({
   useStatusbarItems: () => ({ leftStatusbarItems: [], statusbarItems: [] })
 }))
 vi.mock('../shell/statusbar-controls', () => ({ StatusbarControls: () => null }))
+vi.mock('../shell/approval-owner', () => ({
+  useApprovalOwnerSync: () => {},
+  useFocusedApprovalOwner: () => ({ connectionId: 'local', profile: 'default' })
+}))
 vi.mock('./latest-actions', () => ({ latestChatActions: () => ({}), latestSidebarActions: () => ({}) }))
 vi.mock('./panes', () => ({ setStatusbarItemGroup: vi.fn(), useStatusbarContributions: () => [] }))
 vi.mock('../shell/model-menu-panel', () => ({ ModelMenuPanel: () => null }))

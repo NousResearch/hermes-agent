@@ -85,8 +85,9 @@ async def test_voice_message_still_transcribed():
 
 
 @pytest.mark.asyncio
-async def test_audio_attachment_context_note_format():
+async def test_audio_attachment_context_note_format(monkeypatch):
     """Context note for audio file attachments should include the file path and guidance."""
+    monkeypatch.setenv('TERMINAL_ENV', 'local')
     runner = _make_runner(stt_enabled=True)
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="1", chat_type="dm")
     event = _audio_event("/tmp/cache_12345_my_song.mp3")
@@ -95,18 +96,10 @@ async def test_audio_attachment_context_note_format():
         "speech.transcription.transcriber.transcribe_audio",
         side_effect=AssertionError("must not be called"),
     ):
-        with patch(
-            "terminal_backends.credential_files.to_agent_visible_cache_path",
-            side_effect=lambda p: p,
-        ):
-            result = await runner._prepare_inbound_message_text(
-                event=event,
-                source=source,
-                history=[],
-            )
+        result = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
 
     # STT must not run (transcribe_audio raises); the agent sees the file path.
-    assert "my_song.mp3" in result
+    assert result and "/tmp/cache_12345_my_song.mp3" in result
 
 
 # ---------------------------------------------------------------------------

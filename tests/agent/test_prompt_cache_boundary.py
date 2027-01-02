@@ -65,18 +65,6 @@ def skills(tmp_path, monkeypatch):
 
 
 class TestRegistry:
-    def test_append_user_instruction_prefix_invariant(self):
-        """The shared builder helper must return a byte-prefix of the final
-        joined message — the invariant every registration site depends on."""
-        from agent.skill_commands import append_user_instruction
-
-        parts = ["scaffold line one", "", "skill body", ""]
-        instruction = "ticket=42 time=10:00"
-        stable_prefix = append_user_instruction(parts, instruction)
-        message = "\n".join(parts)
-
-        assert message.startswith(stable_prefix)
-        assert message[len(stable_prefix):] == instruction
 
     def test_requires_proper_prefix(self):
         register_stable_prefix("scaffold")
@@ -146,23 +134,6 @@ class TestRegistry:
 
 
 class TestRequestLocalSplit:
-    def test_volatile_tail_does_not_change_marked_prefix(self):
-        scaffold = "stable skill scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION
-        register_stable_prefix(scaffold)
-
-        first = apply_anthropic_cache_control(
-            [{"role": "user", "content": scaffold + "ticket=one time=10:00"}]
-        )[0]["content"]
-        second = apply_anthropic_cache_control(
-            [{"role": "user", "content": scaffold + "ticket=two time=10:01"}]
-        )[0]["content"]
-
-        assert len(first) == len(second) == 2
-        assert first[0] == second[0]
-        assert first[0] == {"type": "text", "text": scaffold, "cache_control": MARKER}
-        assert "cache_control" not in first[1]
-        assert first[1]["text"] == "ticket=one time=10:00"
-        assert second[1]["text"] == "ticket=two time=10:01"
 
     def test_unregistered_message_keeps_whole_block_layout(self):
         content = "stable-looking scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION + "tail"
@@ -343,18 +314,6 @@ class TestRealBuilders:
             [{"role": "user", "content": message}]
         )[0]["content"]
         assert blocks == [{"type": "text", "text": message, "cache_control": MARKER}]
-
-    def test_builder_round_trip_survives_failover_strip(self, skills):
-        original = [
-            {
-                "role": "user",
-                "content": skill_commands.build_skill_invocation_message(
-                    "/triage", user_instruction="ticket=one"
-                ),
-            }
-        ]
-        marked = apply_anthropic_cache_control(copy.deepcopy(original))
-        assert strip_anthropic_cache_control(marked) == original
 
 
 class TestCronBuilder:

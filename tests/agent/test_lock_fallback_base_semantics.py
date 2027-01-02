@@ -1,4 +1,4 @@
-"""Steer requeue/drain semantics and the ``_is_openai_client_closed`` truth table."""
+"""Steer requeue semantics and the ``_is_openai_client_closed`` truth table."""
 from __future__ import annotations
 
 import threading
@@ -8,7 +8,6 @@ import pytest
 
 from agent.agent_runtime_helpers import _requeue_pending_steer
 from agent.client_lifecycle import ClientLifecycleMixin
-from agent.interrupt_control import InterruptControlMixin
 
 
 class _Bare:
@@ -24,19 +23,6 @@ def test_requeue_pending_steer_appends_to_existing_steer():
     agent._pending_steer = "old"
     _requeue_pending_steer(agent, "new")
     assert agent._pending_steer == "old\nnew"
-
-
-# ------------------------------------------------------- interrupt_control slots
-
-
-def test_steer_and_drain_roundtrip_with_lock():
-    agent = _Bare()
-    agent._pending_steer_lock = threading.Lock()
-    agent._pending_steer = None
-    assert InterruptControlMixin.steer(agent, "a")
-    assert InterruptControlMixin.steer(agent, "b")
-    assert InterruptControlMixin._drain_pending_steer(agent) == "a\nb"
-    assert agent._pending_steer is None
 
 
 # ------------------------------------------------------ _is_openai_client_closed

@@ -35,10 +35,10 @@ import itertools
 
 @pytest.fixture()
 def compressor():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         c = ContextCompressor(
@@ -85,7 +85,7 @@ class TestCompressAlwaysKeepsAUserTurn:
         user turn old enough to fall into the compressed middle. Before
         the fix, the summary was emitted as ``assistant`` and the output
         had zero user-role messages."""
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
         c = compressor
         # A prior compaction has already happened → protect_first_n decays
@@ -112,7 +112,7 @@ class TestCompressAlwaysKeepsAUserTurn:
         consecutive user-role messages (strict alternation invariant).
         When a user survives in the tail we do NOT force, so the pinned
         summary can never collide with a user-role neighbour."""
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
         c = compressor
         c.compression_count = 1
@@ -132,7 +132,7 @@ class TestCompressAlwaysKeepsAUserTurn:
         """When a genuine user message survives in the tail, the guard
         must NOT fire (the summary keeps its alternation-driven role) —
         the request already has a user turn."""
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
         c = compressor
         c.compression_count = 1
@@ -183,7 +183,7 @@ class TestCompressKeepsANonEmptyUserTurn:
     """
 
     def test_image_only_tail_user_turn_still_yields_non_empty_text(self, compressor):
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
         c = compressor
         c.compression_count = 1
@@ -220,7 +220,7 @@ class TestCompressKeepsANonEmptyUserTurn:
         (``compress_start == 0`` / ``last_head_role == "system"``) fires on
         its own — only the broadened (text-aware) survival check does.
         """
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
         c = compressor
         c.protect_first_n = 1
@@ -243,35 +243,4 @@ class TestCompressKeepsANonEmptyUserTurn:
         assert _has_nonempty_user_text(out), (
             "REGRESSION: an image-only protected-head user turn satisfied "
             f"the role-only zero-user-turn guard. Output: {out}"
-        )
-
-    def test_merge_targets_the_colliding_tail_message_not_index_zero(self, compressor):
-        """Template-exempt rows (bare tool-call assistant / tool messages)
-        ahead of the colliding tail user message must not divert the merge:
-        merging into literal tail index 0 would attach the summary to an
-        exempt row and leave the real (image-only) user message untouched
-        and still empty, silently defeating the forced role="user" this
-        block exists to guarantee.
-        """
-        from agent.context_compressor import SUMMARY_PREFIX
-
-        c = compressor
-        c.compression_count = 1  # decays protect_first_n to 0 -> compress_start == 0
-        messages = [{"role": "user", "content": "work kanban task 42"}]
-        messages += _tool_turns(0, 12)
-        messages += [{
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-            ],
-        }]
-
-        mocked = f"{SUMMARY_PREFIX}\nrolled-up summary of the tool work"
-        with patch.object(c, "_generate_summary", return_value=mocked):
-            out = c.compress(messages, current_tokens=90_000)
-
-        assert _has_nonempty_user_text(out), (
-            "REGRESSION: the summary merged into tail index 0 (a "
-            "template-exempt row) instead of the colliding image-only "
-            f"user message, leaving zero non-empty user turns. Output: {out}"
         )

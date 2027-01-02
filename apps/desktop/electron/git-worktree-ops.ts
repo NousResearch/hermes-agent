@@ -7,6 +7,12 @@ import path from 'node:path'
 
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit } from './no-console-git'
+import {
+  checkWorktreeSpace,
+  DEFAULT_WORKTREE_MIN_FREE_GB,
+  statfsFreeBytes,
+  worktreeLowDiskError
+} from './worktree-disk-space'
 
 function runGit(gitBin, args, cwd): Promise<string> {
   return execGit(gitBin, args, { cwd, timeoutMs: 30_000 }).then(result => {
@@ -193,31 +199,61 @@ async function defaultBranch(gitBin, cwd) {
   return ''
 }
 
+// A folder that already holds files is the user's own project: making it a git
+// repo is their call. The renderer asks, then retries with `initGit: true`.
+function needsGitInitError(dir: string): Error {
+  const detail = { code: 'worktree_needs_git_init', path: dir }
+
+  return Object.assign(new Error(`worktree_needs_git_init: ${JSON.stringify(detail)}`), { code: detail.code })
+}
+
+function isEmptyDir(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).length === 0
+  } catch {
+    return false
+  }
+}
+
 // A brand-new project folder isn't a git repo — and a freshly-init'd one has no
 // commit to branch from — so `git worktree add` would fail. Make the dir a repo
 // with a root commit on the user's behalf so worktrees "just work". No-op for a
 // repo that already has commits; never touches the user's files (the seed commit
 // is `--allow-empty`), and never inits a dir that already lives inside a repo.
-async function ensureGitRepo(gitBin, dir) {
+// A non-empty folder is only initialized once the user agreed (`allowInit`), and
+// `beforeWrite` (the free-space gate) runs before anything is written, so
+// cancelling either prompt leaves the folder exactly as it was.
+async function ensureGitRepo(gitBin, dir, allowInit = false, beforeWrite: () => Promise<void> = async () => {}) {
   let needsRoot = false
+  let inside = ''
 
   try {
-    const inside = (await runGit(gitBin, ['rev-parse', '--is-inside-work-tree'], dir)).trim()
-
-    if (inside !== 'true') {
-      await runGit(gitBin, ['init'], dir)
-      needsRoot = true
-    } else {
-      // Repo exists; a worktree still needs a HEAD to branch from.
-      try {
-        await runGit(gitBin, ['rev-parse', '--verify', 'HEAD'], dir)
-      } catch {
-        needsRoot = true
-      }
+    inside = (await runGit(gitBin, ['rev-parse', '--is-inside-work-tree'], dir)).trim()
+  } catch (error) {
+    // Only "not a git repository (or any of the parent directories)" is that answer. A
+    // missing folder, a checkout whose repository moved ("not a git repository: <path>"),
+    // or a repository git refuses to open (another owner) keeps its real error.
+    if (!/not a git repository \(or any/i.test(errorStderr(error))) {
+      throw error
     }
-  } catch {
+  }
+
+  if (inside !== 'true') {
+    if (!allowInit && !isEmptyDir(dir)) {
+      throw needsGitInitError(dir)
+    }
+
+    await beforeWrite()
     await runGit(gitBin, ['init'], dir)
     needsRoot = true
+  } else {
+    // Repo exists; a worktree still needs a HEAD to branch from.
+    try {
+      await runGit(gitBin, ['rev-parse', '--verify', 'HEAD'], dir)
+    } catch {
+      needsRoot = true
+      await beforeWrite()
+    }
   }
 
   if (needsRoot) {
@@ -260,7 +296,27 @@ function uniqueDir(base) {
   return dir
 }
 
-async function addExistingBranchWorktree(gitBin, root, name) {
+// A new checkout on a nearly full disk is refused unless the user said
+// "Create anyway" (`ignoreDiskSpace`). Switching the main checkout writes no
+// new tree, so only the paths that add a worktree directory ask. `ref` is what
+// git will check out: the existing branch, or the base a new branch starts from.
+async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb, ref) {
+  if (ignoreDiskSpace) {
+    return
+  }
+
+  const shortfall = await checkWorktreeSpace(root, minFreeGb, {
+    freeBytes: statfsFreeBytes,
+    // --no-lazy-fetch: a partial clone would download every missing blob to size it.
+    lsTree: () => runGit(gitBin, ['--no-lazy-fetch', 'ls-tree', '-r', '-l', '--end-of-options', ref], root)
+  })
+
+  if (shortfall) {
+    throw worktreeLowDiskError(shortfall)
+  }
+}
+
+async function addExistingBranchWorktree(gitBin, root, name, space) {
   const requested = sanitizeBranch(name)
 
   if (!requested) {
@@ -302,6 +358,7 @@ async function addExistingBranchWorktree(gitBin, root, name) {
     return { path: root, branch, repoRoot: root }
   }
 
+  await space(remote ? requested : branch)
   const dir = uniqueDir(path.join(root, '.worktrees', slugify(branch)))
 
   if (remote) {
@@ -331,21 +388,34 @@ async function addExistingBranchWorktree(gitBin, root, name) {
   return { path: dir, branch, repoRoot: root }
 }
 
-async function addWorktree(repoPath, options, gitBin) {
+async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTREE_MIN_FREE_GB) {
   if (gitBin === null) {
     throw new Error('git is not available')
   }
 
   const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree add' })
-  // A new project's folder may not be a git repo yet — init it (with a root
-  // commit) so the worktree has something to branch from.
-  await ensureGitRepo(gitBin, resolved)
-  const root = await mainRoot(gitBin, resolved)
   const opts = options || {}
 
-  if (opts.existingBranch) {
-    return addExistingBranchWorktree(gitBin, root, opts.existingBranch)
+  // `base` comes straight from IPC; a leading '-' would be parsed by git as an
+  // option (e.g. --force) instead of a ref. Reject it before any git command:
+  // `ensureGitRepo` below turns a plain folder into a repository.
+  if (!opts.existingBranch && opts.base && String(opts.base).startsWith('-')) {
+    throw new Error(`invalid worktree base ref: ${opts.base}`)
   }
+
+  // A new project's folder may not be a git repo yet — init it (with a root
+  // commit) so the worktree has something to branch from.
+  await ensureGitRepo(gitBin, resolved, opts.initGit === true, () =>
+    assertWorktreeSpace(gitBin, resolved, Boolean(opts.ignoreDiskSpace), minFreeGb, 'HEAD')
+  )
+  const root = await mainRoot(gitBin, resolved)
+  const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref)
+
+  if (opts.existingBranch) {
+    return addExistingBranchWorktree(gitBin, root, opts.existingBranch, space)
+  }
+
+  await space(opts.base ? String(opts.base) : 'HEAD')
 
   const slug = slugify(opts.name || `work-${Date.now().toString(36)}`)
   const branch = sanitizeBranch(opts.branch) || `hermes/${slug}`

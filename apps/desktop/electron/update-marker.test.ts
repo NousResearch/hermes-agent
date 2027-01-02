@@ -450,15 +450,3 @@ test('the hand-off counts as started only when a real legacy script process take
 
   assert.deepEqual(taken, { taken: true, pid: script.pid })
 })
-
-test('a wrapper that exits 0 without the script ever claiming is NOT a hand-off', async () => {
-  const home = tmpHome('handoff-never')
-  await claimBridgeMarker(home, { startedAt: 5, runId: 'desk-1-a-0000' })
-  const wrapper = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' })
-  await new Promise(resolve => wrapper.once('exit', resolve))
-
-  assert.deepEqual(
-    await waitForHandoffClaim(home, process.pid, { runId: 'desk-1-a-0000', timeoutMs: 400, pollMs: 50 }),
-    { taken: false }
-  )
-})

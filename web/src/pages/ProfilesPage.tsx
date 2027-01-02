@@ -27,6 +27,7 @@ import spinners from "unicode-animations";
 import { H2 } from "@nous-research/ui/ui/components/typography/h2";
 import { api } from "@/lib/api";
 import type { ActiveProfileInfo, ProfileInfo } from "@/lib/api";
+import type { UnfinishedProfileDelete } from "@/lib/api-profiles";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
@@ -48,6 +49,9 @@ import { usePageHeader } from "@/contexts/usePageHeader";
 import { cn, themedBody } from "@/lib/utils";
 import { errorMessage } from "@/lib/api-error";
 import { ProfileCreationReceipt, type CreationReceipt } from "./ProfileCreationReceipt";
+import { ActiveProfileBanner, UnfinishedDeletesNotice } from "./ProfilesNotices";
+import { SoulEditorBody } from "./ProfilesPage_soul";
+import { useSoulEditor } from "./ProfilesPage_soulState";
 
 
 /** Braille unicode spinner (`unicode-animations`); static first frame when reduced motion is preferred. */
@@ -272,6 +276,7 @@ function useCreationFeedback() {
 export default function ProfilesPage() {
   const navigate = useNavigate();
   const [profiles, setProfiles] = useState<ProfileInfo[]>([]);
+  const [unfinishedDeletes, setUnfinishedDeletes] = useState<UnfinishedProfileDelete[]>();
   const [activeInfo, setActiveInfo] = useState<ActiveProfileInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const { toast, showToast, creationReceipt, setCreationReceipt } = useCreationFeedback();
@@ -355,11 +360,8 @@ export default function ProfilesPage() {
 
   // Inline SOUL editor state
   const [editingSoulFor, setEditingSoulFor] = useState<string | null>(null);
-  const [soulText, setSoulText] = useState("");
-  const [soulSaving, setSoulSaving] = useState(false);
-  // Tracks the latest SOUL request so out-of-order responses don't overwrite
-  // newer state when the user switches profiles or closes the editor.
-  const activeSoulRequest = useRef<string | null>(null);
+  const soul = useSoulEditor(showToast, () => setEditingSoulFor(null));
+  const { forget: forgetSoul, load: loadSoul } = soul;
 
   // Inline description editor state
   const [editingDescFor, setEditingDescFor] = useState<string | null>(null);
@@ -413,6 +415,7 @@ export default function ProfilesPage() {
     Promise.all([api.getProfiles(), api.getActiveProfile().catch(() => null)])
       .then(([res, active]) => {
         setProfiles(res.profiles);
+        setUnfinishedDeletes(res.unfinished_deletes);
         setActiveInfo(active);
       })
       .catch((e) => showToast(`${t.status.error}: ${errorMessage(e)}`, "error"))
@@ -529,12 +532,12 @@ export default function ProfilesPage() {
 
   // Closes whichever editor dialog is open (model / description / SOUL).
   const closeEditor = useCallback(() => {
-    activeSoulRequest.current = null;
+    forgetSoul();
     activeDescRequest.current = null;
     setEditingModelFor(null);
     setEditingDescFor(null);
     setEditingSoulFor(null);
-  }, []);
+  }, [forgetSoul]);
 
   const openSoulEditor = useCallback(
     async (name: string) => {
@@ -547,35 +550,10 @@ export default function ProfilesPage() {
       setEditingDescFor(null);
       setEditingModelFor(null);
       setEditingSoulFor(name);
-      setSoulText("");
-      activeSoulRequest.current = name;
-      try {
-        const soul = await api.getProfileSoul(name);
-        if (activeSoulRequest.current === name) {
-          setSoulText(soul.content);
-        }
-      } catch (e) {
-        if (activeSoulRequest.current === name) {
-          showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
-        }
-      }
+      await loadSoul(name);
     },
-    [closeEditor, editingSoulFor, showToast, t.status.error],
+    [closeEditor, editingSoulFor, loadSoul],
   );
-
-  const handleSaveSoul = async (name: string) => {
-    setSoulSaving(true);
-    try {
-      await api.updateProfileSoul(name, soulText);
-      showToast(`${t.profiles.soulSaved}: ${name}`, "success");
-      activeSoulRequest.current = null;
-      setEditingSoulFor(null);
-    } catch (e) {
-      showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
-    } finally {
-      setSoulSaving(false);
-    }
-  };
 
   const openDescEditor = useCallback(
     (p: ProfileInfo) => {
@@ -997,29 +975,8 @@ export default function ProfilesPage() {
         </div>
       )}
 
-      {/* Active profile banner */}
-      {activeInfo && (
-        <Card>
-          <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3 text-xs">
-            <span className="flex items-center gap-2 text-muted-foreground">
-              <Check className="h-3.5 w-3.5 text-success" />
-
-              <span>
-                {L.activeProfile}:{" "}
-                <span className="font-medium text-foreground">
-                  {activeInfo.active}
-                </span>
-              </span>
-            </span>
-
-            {activeInfo.current !== activeInfo.active && (
-              <span className="font-mono text-muted-foreground/80">
-                ({activeInfo.current})
-              </span>
-            )}
-          </CardContent>
-        </Card>
-      )}
+      <ActiveProfileBanner info={activeInfo} label={L.activeProfile} />
+      <UnfinishedDeletesNotice items={unfinishedDeletes} />
 
       {/* List */}
       <div className="flex flex-col gap-3">
@@ -1374,35 +1331,7 @@ export default function ProfilesPage() {
                 </>
               )}
 
-              {editorKind === "soul" && (
-                <>
-                  <Label
-                    htmlFor="profile-soul-editor"
-                    className="font-mondwest text-display text-xs tracking-wider text-muted-foreground"
-                  >
-                    {t.profiles.soulSection}
-                  </Label>
-
-                  <textarea
-                    id="profile-soul-editor"
-                    className="flex min-h-[280px] w-full border border-input bg-transparent px-3 py-2 text-sm font-mono shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    placeholder={t.profiles.soulPlaceholder}
-                    value={soulText}
-                    onChange={(e) => setSoulText(e.target.value)}
-                  />
-
-                  <div className="flex justify-end">
-                    <Button
-                      size="sm"
-                      className="uppercase"
-                      onClick={() => handleSaveSoul(editorName)}
-                      disabled={soulSaving}
-                    >
-                      {soulSaving ? t.common.saving : t.common.save}
-                    </Button>
-                  </div>
-                </>
-              )}
+              {editorKind === "soul" && <SoulEditorBody name={editorName} soul={soul} />}
             </div>
           </div>
         </div>

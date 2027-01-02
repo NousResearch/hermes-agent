@@ -200,14 +200,15 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
 # --- Broadcast / status / newsletter pseudo-chats are always dropped ---
 
 
-def test_status_broadcast_chats_are_always_dropped():
+def test_status_broadcast_chats_are_always_dropped(monkeypatch):
     """Felipe's gateway.log showed the agent replying to status@broadcast
     (a contact's WhatsApp Story update). These pseudo-chats aren't real
     conversations and the adapter must drop them regardless of dm_policy.
     """
 
     # Even on the most permissive config — open DMs, no allowlist — Stories
-    # and Channel posts must not reach the agent.
+    # and Channel posts must not reach the agent. Without the opt-in, "open" denies every DM anyway.
+    monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")
     adapter = _make_adapter(dm_policy="open")
 
     # Classic Story update — what Felipe was seeing in production.
@@ -259,3 +260,14 @@ def test_device_qualified_bot_ids_match_bare_mention_and_quote_ids():
         _group_message("and this?", botIds=device_qualified, quotedParticipant="447999674698@s.whatsapp.net")
     ) is True
     assert adapter._should_process_message(_group_message("hello everyone", botIds=device_qualified)) is False
+
+
+def test_bot_phone_digits_wake_only_as_a_typed_mention_token():
+    """Numbers that merely contain the bot's digits (orders, invoices, emails) are not mentions."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    for body in ("Order 15551230000 is ready", "Invoice 9915551230000001", "order@15551230000.example",
+                 "@15551230000abc"):
+        assert adapter._should_process_message(_group_message(body)) is False, body
+    for body in ("@15551230000 status", "Please (@+15551230000), help", "hi @15551230000.", "_@15551230000 help_",
+                 "请@15551230000帮我看看", "Thanks.@15551230000", "@15551230000.please check"):
+        assert adapter._should_process_message(_group_message(body)) is True, body

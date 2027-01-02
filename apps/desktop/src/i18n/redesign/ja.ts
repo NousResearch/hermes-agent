@@ -3,10 +3,13 @@ import type { RedesignOverlay } from './types'
 // Japanese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const jaRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'この受信トレイには、このエージェントのルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
+    emptyDesc:
+      'この受信トレイには、ルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
     newResultsTitle: (count: number) => `ルーティンの新しい結果が ${count} 件あります`
   },
   sharedMetrics: {
+    collectedReliability:
+      'アプリの状態：クラッシュ、起動と応答の速さ、アップデート、メッセージングの接続、種類ごとの接続先マシンの数、そのサインインと起動の方法、接続できたかどうか',
     collectedMilestones: 'セットアップ：完了したステップ、プロバイダーの接続、スキル・プラグイン・ルーティンの数',
     sending:
       '共有すると、Hermes はこのエージェント用のランダムな ID とともに 1 日 1 回 Nous に統計を送信します。Hermes がインストールされたことを示す 1 回限りの記録を除き、オプトイン前の統計が送信されることはありません。この設定はいつでも設定画面で変更できます。',
@@ -48,8 +51,6 @@ export const jaRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      '別の Hermes インストールがこのエージェントを使用しています。両方が設定とデータを共有しているため、変更が競合する可能性があります。このまま続けるか、変更する前にもう一方を終了してください。',
     errors: {
       gatewayAuthFailed:
         'この Hermes は保存済みのサインインを受け付けなくなりました。「マシン」を開いてもう一度サインインするか（または新しいアクセストークンを貼り付けて）、再試行してください。'
@@ -132,8 +133,9 @@ export const jaRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'マシンのアップデートチャンネル',
         heldBody: (v: string) =>
-          `このビルドは安定版 ${v} より新しく、チャットはすでに ${v} では開けない Hermes ランタイムを使っています。新しい安定版が出るまで、Hermes はこのビルドのままです。`
+          `このビルドはリリース ${v} より新しく、チャットはすでに ${v} では開けない Hermes ランタイムを使っています。新しいリリースが出るまで、Hermes はこのビルドのままです。`
       }
     },
     gateway: {
@@ -195,6 +197,11 @@ export const jaRedesign: RedesignOverlay = {
       saveFailed: 'マシン設定を保存できませんでした',
       webappHostTitle: 'Hermes マシン',
       envOverrideTitle: 'この接続は Hermes の起動方法によって固定されています。'
+    },
+    providers: {
+      openDefaultProfile: 'デフォルトのエージェントのアカウントを開く',
+      removeInherited: (provider, command) =>
+        `${provider} はデフォルトのエージェント経由でログインしています。そこで切断してください。\`${command}\` を実行すると、このエージェント専用のログインになります。`
     },
     profileScope: {
       editsProfile: profile => `このページの変更はエージェント「${profile}」に適用されます。`
@@ -278,12 +285,12 @@ export const jaRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          '既定ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいチャットに適用されます。',
-        enabledMessage: '新しいチャットは既定ブラウザプロファイルのスナップショットでブラウジングします。',
+          'ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいチャットに適用されます。',
+        enabledMessage: '新しいチャットはブラウザプロファイルのスナップショットでブラウジングします。',
         disabledMessage:
           'プロファイルのスナップショットは削除され、アプリ内ブラウザもそのログインから外れます。新しいチャットはクリーンなブラウザを使用します。',
         prompt: {
-          body: 'エージェントが既定ブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。'
+          body: 'エージェントがブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。'
         }
       }
     }
@@ -353,6 +360,11 @@ export const jaRedesign: RedesignOverlay = {
     sharedListenerUrl: '利用可能なアドレス:',
     hintGatewayStopped: 'ステータスバーから Hermes を起動して接続してください。',
     gatewayStopped: 'メッセージングが停止中',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `このプラグインには Python パッケージ ${module} が必要ですが、インストールされていません。プラグインを更新または再インストールしてから、Hermes を再起動してください。`,
+      pluginNotLoaded: 'このプラグインを読み込めませんでした。原因は Hermes のログを確認してください。'
+    },
     restartToApply: 'この変更は Hermes の再起動後に有効になります。',
     restartToReconnect: '新しい認証情報は Hermes の再起動後に有効になります。',
     appliedLive: 'Hermes を再起動せずに適用しました。',
@@ -493,6 +505,8 @@ export const jaRedesign: RedesignOverlay = {
       grouping: 'マシンとエージェント',
       aliasHint: '表示名のみ変更します。マシン名とエージェント名は変わりません。'
     },
+    hidePinnedDetails: 'エージェントとマシンを隠す',
+    showPinnedDetails: 'エージェントとマシンを表示',
     profileRail: 'エージェントバー',
     nav: {
       cron: 'ルーティン',
@@ -507,6 +521,8 @@ export const jaRedesign: RedesignOverlay = {
       showAllCount: count => `${count} 件のチャットをすべて表示`
     },
     row: {
+      pinFailed: 'チャットをピン留めできませんでした',
+      unpinFailed: 'チャットのピン留めを解除できませんでした',
       ownedByProfile: profile => `エージェント: ${profile}`,
       copyIdFailed: 'チャット ID をコピーできませんでした',
       sessionActions: 'チャットの操作',
@@ -536,7 +552,7 @@ export const jaRedesign: RedesignOverlay = {
       '/export': 'エージェントの設定、スキル、テーマを共有用アーカイブに書き出す',
       '/import': '共有アーカイブを新しいエージェントとして読み込む',
       '/profile': 'アクティブなエージェントを切り替え',
-      '/suggestions': '提案されたルーティンを確認し、採用または却下',
+      '/suggestions': '提案されたルーティンを確認',
       '/blueprint': 'ブループリントからルーティンを設定',
       '/platform': '問題のあるメッセージングプラットフォームを一時停止、再開、一覧表示',
       '/clear': '新しいチャットを開始',
@@ -620,7 +636,9 @@ export const jaRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'このターミナルが動作していたマシンは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
-      'このマシンにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。'
+      'このマシンにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
+    terminalGatewayTooOldBody: 'このマシンの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody: 'Desktop が保存済みのマシンを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。'
   },
   preview: {
     saveScopeChanged: 'この下書きを保存するには、元の接続とエージェントに戻ってください。',
@@ -677,6 +695,9 @@ export const jaRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: 'マシンに接続されていません',
       allowSession: 'このチャットで許可',
+      spoken: {
+        allowedSession: target => `このチャットで許可: ${target}`
+      },
       alwaysDescription: pattern =>
         `これにより "${pattern}" パターンが永続的な許可リスト (~/.hermes/config.yaml) に追加されます。エージェントはこのチャットや将来のチャットで、このようなコマンドについて再度尋ねません。`
     },
@@ -687,6 +708,17 @@ export const jaRedesign: RedesignOverlay = {
       targetProfile: profile => `エージェント「${profile}」にインストールします`
     },
     tool: {
+      cronRow: {
+        running: 'ルーティンを設定中',
+        leftOutUnnamed: 'ルーティンは対象外',
+        unnamed: {
+          create: 'ルーティンを設定しました',
+          update: 'ルーティンを更新しました',
+          remove: 'ルーティンを削除しました',
+          pause: 'ルーティンを一時停止しました',
+          resume: 'ルーティンを再開しました'
+        }
+      },
       titles: {
         cronjob: {
           done: 'ルーティン',
@@ -740,7 +772,8 @@ export const jaRedesign: RedesignOverlay = {
       'このアクティブなチャットへの cwd の変更を適用するにはデスクトップバックエンドを再起動してください。',
     sessionExported: 'チャットをエクスポートしました',
     sessionExportFailed: 'チャットをエクスポートできませんでした',
-    sessionOpenFailed: 'このチャットを開けませんでした'
+    sessionOpenFailed: 'このチャットを開けませんでした',
+    sessionReconnectFailed: 'このチャットに再接続できませんでした'
   },
   tips: {
     items: {

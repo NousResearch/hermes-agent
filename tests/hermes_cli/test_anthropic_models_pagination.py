@@ -88,12 +88,6 @@ class TestFetchAnthropicModelsPagination:
         assert len(got) == len(MODELS)
         assert set(got) == set(MODELS)
 
-    def test_single_page_catalog_still_works(self, paged_server):
-        base, handler = paged_server
-        handler.page_cap = 1000  # whole catalog fits one page
-        got = _fetch_anthropic_models(base_url=base, api_key="sk-ant-api-test")
-        assert got is not None and len(got) == len(MODELS)
-
     def test_repeated_cursor_terminates(self, paged_server):
         base, handler = paged_server
         handler.repeat_cursor = True

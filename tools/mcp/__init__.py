@@ -7,6 +7,7 @@ Modules:
 - ``manager``: per-profile ``MCPManager`` keyed by canonical ``HERMES_HOME`` plus discovery, status, probe, and registration.
 - ``runtime`` / ``policy``: background event loop, process-tree reaping, reconcile, shutdown, trust & retry safety, costs.
 - ``connection`` / ``transport`` / ``handlers``: ``MCPServerTask``, lazy SDK v2 loader, stdio/HTTP/SSE bring-up, OSV check, tool registration & invocation.
+- ``structured_output``: tolerant ``outputSchema`` revalidation, so a result failing its own schema still serves its content.
 - ``schema`` / ``errors`` / ``elicitation`` / ``events`` / ``auth/``: schema/content codecs, error taxonomy & liveness, form elicitation & sampling, webhooks, OAuth 2.1.
 """
 
@@ -45,7 +46,6 @@ _EXPORTS: dict[str, str] = {
     "shutdown_all_managers": "tools.mcp.manager",
     "capture_connected_servers": "tools.mcp.runtime",
     "connected_mcp_server_names": "tools.mcp.runtime",
-    "discovery_pass_lease_seconds": "tools.mcp.runtime",
     "filter_mcp_tools_for_servers": "tools.mcp.runtime",
     "get_live_mcp_server_if_idle": "tools.mcp.runtime",
     "live_mcp_server_names_in_scope": "tools.mcp.runtime",

@@ -1,51 +1,29 @@
 import './chat-identity-chip.css'
 
 import { useStore } from '@nanostores/react'
-import { useLayoutEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { useSessionView } from '@/app/chat/session-view'
-import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
+import { isCanonicalBotChatScope, sessionTabScope } from '@/components/chat-agent-tab'
+import { useChatIdentity } from '@/components/chat-identity'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { useCompactChatTabs } from '@/components/pane-shell/tree/renderer/compact-chat-tabs'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
-import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
-import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
-import { $activeConnectionId } from '@/store/connections'
-import { $fleetRoster } from '@/store/fleet-roster'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { $profiles } from '@/store/profile'
-import { $sessions, sessionMatchesStoredId } from '@/store/session'
-import { $botChatScopes } from '@/store/session-states'
+import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
-
-/** A listed chat core can introduce on its own, once the user has more than one agent. */
-function useCoreAgentIdentity(sessionId: string): ChatHeaderIdentity | null {
-  const profiles = useStore($profiles)
-  const roster = useStore($fleetRoster)
-  const sessions = useStore($sessions)
-  const activeConnectionId = useStore($activeConnectionId)
-  const agentCount = chatAgentCount(profiles, roster)
-
-  return useMemo(() => {
-    if (agentCount < 2) {
-      return null
-    }
-
-    const agent = resolveChatAgent({ activeConnectionId, profiles, roster, sessionId, sessions })
-
-    return agent ? { connectionId: agent.connectionId ?? undefined, profile: agent.profile, title: agent.title } : null
-  }, [activeConnectionId, agentCount, profiles, roster, sessionId, sessions])
-}
 
 /** The chat's own id/title and the identity that owns it, contributed or core. */
 function useChatIdentityChipInput({
@@ -53,34 +31,31 @@ function useChatIdentityChipInput({
   sessionId,
   title
 }: { enabled?: boolean; sessionId?: string; title?: string }) {
-  const view = useSessionView()
-  const storedId = useStore(view.$storedId)
-  const runtimeId = useStore(view.$runtimeId)
-  const messagesEmpty = useStore(view.$messagesEmpty)
-  const sessions = useStore($sessions)
+  const messagesEmpty = useStore(useSessionView().$messagesEmpty)
+  const sessionTiles = useStore($sessionTiles)
   const botChatScopes = useStore($botChatScopes)
-  const resolvedSessionId = sessionId || storedId || runtimeId || ''
-  const row = resolvedSessionId ? sessions.find(session => sessionMatchesStoredId(session, resolvedSessionId)) : undefined
-  const scopedTitle = botChatScopes[resolvedSessionId]?.workspaceTabTitle
-  const resolvedTitle = title || (row ? sessionTitle(row) : scopedTitle || NEW_SESSION_TITLE)
-  const contributed = useChatHeaderIdentity({ sessionId: resolvedSessionId, title: resolvedTitle })
-  const coreIdentity = useCoreAgentIdentity(resolvedSessionId)
+  const chat = useChatIdentity({ sessionId, title })
 
-  return { enabled: enabled ?? !messagesEmpty, identity: contributed ?? coreIdentity }
+  return {
+    botChatScope: sessionTabScope(chat.sessionId, sessionTiles, botChatScopes),
+    enabled: enabled ?? !messagesEmpty,
+    identity: chat.identity
+  }
 }
 
-/** Simple mode portalled the chip into its zone's 44px top band. */
+/** Simple mode portalled the chip into its zone's 44px top band.
+ *
+ *  The band is not always on screen when the chip mounts: it stands down on a full page (Library,
+ *  Market) and comes back with the chat, after the chip is already up. A one-shot lookup kept
+ *  that chip inline in the transcript (#168433), so follow the slot the band publishes while it is
+ *  mounted. (Watching the document for it ran this hook on every DOM change in the app.) */
 function useChatChipBandHost() {
   const simple = !useStore($showsAdvancedChrome)
   const paneVisible = usePaneVisible()
   const hostId = simpleChatChipHostId(usePaneGroup())
-  const [host, setHost] = useState<HTMLElement | null>(() =>
-    simple && paneVisible ? document.getElementById(hostId) : null
+  const host = useStoreSelector($simpleChatChipHosts, hosts =>
+    simple && paneVisible ? (hosts[hostId] ?? null) : null
   )
-
-  useLayoutEffect(() => {
-    setHost(simple && paneVisible ? document.getElementById(hostId) : null)
-  }, [hostId, paneVisible, simple])
 
   return { host, paneVisible, simple }
 }
@@ -116,7 +91,7 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
     <Popover onOpenChange={setMenuOpen} open={menuOpen}>
       <PopoverAnchor
         className="chat-agent-chip-anchor"
-        data-placement={inBand ? 'band' : undefined}
+        data-placement={inBand ? 'band' : 'floating'}
         data-slot="chat-agent-chip-anchor"
       >
         <Tip label={compact && !menuOpen ? identity.title : undefined}>
@@ -142,7 +117,7 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
           >
             <span className="chat-agent-chip-avatar" data-slot="chat-agent-chip-avatar">
               {identity.badge ?? (
-                <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={16} />
+                <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={20} />
               )}
             </span>
             {!compact && (
@@ -181,8 +156,8 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
  * Whose chat this is, floating at the top-left of the conversation stage.
  *
  * Advanced mode draws it absolute over the stage, so it costs the transcript
- * no vertical height and tracks the centred conversation column. Simple mode
- * portals it into the zone's 44px top band, aligned with the panel toggle.
+ * no vertical height and shares the conversation tab's leading inset. Simple
+ * mode portals it into the zone's 44px top band, leading the panel toggle.
  * Canonical Bot Chats resolve through the plugin's `chat.header.identity`
  * contribution; every other populated chat resolves core's owning profile once
  * the user has more than one agent. Empty chats stay quiet — the empty-state
@@ -194,10 +169,19 @@ export function ChatIdentityChip({
   title
 }: { enabled?: boolean; sessionId?: string; title?: string } = {}) {
   const portal = usePortalShell()
+  const compactChatTabs = useCompactChatTabs()
   const input = useChatIdentityChipInput({ enabled, sessionId, title })
   const band = useChatChipBandHost()
 
   if (!portal || !input.enabled || !input.identity) {
+    return null
+  }
+
+  // Advanced mode names the agent ONCE, in its tab: the tab's face replaces
+  // the floating pill for a bot-mode agent chat. Simple mode keeps the 44px
+  // band chip, and a narrow touch window keeps it too: the compact picker has
+  // no tab face to merge into.
+  if (!band.simple && !compactChatTabs && isCanonicalBotChatScope(input.botChatScope)) {
     return null
   }
 

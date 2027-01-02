@@ -27,7 +27,7 @@ def test_gh_cli_login_counts_as_skills_hub_auth(tmp_path, monkeypatch, capsys):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
-    gh.write_text('#!/bin/sh\n[ "$1 $2" = "auth token" ] && echo gho_fake_login && exit 0\nexit 1\n',
+    gh.write_text('#!/bin/sh\n[ "$1 $2" = "auth token" ] && echo gho_fake_login_shaped_like_a_real_token && exit 0\nexit 1\n',
                   encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
 

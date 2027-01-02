@@ -15,7 +15,8 @@ over the job's configured zone (hermes ``timezone`` if set, else the process zon
 local"), stepping only through the tick instants the harness actually drove, with the documented
 policies:
 * a wall time that does not exist (spring-forward gap) fires once, shifted by the gap; a repeated
-  wall time (fall-back fold) fires once, on its first occurrence;
+  wall time (fall-back fold) fires once, on its first occurrence, unless ``*`` leads the job's
+  minute or hour field (cronie's rule): that job keeps its cadence through both occurrences;
 * a missed recurring occurrence fires ONCE on the first tick after it (``catch_up_missed``
   default true), whether within grace (late) or beyond it (catch-up), then re-anchors on "now";
 * intervals re-anchor on the fire instant; a one-shot beyond ``ONESHOT_GRACE_SECONDS`` never
@@ -106,19 +107,26 @@ def _ceil_minute(ts: float) -> float:
 
 class CronOccurrences:
     """All instants of a cron expr in ``zone`` over a window: wall times from croniter (naive),
-    each mapped with fold=0 (gap -> shifted forward, fold -> first occurrence), deduped."""
+    each mapped with fold=0 (gap -> shifted forward, fold -> first occurrence), deduped. A ``*``
+    leading the minute or hour field adds fold=1, the second occurrence of a repeated wall time."""
 
     def __init__(self, expr: str, zone, start_ts: float, end_ts: float):
         wall = datetime.fromtimestamp(start_ts, zone).replace(tzinfo=None) - timedelta(days=2)
         stop = datetime.fromtimestamp(end_ts, zone).replace(tzinfo=None) + timedelta(days=2)
         it = croniter_mod.croniter(expr, wall)
+        folds = (0, 1) if any(field.startswith("*") for field in expr.split()[:2]) else (0,)
         instants = set()
         while True:
             w = it.get_next(datetime)
             if w > stop:
                 break
-            instants.add(w.replace(tzinfo=zone, fold=0).timestamp())
+            instants.update(self.occurrences(w, zone, folds))
         self.instants = sorted(instants)
+
+    @staticmethod
+    def occurrences(wall: datetime, zone, folds: tuple[int, ...]) -> set[float]:
+        first, *second = (wall.replace(tzinfo=zone, fold=fold).timestamp() for fold in folds)
+        return {first, *(ts for ts in second if ts > first)}  # in a gap fold=1 is the earlier instant
 
     def first_after(self, ts: float) -> float:
         return self.instants[bisect.bisect_right(self.instants, ts)]

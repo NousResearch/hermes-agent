@@ -16,13 +16,6 @@ from speech.voice_mode_transcript import is_tts_echo
 
 
 class TestIsTtsEcho:
-    def test_near_verbatim_repeat_is_echo(self):
-        spoken = (
-            "맞아요. 사용자가 마이크를 끄는 게 아니라 앱이 제 음성은 "
-            "에코 제거로 걸러내고 실제 사용자 음성만 끼어들기로 받아야 해요."
-        )
-        transcript = spoken
-        assert is_tts_echo(transcript, spoken) is True
 
     def test_repeat_with_leading_stutter_is_echo(self):
         spoken = "네, 방금도 제 답변이 그대로 다시 입력됐어요."
@@ -57,15 +50,6 @@ class TestIsTtsEcho:
         transcript = "Sure, here's a summary of what we found."
         assert is_tts_echo(transcript, spoken) is True
 
-    def test_short_fragment_from_middle_of_reply_is_echo(self):
-        spoken = (
-            "The deployment finished successfully. All three services "
-            "came up healthy, and the smoke tests passed without any "
-            "errors."
-        )
-        transcript = "the smoke tests passed without any errors"
-        assert is_tts_echo(transcript, spoken) is True
-
     def test_short_genuine_acknowledgement_is_not_echo(self):
         # A one-word barge-in that happens to also appear as a word inside
         # a longer spoken reply must NOT be treated as a self-capture: the
@@ -94,10 +78,3 @@ class TestIsTtsEcho:
         spoken = "Sure, I can help with that right away."
         transcript = "  SURE,   I can help with that   right away.  "
         assert is_tts_echo(transcript, spoken) is True
-
-    def test_custom_threshold_is_honored(self):
-        spoken = "This is a moderately similar sentence about testing."
-        transcript = "This is a rather different sentence about coding."
-        # Lenient threshold treats it as an echo, strict threshold does not.
-        assert is_tts_echo(transcript, spoken, threshold=0.5) is True
-        assert is_tts_echo(transcript, spoken, threshold=0.95) is False

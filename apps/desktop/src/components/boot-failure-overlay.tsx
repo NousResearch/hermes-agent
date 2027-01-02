@@ -2,6 +2,9 @@ import { useStore } from '@nanostores/react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { type ComponentProps, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 
+import { CloudSignInPendingStrip } from '@/app/settings/cloud-sign-in-pending'
+import { LocalAgentRecovery, useLocalAgentHeld } from '@/components/local-agent/local-agent-recovery'
+import { $firstRunRemoteSetupOpen } from '@/components/shell-modal-hosts'
 import { Button } from '@/components/ui/button'
 import { DialogCloseButton } from '@/components/ui/dialog'
 import { ErrorIcon } from '@/components/ui/error-state'
@@ -11,16 +14,18 @@ import type { DesktopConnectionConfig, DesktopOauthLoginResult } from '@/global'
 import { useI18n } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
-import { DESKTOP_DOCS_URL } from '@/lib/docs'
+import { DESKTOP_DOCS_URL, ROLLBACK_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
-import { $desktopBoot, triggerInPlaceBootRetry } from '@/store/boot'
+import { $desktopBoot, type DesktopBootState, triggerInPlaceBootRetry } from '@/store/boot'
+import { startStoppedGateway } from '@/store/gateway-stopped'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { clearRemoteLaunchPicture } from '@/store/remote-launch'
 import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
-import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy } from './boot-failure-cause'
+import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy, plainBootFailureCopy } from './boot-failure-cause'
 import { BootFailureModal } from './boot-failure-modal'
 import type { RemoteReauth } from './boot-failure-reauth'
 import {
@@ -62,9 +67,12 @@ interface RecoveryActionsInput {
   onRepair: () => void
   onRetry: () => void
   onSignIn: () => void
+  /** The machine's gateway was stopped there: start it, then retry. */
+  onStartGateway: (() => void) | null
   onSwitchLocal: () => void
   remoteFailure: boolean
   remoteReauth: RemoteReauth | null
+  startGatewayLabel: string
 }
 
 function resolveRecoveryActions(input: RecoveryActionsInput): { actions: RecoveryAction[]; hint: string } {
@@ -139,6 +147,14 @@ function resolveRecoveryActions(input: RecoveryActionsInput): { actions: Recover
     }
   }
 
+  if (input.onStartGateway) {
+    const startAction = { ...retryAction, key: 'start-gateway', label: input.startGatewayLabel, onClick: input.onStartGateway }
+
+    return canManageGateway
+      ? { actions: [startAction, { ...settingsAction, variant: 'secondary' }, localAction], hint: '' }
+      : { actions: [startAction], hint: '' }
+  }
+
   if (!canManageGateway) {
     return { actions: [retryAction], hint: '' }
   }
@@ -150,7 +166,24 @@ function resolveRecoveryActions(input: RecoveryActionsInput): { actions: Recover
     }
   }
 
-  const damagedPayload = input.bundled && classifyLocalBootFailure(input.bootError) === 'installMissing'
+  const cause = classifyLocalBootFailure(input.bootError)
+
+  // Neither Retry nor Repair changes what this version can read, so the way back leads.
+  if (cause === 'savedState') {
+    const guideAction: RecoveryAction = {
+      key: 'saved-state-guide',
+      label: copy.savedStateGuide,
+      onClick: () => openExternalLink(ROLLBACK_DOCS_URL),
+      icon: <ExternalLink />
+    }
+
+    return {
+      actions: [guideAction, { ...retryAction, variant: 'secondary' }, { ...settingsAction, variant: 'ghost' }],
+      hint: copy.savedStateHint
+    }
+  }
+
+  const damagedPayload = input.bundled && cause === 'installMissing'
 
   const fixAction: RecoveryAction | null = damagedPayload
     ? {
@@ -214,8 +247,68 @@ function WebappSignInOverlay() {
   )
 }
 
+function recoveryPresentation(
+  t: ReturnType<typeof useI18n>['t'],
+  boot: DesktopBootState,
+  config: DesktopConnectionConfig | null,
+  remoteOnly: boolean,
+  reauth: RemoteReauth | null,
+  localHeld: boolean
+) {
+  const copy = t.boot.failure
+  const failureCopy: LocalBootFailureCopy = config?.mode === 'ssh'
+    ? { headline: sshBootFailureHeadline(config, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
+    : remoteOnly
+      ? plainBootFailureCopy(boot.error || copy.title)
+      : localBootFailureCopy(boot.error, t.boot.causes)
+
+  if (reauth) {
+    return { failureCopy, title: copy.remoteTitle, description: copy.remoteDescription }
+  }
+
+  if (boot.errorKind === 'gateway-stopped') {
+    const stopped = { headline: t.boot.errors.gatewayStoppedDetail, rawDetail: null }
+
+    return { failureCopy: stopped, title: t.boot.errors.gatewayStopped(''), description: null }
+  }
+
+  if (boot.isCloudBackendDown) {
+    return { failureCopy, title: copy.cloudDownTitle, description: copy.cloudDownDescription }
+  }
+
+  const description = remoteOnly && !localHeld
+    ? (config?.envOverride ? t.settings.gateway.envOverrideTitle : t.install.remoteSetupDesc)
+    : copy.description
+
+  return { failureCopy, title: copy.title, description }
+}
+
+// The full settings pane includes local fallbacks. Light reuses its first-run
+// form instead, unless the launch environment owns the connection.
+function recoveryActionsForHost(input: RecoveryActionsInput, remoteOnly: boolean, config: DesktopConnectionConfig | null, connectLabel: string) {
+  if (!remoteOnly) {
+    return resolveRecoveryActions(input)
+  }
+
+  const recovery = resolveRecoveryActions({ ...input, canManageGateway: false })
+
+  if (input.canManageGateway && config && !config.envOverride) {
+    recovery.actions.push({
+      key: 'connect',
+      label: connectLabel,
+      onClick: () => $firstRunRemoteSetupOpen.set(true),
+      variant: 'secondary'
+    })
+  }
+
+  return recovery
+}
+
 export function BootFailureOverlay() {
   const boot = useStore($desktopBoot)
+  const remoteOnly = window.hermesDesktop?.remoteOnlyBackend === true
+  const localHeld = useLocalAgentHeld()
+  const editingRemote = useStore($firstRunRemoteSetupOpen)
   const onboarding = useStore($desktopOnboarding)
   const { t } = useI18n()
   const [busy, setBusy] = useState<BusyAction>(null)
@@ -234,6 +327,8 @@ export function BootFailureOverlay() {
   // to the full Settings page (keeps the user on the recovery surface, no z-index
   // juggling, no second connection form to maintain).
   const [view, setView] = useState<RecoveryView>('recovery')
+  // A Hermes Cloud browser sign-in started from this card is pending.
+  const [cloudBrowserPending, setCloudBrowserPending] = useState(false)
   // Dismissal hides the modal only. The latched boot error stays so recovery
   // can return, and a later clear or a different error shows the overlay again.
   const [dismissedError, setDismissedError] = useState<string | null>(null)
@@ -346,7 +441,7 @@ export function BootFailureOverlay() {
     }
   }, [boot.error, visible])
 
-  if (!visible || suppressed) {
+  if (!visible || suppressed || (remoteOnly && editingRemote)) {
     return null
   }
 
@@ -407,8 +502,9 @@ export function BootFailureOverlay() {
   }
 
   // Clear this gateway's stale auth first, then re-establish it through the
-  // connection's owning login flow. Hermes Cloud must reuse its portal session
-  // and per-agent cascade; generic remote gateways use native/embedded OAuth.
+  // connection's owning login flow. Hermes Cloud reuses its desktop session
+  // (browser sign-in only when absent) and the per-agent token exchange;
+  // generic remote gateways use native/embedded OAuth.
   // Reload after success so boot mints a fresh ticket against the new session.
   // The cloud ladder is shared with Settings (reestablishCloudAgentSession) so
   // the boot recovery and the in-Settings recovery cannot drift apart.
@@ -429,27 +525,43 @@ export function BootFailureOverlay() {
       let error: string | undefined
 
       if (connectionConfig?.mode === 'cloud' && desktop?.cloud) {
-        // The ladder drops this gateway's lapsed cookies itself — logging out
+        // The ladder drops this gateway's lapsed bearer itself — logging out
         // here as well would fire the IPC twice for the cloud path.
-        const outcome = await reestablishCloudAgentSession(desktop, remoteReauth.url)
+        const outcome = await reestablishCloudAgentSession(desktop, remoteReauth.url, {
+          onBrowserSignIn: setCloudBrowserPending
+        })
+
+        // A Deny in the browser or Cancel sign-in is the user's choice: quiet.
+        if (outcome === 'cancelled') {
+          return
+        }
 
         if (outcome === 'portal-incomplete') {
+          // The Cloud sign-in happens in the default browser, not a window.
           notify({
             kind: 'warning',
             title: t.boot.failure.signInIncompleteTitle,
-            message: t.boot.failure.signInIncompleteMessage
+            message: t.boot.failure.browserSignInIncompleteMessage
           })
 
           return
         }
 
         connected = true
+        clearRemoteLaunchPicture(true)
       } else {
         await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
         // Re-authenticating may land a different account on this gateway.
         clearAllSidebarSnapshots()
+        clearRemoteLaunchPicture(true)
 
         const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
+
+        // A Deny in the browser is the user's choice: quiet.
+        if (result?.cancelled) {
+          return
+        }
+
         connected = result?.connected === true
         error = result?.error
       }
@@ -479,16 +591,12 @@ export function BootFailureOverlay() {
 
   const openLogs = () => void window.hermesDesktop?.revealLogs().catch(() => undefined)
 
-  const dismiss = () => setDismissedError(boot.error)
+  // A failed Light launch has no working local shell to dismiss to.
+  const dismiss = () => !remoteOnly && setDismissedError(boot.error)
 
   const copy = t.boot.failure
 
-  // SSH failures keep their own gloss; every other local failure is classified
-  // into one plain sentence, raw output collapsed underneath (desktop-05).
-  const failureCopy: LocalBootFailureCopy =
-    connectionConfig?.mode === 'ssh'
-      ? { headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
-      : localBootFailureCopy(boot.error, t.boot.causes)
+  const { failureCopy, title, description } = recoveryPresentation(t, boot, connectionConfig, remoteOnly, remoteReauth, localHeld && !remoteFailure)
 
   const label = signInLabel(remoteReauth, {
     identityProvider: copy.identityProvider,
@@ -502,7 +610,7 @@ export function BootFailureOverlay() {
   // guidance instead of the generic remote-failure copy (#85335).
   const cloudDown = Boolean(boot.isCloudBackendDown)
 
-  const { actions, hint } = resolveRecoveryActions({
+  const { actions, hint } = recoveryActionsForHost({
     bootError: boot.error,
     bundled,
     canManageGateway,
@@ -513,10 +621,12 @@ export function BootFailureOverlay() {
     onRepair: () => void repair(),
     onRetry: () => void retry(),
     onSignIn: () => void signInRemote(),
+    onStartGateway: boot.errorKind === 'gateway-stopped' ? () => void startStoppedGateway(null, retry) : null,
     onSwitchLocal: () => void switchToLocalGateway(),
     remoteFailure,
-    remoteReauth
-  })
+    remoteReauth,
+    startGatewayLabel: t.boot.errors.startStoppedGateway
+  }, remoteOnly, connectionConfig, t.install.connectExistingTitle)
 
   if (view === 'connect') {
     return (
@@ -546,17 +656,17 @@ export function BootFailureOverlay() {
   return (
     <BootFailureModal onDismiss={dismiss}>
       <div className="relative w-full max-w-[40rem] overflow-hidden rounded-xl border border-(--stroke-nous) bg-(--ui-chat-bubble-background) shadow-nous">
-        <DialogCloseButton />
+        {!remoteOnly && <DialogCloseButton />}
         <div className="flex items-start gap-3 px-5 py-4 pr-12">
           <ErrorIcon className="mt-0.5" size="1.25rem" />
           <div>
             <DialogPrimitive.Title asChild>
               <h2 className="text-[0.9375rem] font-semibold tracking-tight">
-                {remoteReauth ? copy.remoteTitle : cloudDown ? copy.cloudDownTitle : copy.title}
+                {title}
               </h2>
             </DialogPrimitive.Title>
             <p className="mt-1 text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">
-              {remoteReauth ? copy.remoteDescription : cloudDown ? copy.cloudDownDescription : copy.description}
+              {description}
             </p>
           </div>
         </div>
@@ -592,6 +702,10 @@ export function BootFailureOverlay() {
             </div>
             {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
           </div>
+
+          {remoteOnly && <LocalAgentRecovery onRecovered={() => void retry()} />}
+
+          <CloudSignInPendingStrip copy={t.settings.gateway} pending={cloudBrowserPending} />
 
           {logs.length > 0 ? (
             <div className="grid gap-2">

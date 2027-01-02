@@ -16,9 +16,16 @@ method = _registry.method
 
 
 def _relay_root() -> Path:
-    """Install root shared by every profile (relay state is install-wide). Same formula as the
-    writers (``bots/relay``, ``bots/dm_delivery``): both ends of the mailbox must agree for
-    every HERMES_HOME, including non-``profiles/`` subdirs of ``~/.hermes``."""
+    """This gateway's relay mailbox folder: HERMES_HOME itself, the profile's own folder that
+    ``message_agent`` queues in and the owner gateway drains. Not where teammates are listed: that is
+    ``_roster_root``."""
+    from bots.roster_probe import _default_home
+    return Path(_default_home())
+
+
+def _roster_root() -> Path:
+    """The install root whose profiles are this gateway's teammates, the root ``message_agent`` lists
+    them from; a ``..`` home such as ``<root>/profiles/x/../w`` is ``<root>``'s."""
     from bots.roster_probe import _default_home, _hermes_root
     return _hermes_root(Path(_default_home()))
 
@@ -30,11 +37,13 @@ TURN_MAX_ATTEMPTS = 2  # first admission + the owner's one transient-failure ret
 
 @method("bot_relay.roster.sync")
 def _(rid, params: dict, _root=_relay_root) -> dict:
-    """Replace this gateway's view of agents on OTHER connections → ``{count}`` accepted rows
+    """Replace THIS Desktop's view of agents on OTHER connections → ``{count}`` accepted rows
     (``agents`` rows ``{profile, handle, connection_id, ...}``; invalid rows are dropped).
     A roster that changes is logged with its rows: a peer connection listed with this machine's
-    own profiles, or two publishers alternating, shows up as a flapping line (the pushing window
-    is in the Desktop's desktop.log ``[bot-relay win=…]`` lines at the same time)."""
+    own profiles shows up as a flapping line (the pushing window is in the Desktop's desktop.log
+    ``[bot-relay win=…]`` lines at the same time).
+    ``desktop`` is the caller's relay identity: several Desktops may hold a line to one gateway,
+    and each publishes its own registry's ids, so a roster replaces only its own rows."""
     try:
         from bots.relay import read_remote_roster, write_remote_roster
 
@@ -44,7 +53,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
                 f"{r.get('connection_id')}/{r.get('profile')}={r.get('title')!r}" for r in rows) + "]"
 
         before = trace()
-        count = write_remote_roster(_root(), params.get("agents"))
+        count = write_remote_roster(_root(), params.get("agents"), params.get("desktop"))
         after = trace()
         if after != before:
             logging.getLogger(__name__).info("bot_relay roster changed: %s -> %s", before, after)
@@ -55,17 +64,20 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
 
 @method("bot_relay.outbox.drain")
 def _(rid, params: dict, _root=_relay_root) -> dict:
-    """Claim every pending cross-connection envelope queued here → ``{envelopes}``; claimed
-    envelopes move to ``claimed/`` atomically so concurrent drains can't double-deliver."""
+    """Claim the pending cross-connection envelopes the calling Desktop may carry (``desktop``, its
+    relay identity): unstamped ones and those addressed through it → ``{envelopes}``. Claimed
+    envelopes move to ``claimed/`` atomically so concurrent drains can't double-deliver; an envelope
+    another Desktop addressed stays queued for it until it expires — its connection id names a
+    machine only that Desktop's registry can resolve."""
     try:
         from bots.relay import claim_pending_envelopes
-        return _ok(rid, {"envelopes": claim_pending_envelopes(_root())})
+        return _ok(rid, {"envelopes": claim_pending_envelopes(_root(), params.get("desktop"))})
     except Exception as e:
         return _err(rid, 5091, str(e))
 
 
 @method("bot_relay.deliver")
-def _(rid, params: dict, _root=_relay_root) -> dict:
+def _(rid, params: dict, _root=_relay_root, _roster_root=_roster_root) -> dict:
     """Legacy transport bridge only: canonical admission or an explicit refusal."""
     from bots.live_delivery import _delivery_id, authority_delivery
     from bots.relay import _HANDLE_RE
@@ -100,7 +112,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
     # Same identity predicate as `profile list`: infra dirs and tombstones under profiles/ are
     # not teammates (#99392), so a DM never targets one.
     from bots.roster_probe import _profile_for_handle, _roster
-    roster = dict(_roster(root))
+    roster = dict(_roster(_roster_root()))
     resolved = _profile_for_handle('hermes', roster) if profile.lower() == 'hermes' else profile
     home = roster.get(resolved)
     if home is None:
@@ -141,7 +153,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
 
 
 @method("bot_delivery.list")
-def _(rid, params: dict, _root=_relay_root) -> dict:
+def _(rid, params: dict, _roster_root=_roster_root) -> dict:
     """Read-only list of the ``profile`` bot's unsettled teammate deliveries (contract:
     ``bot_delivery.list``). This sidecar holds no target authority, so rows carry the durable
     admission state only; ``waiting_on_you`` needs the owner (``gateway/session_teammate_waits.py``).
@@ -150,7 +162,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
     from bots.roster_probe import _profile_for_handle, _roster
 
     profile = params.get("profile") or "default"
-    root = _root()
+    root = _roster_root()
     roster = _roster(root)
     resolved = _profile_for_handle(profile, {name for name, _home in roster})
     if resolved not in dict(roster):

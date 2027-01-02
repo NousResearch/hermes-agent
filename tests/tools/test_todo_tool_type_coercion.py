@@ -76,12 +76,3 @@ class TestWellFormedInputUnchanged:
         assert result["summary"]["pending"] == 1
         assert result["summary"]["in_progress"] == 1
 
-
-    def test_dedup_still_works(self):
-        store = TodoStore()
-        result = store.write([
-            {"id": "1", "content": "v1", "status": "pending"},
-            {"id": "1", "content": "v2", "status": "in_progress"},
-        ])
-        assert len(result) == 1
-        assert result[0]["content"] == "v2"

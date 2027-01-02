@@ -45,6 +45,10 @@ async def _desktop(tmp_path, monkeypatch, turns):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(server, "_hermes_home", str(home))
+    # The gateway reads a new chat's config from this import-time home: unpatched, it is whatever
+    # HERMES_HOME was when the process first imported gateway.run (an earlier test's, in a pooled
+    # worker), so onboarding found no model and refused.
+    monkeypatch.setattr("gateway.run._hermes_home", home)
     monkeypatch.setattr(server, "_db", None)
     monkeypatch.setattr("agent.onboarding_facts.read_facts", lambda **kw: FACTS)
     (home / ".env").write_text("OPENROUTER_API_KEY=sk-or-test\n", encoding="utf-8")
@@ -125,7 +129,7 @@ async def test_a_rerun_replaces_the_open_run_and_skip_ends_the_new_one(tmp_path,
         await async_wait_until(lambda: waiting(live.event_stream, second, "setup_beat"), timeout=5)
         skipped = await _request(desktop, 4, "onboarding.skip", {"session_id": second})
         assert skipped["result"] == {"skipped": True}, skipped
-        assert await answer is None
+        assert await answer == (None, "cancelled")
         assert onboarding_record.load(desktop.db, second, persistence=desktop.db)["phase"] == "skipped"
     finally:
         await desktop.connection.close()

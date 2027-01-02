@@ -224,6 +224,33 @@ it('clears Pinned and pins nothing when a chat is carried sideways out of the si
   expect(onUpdate).not.toHaveBeenCalled()
 })
 
+// Grabbing the right half of a row and dragging diagonally just past the sidebar's right edge at
+// Pinned's height must also clear Pinned: translated.left + width/2 lags behind the pointer by the
+// grab offset and would otherwise stay inside Pinned while the pointer is already over the pane.
+it('clears Pinned when grabbed on the right half and dragged just past the sidebar edge', async () => {
+  const onUpdate = vi.fn()
+
+  render(<Sidebar onUpdate={onUpdate} />)
+  const row = agentRow('Chat 2')
+  const section = doc.querySelector<HTMLElement>('[data-slot="pinned-section"]')!
+  const startY = row.parentElement!.getBoundingClientRect().top + 10
+
+  await act(async () => {
+    fireEvent.pointerDown(row, { ...pointer(260, startY), button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(doc, pointer(260, startY - 10))
+    await frame()
+  })
+  await act(async () => {
+    fireEvent.pointerMove(doc, pointer(320, 50))
+    await frame()
+  })
+
+  expect(section.hasAttribute('data-session-drop-hover')).toBe(false)
+
+  await letGo(320, 50)
+  expect(onUpdate).not.toHaveBeenCalled()
+})
+
 it('marks Pinned as the target only while the chat is held over it', async () => {
   render(<Sidebar onUpdate={noop} />)
   const section = doc.querySelector<HTMLElement>('[data-slot="pinned-section"]')!
@@ -244,15 +271,6 @@ it('still reorders a chat dropped inside its own list', async () => {
 
   expect(onUpdate).not.toHaveBeenCalled()
   expect(onReorder.mock.calls[0][0].map((row: SessionInfo) => row.id)).toEqual(['chat-2', 'chat-0', 'chat-1'])
-})
-
-it('pins nothing when the chat is let go anywhere else', async () => {
-  const onUpdate = vi.fn()
-
-  render(<Sidebar onUpdate={onUpdate} />)
-  await drag(agentRow('Chat 1'), 600, 400)
-
-  expect(onUpdate).not.toHaveBeenCalled()
 })
 
 it.each([

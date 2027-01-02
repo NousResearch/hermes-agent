@@ -25,8 +25,9 @@
  *   - The registry PRIMARY and the v1 single-connection remote stay on the
  *     LEGACY shared partition, so existing signed-in users are not signed out
  *     by the upgrade.
- *   - `cloud` entries stay on the legacy partition: the silent per-agent
- *     cascade deliberately shares one jar with the Nous Portal session.
+ *   - `cloud` entries stay on the legacy partition. Hermes Cloud agents
+ *     authenticate with exchanged bearer tokens (no portal cookies); the
+ *     legacy jar only matters for cookies an older build left behind.
  *   - Token-auth remotes, portal URLs, and anything unmatched or malformed
  *     fall back to the legacy partition (cookie-free flows are unaffected).
  *   - Login flows may name the connection explicitly (`connectionId`): the
@@ -40,6 +41,8 @@
  * Kept free of `electron` imports so it unit-tests in the electron vitest
  * project; main.ts owns session.fromPartition() and injects nothing here.
  */
+
+import { cloudMachineLink } from './cloud-machines-types'
 
 export const LEGACY_OAUTH_PARTITION = 'persist:hermes-remote-oauth'
 
@@ -375,4 +378,41 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
   }
 
   return connectionOauthPartition(best.id)
+}
+
+/**
+ * A saved machine a person signs in to at its own address: an OAuth remote, or a Cloud one saved by
+ * hand. A Cloud machine linked to the account signs in through it and may be asleep: never dialed for this.
+ */
+export function signsInAtItsAddress(row: unknown): boolean {
+  const kind = entryField(row, 'kind')
+
+  return (
+    entryField(row, 'authMode') === 'oauth' &&
+    (kind === 'remote' || (kind === 'cloud' && !cloudMachineLink(row as Parameters<typeof cloudMachineLink>[0])))
+  )
+}
+
+/**
+ * The saved machines a confirmed sign-in to `baseUrl` signs in: those at exactly that
+ * address whose requests read what it wrote. Native tokens are kept per address; cookies only per
+ * jar, so another entry for the same address with a jar of its own is still signed out.
+ */
+export function connectionsSignedIn(
+  baseUrl: string,
+  login: { native: boolean; partition: string },
+  opts: ResolveOauthPartitionOptions
+): string[] {
+  const target = normalizeForMatch(baseUrl)
+  const rows = Array.isArray(opts.registry?.connections) ? (opts.registry.connections as unknown[]) : []
+
+  return rows
+    .filter(
+      row =>
+        signsInAtItsAddress(row) &&
+        Boolean(target) &&
+        normalizeForMatch(entryField(row, 'url')) === target
+    )
+    .map(row => String(entryField(row, 'id')))
+    .filter(id => login.native || resolveOauthPartition(baseUrl, { ...opts, connectionId: id }) === login.partition)
 }

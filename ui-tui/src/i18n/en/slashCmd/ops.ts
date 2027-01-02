@@ -138,6 +138,7 @@ export const slashCmdOpsEn = {
     usage: 'usage: /wake [on|off|status]',
     reason: {
       disabled: 'disabled (config wake_word.enabled)',
+      disabledElsewhere: 'turned off on another surface',
       disabledForSurface: 'scoped to another surface (config wake_word.surface)',
       notOwner: 'another surface owns the listener',
       owned: 'another surface owns the listener',
@@ -161,6 +162,8 @@ export const slashCmdOpsEn = {
     listenerOff: (details: string) => `wake: listener off${details}`,
     notOwnerStop: 'this surface doesn’t own the listener',
     notRunning: 'not running',
+    // {0}=why config.yaml could not be written (the listener runs for this session only)
+    notSavedInConfig: (reason: string) => `couldn't save the setting: ${reason}`,
     // {0}=reason, {1}=detail suffix
     nothingToStop: (reason: string, details: string) => `wake: nothing to stop — ${reason}${details}`
   }

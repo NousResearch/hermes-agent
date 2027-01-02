@@ -1,3 +1,4 @@
+import { clipUnits } from '@hermes/shared/text-clip'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
@@ -41,6 +42,50 @@ export const NATIVE_NOTIFICATION_KINDS: readonly NativeNotificationKind[] = [
 
 // Blocking prompts — surface even while focused if they're for another session.
 const ATTENTION_KINDS = new Set<NativeNotificationKind>(['approval', 'input'])
+// Turn completions alert while backgrounded for any interactive Desktop chat
+// (active or tracked in this window), while unknown gateway sessions stay quiet.
+const TURN_COMPLETION_KINDS = new Set<NativeNotificationKind>(['turnDone', 'turnError'])
+
+// Bounded LRU of runtime session ids interacted with in this Desktop window
+// (opened/bound or submitted), so switching tabs/views and alt-tabbing still
+// delivers OS completion notifications without letting background bot/cron
+// sessions spam the user.
+const MAX_TRACKED_DESKTOP_CHAT_SESSIONS = 100
+const trackedDesktopChatSessions = new Set<string>()
+
+export function noteDesktopChatSession(sessionId: null | string | undefined): void {
+  const normalized = sessionId?.trim()
+
+  if (!normalized) {
+    return
+  }
+
+  if (trackedDesktopChatSessions.has(normalized)) {
+    trackedDesktopChatSessions.delete(normalized)
+  }
+
+  trackedDesktopChatSessions.add(normalized)
+
+  while (trackedDesktopChatSessions.size > MAX_TRACKED_DESKTOP_CHAT_SESSIONS) {
+    const oldest = trackedDesktopChatSessions.values().next().value
+
+    if (oldest === undefined) {
+      break
+    }
+
+    trackedDesktopChatSessions.delete(oldest)
+  }
+}
+
+export function isTrackedDesktopChatSession(sessionId: null | string | undefined): boolean {
+  const normalized = sessionId?.trim()
+
+  return Boolean(normalized && trackedDesktopChatSessions.has(normalized))
+}
+
+export function __resetTrackedDesktopChatSessionsForTests(): void {
+  trackedDesktopChatSessions.clear()
+}
 
 export interface NativeNotificationPrefs {
   enabled: boolean
@@ -112,11 +157,11 @@ export function setNativeNotifyKind(kind: NativeNotificationKind, on: boolean) {
 // De-dupe replayed events for the same kind+session. Self-evicting: entries
 // older than the window are pruned on every dispatch, so the map can't grow.
 const THROTTLE_MS = 1000
-const lastFiredAt = new Map<string, number>()
+const lastFiredAt = new Map<string, { at: number; ttl: number }>()
 
-function throttled(key: string, now: number): boolean {
-  for (const [k, at] of lastFiredAt) {
-    if (now - at >= THROTTLE_MS) {
+function throttled(key: string, now: number, ttlMs = THROTTLE_MS): boolean {
+  for (const [k, entry] of lastFiredAt) {
+    if (now - entry.at >= entry.ttl) {
       lastFiredAt.delete(k)
     }
   }
@@ -125,7 +170,7 @@ function throttled(key: string, now: number): boolean {
     return true
   }
 
-  lastFiredAt.set(key, now)
+  lastFiredAt.set(key, { at: now, ttl: ttlMs })
 
   return false
 }
@@ -145,6 +190,10 @@ function isBackgrounded(): boolean {
   return typeof document.hasFocus === 'function' && !document.hasFocus()
 }
 
+/** Runtime ids of the chats painted in this window now (`useNotificationsSeen`): beside the main chat, a split
+ *  view shows others, and a prompt the user is looking at needs no OS notification either. */
+export const chatsInView = new Set<string>()
+
 function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, global = false): boolean {
   // Global notifications aren't tied to a chat session (e.g. pet generation,
   // which runs from the command center with no active conversation). They fire
@@ -156,10 +205,21 @@ function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, glo
 
   // Attention kinds break through for an off-screen session even while focused.
   if (ATTENTION_KINDS.has(kind)) {
-    return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get())
+    return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get() && !chatsInView.has(sessionId ?? ''))
   }
 
-  // Completion kinds: only the active session, only while away — so a busy
+  // Turn completions for interactive Desktop chats (active or tracked in this
+  // window) alert while backgrounded; unknown gateway sessions (messaging,
+  // kanban, cron) remain suppressed so they can't spam a toast per bot run.
+  if (TURN_COMPLETION_KINDS.has(kind)) {
+    return (
+      isBackgrounded() &&
+      Boolean(sessionId) &&
+      (sessionId === $activeSessionId.get() || isTrackedDesktopChatSession(sessionId))
+    )
+  }
+
+  // Other completion kinds: only the active session, only while away — so a busy
   // gateway (messaging, kanban, cron) can't spam a toast per background session.
   return isBackgrounded() && Boolean(sessionId) && sessionId === $activeSessionId.get()
 }
@@ -176,15 +236,20 @@ const NAMED_TITLE_KEYS: Partial<Record<NativeNotificationKind, string>> = {
   input: 'notifications.native.inputTitleNamed'
 }
 
-/** Sidebar naming order (title → preview → short id) via the locale's
- *  named-title template; the runtime id the caller already passes is the whole
- *  hint needed. */
-function withSessionLabel(namedKey: string, runtimeSessionId: string): string {
+/** Sidebar naming order (title → preview → short id), truncated for OS notification titles. */
+function sessionLabel(runtimeSessionId: string): string {
   const storedId = storedSessionIdForRuntimeId(runtimeSessionId) ?? runtimeSessionId
   const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedId))
   const name = row?.title?.trim() || row?.preview?.trim() || shortSessionId(storedId)
 
-  return translateNow(namedKey, name.length > 80 ? `${name.slice(0, 80).trimEnd()}…` : name)
+  return name.length > 80 ? `${clipUnits(name, 80).trimEnd()}…` : name
+}
+
+/** Sidebar naming order (title → preview → short id) via the locale's
+ *  named-title template; the runtime id the caller already passes is the whole
+ *  hint needed. */
+function withSessionLabel(namedKey: string, runtimeSessionId: string): string {
+  return translateNow(namedKey, sessionLabel(runtimeSessionId))
 }
 
 export interface NativeNotificationAction {
@@ -215,6 +280,14 @@ export interface NativeNotificationInput {
    * into one another. Never drives click-to-focus like `sessionId` does.
    */
   tag?: string
+  /**
+   * Key shared by notifications that say ONE thing (a full disk behind N failing
+   * sessions): whichever arrives first speaks, the rest collapse into it here
+   * and in main. Never drives click-to-focus.
+   */
+  coalesceKey?: string
+  /** How long `coalesceKey` stays claimed; default 1s like any kind+session pair. */
+  coalesceTtlMs?: number
   /** Absolute file path for the OS notification icon (Electron). */
   icon?: string
   /**
@@ -254,7 +327,12 @@ export function readHostNotifySupport(): Promise<void> | undefined {
     const created = { known: Promise.resolve(), supported: false }
     created.known = (bridge.notifySupported?.() ?? Promise.resolve(false)).then(
       supported => void (created.supported = supported === true),
-      () => undefined
+      () => {
+        // Allow retry on transient IPC rejection instead of latching false for the window's lifetime.
+        if (hostNotifySupport.get(bridge) === created) {
+          hostNotifySupport.delete(bridge)
+        }
+      }
     )
     hostNotifySupport.set(bridge, (entry = created))
   }
@@ -279,12 +357,40 @@ function hostCanNotify(): boolean {
   return hostNotifySupport.get(bridge)?.supported === true
 }
 
+/** Whether this host could show a background `turnDone` OS notification right now, independent of
+ *  which session is currently on screen (used for PC-wide connection-level presence). */
+export function turnDoneHostCanAlert(): boolean {
+  const prefs = $nativeNotifyPrefs.get()
+
+  return prefs.enabled && prefs.kinds.turnDone && !withinNativeNotifyBaseline() && hostCanNotify()
+}
+
 /** Whether this client's turn-done notification for `sessionId` passes every guard dispatch applies
  *  before handing it to the host, and the host could show it: in a browser the live permission the
  *  browser bridge checks, on Desktop main's OS notification support. The dispatch throttle is not
  *  predicted (asking must not spend it), nor whether the OS then displays it. */
 export function turnDoneNotificationWouldFire(sessionId: string): boolean {
   return nativeNotificationPasses({ kind: 'turnDone', sessionId }) && hostCanNotify()
+}
+
+// Stored chats whose finished turn already sent its own OS notification, and when. A roster refresh sees
+// that reply within seconds; a chat read another way never asks, so an older mark is not about its next message.
+const announcedTurns = new Map<string, number>()
+const ANNOUNCED_TURN_MS = 60_000
+
+function noteAnnouncedTurn({ kind, sessionId }: NativeNotificationInput): void {
+  if (sessionId && TURN_COMPLETION_KINDS.has(kind)) {
+    announcedTurns.set(storedSessionIdForRuntimeId(sessionId) ?? sessionId, Date.now())
+  }
+}
+
+/** Whether the turn that just finished in this stored chat (any of its *ids*) already sent its own OS
+ *  notification. Answers yes once per turn, so a roster poll that sees the same reply later stays quiet. */
+export function takeAnnouncedTurn(ids: (null | string | undefined)[]): boolean {
+  const sent = ids.map(id => announcedTurns.get(id ?? '') ?? 0)
+  ids.forEach(id => announcedTurns.delete(id ?? ''))
+
+  return Date.now() - Math.max(...sent) < ANNOUNCED_TURN_MS
 }
 
 /** Returns true when the notification passed every guard and was handed to the
@@ -295,17 +401,31 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
     return false
   }
 
-  if (throttled(`${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`, Date.now())) {
+  const throttleKey =
+    input.coalesceKey ?? `${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`
+
+  if (throttled(throttleKey, Date.now(), input.coalesceTtlMs)) {
     return false
   }
 
+  noteAnnouncedTurn(input)
+
   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
-  const title = namedKey && input.sessionId ? withSessionLabel(namedKey, input.sessionId) : input.title
+  const title =
+    namedKey && input.sessionId
+      ? withSessionLabel(namedKey, input.sessionId)
+      : input.sessionId &&
+          TURN_COMPLETION_KINDS.has(input.kind) &&
+          input.sessionId !== $activeSessionId.get()
+        ? `${input.title} — ${sessionLabel(input.sessionId)}`
+        : input.title
 
   void window.hermesDesktop?.notify({
     actions: input.actions,
     activate: input.activate,
     body: input.body,
+    coalesceKey: input.coalesceKey,
+    coalesceTtlMs: input.coalesceTtlMs,
     focusSessionId: input.sessionId ? (storedSessionIdForRuntimeId(input.sessionId) ?? undefined) : undefined,
     icon: input.icon,
     kind: input.kind,
@@ -335,6 +455,9 @@ export interface PluginNativeNotificationInput {
   title: string
   body?: string
   silent?: boolean
+  /** What this notification is about (one message, one job). Different tags never replace each other,
+   *  and one tag is shown once a minute, however many windows send it. */
+  tag?: string
   /** Absolute filesystem path for the notification icon. */
   icon?: string
   /**
@@ -416,6 +539,7 @@ export function dispatchPluginNativeNotification(pluginId: string, input: Plugin
     actions,
     activate,
     body: input.body,
+    ...(input.tag ? { coalesceKey: `plugin:${pluginId}:${input.tag}`, coalesceTtlMs: 60_000 } : {}),
     global: true,
     icon: input.icon,
     kind: 'plugin',

@@ -1,28 +1,53 @@
 import type * as PluginSdk from '@hermes/plugin-sdk'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { newAgentTarget } from '@/app/agent-settings/new-agent-button'
+import { $workspaceIsPage } from '@/app/routes'
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { $pluginRecords } from '@/contrib/plugins-store'
+import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
+import { TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
+import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
+import { completeDesktopBoot } from '@/store/boot'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
-import { $profiles } from '@/store/profile'
-import { $connection, $gatewayState, $sessionProfilesTruncated, $sessionProfilesUsage } from '@/store/session'
+import { previewInterfaceMode } from '@/store/interface-mode'
+import { $sidebarShowArchived, $sidebarStatusFilter } from '@/store/layout'
+import { $portalAgentOrderByMachine, $portalMachineOrder } from '@/store/portal-agent-order'
+import * as profile from '@/store/profile'
+import {
+  $activeSessionId,
+  $connection,
+  $freshDraftKey,
+  $freshDraftReady,
+  $gatewayState,
+  $selectedStoredSessionId,
+  $sessionProfilesTruncated,
+  $sessionProfilesUsage
+} from '@/store/session'
+import { recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
+import { $sessionTiles } from '@/store/session-states'
+import { $unseenBotReplies, ackStoredSessionId, markSessionUnreadFinished, ownerUnreadId } from '@/store/session-unread'
 import { stubMenuDomApis } from '@/test/jsdom'
+import { makeSessionInfo } from '@/test/session-info'
 
+import { $dismissedMainDraftKey } from '../provisional-chats'
 import type * as BotChatRow from '../simplified-bot-chat-row'
-import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
+import { agentKey, type SimplifiedAgent, useSimplifiedAgents } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
@@ -39,10 +64,21 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 
   return { ...sdk, host: { ...sdk.host, requestProfile: async () => ({ profiles: [] }) } }
 })
-vi.mock('../simplified-bot-chat-row', async original => ({
-  ...(await original<typeof BotChatRow>()),
-  useBotModeLoaded: () => botMode.loaded
-}))
+const drawnHeadings = vi.hoisted(() => [] as string[])
+vi.mock('../simplified-bot-chat-row', async original => {
+  const real = await original<typeof BotChatRow>()
+
+  return {
+    ...real,
+    // A plain wrapper, so it draws exactly when the heading around it does.
+    SimplifiedBotChatRow: (props: Parameters<typeof real.SimplifiedBotChatRow>[0]) => {
+      drawnHeadings.push(props.agent.profile)
+
+      return <real.SimplifiedBotChatRow {...props} />
+    },
+    useBotModeLoaded: () => botMode.loaded
+  }
+})
 // Opening a device dropdown reads the statusbar's live status; here the machine is simply up.
 vi.mock('@/app/shell/hooks/use-status-snapshot', () => ({
   useStatusSnapshot: () => ({
@@ -54,6 +90,8 @@ vi.mock('./portal-agent-screen', async original => ({
   ...(await original<typeof AgentScreen>()),
   AgentScreenRow: ({ agent }: { agent: SimplifiedAgent }) => <i data-agent={agent.profile} data-testid="screen-row" />
 }))
+// Pointer-drag targeting snapshots the live pane zones; here one chat zone stands in.
+vi.mock('../../tile-zone-host', () => ({ tileZoneHost: () => ({ chat: true, pane: 'workspace' }) }))
 
 const agent = (connectionId: string, profile: string, gateway: string): SimplifiedAgent => ({
   connectionId,
@@ -63,31 +101,36 @@ const agent = (connectionId: string, profile: string, gateway: string): Simplifi
   profile
 })
 
-const source = (connectionId: string) => ({ connectionId, reachable: true })
+const source = (connectionId: string) => ({ connectionId, label: connectionId, reachable: true })
 const installed = (connectionId: string, profile: string) => ({ connectionId, profile })
 const onNewAgent = vi.fn()
+const onNewSessionSplit = vi.fn()
 
 /** Studio is this window's machine; Lab box is another. */
 function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>) {
   return <PortalAgentGroups {...props} newAgent={useNewAgentOffers(props.agents)} />
 }
 
-function mount(
+function groupsTree(
   agents: SimplifiedAgent[],
   expanded: Record<string, boolean> = {},
   onToggle = () => {},
   query = '',
-  sessionsByAgent: Map<string, SessionInfo[]> = new Map()
+  sessionsByAgent: ReadonlyMap<string, SessionInfo[]> = new Map(),
+  owner: null | string = 'studio',
+  filtering = false
 ) {
-  return render(
+  return (
     <MemoryRouter>
       <StableNavigateProvider>
         <RootTooltipProvider>
           <Groups
-            agents={{ agents, owner: 'studio', sessionsByAgent }}
+            agents={{ agents, owner, sessionsByAgent }}
             allSessions={[]}
             expanded={expanded}
+            filtering={filtering}
             onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
             onOpenAgent={() => {}}
             onResumeSession={() => {}}
             onToggle={onToggle}
@@ -102,11 +145,29 @@ function mount(
   )
 }
 
+function mount(
+  agents: SimplifiedAgent[],
+  expanded: Record<string, boolean> = {},
+  onToggle = () => {},
+  query = '',
+  sessionsByAgent: Map<string, SessionInfo[]> = new Map(),
+  owner: null | string = 'studio',
+  filtering = false
+) {
+  return render(groupsTree(agents, expanded, onToggle, query, sessionsByAgent, owner, filtering))
+}
+
+function LiveGroups({ sessions }: { sessions: SessionInfo[] }) {
+  const { agents, owner, sessionsByAgent } = useSimplifiedAgents(sessions)
+
+  return groupsTree(agents, {}, undefined, '', sessionsByAgent, owner)
+}
+
 const newAgentOn = (machine: string) =>
   screen.getByRole('button', { name: new RegExp(`^${en.profiles.newProfile}.*: ${machine}$`) })
 
 /** One machine whose agent disclosures and selected chats the test can actually toggle. */
-function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
+function StatefulGroups({ filtering = false, many }: { filtering?: boolean; many: SimplifiedAgent[] }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const sessions = new Map(many.map(one => [agentKey(one), [{} as SessionInfo]]))
 
@@ -118,7 +179,9 @@ function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
             agents={{ agents: many, owner: 'studio', sessionsByAgent: sessions }}
             allSessions={[]}
             expanded={expanded}
+            filtering={filtering}
             onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
             onOpenAgent={() => {}}
             onResumeSession={() => {}}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
@@ -142,24 +205,41 @@ function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
 }
 
 beforeEach(() => {
+  completeDesktopBoot()
   stubMenuDomApis()
+  previewInterfaceMode('advanced')
   onNewAgent.mockReset()
+  onNewSessionSplit.mockReset()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
+  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => {})
   $gatewayState.set('open')
   $connection.set({ connectionId: 'studio' } as never)
   $fleetRoster.set({
     agents: [installed('studio', 'default'), installed('lab', 'ops')],
     sources: [source('studio'), source('lab')]
   } as never)
+  $portalMachineOrder.set(['studio', 'lab'])
 })
 
 afterEach(() => {
   cleanup()
+  previewInterfaceMode(null)
+  vi.restoreAllMocks()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
   $botMeta.set({})
   $lastRoster.set([])
   $fleetRoster.set(null)
+  $connectionsRegistry.set(null)
+  $sidebarStatusFilter.set([])
+  $sidebarShowArchived.set(false)
   $portalAgentOrderByMachine.set({})
+  $portalMachineOrder.set([])
   $hiddenSidebarAgents.set([])
-  $profiles.set([])
+  profile.$profiles.set([])
+  profile.$newChatRoute.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
   $apiRequestScope.set({ connectionId: null, profile: null })
@@ -167,6 +247,26 @@ afterEach(() => {
   $hiddenSidebarAgentsExpanded.set(false)
   $sessionProfilesUsage.set({})
   $sessionProfilesTruncated.set({})
+  $sessionTiles.set([])
+})
+
+it('outlines only the draft owner, not every expanded agent or the socket’s home', () => {
+  const { container } = mount([
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'ops', 'Studio'),
+    agent('lab', 'ops', 'Lab box')
+  ])
+
+  act(() => $freshDraftReady.set(true))
+
+  for (const [connectionId, name] of [['lab', 'Lab box'], ['studio', 'Studio']] as const) {
+    act(() => profile.$newChatRoute.set({ connectionId, profile: 'ops' }))
+    const selected = screen.getByRole('group', { current: true, name: `ops · ${name}` })
+    expect(container.querySelectorAll('[data-outline-visible]')).toHaveLength(1)
+    expect(selected.querySelector('[data-active-agent][data-outline-visible]')).toBeTruthy()
+  }
+
+  act(() => $freshDraftReady.set(false))
 })
 
 it('gives every machine its own New agent, each for its own machine', () => {
@@ -177,6 +277,520 @@ it('gives every machine its own New agent, each for its own machine', () => {
 
   fireEvent.click(newAgentOn('Studio'))
   expect(onNewAgent).toHaveBeenLastCalledWith({ connectionId: 'studio', profile: 'default' })
+})
+
+it('HADESK-625: folds a machine while a status filter is active', () => {
+  render(<StatefulGroups filtering many={[agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')]} />)
+
+  expect(screen.getByText('ops chat')).toBeTruthy()
+
+  fireEvent.click(screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('Lab box') })[0]!)
+
+  expect(screen.queryByText('ops chat')).toBeNull()
+})
+
+it('HADESK-625: folds an agent card while a status filter is active', () => {
+  render(<StatefulGroups filtering many={[agent('studio', 'default', 'Studio')]} />)
+
+  expect(screen.getByText('default chat')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: default` }))
+
+  expect(screen.queryByText('default chat')).toBeNull()
+})
+
+it('starting a search keeps the open card’s arrow (and its flip) instead of remounting it (#168313)', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  const sessions = new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]])
+  const view = mount([studio], {}, () => {}, '', sessions)
+  const arrow = screen.getByRole('button', { name: `${en.common.collapse}: default` })
+  const flip = arrow.querySelector<HTMLElement>('.portal-caret-flip')!
+
+  expect(flip.style.transform).toBe('scaleY(-1)')
+  view.rerender(groupsTree([studio], {}, () => {}, 'deploy', sessions))
+
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` })).toBe(arrow)
+  expect(arrow.hasAttribute('disabled')).toBe(true)
+  expect(flip.style.transform).toBe('scaleY(-1)')
+})
+
+it('a press on the search-held arrow’s slot does not start dragging the card (#168313)', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  mount([studio], {}, () => {}, 'deploy', new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]]))
+  const hold = screen.getByRole('group', { name: `${en.common.collapse}: default` })
+  const dataTransfer = { effectAllowed: 'none', setData: vi.fn(), types: [] as string[] }
+
+  expect(hold.getAttribute('tabindex')).toBe('0')
+  expect(hold.getAttribute('aria-describedby')).toBeTruthy()
+  // As in Chromium: the press lands on the slot, dragstart fires on the draggable heading.
+  fireEvent.pointerDown(hold)
+  fireEvent.dragStart(hold.closest('[data-slot="agent-heading"]')!, { dataTransfer })
+
+  expect(dataTransfer.setData).not.toHaveBeenCalled()
+})
+
+it('a search-held agent arrow stays disabled but says why: a tip on its focusable wrapper and its description (#168313)', async () => {
+  const onToggle = vi.fn()
+  const studio = agent('studio', 'default', 'Studio')
+  mount([studio], {}, onToggle, 'deploy', new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]]))
+
+  const arrow = screen.getByRole('button', { name: `${en.common.collapse}: default` })
+  const reason = en.simplifiedAgents.clearSearchToCollapse
+
+  expect(arrow.hasAttribute('disabled')).toBe(true)
+  expect(arrow.ownerDocument.getElementById(arrow.getAttribute('aria-describedby') ?? '')?.textContent).toBe(reason)
+
+  const hold = arrow.parentElement!
+  expect(hold.tabIndex).toBe(0)
+  fireEvent.pointerMove(hold, { pointerType: 'mouse' })
+
+  expect((await screen.findByRole('tooltip')).textContent).toBe(reason)
+  fireEvent.click(arrow)
+  expect(onToggle).not.toHaveBeenCalled()
+})
+
+it('HADESK-625: a dragstarted press that never travels still folds the machine', () => {
+  const onToggle = vi.fn()
+  mount([agent('studio', 'default', 'Studio')], {}, onToggle)
+
+  const row = screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('Studio') })[0]!
+  const group = row.closest('[data-slot="gateway-group"]') as HTMLElement
+  const dataTransfer = {
+    effectAllowed: 'none',
+    setData: vi.fn(),
+    types: ['application/x-hermes-portal-machine']
+  }
+
+  fireEvent.pointerDown(row, { button: 0, clientX: 20, clientY: 20 })
+  fireEvent.pointerMove(group, { clientX: 21, clientY: 20 })
+  fireEvent.dragStart(group, { clientX: 21, clientY: 20, dataTransfer })
+  fireEvent.pointerUp(row)
+  fireEvent.dragEnd(group, { dataTransfer })
+
+  expect(onToggle).toHaveBeenCalledWith(JSON.stringify(['gateway', 'studio']), true)
+})
+
+it('HADESK-625: a real pointer drag still reorders machines', () => {
+  const onToggle = vi.fn()
+  mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')], {}, onToggle)
+
+  const groupOf = (machine: string) =>
+    screen.getByRole('group', { name: machine }).closest('[data-slot="gateway-group"]') as HTMLElement
+  const studioRow = within(groupOf('Studio')).getAllByRole('button', {
+    name: en.shell.gatewayMenu.collapseAgentsFor('Studio')
+  })[0]!
+  const dataTransfer = {
+    effectAllowed: 'none',
+    setData: vi.fn(),
+    types: ['application/x-hermes-portal-machine']
+  }
+
+  fireEvent.pointerDown(studioRow, { button: 0, clientX: 10, clientY: 10 })
+  fireEvent.pointerMove(groupOf('Studio'), { clientX: 40, clientY: 10 })
+  fireEvent.dragStart(groupOf('Studio'), { clientX: 40, clientY: 10, dataTransfer })
+  fireEvent.dragOver(groupOf('Lab box'), { dataTransfer })
+  fireEvent.drop(groupOf('Lab box'), { dataTransfer })
+  fireEvent.dragEnd(groupOf('Studio'), { dataTransfer })
+
+  expect($portalMachineOrder.get()).toEqual(['lab', 'studio'])
+  expect(onToggle).not.toHaveBeenCalled()
+})
+
+it('HADESK-625: keeps a stored machine visible when its roster entry is unreachable', () => {
+  $fleetRoster.set({
+    agents: [installed('studio', 'default')],
+    sources: [
+      source('studio'),
+      { connectionId: 'lab', error: 'connect-on-demand', kind: 'remote', label: 'Lab box', reachable: false }
+    ]
+  } as never)
+
+  mount([agent('studio', 'default', 'Studio')])
+
+  expect(screen.getByRole('group', { name: 'Lab box' })).toBeTruthy()
+})
+
+it('HADESK-625: keeps a saved machine with no roster agents as a sidebar row', () => {
+  $fleetRoster.set({ agents: [installed('studio', 'default')], sources: [source('studio')] } as never)
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false },
+      { id: 'lab', kind: 'remote', label: 'Lab box', tokenPreview: null, tokenSet: false }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+
+  mount([agent('studio', 'default', 'Studio')])
+
+  const machine = screen.getByRole('group', { name: 'Lab box' }).closest('[data-slot="gateway-group"]') as HTMLElement
+  expect(within(machine).getByText(en.profiles.noProfiles)).toBeTruthy()
+})
+
+it.each([
+  { cachedChat: true, scenario: 'a cached chat and a roster agent' },
+  { cachedChat: false, scenario: 'only a roster source' }
+])('hides a removed machine still listed by $scenario', ({ cachedChat }) => {
+  const registry: DesktopConnectionsRegistry = {
+    connections: [
+      { id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false },
+      { id: 'lab', kind: 'remote', label: 'Lab box', tokenPreview: null, tokenSet: false }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  }
+  const freshRoster: DesktopAgentRoster = {
+    agents: [
+      { ...installed('studio', 'default'), connectionKind: 'local', connectionLabel: 'Studio', handle: 'hermes' }
+    ],
+    primaryConnectionId: 'studio',
+    sources: [{ ...source('studio'), kind: 'local', label: 'Studio' }]
+  }
+  const labAgent = {
+    ...installed('lab', 'ops'),
+    connectionKind: 'remote' as const,
+    connectionLabel: 'Lab box',
+    handle: 'ops'
+  }
+  $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+  $connectionsRegistry.set(registry)
+  $fleetRoster.set({
+    ...freshRoster,
+    agents: cachedChat ? [...freshRoster.agents, labAgent] : freshRoster.agents,
+    sources: [...freshRoster.sources, { ...source('lab'), kind: 'remote', label: 'Lab box' }]
+  })
+  const sessions = cachedChat ? [makeSessionInfo({ connection_id: 'lab', id: 'lab-chat', profile: 'ops' })] : []
+
+  const { container } = render(<LiveGroups sessions={sessions} />)
+  const machines = () => container.querySelectorAll('[data-slot="gateway-group"]')
+  expect(machines()).toHaveLength(2)
+
+  act(() => $connectionsRegistry.set({ ...registry, connections: registry.connections.slice(0, 1) }))
+  expect(machines()).toHaveLength(1)
+  expect(screen.queryAllByRole('group', { name: 'Lab box' })).toHaveLength(0)
+
+  act(() => $fleetRoster.set(freshRoster))
+  expect(machines()).toHaveLength(1)
+  expect(screen.getAllByRole('group', { name: 'Studio' }).length).toBeGreaterThan(0)
+})
+
+it('says the window\'s own machine has no agents only once it is connected', () => {
+  $fleetRoster.set(null)
+  $connectionsRegistry.set({
+    connections: [{ id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false }],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+  $gatewayState.set('connecting')
+
+  mount([])
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.queryByText(en.profiles.noProfiles)).toBeNull()
+
+  act(() => $gatewayState.set('open'))
+  expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
+})
+
+it('HADESK-625: an alias listed before its canonical connection is not duplicated', () => {
+  $fleetRoster.set({ agents: [installed('canonical', 'default')], sources: [source('canonical')] } as never)
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'alias', installId: 'same', kind: 'remote', label: 'Alias box', tokenPreview: null, tokenSet: false },
+      {
+        id: 'canonical',
+        installId: 'same',
+        kind: 'remote',
+        label: 'Canonical box',
+        tokenPreview: null,
+        tokenSet: false
+      }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+
+  mount([agent('canonical', 'default', 'Canonical box')])
+
+  expect(screen.getByRole('group', { name: 'Canonical box' })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Alias box' })).toBeNull()
+})
+
+it('HADESK-625: registry aliases collapse when the roster carries no install id', () => {
+  $fleetRoster.set(null)
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'alias', installId: 'same', kind: 'remote', label: 'Alias box', tokenPreview: null, tokenSet: false },
+      {
+        id: 'canonical',
+        installId: 'same',
+        kind: 'remote',
+        label: 'Canonical box',
+        tokenPreview: null,
+        tokenSet: false
+      }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+
+  mount([agent('studio', 'default', 'Studio')])
+
+  expect(screen.getByRole('group', { name: 'Alias box' })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Canonical box' })).toBeNull()
+})
+
+it('HADESK-625: a roster source without an install id still matches its registry alias', () => {
+  $fleetRoster.set({
+    agents: [installed('studio', 'default')],
+    sources: [
+      source('studio'),
+      { connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }
+    ]
+  } as never)
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'lab', installId: 'same', kind: 'remote', label: 'Lab box', tokenPreview: null, tokenSet: false },
+      { id: 'lab-alias', installId: 'same', kind: 'remote', label: 'Lab alias', tokenPreview: null, tokenSet: false }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+
+  mount([agent('studio', 'default', 'Studio')])
+
+  expect(screen.getByRole('group', { name: 'Lab box' })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Lab alias' })).toBeNull()
+})
+
+it('HADESK-625: a saved machine with no agents follows the persisted machine order', () => {
+  $fleetRoster.set({ agents: [installed('studio', 'default')], sources: [source('studio')] } as never)
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false },
+      { id: 'lab', kind: 'remote', label: 'Lab box', tokenPreview: null, tokenSet: false }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+  $portalMachineOrder.set(['lab', 'studio'])
+
+  const view = mount([agent('studio', 'default', 'Studio')])
+  const headings = () =>
+    [...view.container.querySelectorAll('[data-slot="gateway-heading"]')].map(heading =>
+      heading.getAttribute('aria-label')
+    )
+
+  expect(headings()).toEqual(['Lab box', 'Studio'])
+
+  act(() => $portalMachineOrder.set(['studio', 'lab']))
+  expect(headings()).toEqual(['Studio', 'Lab box'])
+})
+
+it('HADESK-625: search under a status filter draws only matching machines', () => {
+  mount(
+    [agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')],
+    {},
+    () => {},
+    'default',
+    new Map(),
+    'studio',
+    true
+  )
+
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Lab box' })).toBeNull()
+})
+
+it('HADESK-625: keeps a filter-emptied machine visible with a one-click reset', () => {
+  $sidebarStatusFilter.set(['draft'])
+
+  mount([agent('studio', 'default', 'Studio')], {}, () => {}, '', new Map(), 'studio', true)
+
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.getByText(en.sidebar.noFilterMatches)).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: en.sidebar.filter.resetToDefaults }))
+
+  expect($sidebarStatusFilter.get()).toEqual([])
+})
+
+it('takes the main chat from an agent + when main is empty', () => {
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).not.toHaveBeenCalled()
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+/** One chat zone the new-session drag resolver can hit, outside React's container so mounting stays intact. */
+function mountDragZone() {
+  const zone = window.document.createElement('div')
+
+  zone.dataset.treeGroup = 'g1'
+  zone.getBoundingClientRect = () =>
+    ({ bottom: 600, height: 600, left: 0, right: 800, top: 0, width: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+  window.document.body.appendChild(zone)
+
+  return zone
+}
+
+/** Press on `source`, travel to (x, y), release. The release flushes the pending move synchronously. */
+function dragTo(source: HTMLElement, x: number, y: number) {
+  fireEvent.pointerDown(source, { button: 0, clientX: 10, clientY: 10 })
+  window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y }))
+  window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: x, clientY: y }))
+}
+
+it('drags an agent + onto a pane edge to split with that agent’s route (HADESK-418)', () => {
+  const zone = mountDragZone()
+
+  try {
+    mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
+    const button = screen.getByRole('button', { name: 'New chat with this agent: ops' })
+
+    dragTo(button, 790, 300)
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('right', {
+      anchor: 'workspace',
+      before: undefined,
+      profile: 'ops',
+      route: { connectionId: 'lab', profile: 'ops' }
+    })
+
+    // The click a release synthesizes must not also start the plain new chat.
+    fireEvent.click(button)
+    expect(onNewSessionSplit).toHaveBeenCalledOnce()
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  } finally {
+    zone.remove()
+  }
+})
+
+it('keeps a sub-threshold agent + press a normal new chat click (HADESK-418)', () => {
+  mount([agent('alpha', 'research', 'Alpha')])
+  const button = screen.getByRole('button', { name: 'New chat with this agent: research' })
+
+  fireEvent.pointerDown(button, { button: 0, clientX: 10, clientY: 10 })
+  window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 12, clientY: 10 }))
+  window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 12, clientY: 10 }))
+  fireEvent.click(button)
+
+  expect(onNewSessionSplit).not.toHaveBeenCalled()
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('stacks an agent + into a new tab once main already holds a chat', () => {
+  $selectedStoredSessionId.set('open-chat')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
+
+it('replaces the main chat in Simple mode even when it already holds a chat', () => {
+  previewInterfaceMode('simple')
+  $selectedStoredSessionId.set('open-chat')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).not.toHaveBeenCalled()
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('opens a new tab from touch menu "New chat" when main is occupied in Advanced mode and replaces main in Simple mode (#166495)', async () => {
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      addEventListener: () => {},
+      matches: query === TOUCH_POINTER_QUERY,
+      media: query,
+      removeEventListener: () => {}
+    })
+  })
+
+  try {
+    $selectedStoredSessionId.set('open-chat')
+    mount([agent('alpha', 'research', 'Alpha')])
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: research · Alpha' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat with this agent' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      profile: 'research',
+      route: { connectionId: 'alpha', profile: 'research' }
+    })
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+
+    cleanup()
+    onNewSessionSplit.mockReset()
+    previewInterfaceMode('simple')
+    mount([agent('alpha', 'research', 'Alpha')])
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: research · Alpha' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat with this agent' }))
+
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  } finally {
+    if (originalMatchMedia) {
+      Object.defineProperty(window, 'matchMedia', originalMatchMedia)
+    } else {
+      Reflect.deleteProperty(window, 'matchMedia')
+    }
+  }
+})
+
+it('still stacks an agent + on a ⌘/⌃-click in Simple mode', () => {
+  previewInterfaceMode('simple')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }), { ctrlKey: true })
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
+
+it('always stacks an agent + into a new tab on a ⌘/⌃-click, even with an empty main', () => {
+  mount([agent('alpha', 'research', 'Alpha')])
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }), { ctrlKey: true })
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+
+  cleanup()
+  onNewSessionSplit.mockReset()
+  mount([agent('alpha', 'research', 'Alpha')])
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }), { metaKey: true })
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
 })
 
 it('counts non-hidden listed agents on a folded machine, never its chats', () => {
@@ -251,7 +865,7 @@ it('passes over an agent the machine lists but does not serve', () => {
 
 it('reads this window’s own machine from its profile list where there is no roster', () => {
   $fleetRoster.set(null)
-  $profiles.set([{ name: 'default' }] as never)
+  profile.$profiles.set([{ name: 'default' }] as never)
   mount([agent('studio', 'default', 'Studio')])
 
   fireEvent.click(newAgentOn('Studio'))
@@ -300,6 +914,18 @@ it('HADESK-334: states the matching count during a search, never the backend pro
 
   expect(screen.getByText('No chats yet')).toBeTruthy()
   expect(screen.queryByText('7 chats')).toBeNull()
+})
+
+it('never counts an open unsent draft as one of the agent’s chats', () => {
+  const one = agent('studio', 'ops', 'Studio')
+  const chats = new Map([
+    [agentKey(one), [{ id: 'draft', provisional: true } as SessionInfo, { id: 'real-1' } as SessionInfo]]
+  ])
+
+  mount([one], {}, () => {}, '', chats)
+
+  expect(screen.getByText('1 chat')).toBeTruthy()
+  expect(screen.queryByText('2 chats')).toBeNull()
 })
 
 it('HADESK-334: hides an all-hidden machine heading while keeping its Hidden agents recovery', () => {
@@ -580,25 +1206,6 @@ describe('Bot Mode roster sections', () => {
     const off = surfaceOf(agents)
     botMode.loaded = true
     expect(filedNoSections.html.replace(/<i data-agent="[^"]*" data-testid="screen-row"><\/i>/g, '')).toBe(off.html)
-    // The whole menu. The one entry main does not have is Move to section: with Bot Mode on it is how
-    // a first section gets made, so it stays while no section exists.
-    expect(filedNoSections.menu).toEqual([
-      'View and manage agent',
-      'New project',
-      'Export profile…',
-      'Open in new tab',
-      'Open recent session',
-      'Pin to top',
-      'Edit…',
-      'Manage groups…',
-      'Move to section',
-      'Open Screen',
-      'Open Screen when the bot uses it',
-      'Activity notifications',
-      'Move up',
-      'Move down',
-      'Hide from chat list'
-    ])
     expect(filedNoSections.menu).toEqual(unfiled.menu)
   })
 
@@ -812,4 +1419,393 @@ it('HADESK-436: reopening a machine keeps each agent open or closed and its sele
     'true'
   )
   expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
+})
+
+it('HADESK-861: marks the agent row aria-current="page" only while its canonical Bot Chat is the focused tab', () => {
+  const bot = agent('studio', 'default', 'Studio')
+  const view = mount([bot])
+  const heading = () => view.container.querySelector<HTMLElement>("[data-slot='agent-heading']")!
+  const row = () => heading().querySelector<HTMLElement>(':scope > .portal-agent-chat')!
+  const ownerKey = botWorkspaceOwnerKey({ name: 'default', connectionId: 'studio', sourceScoped: true } as never)
+
+  expect(row().getAttribute('aria-current')).toBeNull()
+
+  act(() => {
+    $sessionTiles.set([
+      {
+        storedSessionId: 'bot-chat',
+        workspaceMode: 'bots',
+        workspaceOwnerKey: ownerKey,
+        workspaceTabTitle: 'Bot Chat'
+      } as never
+    ])
+    $selectedStoredSessionId.set('bot-chat')
+  })
+
+  expect(heading().hasAttribute('data-active-agent')).toBe(true)
+  expect(row().getAttribute('aria-current')).toBe('page')
+
+  // A regular child chat of the same agent is not its Bot Chat: the heading stays active for the
+  // parent agent while the Bot Chat row clears aria-current="page".
+  act(() => {
+    $sessionTiles.set([{ storedSessionId: 'child-chat', workspaceMode: 'chat' } as never])
+    $selectedStoredSessionId.set('child-chat')
+  })
+
+  expect(heading().hasAttribute('data-active-agent')).toBe(true)
+  expect(row().getAttribute('aria-current')).toBeNull()
+})
+
+it('HADESK-439: merges null and local into one device heading and keeps DOM nodes mounted across null -> local', () => {
+  // The hand-built rows below are the whole fleet: no saved machine may add a heading of its own.
+  $fleetRoster.set(null)
+  const localRow = (connectionId: null | string, profile: string, label: string): SimplifiedAgent => ({
+    connectionId,
+    gateway: 'This device',
+    id: JSON.stringify([connectionId, profile]),
+    label,
+    profile
+  })
+  const nullDefault = localRow(null, 'default', 'Hermes')
+  const localDefault = localRow('local', 'default', 'Hermes')
+  const localOps = localRow('local', 'ops', 'Ops')
+
+  const onToggle = vi.fn()
+  const view = mount([nullDefault], {}, onToggle, '', new Map(), null)
+  const initialGroup = view.container.querySelector('[data-slot="gateway-group"]')
+  const initialCard = view.container.querySelector('[data-slot="agent-group"]')
+  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+
+  fireEvent.click(screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('This device') })[0]!)
+  expect(onToggle).toHaveBeenCalledWith(JSON.stringify(['gateway', 'local']), true)
+
+  const transitions: Array<{
+    agents: SimplifiedAgent[]
+    checkInitialCard?: boolean
+    expanded?: Record<string, boolean>
+    expectedAgents: number
+    expectedOpen: string
+    owner: null | string
+  }> = [
+    { agents: [localDefault], checkInitialCard: true, expectedAgents: 1, expectedOpen: 'true', owner: 'local' },
+    {
+      agents: [localDefault],
+      expanded: { [JSON.stringify(['gateway', null])]: false },
+      expectedAgents: 1,
+      expectedOpen: 'false',
+      owner: 'local'
+    },
+    // Canonical ["gateway","local"]: true wins over a stale legacy ["gateway",null]: false even if owner returns to null.
+    {
+      agents: [nullDefault],
+      expanded: { [JSON.stringify(['gateway', 'local'])]: true, [JSON.stringify(['gateway', null])]: false },
+      expectedAgents: 1,
+      expectedOpen: 'true',
+      owner: null
+    },
+    { agents: [nullDefault, localOps], expectedAgents: 2, expectedOpen: 'true', owner: 'local' }
+  ]
+
+  for (const step of transitions) {
+    view.rerender(groupsTree(step.agents, step.expanded ?? {}, () => {}, '', new Map(), step.owner))
+    expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+    expect(view.container.querySelector('[data-slot="gateway-group"]')).toBe(initialGroup)
+    expect(view.container.querySelector('[data-slot="gateway-group"]')?.getAttribute('data-open')).toBe(
+      step.expectedOpen
+    )
+    if (step.expectedOpen === 'true') {
+      expect(view.container.querySelectorAll('[data-slot="agent-group"]')).toHaveLength(step.expectedAgents)
+    }
+    if (step.checkInitialCard) {
+      expect(view.container.querySelector('[data-slot="agent-group"]')).toBe(initialCard)
+    }
+  }
+})
+
+it('leaves a tool-only SSH machine out of the sidebar', () => {
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'hass', kind: 'ssh', label: 'Hass', host: 'hass.lan', agentExec: true, agentToolsOnly: true },
+      { id: 'studio', kind: 'local', label: 'Studio' }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 2
+  } as never)
+
+  mount([agent('studio', 'default', 'Studio')])
+
+  expect(screen.queryByRole('group', { name: 'Hass' })).toBeNull()
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+})
+
+const framed = (container: HTMLElement) =>
+  [...container.querySelectorAll('[data-slot="agent-group"]')]
+    .filter(card => card.querySelector('[data-outline-visible], [data-active-agent]'))
+    .map(card => card.getAttribute('aria-label'))
+
+it('frames only the card of the chat on screen, not every open one, also after the app starts again', () => {
+  const team = ['atlas', 'juno', 'vega'].map(name => agent('studio', name, 'Studio'))
+  const open = (profile: string) =>
+    act(() => {
+      $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never])
+      $selectedStoredSessionId.set(`${profile}-chat`)
+    })
+
+  open('juno')
+  const view = mount(team)
+  expect(framed(view.container)).toEqual(['juno · Studio'])
+
+  view.unmount()
+  expect(framed(mount(team).container)).toEqual(['juno · Studio'])
+})
+
+it('lights no card while a group chat is in front, and the card again on the way back', () => {
+  const room = 'plugin-workspace:hermes-bots:group:launch'
+  const tree = $layoutTree.get()
+  const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
+
+  $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never])
+  $selectedStoredSessionId.set('juno-chat')
+  $activeTreeGroup.set('main')
+  front('workspace')
+  const view = mount([agent('studio', 'atlas', 'Studio'), agent('studio', 'juno', 'Studio')])
+  const lit = () => view.container.querySelectorAll('[data-active-agent]').length
+
+  expect(lit()).toBe(1)
+  front(room)
+  expect(lit()).toBe(0)
+  front('workspace')
+  expect(lit()).toBe(1)
+
+  view.unmount()
+  $activeTreeGroup.set(null)
+  $layoutTree.set(tree)
+})
+
+it('leaves the scrolled list alone on the way back from a group chat, and still brings another agent into view', () => {
+  const room = 'plugin-workspace:hermes-bots:group:launch'
+  const tree = $layoutTree.get()
+  const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
+  const open = (profile: string) =>
+    act(() => {
+      $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never])
+      $selectedStoredSessionId.set(`${profile}-chat`)
+    })
+
+  open('juno')
+  $activeTreeGroup.set('main')
+  front('workspace')
+  const view = mount([agent('studio', 'atlas', 'Studio'), agent('studio', 'juno', 'Studio')])
+  // Every card lies below the 300px the list shows.
+  const box = (top: number, height: number) => ({ bottom: top + height, height, top }) as DOMRect
+  const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => box(600, 40))
+  view.container.style.overflowY = 'auto'
+  view.container.getBoundingClientRect = () => box(0, 300)
+
+  front(room)
+  front('workspace')
+  expect(framed(view.container)).toEqual(['juno · Studio'])
+  expect(view.container.scrollTop).toBe(0)
+  open('atlas')
+  expect(view.container.scrollTop).toBeGreaterThan(0)
+
+  boxes.mockRestore()
+  view.unmount()
+  $activeTreeGroup.set(null)
+  $layoutTree.set(tree)
+})
+
+it('frames no card once the window holds no chat', () => {
+  $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never])
+  $selectedStoredSessionId.set('juno-chat')
+  const view = mount([agent('studio', 'default', 'Studio'), agent('studio', 'juno', 'Studio')])
+  expect(framed(view.container)).toEqual(['juno · Studio'])
+
+  act(() => {
+    $sessionTiles.set([])
+    $selectedStoredSessionId.set(null)
+  })
+  expect(framed(view.container)).toEqual([])
+})
+
+describe('the card of an unsent chat', () => {
+  const team = [
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'juno', 'Studio'),
+    agent('lab', 'default', 'Lab box')
+  ]
+  const newChat = (route: null | { connectionId: string; profile: string } = null) =>
+    act(() => {
+      profile.$newChatRoute.set(route as never)
+      $freshDraftReady.set(true)
+    })
+
+  afterEach(() => {
+    profile.$newChatRoute.set(null)
+    $freshDraftReady.set(false)
+    $workspaceIsPage.set(false)
+    $sessionTiles.set([])
+  })
+
+  it('is the one its first message goes to, and follows another pick, through the send', () => {
+    const view = mount(team)
+    newChat()
+    expect(framed(view.container)).toEqual(['default · Studio'])
+    newChat({ connectionId: 'studio', profile: 'juno' })
+    expect(framed(view.container)).toEqual(['juno · Studio'])
+    newChat({ connectionId: 'lab', profile: 'default' })
+    expect(framed(view.container)).toEqual(['default · Lab box'])
+
+    // The first message creates the session: its runtime is there a moment before its stored id.
+    recordRuntimeSessionEventScope({ connectionId: 'lab', profile: 'default', session_id: 'rt-new' })
+    act(() => {
+      $freshDraftReady.set(false)
+      $activeSessionId.set('rt-new')
+    })
+    expect(framed(view.container)).toEqual(['default · Lab box'])
+  })
+
+  it('is the focused one of two drafts in a split', () => {
+    const tree = $layoutTree.get()
+    const tab = 'session-tile:draft-lab'
+    $sessionTiles.set([
+      { ownerRoute: { connectionId: 'lab', profile: 'default' }, storedSessionId: 'draft-lab' } as never
+    ])
+    $layoutTree.set(split('row', [group(['workspace'], { id: 'left' }), group([tab], { id: 'right' })]))
+    const view = mount(team)
+    newChat({ connectionId: 'studio', profile: 'juno' })
+
+    act(() => $activeTreeGroup.set('right'))
+    expect(framed(view.container)).toEqual(['default · Lab box'])
+    act(() => $activeTreeGroup.set('left'))
+    expect(framed(view.container)).toEqual(['juno · Studio'])
+
+    view.unmount()
+    $activeTreeGroup.set(null)
+    $layoutTree.set(tree)
+  })
+
+  it('is not framed behind a page or a group chat, nor once its own row is gone', () => {
+    const room = 'plugin-workspace:hermes-bots:group:launch'
+    const tree = $layoutTree.get()
+    const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
+    $activeTreeGroup.set('main')
+    front('workspace')
+    const view = mount(team)
+    newChat()
+    expect(framed(view.container)).toEqual(['default · Studio'])
+
+    act(() => $workspaceIsPage.set(true))
+    expect(framed(view.container)).toEqual([])
+    act(() => $workspaceIsPage.set(false))
+    front(room)
+    expect(framed(view.container)).toEqual([])
+    front('workspace')
+    expect(framed(view.container)).toEqual(['default · Studio'])
+    act(() => $dismissedMainDraftKey.set($freshDraftKey.get()))
+    expect(framed(view.container)).toEqual([])
+
+    view.unmount()
+    $dismissedMainDraftKey.set(null)
+    $activeTreeGroup.set(null)
+    $layoutTree.set(tree)
+  })
+})
+
+it('lights one of two rows that stand for the same backend agent: the one the chat was opened under', () => {
+  const alias: SimplifiedAgent = { ...agent('studio', 'research', 'Studio'), targetProfile: 'default' }
+  const view = mount([agent('studio', 'default', 'Studio'), alias])
+  const open = (profile: string) =>
+    act(() => {
+      $sessionTiles.set([
+        { ownerRoute: { connectionId: 'studio', profile, targetProfile: 'default' }, storedSessionId: 'chat' } as never
+      ])
+      $selectedStoredSessionId.set('chat')
+    })
+  const lit = () =>
+    [...view.container.querySelectorAll('[data-slot="agent-group"][aria-current]')].map(card => card.getAttribute('aria-label'))
+
+  open('research')
+  expect(lit()).toEqual(['research · Studio'])
+  open('default')
+  expect(lit()).toEqual(['default · Studio'])
+})
+
+it('says on the card what the agent\'s hidden Bot Chat is doing: working, needs you, then unread', () => {
+  $pluginRecords.set({ 'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' } })
+  const roster = (remoteTurn?: 'needs-input' | 'working') =>
+    act(() =>
+      $lastRoster.set([
+        {
+          canonical_session: { id: 'bot-juno' },
+          connectionId: 'studio',
+          name: 'juno',
+          remoteSource: true,
+          remoteTurn,
+          sourceReachable: true,
+          sourceScoped: true
+        }
+      ] as never)
+    )
+  const view = mount([agent('studio', 'atlas', 'Studio'), agent('studio', 'juno', 'Studio')])
+  const mark = (name: string) =>
+    within(screen.getByRole('group', { name: `${name} · Studio` })).queryByText(
+      (_text, node) => node?.getAttribute('data-slot') === 'collapsed-live-rollup'
+    )?.dataset.state
+
+  for (const turn of ['working', 'needs-input'] as const) {
+    roster(turn)
+    expect(mark('juno')).toBe(turn)
+    expect(mark('atlas')).toBeUndefined()
+  }
+
+  roster()
+  expect(mark('juno')).toBeUndefined()
+  // A mark alone (a turn stopped before any output, a prompt waiting since before a reload) is no reply.
+  act(() => markSessionUnreadFinished('bot-juno', 'juno', 'studio'))
+  expect(mark('juno')).toBeUndefined()
+  act(() => $unseenBotReplies.set({ [ownerUnreadId('bot-juno', 'juno', 'studio')]: true }))
+  expect(mark('juno')).toBe('unread')
+  expect(view.getByRole('button', { name: 'juno, Unread' })).toBeTruthy()
+  act(() => ackStoredSessionId('bot-juno', 'juno', 'studio'))
+  expect(mark('juno')).toBeUndefined()
+  $pluginRecords.set({})
+})
+
+it('HADESK-439: gives distinct React keys to sibling rows sharing a targetProfile', () => {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const primary = agent('studio', 'default', 'Studio')
+    const alias: SimplifiedAgent = { ...agent('studio', 'research', 'Studio'), targetProfile: 'default' }
+    const view = mount([primary, alias])
+
+    expect(view.container.querySelectorAll('[data-slot="agent-group"]')).toHaveLength(2)
+    expect(
+      errorSpy.mock.calls.some(args => args.some(arg => typeof arg === 'string' && arg.includes('same key')))
+    ).toBe(false)
+  } finally {
+    errorSpy.mockRestore()
+  }
+})
+
+it('redraws only the heading of the agent whose chats changed when the list is rebuilt', () => {
+  const names = ['atlas', 'juno', 'orion', 'vega']
+  // The sidebar rebuilds every agent and chat list whenever any chat starts, as a new chat does.
+  const rebuilt = () => names.map(name => agent('studio', name, 'Studio'))
+  const chat = (id: string) => ({ id, profile: 'x' }) as SessionInfo
+  const kept = new Map(names.map(name => [name, chat(name)]))
+  const chats = (extra?: string) =>
+    new Map(
+      rebuilt().map(one => [
+        agentKey(one),
+        [kept.get(one.profile)!, ...(one.profile === extra ? [chat(`${extra}-new`)] : [])]
+      ])
+    )
+  const view = mount(rebuilt(), {}, () => {}, '', chats())
+
+  drawnHeadings.length = 0
+  view.rerender(groupsTree(rebuilt(), {}, () => {}, '', chats('juno')))
+
+  expect([...new Set(drawnHeadings)]).toEqual(['juno'])
 })

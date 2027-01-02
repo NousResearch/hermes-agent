@@ -174,12 +174,15 @@ def _configure_mcp_tools_interactive(config: dict):
 
 def _apply_toolset_change(config: dict, platform: str, toolset_names: list[str], action: str):
     """Add or remove built-in toolsets for a platform."""
-    from hermes_cli.tools_config import _save_platform_tools
+    from hermes_cli.tools_config import _configurable_keys, _save_platform_tools
     from tools.toolsets import _get_platform_tools
 
     enabled = _get_platform_tools(config, platform, include_default_mcp_servers=False)
     updated = enabled - set(toolset_names) if action == "disable" else enabled | set(toolset_names)
-    _save_platform_tools(config, platform, updated)
+    _save_platform_tools(
+        config, platform, updated,
+        offered_plugin_toolset_keys=set(toolset_names) - _configurable_keys(),
+    )
 
 
 def _apply_mcp_change(config: dict, targets: list[str], action: str) -> set[str]:
@@ -265,7 +268,7 @@ def _known_tool_platforms() -> set[str]:
 def tools_disable_enable_command(args):
     """Enable, disable, or list tools for a platform."""
     from hermes_cli.tools_config import load_config, save_config
-    from tools.toolsets import CONFIGURABLE_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys
+    from tools.toolsets import CONFIGURABLE_TOOLSETS, UNLISTED_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys
 
     action = args.tools_action
     platform = getattr(args, "platform", "cli")
@@ -287,7 +290,8 @@ def tools_disable_enable_command(args):
     toolset_targets = [t for t in targets if ":" not in t]
     mcp_targets = [t for t in targets if ":" in t]
 
-    valid_toolsets = {ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS} | _get_plugin_toolset_keys()
+    # Unlisted toolsets (context_engine, discord) are not switches: naming one is an unknown toolset here.
+    valid_toolsets = ({ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS} - UNLISTED_TOOLSETS) | _get_plugin_toolset_keys()
     unknown_toolsets = [t for t in toolset_targets if t not in valid_toolsets]
     for name in unknown_toolsets:
         _print_error(f"Unknown toolset '{name}'")

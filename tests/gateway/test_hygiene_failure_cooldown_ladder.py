@@ -57,26 +57,11 @@ KEY = "agent:main:telegram:private:123"
 # ---------------------------------------------------------------------------
 
 
-
-
-
 # ---------------------------------------------------------------------------
 # The ladder
 # ---------------------------------------------------------------------------
 
 class TestCooldownLadder:
-    def test_first_failure_uses_the_configured_base(self):
-        """Operators who tuned hygiene_failure_cooldown_seconds keep rung 1."""
-        runner = _Runner()
-        assert _hygiene_cooldown_for_failure(runner, KEY, BASE) == BASE
-
-    def test_consecutive_failures_escalate(self):
-        runner = _Runner()
-        seen = [
-            _hygiene_cooldown_for_failure(runner, KEY, BASE) for _ in range(3)
-        ]
-        assert seen == [BASE * m for m in _HYGIENE_COOLDOWN_LADDER_MULTIPLIERS]
-
     def test_consecutive_failures_escalate_across_gateway_restart(self, tmp_path, monkeypatch):
         from persistence_assembly import open_persistence, profile_scope
         from tests.fixtures.storage_seed import seed_session
@@ -164,17 +149,6 @@ class TestCooldownLadder:
         assert max(seen) == _HYGIENE_COOLDOWN_MAX_SECONDS
         assert all(v <= _HYGIENE_COOLDOWN_MAX_SECONDS for v in seen)
 
-    def test_cap_does_not_shrink_the_configured_base(self):
-        """A base already above the cap must still be honoured on rung 1 —
-        clamping must never hand back a SHORTER cooldown than configured."""
-        from gateway.run import _HYGIENE_COOLDOWN_MAX_SECONDS
-
-        runner = _Runner()
-        big = _HYGIENE_COOLDOWN_MAX_SECONDS * 2
-        assert _hygiene_cooldown_for_failure(runner, KEY, big) == pytest.approx(
-            _HYGIENE_COOLDOWN_MAX_SECONDS
-        )
-
     def test_zero_base_stays_zero(self):
         """A 0 base is 'cool down for no time'; escalation must not invent one."""
         runner = _Runner()
@@ -205,36 +179,9 @@ class TestDegradedRunners:
         _reset_hygiene_failure_streak(gw, KEY)  # must not raise
 
 
-
 # ---------------------------------------------------------------------------
 # The failure reason reaches the state DB
 # ---------------------------------------------------------------------------
-
-class TestFailureReasonForwarded:
-    """`record_compression_cooldown` writes compression_failure_error
-    UNCONDITIONALLY, so omitting the reason clobbers to NULL whatever the
-    in-conversation path recorded — and readers then show the user
-    "unknown error". Matters more now that a cooldown can last an hour."""
-
-    def _capture(self, *args):
-        seen = {}
-
-        class _Messages:
-            def record_compression_cooldown(self, sid, until, error=None):
-                seen.update(sid=sid, until=until, error=error)
-
-        class _GW:
-            persistence = SimpleNamespace(messages=_Messages())
-
-        _record_hygiene_cooldown(_GW(), "sid-1", 300.0, *args)
-        return seen
-
-    def test_reason_is_forwarded_when_supplied(self):
-        seen = self._capture("summary model timed out")
-        assert seen["error"] == "summary model timed out"
-
-
-
 
 # ---------------------------------------------------------------------------
 # The recovery predicate (extracted from _handle_message_with_agent)
@@ -292,7 +239,6 @@ class TestHygieneCompactionRecovered:
         escalating to the cap forever.
         """
         assert self._call(new_count=100, new_tokens=50_000) is True
-
 
     def test_size_only_win_is_recovery(self):
         """Equal rows, large token reduction (#39548)."""

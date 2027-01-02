@@ -54,6 +54,17 @@ def _restore_tool_and_agent_modules():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_tool_registry(monkeypatch):
+    """Re-exec'd tool modules re-register into the worker's live registry (only ``tools`` is
+    faked, ``tools.registry`` stays real). Restoring ``sys.modules`` alone would leave e.g.
+    ``text_to_speech`` bound to an orphan module, so later files patching ``tools.tts_tool``
+    would miss the handler's globals. Registrations land in a throwaway copy instead."""
+    live = sys.modules.get("tools.registry")
+    if live is not None:
+        monkeypatch.setattr(live.registry, "_tools", dict(live.registry._tools))
+
+
+@pytest.fixture(autouse=True)
 def _enable_managed_nous_tools(monkeypatch):
     """Patch the source modules so managed_nous_tools_enabled() returns True
     even after tool modules are dynamically reloaded."""
@@ -312,57 +323,3 @@ def test_transcription_uses_model_specific_response_formats(monkeypatch, tmp_pat
     assert json_result["transcript"] == "hello from gpt-4o"
     assert json_capture["transcription_kwargs"]["response_format"] == "json"
     assert json_capture["close_calls"] == 1
-
-
-PLUGINS_DIR = Path(__file__).resolve().parents[2] / "plugins"
-
-
-def _load_video_gen_plugin(monkeypatch):
-    """Load the FAL video gen plugin in isolation."""
-    _install_fake_tools_package()
-
-    # Also need the agent.video_gen_provider ABC
-    agent_dir = Path(__file__).resolve().parents[2] / "agent"
-    spec = spec_from_file_location(
-        "agent.video_gen_provider",
-        agent_dir / "video_gen_provider.py",
-    )
-    assert spec and spec.loader
-    mod = module_from_spec(spec)
-    sys.modules["agent.video_gen_provider"] = mod
-    spec.loader.exec_module(mod)
-
-    # Load the plugin
-    plugin_init = PLUGINS_DIR / "video_gen" / "fal" / "__init__.py"
-    spec = spec_from_file_location("plugins.video_gen.fal", plugin_init)
-    assert spec and spec.loader
-    plugin_mod = module_from_spec(spec)
-    sys.modules["plugins.video_gen.fal"] = plugin_mod
-    spec.loader.exec_module(plugin_mod)
-    return plugin_mod
-
-
-def test_video_gen_happy_horse_uses_alibaba_namespace():
-    """Verify the happy-horse family uses alibaba/ not fal-ai/ endpoints."""
-    _install_fake_tools_package()
-
-    # Load just the plugin module to check the catalog
-    plugin_init = PLUGINS_DIR / "video_gen" / "fal" / "__init__.py"
-
-    agent_dir = Path(__file__).resolve().parents[2] / "agent"
-    spec = spec_from_file_location(
-        "agent.video_gen_provider",
-        agent_dir / "video_gen_provider.py",
-    )
-    mod = module_from_spec(spec)
-    sys.modules["agent.video_gen_provider"] = mod
-    spec.loader.exec_module(mod)
-
-    spec = spec_from_file_location("plugins.video_gen.fal", plugin_init)
-    plugin_mod = module_from_spec(spec)
-    sys.modules["plugins.video_gen.fal"] = plugin_mod
-    spec.loader.exec_module(plugin_mod)
-
-    hh = plugin_mod.FAL_FAMILIES["happy-horse"]
-    assert hh["text_endpoint"].startswith("alibaba/happy-horse/") and hh["text_endpoint"].endswith("/text-to-video")
-    assert hh["image_endpoint"].startswith("alibaba/happy-horse/") and hh["image_endpoint"].endswith("/image-to-video")

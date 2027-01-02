@@ -34,6 +34,7 @@
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   rectContains,
   slotBefore,
@@ -44,20 +45,38 @@ import {
   subZonePosition
 } from '@/components/pane-shell/tree/renderer/drag-session'
 import {
+  $layoutTree,
   $treeDragging,
   closeTreePane,
   type DropHint,
+  moveTreePane,
+  noteActiveTreeGroup,
   revealTreePane,
   SESSION_TILE_DRAG
 } from '@/components/pane-shell/tree/store'
 import type { EngineZone, ZoneRect } from '@/components/pane-shell/tree/zones-engine'
 import { translateNow } from '@/i18n'
-import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { enterPane } from '@/store/fronted-chat'
+import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
-import { $selectedStoredSessionId, $sessions, sessionMatchesStoredId, sessionPinId } from '@/store/session'
-import { $sessionTiles, nextSessionTileForWorkspace, openSessionTile, type TileDock } from '@/store/session-states'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  sessionMatchesStoredId,
+  sessionPinId
+} from '@/store/session'
+import { unpinSessionDurable } from '@/store/session-pin-sync'
+import { sessionRowForOwner } from '@/store/session-row-owner'
+import {
+  $botChatScopes,
+  $sessionTiles,
+  nextSessionTileForWorkspace,
+  openSessionTile,
+  type TileDock
+} from '@/store/session-states'
+import { $portalShell } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
 import { type SessionDragPayload, sessionInlineRef, sessionLabel } from './composer/inline-refs'
@@ -118,6 +137,29 @@ function snapshotSurfaces(): SurfaceSnapshot[] {
  *  shared {@link tileZoneHost} (tile-zone-host.ts) so the eligibility answer
  *  is byte-identical to what the zone overlay paints. */
 
+/** Main's own tab was dropped on a strip or an edge: move its pane there. The chat loaded in main
+ *  never opens as a tile, so the tile path below ignored the drop (#170416). A Bot Chat does open
+ *  as one, so only its reorder within main's own strip lands here. */
+function moveMainTab(storedSessionId: string, split: { anchor: string; before?: null | string; pos: TileDock }): boolean {
+  const tree = $layoutTree.get()
+  const target = tree ? findGroupOfPane(tree, split.anchor) : null
+  const reorder = split.pos === 'center' && target?.panes.includes('workspace')
+
+  if (!target || (!reorder && $botChatScopes.get()[storedSessionId])) {
+    return false
+  }
+
+  moveTreePane('workspace', { before: split.before, groupId: target.id, pos: split.pos })
+
+  const landed = findGroupOfPane($layoutTree.get() ?? target, 'workspace')
+
+  if (landed) {
+    noteActiveTreeGroup(landed.id)
+  }
+
+  return true
+}
+
 /**
  * Begin dragging a session — a sidebar row OR a tile's own tab (same drop
  * language either way: stack, split, or composer link). Sub-threshold releases
@@ -131,6 +173,8 @@ export function startSessionDrag(
   e: ReactPointerEvent<HTMLElement>,
   opts?: {
     onTap?: () => void
+    /** Main's own tab moves the existing pane (see `moveMainTab`). */
+    sourcePane?: 'workspace'
     /**
      * Whether this drag resolves the sidebar's own pin · unpin targets (Pinned, and every other
      * session list as an unpin target). Classic rows do: this drag is their only pin gesture.
@@ -309,7 +353,7 @@ export function startSessionDrag(
       if (strip) {
         // Exclude the tile's OWN tab from the slots so re-dropping it in its
         // home strip reorders cleanly (a no-op for a sidebar-row drag).
-        const stack = slotBefore(strip.slots, x, `session-tile:${payload.id}`)
+        const stack = slotBefore(strip.slots, x, opts?.sourcePane ?? `session-tile:${payload.id}`)
         split = { anchor: host.pane, before: stack.before, pos: 'center' }
         link = null
 
@@ -339,6 +383,10 @@ export function startSessionDrag(
 
     onCommit() {
       if (split) {
+        if (opts?.sourcePane === 'workspace' && moveMainTab(payload.id, split)) {
+          return
+        }
+
         const fromMain = payload.id === $selectedStoredSessionId.get()
         const ownerRoute = payload.ownerRoute
 
@@ -355,7 +403,17 @@ export function startSessionDrag(
         // A tile for this session may already exist (openSessionTile is
         // idempotent — e.g. persisted from an earlier run): a drop must never
         // feel dead, so front/unhide/un-dismiss it either way.
-        revealTreePane(`session-tile:${payload.id}`)
+        const pane = `session-tile:${payload.id}`
+        revealTreePane(pane)
+
+        // Pointerdown targeted the drag source. The new split is now the
+        // user's chat target, even before a click inside its transcript.
+        const tree = $layoutTree.get()
+        const dropped = tree && $portalShell.get() && findGroupOfPane(tree, pane)
+
+        if (dropped) {
+          enterPane(dropped.id, pane)
+        }
 
         // Dragging MAIN's own tab out is a MOVE. A session lives in exactly one
         // surface (two panes on one runtime would fight over it), so once the
@@ -376,14 +434,15 @@ export function startSessionDrag(
         // The "link to chat" drop: an @session chip in that surface's composer.
         requestComposerInsertRefs([sessionInlineRef(payload)], { target: link })
       } else if (pin || unpin) {
-        // Same store calls as the row's own "Pin" / "Unpin" menu items.
-        const session = $sessions.get().find(s => sessionMatchesStoredId(s, payload.id))
+        // Same store calls as the row's own "Pin" / "Unpin" menu items, on the row the drag
+        // carried: same-id copies on two connections or profiles are different chats (#148392).
+        const session = sessionRowForOwner(payload.id, payload.ownerRoute ?? { profile: payload.profile })
         const pinId = session ? sessionPinId(session) : payload.id
 
         if (pin) {
           pinSession(pinId)
         } else {
-          unpinSession(pinId)
+          unpinSessionDurable(pinId, session)
         }
       } else if (moveToProject) {
         // Same RPC the row's own "Move to project" menu item calls — the drop

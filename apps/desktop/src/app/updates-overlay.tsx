@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -34,6 +34,7 @@ import {
   $updateChecking,
   $updateOverlayOpen,
   $updateOverlayTarget,
+  $updateRunningWork,
   $updateStatus,
   applyBackendUpdate,
   applyUpdates,
@@ -46,6 +47,7 @@ import {
   setUpdateOverlayOpen,
   type UpdateApplyState
 } from '@/store/updates'
+import type { UpdateActiveWorkUnit } from '@/types/hermes'
 
 import { BackendUpdateWaitingView } from './backend-update-wait-panel'
 import { DiscontinuedNotice } from './retirement-view'
@@ -196,7 +198,7 @@ function OverlayBody({
       behind={behind}
       checking={checking}
       commits={status?.commits ?? []}
-      onForceInstall={isBackend ? onForceInstall : undefined}
+      onForceInstall={onForceInstall}
       onInstall={onInstall}
       onLater={onClose}
       onRetryCheck={onCheck}
@@ -206,6 +208,16 @@ function OverlayBody({
       version={desktopVersion}
     />
   )
+}
+
+/** An install that stopped for running work has an update to offer, whatever a later check answered. */
+function withRunningWork(
+  status: DesktopUpdateStatus | null,
+  runningWork: readonly UpdateActiveWorkUnit[]
+): DesktopUpdateStatus | null {
+  return runningWork.length > 0
+    ? { ...status, error: undefined, supported: true, updateAvailable: true }
+    : status
 }
 
 export function UpdatesOverlay() {
@@ -222,11 +234,12 @@ export function UpdatesOverlay() {
   const desktopVersion = useStore($desktopVersion)
 
   const isBackend = target === 'backend'
-  const status = isBackend ? backendStatus : clientStatus
+  const runningWork = useStore($updateRunningWork)
+  const clientOffer = useMemo(() => withRunningWork(clientStatus, runningWork), [clientStatus, runningWork])
+  const status = isBackend ? backendStatus : clientOffer
   const checking = isBackend ? backendChecking : clientChecking
   const apply = isBackend ? backendApply : clientApply
   const check = isBackend ? checkBackendUpdates : checkUpdates
-  const install = isBackend ? applyBackendUpdate : applyUpdates
 
   useEffect(() => {
     if (open && !status && !checking) {
@@ -246,6 +259,8 @@ export function UpdatesOverlay() {
     }
   }, [isBackend, open, phase])
 
+  useEffect(() => (open ? () => $updateRunningWork.set([]) : undefined), [open])
+
   const canCloseApplying = isBackend
   const dialogClassName = updatesDialogClass(portal, phase, status, updateAvailable, isBackend)
 
@@ -261,7 +276,13 @@ export function UpdatesOverlay() {
     }
   }
 
-  const handleInstall = () => {
+  const handleInstall = (event?: { detail?: number }) => {
+    // The pinned button stays under the pointer when the running work appears, so the second click
+    // of a double-click would confirm work nobody has read about yet.
+    if (!isBackend && runningWork.length > 0 && (event?.detail ?? 0) > 1) {
+      return
+    }
+
     if (isBackend) {
       void applyBackendUpdate({
         owner: backendWait.preflightOwner ?? undefined,
@@ -271,10 +292,16 @@ export function UpdatesOverlay() {
       return
     }
 
-    void install()
+    void applyUpdates(runningWork.length > 0 ? { confirmActiveWork: true } : {})
   }
 
   const handleForceInstall = () => {
+    if (!isBackend) {
+      void applyUpdates({ confirmActiveWork: true, stopActiveWork: true })
+
+      return
+    }
+
     void forceBackendUpdate()
   }
 
@@ -287,9 +314,10 @@ export function UpdatesOverlay() {
       {/* This dialog has no inputs, so Radix's default autofocus would land on
           the close button and trigger its tooltip immediately on open. */}
       <DialogContent
-        // The error box grows (output, inline report notice): let the body
-        // scroll there so short windows still reach Upload.
-        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && 'overflow-hidden')}
+        // Never `overflow-hidden`: every view can outgrow a short or zoomed window, and the
+        // body's own scroll is then the only way to its end. The scroll padding is the height of
+        // the pitch's pinned actions, so what focus or a script scrolls to stops above them.
+        bodyClassName="gap-0 p-0 scroll-pb-28"
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
         showCloseButton={phase !== 'applying' || canCloseApplying}
@@ -422,7 +450,7 @@ function GuiSkewView({ message, onDone }: { message?: string; onDone: () => void
   return (
     <div className="grid gap-5 px-6 pb-6 pt-7 pr-8">
       <div className="flex flex-col items-center gap-3 text-center">
-        <AlertCircle className="size-8 text-amber-500" />
+        <AlertCircle className="size-8 text-ds-warning" />
 
         <DialogTitle className="text-center text-xl">{u.guiSkewTitle}</DialogTitle>
         <DialogDescription className="max-w-prose text-center text-sm leading-5 text-muted-foreground">
@@ -525,12 +553,14 @@ function ErrorView({
       }
       title={<DialogTitle className="text-center text-xl font-semibold tracking-tight">{u.errorTitle}</DialogTitle>}
     >
-      <Button className="font-semibold" onClick={onRetry} size="lg">
-        {u.tryAgain}
-      </Button>
-      <Button onClick={onDismiss} variant="text">
-        {u.notNow}
-      </Button>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button onClick={onDismiss} variant="text">
+          {u.notNow}
+        </Button>
+        <Button className="font-semibold" onClick={onRetry} size="lg">
+          {u.tryAgain}
+        </Button>
+      </div>
       <UpdateErrorReport log={log} message={message || u.errorBody} />
     </ErrorState>
   )

@@ -38,7 +38,10 @@ export const zhHantCommandCenter = {
       generatedTag: '生成',
       adoptFailed: '無法領養該寵物。',
       toggleFailed: enabled => `無法${enabled ? '開啟' : '關閉'}寵物顯示。`,
-      noneAvailable: '尚無可用寵物——請在下方選擇一個安裝。'
+      noneAvailable: '尚無可用寵物——請在下方選擇一個安裝。',
+      otherConnection: machine => `此聊天在 ${machine} 上執行。請切換到 ${machine} 以更換其寵物。`,
+      unclearConnection: '無法確定此聊天在哪台機器上執行。請開啟其他聊天以更換寵物。',
+      madeElsewhere: machine => `此寵物是在 ${machine} 上製作的。請切換到 ${machine} 以完成它。`
     },
     generatePet: {
       title: '生成寵物',
@@ -95,7 +98,7 @@ export const zhHantCommandCenter = {
     sectionEntries: {
       sessions: { title: '工作階段面板', detail: '搜尋、釘選和管理工作階段' },
       system: { title: '系統面板', detail: '閘道狀態、記錄與診斷' },
-      usage: { title: '使用量面板', detail: '詞元、費用和技能活動' }
+      usage: { title: '使用量面板', detail: '詞元和技能活動' }
     },
     providerNavigate: '導覽',
     providerSessions: '工作階段',
@@ -131,8 +134,6 @@ export const zhHantCommandCenter = {
     statSessions: '工作階段',
     statApiCalls: 'API 呼叫',
     statTokens: '輸入/輸出詞元',
-    statCost: '預估費用',
-    actualCost: cost => `實際 ${cost}`,
     loadingUsage: '正在載入使用量…',
     noUsage: period => `最近 ${period} 天暫無使用量。`,
     retry: '重試',
@@ -146,9 +147,24 @@ export const zhHantCommandCenter = {
     noSkillActivity: '暫無技能活動。',
     actions: count => `${count} 次動作`,
     maintenance: {
-      debugShareConfirm: '要將偵錯報告上傳到公開貼上服務嗎？',
+      debugShare: '偵錯分享',
+      debugShareDesc: '將包含完整日誌的偵錯套件私密傳送給 Nous 團隊（不是公開貼上服務；14 天後自動刪除）',
+      debugShareConfirm: '要將偵錯報告私密傳送給 Nous 團隊嗎？',
       debugShareConfirmDesc:
-        '將摘要上傳到公開貼上服務：Hermes、Python 與作業系統版本，已連線平台與工具集名稱，設定鍵名（不含值），以及警告/錯誤計數。不包含任何日誌行或訊息文字。貼上內容會在 6 小時後自動刪除；若 paste.rs 無法連線，備援的 dpaste.com 會將其公開保留 1 天，且無法提前刪除。'
+        '將偵錯套件上傳到 Nous 內部儲存空間，而不是公開貼上服務。其中包含系統資訊（作業系統、Python 與 Hermes 版本、供應商、已設定哪些 API 金鑰，但絕不包含金鑰本身），以及完整的智慧體、Hermes 服務與桌面端日誌（每個最多 512 KB，若有更新日誌也會一併包含），這些日誌可能含有對話內容、工具輸出與檔案路徑。上傳前會遮蔽機密資訊。只有 Nous 員工與經授權的 Discord 版主可以檢視，14 天後自動刪除。',
+      debugShareSend: '傳送給 Nous',
+      debugShareRunning: '正在傳送給 Nous…',
+      debugShareSent: '已私密傳送給 Nous 團隊',
+      debugShareSentDesc: '只有 Nous 員工可以開啟此連結。請在支援討論串中分享此連結或參考 ID。偵錯套件將在 14 天後自動刪除。',
+      debugShareViewLink: '員工連結',
+      debugShareReference: '參考 ID',
+      debugShareFailed: '偵錯分享失敗',
+      debugShareBackendTooOld:
+        '未傳送：此應用程式連線的 Hermes 版本過舊，不支援私密偵錯分享。請在該機器上更新 Hermes 後再試一次。',
+      copyLink: '複製連結',
+      linkCopied: '連結已複製',
+      copyId: '複製 ID',
+      idCopied: '參考 ID 已複製'
     }
   },
 
@@ -177,6 +193,8 @@ export const zhHantCommandCenter = {
       installedDetail: '填寫憑證以完成連線。',
       installFailed: (name: string) => `無法安裝 ${name}`,
       lazyOff: '外掛自動安裝已關閉（security.allow_lazy_installs），因此 Hermes 不會在此安裝。',
+      pluginNeedsPackage: module => `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
+      pluginNotLoaded: '無法載入此外掛。原因請查看閘道日誌。',
       runCommand: '在終端機中安裝：',
     },
     search: '搜尋訊息平台…',
@@ -389,6 +407,7 @@ export const zhHantCommandCenter = {
     importProfile: '匯入設定檔…',
     exportProfile: '匯出設定檔…',
     imported: '設定檔已匯入',
+    importLeftOut: '未從共用的 config.yaml 複製（如有需要請自行設定）',
     exported: '設定檔已匯出',
     failedImport: '匯入設定檔失敗',
     failedExport: '匯出設定檔失敗',
@@ -508,6 +527,7 @@ export const zhHantCommandCenter = {
     failedDelete: '刪除設定檔失敗',
     failedCopy: '複製安裝指令失敗',
     failedLoadSoul: '載入 SOUL.md 失敗',
+    unfinishedDelete: '刪除未完成',
     failedSaveSoul: '儲存 SOUL.md 失敗',
     failedCreate: '建立設定檔失敗',
     failedRename: '重新命名設定檔失敗'
@@ -531,6 +551,7 @@ export const zhHantCommandCenter = {
     },
     deliveryLabels: {
       local: '此桌面',
+      inbox: '收件匣',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

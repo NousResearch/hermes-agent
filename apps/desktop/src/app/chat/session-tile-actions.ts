@@ -12,18 +12,21 @@ import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { isUndeliveredCorrectionRefusal } from '@hermes/shared'
 import { useCallback, useMemo, useRef } from 'react'
 
-import type { ClientSessionState } from '@/app/types'
+import type { ClientSessionState, SessionRedirectResponse } from '@/app/types'
 import type { WorkspaceMode } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
-import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
+import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
-import type { ComposerAttachment } from '@/store/composer'
+import { isGatewayStagedKind } from '@/lib/media-attachments'
+import type { VoiceAside } from '@/lib/voice-aside'
+import type { ComposerAttachment, ComposerAttachmentPatch } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
+import { isReadOnlyRuntimeId, isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { $sessions, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
 import {
   requestForSessionProfile,
@@ -44,19 +47,21 @@ import { clearSessionTodos } from '@/store/todos'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { GatewayRequester } from '../contrib/types'
-import { uploadComposerAttachment } from '../session/hooks/use-prompt-actions'
+import { needsStaging, uploadComposerAttachment } from '../session/hooks/use-prompt-actions'
 import { isStaleTargetError } from '../session/hooks/use-prompt-actions'
 import {
   applyBranchVisibility,
   applyReloadOptimistic,
   applyRewindOptimistic,
+  bindRewindTarget,
   deepCutConfirmRequest,
   durableRowIdsForRebind,
-  planConfirmedEdit,
+  type EditOutcome,
+  planBoundRestore,
   planConfirmedReload,
-  planRestore,
+  planEditAfterConfirm,
   rebindSurvivorRowIds,
-  revalidateEditPlan,
+  type RewindInterrupt,
   runRewindSubmit,
   sealAcceptedCorrection,
   type SurvivorUserRowIds
@@ -68,6 +73,7 @@ import {
   finishStop,
   offerStopRetry,
   revertStoppedTurn,
+  stopHoldNotStored,
   stopInterruptParams
 } from '../session/hooks/use-prompt-actions/stop-turn'
 import { useSubmitPrompt } from '../session/hooks/use-prompt-actions/submit'
@@ -78,6 +84,7 @@ import {
   type SubmitTextOptions,
   withSessionNotFoundResume
 } from '../session/hooks/use-prompt-actions/utils'
+import { bindAcceptedCorrection } from '../session/hooks/use-session-actions/optimistic-user-dedup'
 import { upsertOptimisticSession } from '../session/hooks/use-session-actions/utils'
 
 import type { ComposerScope } from './composer/scope'
@@ -232,7 +239,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   }, [])
 
   // Tile-side attachment staging: same upload rules as the primary submit
-  // (skip synced/pathless, byte-upload files+images), against the tile scope.
+  // (`needsStaging`, byte-upload files+images), against the tile scope.
   const syncAttachmentsForSubmit = useCallback(
     async (
       sessionId: string,
@@ -251,13 +258,13 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       }
 
       for (const attachment of attachments) {
-        if (!attachment.path || attachment.attachedSessionId === liveSessionId) {
+        if (!needsStaging(attachment, liveSessionId)) {
           synced.push(attachment)
 
           continue
         }
 
-        if (attachment.kind === 'image' || attachment.kind === 'file') {
+        if (isGatewayStagedKind(attachment.kind)) {
           const next = await uploadComposerAttachment(attachment, {
             backendCwd: readState()?.cwd,
             remote,
@@ -301,35 +308,48 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
   // The REAL submit pipeline with tile seams: session always exists, and the
   // scope's writers replace the global view/attachment writes.
+  // One set of seams per bound session: the pipeline's callback is keyed on every one of them, so
+  // inline ones made a new `submitText` on each render and redrew a hidden tab's whole chat.
+  const seams = useMemo(
+    () => ({
+      createBackendSessionForSend: async () => runtimeIdRef.current,
+      getRoutedStoredSessionId: () => storedIdRef.current,
+      getRuntimeIdForStoredSession: (storedId: string) =>
+        storedId === storedIdRef.current ? runtimeIdRef.current : null,
+      // A tile IS its session — no route to abandon, so the create-abort guard's
+      // token is a stable constant (the guard never trips for a tile).
+      getRouteToken: () => runtimeId,
+      // Tile ids are always bound before this hook mounts, so routed recovery is
+      // unreachable here; keep the shared submit contract explicit.
+      resumeStoredSession: () => undefined,
+      updateSessionState: (sessionId: string, updater: (state: ClientSessionState) => ClientSessionState) =>
+        sessionTileDelegate()!.updateSession(sessionId, updater),
+      scope: {
+        removeAttachments: (attachments: readonly ComposerAttachment[]) =>
+          scope.attachments.removeOccurrences(attachments),
+        patchAttachment: (expected: ComposerAttachment, patch: ComposerAttachmentPatch) =>
+          void scope.attachments.updateIfCurrent(expected, patch),
+        readAttachments: () => scope.attachments.$attachments.get(),
+        // Busy/messages flow through updateSession -> the tile's state slice;
+        // the primary view atoms must never see a tile turn.
+        setAwaitingResponse: () => undefined,
+        setBusy: () => undefined,
+        setMessages: () => undefined
+      }
+    }),
+    [runtimeId, scope.attachments]
+  )
+
   const submitPromptText = useSubmitPrompt({
+    ...seams,
     activeSessionIdRef: runtimeIdRef,
     busyRef,
     copy,
-    createBackendSessionForSend: async () => runtimeIdRef.current,
-    getRoutedStoredSessionId: () => storedIdRef.current,
-    getRuntimeIdForStoredSession: storedId => (storedId === storedIdRef.current ? runtimeIdRef.current : null),
-    // A tile IS its session — no route to abandon, so the create-abort guard's
-    // token is a stable constant (the guard never trips for a tile).
-    getRouteToken: () => runtimeId,
     onRuntimeRecovered: bindRecoveredRuntime,
     requestGateway: requestSessionGateway,
     runtimeIdByStoredSessionIdRef,
-    // Tile ids are always bound before this hook mounts, so routed recovery is
-    // unreachable here; keep the shared submit contract explicit.
-    resumeStoredSession: () => undefined,
     selectedStoredSessionIdRef: storedIdRef,
-    syncAttachmentsForSubmit,
-    updateSessionState: (sessionId, updater) => sessionTileDelegate()!.updateSession(sessionId, updater),
-    scope: {
-      removeAttachments: attachments => scope.attachments.removeOccurrences(attachments),
-      patchAttachment: (expected, patch) => void scope.attachments.updateIfCurrent(expected, patch),
-      readAttachments: () => scope.attachments.$attachments.get(),
-      // Busy/messages flow through updateSession -> the tile's state slice;
-      // the primary view atoms must never see a tile turn.
-      setAwaitingResponse: () => undefined,
-      setBusy: () => undefined,
-      setMessages: () => undefined
-    }
+    syncAttachmentsForSubmit
   })
 
   const submitText = useCallback(
@@ -339,29 +359,41 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       listTileSession(visibleText)
 
-      if (isSlashCommandText(visibleText)) {
-        if (attachments.length) {
+      if (options?.displayKind !== 'hidden' && isSlashCommandText(visibleText)) {
+        if (attachments.length && rejectsSlashAttachments(visibleText)) {
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: slashWithAttachmentsRefusal(visibleText, copy)
+            message: copy.slashCommandIgnoredBody
           })
 
           return false
         }
 
         triggerHaptic('selection')
-        await sessionTileDelegate()?.executeSlash(visibleText, runtimeIdRef.current)
+        const delegate = sessionTileDelegate()
 
-        return true
+        if (!delegate) {
+          return false
+        }
+
+        const accepted = await delegate.executeSlash(visibleText, runtimeIdRef.current, {
+          ...options,
+          attachments,
+          storedSessionId: storedIdRef.current,
+          submitSlashPrompt: submitPromptText,
+          syncSlashAttachments: syncAttachmentsForSubmit
+        })
+
+        return accepted !== false
       }
 
       return await submitPromptText(rawText, options)
     },
-    [copy, listTileSession, scope.attachments.$attachments, submitPromptText]
+    [copy, listTileSession, scope.attachments.$attachments, submitPromptText, syncAttachmentsForSubmit]
   )
 
-  const cancelRun = useCallback(async () => {
+  const cancelRun = useCallback(async (intent?: 'advance') => {
     const sessionId = runtimeIdRef.current
 
     // Frontend busy clears immediately; gateway wind-down can lag (#83855).
@@ -374,15 +406,21 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
     const storedSessionId = storedIdRef.current
 
     try {
-      await withSessionNotFoundResume(
+      const { result: reply } = await withSessionNotFoundResume(
         sessionId,
         storedSessionId,
-        liveId => requestSessionGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
+        liveId =>
+          requestSessionGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId], intent)),
         {
           requestGateway: requestSessionGateway,
           onRecovered: bindRecoveredRuntime
         }
       )
+
+      if (stopHoldNotStored(reply)) {
+        notify({ kind: 'warning', durationMs: 0, message: copy.stopHoldNotStored })
+      }
+
       // A new send while the Stop was pending owns the tile now: leave its panels.
       if (finishStop(attempt, readState())) {
         clearStoppedTurnPanels(sessionId)
@@ -403,13 +441,13 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         const current = runtimeIdRef.current === sessionId ? update(state => state) : undefined
 
         if (claimStopRetry(attempt, current)) {
-          void cancelRunRef.current()
+          void cancelRunRef.current(intent)
         }
       }
 
       notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
     }
-  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, readState, requestSessionGateway, update])
+  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopHoldNotStored, copy.stopRetry, readState, requestSessionGateway, update])
 
   const cancelRunRef = useRef(cancelRun)
   cancelRunRef.current = cancelRun
@@ -418,7 +456,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   // result: no optimistic bubble, no user turn. The main composer has the same
   // primitive in use-prompt-actions.
   const injectHiddenPrompt = useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, voiceAside?: VoiceAside): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
 
@@ -430,7 +468,12 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         const { result } = await withSessionNotFoundResume(
           sessionId,
           storedIdRef.current,
-          liveId => requestSessionGateway<{ status?: string }>('session.steer', { session_id: liveId, text }),
+          liveId =>
+            requestSessionGateway<{ status?: string }>('session.steer', {
+              session_id: liveId,
+              text,
+              ...(voiceAside && { voice_aside: voiceAside })
+            }),
           {
             requestGateway: requestSessionGateway,
             onRecovered: bindRecoveredRuntime
@@ -446,7 +489,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const steerPrompt = useCallback(
-    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt'): Promise<boolean> => {
+    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt', voiceAside?: VoiceAside): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
 
@@ -462,7 +505,12 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       // Reserve the correction's arrival position without sealing the stream.
       // Deltas arriving during a refused RPC must keep their live bubble.
       mutate(state => {
-        const message = { id: messageId, role: 'user' as const, parts: [textPart(text)] }
+        const message = {
+          id: messageId,
+          role: 'user' as const,
+          parts: [textPart(text)],
+          ...(voiceAside && { voiceAside: true as const })
+        }
 
         return { ...state, messages: [...state.messages, message] }
       })
@@ -487,15 +535,20 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           sessionId,
           storedIdRef.current,
           liveId =>
-            requestSessionGateway<{ status?: string }>(mode === 'steer' ? 'session.steer' : 'session.redirect', {
+            requestSessionGateway<SessionRedirectResponse>(mode === 'steer' ? 'session.steer' : 'session.redirect', {
               session_id: liveId,
-              text
+              text,
+              ...(voiceAside && { voice_aside: voiceAside })
             }),
           {
             requestGateway: requestSessionGateway,
             onRecovered: bindRecoveredRuntime
           }
         )
+
+        if (result?.status === 'redirected' || result?.status === 'queued') {
+          mutate(state => bindAcceptedCorrection(state, messageId, result.submission_id))
+        }
 
         if (result?.status === 'redirected') {
           if (mode === 'interrupt') {
@@ -541,19 +594,28 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
     [bindRecoveredRuntime, copy.promptFailed, requestSessionGateway]
   )
 
+  const rewindGateway = useCallback(
+    () => ({
+      requestGateway: requestSessionGateway,
+      sessionId: runtimeIdRef.current,
+      storedSessionId: storedIdRef.current
+    }),
+    [requestSessionGateway]
+  )
+
   // Rewind primitive (interrupt-first for live turns, busy-retry) — shared with
   // the primary chat so the two can't diverge.
   const submitRewind = useCallback(
     (
       text: string,
       truncateOrdinal: number | undefined,
-      interruptFirst: boolean,
+      interruptFirst: RewindInterrupt,
       truncateMessageId?: string,
       truncateRowId?: number,
-      sourceText?: string,
       rebindRowIds?: readonly number[],
       confirmDeepTruncate?: boolean,
-      submissionId?: string
+      submissionId?: string,
+      attachmentRefs?: readonly string[]
     ) =>
       runRewindSubmit(
         requestSessionGateway,
@@ -567,10 +629,10 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           onSessionRecovered: bindRecoveredRuntime
         },
         truncateRowId,
-        sourceText,
         rebindRowIds,
         confirmDeepTruncate,
-        submissionId
+        submissionId,
+        attachmentRefs
       ),
     [bindRecoveredRuntime, requestSessionGateway]
   )
@@ -597,20 +659,26 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       const state = readState()
       const runtimeId = runtimeIdRef.current
 
-      if (!state || state.busy) {
+      if (!state || state.busy || isReadOnlyRuntimeId(runtimeId) || isStoredTranscriptReadOnly(storedIdRef.current)) {
         return
       }
 
       const confirmDeep = () => confirm(deepCutConfirmRequest(t.assistant.thread))
       // The user's answer to a 4033 covers only the transcript they answered for: any change asks again.
       const forceDeep = answeredFor !== undefined && answeredFor === state.messages
-      const planned = await planConfirmedReload(state.messages, parentId, forceDeep ? async () => true : confirmDeep)
-      const plan = planned && forceDeep ? { ...planned, confirmDeepTruncate: true } : planned
+      const planned = await planConfirmedReload(state.messages, parentId, confirmDeep, forceDeep)
+      const plan = planned && (await bindRewindTarget(rewindGateway(), state.messages, planned.userIndex, planned))
       const after = readState()
 
       // The confirm is a wait of user length: a turn that started or output that landed meanwhile
       // makes the plan (and the rollback snapshot) stale, so drop it rather than cut a live turn.
-      if (!plan || !after || after.busy || after.messages !== state.messages) {
+      if (!planned || !after || after.busy || after.messages !== state.messages) {
+        return
+      }
+
+      if (!plan) {
+        notify({ kind: 'warning', message: copy.rewindTargetUnknown })
+
         return
       }
 
@@ -626,13 +694,13 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           await submitRewind(
             plan.text,
             plan.truncateOrdinal,
-            false,
+            'never',
             plan.truncateMessageId,
             plan.truncateRowId,
-            plan.sourceText,
             durableRowIdsForRebind(messages),
             plan.confirmDeepTruncate,
-            plan.submissionId
+            plan.submissionId,
+            plan.attachmentRefs
           )
         )
       } catch (err) {
@@ -656,7 +724,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         }
       }
     },
-    [applySurvivorRowIds, copy.regenerateFailed, readState, submitRewind, t, update]
+    [applySurvivorRowIds, copy.regenerateFailed, copy.rewindTargetUnknown, readState, rewindGateway, submitRewind, t, update]
   )
 
   const runReloadRef = useRef(runReload)
@@ -666,8 +734,17 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   const restoreToMessage = useCallback(
     async (messageId: string, target?: { text?: string; userOrdinal?: number | null }) => {
       const sessionId = runtimeIdRef.current
-      const messages = readMessages()
-      const plan = planRestore(messages, messageId, target)
+      const planned = await planBoundRestore(rewindGateway(), readMessages, messageId, target)
+
+      if (runtimeIdRef.current !== sessionId) {
+        return
+      }
+
+      if (!planned) {
+        throw new Error(copy.rewindTargetUnknown)
+      }
+
+      const { messages, plan } = planned
 
       clearSessionTodos(sessionId)
       resetSessionBackground(sessionId)
@@ -678,7 +755,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         sessionId
       })
 
-      update(state => applyRewindOptimistic(state, plan.sourceIndex))
+      update(state => applyRewindOptimistic(state, plan.sourceIndex, plan.restoredMessage))
 
       try {
         applySurvivorRowIds(
@@ -688,9 +765,10 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             interruptFirst,
             plan.truncateMessageId,
             plan.truncateRowId,
-            plan.sourceText,
             durableRowIdsForRebind(messages),
-            true
+            true,
+            plan.submissionId,
+            plan.attachmentRefs
           )
         )
       } catch (err) {
@@ -709,14 +787,14 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
               runtimeIdRef.current = refreshed
             }
 
-            const freshMessages = readMessages()
-
-            const retryPlan = planRestore(freshMessages, messageId, {
+            const retried = await planBoundRestore(rewindGateway(), readMessages, messageId, {
               text: target?.text ?? plan.sourceText,
               userOrdinal: target?.userOrdinal ?? plan.truncateOrdinal
             })
 
-            if (retryPlan.truncateMessageId || retryPlan.truncateRowId !== undefined) {
+            if (retried && (retried.plan.truncateMessageId || retried.plan.truncateRowId !== undefined)) {
+              const { messages: freshMessages, plan: retryPlan } = retried
+
               applySurvivorRowIds(
                 await submitRewind(
                   retryPlan.text,
@@ -724,9 +802,10 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
                   interruptFirst,
                   retryPlan.truncateMessageId,
                   retryPlan.truncateRowId,
-                  retryPlan.sourceText,
                   durableRowIdsForRebind(freshMessages),
-                  true
+                  true,
+                  retryPlan.submissionId,
+                  retryPlan.attachmentRefs
                 )
               )
 
@@ -749,35 +828,37 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         throw err
       }
     },
-    [applySurvivorRowIds, readMessages, readState, submitRewind, update]
+    [applySurvivorRowIds, copy.rewindTargetUnknown, readMessages, readState, rewindGateway, submitRewind, update]
   )
 
   const runEdit = useCallback(
-    async (edited: AppendMessage, answeredFor?: ChatMessage[]): Promise<void> => {
+    async (edited: AppendMessage, answeredFor?: ChatMessage[]): Promise<EditOutcome> => {
       const planning = readMessages()
       const runtimeAtPlan = runtimeIdRef.current
       const confirmDeep = () => confirm(deepCutConfirmRequest(t.assistant.thread))
-      const forceDeep = answeredFor !== undefined && answeredFor === planning
-      const planned = await planConfirmedEdit(planning, edited, forceDeep ? async () => true : confirmDeep)
-      const forced = planned && forceDeep ? { ...planned, confirmDeepTruncate: true } : planned
+      const planned = await planEditAfterConfirm({
+        answeredFor,
+        confirmDeep,
+        current: readMessages,
+        edited,
+        planning,
+        gateway: rewindGateway(),
+        stillOwned: () => runtimeIdRef.current === runtimeAtPlan
+      })
 
-      // A confirm is a wait of user length: an answer given after a runtime rebind is not for this one.
-      if (!forced || runtimeIdRef.current !== runtimeAtPlan) {
+      if (!planned) {
         return
       }
 
-      // Same re-aim as the primary edit: a stream may have grown the transcript during the confirm.
-      const messages = forced.confirmDeepTruncate ? readMessages() : planning
-      const plan = messages === planning ? forced : revalidateEditPlan(forced, planning, messages, edited)
+      if (typeof planned === 'string') {
+        // Nothing was sent or changed: the target moved, or its stored row could not be identified.
+        notify({ kind: 'warning', durationMs: 0, message: copy[planned] })
 
-      if (!plan) {
-        // The edited turn moved while the confirm was open: nothing was sent.
-        notify({ kind: 'warning', message: copy.editFailed })
-
-        return
+        return false
       }
 
-      const sessionId = runtimeIdRef.current
+      const { messages, plan } = planned
+      const sessionId = runtimeAtPlan
 
       clearSessionTodos(sessionId)
       resetSessionBackground(sessionId)
@@ -798,9 +879,10 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             interruptFirst,
             plan.truncateMessageId,
             plan.truncateRowId,
-            plan.sourceText,
             durableRowIdsForRebind(messages),
-            plan.confirmDeepTruncate
+            plan.confirmDeepTruncate,
+            plan.submissionId,
+            plan.attachmentRefs
           )
         )
       } catch (err) {
@@ -814,15 +896,15 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         }))
 
         if (!isDeepTruncateRefusal(err) || plan.confirmDeepTruncate) {
-          notifyError(err, copy.editFailed)
+          notifyError(err, copy.editFailed, { durationMs: 0 })
         } else if ((await confirmDeep()) && runtimeIdRef.current === sessionId) {
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this runtime: a rebind during the dialog drops it.
-          await runEditRef.current(edited, planning)
+          return await runEditRef.current(edited, planning)
         }
       }
     },
-    [applySurvivorRowIds, copy.editFailed, readMessages, readState, submitRewind, t, update]
+    [applySurvivorRowIds, copy, readMessages, readState, rewindGateway, submitRewind, t, update]
   )
 
   const runEditRef = useRef(runEdit)
@@ -843,9 +925,13 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const branchInNewChat = useCallback(
-    (messageId: string) =>
-      sessionTileDelegate()?.branchSessionAtMessage(storedIdRef.current, runtimeIdRef.current, messageId) ??
-      Promise.resolve(false),
+    (messageId: string, historyRowId?: null | number) =>
+      sessionTileDelegate()?.branchSessionAtMessage(
+        storedIdRef.current,
+        runtimeIdRef.current,
+        messageId,
+        historyRowId
+      ) ?? Promise.resolve(false),
     []
   )
 

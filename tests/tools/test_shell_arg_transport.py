@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from terminal_backends.local import LocalEnvironment, _find_bash
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 class _SerializedShell:

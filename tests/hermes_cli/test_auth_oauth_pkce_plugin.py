@@ -21,22 +21,10 @@ import hermes_cli.auth
 import providers
 from hermes_cli import auth_oauth_pkce_plugin as pkce
 from hermes_cli.auth_constants import AuthError
-from hermes_cli.auth_plugin_providers import PLUGIN_AUTH_ACTIONS
 from providers import register_provider
 from providers.base import ProviderProfile
 from tests.providers.fake_pkce_idp import FakeIdP
 from tests.waiting import wait_until
-
-
-def test_default_oauth_timeout_is_ten_minutes_and_disconnect_action_registered():
-    cfg = pkce.OAuthPKCEConfig(
-        client_id="cid",
-        authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
-        token_url="https://oauth2.googleapis.com/token",
-    )
-    assert pkce.DEFAULT_OAUTH_TIMEOUT_SECONDS == 600.0
-    assert cfg.timeout_seconds == 600.0
-    assert "disconnect" in PLUGIN_AUTH_ACTIONS
 
 
 def test_loopback_timeout_closes_listener_and_frees_port(monkeypatch, tmp_path):
@@ -75,6 +63,7 @@ def test_access_denied_cancels_neutrally_preserves_existing_accounts_and_never_l
     browser_opens: list[str] = []
     callback_html: list[str] = []
     token_calls: list[dict[str, str]] = []
+    browser_hits: list[threading.Thread] = []
 
     def browser_clicks_cancel(url: str) -> bool:
         browser_opens.append(url)
@@ -86,7 +75,9 @@ def test_access_denied_cancels_neutrally_preserves_existing_accounts_and_never_l
                 assert resp.status == 200
                 callback_html.append(resp.read().decode("utf-8"))
 
-        threading.Thread(target=_hit, daemon=True).start()
+        hit = threading.Thread(target=_hit, daemon=True)
+        browser_hits.append(hit)
+        hit.start()
         return True
 
     monkeypatch.setattr(pkce.webbrowser, "open", browser_clicks_cancel)
@@ -134,6 +125,10 @@ def test_access_denied_cancels_neutrally_preserves_existing_accounts_and_never_l
     # 2. /token was NEVER contacted.
     assert token_calls == []
     # 3. Neutral cancellation page rendered and neutral message printed.
+    # The handler returns once the server has the callback; the browser
+    # thread reads the page after that, so wait for it before checking.
+    for hit in browser_hits:
+        hit.join(timeout=10)
     assert callback_html and "canceled" in callback_html[0].lower()
     out = capsys.readouterr().out
     assert "canceled" in out.lower()

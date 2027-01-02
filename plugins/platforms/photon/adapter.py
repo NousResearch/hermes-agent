@@ -44,7 +44,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
 from gateway.platforms.helpers import bypasses_chat_order, chat_ordered_work, voice_mention_gate_enabled
-from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task
+from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task, authorization_ready
 from gateway.platforms.send_targets import regex_stripped_parser
 from utils import atomic_json_write
 
@@ -69,6 +69,8 @@ _MAX_MESSAGE_LENGTH = 8000  # iMessage caps practical size at ~16 KB; conservati
 # the profile home, where a sandbox can hide it by path (a folder the agent writes, like runtime/, can be
 # renamed to expose a hidden file below it).
 _RUNTIME_RECORD_NAME = "photon-sidecar.json"
+_MAX_ORDERED_EVENTS = 64
+_MAX_ORDERED_BYTES = 128 * 1024 * 1024
 _DEDUP_MAX_SIZE = 4000  # the gRPC stream is at-least-once and a reconnect can replay
 _DEDUP_WINDOW_SECONDS = 48 * 3600
 _FFFC_WAIT_SECONDS = 15.0  # wait for the real attachment after a U+FFFC placeholder
@@ -221,6 +223,28 @@ def sidecar_deps_installed() -> bool:
     return (_sidecar_dir() / "node_modules" / "spectrum-ts").exists()
 
 
+def _check_sidecar_node(binary: str, hide_flags: int) -> None:
+    # cheerio-select loads ESM-only css-what through require().
+    try:
+        result = subprocess.run(
+            [binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+            timeout=10, creationflags=hide_flags, env=with_hermes_node_path(), check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PhotonSidecarStartupError(
+            f"Cannot run {binary!r}: {exc}. Install Node 24+ or correct PHOTON_NODE_BIN.",
+            code="SIDECAR_NODE_MISSING", retryable=False,
+        ) from exc
+    version = result.stdout.strip()
+    match = re.fullmatch(r"v?(\d{1,3})\.\d+\.\d+(?:-\S+)?", version)
+    if not match or int(match[1]) < 24:
+        raise PhotonSidecarStartupError(
+            f"Photon requires Node 24+ (found {version!r} at {binary!r}). "
+            "Run `hermes pm install node` and unset PHOTON_NODE_BIN or point it to Node 24+.",
+            code="SIDECAR_NODE_VERSION", retryable=False,
+        )
+
+
 def _is_timeout_error(exc: BaseException) -> bool:
     """True when *exc* indicates the request timed out (call hung)."""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
@@ -367,15 +391,8 @@ def _reinstall_sidecar_deps() -> None:
     import pm
 
     try:
-        npm = find_node_executable("npm")
-        env = with_hermes_node_path()
-        if npm is None:
-            env = pm.ensure("npm").env
-            installed = pm.installed_package("npm")
-            if installed is None or installed.binary is None:
-                raise pm.InstallError("npm", "ensured but no selected binary was recorded")
-            npm = str(installed.binary)
-    except pm.InstallError as exc:
+        npm, env = pm.npm_command()
+    except (pm.InstallError, OSError) as exc:
         logger.warning("[photon] cannot prepare sidecar dependencies: %s", exc)
         return
     from hermes_cli._subprocess_compat import windows_hide_flags  # no console flash on Windows
@@ -696,8 +713,10 @@ class PhotonAdapter(BasePlatformAdapter):
         self._autostart_sidecar = autostart not in ("0", "false", "no")
         self._node_bin = _get_scoped_secret("PHOTON_NODE_BIN") or find_node_executable("node")
         # Presence watchdog (second layer behind the sidecar's own zombie-stream detection):
-        # respawns only when the sidecar's HTTP loop hangs; 10-min interval because shared
-        # lines are quiet for hours. Config key wins, then env; None-aware so 0 disables it.
+        # respawns when a probe proves the upstream channel is wedged (our HTTP timeout, or the
+        # sidecar's own 503 {"outcome": "hung"} verdict) and keeps retrying a failed respawn;
+        # 10-min interval because shared lines are quiet for hours. Config key wins, then env;
+        # None-aware so 0 disables it.
         def _setting(key: str, env: str, default: Any, cast: Callable[[Any], Any]) -> Any:
             try:
                 return cast(_extra_or_secret(extra, key, env, None))
@@ -718,12 +737,15 @@ class PhotonAdapter(BasePlatformAdapter):
         self._inbound_running = self._watchdog_running = False
         self._sidecar_health_interval = 15.0
         self._probe_failures = 0
+        self._respawn_pending = False  # a respawn failed before the sidecar was ready; retry it
+        self._runtime_record_pending = False  # readiness timed out with the process still alive
         self._last_upstream_activity = 0.0  # monotonic; watchdog skips probe if traffic proved liveness
         self._dedup = MessageDeduplicator(max_size=_DEDUP_MAX_SIZE, ttl_seconds=_DEDUP_WINDOW_SECONDS)  # at-least-once stream
         self._sent_message_ids: dict[str, float] = {}  # only reactions targeting OUR sends are routed
         self._last_inbound_by_chat: dict[str, str] = {}  # default target for the react action
         self._recent_richlinks_by_chat: dict[str, float] = {}  # coalesce preview-art attachments
         self._typing_last_sent: dict[str, float] = {}
+        self._ordered_sizes: dict[asyncio.Task, int] = {}
         self._pending_fffc: dict[str, tuple[float, Any]] = {}  # chat_key → (timestamp, asyncio.Task)
         # Group-chat mention gating (parity with BlueBubbles); DMs are never gated.
         require_mention = extra.get("require_mention")
@@ -807,6 +829,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
     async def disconnect(self) -> None:
         self._inbound_running = False
+        self._respawn_pending = False  # teardown owns the process now; never retry from here
         await self._stop_watchdog()  # first, so it can't respawn while we tear the sidecar down
         task, self._sidecar_health_task = self._sidecar_health_task, None
         await cancel_task(task)
@@ -917,14 +940,57 @@ class PhotonAdapter(BasePlatformAdapter):
         chat, transcribes = self._gate_stt_chat(event)
         work = chat_ordered_work(self)
         content = _reply_inner(event.get("content") or {})  # a threaded /stop is still an escape hatch
-        command = content.get("type") == "text" and bypasses_chat_order(content.get("text"))
+        command = content.get("type") == "text" and bypasses_chat_order(
+            self._clean_mention_text(content.get("text") or ""))
         if transcribes or (chat and work.busy(chat) and not command):
-            work.submit(chat, lambda: self._dispatch_inbound(event), transcribes=transcribes)
+            # Charge the original NDJSON (including inline attachments) before creating a task.
+            size = len(line) if line.isascii() else len(line.encode("utf-8"))
+            if (len(self._ordered_sizes) >= _MAX_ORDERED_EVENTS
+                    or sum(self._ordered_sizes.values()) + size > _MAX_ORDERED_BYTES):
+                await self._report_backlog_drop(chat, event, content, transcribes)
+                return
+            task = work.submit(chat, lambda: self._dispatch_inbound(event), transcribes=transcribes)
+            self._ordered_sizes[task] = size
+            # A task cancelled before its first step never runs a coroutine's finally block.
+            task.add_done_callback(self._ordered_sizes.pop)
             return
         try:
             await self._dispatch_inbound(event)
         except Exception:
             logger.exception("[photon] inbound dispatch failed")
+
+    def _reaction_to_own_message(self, content: dict[str, Any]) -> bool:
+        target = content.get("targetMessageId")
+        return content.get("targetDirection") == "outbound" or bool(target and target in self._sent_message_ids)
+
+    def _backlog_notice_needed(self, content: dict[str, Any], transcribes: bool) -> bool:
+        # Poll votes and reactions to our messages normally bypass the mention gate.
+        if content.get("type") == "poll_option":
+            return content.get("selected") is not False and bool((content.get("title") or "").strip())
+        if content.get("type") == "reaction":
+            return self._reaction_to_own_message(content)
+        return transcribes or self._message_matches_mention_patterns(_mention_gate_text(content))
+
+    async def _report_backlog_drop(self, chat: str, event: dict[str, Any], content: dict[str, Any],
+                                   transcribes: bool) -> None:
+        logger.warning("[photon] voice check backlog full; dropping incoming event")
+        # Don't answer unrelated group chatter or delivery receipts. A voice candidate's
+        # wake word is unknowable without doing the work we just declined.
+        if not chat or not self._backlog_notice_needed(content, transcribes):
+            return
+        sender = (event.get("sender") or {}).get("id")
+        if await authorization_ready(self) and self._is_sender_authorized(sender, "group", chat) is not True:
+            return
+        # Don't turn overload into an unbounded queue of notification tasks, or let
+        # a stalled sidecar hold the reader for its full request timeout.
+        try:
+            async with asyncio.timeout(2):
+                result = await self.send(chat, "I'm busy and couldn't process your last message. Please resend it.",
+                                         reply_to=event.get("messageId"))
+                if not result.success:
+                    logger.warning("[photon] could not send backlog notice")
+        except TimeoutError:
+            logger.warning("[photon] backlog notice timed out")
 
     def _gate_stt_chat(self, event: dict[str, Any]) -> tuple[str, bool]:
         """``(space id, True when the spoken-wake-word gate will transcribe it)``."""
@@ -987,6 +1053,10 @@ class PhotonAdapter(BasePlatformAdapter):
         def _event(text: str, mtype: MessageType = MessageType.TEXT, **kwargs: Any) -> MessageEvent:
             source = self.build_source(chat_id=space_id, chat_name=space_id, chat_type=chat_type,
                                        user_id=sender_id, user_name=sender_id or None, message_id=message_id)
+            # ``;+;`` in an iMessage chat GUID marks a group (``;-;`` a 1:1 chat). A space the sidecar
+            # did not type "group" keys one "dm" session per chat, which several members then share:
+            # say so, so session-scoped state (turning the /yolo bypass on) fails closed there.
+            source.shared_session = chat_type == "dm" and ";+;" in space_id
             for key, value in reply_ctx.items():
                 kwargs.setdefault(key, value)
             return MessageEvent(text=text, message_type=mtype, source=source, message_id=message_id,
@@ -998,9 +1068,7 @@ class PhotonAdapter(BasePlatformAdapter):
             # Only tapbacks on messages WE sent are addressed to the bot. Checked before the
             # mention gate: a tapback never carries a wake word.
             target_id = content.get("targetMessageId")
-            is_ours = content.get("targetDirection") == "outbound" or (
-                target_id and target_id in self._sent_message_ids)
-            if not is_ours:
+            if not self._reaction_to_own_message(content):
                 logger.debug("[photon] ignoring reaction on a message we didn't send")
                 return
             # reply_to_is_own_message holds by construction, so the gateway injects
@@ -1171,6 +1239,9 @@ class PhotonAdapter(BasePlatformAdapter):
                 self._node_bin = str(installed.binary)
             except pm.InstallError as exc:
                 raise PhotonSidecarStartupError(str(exc), code="SIDECAR_NODE_MISSING", retryable=False) from exc
+        from hermes_cli._subprocess_compat import windows_hide_flags
+
+        await asyncio.to_thread(_check_sidecar_node, self._node_bin, windows_hide_flags())
         await self._ensure_sidecar_deps()
         await self._reap_stale_sidecar()
         env = with_hermes_node_path()
@@ -1180,7 +1251,6 @@ class PhotonAdapter(BasePlatformAdapter):
             "PHOTON_SIDECAR_TOKEN": self._sidecar_token,
             # Exit on stdin EOF so ANY gateway death (incl. SIGKILL) can't orphan it on the port.
             "PHOTON_SIDECAR_WATCH_STDIN": "1"})
-        from hermes_cli._subprocess_compat import windows_hide_flags  # hide child console on Windows
         await self._apply_spectrum_patch(windows_hide_flags())
         try:
             self._sidecar_proc = subprocess.Popen(  # noqa: ASYNC220 -- persistent sidecar; callers use the Popen pipes and poll()
@@ -1198,7 +1268,7 @@ class PhotonAdapter(BasePlatformAdapter):
             # Retrying can never fix a missing binary (OOF-153).
             raise PhotonSidecarStartupError(
                 f"node binary not found ({self._node_bin!r}) — install Node.js "
-                f"18+ or run `hermes pm install`: {exc}",
+                f"24+ or run `hermes pm install node`: {exc}",
                 code="SIDECAR_NODE_MISSING",
                 retryable=False,
             ) from exc
@@ -1217,11 +1287,17 @@ class PhotonAdapter(BasePlatformAdapter):
                     resp = await client.post(self._sidecar_url("/healthz"), headers=self._sidecar_headers())
                     if resp.status_code == 200:  # let out-of-process senders (cron) reach this sidecar
                         _write_runtime_record(self._sidecar_port, self._sidecar_token, self._sidecar_proc.pid)
+                        self._runtime_record_pending = False
                         return
                 except httpx.RequestError as e:
                     last_err = e
                 await asyncio.sleep(0.2)
         _delete_runtime_record()
+        proc = self._sidecar_proc
+        if proc is not None and proc.poll() is None:
+            # The process may still come up late; the record is restored on the first proof it
+            # serves (200 probe or inbound line) so standalone (cron) senders can reach it.
+            self._runtime_record_pending = True
         raise RuntimeError(f"Photon sidecar did not become ready within 15s: {last_err}")
 
     async def _supervise_sidecar(self, proc: subprocess.Popen) -> None:
@@ -1278,6 +1354,7 @@ class PhotonAdapter(BasePlatformAdapter):
                     proc.kill()
         finally:
             self._sidecar_proc = None
+            self._runtime_record_pending = False  # torn down: a late 200 must not resurrect the record
             _delete_runtime_record()
             if self._sidecar_supervisor_task is not None:
                 # May run INSIDE the supervisor task's own crash chain (sidecar exit -> fatal
@@ -1308,12 +1385,27 @@ class PhotonAdapter(BasePlatformAdapter):
         """Record proof the upstream gRPC channel is live (inbound line or good probe)."""
         self._last_upstream_activity = time.monotonic()
         self._probe_failures = 0
+        self._respawn_pending = False
+        self._restore_runtime_record_if_missing()
+
+    def _restore_runtime_record_if_missing(self) -> None:
+        """Give standalone (cron) senders their runtime record back when a sidecar that overran
+        its readiness window turned out to be alive: the record was deleted on that timeout."""
+        if not self._runtime_record_pending:
+            return
+        proc = self._sidecar_proc
+        if not (self._running and self._inbound_running and proc is not None and proc.poll() is None):
+            return  # disconnected, torn down, or the process really did exit
+        self._runtime_record_pending = False
+        _write_runtime_record(self._sidecar_port, self._sidecar_token, proc.pid)
 
     async def _probe_once(self) -> str:
         """One ``/probe`` round-trip → ``"alive"`` (HTTP 200, the only proof of liveness),
-        ``"hung"`` (the HTTP call timed out; counts toward respawn) or ``"inconclusive"``
-        (503/refused/transport error: never counts — the network may just be down and a
-        dead process is the supervisor's job)."""
+        ``"hung"`` (the HTTP call timed out, or the sidecar answered 503 with its own
+        ``{"outcome": "hung"}`` verdict — its upstream probe timed out; both count toward
+        respawn) or ``"inconclusive"`` (any other status, outcome or unparseable body, plus
+        refused/transport errors: never counts — a rejected probe is not proof of death and
+        a dead process is the supervisor's job)."""
         client = self._http_client
         if client is None:
             return "inconclusive"
@@ -1328,7 +1420,17 @@ class PhotonAdapter(BasePlatformAdapter):
                 return "hung"
             logger.debug("[photon] probe transport error (inconclusive): %s", e)
             return "inconclusive"
-        return "alive" if resp.status_code == 200 else "inconclusive"
+        if resp.status_code == 200:
+            return "alive"
+        if resp.status_code == 503:
+            # The sidecar reports its own upstream verdict in the 503 body
+            # ({"ok": false, "alive": false, "outcome": "hung"|"inconclusive", ...}).
+            # Anything unreadable stays inconclusive rather than counting as hung.
+            with contextlib.suppress(Exception):
+                body = resp.json()
+                if isinstance(body, dict) and body.get("outcome") == "hung":
+                    return "hung"
+        return "inconclusive"
 
     async def _respawn_sidecar(self, reason: str) -> None:
         """Restart the sidecar to recover a dead gRPC stream (a fresh ``Spectrum()``
@@ -1349,14 +1451,19 @@ class PhotonAdapter(BasePlatformAdapter):
             try:
                 await self._start_sidecar()
             except Exception:
-                logger.exception("[photon] failed to respawn sidecar; watchdog will retry")
+                # Refused probes classify as inconclusive, which never counts toward another
+                # respawn — so latch the failure and let the watchdog retry it explicitly.
+                self._respawn_pending = True
+                logger.exception("[photon] failed to respawn sidecar; retrying on the next probe")
                 return
             self._note_upstream_activity()  # fresh stream: give it a full interval before probing again
             logger.info("[photon] presence watchdog: sidecar respawned, gRPC stream renewed")
 
     async def _presence_watchdog(self) -> None:
         """Probe on a long interval, skipping when inbound traffic already proved liveness;
-        only *hung* probes count toward respawn (``_probe_max_failures``)."""
+        *hung* probes count toward respawn (``_probe_max_failures``) and a respawn that failed
+        before the sidecar was ready is retried on the next probe instead of leaving Photon
+        offline (the supervisor's ``SIDECAR_CRASHED`` reconnect owns the exited-process case)."""
         await asyncio.sleep(self._probe_interval)  # stagger the first probe (fleet restarts, warm-up)
         while self._watchdog_running:
             try:
@@ -1367,14 +1474,22 @@ class PhotonAdapter(BasePlatformAdapter):
                 verdict = await self._probe_once()
                 if verdict == "alive":
                     self._note_upstream_activity()
-                elif verdict == "hung":
+                elif self._respawn_pending:
+                    # Never fall through to the hung branch below: while a failed respawn is
+                    # latched, that path would double-trigger a respawn.
+                    if self._running and self._inbound_running and not self.has_fatal_error:
+                        logger.warning("[photon] presence probe %s after a failed respawn; retrying", verdict)
+                        await self._respawn_sidecar("previous respawn failed")
+                    else:
+                        logger.debug("[photon] presence probe %s; standing down for the fatal reconnect", verdict)
+                elif verdict == "hung" and not self.has_fatal_error:
                     self._probe_failures += 1
                     logger.warning("[photon] presence probe hung (%d/%d)",
                                    self._probe_failures, self._probe_max_failures)
                     if self._probe_failures >= self._probe_max_failures:
                         await self._respawn_sidecar(f"{self._probe_failures} consecutive hung probes")
                 else:
-                    logger.debug("[photon] presence probe inconclusive; taking no action")
+                    logger.debug("[photon] presence probe %s; taking no action", verdict)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -1626,8 +1741,9 @@ class PhotonAdapter(BasePlatformAdapter):
             markdown = False
         send_markdown = markdown and _markdown_enabled()
         # The format key stays even when the text is stripped: the sidecar owns the builder choice,
-        # and an older sidecar without chooseSendFormat must keep rendering natively.
-        text = _sidecar_payload_text(text, send_markdown)
+        # and an older sidecar without chooseSendFormat must keep rendering natively. With markdown
+        # off, format_message already stripped it; a second pass reads the unfenced code as emphasis.
+        text = _sidecar_payload_text(text, send_markdown) if _markdown_enabled() else text
         if len(text) > self.MAX_MESSAGE_LENGTH:
             logger.warning("[photon] truncating outbound from %d to %d chars", len(text), self.MAX_MESSAGE_LENGTH)
             text = text[: self.MAX_MESSAGE_LENGTH]
@@ -1651,7 +1767,9 @@ class PhotonAdapter(BasePlatformAdapter):
                                        kind: str = "attachment") -> SendResult:
         """POST a local file to ``/send-attachment``. ``kind="voice"`` sends audio as a voice
         note (downgrades to a plain audio attachment where unsupported)."""
-        safe_path = self.validate_media_delivery_path(str(path))  # send_*_file / cron may pass arbitrary strings
+        # The gateway already validated the source of this delivery's private copy.
+        path = str(path)
+        safe_path = path if path in self.staged_media_paths.get() else self.validate_media_delivery_path(path)
         if not safe_path:
             return SendResult(success=False, error=f"unsafe or missing attachment path: {path}")
         body = _attachment_body(
@@ -1808,7 +1926,9 @@ async def _standalone_send(
             # 2. Each attachment as a separate /send-attachment call; media_files is
             #    List[Tuple[path, is_voice]] (filter_media_delivery_paths).
             for media_path, is_voice in media_files or []:
-                safe_path = BasePlatformAdapter.validate_media_delivery_path(str(media_path))
+                # As in _sidecar_send_attachment: the sender already validated this delivery's private copy.
+                safe_path = (str(media_path) if str(media_path) in BasePlatformAdapter.staged_media_paths.get()
+                             else BasePlatformAdapter.validate_media_delivery_path(str(media_path)))
                 if not safe_path:
                     logger.warning("[photon] standalone send skipping unsafe path")
                     continue

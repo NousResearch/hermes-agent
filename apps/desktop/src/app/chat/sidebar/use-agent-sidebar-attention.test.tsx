@@ -1,10 +1,12 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { dismissRoutineFailure } from '@/app/routines/routine-dismissal'
 import type { CronJob } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests } from '@/store/clarify'
-import { beginCronJobsRequest, commitCronJobsRequest, setCronJobs } from '@/store/cron'
+import { $cronJobs, beginCronJobsRequest, commitCronJobsRequest, setCronJobs } from '@/store/cron'
+import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { $liveWorkRoster, setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { clearAllPrompts, clearApprovalRequest, setApprovalRequest } from '@/store/prompts'
 import {
@@ -15,7 +17,7 @@ import {
   $unreadFinishedSessionIds
 } from '@/store/session'
 import { $sessionStates, clearAllSessionStates, recordSessionEventScope } from '@/store/session-states'
-import { $unreadFinishedMarkers } from '@/store/session-unread'
+import { $unreadFinishedMarkers, markSessionUnreadFinished } from '@/store/session-unread'
 import { $unreadWriteGuard } from '@/store/session-unread-remote'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -136,6 +138,11 @@ it('includes schedule runs, scoped schedule failures and offscreen background wo
   )
   expect(result.current.get('gateway-b')).toEqual({ kind: 'failed', since: Date.parse('2026-11-10T09:00:00Z') })
   expect(result.current.get('gateway-a')?.kind).toBe('running')
+
+  // Dismissing it on the Routines page quiets the agent's mark too: only its live chat is left.
+  act(() => dismissRoutineFailure($cronJobs.get()[0]))
+  expect(result.current.get('gateway-b')?.kind).toBe('running')
+  act(() => $dismissedRoutineRuns.set({}))
   act(() =>
     commitCronJobsRequest(beginCronJobsRequest('gateway-b\u0000research'), [
       {
@@ -238,6 +245,16 @@ it('alerts on execution or delivery failure, but lets the current run supersede 
       { ...job, ...stale, latest_execution: { ...completed, delivery_outcome: 'delivered' } }
     ])
   )
+  expect(result.current.size).toBe(0)
+})
+
+it('keeps a hidden Bot Chat unread only on its own gateway as the roster changes', () => {
+  markSessionUnreadFinished('chat', 'research', 'gateway-b')
+  const { result, rerender } = renderHook(({ roster }) => useAgentSidebarAttention(roster, []), {
+    initialProps: { roster: agents }
+  })
+  expect([...result.current.keys()]).toEqual(['gateway-b'])
+  rerender({ roster: [agents[0]] })
   expect(result.current.size).toBe(0)
 })
 

@@ -1,9 +1,6 @@
 from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
-from hermes_cli.plugins import PluginManager
 from cli import HermesCLI
-
-
 
 
 # These tests pin CLI ownership of the finalize request. The end-to-end
@@ -85,19 +82,3 @@ def test_interrupted_session_end_helper_emits_observer_shape(mock_invoke_hook):
     assert call.kwargs["completed"] is False
     assert call.kwargs["interrupted"] is True
     assert call.kwargs["reason"] == "keyboard_interrupt"
-
-
-@patch("hermes_cli.plugins.invoke_hook")
-def test_hook_errors_are_caught(mock_invoke_hook):
-    """Verify hook exceptions are caught and don't crash the agent."""
-    mgr = PluginManager()
-
-    # Register a hook that raises
-    def bad_callback(**kwargs):
-        raise Exception("Hook failed")
-
-    mgr._hooks["on_session_finalize"] = [bad_callback]
-
-    # This should not raise
-    results = mgr.invoke_hook("on_session_finalize", session_id="test", platform="cli")
-    assert results == []

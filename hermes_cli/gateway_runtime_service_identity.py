@@ -13,6 +13,8 @@ import shlex
 import stat
 from typing import NoReturn
 
+from hermes_cli.gateway_runtime_presocket import OlderLaunchdJob
+
 
 SYSTEMD_IDENTITY_PROPERTIES = (
     "User", "DynamicUser", "ExecStart", "Environment", "EnvironmentFiles",
@@ -185,6 +187,36 @@ def environment_pairs(value: str) -> dict[str, str]:
     return result
 
 
+# systemd's shell_maybe_quote(SHELL_ESCAPE_POSIX) for `show-environment`: a value that needs quoting
+# prints as $'...' with \\ and \' escaped, and (v249+) control bytes as \a \b \f \n \r \t \v or \ooo.
+_POSIX_QUOTED = re.compile(rb"\$'((?:[^\\']|\\(?:[abfnrtv\\']|[0-3][0-7]{2}))*)'")
+_C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v",
+              b"\\": b"\\", b"'": b"'"}
+
+
+def manager_environment_pairs(value: str) -> dict[str, str]:
+    """``systemctl show-environment``: one ``KEY=VALUE`` per line, not the space-separated
+    ``Environment=`` grammar, so a ``$'...'`` value is decoded instead of refusing the whole dump
+    (#142207). A backslash or quote outside that form is a grammar we do not read, so it refuses."""
+    result = {}
+    # "\n" only: str.splitlines() also breaks on \x0b, \x1c-\x1e and U+2028 inside a raw value.
+    for line in filter(None, value.split("\n")):
+        key, separator, val = line.partition("=")
+        if not separator or not key:
+            _unverified("a manager environment entry has no =")
+        if val.startswith("$'"):
+            quoted = _POSIX_QUOTED.fullmatch(os.fsencode(val))
+            if not quoted:
+                # Never name the value: the refusal must not carry it out.
+                _unverified(f"the manager environment value of {key!r} is not systemd's $'...' quoting")
+            val = os.fsdecode(re.sub(rb"\\([0-7]{3}|.)",
+                                     lambda m: _C_ESCAPES.get(m[1]) or bytes([int(m[1], 8)]), quoted[1]))
+        elif "\\" in val or "'" in val:
+            _unverified(f"the manager environment value of {key!r} has a backslash or quote outside $'...'")
+        result[key] = val
+    return result
+
+
 def apply_unset_environment(env: dict[str, str], value: str) -> dict[str, str]:
     """systemd's ``UnsetEnvironment=`` *value* (as ``systemctl show`` prints it), applied last to *env*: a
     ``NAME`` drops the variable, a ``NAME=VALUE`` only that exact assignment (systemd.exec(5))."""
@@ -221,7 +253,7 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
         service_uid = 0 if system else uid
     if service_uid != uid:
         raise ValueError("service_account_mismatch")
-    inherited = environment_pairs(manager_env)
+    inherited = manager_environment_pairs(manager_env)
     env = inherited if not system else {k: v for k, v in inherited.items() if k in props["PassEnvironment"].split()}
     env.update(environment_pairs(props["Environment"]))
     apply_unset_environment(env, props["UnsetEnvironment"])
@@ -238,9 +270,15 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
     verify_gateway_argv(argv, home)
 
 
-def _verify_launchd_argv(argv: list[str], home: Path) -> None:
-    command, wrapped = _launchd_command(argv)
+def _verify_launchd_job(argv: list[str], env: dict, home: Path) -> None:
+    supervised = bool(env.get("HERMES_SUPERVISED_CHILD"))
+    older = not supervised and "--replace" in argv
+    command, wrapped = _launchd_command([arg for arg in argv if arg != "--replace"] if older else argv)
     verify_gateway_argv(command, home, wrapped=wrapped)
+    if older:
+        raise OlderLaunchdJob
+    if home.parent.name != "profiles" and not supervised:
+        _unverified("the job does not set HERMES_SUPERVISED_CHILD")
 
 
 def _launchd_command(argv: list[str]) -> tuple[list[str], bool]:
@@ -288,13 +326,11 @@ def verify_launchd_loaded(output: str, home: Path, *, uid: int, username: str) -
             _unverified("the job environment has a malformed or repeated entry")
         env[key] = value
     verify_home(home, env.get("HERMES_HOME", ""))
-    if home.parent.name != "profiles" and not env.get("HERMES_SUPERVISED_CHILD"):
-        _unverified("the job does not set HERMES_SUPERVISED_CHILD")
     argv = [line.strip() for line in block("arguments")]
     programs = re.findall(r"^\tprogram = (.+)$", output, re.MULTILINE)
     if len(programs) != 1 or not argv or programs[0] != argv[0]:
         _unverified("the job's program and arguments disagree")
-    _verify_launchd_argv(argv, home)
+    _verify_launchd_job(argv, env, home)
 
 
 def verify_launchd_plist(definition: dict, label: str, home: Path) -> None:
@@ -313,9 +349,7 @@ def verify_launchd_plist(definition: dict, label: str, home: Path) -> None:
         _unverified("the plist ProgramArguments is not a list of strings")
     if definition.get("Program", argv[0] if argv else None) != (argv[0] if argv else None):
         _unverified("the plist Program differs from ProgramArguments[0]")
-    _verify_launchd_argv(argv, home)
-    if home.parent.name != "profiles" and not env.get("HERMES_SUPERVISED_CHILD"):
-        _unverified("the job does not set HERMES_SUPERVISED_CHILD")
+    _verify_launchd_job(argv, env, home)
 
 
 def read_definition(path: Path) -> bytes:
@@ -493,11 +527,12 @@ def verify_windows_task(xml: str | bytes, home: Path, account: str, sid: str, *,
                         task_name: str | None = None) -> None:
     """``task_name``: the task queried. With it, this home's pre-wscript registration raises
     ``LogonOnlyTask`` once its principal and enabled state have passed, instead of being refused."""
-    import xml.etree.ElementTree as ET
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
 
     try:
-        task = ET.fromstring(xml)
-    except ET.ParseError:
+        task = SafeET.fromstring(xml)
+    except (SafeET.ParseError, DefusedXmlException):
         _unverified("the task XML does not parse")
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     principals = task.findall("t:Principals/t:Principal", ns)

@@ -293,24 +293,93 @@ printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$target" | base64 | tr -d '\
                 process.terminate()
             process.wait()
 
+    def resolve_write_target(self, path: str) -> str:
+        """*path* with its parent directory resolved on the SSH machine and the leaf name kept: the
+        file ``write_text`` replaces, since ``mv`` follows a linked parent but swaps a leaf link."""
+        parent, name = posixpath.split(self.normalize(path))
+        command = f"""
+p={shlex.quote(parent)}
+[ -d "$p" ] || {{ printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; }}
+# POSIX cd/pwd, no realpath needed; the trailing x keeps a newline that ends the directory name.
+real=$(cd -P -- "$p" 2>/dev/null && pwd -P && printf x) || {{ printf '__HERMES_FS_ERROR__:EACCES\\n'; exit 46; }}
+real=${{real%?x}}
+printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$real" | base64 | tr -d '\\r\\n')"
+"""
+        result = self._execute(command)
+        output = result.get("output", "")
+        if result.get("returncode") != 0:
+            raise SshWorkspaceFsError(self._error_code(output))
+        line = next((line for line in output.splitlines() if line.startswith("__HERMES_FS_TARGET__:")), "")
+        try:
+            real = base64.b64decode(line.split(":", 1)[1], validate=True).decode("utf-8", errors="strict")
+        except (IndexError, UnicodeError, binascii.Error) as exc:
+            raise SshWorkspaceFsError("EIO", "SSH filesystem did not return the parent directory") from exc
+        resolved = posixpath.join(real, name)
+        # As for _probe_file: the caller vets this path and write_text normalizes it again.
+        if not real.startswith("/") or self.normalize(resolved) != resolved:
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        return resolved
+
     def write_text(self, path: str, content: str, *, max_bytes: int) -> tuple[str, int]:
         target = self.normalize(path)
         encoded_size = len(content.encode("utf-8"))
         if encoded_size > max_bytes:
             raise SshWorkspaceFsError("EFBIG")
         parent = posixpath.dirname(target) or "/"
-        temp_path = posixpath.join(parent, f".{posixpath.basename(target)}.hermes-tmp-{uuid.uuid4().hex[:12]}")
-        q_target = shlex.quote(target)
-        q_parent = shlex.quote(parent)
-        q_temp = shlex.quote(temp_path)
+        stage = posixpath.join(parent, f".{posixpath.basename(target)}.hermes-tmp-{uuid.uuid4().hex[:12]}")
         command = f"""
-target={q_target}
-parent={q_parent}
-tmp={q_temp}
+target={shlex.quote(target)}
+parent={shlex.quote(parent)}
+stage={shlex.quote(stage)}
 if [ ! -d "$parent" ]; then printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; fi
 if [ -e "$target" ] && [ ! -f "$target" ]; then printf '__HERMES_FS_ERROR__:ENOTREG\\n'; exit 45; fi
-trap 'rm -f "$tmp"' EXIT HUP INT TERM
-cat > "$tmp" && mv -f "$tmp" "$target"
+# Whoever may write to the parent can swap a staged file for a link, which a root chown or chmod would
+# follow. So stage in a folder only this account can enter, and work from inside it, never by its path.
+( umask 077; mkdir "$stage" ) || exit 1
+(
+trap 'rmdir "$stage" 2>/dev/null' EXIT HUP INT TERM
+cd -P -- "$stage" || exit 1
+# Not the shell's own pwd, which may answer from memory: a link put here meanwhile leads to another name.
+real=$(env pwd -P) && [ "${{real##*/}}" = "${{stage##*/}}" ] || exit 1
+# The folder just made is empty; one that is not was moved here in its place, so change nothing in it.
+[ -z "$(ls -A)" ] || exit 1
+# An ACL inherited from the parent may let others in, so lock the folder.
+# Where that fails (a mount with fixed owners) the new file is saved without the old one's owner and mode.
+locked= meta=
+[ -O . ] && chmod go-rwx . 2>/dev/null && locked=1
+if [ -f "$target" ]; then
+  # GNU, then BSD stat. Neither: no editor could open the file (reads need its size).
+  look() {{ stat "$@" -c '%A %a %u:%g' "$target" 2>/dev/null || stat "$@" -f '%Sp %Mp%Lp %u:%g' "$target" 2>/dev/null; }}
+  # Type and mode in one look: between two, a link to a set-id file could be swapped for a plain file.
+  meta=$(look) || exit 1
+  link=
+  # The file that replaces a link goes to the linked file's owner: who could read and edit it still can.
+  case $meta in l*) link=1; meta=$(look -L) || exit 1;; esac
+  meta=${{meta#* }}
+  mode=${{meta%% *}} owner=${{meta##* }}
+  plain=$(printf %o $((0$mode & 0777)))
+  [ -z "$link" ] || mode=$plain
+  # Created with the old file's readers and no others, so a refused chmod neither adds nor removes any.
+  umask "$(printf %o $((0177 & ~0$mode)))"
+fi
+# Where the folder could not be locked, others may still put a "new" here. noclobber refuses a file or a
+# link to one, but opens a device or pipe: hence the look at what was opened, before any text goes to it.
+# A host with no /dev/fd (a chroot without /proc) can only look at the name.
+set -C
+{{
+  trap 'rm -f new; rmdir "$stage" 2>/dev/null' EXIT HUP INT TERM
+  if [ -e /dev/fd/1 ]; then [ -f /dev/fd/1 ]; else [ -f new ] && [ ! -L new ]; fi && cat
+}} > new || exit 1
+# A dropped connection looks like the end of the content to cat: swap only the whole of it.
+[ "$(wc -c < new)" -eq {encoded_size} ] || exit 1
+if [ -n "$locked" ] && [ -n "$meta" ]; then
+  # As far as the account may: the owner, else the group alone and no set-id bits, which would act for
+  # another account than before. Mode last: a change of owner clears them.
+  chown "$owner" new 2>/dev/null || {{ mode=$plain; chown ":${{owner#*:}}" new 2>/dev/null; }}
+  chmod "$mode" new 2>/dev/null
+fi
+mv -f new "$target"
+)
 """
         result = self._execute(command, stdin_data=content)
         if result.get("returncode") != 0 or result.get("stdin_error"):
@@ -573,6 +642,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
     from hermes_cli.home_data_layout import (
         HERMES_PROTECTED_SUBPATHS,
         HOME_ENV_FILES,
+        PROXY_TOKEN_FILE,
         SECRET_CACHE_STORES,
     )
     from hermes_cli.web_routers.files import (
@@ -600,6 +670,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         "auth/google_oauth.json",
         *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         *SECRET_CACHE_STORES,
+        PROXY_TOKEN_FILE,
     ]
     return json.dumps(
         {
@@ -720,6 +791,9 @@ def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> S
                     port=config.port,
                     key_path=config.key_path,
                     sync_files=False,
+                    # Workspace file-panel commands/probes run outside agent turns and never need
+                    # terminal.env_passthrough secrets (which fail closed unscoped under multiplex).
+                    passthrough_env=False,
                 )
         except Exception as exc:
             raise SshWorkspaceFsError("ECONN", "Could not connect to the SSH workspace") from exc

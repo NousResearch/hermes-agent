@@ -36,8 +36,10 @@ def test_unknown_discard_is_exact_and_never_requeues(tmp_path, monkeypatch):
         calls = []
         rpc = SimpleNamespace(ref=SimpleNamespace(session_id='session'),
             info=lambda **kw: {'status': 'unknown'},
-            discard=lambda **kw: calls.append(kw) or {'discarded': True})
+            discard=lambda **kw: calls.append(kw) or {'discarded': True}, history=lambda **kw: [],
+            resolve_exact=lambda **kw: {'session_id': 'session'}, resume=lambda **kw: {'session_id': 'session'})
         monkeypatch.setattr(service, '_resolve_member_transport', lambda *args: rpc)
+        monkeypatch.setattr(service.runtime, 'transport_resolver', lambda *args: rpc)
         monkeypatch.setattr(service.runtime, 'publish_terminal', None)
         args = dict(room_id='room', task_id='task', member_id='one', execution_generation=1)
         with monkeypatch.context() as scoped:

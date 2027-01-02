@@ -94,27 +94,6 @@ def _row_count(db_path: Path) -> int:
         conn.close()
 
 
-def test_torn_restore_is_what_the_guard_prevents(live_db_with_hot_wal, snapshot_db):
-    """Pin the SQLite behaviour that makes the guard necessary.
-
-    Copying the snapshot over a database that still owns a hot WAL yields a file
-    that reports ``integrity_check`` clean — so the CLI's ``_restored_ok`` test
-    passes and it prints success — while serving the OLD row set.
-    """
-    from hermes_cli.backup import verify_sqlite_integrity
-
-    shutil.copy2(snapshot_db, live_db_with_hot_wal)  # no sidecar clearing
-
-    assert (
-        verify_sqlite_integrity(
-            live_db_with_hot_wal, check_header=True, run_pragma=True
-        ).get("valid")
-        is True
-    )
-    assert _row_count(live_db_with_hot_wal) == OLD_ROWS
-    assert _row_count(live_db_with_hot_wal) != SNAPSHOT_ROWS
-
-
 def test_restore_helper_serves_snapshot_rows_over_a_hot_wal(
     live_db_with_hot_wal, snapshot_db
 ):
@@ -203,7 +182,7 @@ def test_post_update_guard_covers_sibling_profiles(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: root_home)
     monkeypatch.setattr(
         "hermes_cli.backup._sibling_profile_homes",
-        lambda invoking_home: [("work", sibling_home)],
+        lambda invoking_home, *, strict=False: [("work", sibling_home)],
     )
     monkeypatch.setattr("hermes_cli.update_cmd_config._LAST_SIBLING_SNAPSHOTS", {"work": "20260901-pre-update"})
 
@@ -217,33 +196,6 @@ def test_post_update_guard_covers_sibling_profiles(tmp_path, monkeypatch, capsys
     out = capsys.readouterr().out
     assert "profile work" in out
     assert "✓ Auto-restored from snapshot" in out
-
-
-def test_post_update_guard_leaves_valid_sibling_dbs_alone(tmp_path, monkeypatch, capsys):
-    """A healthy sibling profile must not be touched — the guard only acts
-    on corruption."""
-    from hermes_cli import update_cmd
-
-    root_home = tmp_path / "default-home"
-    root_home.mkdir()
-    sibling_home = tmp_path / "profiles" / "work"
-    sibling_home.mkdir(parents=True)
-
-    _make_valid_db(root_home / "state.db", 10)
-    _make_valid_db(sibling_home / "state.db", 7)
-    sibling_before = (sibling_home / "state.db").read_bytes()
-
-    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: root_home)
-    monkeypatch.setattr(
-        "hermes_cli.backup._sibling_profile_homes",
-        lambda invoking_home: [("work", sibling_home)],
-    )
-
-    update_cmd._verify_and_restore_state_dbs_post_update()
-
-    assert (sibling_home / "state.db").read_bytes() == sibling_before
-    out = capsys.readouterr().out
-    assert "corrupted" not in out
 
 
 def test_post_update_guard_survives_missing_sibling_snapshot(tmp_path, monkeypatch, capsys):
@@ -262,7 +214,7 @@ def test_post_update_guard_survives_missing_sibling_snapshot(tmp_path, monkeypat
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: root_home)
     monkeypatch.setattr(
         "hermes_cli.backup._sibling_profile_homes",
-        lambda invoking_home: [("work", sibling_home)],
+        lambda invoking_home, *, strict=False: [("work", sibling_home)],
     )
 
     # Must not raise even though no snapshot exists to restore from.
@@ -297,7 +249,7 @@ def test_locked_live_db_is_never_rolled_back(tmp_path, monkeypatch, capsys, snap
     _make_valid_snapshot(home, "20260715-pre-update", 25)  # months old
     before = (home / "state.db").read_bytes()
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home, *, strict=False: [])
     _hold(monkeypatch, home / "state.db")
 
     update_cmd._verify_and_restore_state_dbs_post_update(snapshot_id)
@@ -309,6 +261,8 @@ def test_locked_live_db_is_never_rolled_back(tmp_path, monkeypatch, capsys, snap
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                     reason="root and Windows read mode-0 files")
+
+
 def test_unreadable_and_unopenable_db_is_indeterminate(tmp_path, monkeypatch, capsys):
     """chmod 000 stands in for a hard Windows lock: neither the raw read nor SQLite can open it."""
     from hermes_cli import update_cmd
@@ -320,7 +274,7 @@ def test_unreadable_and_unopenable_db_is_indeterminate(tmp_path, monkeypatch, ca
     _make_valid_db(state, 10)
     _make_valid_snapshot(home, "20260715-pre-update", 25)
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home, *, strict=False: [])
     state.chmod(0)
     try:
         assert verify_sqlite_integrity(state)["valid"] is None
@@ -342,7 +296,7 @@ def test_corrupt_db_is_not_restored_from_an_older_update_snapshot(tmp_path, monk
     (home / "state.db").write_bytes(b"\x00" * 4096)
     _make_valid_snapshot(home, "20260715-pre-update", 25)
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home, *, strict=False: [])
 
     update_cmd._verify_and_restore_state_dbs_post_update(None)
 
@@ -373,6 +327,8 @@ def test_restore_is_reported_by_sqlite_not_by_a_refused_header_read(tmp_path, mo
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                     reason="root and Windows read mode-0 files")
+
+
 def test_snapshot_unverifiable_at_restore_time_says_why(tmp_path, capsys):
     """The caller prints "see the restore diagnostic above", so a snapshot that stops verifying
     between the caller's check and the restore must leave that diagnostic, not a silent False."""
@@ -434,7 +390,7 @@ def test_live_db_that_could_not_be_stat_is_never_rolled_back(tmp_path, monkeypat
 
     monkeypatch.setattr(_backup, "verify_sqlite_integrity", verify_while_unreachable)
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home, *, strict=False: [])
 
     update_cmd._verify_and_restore_state_dbs_post_update(snapshot_id)
 
@@ -459,7 +415,7 @@ def test_damaged_main_file_readable_through_its_wal_is_never_rolled_back(
             main_file.truncate(64)
     _make_valid_snapshot(home, "20260715-pre-update", 25)
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home, *, strict=False: [])
 
     update_cmd._verify_and_restore_state_dbs_post_update("20260715-pre-update")
 

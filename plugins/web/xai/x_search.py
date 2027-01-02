@@ -2,8 +2,9 @@
 """X Search tool backed by xAI's built-in ``x_search`` Responses API tool.
 
 Registers when either xAI credential path is available (``XAI_API_KEY`` or ``hermes auth add
-xai-oauth``). At call time an explicit ``XAI_API_KEY`` wins (``prefer_api_key=True``): x_search
-is API-metered and the subscription OAuth bearer answers ``/v1/responses`` without citations.
+xai-oauth``). When ``x_search.provider`` is unset or ``"xai"``, an explicit ``XAI_API_KEY`` wins
+(``prefer_api_key=True``) because OAuth answers ``/v1/responses`` without citations (#88040);
+setting ``x_search.provider: "xai-oauth"`` honors OAuth first.
 Date filters are validated client-side so malformed windows fail fast instead of burning a
 billable call. Results carry ``degraded``: True when a narrowing filter was active AND xAI
 returned no citations in either channel (answer came from model knowledge, not the X index).
@@ -37,7 +38,8 @@ MAX_HANDLES = 10
 def _load_x_search_config() -> dict[str, Any]:
     try:
         from hermes_cli.config import load_config
-        return load_config().get("x_search", {}) or {}
+        raw = load_config().get("x_search")
+        return raw if isinstance(raw, dict) else {}
     except Exception:
         return {}
 
@@ -62,13 +64,14 @@ def _resolve_xai_bearer() -> tuple[str, str, str]:
     """Return ``(api_key, base_url, source)``; ``source`` is ``"xai-oauth"`` or ``"xai"``. Raises RuntimeError
     when no credential is usable (expiry between registration and call -> clean tool error, not a 401).
 
-    x_search is API-index access: when a subscription OAuth credential is configured alongside a paid
-    ``XAI_API_KEY``, the OAuth path authorizes but answers ``/v1/responses`` in a degraded Grok explanatory
-    mode with no citations, while the API key returns real posts (#88040). Pass ``prefer_api_key=True`` so
-    the shared resolver checks the explicit API key first — same root cause as the TTS fix for #87045
-    (#87081) — keeping OAuth as the fallback when no API key is configured.
+    x_search is API-index access: when ``x_search.provider`` is unset (or ``"xai"``), an explicit
+    ``XAI_API_KEY`` wins over subscription OAuth (``prefer_api_key=True``) because OAuth answers
+    ``/v1/responses`` in a degraded Grok explanatory mode with no citations while the API key returns
+    real posts (#88040). When the user explicitly selects ``x_search.provider: "xai-oauth"``, honor
+    that choice (``prefer_api_key=False``) so OAuth is tried first.
     """
-    creds = resolve_xai_http_credentials(prefer_api_key=True)
+    configured_provider = str(_load_x_search_config().get("provider") or "").strip().lower()
+    creds = resolve_xai_http_credentials(prefer_api_key=configured_provider != "xai-oauth")
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
         raise RuntimeError(
@@ -123,13 +126,19 @@ def _message_contents(payload: dict[str, Any]):
             yield from item.get("content", []) or []
 
 
-def _extract_response_text(payload: dict[str, Any]) -> str:
-    output_text = str(payload.get("output_text") or "").strip()
-    if output_text:
-        return output_text
-    contents = (c for c in _message_contents(payload) if c.get("type") in {"output_text", "text"})
+def _message_text(messages: list[dict[str, Any]]) -> str:
+    contents = (c for m in messages for c in m.get("content", []) or [] if c.get("type") in {"output_text", "text"})
     parts = (str(c.get("text") or "").strip() for c in contents)
     return "\n\n".join(p for p in parts if p).strip()
+
+
+def _extract_response_text(payload: dict[str, Any]) -> str:
+    """The answer without xAI's ``phase: "commentary"`` narration ("I'll search X for that."), which otherwise
+    prefixes it. Message items come first: the aggregate ``output_text`` some relays add glues the narration in
+    too. Narration is still returned when the reply holds no other text, so an answer is never dropped."""
+    messages = [i for i in payload.get("output", []) or [] if isinstance(i, dict) and i.get("type") == "message"]
+    return (_message_text([m for m in messages if m.get("phase") != "commentary"])
+            or str(payload.get("output_text") or "").strip() or _message_text(messages))
 
 
 def _extract_inline_citations(payload: dict[str, Any]) -> list[dict[str, Any]]:

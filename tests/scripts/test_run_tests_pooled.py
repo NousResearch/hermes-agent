@@ -78,6 +78,7 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     (scripts_dir / "ci").mkdir(parents=True)
     for name in ("run_tests_parallel.py", "run_tests_launch.py", "run_tests_fork_child.py", "run_tests_pooled.py"):
         shutil.copy2(real / "scripts" / name, scripts_dir)
+    shutil.copytree(real / "scripts" / "run_tests", scripts_dir / "run_tests", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(real / "scripts" / "ci" / "list_os_marked_tests.py", scripts_dir / "ci")
 
     # Root + subdirectory with its own conftest fixture + pooled hooks wiring.
@@ -133,7 +134,7 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     )
     assert res.returncode == 1, res.stdout + res.stderr
     assert "test_planted_red_canary" in res.stdout and "canary-boom" in res.stdout, res.stdout
-    durations = json.loads((root / "test_durations.json").read_text(encoding="utf-8"))
+    durations = json.loads((root / "test_durations.json").read_text(encoding="utf-8-sig"))
     assert "tests/test_root_ok.py" in durations
     assert "tests/pkg/deep/test_deep_ok.py" in durations
     assert "tests/pkg/deep/test_deep_env_cleared.py" in durations, res.stdout

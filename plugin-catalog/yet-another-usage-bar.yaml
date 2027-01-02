@@ -1,0 +1,22 @@
+name: yet-another-usage-bar
+title: "Yet Another Usage Bar"
+repo: https://github.com/chrisggraham/hermes-yet-another-usage-bar
+sha: f0fb851fb9e09016434ade336a958e955b7ae9d4
+version: "0.1.3"
+description: "Subscription usage in the Desktop status bar, drawn to match the built-in context meter (`Claude [███░░░░░░░] 32%`). Works with any provider that reports usage windows to Hermes, including Claude subscriptions. The bar shows one window: the active provider's first, one you pin, or the most used. The popover lists every provider and window with its bar, percent and reset time, and holds the settings: which window the bar shows, used or left, and how reset times read (clock time, time left, or both). Disclosure — no network calls of its own (reads only the gateway's model.options answer), never reads credentials or files, no shell commands, no background processes, no telemetry; stores three display preferences and an off-by-default demo flag in plugin storage. Desktop-only (desktop/plugin.js); no agent tools, hooks, middleware or env vars."
+maintainer: chrisggraham
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+docs_url: https://github.com/chrisggraham/hermes-yet-another-usage-bar#readme
+image: https://raw.githubusercontent.com/chrisggraham/hermes-yet-another-usage-bar/f0fb851fb9e09016434ade336a958e955b7ae9d4/docs/images/banner.png
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/chrisggraham/hermes-yet-another-usage-bar/f0fb851fb9e09016434ade336a958e955b7ae9d4/docs/images/bar.png
+  - https://raw.githubusercontent.com/chrisggraham/hermes-yet-another-usage-bar/f0fb851fb9e09016434ade336a958e955b7ae9d4/docs/images/popover.png
+  - https://raw.githubusercontent.com/chrisggraham/hermes-yet-another-usage-bar/f0fb851fb9e09016434ade336a958e955b7ae9d4/docs/images/tooltip.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

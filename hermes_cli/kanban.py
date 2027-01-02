@@ -1252,6 +1252,9 @@ def _cmd_notify_subscribe(args: argparse.Namespace) -> int:
         if value
     }
     from hermes_cli.kanban_notify_thread import resolve_subscribe_thread
+    if args.comments and args.platform.lower() == "tui":
+        return _err("kanban: --comments needs a platform the gateway serves; terminal (tui) sessions do not "
+                    "receive comments. Subscribe a chat instead, or leave --comments out.", 2)
     with kbc.connect_closing() as conn:
         if kb.get_task(conn, args.task_id) is None:
             return _err(f"no such task: {args.task_id}")
@@ -1264,7 +1267,7 @@ def _cmd_notify_subscribe(args: argparse.Namespace) -> int:
             user_id_alt=user_id_alt,
             notifier_profile=args.notifier_profile or _profile_author(),
             delivery_mode=getattr(args, "delivery_mode", None),
-            delivery_metadata=delivery_metadata or None,
+            delivery_metadata=delivery_metadata or None, comments=args.comments,
         )
     print(f"Subscribed {args.platform}:{args.chat_id}" + (f":{thread_id}" if thread_id else "") + f" to {args.task_id}")
     return 0
@@ -1286,6 +1289,7 @@ def _cmd_notify_list(args: argparse.Namespace) -> int:
             "" if ctype == "dm" else f"  chat_type={ctype}",
             f"  user_id_alt={s['user_id_alt']}" if s.get("user_id_alt") else "",
             "" if dmode == "notify" else f"  mode={dmode}",
+            "" if s.get("comments_after") is None else "  comments",
         ))
         print(f"  {s['task_id']:10s}  {s['platform']}:{s['chat_id']}{thr}  (since event {s['last_event_id']}){extras}")
     return 0

@@ -222,6 +222,28 @@ def test_gateway_subscriptions_never_travel(kanban_root, tmp_path):
     assert b"12345" not in Path(archive).read_bytes()
 
 
+def test_comment_writer_is_not_exported(kanban_root, tmp_path):
+    """The mark that tells a chat's own comments apart can be guessed back to its chat id. A board the
+    previous release wrote last, without the comment wake table, exports as well."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+    ids = _seed_board()
+    tokens = set_session_vars(platform="telegram", chat_id="12345")
+    try:
+        with kbc.connect_closing(board="alpha") as conn:
+            kb.add_comment(conn, ids["scratch"], "default", "from the chat")
+            assert "writer" in kb.list_events(conn, ids["scratch"])[-1].payload
+            conn.execute("DROP TABLE kanban_comment_wakes")
+    finally:
+        clear_session_vars(tokens)
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+
+    kanban_root("target")
+    with kbc.connect_closing(board=kt.import_board(archive)["board"]) as conn:
+        payloads = [json.loads(raw) for (raw,) in conn.execute("SELECT payload FROM task_events WHERE kind = 'commented'")]
+        assert payloads and not any("writer" in payload for payload in payloads)
+        assert conn.execute("SELECT COUNT(*) FROM kanban_comment_wakes").fetchone()[0] == 0
+
+
 def test_unresolvable_workspaces_are_parked_not_dispatched(kanban_root, tmp_path):
     _seed_board()
     archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]

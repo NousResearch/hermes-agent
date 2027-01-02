@@ -1045,6 +1045,7 @@ hermes kanban log <id> [--tail BYTES]                  # worker log from ~/.herm
 hermes kanban notify-subscribe <id>                    # gateway bridge hook (used by /kanban in the gateway)
         --platform <name> --chat-id <id> [--thread-id <id>] [--user-id <id>]
         [--chat-type dm|group|channel|thread] [--delivery-mode notify|notify+wake|wake]
+        [--comments|--no-comments]                     #   also deliver new comments (default: off)
 hermes kanban notify-list [<id>] [--json]
 hermes kanban notify-unsubscribe <id>
         --platform <name> --chat-id <id> [--thread-id <id>]
@@ -1357,7 +1358,7 @@ hermes kanban notify-unsubscribe t_abcd \
     --platform telegram --chat-id 12345678 --thread-id 7
 ```
 
-A subscription removes itself automatically once the task reaches `done` or `archived`; no cleanup needed.
+A subscription removes itself automatically once the task is `archived`, or has sat in `done` or `blocked` without any activity for 30 days (`kanban.done_sub_retention_days`); no cleanup needed.
 
 When an agent runs `notify-subscribe` from inside a gateway chat (through its terminal tool) and the
 target is that same chat (and topic), a missing `--user-id` is filled with the sender of the turn. In groups with
@@ -1405,9 +1406,39 @@ A "wake" forges a synthetic inbound message to the destination gateway agent so 
 
 Nobody typed a wake turn, so it runs unattended: a command that would ask for approval resolves from `approvals.unattended_mode` (default `deny`) instead of posting an approval card to the chat, and it cannot merge a PR, write through `gh api`, publish a release or push to `main`/`master` on its own. Pushing a work branch still runs. A message you send into the running wake turn makes it attended again. Turns a background process's notification or a delegation's result starts are treated the same way, so a wake turn cannot hand the write to one of those, and neither can a `hermes chat -q` it runs or a Kanban worker (under `approvals.single_query_mode: deny`). See [Remote repository writes with nobody present](../security.md#remote-repository-writes-with-nobody-present).
 
-**Which events wake.** The ones that return a task outcome or require orchestration attention: `completed`, `blocked`, `gave_up`, `crashed`, `timed_out`, `review_requested` (a worker finished the implementation and handed off via `kanban_request_review`) and `block_loop_detected` (the task was routed to `triage` after repeated blocks). `status`, `archived` and `unblocked` are delivered but never wake — they are bookkeeping transitions, not attention signals. When a `completed` or `review_requested` event carries a summary, that handoff rides the wake turn, so the woken agent sees what the worker actually did.
+**Which events wake.** The ones that return a task outcome or require orchestration attention: `completed`, `blocked`, `gave_up`, `crashed`, `timed_out`, `review_requested` (a worker finished the implementation and handed off via `kanban_request_review`) and `block_loop_detected` (the task was routed to `triage` after repeated blocks). `status`, `archived` and `unblocked` are delivered but never wake — they are bookkeeping transitions, not attention signals. New comments wake only a subscription that [asks for them](#comment-notifications). When a `completed` or `review_requested` event carries a summary, that handoff rides the wake turn, so the woken agent sees what the worker actually did.
 
 `--chat-type` (`dm` | `group` | `channel` | `thread`) records the originating chat's type so a woken turn resolves the operator's **real** session: `build_session_key` keys groups, channels, and threads differently from DMs, so an inaccurate `chat_type` would route the wake into a separate, context-less session. The `/kanban` auto-subscribe and slash-command paths capture this automatically — you only set it by hand when subscribing a chat from a script or cron. Omit it to leave an existing subscription unchanged (new subscriptions default to `dm`).
+
+### New comments [#comment-notifications]
+
+A subscription ignores comments unless you ask for them. `--comments` delivers every later comment on that
+card by the subscription's delivery mode, whatever column the card is in, so a chat can wait on a standing card.
+In a mode that wakes, comments wake too:
+
+```bash
+hermes kanban notify-subscribe t_abcd \
+    --platform telegram --chat-id 12345678 --thread-id 7 \
+    --chat-type group --delivery-mode wake --comments
+```
+
+`--no-comments` turns it off again and keeps the rest of the subscription; running `notify-subscribe` without
+either leaves it as it is. Cards created under this one do not inherit it.
+Terminal (`tui`) sessions do not receive comments.
+
+- **One wake for several comments.** Comments on a card that arrive together share a wake. It quotes the newest
+  five, each cut to 500 characters on one line; the rest is on the card.
+- **A comment is not a message from you.** The wake says that the text comes from the board. It runs unattended
+  like every other wake (above), so a comment saying "approved" approves nothing.
+- **A session does not wake itself.** Comments an agent writes from the subscribed chat or thread, with
+  `kanban_comment` or with `hermes kanban comment` from its terminal, are not delivered back to it. That includes
+  programs it starts, which inherit its `HERMES_SESSION_*` variables, and in a group without threads the
+  agent's sessions with other members. A remote terminal backend does not pass those variables on, so there
+  the limit below applies instead. A `/kanban comment` you type yourself does wake the chat.
+- **Two sessions cannot keep each other busy.** Comments alone can wake one chat or thread four times; after
+  that, one more wake becomes available every 30 minutes. Each board counts for itself, over all of its cards.
+  Meanwhile comments wait, and those on one card arrive in one wake. Other events that wake the agent, such as
+  `completed`, are not held back; a status message on the same card waits with the comments.
 
 ### Multi-agent setups: delivery is agent-owned [#multi-profile-setups-delivery-is-profile-owned]
 

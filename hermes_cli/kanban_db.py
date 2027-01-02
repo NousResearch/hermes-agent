@@ -957,10 +957,8 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     created_at   INTEGER NOT NULL
 );
 
--- Subscription from a gateway source (platform + chat + thread) to a
--- task. The gateway's kanban-notifier watcher tails task_events and
--- pushes ``completed`` / ``blocked`` / ``spawn_auto_blocked`` events to
--- the original requester so human-in-the-loop workflows close the loop.
+-- Subscription from a gateway source (platform + chat + thread) to a task. The gateway's
+-- kanban-notifier watcher tails task_events and pushes the kinds a row asks for to that source.
 CREATE TABLE IF NOT EXISTS kanban_notify_subs (
     task_id       TEXT NOT NULL,
     platform      TEXT NOT NULL,
@@ -972,11 +970,15 @@ CREATE TABLE IF NOT EXISTS kanban_notify_subs (
     notifier_profile TEXT,
     delivery_mode TEXT NOT NULL DEFAULT 'notify',
     delivery_metadata TEXT,
+    comments_after INTEGER, -- NULL: no comments; else deliver ``commented`` events above this id
     created_at    INTEGER NOT NULL,
     last_event_id INTEGER NOT NULL DEFAULT 0,
     last_ping_event_id INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (task_id, platform, chat_id, thread_id)
 );
+
+-- When a chat's comment wakes are all available again (``kanban_db_notify.record_comment_wake``).
+CREATE TABLE IF NOT EXISTS kanban_comment_wakes (chat TEXT PRIMARY KEY, full_at INTEGER NOT NULL);
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status          ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_links_child           ON task_links(child_id);
@@ -1325,16 +1327,12 @@ def _inherit_notify_subs(
     conn: sqlite3.Connection, child_id: str, parents: Iterable[str], *,
     created_at: Optional[int] = None,
 ) -> None:
-    """Copy parents' notify subscriptions to a child, cursor caught up to the
-    child's current event so a late ``link_tasks`` never replays history.
+    """Copy parents' notify subscriptions to a child, cursor caught up to the child's current event so a late
+    ``link_tasks`` never replays history.
 
-    Single owner of inheritance (create_task, link_tasks, decompose). It must
-    copy EVERY routing/delivery column: dropping ``chat_type`` made DM-originated
-    completions wake a fresh group session instead of the originating DM.
-
-    Omitting columns here silently degrades routing: a DM-originated child completion falls back to
-    chat_type='group' and wakes a fresh group-scoped session instead of the originating DM (issue #73030).
-    """
+    Single owner of inheritance (create_task, link_tasks, decompose). It must copy EVERY routing/delivery column:
+    dropping ``chat_type`` made DM-originated completions wake a fresh group session, not the DM (#73030).
+    ``comments_after`` is not one: asking for one card's comments is not asking for its children's."""
     parent_ids = tuple(dict.fromkeys(p for p in parents if p))
     if not parent_ids:
         return
@@ -1629,7 +1627,8 @@ def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) 
             "INSERT INTO task_comments (task_id, author, body, created_at) "
             "VALUES (?, ?, ?, ?)", (task_id, author.strip(), body.strip(), now),
         )
-        _append_event(conn, task_id, "commented", {"author": author, "len": len(body)})
+        _append_event(conn, task_id, "commented",
+                      {"author": author, "len": len(body), "comment_id": cur.lastrowid, **comment_writer()})
         return int(cur.lastrowid or 0)
 
 
@@ -4056,6 +4055,7 @@ from hermes_cli.kanban_db_workspace import (
     _scratch_workspace,
     add_workspace_waits, refuse_busy_workspace_claim,
 )
+from hermes_cli.kanban_db_notify import comment_writer
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_worker_log import read_worker_log
 from hermes_cli.kanban_db_dispatch import (

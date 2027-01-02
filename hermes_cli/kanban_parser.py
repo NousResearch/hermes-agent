@@ -410,6 +410,9 @@ _SPECS = [
                   "it reads the full board context and replies in its own voice), or "
                   "'wake' (wake the agent only, no passive message). Omit to leave an "
                   "existing subscription's mode unchanged (new subs default to 'notify')."),
+        _arg("--comments", action=argparse.BooleanOptionalAction, default=None,
+             help="Also deliver new comments on the task, by the same delivery mode (default: off). The "
+                  "session's own comments are left out. Omit to leave an existing subscription unchanged."),
     ], help="Subscribe a gateway source to a task's terminal events (used by /kanban subscribe in the gateway adapter)"),
     _cmd("notify-list", [_arg("task_id", nargs="?"), _json_flag()],
          help="List notification subscriptions (optionally for a single task)"),

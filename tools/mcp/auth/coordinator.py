@@ -37,8 +37,9 @@ from tools.mcp.auth.storage import (
     HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens, served_by_advertised_server,
 )
 from tools.mcp.auth.unusual_servers import (
-    entra_issuer_template_matches, follow_up_request, may_use_mcp_host_metadata, mcp_host_metadata_names_server,
-    mcp_host_metadata_url, metadata_absent, metadata_issued_by_origin, settle_follow_up,
+    configured_secret_method, entra_issuer_template_matches, follow_up_request, may_use_mcp_host_metadata, mcp_host_metadata_names_server,
+    mcp_host_metadata_url, may_move_callback, metadata_absent, metadata_issued_by_origin, refused_callback_advice,
+    secret_method_advice, settle_follow_up,
 )
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
 from tools.mcp.missing_scope import insufficient_scope
@@ -442,6 +443,7 @@ def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict |
 
 
 def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_hint: bool) -> dict[str, Any]:
+    movable = may_move_callback(cfg)  # before the port is configured: that fills in ``redirect_uri``
     port = _auth_flows._configure_callback_port(cfg, storage)
     client_metadata = _auth_flows._build_client_metadata(cfg)
     _auth_flows._maybe_preregister_client(storage, cfg, client_metadata)
@@ -458,6 +460,8 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
         "configured_client_secret": cfg.get("client_secret") or None,
+        "auth_method_set": bool(cfg.get("token_endpoint_auth_method")),
+        "callback_movable": movable,
         **_auth_flows.cimd_provider_kwargs(cfg),
     }
 
@@ -529,6 +533,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
     # The server's configured ``headers`` as of its latest connect (class default: tests build via __new__).
     _hermes_forward_headers: dict = {}
+    _hermes_auth_method_set = True  # config names the token endpoint auth method (``configured_secret_method``)
+    _hermes_may_move_callback = False
 
     def __init__(
         self,
@@ -541,12 +547,16 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         configured_client_id: str | None = None,
         configured_client_secret: str | None = None,
         scope_filled_in: bool = False,
+        auth_method_set: bool = True,
+        callback_movable: bool = False,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
         # mcp 2.x uses a task-owned anyio.Lock held across the yielded request; HTTPX may close from another task.
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
+        self._hermes_auth_method_set = auth_method_set
+        self._hermes_may_move_callback = callback_movable
         self._hermes_token_user_agent = token_user_agent
         # The refresh token the token endpoint answered 429/5xx for, and the monotonic time before which
         # it is not presented again.
@@ -1087,9 +1097,13 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
     def _coerce_client_secret_post(self) -> None:
         """Same rule as ``HermesTokenStorage._coerce_secret_auth_method``, applied to the
-        in-memory client info BEFORE the SDK builds a token-endpoint request from it."""
+        in-memory client info BEFORE the SDK builds a token-endpoint request from it; a configured
+        client follows the server's metadata (``configured_secret_method``)."""
         info = self.context.client_info
         if not info:
+            return
+        if method := configured_secret_method(self):
+            self.context.client_info = info.model_copy(update={"token_endpoint_auth_method": method})
             return
         from mcp.shared.auth import OAuthClientInformationFull
         from tools.mcp.auth.storage import HermesTokenStorage
@@ -1099,7 +1113,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
     async def _exchange_token_authorization_code(self, *args: Any, **kwargs: Any):
         self._coerce_client_secret_post()
-        return self._prepare_token_request(await super()._exchange_token_authorization_code(*args, **kwargs))
+        request = self._prepare_token_request(await super()._exchange_token_authorization_code(*args, **kwargs))
+        request.extensions[_auth_flows.CODE_EXCHANGE] = True
+        return request
 
     _hermes_fence: int | None = None
 
@@ -1221,7 +1237,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
             excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
-            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
+            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": ")
+                                  + secret_method_advice(self, response))
         from httpx import HTTPError
         from mcp.client.auth.utils import handle_token_response_scopes
         try:
@@ -1609,7 +1626,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         break
                     except OAuthRegistrationError as exc:
                         # In place: connect-error formatting prints the whole exception chain.
-                        exc.args = (_plain_registration_error(str(exc)),)
+                        exc.args = (_plain_registration_error(str(exc)) + refused_callback_advice(str(exc)),)
                         if discovery_failures and self.context.oauth_metadata is None:
                             raise _with_discovery_context(exc, discovery_failures) from exc
                         raise
@@ -1631,8 +1648,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         sent = yield out
                         if (again := await entra_refresh_retry(self.context.current_tokens, out, sent)) is not None:
                             sent = yield again
-                        if (extra := await follow_up_request(self, out, sent, absent)) is not None:
-                            sent = await settle_follow_up(self, (yield stamp_default_user_agent(extra)), sent)
+                        while (extra := await follow_up_request(self, out, sent, absent)) is not None:
+                            out, sent = extra, await settle_follow_up(self, (yield stamp_default_user_agent(extra)), sent)
                     except GeneratorExit:
                         await inner.aclose()
                         raise

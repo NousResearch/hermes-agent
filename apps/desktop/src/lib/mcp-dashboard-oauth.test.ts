@@ -109,6 +109,33 @@ describe('Desktop MCP client callback lifecycle', () => {
     }
   )
 
+  // A provider that takes only `localhost` moves the sign-in to that name of the same listener.
+  it.each([
+    ['http://localhost:49152/callback', true],
+    ['http://localhost:49153/callback', false],
+    ['http://localhost:49152/other', false],
+    ['https://localhost:49152/callback', false],
+    ['http://localhost.evil.test:49152/callback', false]
+  ])('relays the redirect %s on a remote gateway: %s', async (moved, accepted) => {
+    const { bridge, openExternal, rpc } = harness()
+    const answer = rpc.getMockImplementation()!
+    setApiRequestConnection('remote-gateway')
+    rpc.mockImplementation(async (...call) =>
+      call[2].endsWith('.start')
+        ? { ...started, auth_url: `https://idp.example/authorize?redirect_uri=${encodeURIComponent(moved)}` }
+        : answer(...call)
+    )
+
+    const outcome = await completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} }).then(
+      flow => flow.status,
+      () => 'refused'
+    )
+
+    expect(outcome).toBe(accepted ? 'approved' : 'refused')
+    expect(openExternal).toHaveBeenCalledTimes(accepted ? 1 : 0)
+    expect(bridge.wait).toHaveBeenCalledTimes(accepted ? 1 : 0)
+  })
+
   it.each(['cancel', 'legacy'])('cleans up the owner before opening an unsafe authorization on %s', async outcome => {
     const { rpc, bridge, openExternal, api } = harness()
     setApiRequestConnection('remote-gateway')

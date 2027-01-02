@@ -226,6 +226,32 @@ class OAuthNonInteractiveError(RuntimeError):
     """Raised when OAuth requires browser interaction in a non-interactive env."""
 
 
+# Marks the request that trades the one-time code for a token (httpx request extension).
+CODE_EXCHANGE = "hermes_code_exchange"
+
+
+def lost_code_exchange(root: BaseException) -> OAuthNonInteractiveError | None:
+    """The final error for a connection that ended in *root* while it traded the code for a token, else None.
+    A plain network error is retried, and here that opened a second sign-in page: the code is used up, and the
+    first page's callback port was still taken (#73997)."""
+    from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    httpx = sdk_httpx()
+    if httpx is None or not isinstance(root, httpx.TransportError):
+        return None
+    try:
+        request = root.request
+    except RuntimeError:  # raised outside a request
+        return None
+    if not request.extensions.get(CODE_EXCHANGE):
+        return None
+    timeout = (request.extensions.get("timeout") or {}).get("read")
+    reason = (f"did not answer within {timeout:.0f} seconds" if isinstance(root, httpx.ReadTimeout) and timeout
+              else f"dropped the last step ({exception_message(root)})")
+    return OAuthNonInteractiveError(
+        f"You approved the sign-in, but the sign-in server {request.url.scheme}://{request.url.netloc.decode()} {reason}, "
+        "so it did not finish. Sign in again; if it keeps happening, that server is slow or down.")
+
+
 # Interactivity gates for OAuth stdin prompts. ContextVars, NOT threading.local: background
 # discovery sets them on its own thread while connect+OAuth runs on the `mcp-event-loop` thread
 # via run_coroutine_threadsafe, which copies the calling context into the coroutine. `forced`
@@ -600,8 +626,9 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
     callback waiter, receives this flow's ``state`` from the authorization URL (#134964).
     """
     async def _redirect_handler(authorization_url: str) -> None:
+        query = urlparse(authorization_url).query
         if state_sink is not None:
-            state_sink["expected"] = _parse_redirect_query(urlparse(authorization_url).query)["state"]
+            state_sink["expected"] = _parse_redirect_query(query)["state"]
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None:
             _listen_before_redirect(port)
@@ -611,7 +638,9 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
             "MCP OAuth requires browser authorization but no interactive session is available (non-interactive/background context)."
         )
         _listen_before_redirect(port)
-        _announce_authorization_url(authorization_url, port, redirect_uri, redirect_host)
+        # Registration may have moved the callback to localhost since this handler was made.
+        host = urlparse(parse_qs(query).get("redirect_uri", [""])[0]).hostname or redirect_host
+        _announce_authorization_url(authorization_url, port, redirect_uri, host)
 
     return _redirect_handler
 
@@ -846,6 +875,12 @@ def login_connect_timeout(config: dict) -> float:
                _seconds(oauth_cfg.get("timeout"), 300.0) + 15.0)
 
 
+def _registered_on_localhost(storage: HermesTokenStorage | None) -> bool:
+    """Whether the saved client was registered with a ``localhost`` callback: a later sign-in must name the same."""
+    uris = (_cached_client_info(storage) or {}).get("redirect_uris")
+    return isinstance(uris, list) and bool(uris) and str(uris[0]).startswith("http://localhost:")
+
+
 def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = None) -> int:
     """Resolve the callback port into ``cfg['_resolved_port']`` (0 = non-loopback URI). Precedence:
     dashboard flow / cached https redirect URI → CIMD pinned port (sets ``cfg['_cimd_url']``) →
@@ -870,6 +905,8 @@ def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = Non
         cfg["_cimd_url"], port = cimd
     else:
         port = int(cfg.get("redirect_port", 0)) or cached_port or _reserve_callback_port()
+        if not cfg.get("redirect_host") and not cfg.get("client_id") and _registered_on_localhost(storage):
+            cfg["redirect_host"] = "localhost"
         if port in _CIMD_PORTS and port not in _assigned_cimd_ports:
             _assigned_cimd_ports.append(port)
     cfg["_resolved_port"] = port
@@ -1304,7 +1341,7 @@ async def _device_metadata(client, server_url, auth_server_url):
     raise SignInServerPublishesNothing("No OAuth authorization server metadata found", asked)
 
 
-def _payload(response, label):
+def _payload(response, label, advice=""):
     try:
         data = response.json()
     except ValueError:
@@ -1312,7 +1349,7 @@ def _payload(response, label):
     if not isinstance(data, dict):
         raise RuntimeError(f"{label}: expected a JSON object")
     if not 200 <= response.status_code < 300:
-        raise RuntimeError(f"{label} failed (HTTP {response.status_code})")
+        raise RuntimeError(f"{label} failed (HTTP {response.status_code}){advice}")
     return data
 
 
@@ -1320,7 +1357,7 @@ async def _register(client, provider, cfg):
     from mcp.client.auth.oauth2 import OAuthRegistrationError, check_registration_usable  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
-    from tools.mcp.auth.unusual_servers import refresh_grant_refused  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.unusual_servers import move_callback_to_localhost, refresh_grant_refused, refused_callback_advice  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
     metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
@@ -1345,9 +1382,16 @@ async def _register(client, provider, cfg):
         # RFC 7591 has no invalid_scope: a server that follows it refuses the scope as invalid metadata.
         if _drop_added_scope(context, cfg, metadata, response, "invalid_scope", "invalid_client_metadata"):
             response = await client.post(str(endpoint), json=metadata)
-        if await refresh_grant_refused(context.oauth_metadata, response):
-            response = await client.post(str(endpoint), json={**metadata, "grant_types": [DEVICE_GRANT]})
-        data = _payload(response, "Client registration")
+        while True:  # each retry happens once, whichever the server refuses first
+            if "refresh_token" in metadata["grant_types"] and await refresh_grant_refused(context.oauth_metadata, response):
+                metadata["grant_types"] = [DEVICE_GRANT]
+            elif await move_callback_to_localhost(provider, response):
+                metadata["redirect_uris"] = [str(url) for url in context.client_metadata.redirect_uris]
+            else:
+                break
+            response = await client.post(str(endpoint), json=metadata)
+        data = _payload(response, "Client registration",
+                        refused_callback_advice(f"Registration failed: {response.status_code} {response.text}"))
     data["issuer"] = str(context.auth_server_url or context.oauth_metadata.issuer)
     context.client_info = OAuthClientInformationFull.model_validate(data)
     provider._coerce_client_secret_post()
@@ -1410,6 +1454,7 @@ async def _authorize(client, provider, cfg):
     from mcp.shared.auth import OAuthToken  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import google_offline_access_params  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.unusual_servers import secret_method_advice  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     resource = context.get_resource_url()
@@ -1422,7 +1467,7 @@ async def _authorize(client, provider, cfg):
     response = await client.post(endpoint, data=data, headers=headers)
     if _drop_added_scope(context, cfg, data, response, "invalid_scope"):
         response = await client.post(endpoint, data=data, headers=headers)
-    authorization = _payload(response, "Device authorization")
+    authorization = _payload(response, "Device authorization", secret_method_advice(provider, response))
     for key in ("device_code", "user_code", "verification_uri"):
         if not isinstance(authorization.get(key), str) or not authorization[key]:
             raise RuntimeError(f"Device authorization is missing {key}")
@@ -1476,7 +1521,7 @@ async def _authorize(client, provider, cfg):
             interval += 5
             continue
         safe_error = error if error in {"access_denied", "expired_token"} else f"HTTP {response.status_code}"
-        raise RuntimeError(f"Device authorization failed: {safe_error}")
+        raise RuntimeError(f"Device authorization failed: {safe_error}{secret_method_advice(provider, response)}")
 
 
 async def login_device(name, server_url, oauth_config, headers=None):
@@ -1484,6 +1529,7 @@ async def login_device(name, server_url, oauth_config, headers=None):
     its own origin (an auth proxy in front of the MCP host turns away requests without them)."""
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.request_headers import forwarding_configured_headers  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.unusual_servers import may_move_callback  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1493,6 +1539,8 @@ async def login_device(name, server_url, oauth_config, headers=None):
         storage=storage,
         client_metadata=_build_client_metadata(cfg),
         token_user_agent=cfg.get("user_agent"),
+        auth_method_set=bool(cfg.get("token_endpoint_auth_method")),
+        callback_movable=may_move_callback(cfg),
     )
     httpx = sdk_httpx()
     try:

@@ -91,6 +91,12 @@ export function isLoopbackCallbackUri(redirectUri: string | null): boolean {
   }
 }
 
+/** Whether the browser comes back to this app's listener: at its own address, or at the same port and path
+ *  under the name localhost, which the gateway registers with a provider that refuses 127.0.0.1. */
+function returnsToListener(redirectUri: string | null, listenerUri: string): boolean {
+  return redirectUri === listenerUri || redirectUri === listenerUri.replace('//127.0.0.1:', '//localhost:')
+}
+
 /** openExternal also takes file: and mailto: links; a sign-in page is always a web address. */
 function parseAuthorizationUrl(authUrl: string): URL {
   const parsed = new URL(authUrl)
@@ -192,7 +198,7 @@ export async function completeMcpDesktopOAuth({
     // authorization URL whose DCR/PKCE flow points at a different machine.
     const redirectUri = parseAuthorizationUrl(authUrl).searchParams.get('redirect_uri')
 
-    const relayToDesktop = Boolean(listener && redirectUri === listener.redirectUri)
+    const relayToDesktop = Boolean(listener && returnsToListener(redirectUri, listener.redirectUri))
 
     // Pre-registered clients use the backend's configured loopback listener.
     // That is safe only for a local backend: a remote backend cannot receive a

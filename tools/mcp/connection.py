@@ -30,7 +30,7 @@ from tools.mcp import runtime as _lifecycle
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
-from tools.mcp.auth.flows import contextvar_set
+from tools.mcp.auth.flows import contextvar_set, lost_code_exchange
 from tools.mcp.docker_containers import ConnectionContainer
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.listing_guard import guard_session_streams
@@ -922,6 +922,9 @@ class MCPServerTask:
         if not any(isinstance(node, _errors.McpRateLimitedError) for node in _errors._iter_exception_nodes(exc)):
             self._rate_limit = None  # this attempt failed for another reason: no Retry-After to honour
         root = _unwrap_exception_group(exc)
+        # Only a first connection: one that worked before keeps its tools and reconnects without a sign-in page.
+        if not self._ever_connected and (lost := lost_code_exchange(root)) is not None:
+            exc = root = lost
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
             logger.warning(

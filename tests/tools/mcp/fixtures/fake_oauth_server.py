@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 
 @dataclass
@@ -33,6 +34,10 @@ class OAuthServerConfig:
     refresh_grant: bool = True  # list the refresh_token grant in the server metadata
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
     serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
+    secret_methods: list[str] | None = None  # listed in the metadata; the first is the only one accepted
+    own_client: tuple[str, str] = ("own", "s3")  # the id and secret it then requires
+    refuses_loopback_ip: bool = False  # registers localhost callbacks only
+    drops_code_exchange: bool = False  # closes the connection instead of answering it
     requests: list[dict[str, Any]] = field(default_factory=list)
     _device_poll_count: int = 0
     _refresh_count: int = 0
@@ -78,6 +83,13 @@ class RunningFakeOAuthServer:
                     "body": body or {},
                 })
 
+            def _credentials(self, form: dict[str, Any]) -> tuple[str, ...]:
+                """How the request authenticates the client, and the id and secret it presents."""
+                scheme, _, value = self.headers.get("Authorization", "").partition(" ")
+                if scheme == "Basic":
+                    return ("client_secret_basic", *map(unquote, base64.b64decode(value).decode().split(":", 1)))
+                return ("client_secret_post", form.get("client_id", ""), form.get("client_secret", ""))
+
             def do_GET(self) -> None:
                 parts = urlsplit(self.path)
                 path = parts.path
@@ -110,6 +122,8 @@ class RunningFakeOAuthServer:
                     }
                     if not parent.config.refresh_grant:
                         doc["grant_types_supported"].remove("refresh_token")
+                    if parent.config.secret_methods:
+                        doc["token_endpoint_auth_methods_supported"] = parent.config.secret_methods
                     if parent.config.scopes_supported is not None:
                         doc["scopes_supported"] = parent.config.scopes_supported
                     if parent.config.advertise_device_endpoint:
@@ -162,6 +176,9 @@ class RunningFakeOAuthServer:
                     if parent.config.dcr_status != 201:
                         self._send(parent.config.dcr_status, {"error": "registration_disabled"})
                         return
+                    if parent.config.refuses_loopback_ip and "//127.0.0.1" in parsed["redirect_uris"][0]:
+                        self._send(400, {"error": "invalid_redirect_uri"})
+                        return
                     if parent.config.refuses_refresh_grant and "refresh_token" in parsed.get("grant_types", []):
                         self._send(400, {"error": "invalid_client_metadata"})
                         return
@@ -188,6 +205,13 @@ class RunningFakeOAuthServer:
 
                 if path == "/token":
                     grant = parsed.get("grant_type", "")
+                    if parent.config.secret_methods and self._credentials(parsed) != (
+                            parent.config.secret_methods[0], *parent.config.own_client):
+                        self._send(401, {"error": "invalid_client"})
+                        return
+                    if parent.config.drops_code_exchange and grant == "authorization_code":
+                        self.close_connection = True
+                        return
                     if grant == "authorization_code":
                         granted = parent.config.granted_scope
                         self._send(200, {

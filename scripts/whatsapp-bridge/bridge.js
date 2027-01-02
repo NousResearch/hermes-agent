@@ -32,7 +32,8 @@ import { tmpdir } from 'os';
 import qrcode from 'qrcode-terminal';
 import { createInterface } from 'node:readline/promises';
 import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
-import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
+import { matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
+import { createChatQueues, createLidSenderCheck } from './lid_sender.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
@@ -291,6 +292,10 @@ function buildLidMap() {
   return map;
 }
 let lidToPhone = buildLidMap();
+const checkSender = createLidSenderCheck({
+  allowedUsers: ALLOWED_USERS, sessionDir: SESSION_DIR, getLidMapping: () => sock.signalRepository.lidMapping,
+});
+const inChatOrder = createChatQueues();
 
 const logger = pino({ level: 'warn' });
 
@@ -677,20 +682,15 @@ async function startSocket() {
       normalizeWhatsAppId(sock.user?.lid),
     ].filter(Boolean)));
 
-    for (const msg of messages) {
-      decryptHealth.observe(msg);
-      if (!msg.message) continue;
-
+    const handleMessage = async (msg) => {
       const chatId = msg.key.remoteJid;
       const senderId = msg.key.participant || chatId;
       // Baileys v7 carries the other form of the sender here (group: key.participantAlt,
       // DM: key.remoteJidAlt). A LID sender's phone twin makes a phone allowlist match with no
       // lid-mapping file yet (#63415, #72529) and is the identity Python sees, so first
       // contacts key the same session they will once the mapping exists.
-      const senderAltId = normalizeWhatsAppId(msg.key.participantAlt || msg.key.remoteJidAlt || '');
-      const resolvedSenderId = senderAltId.endsWith('@s.whatsapp.net') ? senderAltId : senderId;
+      let senderAltId = normalizeWhatsAppId(msg.key.participantAlt || msg.key.remoteJidAlt || '');
       const isGroup = chatId.endsWith('@g.us');
-      const senderNumber = resolvedSenderId.replace(/@.*/, '');
       emitDebugEvent({
         stage: 'upsert',
         type,
@@ -709,7 +709,7 @@ async function startSocket() {
             reason: isGroup ? 'from_me_group' : 'from_me_status',
             chatId: redactWhatsAppId(chatId),
           });
-          continue;
+          return;
         }
 
         if (WHATSAPP_MODE === 'bot') {
@@ -732,8 +732,8 @@ async function startSocket() {
             messageId: msg.key.id,
             chatId,
           });
-          if (decision.action === 'drop_echo') continue;
-          if (decision.action === 'drop_disabled') continue;
+          if (decision.action === 'drop_echo') return;
+          if (decision.action === 'drop_disabled') return;
           if (decision.action === 'drop_allowlist') {
             try {
               writeJsonLine({
@@ -743,7 +743,7 @@ async function startSocket() {
                 senderId,
               });
             } catch {}
-            continue;
+            return;
           }
           fromOwner = true;
         } else {
@@ -769,7 +769,7 @@ async function startSocket() {
               chatId: redactWhatsAppId(chatId),
               senderId: redactWhatsAppId(senderId),
             });
-            continue;
+            return;
           }
         }
       }
@@ -791,17 +791,21 @@ async function startSocket() {
               senderId: redactWhatsAppId(senderId),
             });
           } catch {}
-          continue;
+          return;
         }
-        const intakeAllowed = isGroup
+        let intakeAllowed = isGroup
           ? matchesInboundWhatsAppGroup({
               chatId,
               groupPolicy: WHATSAPP_GROUP_POLICY,
               groupAllowedUsers: GROUP_ALLOWED_USERS,
               sessionDir: SESSION_DIR,
             })
-          : WHATSAPP_DM_POLICY === 'pairing'
-            || matchesAllowedSender(senderId, senderAltId, ALLOWED_USERS, SESSION_DIR);
+          : true;
+        if (intakeAllowed) {
+          const sender = await checkSender(senderId, senderAltId);
+          senderAltId ||= sender.phoneJid;
+          intakeAllowed = isGroup || WHATSAPP_DM_POLICY === 'pairing' || sender.allowed;
+        }
         if (!intakeAllowed) {
           try {
             writeJsonLine({
@@ -812,9 +816,12 @@ async function startSocket() {
               senderAltId,
             });
           } catch {}
-          continue;
+          return;
         }
       }
+
+      const resolvedSenderId = senderAltId.endsWith('@s.whatsapp.net') ? senderAltId : senderId;
+      const senderNumber = resolvedSenderId.replace(/@.*/, '');
 
       const messageContent = getMessageContent(msg);
       if (messageContent.pollUpdateMessage) {
@@ -873,7 +880,7 @@ async function startSocket() {
           selectedOptions,
           aggregation,
         });
-        continue;
+        return;
       }
 
       // One photo, one turn: skip the HD copy when the normal copy was delivered.
@@ -913,7 +920,7 @@ async function startSocket() {
             messageId: msg.key.id,
           });
         }
-        continue;
+        return;
       }
 
       // Skip empty messages (but not a bare quote-reply whose own text/media
@@ -925,7 +932,7 @@ async function startSocket() {
           chatId: redactWhatsAppId(chatId),
           messageKeys: Object.keys(msg.message || {}),
         });
-        continue;
+        return;
       }
 
       messageStore.remember(msg);
@@ -952,6 +959,14 @@ async function startSocket() {
       if (messageQueue.length > MAX_QUEUE_SIZE) {
         messageQueue.shift();
       }
+    };
+
+    for (const msg of messages) {
+      decryptHealth.observe(msg);
+      if (!msg.message) continue;
+      const { remoteJid, participant, participantAlt, remoteJidAlt, fromMe } = msg.key;
+      const mustAsk = !fromMe && checkSender.mustAsk(participant || remoteJid, participantAlt || remoteJidAlt);
+      await inChatOrder(remoteJid, mustAsk, () => handleMessage(msg));
     }
   });
 }

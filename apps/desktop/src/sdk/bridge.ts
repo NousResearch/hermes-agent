@@ -22,7 +22,7 @@ import type { ProfileScope } from '@/api/client'
 import { getProfiles } from '@/api/profiles'
 import { getSkills, setSkillEnabled } from '@/api/skills'
 import { getToolsets, setToolsetEnabled } from '@/api/toolsets'
-import { $pluginDecisions } from '@/contrib/plugins-store'
+import { $effectivePluginDecisions } from '@/contrib/plugins-store'
 
 /** Skills for a profile scope — omit `profile` for the app-wide active one. */
 export const skills = {
@@ -56,18 +56,18 @@ export const profiles = {
 const frozen = (v: Record<string, boolean>): Record<string, boolean> => Object.freeze({ ...v })
 
 export const pluginDecisions: ReadableAtom<Record<string, boolean>> = {
-  get: () => frozen($pluginDecisions.get()),
+  get: () => frozen($effectivePluginDecisions.get()),
   get init() {
-    return $pluginDecisions.init
+    return $effectivePluginDecisions.init
   },
   get lc() {
-    return $pluginDecisions.lc
+    return $effectivePluginDecisions.lc
   },
-  listen: listener => $pluginDecisions.listen((value, oldValue) => listener(frozen(value), oldValue)),
-  notify: oldValue => $pluginDecisions.notify(oldValue),
-  off: () => $pluginDecisions.off(),
-  subscribe: listener => $pluginDecisions.subscribe((value, oldValue) => listener(frozen(value), oldValue)),
+  listen: listener => $effectivePluginDecisions.listen((value, oldValue) => listener(frozen(value), oldValue)),
+  notify: oldValue => $effectivePluginDecisions.notify(oldValue),
+  off: () => $effectivePluginDecisions.off(),
+  subscribe: listener => $effectivePluginDecisions.subscribe((value, oldValue) => listener(frozen(value), oldValue)),
   get value() {
-    return frozen($pluginDecisions.value)
+    return frozen($effectivePluginDecisions.get())
   }
 }

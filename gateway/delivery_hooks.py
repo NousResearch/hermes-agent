@@ -58,6 +58,19 @@ def _field(result: Any, name: str) -> Any:
     return getattr(result, name, None)
 
 
+def effective_delivered_thread(result: Any, requested_thread_id: Any) -> Any:
+    """Use exposed destination evidence; preserve an explicit no-topic fallback.
+
+    Without such evidence the caller's requested topic is retained, not independently verified.
+    """
+    raw = _field(result, "raw_response")
+    if (isinstance(raw, dict) and raw.get("thread_fallback")) or _field(result, "thread_fallback") is True:
+        return None
+    if isinstance(result, dict) and "thread_id" in result:
+        return result["thread_id"]
+    return requested_thread_id
+
+
 def delivered_message_ids(result: Any) -> list[str]:
     """Every message id a send produced, in send order, from any adapter's result shape.
 

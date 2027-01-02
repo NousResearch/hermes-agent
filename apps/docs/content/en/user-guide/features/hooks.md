@@ -1616,12 +1616,17 @@ def register(ctx):
 | `profile` | `str \| None` | Active profile name in the delivering scope. |
 
 All ids are bounded strings; unknown values are `None` or `[]`, never guessed.
+The shared destination helper consumes exposed result/consumer fallback evidence. Ordinary
+`StreamConsumer` currently retains IDs but not the send result's `thread_fallback`; Telegram's
+overflow-edit outcome also does not report every continuation reroute. Where neither exposes
+that evidence, the hook retains the source topic; it cannot independently verify the effective
+topic for that stream/reconcile delivery.
 
 **Coverage (v1, additive):**
 
 | Delivery | Fires | Notes |
 |----------|-------|-------|
-| Final reply, non-streamed (`send_final_ledgered`) | Yes | All adapters, after the delivery-ledger finalize. Ephemeral system replies (`/stop`, `/new` notices) and replies to slash commands that ran no agent turn (a refused `/resume`, `/status`, usage errors) are skipped; a command that runs an agent turn reports that turn's final. |
+| Final reply, non-streamed (`send_final_ledgered`) | Yes | All adapters, after the delivery-ledger finalize. Reports the effective topic exposed by the send result, including `thread_id=None` after thread fallback (the same helper is used by cron). Ephemeral system replies (`/stop`, `/new` notices) and replies to slash commands that ran no agent turn (a refused `/resume`, `/status`, usage errors) are skipped; a command that runs an agent turn reports that turn's final. |
 | Final reply, streamed | Yes | Once the runner confirms the stream delivered the final reply, or after an explicitly confirmed reconcile edit. Reconcile carries the edited preview and ordered continuation IDs; `last_message_id` is the final chunk. Ordinary streams expose only the consumer's final ID. Uncertain overflow edits, receiptless edits and ambiguous in-flight resends do not notify, even when `already_sent` suppresses a duplicate send. A normal-send fallback fires instead only if that send is confirmed. |
 | Cron output, live adapter lane | Yes | Not when the confirmation timed out in flight (delivery is then assumed, not confirmed). Reports the effective destination: `thread_id=None` after confirmed thread fallback, not the requested topic. |
 | Cron output, standalone lane | Yes | `message_ids` holds the last id the standalone sender reports. Telegram's text sender carries the effective topic, including `None` after thread fallback. |

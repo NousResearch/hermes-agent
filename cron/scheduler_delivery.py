@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
+from gateway.delivery_hooks import effective_delivered_thread as _effective_delivered_thread
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
@@ -1610,16 +1611,6 @@ def _deliver_via_live_adapter(
             target_errors.append(err_msg)
         _warn_live_lane_failure(job, err_msg, t.is_relay)
     return delivered
-
-
-def _effective_delivered_thread(result: Any, requested_thread_id: Any) -> Any:
-    """Use explicit destination evidence, preserving an explicit no-topic fallback."""
-    raw = _result_field(result, "raw_response")
-    if isinstance(raw, dict) and raw.get("thread_fallback"):
-        return None
-    if isinstance(result, dict) and "thread_id" in result:
-        return result["thread_id"]
-    return requested_thread_id
 
 
 def _fire_cron_delivered(t: _TargetDelivery, text: str, thread_id: Any, message_ids: list) -> None:

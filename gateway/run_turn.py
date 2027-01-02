@@ -1728,17 +1728,21 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if outcome is not None and not getattr(_sc, "_delivery_ambiguous", False):
             self._notify_streamed_final_delivered(
                 _sc, source, session_key, content, session_id=session_id,
-                message_ids=[preview_id, *delivered_message_ids(outcome)])
+                message_ids=[preview_id, *delivered_message_ids(outcome)], delivery_result=outcome)
 
-    def _notify_streamed_final_delivered(self, _sc, source, session_key, text, *, session_id=None, message_ids=None) -> None:
+    def _notify_streamed_final_delivered(
+        self, _sc, source, session_key, text, *, session_id=None, message_ids=None, delivery_result=None,
+    ) -> None:
         """Notify in turn scope after confirmation. Reconcile carries its ordered outcome IDs;
         ordinary streams only expose the consumer's final ID. Never raises."""
         try:
-            from gateway.delivery_hooks import notify_message_delivered
+            from gateway.delivery_hooks import effective_delivered_thread, notify_message_delivered
 
+            thread_id = effective_delivered_thread(_sc, getattr(source, "thread_id", None))
+            thread_id = effective_delivered_thread(delivery_result, thread_id)
             notify_message_delivered(
                 kind="final", platform=getattr(source, "platform", None), chat_id=getattr(source, "chat_id", None),
-                thread_id=getattr(source, "thread_id", None),
+                thread_id=thread_id,
                 message_ids=message_ids if message_ids is not None else [getattr(_sc, "message_id", None)],
                 text=text, session_key=session_key, session_id=session_id, streamed=True)
         except Exception:

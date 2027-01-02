@@ -277,6 +277,19 @@ class TestNonStreamedFinal:
 
 
 class TestVerifiedOutboundContext:
+    @pytest.mark.parametrize("fallback", [False, True])
+    def test_final_lane_effective_thread_payload_and_record(self, fired, monkeypatch, fallback):
+        from collections import OrderedDict
+
+        monkeypatch.setattr(dh, "_DELIVERIES", OrderedDict())
+        adapter = _Adapter(SendResult(success=True, message_id="11", raw_response={
+            "message_ids": ["11"], "requested_thread_id": "77", "thread_fallback": fallback}))
+        _send(adapter, _event(adapter), "k", "reply", {}, reply_to=None)
+        (_, payload), = fired
+        expected = None if fallback else "77"
+        assert payload["thread_id"] == expected
+        assert dh.verified_message_thread("telegram", "8", "11") == ("" if fallback else "77")
+
     def test_confirmed_send_records_without_subscribers_and_is_home_scoped(self, monkeypatch, tmp_path):
         from collections import OrderedDict
 
@@ -368,6 +381,22 @@ def _consumer(**over):
 
 
 class TestStreamedFinal:
+    def test_confirmed_stream_exposed_fallback_is_not_attributed_to_requested_topic(self, fired):
+        consumer = _consumer(raw_response={"thread_fallback": True})
+        _mark(consumer, confirmed=True)
+        (_, payload), = fired
+        assert payload["thread_id"] is None
+        assert dh.verified_message_thread("telegram", "c1", "55") == ""
+
+    def test_reconcile_outcome_fallback_is_not_attributed_to_requested_topic(self, fired):
+        result = SendResult(success=True, message_id="56", raw_response={"thread_fallback": True})
+        consumer = _consumer(final_content_delivered=True, delivered_final_matches=lambda _f: False,
+                             adapter=SimpleNamespace(edit_message=AsyncMock(return_value=result)))
+        _mark(consumer, confirmed=False)
+        (_, payload), = fired
+        assert payload["thread_id"] is None
+        assert dh.verified_message_thread("telegram", "c1", "56") == ""
+
     @pytest.mark.parametrize("uncertain", [False, True], ids=["confirmed-continuation", "uncertain-continuation"])
     def test_real_telegram_overflow_reconcile(self, fired, uncertain):
         from telegram.error import TimedOut

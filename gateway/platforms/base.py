@@ -4065,13 +4065,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         reset here) so that profile's plugins receive it. Schedules dispatch after the send as a
         background task; synchronous callbacks still run inline on the loop and must stay brief."""
         try:
-            from gateway.delivery_hooks import delivered_message_ids, notify_message_delivered
+            from gateway.delivery_hooks import delivered_message_ids, effective_delivered_thread, notify_message_delivered
 
             source = event.source
             with self._media_delivery_scope(source):
                 notify_message_delivered(
                     kind="final", platform=delivery_adapter.platform, chat_id=source.chat_id,
-                    thread_id=source.thread_id, message_ids=delivered_message_ids(result),
+                    thread_id=effective_delivered_thread(result, source.thread_id), message_ids=delivered_message_ids(result),
                     text=text_content, session_key=session_key,
                     session_id=getattr(event, "_delivered_turn_session_id", None))
         except Exception:

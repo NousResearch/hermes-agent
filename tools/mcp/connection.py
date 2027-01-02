@@ -34,6 +34,7 @@ from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.docker_containers import ConnectionContainer
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.listing_guard import guard_session_streams
+from tools.mcp.stdio_noise import recover_replies
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _KEEPALIVE_PROBE, _unwrap_exception_group
 from tools.mcp.config_values import configured_args, configured_headers
@@ -1466,7 +1467,8 @@ class MCPServerTask:
                 if new_pids:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
-                read_stream, write_stream = self._guard_session_streams(read_stream, write_stream)
+                read_stream, write_stream = self._guard_session_streams(
+                    recover_replies(read_stream, self.name), write_stream)
                 try:
                     async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                         connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))

@@ -414,6 +414,7 @@ class SessionTitlesConfigMixin:
         git_branch: Optional[str] = None,
         git_repo_root: Optional[str] = None,
         *,
+        git_worktree_root: Optional[str] = None,
         replace_git_meta: bool = False,
     ) -> Optional[int]:
         scope = self._backend.scope
@@ -423,6 +424,8 @@ class SessionTitlesConfigMixin:
         if row is None:
             return None
         captured = {"git_branch": (git_branch or "").strip(), "git_repo_root": (git_repo_root or "").strip()}
+        if captured["git_repo_root"] or row["cwd"] != cwd or replace_git_meta:
+            row["git_worktree_root"] = ((git_worktree_root or "").strip() or None) if captured["git_repo_root"] else None
         if row["cwd"] != cwd or replace_git_meta:
             row.update({field: value or None for field, value in captured.items()})
         else:
@@ -440,6 +443,8 @@ class SessionTitlesConfigMixin:
         generation: int,
         git_branch: Optional[str] = None,
         git_repo_root: Optional[str] = None,
+        *,
+        git_worktree_root: Optional[str] = None,
     ) -> bool:
         scope = self._backend.scope
         valid_generation = isinstance(generation, int) and not isinstance(generation, bool) and generation >= 1
@@ -449,6 +454,8 @@ class SessionTitlesConfigMixin:
         row = self._table(scope).get(session_id)
         if not fields or row is None or row["cwd"] != cwd or row.get("cwd_generation") != generation:
             return False
+        if "git_repo_root" in fields:
+            row["git_worktree_root"] = (git_worktree_root or "").strip() or None
         row.update(fields)
         return True
 

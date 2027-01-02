@@ -126,7 +126,8 @@ def _is_remote_cwd_shape(raw: str) -> bool:
     stored and git-probed relative to the gateway's own cwd)."""
     from hermes_cli.config import _is_ssh_remote_tilde_cwd
 
-    return _is_ssh_remote_tilde_cwd("ssh", raw) or os.path.isabs(raw)
+    # A POSIX path on the SSH host is absolute even when Windows treats it as drive-relative.
+    return _is_ssh_remote_tilde_cwd("ssh", raw) or raw.startswith("/") or os.path.isabs(raw)
 
 
 def _is_container_path(raw: str) -> bool:
@@ -331,6 +332,10 @@ def _is_launch_dir(cwd: str, profile_home) -> bool:
     from agent.runtime_cwd import _is_install_tree
     from hermes_constants import get_default_hermes_root, get_real_home
 
+    # Legacy desktop rows can contain the POSIX launch root even on a
+    # Windows gateway. SSH explicitly allows this as a remote workspace.
+    if cwd == "/":
+        return True
     if not os.path.isabs(cwd):
         return False
     try:
@@ -670,7 +675,7 @@ def _schedule_row_git_meta(session: dict, key: str, db, persistence) -> None:
     session["row_git_meta_checked"] = True
     row = persistence.sessions.get(key)
     cwd = str((row.cwd if row is not None else None) or "").strip()
-    if cwd and not (row.git_branch and row.git_repo_root):
+    if cwd and git_probe.needs_git_metadata(row):
         _persist_session_cwd_and_schedule_git_meta(session, cwd, db=db)
 
 
@@ -999,7 +1004,13 @@ def _persist_session_git_meta(session: dict, cwd: str, generation: int) -> None:
                 return
             with _session_db(db_session) as db, _persistence_for(db) as persistence:
                 if persistence is not None:
-                    persistence.sessions.publish_git_metadata(session_key, cwd, generation, branch, root)
+                    if git_probe.is_unc_path(cwd):
+                        existing = persistence.sessions.get(session_key)
+                        recorded = existing.git_repo_root if existing and existing.cwd == cwd else None
+                        if recorded and git_probe.checkout_key(recorded) != git_probe.checkout_key(root):
+                            return
+                    persistence.sessions.publish_git_metadata(
+                        session_key, cwd, generation, branch, root, **git_probe.checkout_fields(cwd, root))
         except Exception:
             logger.debug("failed to persist session git metadata", exc_info=True)
 

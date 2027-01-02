@@ -553,7 +553,7 @@ def _open_publication_parent(conn, parent_id: str) -> sqlite3.Row:
     idle/LRU evict) closed it: that stamp is stale while this lease holder continues the conversation, and left alone
     it wedges rotation forever (#88197). Deliberate boundaries fail closed."""
     parent = conn.execute(
-        """SELECT ended_at, end_reason, cwd, git_branch, git_repo_root,
+        """SELECT ended_at, end_reason, cwd, git_branch, git_repo_root, git_worktree_root,
                       user_id, session_key, chat_id, chat_type,
                       thread_id, display_name, origin_json, profile_name, tool_names,
                       archived, auto_archived, pinned, model_config, created_source,
@@ -616,15 +616,17 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
                    "turn_started_at": _running_claim_started_at(conn, parent_session_id) if clock is None else clock}
     if "_branched_from" in config:
         config = branch_model_config(parent["model_config"], config)
+    stored_cwd = path_text(cwd) or parent["cwd"]
     row = {
         **{column: parent[column] for column in _CHILD_COPIED_COLUMNS}, **lineage,
+        "git_worktree_root": parent["git_worktree_root"] if stored_cwd == parent["cwd"] else None,
         "id": child_session_id, "parent_session_id": parent_session_id, "source": source, "model": model,
         # Copy a real creating surface; ``local`` (automatic compression passes the parent's live label) and
         # ``unknown`` are none, so those stay NULL for the turn's ``update_token_counts(source=...)`` to fill.
         "created_source": created_surface(parent["created_source"]) or created_surface(source),
         "model_config": json.dumps(config) if config else None,
         "system_prompt_hash": holder._store_system_prompt(conn, system_prompt),
-        "cwd": path_text(cwd) or parent["cwd"],
+        "cwd": stored_cwd,
         "profile_name": profile_name or parent["profile_name"] or _own_profile_name(holder),
         "started_at": time.time(),
         # Continuations and branches carry the explicit project membership; /new resets start unassigned.

@@ -13,7 +13,7 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import declared_columns
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
-    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
+    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _SQL_IN_WINDOW, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
     absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
@@ -122,13 +122,27 @@ def _read_rows(holder: StoreHolder, sql: str, params=()) -> list:
         return fetch_rows(conn, sql, params)
 
 
-def distinct_session_cwds(holder: StoreHolder, include_archived: bool = False) -> list[dict[str, Any]]:
+def distinct_session_cwds(
+    holder: StoreHolder, include_archived: bool = False, *, by_repo: bool = False,
+) -> list[dict[str, Any]]:
     """Distinct non-empty session cwds with usage stats, for repo discovery. Aggregates
     across ALL history; children/branches count (a worktree session is a real
     workspace signal)."""
     where = "cwd IS NOT NULL AND TRIM(cwd) != ''"
     if not include_archived:
         where += " AND archived = 0"
+    if by_repo:
+        # Keep separate counts when the same path has belonged to more than
+        # one repository. Empty and missing roots represent the same bucket.
+        root = "NULLIF(git_repo_root, '')"
+        rows = _read_rows(holder,
+            f"SELECT cwd, {root} AS git_repo_root, COUNT(*) AS sessions, "
+            f"MAX(CASE WHEN ended_at {_SQL_IN_WINDOW} THEN ended_at "
+            f"WHEN started_at {_SQL_IN_WINDOW} THEN started_at ELSE 0 END) AS last_active "
+            f"FROM sessions WHERE {where} GROUP BY cwd, {root}"
+        )
+        return [{"cwd": r["cwd"], "git_repo_root": r["git_repo_root"], "sessions": int(r["sessions"]),
+                 "last_active": float(r["last_active"])} for r in rows]
     rows = _read_rows(holder,
         "SELECT cwd AS cwd, COUNT(*) AS sessions, MAX(COALESCE(ended_at, started_at, 0)) AS last_active "
         f"FROM sessions WHERE {where} GROUP BY cwd"

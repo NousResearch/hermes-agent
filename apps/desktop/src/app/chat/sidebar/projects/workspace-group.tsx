@@ -35,6 +35,7 @@ interface SidebarWorkspaceGroupProps {
   onNewSessionSplit?: NewSessionSplitHandler
   // When set (linked worktree rows), shows a remove affordance that runs a real
   // `git worktree remove`.
+  onHide?: () => void
   onRemove?: () => void
   /** Another gateway's project: the lane's branch switch runs on that gateway's git. */
   owner?: AgentProfileRoute
@@ -62,6 +63,13 @@ async function switchMainLaneToLabel(group: SidebarSessionGroup, owner?: AgentPr
   }
 }
 
+// A legacy workspace has a usable folder even when Git has not verified a worktree.
+function folderActionPath(group: SidebarSessionGroup, onRemove?: () => void) {
+  const unverified = !group.isMain && !group.isKanban && group.isGit === false
+
+  return onRemove || unverified ? group.path : null
+}
+
 function laneEmptyPlaceholder(totalCount: number | undefined, label: string) {
   if (totalCount && totalCount > 0) {
     return null
@@ -75,12 +83,14 @@ export function SidebarWorkspaceGroup({
   renderRows,
   onNewSession,
   onNewSessionSplit,
+  onHide,
   onRemove,
   owner
 }: SidebarWorkspaceGroupProps) {
   const { t } = useI18n()
   const s = t.sidebar
   const isProfileGroup = group.mode === 'profile'
+  const actionPath = folderActionPath(group, onRemove)
   // Totals for the whole profile, not the loaded page — a selector so a refresh
   // that leaves this profile's spend unchanged doesn't repaint its header.
   const usage = useStoreSelector($sessionProfilesUsage, all => all[group.id])
@@ -234,13 +244,13 @@ export function SidebarWorkspaceGroup({
           totals={{ tokens: usage?.tokens ?? 0 }}
         />
       ) : (
-        <WorkspaceContextMenu onRemove={onRemove} path={group.path}>
+        <WorkspaceContextMenu onHide={onHide} onRemove={onRemove} path={actionPath}>
           <WorkspaceHeader
             action={
-              (onNewSession || onRemove) && (
+              (onNewSession || actionPath) && (
                 <div className="flex items-center">
                   {addButton}
-                  {onRemove && <WorkspaceMenu onRemove={onRemove} path={group.path} />}
+                  {actionPath && <WorkspaceMenu onHide={onHide} onRemove={onRemove} path={actionPath} />}
                 </div>
               )
             }
@@ -254,7 +264,9 @@ export function SidebarWorkspaceGroup({
       )}
       {open && (
         <>
-          {visibleSessions.length === 0 ? laneEmptyPlaceholder(group.sessionCount, s.noSessions) : renderRows(visibleSessions)}
+          {visibleSessions.length === 0
+            ? laneEmptyPlaceholder(group.sessionCount, s.noSessions)
+            : renderRows(visibleSessions)}
           {nextCount > 0 && (
             <WorkspaceShowMoreRow label={s.showMoreIn(nextCount, group.label)} onClick={lane.showMore} />
           )}

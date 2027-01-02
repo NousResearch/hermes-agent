@@ -113,9 +113,6 @@ const segments = (path: string): string[] =>
     .split(/[/\\]/)
     .filter(Boolean)
 
-/** A path with trailing separators stripped, for stable equality checks. */
-const normalizePath = (path: null | string | undefined): string => (path ?? '').replace(/[/\\]+$/, '')
-
 // Windows spellings: drive-letter (`C:\…`), UNC (`\\srv`, `//srv`), or any
 // backslash-rooted path (`\wsl.localhost\…`). A single leading `/` stays POSIX.
 // Mirrors the backend `_is_windows_path` so the live overlay places rows into
@@ -134,14 +131,41 @@ const isWindowsPath = (path: string): boolean =>
  * accented project folder would otherwise render empty (#65014). Mirrors
  * `_comparison_segments` in `tui_gateway/project_tree.py`.
  */
-const comparisonSegments = (path: string): string[] => {
-  const segs = segments(path).map(seg => seg.normalize('NFC'))
+const isShare = (path?: null | string) => {
+  if (!path || !/^[/\\]{2}/.test(path)) {
+    return false
+  }
 
-  return isWindowsPath(path) ? segs.map(seg => seg.toLowerCase()) : segs
+  // Device prefixes also name local drives. Only their UNC namespace is a share.
+  return !/^[\\/]{2}[?.][/\\]/.test(path) || /^[/\\]{2}[?.][/\\]UNC[/\\]/i.test(path)
 }
 
-/** Canonical per-host comparison key (separator/case/trailing-slash agnostic). */
+const comparisonSegments = (path: string, checkout = false): string[] => {
+  const comparable = path.replace(/^[/\\]{2}[?.][/\\]unc[/\\]/i, '//')
+  const parts = segments(comparable).map(seg => seg.normalize('NFC'))
+
+  if (!isWindowsPath(path)) {
+    return parts
+  }
+
+  const share = isShare(path)
+
+  if (share && parts[0]?.toLowerCase() === 'wsl$') {
+    parts[0] = 'wsl.localhost'
+  }
+
+  // Windows server/share names ignore case. Folders on the share may not.
+  return parts.map((part, i) => (checkout && share && i >= 2 ? part : part.toLowerCase()))
+}
+
 const pathKey = (path: null | string | undefined): string => comparisonSegments(path ?? '').join('/')
+
+export const checkoutKey = (path: null | string | undefined): string => comparisonSegments(path ?? '', true).join('/')
+
+// Keep path operations separate from stable project and worktree identifiers.
+const shareId = (path: string): string => (isShare(path) ? '//' + checkoutKey(path) : path)
+const checkoutId = (root: string, path: string) =>
+  isShare(path) ? shareId(root) + '::checkout::' + shareId(path) : path
 
 /** Segment depth of a path, counted like {@link isPathUnder} compares it. */
 export const pathDepth = (path: null | string | undefined): number => comparisonSegments(path ?? '').length
@@ -202,7 +226,7 @@ export const isDetachedSession = (session: SessionInfo): boolean =>
 
 /** The one definition of a main-checkout lane id (must match the backend tree). */
 export const branchLaneId = (repoRoot: string, branch?: string): string =>
-  `${repoRoot}::branch::${(branch ?? '').trim()}`
+  `${shareId(repoRoot)}::branch::${(branch ?? '').trim()}`
 
 /** A session's recency stamp (last activity, falling back to creation). */
 export const sessionRecency = (session: SessionInfo): number => session.last_active || session.started_at || 0
@@ -243,18 +267,7 @@ export function sortWorktreeGroups(groups: SidebarSessionGroup[]): SidebarSessio
   return [...groups].sort(compareWorktreeGroups)
 }
 
-/**
- * VISUAL enhancer only: inject empty lanes from a live `git worktree list` so a
- * repo shows its branches/worktrees even when they have no Hermes sessions yet.
- * The repo's real session lanes already come fully built from the backend
- * (`projects.project_sessions`); this never adds or moves session rows, and it
- * degrades to a no-op on remote backends (where the Electron probe returns
- * nothing). Lanes already present (by id/path) are left untouched.
- */
-export function mergeRepoWorktreeGroups(
-  repo: Pick<SidebarWorkspaceTree, 'groups' | 'id' | 'path'>,
-  discoveredWorktrees?: HermesGitWorktree[]
-): SidebarSessionGroup[] {
+function liveWorktreeIndex(discoveredWorktrees: HermesGitWorktree[]) {
   // Branch-primary labels: a linked worktree's identity in every git UI (VS
   // Code, JetBrains, lazygit, …) is its CHECKED-OUT BRANCH, not the directory it
   // happens to live in. The backend labels these lanes by dir/slug; relabel them
@@ -266,8 +279,8 @@ export function mergeRepoWorktreeGroups(
   // re-anchor a lane whose stored path has drifted from git truth.
   const livePathByBranch = new Map<string, string>()
 
-  for (const worktree of discoveredWorktrees ?? []) {
-    const wtPath = normalizePath(worktree.path)
+  for (const worktree of discoveredWorktrees) {
+    const wtPath = checkoutKey(worktree.path)
     const branch = worktree.branch?.trim()
 
     if (wtPath && branch && !worktree.detached) {
@@ -281,8 +294,25 @@ export function mergeRepoWorktreeGroups(
   // same root path) collapses into a single home lane labeled by this live
   // branch, defaulting to `main`. Known only when the local git probe ran;
   // remote backends keep the backend's recorded-branch main lane untouched.
-  const mainWorktree = (discoveredWorktrees ?? []).find(w => w.isMain)
+  const mainWorktree = discoveredWorktrees.find(w => w.isMain)
   const homeBranch = mainWorktree && !mainWorktree.detached ? mainWorktree.branch?.trim() || DEFAULT_BRANCH_LABEL : ''
+
+  return { liveBranchByPath, livePathByBranch, homeBranch }
+}
+
+/**
+ * VISUAL enhancer only: inject empty lanes from a live `git worktree list` so a
+ * repo shows its branches/worktrees even when they have no Hermes sessions yet.
+ * The repo's real session lanes already come fully built from the backend
+ * (`projects.project_sessions`); this never adds or moves session rows, and it
+ * degrades to a no-op on remote backends (where the Electron probe returns
+ * nothing). Lanes already present (by id/path) are left untouched.
+ */
+export function mergeRepoWorktreeGroups(
+  repo: Pick<SidebarWorkspaceTree, 'groups' | 'id' | 'path'>,
+  discoveredWorktrees?: HermesGitWorktree[]
+): SidebarSessionGroup[] {
+  const { liveBranchByPath, livePathByBranch, homeBranch } = liveWorktreeIndex(discoveredWorktrees ?? [])
 
   // Reconcile a LINKED worktree lane against git truth so its label AND path
   // describe the SAME worktree. Two repair directions:
@@ -297,15 +327,21 @@ export function mergeRepoWorktreeGroups(
       return group
     }
 
-    const branchForPath = liveBranchByPath.get(normalizePath(group.path))
+    const branchForPath = liveBranchByPath.get(checkoutKey(group.path))
 
     if (branchForPath) {
       return branchForPath !== group.label ? { ...group, label: branchForPath } : group
     }
 
+    // A saved share folder can be offline. A matching branch name elsewhere is
+    // not evidence that this checkout moved, especially for older chats.
+    if (group.isGit === false || isShare(group.path)) {
+      return group
+    }
+
     const livePath = livePathByBranch.get(normalize(group.label))
 
-    if (livePath && normalizePath(livePath) !== normalizePath(group.path)) {
+    if (livePath && checkoutKey(livePath) !== checkoutKey(group.path)) {
       return { ...group, id: livePath, path: livePath }
     }
 
@@ -348,7 +384,7 @@ export function mergeRepoWorktreeGroups(
   const merged: SidebarSessionGroup[] = []
 
   for (const group of reconciled) {
-    const key = !group.isMain && group.path ? normalizePath(group.path) : ''
+    const key = !group.isMain && group.path ? checkoutKey(group.path) : ''
     const existing = key ? byPath.get(key) : undefined
 
     if (existing) {
@@ -368,10 +404,18 @@ export function mergeRepoWorktreeGroups(
   }
 
   const seenIds = new Set(merged.map(group => group.id))
-  const seenPaths = new Set(merged.map(group => group.path).filter((path): path is string => Boolean(path)))
+  const seenPaths = new Set(merged.map(group => checkoutKey(group.path)).filter(Boolean))
   // Dedupe by branch label too: a branch shows once even if it's checked out in
   // a linked worktree AND already has a session lane.
-  const seenLabels = new Set(merged.map(group => group.label.toLowerCase()))
+  const seenLabels = new Set(
+    merged
+      .filter(
+        group =>
+          group.isGit !== false &&
+          (group.isMain || !isShare(group.path) || liveBranchByPath.has(checkoutKey(group.path)))
+      )
+      .map(group => group.label.toLowerCase())
+  )
 
   for (const worktree of discoveredWorktrees ?? []) {
     const wtPath = worktree.path?.trim()
@@ -397,10 +441,10 @@ export function mergeRepoWorktreeGroups(
       baseName(wtPath) ||
       wtPath
 
-    const id = worktree.isMain ? branchLaneId(repo.id, label) : wtPath
+    const id = worktree.isMain ? branchLaneId(repo.id, label) : checkoutId(repo.path ?? repo.id, wtPath)
 
     const alreadySeen =
-      seenIds.has(id) || seenLabels.has(label.toLowerCase()) || (!worktree.isMain && seenPaths.has(wtPath))
+      seenIds.has(id) || seenLabels.has(label.toLowerCase()) || (!worktree.isMain && seenPaths.has(checkoutKey(wtPath)))
 
     if (alreadySeen) {
       continue
@@ -408,7 +452,7 @@ export function mergeRepoWorktreeGroups(
 
     merged.push({ id, isMain: worktree.isMain, label, path: wtPath, sessions: [] })
     seenIds.add(id)
-    seenPaths.add(wtPath)
+    seenPaths.add(checkoutKey(wtPath))
     seenLabels.add(label.toLowerCase())
   }
 
@@ -697,11 +741,13 @@ const upsertSession = (rows: SessionInfo[], session: SessionInfo, ownerKey?: Ses
 function livePathForRepo(repoRoot: string, session: SessionInfo): string {
   const cwd = (session.cwd || '').trim()
 
+  const persistedRoot = (session.git_repo_root || '').trim()
+  if (isShare(cwd) && persistedRoot && checkoutKey(persistedRoot) !== checkoutKey(repoRoot)) {
+    return ''
+  }
   if (cwd) {
     return cwd
   }
-
-  const persistedRoot = (session.git_repo_root || '').trim()
 
   return persistedRoot && pathKey(persistedRoot) === pathKey(repoRoot) ? persistedRoot : ''
 }
@@ -713,21 +759,72 @@ function livePathForRepo(repoRoot: string, session: SessionInfo): string {
  * main checkout -> branch lane, `.worktrees/t_<hex>` -> kanban, any other
  * `.worktrees/<slug>` -> that worktree's own lane.
  */
-function liveLaneForRepo(repoRoot: string, session: SessionInfo): null | SidebarSessionGroup {
+function liveLaneForRepo(
+  repoRoot: string,
+  session: SessionInfo,
+  lanes: SidebarSessionGroup[]
+): null | SidebarSessionGroup {
   const sessionPath = livePathForRepo(repoRoot, session)
 
   if (!sessionPath || !isPathUnder(repoRoot, sessionPath)) {
     return null
   }
 
-  const wt = sessionPath.match(/^(.*[/\\]\.worktrees)[/\\]([^/\\]+)/)
+  // Match only a marker directly below the repository on a share. Nested
+  // folders named .worktrees must not move a live chat when history reloads.
+  const underRoot = (candidate: string) => checkoutKey(candidate) === checkoutKey(repoRoot)
+  const share = isShare(sessionPath)
+  if (share) {
+    const nested = sessionPath.match(/^(.*?)[/\\]\.claude[/\\]worktrees[/\\]([^/\\]+)/)
+    if (nested && underRoot(nested[1])) {
+      return {
+        id: checkoutId(repoRoot, nested[0]),
+        isMain: false,
+        isGit: false,
+        label: nested[2],
+        path: nested[0],
+        sessions: []
+      }
+    }
+  }
 
-  if (wt) {
+  const wt = share
+    ? sessionPath.match(/^(.*?[/\\]\.worktrees)[/\\]([^/\\]+)/)
+    : sessionPath.match(/^(.*[/\\]\.worktrees)[/\\]([^/\\]+)/)
+
+  if (wt && (!share || checkoutKey(wt[1]) === checkoutKey(repoRoot) + '/.worktrees')) {
     const [worktreeRoot, worktreesDir, slug] = [wt[0], wt[1], wt[2]]
 
     return /^t_[0-9a-f]+$/.test(slug)
-      ? { id: `${repoRoot}::kanban`, isKanban: true, isMain: false, label: 'kanban', path: worktreesDir, sessions: [] }
-      : { id: worktreeRoot, isMain: false, label: slug, path: worktreeRoot, sessions: [] }
+      ? {
+          id: `${shareId(repoRoot)}::kanban`,
+          isKanban: true,
+          isMain: false,
+          label: 'kanban',
+          path: worktreesDir,
+          sessions: []
+        }
+      : {
+          id: checkoutId(repoRoot, worktreeRoot),
+          isMain: false,
+          ...(isShare(worktreeRoot) ? { isGit: false } : {}),
+          label: slug,
+          path: worktreeRoot,
+          sessions: []
+        }
+  }
+
+  // A case-only match is inconclusive on a share. Preserve the actual folder
+  // instead of moving the live chat to main or to a different checkout.
+  if (isShare(sessionPath) && lanes.some(g => !g.isMain && !g.isKanban && g.path && isPathUnder(g.path, sessionPath))) {
+    return {
+      id: checkoutId(repoRoot, sessionPath),
+      isGit: false,
+      isMain: false,
+      label: baseName(sessionPath) || sessionPath,
+      path: sessionPath,
+      sessions: []
+    }
   }
 
   const branch = (session.git_branch || '').trim() || DEFAULT_BRANCH_LABEL
@@ -855,13 +952,52 @@ function resolveRepoPageTail(
   return options.hasMore ? computeProjectPageTail({ repos: [repo] }) : null
 }
 
+function matchingCheckout(
+  lanes: SidebarSessionGroup[],
+  repoRootKey: string,
+  sessionPath: string,
+  isSame: (row: SessionInfo) => boolean
+) {
+  const sessionKey = checkoutKey(sessionPath)
+  let match: SidebarSessionGroup | undefined
+  let longest = 0
+
+  // The stored chat can name a verified checkout through a junction. A string
+  // prefix cannot place it more accurately until the chat actually moves.
+  if (isShare(sessionPath)) {
+    const saved = lanes.find(
+      lane =>
+        !lane.isMain && !lane.isKanban && lane.sessions.some(row => isSame(row) && checkoutKey(row.cwd) === sessionKey)
+    )
+
+    if (saved) {
+      return saved
+    }
+  }
+
+  for (const lane of lanes) {
+    const key = checkoutKey(lane.path)
+
+    if (key.length <= longest || key === repoRootKey) {
+      continue
+    }
+
+    if (sessionKey === key || sessionKey.startsWith(key + '/')) {
+      longest = key.length
+      match = lane
+    }
+  }
+
+  return match
+}
+
 export function overlayRepoLanes(
   repo: SidebarWorkspaceTree,
   live: SessionInfo[],
   removed: ReadonlySet<string> = NO_REMOVED,
   options: { hasMore?: boolean; knownSnapshotIds?: ReadonlySet<string>; pageTail?: ProjectPageTail | null } = {}
 ): SidebarWorkspaceTree {
-  const repoRootKey = pathKey(repo.path)
+  const repoRootKey = checkoutKey(repo.path)
   let changed = false
   const prevLoaded = repo.groups.reduce((n, g) => n + g.sessions.length, 0)
   let unloaded = Math.max(0, repo.sessionCount - prevLoaded)
@@ -902,36 +1038,20 @@ export function overlayRepoLanes(
     // under the repo root isn't reliable — but the lane carries its real dir.
     // Longest match wins; skip the root lane so an in-tree `.worktrees/<slug>`
     // session isn't swallowed by main.
-    let lane: SidebarSessionGroup | undefined
-    let bestLen = -1
-
-    for (const g of lanes) {
-      const lanePath = normalizePath(g.path)
-
-      if (!lanePath || pathKey(lanePath) === repoRootKey || !isPathUnder(lanePath, sessionPath)) {
-        continue
-      }
-
-      const len = segments(lanePath).length
-
-      if (len > bestLen) {
-        bestLen = len
-        lane = g
-      }
-    }
+    let lane = matchingCheckout(lanes, repoRootKey, sessionPath, isSame)
 
     // (2) Else place under the repo root via a computed lane (main / branch /
     // in-tree `.worktrees` / kanban). Match by id, then path (the backend may
     // key a worktree lane off the git-probed root OR a branch-style id), then
     // the main-lane label; create it when the snapshot lacked it.
     if (!lane) {
-      const placed = repo.path ? liveLaneForRepo(repo.path, session) : null
+      const placed = repo.path ? liveLaneForRepo(repo.path, session, lanes) : null
 
       if (!placed) {
         continue
       }
 
-      const placedKey = pathKey(placed.path)
+      const placedKey = checkoutKey(placed.path)
 
       lane =
         lanes.find(g => g.id === placed.id) ??
@@ -947,10 +1067,13 @@ export function overlayRepoLanes(
         (placed.isMain && placedKey
           ? lanes.find(
               g =>
-                g.isMain && pathKey(g.path) === placedKey && !g.id.includes('::branch::') && !g.id.includes('::kanban')
+                g.isMain &&
+                checkoutKey(g.path) === placedKey &&
+                !g.id.includes('::branch::') &&
+                !g.id.includes('::kanban')
             )
           : undefined) ??
-        (!placed.isMain && placedKey ? lanes.find(g => pathKey(g.path) === placedKey) : undefined)
+        (!placed.isMain && placedKey ? lanes.find(g => checkoutKey(g.path) === placedKey) : undefined)
 
       if (!lane) {
         lane = { ...placed, sessions: [] }
@@ -1447,10 +1570,7 @@ function repoSessionIds(repos: readonly SidebarWorkspaceTree[]): Set<string> {
  *  Resets cleanly to `freshHead` when the project shrank (possible external deletion on an older page)
  *  or when `freshHead` has zero overlap with previously loaded rows while `freshHead.hasMore` is true
  *  (a >=page-size burst where preserving the old tail cursor would permanently skip the gap). */
-export function mergePagedProjectHead(
-  existing: SidebarProjectTree,
-  freshHead: SidebarProjectTree
-): SidebarProjectTree {
+export function mergePagedProjectHead(existing: SidebarProjectTree, freshHead: SidebarProjectTree): SidebarProjectTree {
   const freshIds = repoSessionIds(freshHead.repos)
   const existingIds = repoSessionIds(existing.repos)
   const hadLoadedTail = existingIds.size > freshIds.size

@@ -139,7 +139,15 @@ export function WorkspaceShowMoreButton({
 // and ProjectMenu kebab: reveal in the file manager, copy path, and remove the
 // worktree (runs a real `git worktree remove` via the caller's confirm dialog).
 // Shared by the kebab dropdown and the header's right-click menu so both match.
-function useWorkspaceItems({ path, onRemove }: { path: null | string; onRemove: () => void }) {
+function useWorkspaceItems({
+  path,
+  onRemove,
+  onHide
+}: {
+  path: null | string
+  onRemove?: () => void
+  onHide?: () => void
+}) {
   const { t } = useI18n()
   const p = t.sidebar.projects
 
@@ -164,22 +172,42 @@ function useWorkspaceItems({ path, onRemove }: { path: null | string; onRemove: 
         label: p.copyPath,
         onSelect: () => void copyPath(path)
       })}
-      <kit.Separator />
-      {renderActionItem(kit, {
-        icon: 'trash',
-        key: 'remove',
-        label: `${p.removeWorktree}…`,
-        onSelect: onRemove,
-        variant: 'destructive'
-      })}
+      {!onRemove &&
+        onHide &&
+        renderActionItem(kit, {
+          icon: 'eye-closed',
+          key: 'hide',
+          label: p.removeFromSidebar,
+          onSelect: onHide
+        })}
+      {onRemove && (
+        <>
+          <kit.Separator />
+          {renderActionItem(kit, {
+            icon: 'trash',
+            key: 'remove',
+            label: `${p.removeWorktree}…`,
+            onSelect: onRemove,
+            variant: 'destructive'
+          })}
+        </>
+      )}
     </>
   )
 }
 
-export function WorkspaceMenu({ path, onRemove }: { path: null | string; onRemove: () => void }) {
+export function WorkspaceMenu({
+  path,
+  onRemove,
+  onHide
+}: {
+  path: null | string
+  onRemove?: () => void
+  onHide?: () => void
+}) {
   const { t } = useI18n()
   const p = t.sidebar.projects
-  const items = useWorkspaceItems({ onRemove, path })
+  const items = useWorkspaceItems({ onRemove, onHide, path })
 
   return (
     <ActionsMenu ariaLabel={p.menu} contentClassName="w-48" items={items}>
@@ -199,22 +227,24 @@ export function WorkspaceMenu({ path, onRemove }: { path: null | string; onRemov
 }
 
 // Wrap a worktree lane's header so right-clicking it opens the same actions as
-// its kebab. `disabled` renders children bare (a lane with no removable path).
+// its kebab. `disabled` renders children bare (a lane without folder actions).
 export function WorkspaceContextMenu({
   path,
   onRemove,
+  onHide,
   children
 }: {
   path: null | string
   onRemove?: () => void
+  onHide?: () => void
   children: React.ReactNode
 }) {
   const { t } = useI18n()
   const p = t.sidebar.projects
-  const items = useWorkspaceItems({ onRemove: onRemove ?? (() => {}), path })
+  const items = useWorkspaceItems({ onRemove, onHide, path })
 
   return (
-    <ActionsContextMenu ariaLabel={p.menu} contentClassName="w-48" disabled={!onRemove} items={items}>
+    <ActionsContextMenu ariaLabel={p.menu} contentClassName="w-48" disabled={!path} items={items}>
       {children}
     </ActionsContextMenu>
   )

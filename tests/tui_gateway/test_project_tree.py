@@ -7,6 +7,8 @@ break them.
 
 from __future__ import annotations
 
+import pytest
+
 from tui_gateway import project_tree as pt
 
 _SID = 0
@@ -342,6 +344,70 @@ def test_wsl_localhost_cwds_collapse_into_one_auto_project():
 
     assert len(tree["projects"]) == 1
     assert tree["projects"][0]["sessionCount"] == 2
+
+
+def test_extended_unc_folder_owns_git_paths_without_duplicating_the_repo():
+    folder = r"\\?\UNC\Files.Example.Invalid\team\repo"
+    explicit = _project("p_remote", "Remote", [folder])
+    session = _session("//files.example.invalid/team/repo")
+
+    tree = pt.build_tree([explicit], [session], [], resolve=lambda _cwd: None, hydrate=True)
+
+    project, = tree["projects"]
+    assert project["id"] == "p_remote"
+    assert project["sessionIds"] == [session["id"]]
+    assert len(project["repos"]) == 1
+
+
+@pytest.mark.platforms("windows")
+def test_nested_share_worktrees_remain_folder_targets_without_a_git_probe():
+    repo = "//host/share/repo"
+    worktree = repo + "/.claude/worktrees/t_abc12345"
+    sessions = [_session(worktree + "/src", repo_root=repo), _session(repo + "/pkg", repo_root=repo)]
+    tree = pt.build_tree([_project("p_share", "Share", [repo])], sessions, [], hydrate=True)
+    project, = tree["projects"]
+    repo_tree, = project["repos"]
+    groups = {group["path"]: group for group in repo_tree["groups"]}
+    assert groups[repo]["isMain"]
+    nested = groups[worktree]
+    assert not nested["isMain"] and not nested["isGit"] and not nested.get("isKanban")
+
+
+@pytest.mark.platforms("windows")
+def test_reused_share_checkout_does_not_overwrite_the_recorded_repository():
+    first, second = "//host/share/first", "//host/share/second"
+    checkout = "//host/share/linked"
+    rows = [_session(checkout, repo_root=root) for root in (first, second)]
+    current = _resolver({checkout: (second, checkout)})
+    tree = pt.build_tree([_project("p_share", "Team", ["//host/share"])], rows, [], resolve=current, hydrate=True)
+    project, = tree["projects"]
+    repos = {repo["path"]: repo for repo in project["repos"]}
+    assert {path for path, repo in repos.items() if repo["sessionCount"]} == {first, second}
+    assert len({repos[path]["groups"][0]["id"] for path in (first, second)}) == 2
+    for row in rows:
+        root = row["git_repo_root"]
+        assert pt._session_repo_root(row, current) == root
+        assert repos[root]["groups"][0]["sessions"] == [row]
+
+
+@pytest.mark.platforms("windows")
+def test_unc_sibling_name_does_not_prove_a_checkout_was_deleted():
+    root = "//host/share/repo"
+    sibling = root + "-topic"
+    projects = pt.build_tree([], [_session(sibling)], [], resolve=_resolver({root: (root, root)}), hydrate=True)
+    project, = projects["projects"]
+    assert project["path"] == sibling
+
+    wsl = "//wsl.localhost/Ubuntu/repo"
+    worktree = "//wsl$/Ubuntu/repo/.worktrees/fix"
+    sessions = [_session(worktree + "/src", repo_root=wsl), _session("//wsl$/Ubuntu/repo/pkg", repo_root=wsl)]
+    tree = pt.build_tree([_project("p_wsl", "WSL", ["//wsl$/Ubuntu/repo"])], sessions, [], hydrate=True)
+    project, = tree["projects"]
+    assert project["sessionCount"] == 2
+    repo, = project["repos"]
+    groups = {group["path"]: group for group in repo["groups"]}
+    assert groups[wsl]["isMain"]
+    assert not groups[worktree]["isMain"] and not groups[worktree]["isGit"]
 
 
 def test_posix_path_identity_remains_case_sensitive():
@@ -861,3 +927,17 @@ def test_tree_reuses_cwd_lookups_only_within_one_build():
         tree = pt.build_tree([], sessions, [], probes.append)
         assert tree["projects"][0]["sessionCount"] == len(sessions)
     assert probes == ["/work/folder", "/work/folder"]
+
+
+@pytest.mark.platforms("windows")
+def test_unc_aliases_keep_ids_and_distinct_repo_names_keep_separate_counts():
+    def build(root):
+        return pt.build_tree([], [_session(root, repo_root=root)], [], hydrate=True)["projects"][0]
+
+    ordinary = "//host/share/Repo"
+    left, right = build(ordinary), build("//?/UNC/Host/Share/Repo")
+    assert left["id"] == right["id"]
+    assert left["repos"][0]["groups"][0]["id"] == right["repos"][0]["groups"][0]["id"]
+    rows = [_session(path, repo_root=path) for path in (ordinary, ordinary.lower())]
+    projects = pt.build_tree([], rows, [], hydrate=True)["projects"]
+    assert {p["id"]: p["sessionCount"] for p in projects} == {ordinary: 1, ordinary.lower(): 1}

@@ -13,7 +13,7 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tui_gateway import server
+from tui_gateway import git_probe, server
 from tui_gateway.project_tree_paging import encode_cursor
 
 
@@ -31,8 +31,6 @@ def _ok_rpc(method: str, params: dict | None = None) -> dict:
 
 @pytest.fixture(autouse=True)
 def _fast_git_probe(monkeypatch):
-    from tui_gateway import git_probe
-
     git_probe.invalidate()
 
     def _fake_run_git(cwd, *_a):
@@ -132,6 +130,135 @@ def _serve_home(home: Path):
 def test_client_capabilities_advertises_project_sessions_paging():
     result = _ok_rpc("client.capabilities", {"server_requests": True})
     assert result.get("project_sessions_paging") is True
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize(("overview", "detail"), [({}, {}), ({"per_project_limit": 25}, {"limit": 25})])
+def test_history_groups_offline_shares_without_contacting_them(monkeypatch, tmp_path, overview, detail):
+    """A filesystem call can block before Git's timeout starts (#135644)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    root = r"\\wsl.localhost\Fixture\work\repo"
+    folder = "//files.example.invalid/team/notes"
+    probes = []
+
+    def guard(fn):
+        def checked(path, *args, **kwargs):
+            if str(path).replace("/", "\\").startswith("\\\\"):
+                probes.append((fn.__name__, path))
+                raise AssertionError("unexpected share lookup")
+            return fn(path, *args, **kwargs)
+
+        return checked
+
+    for module, name in ((os.path, "realpath"), (os.path, "isdir"), (os, "stat"), (git_probe, "run_git")):
+        monkeypatch.setattr(module, name, guard(getattr(module, name)))
+
+    saved, = _seed_chats(home, 1, cwd=root + r"\src", prefix="saved", git_repo_root=root,
+                         base_ts=1_600_000_000.0)
+    notes, = _seed_chats(home, 1, cwd=folder, prefix="notes")
+    missing, = _seed_chats(home, 1, cwd=str(tmp_path / "deleted"), prefix="missing")
+    with _serve_home(home):
+        tree = _ok_rpc("projects.tree", overview)
+        for sid, expected in ((saved, root), (notes, folder)):
+            node, = [p for p in tree["projects"] if sid in p["sessionIds"]]
+            assert node["path"] == expected
+            page = _ok_rpc("projects.project_sessions", {"project_id": node["id"], **detail})
+            assert sid in page["project"]["sessionIds"]
+        assert any(p["isNoProject"] and missing in p["sessionIds"] for p in tree["projects"])
+        discovered = _ok_rpc("projects.discover_repos")["repos"]
+        assert [(r["root"], r["sessions"], r["last_active"]) for r in discovered] == [(root, 1, 1_600_000_000.0)]
+        # Only the host and share are case-insensitive. WSL can store both
+        # work/repo and WORK/REPO on the same share.
+        alternate = "//WSL.LOCALHOST/FIXTURE/work/repo"
+        recorded = _ok_rpc("projects.record_repos", {"repos": [{"root": alternate, "label": "Cached"}]})
+        assert [(r["root"], r["sessions"]) for r in recorded["repos"]] == [(root, 1)]
+        window = _ok_rpc("projects.tree", {"session_limit": 1})
+        older, = [p for p in window["projects"] if p["path"] == root]
+        assert older["sessionIds"] == []
+        assert older["sessionCount"] == 1
+        assert older["lastActive"] == 1_600_000_000.0
+        distinct = root.upper()
+        recorded = _ok_rpc("projects.record_repos", {"repos": [{"root": distinct, "label": "Other"}]})
+        assert {r["root"]: r["sessions"] for r in recorded["repos"]} == {root: 1, distinct: 0}
+    assert not probes
+
+
+@pytest.mark.platforms("windows")
+def test_explicit_share_move_persists_checkout_for_offline_tree_and_drill_in(monkeypatch, tmp_path):
+    """Arbitrary worktree names need Git metadata. An ordinary subfolder is not a linked checkout."""
+    home = tmp_path / "home"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    common = "//files.example.invalid/team/repo"
+    checkout = "//files.example.invalid/team/unrelated-name"
+    # A Windows picker supplies an extended path, but Git reports a regular UNC checkout.
+    workspace = r"\\?\UNC\files.example.invalid\team\unrelated-name\src"
+    linked, = _seed_chats(home, 1, cwd=workspace, prefix="linked", git_branch=None)
+    alternate = checkout.replace("files.example.invalid/team", "FILES.EXAMPLE.INVALID/TEAM").replace("/", "\\")
+    alias, = _seed_chats(home, 1, cwd=alternate + r"\src", prefix="alias")
+    main, = _seed_chats(home, 1, cwd=common + "/src", prefix="home", git_repo_root=common)
+    older, = _seed_chats(home, 1, cwd=checkout + "/older/sub", prefix="older", git_repo_root=common)
+    legacy_path = common + "-topic"
+    internal = common + "/.worktrees/topic"
+    nested = checkout + "/vendor/lib"
+    inner, = _seed_chats(home, 1, cwd=nested, prefix="nested", git_repo_root=nested)
+    inside, = _seed_chats(home, 1, cwd=internal + "/src", prefix="inside", git_repo_root=common)
+    _seed_chats(home, 1, cwd=checkout + "/new", prefix="new", git_repo_root=common, base_ts=1_900_000_000.0)
+    legacy, = _seed_chats(home, 1, cwd=legacy_path, prefix="legacy", git_repo_root=common)
+    through_alias, = _seed_chats(home, 1, cwd=common + "/junction", prefix="junction", git_repo_root=common)
+    task, = _seed_chats(home, 1, cwd=common + "/.worktrees/t_bad/pkg", prefix="task", git_repo_root=common)
+
+    def probe(path, *args):
+        assert path == workspace
+        if "--show-current" in args:
+            return "feature"
+        if "--show-toplevel" in args:
+            return checkout
+        assert "--git-common-dir" in args
+        return common + "/.git"
+
+    with _serve_home(home), monkeypatch.context() as online:
+        online.setattr(server, "_workspace_cwd", lambda _home, path: path)
+        online.setattr(git_probe, "run_git", probe)
+        moved = _ok_rpc("session.workspace.move", {"session_key": linked, "cwd": workspace})
+        assert moved["git_repo_root"] == common
+        db = server._get_db()
+        assert db.sessions.get(linked).git_worktree_root == checkout
+        assert git_probe.resolve(checkout + "/src") == {"repo_root": common, "worktree_root": checkout}
+        db.sessions.update_cwd(alias, alternate + r"\src", "feature", common, git_worktree_root=alternate)
+        db.sessions.update_cwd(through_alias, common + "/junction", "feature", common, git_worktree_root=checkout)
+        db.sessions.update_cwd(task, common + "/.worktrees/t_bad/pkg", "task", common,
+                               git_worktree_root=common + "/.worktrees/t_bad")
+
+    git_probe.invalidate()
+    probes = []
+    monkeypatch.setattr(git_probe, "run_git", lambda path, *args: probes.append(path) or "")
+    with _serve_home(home):
+        for overview, detail in [({}, {}), ({"per_project_limit": 25}, {"limit": 25})]:
+            tree = _ok_rpc("projects.tree", overview)
+            node, = [p for p in tree["projects"] if p["path"] == common]
+            assert set(node["sessionIds"]) == {main, linked, alias, task, older, legacy, through_alias, inside, "new-000"}
+            assert any(p["path"] == nested and p["sessionIds"] == [inner] for p in tree["projects"])
+            page = _ok_rpc("projects.project_sessions", {"project_id": node["id"], **detail})["project"]
+            lanes = {g["path"]: g for g in page["repos"][0]["groups"]}
+            assert lanes[common]["isMain"]
+            assert lanes[common + "/.worktrees"]["isKanban"]
+            lane, = [lanes[path] for path in (checkout, alternate) if path in lanes]
+            assert not lane["isMain"]
+            assert {s["id"] for s in lane["sessions"]} == {linked, alias, older, through_alias, "new-000"}
+            assert not lanes[internal]["isMain"] and not lanes[internal]["isGit"]
+            assert lanes[internal]["label"] == "topic"
+            assert [s["id"] for s in lanes[internal]["sessions"]] == [inside]
+            assert [s["id"] for s in lanes[common]["sessions"]] == [main]
+            assert not lanes[legacy_path]["isMain"]
+            assert not lanes[legacy_path]["isGit"]
+            assert [s["id"] for s in lanes[legacy_path]["sessions"]] == [legacy]
+        project = _ok_rpc("projects.project_sessions", {"project_id": node["id"], "session_limit": 1})["project"]
+        assert project["sessionIds"] == ["new-000"]
+        assert project["repos"][0]["groups"][0]["path"] == checkout
+    assert not probes
 
 
 def test_projects_tree_paged_returns_25_chats_exact_total_cursor_and_shrinks_payload(monkeypatch, tmp_path):
@@ -315,8 +442,6 @@ def test_paged_project_preserves_repo_and_worktree_lanes_across_pages(monkeypatc
     (repo_dir / ".git").mkdir(parents=True)
     wt_dir.mkdir(parents=True)
     _bind_profiles(monkeypatch, tmp_path, {"default": home})
-
-    from tui_gateway import git_probe
 
     def _resolve(cwd: str):
         norm = str(cwd)

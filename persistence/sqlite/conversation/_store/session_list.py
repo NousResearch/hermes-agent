@@ -40,7 +40,7 @@ def project_compression_tips(
         merged = dict(s)
         for key in (
             "id", "ended_at", "end_reason", "message_count", "tool_call_count", "title", "last_active",
-            "_last_message_at", "preview", "model", "system_prompt", "cwd", "git_branch", "git_repo_root",
+            "_last_message_at", "preview", "model", "system_prompt", "cwd", "git_branch", "git_repo_root", "git_worktree_root",
             "transcript_revision", "turn_started_at", "runtime_revision", "runtime_generation",
         ):
             if key in tip_row:

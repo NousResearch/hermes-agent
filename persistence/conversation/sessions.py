@@ -165,7 +165,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "chat_type", "thread_id", "display_name", "origin_json", "expiry_finalized", "model", "model_config",
     "system_prompt", "system_prompt_hash", "parent_session_id", "started_at", "ended_at", "end_reason",
     "message_count", "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
-    "reasoning_tokens", "cwd", "git_branch", "git_repo_root", "git_metadata_generation", "billing_provider",
+    "reasoning_tokens", "cwd", "git_branch", "git_repo_root", "git_worktree_root", "git_metadata_generation", "billing_provider",
     "billing_base_url", "billing_mode", "estimated_cost_usd", "actual_cost_usd", "cost_status", "cost_source",
     "pricing_version", "title", "title_source", "last_activity_at", "last_activity_description",
     "last_activity_provenance", "turn_started_at", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
@@ -177,7 +177,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
 )
 
 #: The columns a ``compact_rows`` listing does not read.
-COMPACT_EXCLUDED_COLUMNS: frozenset[str] = frozenset({"system_prompt", "system_prompt_hash", "git_metadata_generation"})
+COMPACT_EXCLUDED_COLUMNS: frozenset[str] = frozenset({"system_prompt", "system_prompt_hash", "git_metadata_generation", "git_worktree_root"})
 
 #: The ``model_config`` key of the YOLO flag.
 YOLO_KEY = "yolo_mode"
@@ -505,6 +505,8 @@ class SessionRecord:
     fork_after_row_id: Optional[int] = None
     #: Epoch seconds the running turn started; ``None`` while idle, on an ended row, and on a store without the column.
     turn_started_at: Optional[float] = None
+    #: Git toplevel for this checkout. A linked worktree has a different common root.
+    git_worktree_root: Optional[str] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -609,7 +611,7 @@ class SessionWindow:
 
 @dataclass(frozen=True, slots=True)
 class SessionListEntry:
-    """One listing row: the row (a projected compression root carries its tip's surfaced fields), its first-user-turn ``preview`` (``""`` when none), ``unread``, ``last_active`` (``None`` when no stamp is trusted, as for :class:`SessionRecencyEntry`), and for a projected root ``lineage_root_id``, the chain ``lineage_ids`` and ``continuation_kind="compression"``. ``compact`` marks a ``compact_rows`` row, whose ``system_prompt``, ``system_prompt_hash`` and ``git_metadata_generation`` are not read.
+    """One listing row: the row (a projected compression root carries its tip's surfaced fields), its first-user-turn ``preview`` (``""`` when none), ``unread``, ``last_active`` (``None`` when no stamp is trusted, as for :class:`SessionRecencyEntry`), and for a projected root ``lineage_root_id``, the chain ``lineage_ids`` and ``continuation_kind="compression"``. ``compact`` marks a ``compact_rows`` row, whose ``system_prompt``, ``system_prompt_hash``, ``git_metadata_generation`` and ``git_worktree_root`` are not read.
 
     ``as_list_row()`` emits the listing's row dict: the row's cells (a compact row without :data:`COMPACT_EXCLUDED_COLUMNS`), ``last_active``, the config markers, ``preview``, then for a projected root ``_lineage_root_id``, ``_lineage_ids`` and ``continuation_kind``, else a local lineage's ``_lineage_ids``, and ``unread`` last.
     """
@@ -840,11 +842,12 @@ class RecentBrowseQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCwdUsage:
-    """One distinct working directory: how many rows recorded it, and the newest ``ended_at``-else-``started_at`` among them."""
+    """One working directory, optionally split by saved root: row count and newest ``ended_at``-else-``started_at`` among them."""
 
     cwd: str
     sessions: int
     last_active: float
+    git_repo_root: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -937,10 +940,11 @@ class LiveListingFacts:
 
 @dataclass(frozen=True, slots=True)
 class PickerRoot:
-    """Where a conversation's first row was opened: its ``cwd`` and ``git_repo_root``, as stored."""
+    """The saved working directory, common repository, and checkout of a conversation's first row."""
 
     cwd: Optional[str]
     git_repo_root: Optional[str]
+    git_worktree_root: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1114,9 +1118,10 @@ class SessionRepository(Protocol):
         git_branch: Optional[str] = None,
         git_repo_root: Optional[str] = None,
         *,
+        git_worktree_root: Optional[str] = None,
         replace_git_meta: bool = False,
     ) -> Optional[int]:
-        """Set the cwd and claim the next git metadata generation, returned. A new cwd or ``replace_git_meta`` replaces both git fields; the same cwd keeps a stored value unless a new one is given. ``None`` for an empty id or cwd or a missing row."""
+        """Set the cwd and claim the next git metadata generation, returned. A new cwd or ``replace_git_meta`` replaces all git fields; the same cwd keeps a stored value unless a new one is given. ``None`` for an empty id or cwd or a missing row."""
         ...
 
     def publish_git_metadata(
@@ -1126,8 +1131,10 @@ class SessionRepository(Protocol):
         generation: int,
         git_branch: Optional[str] = None,
         git_repo_root: Optional[str] = None,
+        *,
+        git_worktree_root: Optional[str] = None,
     ) -> bool:
-        """Write the non-empty git fields only while ``cwd`` and ``generation`` are still current."""
+        """Publish the branch and root pair only while ``cwd`` and ``generation`` are still current."""
         ...
 
     def set_archived(self, session_id: SessionId, archived: bool, *, notify: bool = True) -> ArchiveChange:
@@ -1425,8 +1432,10 @@ class SessionRepository(Protocol):
         """This user's Telegram sessions of one profile bound to no topic, most recently active first. ``profile_name`` names the profile, stripped, blank reading as ``default``; ``None`` takes the store's own profile (:meth:`store_owner`, ``default`` when it has none). A row's owner is compared with spaces trimmed, an unset or blank owner reading as ``default``. Before the topic tables exist (``prepare_topic_storage`` never ran) the query is unscoped: every Telegram row of the user, any owner."""
         ...
 
-    def distinct_session_cwds(self, *, include_archived: bool = False) -> tuple[SessionCwdUsage, ...]:
-        """Every non-blank cwd with its row count and newest stamp."""
+    def distinct_session_cwds(
+        self, *, include_archived: bool = False, by_repo: bool = False,
+    ) -> tuple[SessionCwdUsage, ...]:
+        """Every non-blank cwd with its count and newest stamp. With by_repo also group by saved git root."""
         ...
 
     def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
@@ -1443,6 +1452,10 @@ class SessionRepository(Protocol):
 
     def sessions_in_workspace(self, session_ids: Sequence[SessionId], workspace: str) -> frozenset[SessionId]:
         """The ids among ``session_ids`` whose row is in ``workspace``, by the rule ``SessionQuery.workspace_key`` filters by."""
+        ...
+
+    def saved_checkouts(self) -> tuple[PickerRoot, ...]:
+        """Distinct saved checkout identities for non-archived sessions, independent of page size."""
         ...
 
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId], reply_ids: Sequence[SessionId]) -> PickerFacts:

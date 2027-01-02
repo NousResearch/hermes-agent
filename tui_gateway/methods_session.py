@@ -6,6 +6,7 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 
 import contextlib
 
+from . import git_probe
 from .method_ctx import HandlerRegistry, bind_module
 from .methods_profiles import _session_row_summary
 from .resume import child_history as _resume_child_history
@@ -982,15 +983,13 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @method("session.workspace.move")
 def _(rid, params: dict) -> dict:
-    """Re-home a STORED session's workspace (by ``session_key``; no live agent required). git branch/root are
-    REPLACED (a stale ``git_repo_root`` kept the session under the project it left); a live agent follows even
-    mid-turn (refusing made the UI claim success while state.db kept the old cwd)."""
+    """Move the stored session by key and replace its branch and Git roots so it leaves the old project.
+    A live agent follows even mid-turn. Moving a stored session does not require one."""
     if not (target := _str_param(params, "session_key")):
         return _err(rid, 4007, "session_key required")
     if not (raw := _str_param(params, "cwd")):
         return _err(rid, 4016, "cwd required")
     from hermes_constants import translate_cwd_for_wsl_backend
-    # Snapshot under the lock — concurrent RPCs mutate _sessions.
     with _sessions_lock:
         live_sid, live = next(
             ((sid, sess) for sid, sess in list(_sessions.items()) if sess.get("session_key") == target), ("", None))
@@ -1010,7 +1009,8 @@ def _(rid, params: dict) -> dict:
                 return _err(rid, 4007, "session not found")
         else:
             try:
-                persistence.sessions.update_cwd(target, target_cwd, branch, root, replace_git_meta=True)
+                persistence.sessions.update_cwd(target, target_cwd, branch, root, replace_git_meta=True,
+                                                **git_probe.checkout_fields(target_cwd, root))
             except Exception as e:
                 return _err(rid, 5007, f"move failed: {e}")
     if live is not None:

@@ -715,6 +715,8 @@ def test_distinct_cwds_groups_counts_and_orders(backend, scope_a, scope_b):
     store_a.sessions.create(_new("sfc-cwd-arch", cwd="/w/archived"))
     store_a.sessions.set_archived(SessionId("sfc-cwd-arch"), True)
     store_b.sessions.create(_new("sfc-cwd-other", cwd="/w/other-scope"))
+    store_a.sessions.update_cwd(SessionId("sfc-cwd-a1"), "/w/a", git_repo_root="/first")
+    store_a.sessions.update_cwd(SessionId("sfc-cwd-a2"), "/w/a", git_repo_root="/second")
     store_a.sessions.end(SessionId("sfc-cwd-a1"), "cli_close")
     usage = store_a.sessions.distinct_session_cwds()
     # CONTRACT: space-only and null cwds are dropped (a tab is not a space: admitted verbatim), archived rows only with the flag, hidden children count, cwd ascending, other scopes never count.
@@ -727,6 +729,10 @@ def test_distinct_cwds_groups_counts_and_orders(backend, scope_a, scope_b):
     assert usage[0].last_active == max(a1.ended_at, a2.started_at)
     b1 = store_a.sessions.get(SessionId("sfc-cwd-b1"))
     assert usage[1] == SessionCwdUsage(cwd="/w/b", sessions=1, last_active=b1.started_at)
+    split = store_a.sessions.distinct_session_cwds(by_repo=True)
+    assert [(u.git_repo_root, u.sessions, u.last_active) for u in split if u.cwd == "/w/a"] == [
+        ("/first", 1, a1.ended_at), ("/second", 1, a2.started_at),
+    ]
     with_archived = store_a.sessions.distinct_session_cwds(include_archived=True)
     assert [u.cwd for u in with_archived] == ["\t", "/w/a", "/w/archived", "/w/b"]
     other = store_b.sessions.get(SessionId("sfc-cwd-other"))

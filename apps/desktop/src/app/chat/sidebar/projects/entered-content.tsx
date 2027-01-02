@@ -26,6 +26,7 @@ import { type NewSessionOwner, ownedNewSessionHandlers, projectOwnerRoute } from
 import { PROJECT_SESSION_PAGE, useRevealedRows, useWorkspaceNodeOpen } from './model'
 import { SidebarWorkspaceGroup } from './workspace-group'
 import {
+  checkoutKey,
   computeProjectPageTail,
   mergeRepoWorktreeGroups,
   overlayRepoLanes,
@@ -66,11 +67,7 @@ export function EnteredProjectContent({
   const effectiveHasMore = hasMore || Boolean(project.hasMore)
   const pageTail = useMemo(
     () =>
-      project.pageTail !== undefined
-        ? project.pageTail
-        : effectiveHasMore
-          ? computeProjectPageTail(project)
-          : null,
+      project.pageTail !== undefined ? project.pageTail : effectiveHasMore ? computeProjectPageTail(project) : null,
     [effectiveHasMore, project]
   )
   const loadingMore = Boolean(paging?.loadingMore)
@@ -220,8 +217,8 @@ function RepoFlatSection({
     () =>
       new Set(
         (discoveredWorktrees ?? [])
-          .map(worktree => worktree.path?.trim())
-          .filter((path): path is string => Boolean(path))
+          .filter(worktree => !worktree.isMain && worktree.path?.trim())
+          .map(worktree => checkoutKey(worktree.path))
       ),
     [discoveredWorktrees]
   )
@@ -234,7 +231,7 @@ function RepoFlatSection({
     group =>
       group.isMain ||
       !dismissedWorktrees.includes(laneKey(group)) ||
-      (removedWorktrees.includes(laneKey(group)) && group.path && discoveredWorktreePaths.has(group.path))
+      (removedWorktrees.includes(laneKey(group)) && group.path && discoveredWorktreePaths.has(checkoutKey(group.path)))
   )
 
   // Removal asks how: actually `git worktree remove` it, or just hide the lane
@@ -267,9 +264,16 @@ function RepoFlatSection({
           key={group.id}
           // The kanban bucket is read-only: it aggregates many task worktrees, so
           // "new session here" and "remove worktree" have no single target.
+          onHide={() => dismissWorktree(laneKey(group))}
           onNewSession={group.isKanban ? undefined : onNewSession}
           onNewSessionSplit={group.isKanban ? undefined : onNewSessionSplit}
-          onRemove={group.isMain || group.isKanban ? undefined : () => void requestRemove(group)}
+          onRemove={
+            group.isMain ||
+            group.isKanban ||
+            (group.isGit === false && !discoveredWorktreePaths.has(checkoutKey(group.path)))
+              ? undefined
+              : () => void requestRemove(group)
+          }
           owner={owner}
           renderRows={renderRows}
         />
@@ -316,11 +320,7 @@ function RepoFlatSection({
   }
 
   if (!showHeader) {
-    return (
-      <>
-        {body}
-      </>
-    )
+    return <>{body}</>
   }
 
   return (

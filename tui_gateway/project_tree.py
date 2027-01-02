@@ -14,6 +14,9 @@ import unicodedata
 from functools import cache
 from typing import Any, Callable, Optional
 
+from tui_gateway.git_probe import checkout_key, is_unc_path
+
+
 # cwd -> ``{"repo_root", "worktree_root"}`` (COMMON main root / this cwd's checkout root);
 # ``None`` when not in git or unprobeable (remote backend).
 Resolve = Callable[[str], Optional[dict]]
@@ -44,13 +47,18 @@ def stamp_profile(projects: list[dict], profile: str) -> None:
             session["profile"] = profile
 
 
+def _share_id(path: str) -> str:
+    """Normalize UNC aliases in identifiers, leaving paths intact for display and operations."""
+    return checkout_key(path).replace("\\", "/") if is_unc_path(path) else path
+
+
 def _branch_lane_id(repo_root: str, branch: str = "") -> str:
     """The one definition of a main-checkout lane id (must match the desktop)."""
-    return f"{repo_root}::branch::{(branch or '').strip()}"
+    return f"{_share_id(repo_root)}::branch::{(branch or '').strip()}"
 
 
 def _kanban_lane_id(repo_root: str) -> str:
-    return f"{repo_root}::kanban"
+    return f"{_share_id(repo_root)}::kanban"
 
 
 def _segments(path: str) -> list[str]:
@@ -76,19 +84,27 @@ def _comparison_segments(path: str) -> list[str]:
     ``comparisonSegments`` in the desktop's ``workspace-groups.ts``.
     """
     segs = [unicodedata.normalize("NFC", segment) for segment in _segments(path)]
-    return [segment.casefold() for segment in segs] if _is_windows_path(path) else segs
+    if not _is_windows_path(path):
+        return segs
+    folded = [segment.casefold() for segment in segs]
+    # Compare extended UNC and ordinary Git paths alike. Keep the original path on the wire.
+    if path.startswith(("\\\\", "//")) and folded[:2] in (["?", "unc"], [".", "unc"]):
+        folded = folded[2:]
+    if folded and folded[0] == "wsl$":
+        folded[0] = "wsl.localhost"
+    return folded
 
 
 def _path_key(path: str) -> str:
     """Canonical comparison key (separator/trailing-slash agnostic)."""
-    return "/".join(_comparison_segments(path))
+    return _share_id(path) if is_unc_path(path) else "/".join(_comparison_segments(path))
 
 
 def _lane_key(path_or_lane: str) -> str:
     """Canonicalize only the path portion of a lane id (branch labels stay byte-preserved)."""
     marker = next((m for m in ("::branch::", "::kanban") if m in path_or_lane), None)
     if marker is None:
-        return _path_key(path_or_lane)
+        return checkout_key(path_or_lane) if is_unc_path(path_or_lane) else _path_key(path_or_lane)
     root, suffix = path_or_lane.split(marker, 1)
     return f"{_path_key(root)}{marker}{suffix}"
 
@@ -181,25 +197,79 @@ def _place_by_heuristic(path: str) -> Optional[dict]:
     return _placement(path, _branch_lane_id(path, DEFAULT_BRANCH_LABEL), base, path, True, False, is_git=False)
 
 
+def _linked_placement(repo_root: str, worktree_root: str) -> dict:
+    kanban_dir = kanban_worktree_dir(worktree_root)
+    if kanban_dir:
+        return _kanban_placement(repo_root, kanban_dir)
+    label = base_name(worktree_root) or worktree_root
+    return _placement(repo_root, worktree_root, label, worktree_root, False, False)
+
+
+def _share_folder(cwd: str, root: str, branch: str, resolve: Optional[Resolve]) -> dict:
+    """Only a chat with the same recorded repository may inherit a parent checkout."""
+    folder, repo = checkout_key(cwd), checkout_key(root)
+    if resolve:
+        parent = _with_base_name(cwd)
+        while parent and is_unc_path(parent) and checkout_key(parent) != repo:
+            known = resolve(parent)
+            if known:
+                top = known.get("worktree_root") or ""
+                if (checkout_key(known.get("repo_root") or "") == repo
+                        and checkout_key(top) == checkout_key(parent)):
+                    return _linked_placement(root, top)
+                break
+            parent = _with_base_name(parent)
+
+    # Desktop creates linked worktrees under <repo>/.worktrees/<slug>.
+    # A path shape identifies a safe folder target, not permission to remove it.
+    relative = folder.removeprefix(repo.rstrip("\\") + "\\")
+    if relative != folder or folder == repo:
+        parts = relative.split("\\")
+        depth = 3 if parts[:2] == [".claude", "worktrees"] else 2
+        if (depth == 2 and parts[0] != ".worktrees") or len(parts) < depth or not parts[depth - 1]:
+            return _trunk_placement(root, branch)
+        # Trim only the subdirectory, preserving the user's spelling of the share.
+        for _ in parts[depth:]:
+            cwd = _with_base_name(cwd)
+        if kanban_dir := kanban_worktree_dir(cwd):
+            return _kanban_placement(root, kanban_dir)
+    return _placement(root, cwd, base_name(cwd) or cwd, cwd, False, False, is_git=False)
+
+
+def _session_checkout(cwd: str, saved: str, resolve: Optional[Resolve]) -> Optional[dict]:
+    """A share folder can be reused. A different checkout must not move an old chat."""
+    info = resolve(cwd) if cwd and resolve else None
+    if info and "by_repo" in info:
+        return info["by_repo"].get(checkout_key(saved)) if saved else None
+    if info and saved and is_unc_path(cwd) and checkout_key(info.get("repo_root") or "") != checkout_key(saved):
+        return None
+    return info
+
+
 def _place(
         cwd: str, branch: str, resolve: Optional[Resolve], persisted_root: str) -> Optional[dict]:
-    info = resolve(cwd) if resolve else None
+    info = _session_checkout(cwd, persisted_root, resolve)
     if info and info.get("repo_root") and info.get("worktree_root"):
         repo_root, worktree_root = info["repo_root"], info["worktree_root"]
-        if _path_key(worktree_root) == _path_key(repo_root) or info.get("is_main"):
+        same = checkout_key(worktree_root) == checkout_key(repo_root) if is_unc_path(worktree_root) else (
+            _path_key(worktree_root) == _path_key(repo_root)
+        )
+        if same or info.get("is_main"):
             return _trunk_placement(repo_root, branch)
-        kanban_dir = kanban_worktree_dir(worktree_root)
-        if kanban_dir:
-            return _kanban_placement(repo_root, kanban_dir)
-        label = base_name(worktree_root) or worktree_root
-        return _placement(repo_root, worktree_root, label, worktree_root, False, False)
+        return _linked_placement(repo_root, worktree_root)
 
     # No live probe: trust the persisted root; kanban tasks still collapse by path shape.
     if persisted_root:
         kanban_dir = kanban_worktree_dir(cwd)
         if kanban_dir:
             return _kanban_placement(persisted_root, kanban_dir)
+        if is_unc_path(cwd):
+            return _share_folder(cwd, persisted_root, branch, resolve)
         return _trunk_placement(persisted_root, branch)
+
+    if is_unc_path(cwd):
+        # Skipping a share probe is not evidence that a sibling checkout was deleted.
+        return _place_by_heuristic(cwd)
 
     # Unresolvable cwd: a deleted ``<repo>-<suffix>`` worktree still belongs to its parent.
     sibling_root = _probe_sibling_worktree(cwd, resolve) if resolve else ""
@@ -221,11 +291,9 @@ def _place_session(session: dict, resolve: Optional[Resolve]) -> Optional[dict]:
 def _session_repo_root(session: dict, resolve: Optional[Resolve]) -> str:
     """The COMMON repo root a session belongs to (folds linked worktrees)."""
     cwd = _field(session, "cwd")
-    if cwd and resolve:
-        info = resolve(cwd)
-        if info and info.get("repo_root"):
-            return info["repo_root"]
-    return _field(session, "git_repo_root")
+    root = _field(session, "git_repo_root")
+    info = _session_checkout(cwd, root, resolve)
+    return (info or {}).get("repo_root") or root
 
 
 def _lane_sort_key(group: dict) -> tuple:
@@ -260,7 +328,7 @@ _PLACEMENT_LANE_KEYS = ("lane_key", "lane_label", "lane_path", "is_main", "is_ka
 
 
 def _repo_node(root: str, label: str) -> dict:
-    return {"id": root, "label": label, "path": root, "groups": [], "sessionCount": 0}
+    return {"id": _share_id(root), "label": label, "path": root, "groups": [], "sessionCount": 0}
 
 
 def _placement_memo(resolve: Optional[Resolve]) -> Callable[[dict], Optional[dict]]:
@@ -286,7 +354,7 @@ def _build_repos(
 
     When *include_unplaced* is True (explicit Tier 1 projects), sessions with no cwd or git root
     keep a synthetic folder-less lane so ``projects.project_sessions`` never drops them."""
-    lanes: dict[str, tuple[dict, dict]] = {}  # lane identity -> (group, placement)
+    lanes: dict[tuple[str, str], tuple[dict, dict]] = {}  # lane identity -> (group, placement)
     unplaced: list[dict] = []
     place = _placement_memo(resolve)
     lane_key = cache(_lane_key)
@@ -296,19 +364,26 @@ def _build_repos(
             if include_unplaced:
                 unplaced.append(session)
             continue
-        lane_identity = lane_key(placement["lane_key"])
+        owner = placement["repo_key"]
+        lane_identity = (_path_key(owner), lane_key(placement["lane_key"]))
         if lane_identity not in lanes:
             group = dict(zip(_LANE_FIELDS, (placement[k] for k in _PLACEMENT_LANE_KEYS)))
             group["sessions"] = []
+            if not group["isMain"] and not group["isKanban"] and is_unc_path(group["path"]):
+                group["id"] = f'{_share_id(owner)}::checkout::{_share_id(group["path"])}'
             lanes[lane_identity] = (group, placement)
-        lanes[lane_identity][0]["sessions"].append(session)
+        group = lanes[lane_identity][0]
+        if placement["is_git"]:
+            group["isGit"] = True
+        group["sessions"].append(session)
     repos: dict[str, dict] = {}
     for group, placement in lanes.values():
         group["sessions"].sort(key=session_order_key, reverse=True)
         if include_lane_counts:
             group["sessionCount"] = len(group["sessions"])
         repo_key = placement["repo_key"]
-        repo = repos.setdefault(_path_key(repo_key), _repo_node(repo_key, placement["repo_label"]))
+        identity = _path_key(repo_key)
+        repo = repos.setdefault(identity, _repo_node(repo_key, placement["repo_label"]))
         repo["groups"].append(group)
         repo["sessionCount"] += len(group["sessions"])
     repo_list = list(repos.values())
@@ -578,9 +653,9 @@ def build_tree(
             continue
         seen.add(auto_key)
         _scope(auto_sessions)
-        _record_ordered(auto_root, auto_sessions)
+        _record_ordered(_share_id(auto_root), auto_sessions)
         result.append(_project_node(
-            auto_root, base_name(auto_root) or auto_root, auto_root, repos,
+            _share_id(auto_root), base_name(auto_root) or auto_root, auto_root, repos,
             repo_node["sessionCount"], _last_active(auto_sessions), _previews(auto_sessions),
             auto_sessions, **_auto_flags(auto_key), **_linked_cwds(auto_root, auto_root, auto_sessions)))
 
@@ -596,9 +671,9 @@ def build_tree(
             continue
         seen.add(root_key)
         label = repo.get("label") or base_name(root) or root
-        _record_ordered(root, [])
+        _record_ordered(_share_id(root), [])
         result.append(_project_node(
-            root, label, root, [_repo_node(root, label)], int(repo.get("sessions") or 0),
+            _share_id(root), label, root, [_repo_node(root, label)], int(repo.get("sessions") or 0),
             float(repo.get("last_active") or 0), [], **_auto_flags(root_key), **_linked_cwds(root, root, [])))
 
     # Auto-project basename labels can collide; explicit projects keep their user-chosen names.
@@ -615,5 +690,5 @@ def build_tree(
             result[0]["linkedCwds"] = home_cwds
 
     if only_project_id is not None:
-        result = [p for p in result if p["id"] == only_project_id][:1]
+        result = [p for p in result if p["id"] == _share_id(only_project_id)][:1]
     return {"projects": result, "scoped_session_ids": scoped_ids}

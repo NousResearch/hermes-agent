@@ -15,6 +15,7 @@ from session_rules.turns import flatten_message_text, project_compaction_message
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite._state.common import _shape_preview
+from persistence.sqlite.conversation._store import sql_common
 from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_copy_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
@@ -345,16 +346,29 @@ def _last_reply(candidates) -> Optional[str]:
     return None
 
 
+def saved_checkouts(holder: StoreHolder) -> list[dict]:
+    """A read-only connection may be looking at a pre-checkout schema."""
+    if "git_worktree_root" in sql_common.absent_optional_columns(holder, "sessions"):
+        return []
+    with holder._read_ctx() as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT DISTINCT cwd, git_repo_root, git_worktree_root FROM sessions "
+            "WHERE archived = 0 AND git_worktree_root IS NOT NULL AND git_repo_root IS NOT NULL"
+        )]
+
+
 def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_ids: Iterable[str],
                          segment_ids: Iterable[str]) -> tuple[dict, dict, dict]:
-    """``(roots, unlisted, last replies)`` in one store checkout. *roots*: ``{id: {id, cwd, git_repo_root}}``.
+    """``(roots, unlisted, last replies)`` in one store checkout. *roots*: opening cwd and saved Git roots.
     *unlisted*: ``{id: {id, git_branch, pinned, last_read_at, _preview_raw, _last_message_at,
     last_active}}``. *last replies*: ``{segment: the
     last reply text or None}`` from each segment's newest assistant rows with text (at most 8)."""
     unlisted_ids = list(unlisted_ids)
+    missing = sql_common.absent_optional_columns(holder, "sessions")
+    checkout = "NULL AS git_worktree_root" if "git_worktree_root" in missing else "git_worktree_root"
     with holder._read_ctx() as conn:
         roots = {row["id"]: dict(row) for row in conn.execute(
-            "SELECT id, cwd, git_repo_root FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
+            f"SELECT id, cwd, git_repo_root, {checkout} FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
             (_ids(root_ids),)).fetchall()}
         unlisted = {row["id"]: dict(row) for row in conn.execute(
             f"SELECT s.id, s.git_branch, s.pinned, s.last_read_at, {_sql_preview_raw('s.id')}, "

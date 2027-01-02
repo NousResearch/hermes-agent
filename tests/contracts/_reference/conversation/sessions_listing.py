@@ -292,6 +292,7 @@ class SessionListingMixin:
             session_id=tip.session_id, ended_at=tip.ended_at, end_reason=tip.end_reason, message_count=tip.message_count,
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
+            git_worktree_root=tip.git_worktree_root,
             transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
             runtime_revision=tip.runtime_revision, runtime_generation=tip.runtime_generation,
         )
@@ -317,7 +318,7 @@ class SessionListingMixin:
         found = (heads or {}).get(root_id or row["session_id"])
         lineage_ids = list(dict.fromkeys([*found, *chain])) if found is not None else chain
         if compact:
-            record = dataclasses.replace(record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0)
+            record = dataclasses.replace(record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0, git_worktree_root=None)
         last_active, last_message = self._activity_and_message_times(scope, surfaced)
         return SessionListEntry(
             session=record,
@@ -763,17 +764,21 @@ class SessionListingMixin:
             for last_active, row in self._recency(scope, rows)[: max(limit, 0)]
         )
 
-    def distinct_session_cwds(self, *, include_archived: bool = False) -> tuple[SessionCwdUsage, ...]:
+    def distinct_session_cwds(
+        self, *, include_archived: bool = False, by_repo: bool = False,
+    ) -> tuple[SessionCwdUsage, ...]:
         scope = self._backend.scope
-        groups: dict[str, list[float]] = {}
+        groups: dict[tuple[str, str], list[float]] = {}
         for row in self._table(scope).values():
             cwd = row["cwd"]
             # Blank is empty or spaces only (the store's TRIM default set).
             if cwd is None or not str(cwd).strip(" ") or (row["archived"] and not include_archived):
                 continue
             stamp = row["ended_at"] if row["ended_at"] is not None else row["started_at"]
-            groups.setdefault(str(cwd), []).append(stamp.timestamp())
-        return tuple(SessionCwdUsage(cwd=cwd, sessions=len(stamps), last_active=max(stamps)) for cwd, stamps in sorted(groups.items()))
+            root = (row["git_repo_root"] or "") if by_repo else ""
+            groups.setdefault((str(cwd), root), []).append(stamp.timestamp())
+        return tuple(SessionCwdUsage(cwd=cwd, sessions=len(stamps), last_active=max(stamps), git_repo_root=root or None)
+                     for (cwd, root), stamps in sorted(groups.items()))
 
     def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
         scope = self._backend.scope
@@ -805,11 +810,19 @@ class SessionListingMixin:
         table = self._table(self._backend.scope)
         return frozenset(SessionId(sid) for sid in session_ids if sid in table and _in_workspace(table[sid], workspace))
 
+    def saved_checkouts(self) -> tuple[PickerRoot, ...]:
+        return tuple(dict.fromkeys(
+            PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"], git_worktree_root=row["git_worktree_root"])
+            for row in self._table(self._backend.scope).values()
+            if not row["archived"] and row.get("git_worktree_root") is not None and row["git_repo_root"] is not None
+        ))
+
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId],
                              reply_ids: Sequence[SessionId]) -> PickerFacts:
         scope = self._backend.scope
         table = self._table(scope)
-        roots = {SessionId(sid): PickerRoot(cwd=table[sid]["cwd"], git_repo_root=table[sid]["git_repo_root"])
+        roots = {SessionId(sid): PickerRoot(cwd=table[sid]["cwd"], git_repo_root=table[sid]["git_repo_root"],
+                                            git_worktree_root=table[sid].get("git_worktree_root"))
                  for sid in root_ids if sid in table}
         segments = {}
         for sid in (sid for sid in segment_ids if sid in table):

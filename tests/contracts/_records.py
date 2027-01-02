@@ -53,6 +53,7 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "cwd": None,
     "git_branch": None,
     "git_repo_root": None,
+    "git_worktree_root": None,
     "git_metadata_generation": 0,
     "title": None,
     "title_source": None,

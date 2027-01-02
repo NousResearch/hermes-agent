@@ -7,6 +7,7 @@ would otherwise re-spawn ``git`` on every sidebar open, while the TTL keeps ``gi
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from collections.abc import Iterable
@@ -67,6 +68,15 @@ class _RootCache:
                 and not (cwd in roots and (f"common:{cwd}" in roots or neg.get(f"common:{cwd}", 0.0) > now))
             ]
 
+    def cached_pair(self, cwd: str) -> dict[str, str] | None:
+        """One snapshot. Never start a probe or join one that might be blocked on a share."""
+        with self._lock:
+            checkout = self._roots.get(cwd)
+            common = self._roots.get(f"common:{cwd}")
+        if checkout and common:
+            return {"worktree_root": checkout, "repo_root": common}
+        return None
+
     def resolve(self, key: str, probe) -> str:
         while True:
             with self._lock:
@@ -108,7 +118,7 @@ def invalidate() -> None:
 
 def repo_root(cwd: str) -> str:
     """Top-level git repo root for ``cwd`` (``""`` when not a repo)."""
-    return _cache.resolve(cwd, lambda: run_git(cwd, "rev-parse", "--show-toplevel")) if cwd else ""
+    return _cache.resolve(checkout_key(cwd), lambda: run_git(cwd, "rev-parse", "--show-toplevel")) if cwd else ""
 
 
 def common_repo_root(cwd: str) -> str:
@@ -124,17 +134,116 @@ def common_repo_root(cwd: str) -> str:
     def _probe() -> str:
         gitdir = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if gitdir:
-            gitdir = os.path.realpath(gitdir)
+            gitdir = os.path.normpath(gitdir) if is_unc_path(gitdir) else os.path.realpath(gitdir)
             if os.path.basename(gitdir) == ".git":
                 return os.path.dirname(gitdir).replace(os.sep, "/")
-        return repo_root(cwd)
+            # Submodules and separate Git directories name metadata, not the checkout.
+            return repo_root(cwd)
+        # A failed second probe on a share does not prove this is the main checkout.
+        return "" if is_unc_path(cwd) else repo_root(cwd)
 
-    return _cache.resolve(f"common:{cwd}", _probe)
+    return _cache.resolve(f"common:{checkout_key(cwd)}", _probe)
+
+
+def is_unc_path(path: str) -> bool:
+    """Recognize network shares without opening them. POSIX //paths have no drive."""
+    if not path or path[0] not in ("/", "\\"):
+        return False
+    drive = os.path.splitdrive(path)[0].replace("/", "\\")
+    if drive.startswith(("\\\\?\\", "\\\\.\\")):
+        # Extended UNC paths name shares, but \\?\C: is still a local drive.
+        return drive[4:].partition("\\")[0].lower() == "unc"
+    return drive.startswith("\\\\")
+
+
+def root_key(path: str) -> str:
+    """Match Windows share spellings without changing the display path or probing it."""
+    if not is_unc_path(path):
+        return path
+    key = os.path.normcase(os.path.normpath(path))
+    # Windows file pickers may use the extended namespace for Git's ordinary share.
+    if key.startswith(("\\\\?\\unc\\", "\\\\.\\unc\\")):
+        key = "\\\\" + key[8:]
+    return re.sub(r"^\\\\wsl\$(?=\\)", lambda _: r"\\wsl.localhost", key)
+
+
+def checkout_key(path: str) -> str:
+    """UNC servers and shares ignore case, but folders on the share may not."""
+    if not is_unc_path(path):
+        return path
+    drive, tail = os.path.splitdrive(os.path.normpath(path))
+    return root_key(drive) + tail
+
+
+def checkout_fields(cwd: str, root: str) -> dict[str, str]:
+    """Snapshot a successful explicit lookup for the session's generation-fenced write."""
+    if root and is_unc_path(cwd):
+        pair = _cache.cached_pair(checkout_key(cwd))
+        if pair and pair["repo_root"] == root:
+            return {"git_worktree_root": pair["worktree_root"]}
+    return {}
+
+
+def needs_git_metadata(row) -> bool:
+    """A user opening a chat on a share can fill in a checkout missing from older versions."""
+    return not (row.git_branch and row.git_repo_root) or (
+        is_unc_path(row.cwd) and not row.git_worktree_root
+    )
+
+
+def history_resolver(persistence, sessions, extra_paths=()):
+    """Reuse known checkout roots without probing shares or crossing profiles."""
+    if os.name != "nt" or persistence is None:
+        return resolve
+    if not any(is_unc_path(s.get("cwd") or "") for s in sessions) and not any(map(is_unc_path, extra_paths)):
+        return resolve
+    # A checkout can be reused by a different repository. Retain both
+    # identities so each chat can select the one its own metadata recorded.
+    pairs: dict[str, dict[str, dict[str, str] | None]] = {}
+    for row in persistence.sessions.saved_checkouts():
+        root, checkout = row.git_repo_root, row.git_worktree_root
+        if not root or not checkout or not is_unc_path(checkout):
+            continue
+        top, owner = checkout_key(checkout), checkout_key(root)
+        pair = {"repo_root": root, "worktree_root": checkout}
+        for key in (checkout_key(row.cwd or ""), top):
+            owners = pairs.setdefault(key, {})
+            previous = owners.setdefault(owner, pair)
+            if previous and checkout_key(previous["worktree_root"]) != top:
+                owners[owner] = None
+
+    def lookup(path):
+        if not is_unc_path(path):
+            return resolve(path)
+        key = folder = checkout_key(path)
+        while True:
+            owners = pairs.get(key)
+            if owners:
+                # Only a known checkout root can claim subfolders.
+                if key != folder:
+                    owners = {k: p for k, p in owners.items() if p and checkout_key(p["worktree_root"]) == key}
+                if len(owners) > 1:
+                    return {"by_repo": owners}
+                if owners:
+                    return next(iter(owners.values()))
+            cached = _cache.cached_pair(key)
+            if cached and (key == folder or checkout_key(cached["worktree_root"]) == key):
+                return cached
+            parent = os.path.dirname(key)
+            if parent == key or os.path.basename(key) in {".worktrees", ".claude"}:
+                return None
+            key = parent
+
+    return lookup
 
 
 def resolve(cwd: str) -> dict | None:
     """Inject-able resolver for ``project_tree.build_tree``: ``{repo_root: <common root>,
     worktree_root: <this checkout>}`` or None outside a repo (equal roots = main checkout)."""
+    # History reads can fall back to the saved root. Even the isdir before
+    # Git's timeout can block on an offline share or wake a WSL distribution.
+    if is_unc_path(cwd):
+        return _cache.cached_pair(checkout_key(cwd))
     worktree_root = repo_root(cwd)
     if not worktree_root:
         return None
@@ -171,7 +280,7 @@ def warm_roots(cwds: Iterable[str]) -> None:
     doesn't serialize one git spawn per session cwd; results land in the cache.
     Already-settled cwds are dropped first, so a warm sidebar refresh submits no work."""
     paths = sorted({(cwd or "").strip() for cwd in cwds} - {""})
-    pending = _cache.unsettled(paths)
+    pending = _cache.unsettled([path for path in paths if not is_unc_path(path)])
     if not pending and len(paths) > 1:
         # A cached batch no longer waits on probe workers. Give the gateway loop
         # a chance to acquire the GIL between CPU-bound phases of the tree build.

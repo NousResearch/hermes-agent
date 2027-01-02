@@ -132,7 +132,7 @@ SCHEMA_VERSION = 35
 # reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
 # failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
 READER_OPTIONAL_COLUMNS = {
-    "sessions": frozenset({"turn_started_at", "compression_count"}),
+    "sessions": frozenset({"turn_started_at", "compression_count", "git_worktree_root"}),
     "session_admissions": frozenset({"started_at"}),
 }
 
@@ -231,6 +231,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     cwd TEXT,
     git_branch TEXT,
     git_repo_root TEXT,
+    git_worktree_root TEXT,
     git_metadata_generation INTEGER NOT NULL DEFAULT 0,
     billing_provider TEXT,
     billing_base_url TEXT,
@@ -643,6 +644,9 @@ BEGIN
 # otherwise dies on the bare FK with no hint. It prints the RAISE text verbatim and buckets errors by phrase,
 # so the text must stay free of the words it reads as storage damage, lock contention or disk trouble.
 DEFERRED_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_sessions_saved_checkouts
+    ON sessions(cwd, git_repo_root, git_worktree_root)
+    WHERE archived = 0 AND git_worktree_root IS NOT NULL AND git_repo_root IS NOT NULL;
 DROP TRIGGER IF EXISTS sessions_turn_clock_end;
 CREATE TRIGGER IF NOT EXISTS sessions_turn_clock_end
 AFTER UPDATE OF ended_at ON sessions

@@ -180,17 +180,23 @@ async def test_a_refused_move_leaves_the_chat_where_it_was(tmp_path, monkeypatch
 @pytest.mark.asyncio
 async def test_the_users_own_move_replaces_a_pending_one(tmp_path, monkeypatch):
     from gateway.session_persistence import authority_persistence
+    from tui_gateway import git_probe
     chat = await _chat(tmp_path, monkeypatch)
     try:
         chosen = tmp_path / 'chosen'
         chosen.mkdir()
         _move(chat, chat.worktree)
+        # Keep real workspace and authority validation. Supply the verified pair at the Git boundary.
+        monkeypatch.setattr(git_probe, 'common_repo_root', lambda cwd: str(chat.start))
+        monkeypatch.setattr(git_probe, 'checkout_fields', lambda cwd, root: {'git_worktree_root': cwd})
         row = authority_persistence(chat.authority).sessions.get(chat.sid)
         await _call(chat.owner, 'session.mutate', session_id=chat.sid, request_id='user-move', operation='workspace',
                     payload={'cwd': str(chosen)}, expected_revision=row.runtime_revision,
                     expected_generation=row.runtime_generation)
         await _boundary(chat)
         assert _policy(chat.authority, chat.sid).cwd == str(chosen)
+        moved = authority_persistence(chat.authority).sessions.get(chat.sid)
+        assert (moved.git_repo_root, moved.git_worktree_root) == (str(chat.start), str(chosen))
     finally:
         await _closed(chat)
 

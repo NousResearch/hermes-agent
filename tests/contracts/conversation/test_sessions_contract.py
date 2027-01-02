@@ -394,17 +394,28 @@ def test_publish_git_metadata_generation_fencing(backend, scope_a):
     gen1 = store_a.sessions.update_cwd(sid, "/w")
     gen2 = store_a.sessions.update_cwd(sid, "/w")
     # CONTRACT: publishing against a superseded generation is refused; the current generation lands.
-    assert store_a.sessions.publish_git_metadata(sid, "/w", gen1, git_branch="stale") is False
+    assert store_a.sessions.publish_git_metadata(
+        sid, "/w", gen1, "stale", "/other", git_worktree_root="/old") is False
     row = store_a.sessions.get(sid)
     assert row.git_branch is None
-    assert store_a.sessions.publish_git_metadata(sid, "/w", gen2, git_branch="fresh") is True
+    assert row.git_worktree_root is None
+    assert store_a.sessions.publish_git_metadata(
+        sid, "/w", gen2, "fresh", "/main", git_worktree_root="/w") is True
     row = store_a.sessions.get(sid)
-    assert row.git_branch == "fresh"
+    assert (row.git_branch, row.git_repo_root, row.git_worktree_root) == ("fresh", "/main", "/w")
+    assert store_a.sessions.picker_session_facts([sid], [], []).roots[sid].git_worktree_root == "/w"
     # CONTRACT: publishes with no non-empty git fields or an invalid generation are refused, leaving the published state intact.
     assert store_a.sessions.publish_git_metadata(sid, "/w", gen2) is False
     assert store_a.sessions.publish_git_metadata(sid, "/w", 0, git_branch="b") is False
     row = store_a.sessions.get(sid)
     assert row.git_branch == "fresh"
+    store_a.sessions.update_cwd(sid, "/w")
+    assert store_a.sessions.get(sid).git_worktree_root == "/w"
+    store_a.sessions.update_cwd(sid, "/w", replace_git_meta=True)
+    assert store_a.sessions.get(sid).git_worktree_root is None
+    store_a.sessions.update_cwd(sid, "/w", git_repo_root="/main", git_worktree_root="/w")
+    store_a.sessions.update_cwd(sid, "/other")
+    assert store_a.sessions.picker_session_facts([sid], [], []).roots[sid].git_worktree_root is None
 
 
 # ── Lineage ──────────────────────────────────────────────────────────────────

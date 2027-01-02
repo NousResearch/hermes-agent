@@ -339,6 +339,8 @@ _INHERIT_PARENT_META_SQL = (
     "UPDATE sessions\n                       SET "
     + _INHERIT_SEP.join((
         *(_inherit_col_sql(c) for c in ("cwd", "git_repo_root", "git_branch")),
+        _inherit_col_sql("git_worktree_root", " AND (sessions.cwd IS NULL OR sessions.cwd=p.cwd)"
+                          " AND (sessions.git_repo_root IS NULL OR sessions.git_repo_root=p.git_repo_root)"),
         _inherit_col_sql("profile_name", "\n" + " " * 46 + f"AND ({_SAME_KEY_NAMESPACE_SQL})"),
     ))
     + "\n                     WHERE id = ? AND parent_session_id IS NOT NULL"
@@ -584,9 +586,20 @@ def promote_to_session_reset(holder: StoreHolder, session_id: str, reason: str =
         return False
 
 
+def _captured_git(branch, root, checkout, *, replace=False):
+    """The common root and checkout describe one probe. Never keep a previous checkout with a new root."""
+    fields = {}
+    if (name := (branch or "").strip()) or replace:
+        fields["git_branch"] = name or None
+    if (repo := (root or "").strip()) or replace:
+        fields["git_repo_root"] = path_text(repo) or None
+        fields["git_worktree_root"] = (path_text((checkout or "").strip()) or None) if repo else None
+    return fields
+
+
 def update_session_cwd(
     holder: StoreHolder, session_id: str, cwd: str, git_branch: Optional[str] = None,
-    git_repo_root: Optional[str] = None, replace_git_meta: bool = False,
+    git_repo_root: Optional[str] = None, replace_git_meta: bool = False, *, git_worktree_root: Optional[str] = None,
 ) -> Optional[int]:
     """Persist the authoritative cwd and claim a Git metadata generation. git fields are written
     only when non-empty (a probe failure never clobbers a value) except under ``replace_git_meta``
@@ -594,23 +607,18 @@ def update_session_cwd(
     generation so an older worker cannot overwrite a newer claim (A -> B -> A)."""
     if not session_id or not cwd:
         return None
-    branch = (git_branch or "").strip()
-    repo_root = repo_root_text(cwd, git_repo_root)
+    git_repo_root = repo_root_text(cwd, git_repo_root)
+    git_worktree_root = repo_root_text(cwd, git_worktree_root)
     cwd = path_text(cwd)
+
     def _do(conn):
         current = conn.execute("SELECT cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if current is None:
             return None
+        fields = _captured_git(git_branch, git_repo_root, git_worktree_root, replace=current[0] != cwd or replace_git_meta)
         sets = ["cwd = ?", "git_metadata_generation = COALESCE(git_metadata_generation, 0) + 1"]
-        params: list[Any] = [cwd]
-        if current[0] != cwd or replace_git_meta:
-            sets.extend(("git_branch = ?", "git_repo_root = ?"))
-            params.extend((branch or None, repo_root or None))
-        else:  # same cwd: only overwrite with captured (non-empty) values
-            for col, val in (("git_branch", branch), ("git_repo_root", repo_root)):
-                if val:
-                    sets.append(f"{col} = ?")
-                    params.append(val)
+        sets.extend(f"{col} = ?" for col in fields)
+        params: list[Any] = [cwd, *fields.values()]
         conn.execute(f"UPDATE sessions SET {', '.join(sets)} WHERE id = ?", [*params, session_id])
         row = conn.execute(
             "SELECT git_metadata_generation FROM sessions WHERE id = ?", (session_id,),
@@ -621,24 +629,19 @@ def update_session_cwd(
 
 def publish_session_git_metadata(
     holder: StoreHolder, session_id: str, cwd: str, generation: int, git_branch: Optional[str] = None,
-    git_repo_root: Optional[str] = None,
+    git_repo_root: Optional[str] = None, *, git_worktree_root: Optional[str] = None,
 ) -> bool:
     """Publish async Git enrichment only while its cwd claim is current."""
     valid_generation = isinstance(generation, int) and not isinstance(generation, bool) and generation >= 1
     if not session_id or not cwd or not valid_generation:
         return False
-    fields = [
-        (col, val) for col, val in (
-            ("git_branch", (git_branch or "").strip()),
-            ("git_repo_root", repo_root_text(cwd, git_repo_root)),
-        ) if val
-    ]
+    fields = _captured_git(git_branch, repo_root_text(cwd, git_repo_root), repo_root_text(cwd, git_worktree_root))
     if not fields:
         return False
     return holder._write_rowcount(
-        f"UPDATE sessions SET {', '.join(f'{col} = ?' for col, _ in fields)} "
+        f"UPDATE sessions SET {', '.join(f'{col} = ?' for col in fields)} "
         "WHERE id = ? AND cwd = ? AND git_metadata_generation = ?",
-        [val for _, val in fields] + [session_id, path_text(cwd), generation],
+        [*fields.values(), session_id, path_text(cwd), generation],
     ) == 1
 
 
@@ -1089,7 +1092,7 @@ def session_unread(session_row: dict[str, Any]) -> bool:
 
 
 _SESSION_COMPACT_EXCLUDED = frozenset(
-    {"system_prompt", "system_prompt_hash", "git_metadata_generation"}
+    {"system_prompt", "system_prompt_hash", "git_metadata_generation", "git_worktree_root"}
 )
 
 

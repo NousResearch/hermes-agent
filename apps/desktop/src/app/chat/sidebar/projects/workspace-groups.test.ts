@@ -6,6 +6,7 @@ import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import {
   baseName,
+  branchLaneId,
   excludeProjectSessions,
   kanbanWorktreeDir,
   laneSwitchTarget,
@@ -14,6 +15,7 @@ import {
   NO_PROJECT_ID,
   overlayLiveLanes,
   overlayLivePreviews,
+  overlayRepoLanes,
   projectOwnerBySessionId,
   reconcileEnteredProjectSessions,
   sessionBucketId,
@@ -114,6 +116,147 @@ describe('sortWorktreeGroups', () => {
 })
 
 describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
+  it.each([String.raw`\\Host\Share\checkouts\topic`, String.raw`\\?\UNC\Host\Share\checkouts\topic`])(
+    'matches saved checkout %s before the branch even if Git uses different separators',
+    saved => {
+      const other = '//host/share/checkouts/elsewhere'
+      const repo = {
+        id: '//host/share/repo',
+        path: '//host/share/repo',
+        groups: [lane({ id: saved, label: 'Topic', isMain: false, path: saved, sessions: [makeCwdSession(saved)] })]
+      }
+      const discovered: HermesGitWorktree[] = [
+        { branch: 'Topic', detached: false, isMain: false, locked: false, path: other },
+        { branch: 'fix/actual', detached: false, isMain: false, locked: false, path: '//host/share/checkouts/topic/' }
+      ]
+
+      const groups = mergeRepoWorktreeGroups(repo, discovered)
+
+      expect(groups).toHaveLength(2)
+      expect(groups.find(group => group.sessions.length)).toMatchObject({
+        id: saved,
+        label: 'fix/actual',
+        path: saved
+      })
+      expect(groups.find(group => group.path === other)?.sessions).toEqual([])
+    }
+  )
+
+  it.each(['//?/C:/', '//./C:/'])('treats %s as an extended local drive for live chats', prefix => {
+    const path = prefix + 'Repo/.worktrees/Fix'
+    const repo = {
+      id: 'repo',
+      label: 'repo',
+      path: prefix + 'Repo',
+      sessionCount: 0,
+      groups: [lane({ id: path, path, label: 'Fix', isMain: false, sessions: [] })]
+    }
+    const live = makeCwdSession(path.toLowerCase() + '/src', { id: 'new' })
+    const overlaid = overlayRepoLanes(repo, [live])
+
+    expect(overlaid.groups).toHaveLength(1)
+    expect(overlaid.groups[0]).toMatchObject({ path, sessions: [live] })
+  })
+
+  it('gives a nested worktree on a share a folder target without granting Git actions', () => {
+    const root = '//host/share/repo'
+    const repo = { id: 'repo', label: 'repo', path: root, sessionCount: 0, groups: [] }
+    const path = root + '/.claude/worktrees/t_abc12345'
+    const live = makeCwdSession(path + '/src', { id: 'new', git_repo_root: root })
+    const overlay = overlayRepoLanes(repo, [live])
+    expect(overlay.groups).toHaveLength(1)
+    expect(overlay.groups[0]).toMatchObject({ path, isMain: false, isGit: false, sessions: [live] })
+    expect(overlay.groups[0].isKanban).not.toBe(true)
+  })
+
+  it('does not attach a live chat to another repository that reused the same share folder', () => {
+    const path = '//host/share/work'
+    const group = lane({ id: path, path, isMain: false, label: 'linked', sessions: [] })
+    const repo = { groups: [group], id: 'repo', label: 'repo', path: '//host/share/a', sessionCount: 0 }
+    const other = makeCwdSession(path + '/src', { id: 'new', git_repo_root: '//host/share/b' })
+    expect(overlayRepoLanes(repo, [other]).groups[0]?.sessions).toEqual([])
+  })
+
+  it('keeps the outer named share lane when a nested path looks like another worktree', () => {
+    const path = '//host/share/repo'
+    const repo = { groups: [], id: path, label: 'repo', path, sessionCount: 0 }
+    const outer = path + '/.worktrees/one'
+    const chat = makeCwdSession(outer + '/.worktrees/t_abcd/src', { git_repo_root: path })
+    expect(overlayRepoLanes(repo, [chat]).groups[0]?.path).toBe(outer)
+  })
+
+  it('matches equivalent share IDs while keeping worktrees scoped to the owning repository', () => {
+    const path = '//Host/Share/repo'
+    const repo = { groups: [], id: path, label: 'repo', path, sessionCount: 0 }
+    const chat = makeCwdSession('//host/share/repo/.worktrees/dev/src', { git_repo_root: path })
+    const expected = '//host/share/repo::checkout:://host/share/repo/.worktrees/dev'
+    expect(overlayRepoLanes(repo, [chat]).groups[0]?.id).toBe(expected)
+    expect(branchLaneId(path, 'Main')).toBe(branchLaneId('//host/share/repo', 'Main'))
+  })
+
+  it('keeps case-distinct share folders and does not move an older chat by a matching branch name', () => {
+    const path = String.raw`\\host\share\Topic`
+    const group = lane({
+      id: path,
+      isMain: false,
+      isGit: false,
+      label: 'Topic',
+      path,
+      sessions: [makeCwdSession(path)]
+    })
+    const other = '//host/share/topic'
+    const discovered = [{ branch: 'Topic', detached: false, isMain: false, locked: false, path: other }]
+    const groups = mergeRepoWorktreeGroups({ id: 'repo', path: '//host/share/repo', groups: [group] }, discovered)
+
+    expect(groups.find(g => g.sessions.length)?.path).toBe(path)
+    expect(groups.find(g => g.path === other)?.sessions).toEqual([])
+
+    const live = makeCwdSession(other + '/src', { id: 'live' })
+    const overlaid = overlayRepoLanes(
+      { groups, id: 'repo', label: 'repo', path: '//host/share/repo', sessionCount: 1 },
+      [live]
+    )
+
+    expect(overlaid.groups.find(g => g.path === other)?.sessions).toEqual([live])
+  })
+
+  it('retains a moved share lane beside a discovered checkout with the same name', () => {
+    const path = '//wsl$/Ubuntu/feat'
+    const moved = '//wsl.localhost/Ubuntu/moved'
+    const group = lane({ id: path, label: 'feat', path, isMain: false, sessions: [makeCwdSession(path)] })
+    const repo = { id: 'repo', path: '//wsl$/Ubuntu/repo', label: 'repo', sessionCount: 1, groups: [group] }
+    const groups = mergeRepoWorktreeGroups(repo, [
+      { branch: 'feat', detached: false, isMain: false, locked: false, path: moved }
+    ])
+    const live = makeCwdSession('//wsl$/Ubuntu/moved/src', { id: 'live' })
+    const overlay = overlayRepoLanes({ ...repo, groups }, [live])
+
+    expect(overlay.groups.find(g => g.path === moved)?.sessions).toEqual([live])
+    expect(overlay.groups.find(g => g.path === path)?.sessions).toEqual(group.sessions)
+    expect(overlay.sessionCount).toBe(2)
+  })
+
+  it('keeps an existing chat in its saved checkout when cwd is a junction into the repo', () => {
+    const path = '//host/share/linked'
+    const saved = makeCwdSession('//?/UNC/host/share/repo/alias', { id: 'saved' })
+    const group = lane({ id: path, label: 'linked', isMain: false, isGit: true, path, sessions: [saved] })
+    const repo = { id: 'repo', path: '//host/share/repo', label: 'repo', sessionCount: 1, groups: [group] }
+    const overlay = overlayRepoLanes(repo, [{ ...saved, title: 'updated' }])
+
+    expect(overlay.groups).toHaveLength(1)
+    expect(overlay.groups[0]).toMatchObject({ path, sessions: [{ id: saved.id, title: 'updated' }] })
+  })
+
+  it('does not add an empty detached lane for another spelling of a known worktree', () => {
+    const saved = String.raw`\\Host\Share\work`
+    const group = lane({ id: saved, label: 'topic', isMain: false, path: saved, sessions: [makeCwdSession(saved)] })
+    const discovered = [{ branch: '', detached: true, isMain: false, locked: false, path: '//host/share/work' }]
+
+    expect(mergeRepoWorktreeGroups({ id: 'repo', path: '//host/share/repo', groups: [group] }, discovered)).toEqual([
+      group
+    ])
+  })
+
   it('injects a linked worktree lane discovered by git that has no sessions yet', () => {
     const repo = {
       id: '/repo',

@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 import threading
 
+from persistence import SessionId
+from persistence_assembly import open_persistence_reader
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 from persistence.sqlite.conversation._store.sessions import (
@@ -23,6 +25,45 @@ def _open_pair(tmp_path):
 def _require_generation(value: int | None) -> int:
     assert isinstance(value, int) and not isinstance(value, bool)
     return value
+
+
+def test_checkout_and_async_probe_use_the_stored_folder_text(tmp_path):
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "s", "desktop", cwd="/old")
+        folder = "/repo/caf\udce9"
+        generation = _require_generation(update_session_cwd(
+            db, "s", folder, "branch", "/repo", git_worktree_root=folder,
+        ))
+        row = get_session(db, "s")
+        assert row and row["cwd"] == row["git_worktree_root"] == "/repo/caf\ufffdDCE9"
+        assert publish_session_git_metadata(
+            db, "s", folder, generation, "next", "/repo", git_worktree_root="/repo/caf\ufffd",
+        )
+        row = get_session(db, "s")
+        assert row and row["git_branch"] == "next" and row["git_worktree_root"] is None
+    finally:
+        db.close()
+
+
+def test_compression_keeps_a_checkout_only_for_the_same_stored_folder(tmp_path):
+    from persistence.sqlite.conversation._store.compression import publish_compression_child
+
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "parent", "desktop", cwd="/old")
+        folder = "/repo/caf\udce9"
+        update_session_cwd(db, "parent", folder, "branch", "/repo", git_worktree_root="/repo/link")
+        for parent, child, cwd in [("parent", "same", folder), ("same", "moved", "/repo/caf\udcea")]:
+            publish_compression_child(
+                db, parent_session_id=parent, child_session_id=child, cwd=cwd, source="desktop",
+                messages=[{"role": "user", "content": "continue"}], require_compression_lease=False,
+            )
+        same, moved = get_session(db, "same"), get_session(db, "moved")
+        assert same and same["git_worktree_root"] == "/repo/link"
+        assert moved and moved["git_worktree_root"] is None
+    finally:
+        db.close()
 
 
 def test_delayed_probe_cannot_overwrite_newer_a_b_a_claim(tmp_path):
@@ -194,6 +235,38 @@ def test_generation_authority_is_scoped_to_each_profile_database(tmp_path):
     finally:
         first.close()
         second.close()
+
+
+def test_missing_checkout_column_is_optional_until_writer_reconciles(tmp_path):
+    path = tmp_path / "state.db"
+    db = StoreHolder(path)
+    try:
+        create_session(db, "s", "desktop", cwd="/repo/subdir", git_repo_root="/repo")
+    finally:
+        db.close()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("DROP INDEX idx_sessions_saved_checkouts")
+        conn.execute("ALTER TABLE sessions DROP COLUMN git_worktree_root")
+        conn.commit()
+    finally:
+        conn.close()
+    with open_persistence_reader(path, check_drift=True) as reader:
+        sid = SessionId("s")
+        assert reader.sessions.saved_checkouts() == ()
+        old = reader.sessions.get(sid)
+        assert old and old.git_worktree_root is None
+        saved = reader.sessions.picker_session_facts([sid], [], []).roots[sid]
+        assert (saved.git_repo_root, saved.git_worktree_root) == ("/repo", None)
+    writer = StoreHolder(path)
+    try:
+        before = get_session(writer, "s")
+        assert before and before["git_worktree_root"] is None
+        update_session_cwd(writer, "s", "/repo/subdir", "main", "/repo", git_worktree_root="/repo")
+        after = get_session(writer, "s")
+        assert after and after["git_worktree_root"] == "/repo"
+    finally:
+        writer.close()
 
 
 def test_legacy_sessions_table_reconciles_generation_column(tmp_path):

@@ -255,7 +255,9 @@ def _workspace(repo: Any, session_id: str, payload: Mapping[str, Any], prepared:
     for sid in dict.fromkeys([*ids, snapshot.target]):
         row = tables.get("sessions", {}).get(sid)
         if row is not None:
-            row.update(cwd=cwd, git_branch=git["branch"] or None, git_repo_root=git["root"] or None, git_metadata_generation=(row.get("git_metadata_generation") or 0) + 1)
+            row.update(cwd=cwd, git_branch=git["branch"] or None, git_repo_root=git["root"] or None,
+                       git_worktree_root=git.get("git_worktree_root"),
+                       git_metadata_generation=(row.get("git_metadata_generation") or 0) + 1)
     return {session_id, snapshot.target}, {"cwd": cwd, "branch": git["branch"] or None, "git_repo_root": git["root"] or None, "execution_generation": generation}
 
 

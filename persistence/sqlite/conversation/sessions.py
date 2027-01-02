@@ -193,6 +193,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         cwd=row.get("cwd"),
         git_branch=row.get("git_branch"),
         git_repo_root=row.get("git_repo_root"),
+        git_worktree_root=row.get("git_worktree_root"),
         git_metadata_generation=int(row.get("git_metadata_generation") or 0),
         title=row.get("title"),
         title_source=_TITLE_SOURCES.get(row.get("title_source")),
@@ -648,11 +649,13 @@ class SQLiteSessionRepository:
         git_branch: Optional[str] = None,
         git_repo_root: Optional[str] = None,
         *,
+        git_worktree_root: Optional[str] = None,
         replace_git_meta: bool = False,
     ) -> Optional[int]:
         holder = self._store.holder()
         with refusals(holder, session_id):
-            return update_session_cwd(holder, session_id, cwd, git_branch, git_repo_root, replace_git_meta=replace_git_meta)
+            return update_session_cwd(holder, session_id, cwd, git_branch, git_repo_root,
+                                      replace_git_meta=replace_git_meta, git_worktree_root=git_worktree_root)
 
     def publish_git_metadata(
         self,
@@ -661,10 +664,13 @@ class SQLiteSessionRepository:
         generation: int,
         git_branch: Optional[str] = None,
         git_repo_root: Optional[str] = None,
+        *,
+        git_worktree_root: Optional[str] = None,
     ) -> bool:
         holder = self._store.holder()
         with refusals(holder, session_id):
-            return bool(publish_session_git_metadata(holder, session_id, cwd, generation, git_branch, git_repo_root))
+            return bool(publish_session_git_metadata(holder, session_id, cwd, generation, git_branch,
+                                                     git_repo_root, git_worktree_root=git_worktree_root))
 
     def set_archived(self, session_id: SessionId, archived: bool, *, notify: bool = True) -> ArchiveChange:
         holder = self._store.holder()
@@ -895,13 +901,19 @@ class SQLiteSessionRepository:
         with refusals(holder):
             return frozenset(SessionId(sid) for sid in stored_reads.sessions_in_workspace(holder, session_ids, workspace))
 
+    def saved_checkouts(self) -> tuple[PickerRoot, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return tuple(PickerRoot(**row) for row in stored_reads.saved_checkouts(holder))
+
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId],
                              reply_ids: Sequence[SessionId]) -> PickerFacts:
         holder = self._store.holder()
         with refusals(holder):
             roots, segments, replies = stored_reads.picker_session_facts(holder, root_ids, segment_ids, reply_ids)
         return PickerFacts(
-            roots={SessionId(sid): PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"]) for sid, row in roots.items()},
+            roots={SessionId(sid): PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"],
+                                             git_worktree_root=row["git_worktree_root"]) for sid, row in roots.items()},
             segments={SessionId(sid): PickerSegment(preview=_shape_preview(row["_preview_raw"]), git_branch=row["git_branch"],
                                                     pinned=bool(row["pinned"]), last_active=row["last_active"],
                                                     unread=session_unread(row), last_read_at=row["last_read_at"])
@@ -1128,12 +1140,13 @@ class SQLiteSessionRepository:
             for row in rows
         )
 
-    def distinct_session_cwds(self, *, include_archived: bool = False) -> tuple[SessionCwdUsage, ...]:
+    def distinct_session_cwds(
+        self, *, include_archived: bool = False, by_repo: bool = False,
+    ) -> tuple[SessionCwdUsage, ...]:
         holder = self._store.holder()
         with refusals(holder):
-            rows = distinct_session_cwds(holder, include_archived=include_archived)
-        return tuple(SessionCwdUsage(cwd=row["cwd"], sessions=row["sessions"], last_active=row["last_active"])
-                     for row in rows)
+            rows = distinct_session_cwds(holder, include_archived=include_archived, by_repo=by_repo)
+        return tuple(SessionCwdUsage(**row) for row in rows)
 
     def roster_sessions(self, *, owner_user_id: Optional[str], owner: OwnerRule | None) -> RosterSessions:
         holder = self._store.holder(reacquire=False)

@@ -1,11 +1,13 @@
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as newSessionDrag from '@/app/chat/new-session-drag'
 import { ConfirmHost } from '@/components/confirm-host'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import type { HermesApiRequest } from '@/global'
 import { $confirmRequest } from '@/store/confirm'
 import { $dismissedWorktreeIds, dismissWorktree } from '@/store/layout'
+import * as projects from '@/store/projects'
 import { $startWorkSessionRequest, $worktreeDialog } from '@/store/projects'
 
 import { EnteredProjectContent } from './entered-content'
@@ -155,6 +157,53 @@ describe("another gateway's project git", () => {
     expect(localGit.branchList).not.toHaveBeenCalled()
     expect(localGit.branchSwitch).not.toHaveBeenCalled()
   })
+  it('keeps an unverified share folder for new sessions, splits and reveal without offering removal', async () => {
+    const { api } = installBridge()
+    const path = String.raw`\\server\share\Topic`
+    const group = { id: path, isGit: false, isMain: false, label: 'Topic', path, sessions: [] }
+    const repo = { groups: [group], id: '/code/app', label: 'app', path: '/code/app', sessionCount: 0 }
+    const onNewSession = vi.fn()
+    const onNewSessionSplit = vi.fn()
+    const drag = vi.spyOn(newSessionDrag, 'startNewSessionDrag').mockImplementation(create => {
+      create({ anchor: 'workspace', dir: 'right' })
+    })
+    const reveal = vi.spyOn(projects, 'revealPath').mockResolvedValue(undefined)
+
+    try {
+      render(
+        <SidebarProvider>
+          <EnteredProjectContent
+            onNewSession={onNewSession}
+            onNewSessionSplit={onNewSessionSplit}
+            project={{ ...studioApp, repos: [repo] }}
+            renderRows={() => null}
+          />
+        </SidebarProvider>
+      )
+      const add = screen.getByRole('button', { name: /new session/i })
+
+      fireEvent.click(add)
+      await waitFor(() => expect(onNewSession).toHaveBeenCalledWith(path, STUDIO))
+      fireEvent.pointerDown(add, { button: 0 })
+      await waitFor(() =>
+        expect(onNewSessionSplit).toHaveBeenCalledWith('right', expect.objectContaining({ cwd: path }))
+      )
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false })
+      const open = await screen.findByRole('menuitem', { name: /reveal/i })
+
+      expect(screen.queryByText(/remove worktree/i)).toBeNull()
+      fireEvent.click(open)
+      await waitFor(() => expect(reveal).toHaveBeenCalledWith(path))
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide from sidebar' }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: /new session/i })).toBeNull())
+      expect(api).not.toHaveBeenCalled()
+    } finally {
+      drag.mockRestore()
+      reveal.mockRestore()
+    }
+  })
+
   it("hides another gateway's lane apart from a local lane at the same path", async () => {
     installBridge()
 

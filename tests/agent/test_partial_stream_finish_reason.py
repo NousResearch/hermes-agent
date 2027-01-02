@@ -1090,6 +1090,73 @@ class TestMergedFinishChunkSurvivesSSEGuard:
         assert response.choices[0].message.content == "Hello."
 
 
+@pytest.mark.parametrize("parts", [
+    ["Started. job", "_id", ":", " `web-1`", ", about 9 min"],
+    ["In ", "d"],
+    ["The ", "event"],
+    ["Your ", "id"],
+    ["Please ", "retry"],
+    ["Started.\n    job", ":", " ready"],
+])
+@patch("run_agent.AIAgent._create_request_openai_client")
+@patch("run_agent.AIAgent._close_request_openai_client")
+def test_midline_sse_lookalikes_are_delivered_before_interrupt(_close, create, parts):
+    """Ordinary mid-line deltas are not SSE fields, even if Stop follows reasoning."""
+    agent = _make_agent()
+    shown = []
+    agent.stream_delta_callback = lambda text: shown.append(text) if text else None
+    agent.reasoning_callback = lambda _text: shown.append("<reasoning>")
+
+    def stream():
+        for text in parts:
+            yield _make_stream_chunk(content=text)
+        reasoning = _make_stream_chunk()
+        reasoning.choices[0].delta.reasoning_content = "still working"
+        yield reasoning
+        agent._interrupt_requested = True
+        yield reasoning
+
+    client = MagicMock()
+    client.chat.completions.create.side_effect = lambda *a, **kw: stream()
+    create.return_value = client
+    with pytest.raises(InterruptedError):
+        agent._interruptible_streaming_api_call({})
+    assert shown == [*parts, "<reasoning>"]
+    assert agent._current_streamed_assistant_text == "".join(parts)
+
+
+@pytest.mark.parametrize("parts,visible", [
+    (["Started.\n", ":", " provider progress"], ["Started.\n"]),
+    (["Started.", "\n:", " provider progress"], ["Started."]),
+    (["Started.\r", "event", ":error\n"], ["Started.\r"]),
+    (["Started.\n", "  ", "data:", " payload"], ["Started.\n", "  "]),
+])
+@patch("run_agent.AIAgent._create_request_openai_client")
+@patch("run_agent.AIAgent._close_request_openai_client")
+def test_line_start_sse_lookalikes_stay_held_until_classified(_close, create, parts, visible):
+    agent = _make_agent()
+    shown = []
+    agent.stream_delta_callback = lambda text: shown.append(text) if text else None
+    agent.reasoning_callback = lambda _text: shown.append("<reasoning>")
+
+    def stream():
+        for text in parts:
+            yield _make_stream_chunk(content=text)
+        reasoning = _make_stream_chunk()
+        reasoning.choices[0].delta.reasoning_content = "still working"
+        yield reasoning
+        agent._interrupt_requested = True
+        yield reasoning
+
+    client = MagicMock()
+    client.chat.completions.create.side_effect = lambda *a, **kw: stream()
+    create.return_value = client
+    with pytest.raises(InterruptedError):
+        agent._interruptible_streaming_api_call({})
+    assert shown == [*visible, "<reasoning>"]
+    assert agent._current_streamed_assistant_text == "".join(visible)
+
+
 class TestRouterRewriteTruncationMessageIsHonest:
     """Regression for #91717: the invalid-JSON truncation detector (the
     secondary path that fires when the primary finish_reason='length' handler

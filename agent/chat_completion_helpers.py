@@ -35,7 +35,8 @@ from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
-from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
+from agent.transports.chat_completions import (is_router_timeout_shim, router_timeout_shim_may_follow,
+    provider_stream_text_may_be_sse)
 from agent.dsml_markup import strip_dsml_markup
 from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
@@ -70,7 +71,6 @@ from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
-_PROVIDER_STREAM_SSE_FIELDS = {"event", "data", "id", "retry"}
 _PROVIDER_STREAM_ERROR_TEXT_LIMIT = 4096
 
 # Streaming 5xx unmask probe: one non-streaming re-issue per this window. Covers the
@@ -291,39 +291,6 @@ def _payload_has_error_shape(payload: Any) -> bool:
         return True
     return bool(payload.get("message")) and bool(
         payload.get("code") or payload.get("error_code") or _status_code_from_payload(payload) is not None)
-
-
-def _provider_stream_text_may_be_sse(text: str) -> bool:
-    """Return True while pending text still looks like an SSE control block."""
-    stripped = (text or "").lstrip()
-    if not stripped:
-        return False
-
-    lines = stripped.splitlines()
-    trailing_newline = stripped.endswith(("\n", "\r"))
-    saw_sse_field = False
-
-    for index, raw_line in enumerate(lines):
-        line = raw_line.rstrip("\r")
-        if line == "":
-            continue
-        if line.startswith(":"):
-            saw_sse_field = True
-            continue
-
-        field, sep, _value = line.partition(":")
-        field_name = field.strip().lower()
-        if sep and field_name in _PROVIDER_STREAM_SSE_FIELDS:
-            saw_sse_field = True
-            continue
-
-        is_last_incomplete = index == len(lines) - 1 and not trailing_newline
-        if is_last_incomplete and any(
-            sse_field.startswith(field_name) for sse_field in _PROVIDER_STREAM_SSE_FIELDS):
-            return True
-        return False
-
-    return saw_sse_field
 
 
 def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
@@ -2915,6 +2882,7 @@ class _StreamingCall(StreamingWaitMonitor):
         refusal_parts: list[str] = []
         reasoning_details: list = []  # OpenRouter replay data (signatures, encrypted blocks)
         pending_text_parts: list[str] = []
+        content_line_has_text = False
         from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
         tool_calls = _ToolCallAccumulator(abort_degenerate_args=True)
         tool_calls_acc = tool_calls.acc
@@ -3052,20 +3020,26 @@ class _StreamingCall(StreamingWaitMonitor):
 
             # Possible echoed SSE is buffered until it can be judged.
             if delta_content:
+                # SSE fields open lines, not token boundaries. A standalone ':' or
+                # 'id' in already-visible prose must not be held until EOF.
+                starts_line = not content_line_has_text or delta_content.lstrip(" \t").startswith(("\n", "\r"))
+                last_break = max(delta_content.rfind("\n"), delta_content.rfind("\r"))
+                content_line_has_text = (bool(delta_content[last_break + 1:].strip())
+                    or (last_break < 0 and content_line_has_text))
                 content_parts.append(delta_content)
                 if content_watch.feed(delta_content):
                     runaway = "content"
                     break
                 if tool_calls_acc:
                     self._route_suppressed_text(delta_content)
-                elif (pending_text_parts or _provider_stream_text_may_be_sse(delta_content)
+                elif (pending_text_parts or (starts_line and provider_stream_text_may_be_sse(delta_content))
                         # A shim cannot follow text already released to the display, so the
                         # whole-content re-join runs only until the first emitted delta.
                         or (not self.deltas_were_sent["yes"] and router_timeout_shim_may_follow("".join(content_parts)))):
                     # No ``continue``: this chunk can also open a tool call (#158731).
                     pending_text_parts.append(delta_content)
                     pending = "".join(pending_text_parts)
-                    if not (_provider_stream_text_may_be_sse(pending) or router_timeout_shim_may_follow(pending)):
+                    if not (provider_stream_text_may_be_sse(pending) or router_timeout_shim_may_follow(pending)):
                         _flush_pending_stream_text()
                 else:
                     self._emit_text(delta_content)

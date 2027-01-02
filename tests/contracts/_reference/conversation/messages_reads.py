@@ -102,6 +102,16 @@ class MessageReadsMixin(MessageBase):
     def _ids(self, scope: ProfileScope, session_id: SessionId, include_lineage: bool) -> list[str]:
         return resume_lineage(self._backend, scope, str(session_id)) if include_lineage else [str(session_id)]
 
+    def read_originals(self, segment_ids: Sequence[SessionId], message_uids: Sequence[str]) -> dict[str, TranscriptRow]:
+        wanted = set(message_uids)
+        found = {}
+        for sid, row in self._pairs(self._backend.scope, segment_ids):
+            uid = row.message.message_uid
+            if uid in wanted and not row.message.compressed_summary and row.visibility is not RowVisibility.REWOUND:
+                found[uid] = row.as_transcript_row(sid)
+                wanted.remove(uid)
+        return found
+
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
         return self.read_transcript_page(session_id, request).rows
 

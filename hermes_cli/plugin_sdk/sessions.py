@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         Choice,
         ClientInfo,
         ClientPresence,
+        OriginalMessage,
         PostedMessage,
         SessionHit,
         SessionInfo,
@@ -100,7 +101,23 @@ def _message(row: "TranscriptRow") -> JsonRecord:
         "text": _text(row.content),
         "timestamp": row.timestamp,
         "tool_name": row.tool_name,
+        "message_uid": row.message_uid,
+        "compressed_summary": row.compressed_summary,
         "message_id": str(int(row.id)),
+    }
+
+
+def _original(row: "TranscriptRow") -> JsonRecord:
+    # Only fields needed to verify a citation. Never expose the whole storage record.
+    return {
+        "message_uid": row.message_uid,
+        "role": row.role,
+        "content": row.content,
+        "api_content": row.api_content,
+        "tool_calls": row.tool_calls,
+        "tool_call_id": row.tool_call_id,
+        "tool_name": row.tool_name,
+        "effect_disposition": row.effect_disposition,
     }
 
 
@@ -272,6 +289,29 @@ class HostSessions:
             if not reader.sessions.owns_session(SessionId(session_id)):
                 return []
             return [_message(row) for row in reader.messages.read_transcript(SessionId(session_id), request)]
+
+    def original_messages(self, session_id: str, message_uids: Sequence[str]) -> list[JsonRecord]:
+        from persistence.core.identity import SessionId
+
+        if isinstance(message_uids, str) or not isinstance(message_uids, Sequence) or not 1 <= len(message_uids) <= _MAX_ROWS:
+            raise ValueError(f"message_uids must contain 1 to {_MAX_ROWS} distinct UIDs")
+        if (any(not isinstance(uid, str) or not uid.strip() for uid in message_uids)
+                or len(set(message_uids)) != len(message_uids)):
+            raise ValueError("message_uids must be distinct nonempty strings")
+        scope = self._scope()
+        if scope is None:
+            return []
+        target = SessionId(session_id)
+        with self._reader(scope) as reader, reader.messages.read_snapshot() as consistent:
+            if not reader.sessions.owns_session(target):
+                return []
+            segments = reader.lineage.resume_lineage_ids(target)
+            if not all(reader.sessions.owns_session(sid) for sid in segments if sid != target):
+                return []
+            found = reader.messages.read_originals(segments, message_uids)
+            if not consistent() or any(uid not in found for uid in message_uids):
+                return []
+            return [_original(found[uid]) for uid in message_uids]
 
     def last_messages(self, session_ids: Sequence[str], roles: Sequence[str] | None = None) -> dict[str, JsonRecord]:
         from persistence.core.identity import SessionId
@@ -551,6 +591,14 @@ class _Sessions:
         with _store_error():
             rows = self._ctx.sessions.transcript(session_id, limit, offset=offset, view=view)
         return tuple(_rebuilt(SessionMessage, row) for row in rows)
+
+    def original_messages(self, session_id: str, message_uids: Sequence[str]) -> "tuple[OriginalMessage, ...]":
+        from hermes_sdk.services import OriginalMessage
+
+        self._check()
+        with _store_error():
+            rows = self._ctx.sessions.original_messages(session_id, message_uids)
+        return tuple(_rebuilt(OriginalMessage, row) for row in rows)
 
     def last_messages(
         self, session_ids: Sequence[str], *, roles: Sequence[str] | None = None

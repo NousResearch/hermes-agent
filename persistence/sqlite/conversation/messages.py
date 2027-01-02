@@ -586,6 +586,22 @@ class SQLiteMessageRepository:
 
     # ── reads ──
 
+    def read_originals(self, segment_ids: Sequence[SessionId], message_uids: Sequence[str]) -> Mapping[str, TranscriptRow]:
+        if not segment_ids or not message_uids:
+            return {}
+        holder = self._store.holder()
+        with _refusals(holder):
+            # Select identities first. Only the chosen copies need their bodies decoded.
+            rows = holder._read_all(
+                "SELECT * FROM messages WHERE id IN ("
+                "SELECT MIN(id) FROM messages WHERE session_id IN (SELECT value FROM json_each(?)) "
+                "AND message_uid IN (SELECT value FROM json_each(?)) "
+                "AND (active = 1 OR compacted = 1) AND _compressed_summary = 0 GROUP BY message_uid)",
+                (json.dumps(list(segment_ids)), json.dumps(list(message_uids))),
+            )
+            return {row["message_uid"]: _transcript_row(_row_to_message_dict(
+                holder, row, warn_context="read_originals", summary_flag=True)) for row in rows}
+
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
         return self.read_transcript_page(session_id, request).rows
 

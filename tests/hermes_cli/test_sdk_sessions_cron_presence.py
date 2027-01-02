@@ -128,7 +128,8 @@ def read_last(ctx: ToolCall, ids: list[str]):
 def read_nothing(ctx: ToolCall):
     sessions = ctx.services.sessions
     return {"pid": os.getpid(), "reads": [sessions.get("s"), list(sessions.lineage("s")), list(sessions.list()),
-                                          list(sessions.transcript("s")), sessions.last_messages(["s"])]}
+                                          list(sessions.transcript("s")), sessions.last_messages(["s"]),
+                                          list(sessions.original_messages("s", ["uid"]))]}
 
 
 @plugin.tool
@@ -136,7 +137,7 @@ def read_broken(ctx: ToolCall):
     sessions = ctx.services.sessions
     calls = (lambda: sessions.get("s"), lambda: sessions.lineage("s"), lambda: sessions.list(),
              lambda: sessions.transcript("s"), lambda: sessions.last_messages(["s"]), lambda: sessions.usage("s"),
-             lambda: sessions.search("word"))
+             lambda: sessions.search("word"), lambda: sessions.original_messages("s", ["uid"]))
     caught = 0
     for call in calls:
         try:
@@ -274,7 +275,7 @@ def _call(name: str, hosted: bool, **args: object) -> dict[str, object]:
 
 def test_session_reads_cover_filters_lineage_paging_and_batches(loaded: tuple[Path, bool]) -> None:
     home, hosted = loaded
-    assert _call("read_nothing", hosted) == {"reads": [None, [], [], [], {}]}
+    assert _call("read_nothing", hosted) == {"reads": [None, [], [], [], {}, []]}
     assert not (home / "state.db").exists()  # reading never creates the store
     _seed(home)
     assert _call("read_sessions", hosted) == {
@@ -445,7 +446,7 @@ def test_session_store_failures_reach_the_plugin_as_one_error(
     home, hosted = loaded
     (home / "state.db").write_bytes(b"this is not a database" * 400)
     reply = _call("read_broken", hosted)
-    assert reply["caught"] == [7, 7]
+    assert reply["caught"] == [8, 8]
 
     def unavailable(scope: object) -> None:
         raise StoreUnavailable(f"cannot open {home / 'state.db'}")
@@ -465,7 +466,7 @@ def test_an_unreadable_profile_folder_is_a_store_error(
 
     monkeypatch.setattr("persistence_assembly.store_exists", denied)
     reply = _call("read_broken", hosted)
-    assert reply["caught"] == [7, 7]
+    assert reply["caught"] == [8, 8]
     assert _call("delete_one", hosted) == {"message": reply["message"]}
     assert str(home) not in str(reply["message"]) and "state.db" not in str(reply["message"])
 
@@ -478,7 +479,7 @@ def test_a_blocked_profile_folder_does_not_read_as_empty(loaded: tuple[Path, boo
     home.chmod(0)
     try:
         reply = _call("read_broken", hosted)
-        assert reply["caught"] == [7, 7]
+        assert reply["caught"] == [8, 8]
         assert _call("delete_one", hosted) == {"message": reply["message"]}
     finally:
         home.chmod(0o700)
@@ -647,7 +648,8 @@ def test_fakes_answer_the_new_members_until_disposed() -> None:
     assert bound.in_delegated_child() and bound.kanban_task_id == "task-7"
     unsupplied = (
         lambda: services.sessions.get("s"), lambda: services.sessions.lineage("s"),
-        lambda: services.sessions.last_messages(["s"]), lambda: services.cron.get("j"),
+        lambda: services.sessions.last_messages(["s"]), lambda: services.sessions.original_messages("s", ["uid"]),
+        lambda: services.cron.get("j"),
         lambda: services.cron.ensure_named("n", "1h", "p"), lambda: services.cron.preview_next_run("1h"),
         lambda: services.cron.delivery_platforms(), lambda: services.cron.agent_scheduling_allowed,
     )

@@ -1009,6 +1009,31 @@ Whether the client has a usable sign-in.
 OAuthStatus.signed_in: bool
 ```
 
+## OriginalMessage [#original-message]
+
+A detached source for checkpoint verification. The host omits reasoning and display sidecars.
+
+`content` keeps its stored structure. `api_content`, when present, is the stored API representation
+and can be JSON text. Match a result's `tool_call_id` to an entry in `tool_calls` to recover its
+arguments. An `effect_disposition` of `"unknown"` leaves the outcome unconfirmed.
+
+`from hermes_sdk import OriginalMessage` or `from hermes_sdk.services import OriginalMessage`
+
+```python
+OriginalMessage(
+    message_uid: str,
+    role: str,
+    content: Json,
+    api_content: str | None,
+    tool_calls: Json,
+    tool_call_id: str | None,
+    tool_name: str | None,
+    effect_disposition: str | None,
+)
+```
+
+See [`Json`](./hook-types.md#json).
+
 ## PolicyService [#policy-service]
 
 Ask the owning host about policy without reading its configuration.
@@ -1482,7 +1507,8 @@ SessionInfo(
 
 ## SessionMessage [#session-message]
 
-One transcript row: its role and text, with the tool that produced a tool row.
+One transcript row. Use `message_uid` for citations across compaction. The stored row's
+`message_id` may change when the message is copied. A `compressed_summary` row is a checkpoint.
 
 `from hermes_sdk import SessionMessage` or `from hermes_sdk.services import SessionMessage`
 
@@ -1493,6 +1519,8 @@ SessionMessage(
     timestamp: float,
     tool_name: str | None = None,
     message_id: str | None = None,
+    message_uid: str | None = None,
+    compressed_summary: bool = False,
 )
 ```
 
@@ -1574,6 +1602,22 @@ SessionReader.transcript(session_id: str, *, limit: int | None = None, offset: i
 ```
 
 See [`TranscriptView`](./services.md#transcript-view), [`SessionMessage`](./services.md#session-message).
+
+### SessionReader.original_messages [#session-reader-original-messages]
+
+Look up checkpoint sources in citation order, including messages archived by compaction.
+
+Pass 1 to 100 distinct stable UIDs from `SessionMessage.message_uid`. Each resolves to the
+earliest retained non-summary copy in the session or its verified compression ancestors.
+Rewound rows and other conversations are excluded. If any source is missing or inaccessible,
+the whole result is empty. Invalid batches raise `ValueError`. For longer lists, read in batches
+and verify the checkpoint digest over the complete ordered result before using the evidence.
+
+```python
+SessionReader.original_messages(session_id: str, message_uids: Sequence[str]) -> tuple[OriginalMessage, ...]
+```
+
+See [`OriginalMessage`](./services.md#original-message).
 
 ### SessionReader.last_messages [#session-reader-last-messages]
 

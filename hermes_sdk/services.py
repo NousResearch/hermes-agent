@@ -69,6 +69,7 @@ __all__ = [
     "OAuthService",
     "OAuthState",
     "OAuthStatus",
+    "OriginalMessage",
     "PluginInventory",
     "PolicyService",
     "PostedMessage",
@@ -796,7 +797,9 @@ class SessionInfo:
 
 @dataclass(frozen=True, slots=True)
 class SessionMessage:
-    """One transcript row: its role and text, with the tool that produced a tool row."""
+    """One transcript row. Use `message_uid` for citations across compaction. The stored row's
+    `message_id` may change when the message is copied. A `compressed_summary` row is a checkpoint.
+    """
 
     role: str
     text: str
@@ -804,6 +807,27 @@ class SessionMessage:
     tool_name: str | None = None
     message_id: str | None = None
     """The stored row's ID, unique within the profile. `None` only on a message a test built without one."""
+    message_uid: str | None = None
+    compressed_summary: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalMessage:
+    """A detached source for checkpoint verification. The host omits reasoning and display sidecars.
+
+    `content` keeps its stored structure. `api_content`, when present, is the stored API representation
+    and can be JSON text. Match a result's `tool_call_id` to an entry in `tool_calls` to recover its
+    arguments. An `effect_disposition` of `"unknown"` leaves the outcome unconfirmed.
+    """
+
+    message_uid: str
+    role: str
+    content: Json
+    api_content: str | None
+    tool_calls: Json
+    tool_call_id: str | None
+    tool_name: str | None
+    effect_disposition: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -879,6 +903,17 @@ class SessionReader(Protocol):
         """The session's rows, oldest first. With `limit` (1 to 100), only the newest that many.
 
         `offset` skips that many of the newest rows first, so raising it by `limit` pages back.
+        """
+        ...
+
+    def original_messages(self, session_id: str, message_uids: Sequence[str]) -> tuple[OriginalMessage, ...]:
+        """Look up checkpoint sources in citation order, including messages archived by compaction.
+
+        Pass 1 to 100 distinct stable UIDs from `SessionMessage.message_uid`. Each resolves to the
+        earliest retained non-summary copy in the session or its verified compression ancestors.
+        Rewound rows and other conversations are excluded. If any source is missing or inaccessible,
+        the whole result is empty. Invalid batches raise `ValueError`. For longer lists, read in batches
+        and verify the checkpoint digest over the complete ordered result before using the evidence.
         """
         ...
 

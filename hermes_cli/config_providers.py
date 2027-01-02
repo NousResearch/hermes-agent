@@ -634,6 +634,30 @@ def get_custom_provider_model_capability(
     return None
 
 
+def get_custom_provider_anthropic_model_family(
+    model: str,
+    base_url: str,
+    custom_providers: Optional[list[dict[str, Any]]] = None,
+    config: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
+    """Optional Claude capability hint scoped to the normalized route and exact model ID."""
+    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+    if not model or not base_url:
+        return None
+    if custom_providers is None:
+        try:
+            custom_providers = get_compatible_custom_providers(
+                load_config_readonly() if config is None else config
+            )
+        except Exception:
+            return None
+    for model_cfg in _route_model_cfgs(model, base_url, custom_providers, config):
+        value = model_cfg.get("anthropic_model_family")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def is_provider_enabled(provider_cfg: Optional[dict[str, Any]]) -> bool:
     """Whether a ``providers.<name>`` block is enabled: default True; only an explicit
     ``enabled: false`` hides it from the picker, ``/models``, runtime resolver and doctor."""

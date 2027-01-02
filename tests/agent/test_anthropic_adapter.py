@@ -1976,3 +1976,141 @@ def test_a_custom_hosts_output_limit_is_left_alone():
     for model, url in (("claude-opus-4-1", "https://relay.example.com/anthropic"), ("minimax-m3", "https://api.minimax.io/anthropic")):
         kwargs = _thinking_request(model, "xhigh", max_tokens=200_000, base_url=url)
         assert (kwargs["max_tokens"], kwargs["thinking"]["budget_tokens"]) == (200_000, 32_000)
+
+
+class TestOpaqueAnthropicModelFamily:
+    def test_opaque_opus_46_uses_adaptive_thinking_and_keeps_wire_model(self):
+        kwargs = build_anthropic_kwargs(
+            model="ep-opus-46",
+            messages=[{"role": "user", "content": "think"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "xhigh"},
+            anthropic_model_family="claude-opus-4-6",
+        )
+        assert kwargs["model"] == "ep-opus-46"
+        assert kwargs["thinking"] == {
+            "type": "adaptive",
+            "display": "summarized",
+        }
+        assert kwargs["output_config"] == {"effort": "max"}
+        assert "budget_tokens" not in kwargs["thinking"]
+        assert "temperature" not in kwargs
+
+    def test_opaque_opus_48_preserves_xhigh_and_modern_payload(self):
+        kwargs = build_anthropic_kwargs(
+            model="ep-opus-48",
+            messages=[{"role": "user", "content": "think"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "xhigh"},
+            anthropic_model_family="claude-opus-4-8",
+        )
+        assert kwargs["model"] == "ep-opus-48"
+        assert kwargs["thinking"] == {
+            "type": "adaptive",
+            "display": "summarized",
+        }
+        assert kwargs["output_config"] == {"effort": "xhigh"}
+        assert "temperature" not in kwargs
+
+    def test_opaque_fable_uses_modern_claude_capabilities(self):
+        kwargs = build_anthropic_kwargs(
+            model="ep-fable",
+            messages=[{"role": "user", "content": "think"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "xhigh"},
+            anthropic_model_family="claude-fable-5",
+        )
+        assert kwargs["model"] == "ep-fable"
+        assert kwargs["thinking"] == {
+            "type": "adaptive",
+            "display": "summarized",
+        }
+        assert kwargs["output_config"] == {"effort": "xhigh"}
+        assert "temperature" not in kwargs
+
+    def test_fable_without_reasoning_config_omits_manual_thinking(self):
+        kwargs = build_anthropic_kwargs(
+            model="ep-fable",
+            messages=[{"role": "user", "content": "answer"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config=None,
+            anthropic_model_family="claude-fable-5",
+        )
+        assert kwargs["model"] == "ep-fable"
+        assert "thinking" not in kwargs
+        assert "temperature" not in kwargs
+
+    def test_family_hint_drives_output_limit(self):
+        kwargs = build_anthropic_kwargs(
+            model="ep-sonnet",
+            messages=[{"role": "user", "content": "answer"}],
+            tools=None,
+            max_tokens=None,
+            reasoning_config=None,
+            anthropic_model_family="claude-sonnet-4-6",
+        )
+        assert kwargs["model"] == "ep-sonnet"
+        assert kwargs["max_tokens"] == 64_000
+
+    def test_family_hint_drives_haiku_thinking_exclusion(self):
+        kwargs = build_anthropic_kwargs(
+            model="ep-12345",
+            messages=[{"role": "user", "content": "think"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "high"},
+            anthropic_model_family="claude-haiku-4-5",
+        )
+        assert kwargs["model"] == "ep-12345"
+        assert "thinking" not in kwargs
+        assert "output_config" not in kwargs
+
+    def test_same_opaque_id_haiku_55_uses_adaptive_thinking(self):
+        kwargs = build_anthropic_kwargs(
+            model="ep-12345",
+            messages=[{"role": "user", "content": "think"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "high"},
+            anthropic_model_family="claude-haiku-5-5",
+        )
+        assert kwargs["model"] == "ep-12345"
+        assert kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
+        assert kwargs["output_config"] == {"effort": "high"}
+
+    @pytest.mark.parametrize("family", [None, "", "   ", 7])
+    def test_missing_or_invalid_family_preserves_opaque_legacy_behavior(self, family):
+        kwargs = build_anthropic_kwargs(
+            model="ep-12345",
+            messages=[{"role": "user", "content": "think"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "high"},
+            anthropic_model_family=family,
+        )
+        assert kwargs["model"] == "ep-12345"
+        assert kwargs["thinking"]["type"] == "enabled"
+        assert kwargs["temperature"] == 1
+
+    def test_anthropic_transport_forwards_model_family(self):
+        transport = get_transport("anthropic_messages")
+        with patch(
+            "agent.anthropic_adapter.build_anthropic_kwargs",
+            return_value={"sent": True},
+        ) as builder:
+            result = transport.build_kwargs(
+                model="ep-opus",
+                messages=[{"role": "user", "content": "hi"}],
+                tools=None,
+                max_tokens=4096,
+                reasoning_config=None,
+                anthropic_model_family="claude-opus-4-8",
+            )
+        assert result == {"sent": True}
+        assert builder.call_args.kwargs["anthropic_model_family"] == (
+            "claude-opus-4-8"
+        )

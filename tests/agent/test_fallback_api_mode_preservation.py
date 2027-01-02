@@ -246,3 +246,23 @@ class TestOpenCodeFamilyPerModelWire:
         agent = _make_agent(fallback_model=[entry])
         _activate(agent, resolved_base_url, entry["model"])
         assert agent.api_mode == expected_mode
+
+
+def test_anthropic_fallback_uses_its_own_opaque_family():
+    url = "https://gateway.example.com/v1"
+    agent = _make_agent(fallback_model=[{
+        "provider": "custom", "model": "ep-12345", "base_url": url,
+        "api_key": "test-key", "api_mode": "anthropic_messages",
+    }])
+    agent._custom_providers = [{
+        "base_url": url,
+        "models": {"ep-12345": {"anthropic_model_family": "claude-haiku-5-5"}},
+    }]
+    agent.max_tokens = 4096
+    with patch("hermes_cli.config.load_config", return_value={"agent": {"reasoning_effort": "high"}}):
+        _activate(agent, url, "ep-12345")
+
+    kwargs = agent._build_api_kwargs([{"role": "user", "content": "think"}])
+    assert kwargs["model"] == "ep-12345"
+    assert kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert kwargs["output_config"] == {"effort": "high"}

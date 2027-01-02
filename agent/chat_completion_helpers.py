@@ -1386,8 +1386,18 @@ def _consume_ephemeral_max_output(agent):
 
 
 def anthropic_wire_route(agent: Any) -> dict[str, Any]:
-    return dict(base_url=getattr(agent, "_anthropic_base_url", None), is_oauth=agent._is_anthropic_oauth,
-                preserve_dots=agent._anthropic_preserve_dots())
+    route = dict(base_url=getattr(agent, "_anthropic_base_url", None), is_oauth=agent._is_anthropic_oauth,
+                 preserve_dots=agent._anthropic_preserve_dots())
+    custom_providers = getattr(agent, "_custom_providers", None)
+    if isinstance(custom_providers, list):
+        from hermes_cli.config_providers import get_custom_provider_anthropic_model_family
+
+        family = get_custom_provider_anthropic_model_family(
+            agent.model, getattr(agent, "base_url", None), custom_providers
+        )
+        if family is not None:
+            route["anthropic_model_family"] = family
+    return route
 
 
 def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides):

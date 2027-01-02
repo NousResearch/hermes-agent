@@ -266,6 +266,24 @@ host, or model family. The marker layout follows the configured transport:
 `prompt_caching: false` to explicitly disable cache markers for a model; when
 omitted, Hermes keeps its normal provider and model capability detection.
 
+For an Anthropic Messages endpoint that serves Claude using opaque model IDs,
+set the opt-in per-model `anthropic_model_family` to the actual Claude family:
+
+```yaml
+providers:
+  claude-proxy:
+    api: https://gateway.example.com/anthropic
+    transport: anthropic_messages
+    models:
+      ep-12345:
+        anthropic_model_family: claude-opus-4-6
+```
+
+The hint selects local thinking, output-limit and sampling policies for the
+matching route and model. Hermes still sends the original model ID
+(`ep-12345`), and absent or blank hints preserve the normal model detection.
+Use the hint only when you know which Claude family the endpoint serves.
+
 Some OpenAI-compatible servers return the whole answer in the `reasoning`
 field with empty `content`. Hermes does not show reasoning as the reply by
 default, because most providers put private chain-of-thought there. It retries

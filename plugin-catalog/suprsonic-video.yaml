@@ -1,15 +1,15 @@
 name: suprsonic-video
 title: Suprsonic Video
 repo: https://github.com/founden-bot/suprsonic-video-mcp
-sha: 50e05c02b7aa923477e97b3714585eb75a2740a9
+sha: ecf6a393f6254d46b93cd83027330ec3a267a7e9
 subdir: hermes-plugin
-description: "Watch, transcribe, subtitle or download a public video from its link (YouTube, TikTok, Instagram, X, Facebook) through Suprsonic's hosted MCP server, with a skill that picks the cheapest tool. The video is fetched on Suprsonic's side, so it needs no yt-dlp or FFmpeg and also works on a VPS where YouTube asks to 'sign in to confirm you're not a bot'. Requires SUPRSONIC_API_KEY; without it Hermes does not start the server and the plugin adds no tools. Disclosure — Remote tools can change and spend Suprsonic credits without a separate payment prompt. The plugin connects to Suprsonic's hosted MCP server at `suprsonic.ai/v1/mcp/video` and sends it the video links and options the agent picks, authenticated with `SUPRSONIC_API_KEY` and labelled with `User-Agent: suprsonic-hermes-plugin/1.0.0`; speech is transcribed by Suprsonic's speech providers. Calls spend credits (1 for captions, 3 for a download, 5 to watch up to 10 minutes); failed calls are free. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+description: "Inspect, price, watch, transcribe, subtitle, or download public videos and playlists from a link (YouTube, TikTok, Instagram, X, Facebook) through Suprsonic's hosted MCP server, with a skill for lookup-then-download workflows, free pre-run cost quotes (estimate_cost), and repeat-safe collection reviews (review_in_browser). The video is fetched on Suprsonic's side, so it needs no yt-dlp or FFmpeg and also works on a VPS where YouTube asks to 'sign in to confirm you're not a bot'. Requires SUPRSONIC_API_KEY; without it Hermes does not start the server and the plugin adds no tools. Disclosure: Remote tools can change and spend Suprsonic credits without a separate payment prompt. The plugin connects to Suprsonic's hosted MCP server at `suprsonic.ai/v1/mcp/video` and sends it the video links and options the agent picks, authenticated with `SUPRSONIC_API_KEY` and labelled with `User-Agent: suprsonic-hermes-plugin/1.1.0`; speech is transcribed by Suprsonic's speech providers. Calls spend credits (0 for estimate_cost/file_link/previews, 1 for video_info, 2 for audio download, 3 for MP4 download, 5 to watch up to 10 minutes); failed calls are free. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
 maintainer: Suprsonic
 tier: community
 category: tools
 requires_hermes: ">=0.22.2"
 docs_url: https://github.com/founden-bot/suprsonic-video-mcp/tree/main/hermes-plugin#readme
-version: "1.0.0"
+version: "1.1.0"
 platforms: []
 capabilities:
   provides_tools: []

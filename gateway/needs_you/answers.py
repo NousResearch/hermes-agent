@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import asyncio
 
+from approval.clarify_gateway import read_answer
 from gateway.needs_you import questions
 from gateway.needs_you.listing import APPROVAL, items
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
+from tools.clarify_tool import strip_recommended
 
 # Result statuses. ``already``: an earlier answer stands and is returned; ``gone``: it stopped waiting.
 ANSWERED, DISMISSED, ALREADY, GONE, INVALID = 'answered', 'dismissed', 'already_answered', 'gone', 'invalid'
@@ -87,8 +89,8 @@ def _read(item, text):
         return text.lower() if text.lower() in item.choices else None
     if not item.choices:
         return text
-    from approval.clarify_gateway import read_answer
-    return read_answer(list(item.choices), item.multi_select, text)
+    picked = read_answer(list(item.choices), item.multi_select, text)
+    return None if picked is None else ', '.join(strip_recommended(pick) for pick in picked)
 
 
 def _ended(store, item_id):

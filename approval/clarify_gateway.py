@@ -232,19 +232,16 @@ def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple
     return None, "invalid_selection" if selection_shaped else "prose"
 
 
-def read_answer(choices: list[str], multi_select: bool, text: str) -> Optional[str]:
-    """What *text* typed for a question outside its own card means, as the words sent to the agent: the
-    option's text for its number or label, several joined by commas, else the text itself. None when it is
-    a number no option has."""
+def read_answer(choices: list[str], multi_select: bool, text: str) -> Optional[list[str]]:
+    """What *text* typed for a question outside its own card means: the options it picks by number or
+    label, else the text itself. None when it is a number no option has."""
     entry = _ClarifyEntry("", "", "", list(choices) or None, bool(multi_select) and bool(choices))
     value, reason = _coerce_text_response_detailed(entry, text)
     if reason == "invalid_selection":
         return None
     if value is None or value == SKIPPED:
-        return str(text).strip()
-    from tools.clarify_tool import strip_recommended
-    picked = json.loads(value) if entry.multi_select else [value]
-    return ", ".join(strip_recommended(item) for item in picked)
+        return [str(text).strip()]
+    return json.loads(value) if entry.multi_select else [value]
 
 
 def is_selection(entry: _ClarifyEntry, response: str, *, with_file: bool) -> bool:

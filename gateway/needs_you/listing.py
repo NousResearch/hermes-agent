@@ -10,6 +10,7 @@ import hashlib
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from gateway.needs_you import questions
 from gateway.session_persistence import authority_persistence
@@ -41,6 +42,12 @@ class Item:
     held: int = 0
     asker: str = ''
     authority: dict | None = None
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> Item:
+        """A listed row again, to print; it cannot be answered from."""
+        fields: dict[str, Any] = {**row, 'choices': tuple(row['choices'])}
+        return cls(source='', target={}, **fields)
 
     def row(self) -> dict:
         return {'id': self.id, 'kind': self.kind, 'session_id': self.session_id, 'asker': self.asker,

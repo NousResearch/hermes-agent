@@ -40,8 +40,7 @@ def _print_list(as_json: bool) -> int:
     if as_json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
-    print(render([Item(**{**row, "choices": tuple(row["choices"])}, source="", target={}) for row in rows],
-                 command="hermes inbox"))
+    print(render([Item.from_row(row) for row in rows], command="hermes inbox"))
     return 0
 
 

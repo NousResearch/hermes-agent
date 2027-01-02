@@ -116,6 +116,7 @@ export function InboxView(props: InboxViewProps) {
   }
 
   const portal = usePortalShell()
+  const empty = items.length === 0 && !anyWaiting
   // The name says nothing once it is known to be the only agent on any machine. Classic always keeps it.
   const showAgent = !portal || !onlyAgent
   const filtered = useInboxFilter(items)
@@ -139,7 +140,7 @@ export function InboxView(props: InboxViewProps) {
   )
 
   const body =
-    unsupported || (loadError && items.length === 0 && !anyWaiting) ? (
+    unsupported || (loadError && empty) ? (
       <div className="grid h-full place-items-center px-6">
         <ErrorState description={unsupported ? copy.unsupported : undefined} title={copy.loadFailed}>
           <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
@@ -149,7 +150,7 @@ export function InboxView(props: InboxViewProps) {
       </div>
     ) : !loaded ? (
       <PageLoader label={copy.loading} />
-    ) : items.length === 0 && !anyWaiting ? (
+    ) : empty ? (
       // A page surface, like the sibling pages' empty states: the redesign caps the line width there.
       <div className="grid h-full place-items-center px-6" data-page-surface="">
         <EmptyState

@@ -9,7 +9,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -60,9 +60,13 @@ def disown(home: Path, key: tuple[str, str], events: Iterable[Any]) -> None:
         _owned.difference_update(_path(home, key, event) for event in events)
 
 
-def take_left_behind(home: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
-    """``(profile, job) -> events`` oldest first, now owned by this process. An unreadable file stays."""
+def take_left_behind(
+    home: Path, paused: Callable[[str], bool],
+) -> tuple[dict[tuple[str, str], list[dict[str, Any]]], set[str]]:
+    """``(profile, job) -> events`` oldest first, now owned by this process, and the jobs whose events stay on disk
+    because they are paused. An unreadable file stays."""
     found: list[tuple[int, tuple[str, str], dict[str, Any]]] = []
+    held: dict[str, bool] = {}
     for path in (Path(home) / DIRNAME).glob("*.json"):
         with _lock:
             if path in _owned:
@@ -75,6 +79,10 @@ def take_left_behind(home: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
             except (OSError, ValueError, KeyError, TypeError):
                 logger.warning("[webhook] Saved batched event %s is unreadable", path, exc_info=True)
                 continue
+            if key[1] not in held:
+                held[key[1]] = paused(key[1])
+            if held[key[1]]:
+                continue
             if runs >= MAX_RUNS:
                 logger.error("[webhook] Giving up event %s for job %s: a restart cut off %d runs",
                              event["delivery_id"], key[1], runs)
@@ -85,4 +93,4 @@ def take_left_behind(home: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for _at, key, event in sorted(found, key=lambda item: item[0]):
         grouped.setdefault(key, []).append(event)
-    return grouped
+    return grouped, {job for job, is_held in held.items() if is_held}

@@ -8,6 +8,7 @@ while events that arrive during it stay queued for the next one.
 import asyncio
 import json
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.webhook import _INSECURE_NO_AUTH, WebhookAdapter
+from tests.waiting import async_wait_until
 
 
 def _client(batch):
@@ -203,8 +205,10 @@ async def test_a_restart_hands_interrupted_and_waiting_events_to_one_new_run(tmp
         assert len(runs) == 1 and len(saved()) == 2
 
         second, _ = _client({"max_events": 1})
-        await webhook_batch.recover_cron_batches(second)
+        recovery = asyncio.create_task(webhook_batch.recover_cron_batches(second))
         await stop(second)
+        recovery.cancel()  # as disconnect() does
+        await asyncio.gather(recovery, return_exceptions=True)
         assert len(runs) == 2
         assert "issue 1" in runs[1] and "issue 2" in runs[1] and "interrupted an earlier run" in runs[1]
 
@@ -214,3 +218,70 @@ async def test_a_restart_hands_interrupted_and_waiting_events_to_one_new_run(tmp
         await _settle(third)
     assert len(runs) == 3 and "issue 1" not in runs[2] and "issue 2" in runs[2]
     assert saved() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", ["pause", "schedule", "other run"])
+async def test_recovered_events_wait_for_a_job_that_cannot_start_yet(tmp_path, monkeypatch, caplog, held_by):
+    """The sender got its 202 and will not send again, so a job that refuses them must not delete them."""
+    from cron import scheduler
+    from cron.jobs import claim_job_for_fire, create_job, mark_job_run, pause_job, resume_job
+    from gateway.platforms import webhook_batch, webhook_batch_store as store
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name, value in {"_GATEWAY_POLL_SECONDS": 0.01, "_RETRY_SECONDS": 0.01, "_CRON_SETTLE_SECONDS": 0.05}.items():
+        monkeypatch.setattr(webhook_batch, name, value, raising=False)
+    job = create_job(prompt="triage", schedule="every 1h", name="triage")
+    runs = []
+    owner = object()
+
+    def run(claimed, *, extra_prompt=None, **_kw):
+        runs.append(extra_prompt)
+        mark_job_run(claimed["id"], True)
+        return True
+
+    monkeypatch.setattr(scheduler, "run_one_job", run)
+    if held_by == "pause":
+        pause_job(job["id"], reason="run of the last gateway not settled")
+        unsettled = tmp_path / "cron" / "admissions" / "a.json"
+        unsettled.parent.mkdir(parents=True, exist_ok=True)
+        unsettled.write_text("{}")
+        free = lambda: resume_job(job["id"])
+    elif held_by == "schedule":
+        assert claim_job_for_fire(job["id"], manual=True)
+        free = lambda: mark_job_run(job["id"], True)
+    else:
+        assert scheduler.try_register_running_job(job["id"], owner=owner, future=Future())
+        free = lambda: (scheduler.release_running_job(job["id"], owner=owner), mark_job_run(job["id"], True))
+    store.save(tmp_path, ("", "triage"), [webhook_batch.QueuedEvent("d-1", "tickets", "issues", "ticket 1")])
+    store._owned.clear()
+    saved = lambda: [json.loads(p.read_text())["runs"] for p in (tmp_path / store.DIRNAME).glob("*.json")]
+
+    adapter, _ = _client({"max_events": 1})
+    recovery = asyncio.create_task(webhook_batch.recover_cron_batches(adapter))
+    await async_wait_until(lambda: "wait for a paused job" in caplog.text or "could not start yet" in caplog.text
+                           or not saved(), timeout=10)
+    assert len(saved()) == 1 and runs == []
+    free()
+    await asyncio.wait_for(recovery, 20)
+    await _settle(adapter)
+    assert len(runs) == 1 and "ticket 1" in runs[0] and "interrupted" not in runs[0] and saved() == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_cut_off_late_in_the_stop_keeps_its_events(tmp_path, monkeypatch):
+    """The stop clears ``_draining`` before the last killed run has returned; the gateway is still going down."""
+    from gateway.platforms import webhook_batch_store as store
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    adapter, cli = _client({"max_events": 1})
+
+    def execute(_job_ref, extra_prompt=None):
+        adapter.gateway_runner = SimpleNamespace(_draining=False, _running=False, _stop_task=object())
+        return {"claimed": True, "success": False, "error": "interrupted"}
+
+    with patch("tools.cronjob_tools.execute_job_for_event", side_effect=execute):
+        async with cli:
+            await _post(cli, "d-1", 1)
+            await _settle(adapter)
+    assert len(list((tmp_path / store.DIRNAME).glob("*.json"))) == 1

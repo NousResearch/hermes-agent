@@ -1,0 +1,38 @@
+name: stochedge
+title: StochEdge
+repo: https://github.com/StochEdge/hermes-provider-stochedge
+sha: a0e9d79d0054a72853aae5087a2946b7a9983b7d
+subdir: stochedge
+version: "0.1.0"
+description: >-
+  StochEdge as a Hermes model provider (`--provider stochedge` or StochEdge in
+  `hermes model`): hosted pay-as-you-go OpenAI-compatible gateway at
+  https://api.stochedge.com/v1 serving Anthropic Claude 5.x, OpenAI GPT-6, and
+  Google Gemini 4 chat models. Delegates live `GET /v1/models` discovery to
+  Hermes, filters non-chat entries, and ships verified context lengths and
+  fallback metadata for all 14 models (auxiliary calls default to
+  `claude-haiku-5-5`). Disclosure: registers one model provider profile via
+  `hermes_sdk` and nothing else (no tools, hooks, middleware, commands, shell
+  execution, local file access, background threads, custom network calls,
+  telemetry, self-updates, or external Python dependencies); prompts,
+  conversation history, tool definitions/results, attached images, and
+  `/v1/models` requests are sent by Hermes directly to
+  https://api.stochedge.com/v1 (or `STOCHEDGE_BASE_URL`) using
+  `STOCHEDGE_API_KEY`; StochEdge forwards requests to upstream model providers
+  and does not retain request prompts or replies on the gateway (upstream
+  providers follow their own policies); usage (including auxiliary requests) is
+  billed to your StochEdge account under https://www.stochedge.com/terms and
+  https://www.stochedge.com/privacy; submitted by StochEdge, the operator of
+  the service.
+maintainer: StochEdge
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://docs.stochedge.com
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - STOCHEDGE_API_KEY

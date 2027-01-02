@@ -23,6 +23,8 @@ def _pm_generation_dirs(prefixes) -> set[Path]:
     return found
 
 
+_CHECKOUT_ROOT = Path(__file__).resolve().parent.parent
+
 _INTERPRETER_PREFIXES = tuple({
     Path(p).resolve() for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
 } | {
@@ -41,13 +43,53 @@ _INTERPRETER_PREFIXES = tuple({
     # INSTALL_DIR=$HERMES_HOME/hermes-agent). Reading test data, sources for tracebacks, or the
     # checkout's own .venv is not Hermes state; without this every run from a default install
     # trips on its first traceback.
-    Path(__file__).resolve().parent.parent,
+    _CHECKOUT_ROOT,
 })
 # The same prefixes as plain strings for the check() fast path. PurePath comparison folds case on
 # Windows; ``os.path.normcase`` (identity on POSIX) reproduces that for string compares. Prefixes
 # resolve once at import, as before: they are fixed for the process lifetime.
 _normcase = os.path.normcase
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+
+
+def _checkout_payload_manifests(checkout_root: Path) -> tuple[str, ...]:
+    """Normalized paths for ``<checkout-parent>/manifest.json``, which
+    ``pm.environments._payload_manifest`` probes on every import of ``hermes_bootstrap``.
+
+    Resolves the parent directory rather than ``manifest.json`` itself so a symlinked
+    ``manifest.json`` pointing at another guarded file is still refused.
+    """
+    parent = checkout_root.parent
+    return tuple(sorted({
+        _normcase(os.path.join(os.path.abspath(parent), "manifest.json")),
+        _normcase(os.path.join(os.path.realpath(parent), "manifest.json")),
+    }))
+
+
+def _checkout_git_dirs(checkout_root: Path) -> tuple[str, ...]:
+    """Normalized paths for a linked worktree's git dir (``<main>/.git/worktrees/<name>``),
+    or ``()`` for a normal checkout whose ``.git`` directory already sits inside it."""
+    dot_git = checkout_root / ".git"
+    if not dot_git.is_file():
+        return ()
+    try:
+        text = dot_git.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ()
+    if not text.startswith("gitdir:"):
+        return ()
+    target = text[len("gitdir:"):].strip()
+    if not target:
+        return ()
+    raw = checkout_root / target
+    return tuple(sorted({
+        _normcase(os.path.abspath(raw)),
+        _normcase(os.path.realpath(raw)),
+    }))
+
+
+_CHECKOUT_PAYLOAD_MANIFEST_STRS = _checkout_payload_manifests(_CHECKOUT_ROOT)
+_CHECKOUT_GIT_DIR_STRS = _checkout_git_dirs(_CHECKOUT_ROOT)
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -65,7 +107,7 @@ def _contains(path: str, prefix: str) -> bool:
 
 
 class HomeIOGuard:
-    def __init__(self, roots, installed_apps=lambda: ()):
+    def __init__(self, roots, installed_apps=lambda: (), *, checkout_root: Path | None = None):
         self.roots = roots
         # The machine's installed desktop app (``packaged_gui_app_paths()`` before any test ran):
         # deleting, replacing or writing into it is refused. Reads stay allowed: several update
@@ -73,8 +115,39 @@ class HomeIOGuard:
         self.installed_apps = installed_apps
         self.checking = threading.local()
         self.directories: dict[int, Path] = {}
+        if checkout_root is None:
+            self._interpreter_prefixes = _INTERPRETER_PREFIX_STRS
+            self._checkout_manifests = _CHECKOUT_PAYLOAD_MANIFEST_STRS
+            self._checkout_git_dirs = _CHECKOUT_GIT_DIR_STRS
+        else:
+            extra = {
+                _normcase(os.path.abspath(checkout_root)),
+                _normcase(os.path.realpath(checkout_root)),
+            }
+            self._interpreter_prefixes = tuple(dict.fromkeys((*_INTERPRETER_PREFIX_STRS, *sorted(extra))))
+            self._checkout_manifests = _checkout_payload_manifests(checkout_root)
+            self._checkout_git_dirs = _checkout_git_dirs(checkout_root)
 
-    def check(self, value, *, dir_fd=None, metadata=False, destructive=False):
+    def _is_checkout_probe(self, path: str, *, metadata: bool) -> bool:
+        if path in self._checkout_manifests:
+            return True
+        return any(
+            _within(path, git_dir) or (metadata and _contains(path, git_dir))
+            for git_dir in self._checkout_git_dirs
+        )
+
+    def _allowed_checkout_probe(self, absolute: str, resolved: str | None, *, metadata: bool,
+                                writes: bool) -> bool:
+        """Allow non-mutating import-time probes of this checkout's own layout (#181162):
+        ``<checkout-parent>/manifest.json`` (payload detection when installed under ``$HERMES_HOME``)
+        and a linked worktree's ``<git-dir>`` (interrupted-pull marker lookup). Writes and symlinks
+        pointing to other files inside a guarded root stay refused."""
+        if writes or not self._is_checkout_probe(absolute, metadata=metadata):
+            return False
+        target = _normcase(os.path.realpath(absolute)) if resolved is None else resolved
+        return self._is_checkout_probe(target, metadata=metadata)
+
+    def check(self, value, *, dir_fd=None, metadata=False, destructive=False, writes=False):
         if value is None or isinstance(value, int) or getattr(self.checking, "active", False):
             return
         self.checking.active = True
@@ -117,9 +190,11 @@ class HomeIOGuard:
             # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
             # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
             # realpath() walking up through its ancestors.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
-                    return
+            if (any(_within(absolute, p) or (metadata and _contains(absolute, p))
+                    for p in self._interpreter_prefixes)
+                    or self._allowed_checkout_probe(absolute, resolved, metadata=metadata,
+                                                    writes=destructive or writes)):
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
@@ -130,7 +205,7 @@ class HomeIOGuard:
             if metadata and resolved in roots:
                 return
             # A fixture symlink to the running interpreter resolves into its installation.
-            for prefix in _INTERPRETER_PREFIX_STRS:
+            for prefix in self._interpreter_prefixes:
                 if _within(resolved, prefix):
                     return
             for root in roots:
@@ -177,7 +252,7 @@ class HomeIOGuard:
         )
 
     def install(self, monkeypatch):
-        def wrap(module, name, parameters, *, metadata=False, destructive=False):
+        def wrap(module, name, parameters, *, metadata=False, destructive=False, writes=False):
             original = getattr(module, name)
 
             @wraps(original)
@@ -185,7 +260,8 @@ class HomeIOGuard:
                 for index, (parameter, descriptor) in enumerate(parameters):
                     value = args[index] if index < len(args) else kwargs.get(parameter)
                     self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
-                               destructive=destructive(args, kwargs) if callable(destructive) else destructive)
+                               destructive=destructive(args, kwargs) if callable(destructive) else destructive,
+                               writes=writes(args, kwargs) if callable(writes) else writes)
                 return original(*args, **kwargs)
 
             monkeypatch.setattr(module, name, guarded)
@@ -206,15 +282,15 @@ class HomeIOGuard:
         for module in (builtins, io):
             wrap(module, "open", (("file", None),), destructive=open_writes)
         for name in ("mkdir", "unlink", "remove", "rmdir", "chmod", "utime"):
-            wrap(os, name, (("path", "dir_fd"),), destructive=name != "mkdir")
+            wrap(os, name, (("path", "dir_fd"),), destructive=name != "mkdir", writes=True)
         for name in ("stat", "lstat", "readlink", "access"):
             wrap(os, name, (("path", "dir_fd"),), metadata=True)
         for name in ("makedirs", "listdir", "scandir"):
-            wrap(os, name, (("name" if name == "makedirs" else "path", None),))
+            wrap(os, name, (("name" if name == "makedirs" else "path", None),), writes=name == "makedirs")
         for name in ("rename", "replace"):
             wrap(os, name, (("src", "src_dir_fd"), ("dst", "dst_dir_fd")), destructive=True)
         wrap(shutil, "rmtree", (("path", "dir_fd"),), destructive=True)
-        wrap(sqlite3, "connect", (("database", None),))
+        wrap(sqlite3, "connect", (("database", None),), writes=True)
 
         original_open, original_close = os.open, os.close
 

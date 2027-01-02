@@ -173,16 +173,18 @@ def autostart_problem() -> str | None:
 
 
 def _needs_repair(program: str) -> bool:
-    """Whether a launcher running ``program`` can never start the gateway and is this install's to repair.
+    """Whether a launcher running ``program`` is this install's to re-render.
 
-    A Store install repairs only launchers that cannot start: a program inside a package never starts
-    at sign-in (#154335) and a package update deletes the versioned folder it names (#150448), and
-    this install's alias may be turned off. A script install sharing the home keeps its own launcher
-    for its own ``hermes update``, working or not. Elsewhere the rule is unchanged: an interpreter
-    that no longer exists.
+    A Store install re-renders only its own launchers: a program inside a package never starts at
+    sign-in (#154335) and a package update deletes the versioned folder it names (#150448). A launcher
+    running this install's alias starts, but its ``VIRTUAL_ENV`` and ``PYTHONPATH`` name the versioned
+    folder too, which the next update deletes (#172497); rendering it compares the bytes, so a current
+    one is left as it is, and with the alias off nothing is written. A script install sharing the home
+    keeps its own launcher for its own ``hermes update``, working or not. Elsewhere the rule is
+    unchanged: an interpreter that no longer exists.
     """
     if is_packaged_program(_python()):
-        return _cannot_start(program)
+        return is_packaged_program(program) or is_own_alias(program)
     path = Path(program)
     try:
         return path.is_absolute() and not path.exists()
@@ -191,7 +193,9 @@ def _needs_repair(program: str) -> bool:
 
 
 def refresh_dead_launcher(home: Path, task_name: str) -> bool:
-    """Re-render ``home``'s launcher when its program can never start the gateway; True if rewritten.
+    """Re-render ``home``'s launcher when its program can never start the gateway, or on a Store install
+    when it runs this install's alias but differs from what this install renders (an update replaced the
+    versioned folder its ``VIRTUAL_ENV`` and ``PYTHONPATH`` name); True if rewritten.
 
     A Store install has no ``hermes update`` to re-render it, so ensure does. Only a launcher this
     installer wrote for ``home`` is touched, and only its files: the task and the Startup entry
@@ -225,7 +229,7 @@ def refresh_dead_launcher(home: Path, task_name: str) -> bool:
         except OSError:
             logger.warning("Could not re-render the gateway launcher %s", path, exc_info=True)
     if rewritten:
-        logger.info("Re-rendered the gateway launcher %s: %s can never start the gateway", vbs, program)
+        logger.info("Re-rendered the gateway launcher %s (it ran %s) for this install", vbs, program)
     return rewritten
 
 

@@ -7,14 +7,23 @@ from hermes_cli import gateway, gateway_windows, gateway_windows_store
 from hermes_cli import gateway_runtime_service as service
 from hermes_cli import gateway_runtime_service_identity as identity
 from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text
-from tests.hermes_cli.gateway_windows_store.packaged import PER_PACKAGE, PYTHON, SHARED, as_unpackaged
+from tests.hermes_cli.gateway_windows_store.packaged import FULL_NAME, PER_PACKAGE, PYTHON, SHARED, as_unpackaged
 from tests.hermes_cli.test_gateway_windows_dead_launcher import _fake_schtasks
 
 pytestmark = pytest.mark.platforms("any")
 
+# The same package family after a Store update: a new versioned folder, the same per-package alias.
+UPDATED = FULL_NAME.replace("2026.7946.591.0", "2026.8001.12.0")
+
 
 def _program(vbs):
     return _vbs_identity(launcher_text(vbs.read_bytes()))[1][0]
+
+
+def _payload_root(monkeypatch, full_name):
+    """The checkout the launcher's PYTHONPATH names lives in the versioned package folder too."""
+    root = rf"C:\Program Files\WindowsApps\{full_name}\app\resources\agent-payload\hermes-agent"
+    monkeypatch.setattr(gateway_windows, "project_root_str", lambda: root)
 
 
 def test_the_repair_replaces_a_launcher_that_runs_python_inside_the_package(broken):
@@ -31,6 +40,27 @@ def test_the_repair_replaces_a_launcher_that_runs_python_inside_the_package(brok
     healed = broken.vbs.read_bytes()
     assert not gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
     assert broken.vbs.read_bytes() == healed
+
+
+def test_ensure_moves_an_alias_launcher_to_the_updated_package_folder(broken, monkeypatch):
+    """The alias path survives a Store update, but the launcher's VIRTUAL_ENV and PYTHONPATH named the
+    versioned folder the update deletes (#172497): ensure re-renders it for the updated package."""
+    broken.present.add(PER_PACKAGE)
+    _payload_root(monkeypatch, FULL_NAME)
+    assert gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
+    assert FULL_NAME in broken.vbs.read_text(encoding="utf-16")
+    monkeypatch.setattr(gateway, "get_python_path", lambda: PYTHON.replace(FULL_NAME, UPDATED))
+    _payload_root(monkeypatch, UPDATED)
+    _fake_schtasks(monkeypatch, task=broken)
+
+    found = service._windows(broken.home, time.monotonic() + 5)
+
+    assert found is not None and found.start_argv == ("schtasks.exe", "/Run", "/TN", broken.name)
+    rendered = gateway_windows._render_launchers(gateway_windows._launcher_settings(broken.home), broken.cmd)
+    assert [path.read_bytes() for path, _, _ in rendered] == [text.encode(enc) for _, text, enc in rendered]
+    assert _program(broken.vbs) == PER_PACKAGE and FULL_NAME not in broken.vbs.read_text(encoding="utf-16")
+    # Current again: the next ensure leaves it alone.
+    assert not gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
 
 
 def _script_install(store, monkeypatch, tmp_path, python_exists=True):

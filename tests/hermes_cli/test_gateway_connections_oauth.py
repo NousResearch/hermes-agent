@@ -322,3 +322,27 @@ def test_the_routes_serve_only_the_webapp_and_the_callback_never_shows_a_token(r
 
     monkeypatch.setattr(web_server.app.state, "ui_surface", "gateway", raising=False)
     assert client.get(f"/api/gateway-connections/{cid}/oauth").status_code == 404
+
+
+def test_ssh_connect_route_reports_an_unlaunchable_ssh_client_as_502(remote, monkeypatch, tmp_path):
+    from hermes_cli import gateway_connections_ssh as ssh
+    from hermes_cli.gateway_connections_ssh_transport import run_ssh
+
+    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    client = TestClient(web_server.app, raise_server_exceptions=False)
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    cid = store.save_connection({"kind": "ssh", "label": "Box", "host": "box.example",
+                                 "user": "alice"})[0]["id"]
+    missing = tmp_path / "missing-ssh.exe"
+
+    def launch_failure(_entry):
+        run_ssh(str(missing), [], timeout_s=1)
+
+    monkeypatch.setattr(ssh, "ensure_tunnel", launch_failure)
+    response = client.post(f"/api/gateway-connections/{cid}/ssh")
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["kind"] == "unknown"
+    assert "Could not start the SSH client" in detail["message"]
+    assert str(missing) in detail["message"]

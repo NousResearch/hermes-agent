@@ -98,6 +98,40 @@ def test_machines_rejects_reserved_device_id_and_local_removal(monkeypatch, tmp_
     assert "cannot be removed" in json.loads(out)["error"]
 
 
+def test_probe_ssh_machine_reports_an_unlaunchable_ssh_client(tmp_path, monkeypatch):
+    missing = tmp_path / "missing-ssh.exe"
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: str(missing))
+    result = probe_ssh_machine({"id": "devbox", "label": "Devbox", "kind": "ssh", "host": "devbox.lan"})
+    assert result["ok"] is False
+    assert result["error_kind"] == "unknown"
+    assert "Could not start the SSH client" in result["error"]
+    assert str(missing) in result["error"]
+
+
+def test_cli_reports_an_unlaunchable_ssh_client_on_add_and_test(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    missing = tmp_path / "missing-ssh.exe"
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: str(missing))
+
+    rc, out, err = _run_cli(["add", "Box", "ssh://alice@box.lan", "--json"], capsys)
+    assert rc == 1
+    payload = json.loads(out)
+    assert payload["saved"]["id"] == "box"
+    assert payload["probe"]["ok"] is False
+    assert payload["probe"]["error_kind"] == "unknown"
+    assert "Could not start the SSH client" in payload["probe"]["error"]
+    assert str(missing) in payload["probe"]["error"]
+    assert err == ""
+
+    rc, out, err = _run_cli(["test", "box", "--json"], capsys)
+    assert rc == 1
+    result = json.loads(out)["results"][0]
+    assert result["ok"] is False
+    assert result["error_kind"] == "unknown"
+    assert str(missing) in result["error"]
+    assert err == ""
+
+
 def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     entry = {"id": "devbox", "label": "Devbox", "kind": "ssh", "host": "devbox.lan", "user": "alice"}
     monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")

@@ -14,10 +14,12 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli import gateway_connections_ssh as facade
+from hermes_cli import gateway_connections_ssh_transport as transport
 from hermes_cli.gateway_connections_ssh_remote import (
     READY_RE,
     LockfileSkew,
@@ -517,3 +519,94 @@ def test_reuse_proof_requires_our_nonce_protocol_and_intact_runtime(proof, verdi
 ])
 def test_only_slug_profiles_cross_into_the_spawn_argv(value, expected):
     assert backend_profile_arg(value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Windows ssh client resolution
+# ---------------------------------------------------------------------------
+
+
+def _path_resolver(monkeypatch, answered: str | None):
+    """Stub the PATH lookup, recording every call; answer ``answered`` or nothing."""
+    calls: list[str] = []
+
+    def locate(name, *args, **kwargs):
+        calls.append(name)
+        return SimpleNamespace(command=(answered,) if answered else ())
+
+    monkeypatch.setattr("hermes_platform.resolver.locate_command", locate)
+    return calls
+
+
+def _inbox_openssh(tmp_path):
+    inbox = tmp_path / "System32" / "OpenSSH" / "ssh.exe"
+    inbox.parent.mkdir(parents=True)
+    inbox.write_bytes(b"")
+    return inbox
+
+
+def test_windows_ssh_client_honours_the_explicit_override_first(monkeypatch):
+    calls = _path_resolver(monkeypatch, r"C:\Tools\ssh.exe")
+    monkeypatch.setattr(transport.sys, "platform", "win32")
+    monkeypatch.setattr(transport, "configured_ssh_path", lambda: r"C:\custom\ssh.exe")
+    assert transport.resolve_ssh_binary() == r"C:\custom\ssh.exe"
+    assert calls == []
+
+
+def test_windows_ssh_client_prefers_the_inbox_openssh_over_the_git_msys_on_path(monkeypatch, tmp_path):
+    # Git for Windows' MSYS ssh.exe is early on a Hermes-managed PATH and mangles a shell-quoted
+    # remote payload that carries double quotes and newlines; the in-box OpenSSH must win.
+    calls = _path_resolver(monkeypatch, r"C:\Program Files\Git\usr\bin\ssh.exe")
+    monkeypatch.setattr(transport.sys, "platform", "win32")
+    monkeypatch.setattr(transport, "configured_ssh_path", lambda: "")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    inbox = _inbox_openssh(tmp_path)
+    assert transport.resolve_ssh_binary() == str(inbox)
+    assert calls == []
+
+
+def test_windows_ssh_client_falls_back_to_path_without_an_override_or_an_inbox_client(monkeypatch, tmp_path):
+    calls = _path_resolver(monkeypatch, r"C:\Tools\ssh.exe")
+    monkeypatch.setattr(transport.sys, "platform", "win32")
+    monkeypatch.setattr(transport, "configured_ssh_path", lambda: "")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))  # no System32/OpenSSH under this root
+    assert transport.resolve_ssh_binary() == r"C:\Tools\ssh.exe"
+    assert calls == ["ssh"]
+
+
+def test_posix_hosts_keep_the_path_lookup(monkeypatch, tmp_path):
+    calls = _path_resolver(monkeypatch, "/usr/bin/ssh")
+    monkeypatch.setattr(transport.sys, "platform", "linux")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    _inbox_openssh(tmp_path)
+    assert transport.resolve_ssh_binary() == "/usr/bin/ssh"
+    assert calls == ["ssh"]
+
+
+def test_configured_ssh_path_reads_desktop_ssh_path_and_trims(monkeypatch):
+    def config(values):
+        return lambda: values
+
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", config({"desktop": {"ssh_path": "  C:\\tools\\ssh.exe  "}}))
+    assert transport.configured_ssh_path() == r"C:\tools\ssh.exe"
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", config({"desktop": {}}))
+    assert transport.configured_ssh_path() == ""
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", config({}))
+    assert transport.configured_ssh_path() == ""
+
+
+def test_windows_inbox_ssh_uses_an_explicit_root_then_systemroot(monkeypatch, tmp_path):
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    assert transport.windows_inbox_ssh() == os.path.join(str(tmp_path), "System32", "OpenSSH", "ssh.exe")
+    assert transport.windows_inbox_ssh(r"D:\Win") == os.path.join(r"D:\Win", "System32", "OpenSSH", "ssh.exe")
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory"])
+def test_run_ssh_reports_an_unlaunchable_client_as_ssh_reach_error(tmp_path, kind):
+    binary = tmp_path / "missing-ssh.exe" if kind == "missing" else tmp_path
+    with pytest.raises(SshReachError) as exc:
+        transport.run_ssh(str(binary), [], timeout_s=1)
+    assert exc.value.kind == "unknown"
+    assert "Could not start the SSH client" in str(exc.value)
+    assert str(binary) in str(exc.value)
+    assert isinstance(exc.value.__cause__, OSError)

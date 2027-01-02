@@ -214,3 +214,25 @@ def test_an_ssh_unsupported_platform_refusal_relays_its_reason_as_409(tmp_path, 
     refused = browser.get(f"/api/relay/{cid}/api/profiles")
     assert refused.status_code == 409, refused.text
     assert refused.json() == {"error": "relay_reconnect", "connection_id": cid, "detail": reason}
+
+
+def test_an_ssh_client_launch_failure_relays_the_reason_as_409(tmp_path, monkeypatch):
+    from hermes_cli import gateway_connections_ssh as ssh
+    from hermes_cli.gateway_connections_ssh_transport import run_ssh
+
+    served = serve_webapp(tmp_path, monkeypatch)
+    cid = _save_ssh("box.example")
+    missing = tmp_path / "missing-ssh.exe"
+
+    def launch_failure(_entry):
+        run_ssh(str(missing), [], timeout_s=1)
+
+    monkeypatch.setattr(ssh, "ensure_tunnel", launch_failure)
+    browser = TestClient(served.server.app, base_url="http://localhost", headers=_SESSION)
+    refused = browser.get(f"/api/relay/{cid}/api/profiles")
+    assert refused.status_code == 409, refused.text
+    assert refused.json() == {
+        "error": "relay_reconnect",
+        "connection_id": cid,
+        "detail": "Could not connect to this gateway. Check Settings → Gateways.",
+    }

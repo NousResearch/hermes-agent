@@ -318,6 +318,8 @@ def run_ssh(ssh_binary: str, args: list[str], *, timeout_s: float, stdin_data: s
             timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired as exc:
         raise _SshTimeout((exc.stderr or b"").decode(errors="replace")) from exc
+    except OSError as exc:
+        raise SshReachError("unknown", f"Could not start the SSH client {ssh_binary}: {exc}") from exc
     return SshResult(proc.returncode, proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace"))
 
 
@@ -510,9 +512,42 @@ def pick_local_port() -> int:
 WINDOWS_MUX_REQUIRED = "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support."
 
 
+def windows_inbox_ssh(system_root: str = "") -> str:
+    """The in-box Windows OpenSSH client: ``<SystemRoot>\\System32\\OpenSSH\\ssh.exe``."""
+    root = system_root or os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    return os.path.join(root, "System32", "OpenSSH", "ssh.exe")
+
+
+def configured_ssh_path() -> str:
+    """The explicit ``desktop.ssh_path`` override, when set. Desktop honours the same key."""
+    from hermes_cli.config import load_config_readonly
+
+    desktop = (load_config_readonly() or {}).get("desktop")
+    return str(desktop.get("ssh_path") or "").strip() if isinstance(desktop, dict) else ""
+
+
+def _windows_preferred_ssh() -> str:
+    """Desktop's Windows order for the client: ``desktop.ssh_path``, then the in-box System32 OpenSSH.
+
+    Git for Windows ships an MSYS ``ssh.exe`` early on a Hermes-managed PATH. That build parses a
+    command line by its own rules, not the MSVC rules Python's ``subprocess`` quotes with, so a
+    remote payload carrying both double quotes and newlines (the token-upload ``python3 -c``
+    script) arrives mangled and the tunnel never opens. Prefer the in-box client, as Desktop does.
+    """
+    override = configured_ssh_path()
+    if override:
+        return override
+    inbox = windows_inbox_ssh()
+    return inbox if os.path.isfile(inbox) else ""
+
+
 def resolve_ssh_binary(*, require_mux: bool = False) -> str:
     if require_mux and sys.platform == "win32":
         raise SshReachError("unsupported-platform", WINDOWS_MUX_REQUIRED)
+    if sys.platform == "win32":
+        preferred = _windows_preferred_ssh()
+        if preferred:
+            return preferred
     from hermes_platform.resolver import locate_command
 
     found = locate_command("ssh").command

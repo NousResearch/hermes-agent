@@ -442,6 +442,9 @@ export function ChatRuntimeBoundary({
   const newerAvailable = history.page?.newerAvailable ?? false
   const { revealNewer, revealRow, returnToLatest } = history
   const historicalMessages = history.page?.messages
+  const boundedHistorical = Boolean(history.page?.slices)
+  const leadingPromptRowId = history.page?.leadingPromptRowId ?? null
+  const historyFailed = history.historyFailed
 
   const access = transcriptAccess(isHistorical, readOnly, busy)
   const transcriptWindow = useMemo(
@@ -454,6 +457,9 @@ export function ChatRuntimeBoundary({
       // Live navigation reads the session store. Broadcasting the changing
       // live tail here invalidates the entire transcript's navigation context.
       currentMessages: historicalMessages ?? [],
+      boundedHistorical,
+      leadingPromptRowId,
+      historyFailed,
       isHistorical,
       newerAvailable
     }),
@@ -464,6 +470,9 @@ export function ChatRuntimeBoundary({
       revealRow,
       returnToLatest,
       historicalMessages,
+      boundedHistorical,
+      leadingPromptRowId,
+      historyFailed,
       isHistorical,
       newerAvailable
     ]

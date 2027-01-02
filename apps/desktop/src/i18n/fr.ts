@@ -5542,6 +5542,8 @@ export const frOverrides = {
     thread: {
       loadingSession: 'Chargement de la session',
       showEarlier: 'Afficher les messages précédents',
+      jumpToLatest: 'Aller aux derniers messages',
+      historyLoadFailed: 'Impossible de charger l’historique. Réessayez.',
       showNewer: 'Afficher les messages plus récents',
       loadingResponse: 'Hermes charge une réponse',
       loadingLocalModel: model => `Chargement de ${model} en mémoire`,

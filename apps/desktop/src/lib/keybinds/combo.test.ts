@@ -89,6 +89,20 @@ describe('codeEditorClaimsCombo', () => {
 })
 
 describe('actionAllowedInInput', () => {
+  it('lets only bare conversation page keys navigate from the main chat composer', () => {
+    for (const [action, key] of [
+      ['conversation.scrollPageUp', 'pageup'],
+      ['conversation.scrollPageDown', 'pagedown']
+    ]) {
+      expect(actionAllowedInInput(action, key, true)).toBe(true)
+      expect(actionAllowedInInput(action, key)).toBe(false)
+      expect(actionAllowedInInput(action, 'shift+' + key, true)).toBe(false)
+      expect(actionAllowedInInput(action, 'mod+' + key, true)).toBe(false)
+      expect(actionAllowedInInput(action, 'p', true)).toBe(false)
+      expect(actionAllowedInInput('session.next', key, true)).toBe(false)
+    }
+  })
+
   it('keeps primary-modifier chords global while typing, gating bare/Shift combos to the allowlist', () => {
     // Mod/Ctrl chords are deliberate two-key gestures — they fire even with
     // focus in the composer (⌘N, ⌘T, ⌘⇧N, ⌘K, ⌃Tab, …), matching every browser

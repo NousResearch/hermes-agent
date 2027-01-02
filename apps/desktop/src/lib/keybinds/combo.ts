@@ -294,7 +294,9 @@ function isClosing(overlay: HTMLElement): boolean {
 /** A dropdown menu fading out: the one overlay that leaves focus in a text field when it is gone
  *  (DropdownMenuContent). Any other would take it back to its opener in the middle of a word. */
 function isClosingMenu(overlay: HTMLElement): boolean {
-  return isClosing(overlay) && Boolean(overlay.firstElementChild?.getAttribute('data-slot')?.startsWith('dropdown-menu-'))
+  return (
+    isClosing(overlay) && Boolean(overlay.firstElementChild?.getAttribute('data-slot')?.startsWith('dropdown-menu-'))
+  )
 }
 
 /** True while any overlay keeps letters from the message: not a dropdown menu fading out, and not a
@@ -380,6 +382,18 @@ export function actionAllowedInInput(actionId: string, combo: string, inMessageB
 
   if (keybindActionYieldsToEditableTarget(actionId)) {
     return false
+  }
+
+  // The main chat composer deliberately prevents the browser's bare page-key
+  // default; its focused conversation owns that navigation. Other editors,
+  // modified page keys and unrelated rebindings remain with the input.
+  if (
+    inMessageBox &&
+    parts.length === 0 &&
+    (base === 'pageup' || base === 'pagedown') &&
+    (actionId === 'conversation.scrollPageUp' || actionId === 'conversation.scrollPageDown')
+  ) {
+    return true
   }
 
   // Navigation keys stay with the focused input only for chords that can BE

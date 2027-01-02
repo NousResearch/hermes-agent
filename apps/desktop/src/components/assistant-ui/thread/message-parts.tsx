@@ -212,13 +212,13 @@ const ChainToolFallback: FC<TimelineToolCallProps> = props => {
 // Match the compact terminal/log viewers rather than the full thread's slack.
 const PREVIEW_RELOCK_THRESHOLD_PX = 24
 
-type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number }
+type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number; sourceRowId?: number }
 
 // Quoting is prose-only: the markdown surface carries the reply-content marker, not the message
 // container that also wraps tool drawers, reasoning accordions and stopped/error notices.
 const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentProps<'div'>
 
-const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
+const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp, sourceRowId }) => {
   const { text } = useMessagePartText()
   const { query } = useAui().part
   const index = query && 'index' in query ? Number(query.index) : -1
@@ -249,7 +249,16 @@ const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestam
       {line}
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
       <ResponseLineReveal enabled={revealEnabled}>
-        <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
+        <MarkdownText
+          containerProps={
+            messageId.startsWith('history-') && sourceRowId !== undefined
+              ? ({
+                  ...REPLY_CONTENT_CONTAINER_PROPS,
+                  'data-history-anchor': 'text-' + sourceRowId
+                } as ComponentProps<'div'>)
+              : REPLY_CONTENT_CONTAINER_PROPS
+          }
+        />
       </ResponseLineReveal>
     </>
   )
@@ -669,10 +678,21 @@ const ReasoningTextPart: ReasoningMessagePartComponent = () => {
 // re-render on every streaming delta. Memo invalidation alone doesn't
 // remount, but combined with the previous ToolFallback group-swap it was a
 // big chunk of the per-delta work.
+const AnchoredToolFallback: FC<TimelineToolCallProps> = props => {
+  const messageId = useAuiState(s => s.message.id)
+  return messageId.startsWith('history-') ? (
+    <div className="empty:hidden" data-history-anchor={'tool-' + props.toolCallId}>
+      <ChainToolFallback {...props} />
+    </div>
+  ) : (
+    <ChainToolFallback {...props} />
+  )
+}
+
 export const MESSAGE_PARTS_COMPONENTS = {
   Reasoning: ReasoningTextPart,
   ReasoningGroup: ReasoningAccordionGroup,
   Text: TimelineMarkdownText,
   ToolGroup: ToolGroupSlot,
-  tools: { Fallback: ChainToolFallback }
+  tools: { Fallback: AnchoredToolFallback }
 } as const

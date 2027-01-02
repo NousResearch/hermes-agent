@@ -22,6 +22,7 @@ import {
 } from './timeline-data'
 import { createTimelinePositionReader } from './timeline-position'
 import { TimelineRail } from './timeline-rail'
+import { scrollTimelineTarget } from './timeline-scroll'
 import { useTranscriptWindow } from './transcript-window'
 import { useTimelineHistory } from './use-timeline-history'
 
@@ -147,7 +148,6 @@ const ActiveThreadTimeline: FC = () => {
   ])
 
   const root = useRef<HTMLDivElement>(null)
-  const jumpFrame = useRef(0)
   const pending = useRef<AbortController | null>(null)
   // The viewport the pending jump marked. An unmount clears `root` before the
   // cleanup runs, and ownViewport(null) would then name another pane's viewport.
@@ -158,7 +158,6 @@ const ActiveThreadTimeline: FC = () => {
   const cancelJump = useCallback(() => {
     pending.current?.abort()
     pending.current = null
-    cancelAnimationFrame(jumpFrame.current)
     delete marked.current?.dataset.timelineJumping
     marked.current = null
     setLoadingId(null)
@@ -234,46 +233,8 @@ const ActiveThreadTimeline: FC = () => {
           return
         }
 
-        const node = viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(revealed)}"]`)
-
-        if (!node) {
-          releaseMarker()
-
-          return
-        }
-
-        const start = viewport.scrollTop
-        const turn = node.closest<HTMLElement>('[data-slot="aui_turn-pair"]') ?? node
-
-        const destination = Math.max(
-          0,
-          start + turn.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 8
-        )
-
-        const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 170
-        const began = performance.now()
-
-        const step = (now: number) => {
-          if (controller.signal.aborted) {
-            return
-          }
-
-          // A frame that began before the click carries an earlier time. Unclamped, the first step goes
-          // the wrong way, and near the end of a chat that reaches the bottom and resumes following it.
-          const progress = duration ? Math.min(1, Math.max(0, (now - began) / duration)) : 1
-          viewport.scrollTop = start + (destination - start) * (1 - (1 - progress) ** 3)
-
-          if (progress < 1) {
-            jumpFrame.current = requestAnimationFrame(step)
-          } else {
-            // Keep the marker across one animation frame so the browser's async
-            // `scroll` event for the final scrollTop write still sees it and
-            // does not auto-page Show earlier on landing at scrollTop 0.
-            jumpFrame.current = requestAnimationFrame(releaseMarker)
-          }
-        }
-
-        jumpFrame.current = requestAnimationFrame(step)
+        await scrollTimelineTarget(viewport, revealed, controller.signal)
+        releaseMarker()
       } finally {
         if (pending.current === controller) {
           setLoadingId(null)
@@ -294,6 +255,9 @@ const ActiveThreadTimeline: FC = () => {
     }
 
     const indexes = new Map(railEntries.map((entry, index) => [entry.id, index]))
+    const leadingIndex = history.isHistorical
+      ? railEntries.findIndex(entry => entry.rowId === history.leadingPromptRowId)
+      : -1
     const position = createTimelinePositionReader(viewport, indexes)
     let nextIndex: number | null = null
     // This rail's own trigger, so another subscriber's frame does not re-search.
@@ -311,7 +275,7 @@ const ActiveThreadTimeline: FC = () => {
         nextIndex =
           viewport.dataset.following === 'true' && !history.isHistorical
             ? Math.max(0, railEntries.length - 1)
-            : position.read(geometry.rect.top)
+            : position.read(geometry.rect.top, leadingIndex)
       },
       write: () => {
         const index = nextIndex
@@ -358,7 +322,7 @@ const ActiveThreadTimeline: FC = () => {
       viewport.removeEventListener('scroll', schedule)
       viewport.removeEventListener('wheel', cancelJump)
     }
-  }, [cancelJump, railEntries, history.isHistorical])
+  }, [cancelJump, railEntries, history.isHistorical, history.leadingPromptRowId])
 
   // The user moving through the transcript shows the rail for a moment (the redesign keeps it out of
   // sight at rest; redesign.css). Wheel and touch only: a streaming reply's own follow-scroll is not

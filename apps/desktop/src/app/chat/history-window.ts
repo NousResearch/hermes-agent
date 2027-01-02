@@ -14,17 +14,35 @@ import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 import { mergeNewerTranscriptPage, mergeOlderTranscriptPage } from './transcript-backfill'
 
 export const HISTORY_WINDOW_LIMIT = 120
+export const HISTORY_RETAINED_PAGES = 3
 
 /** The around route is intentionally isolated from tail/backfill bookkeeping. */
 export interface HistoryWindowResponse extends SessionMessagesResponse {
   pagination: NonNullable<SessionMessagesResponse['pagination']> & {
     has_older: boolean
     has_newer: boolean
+    first_cursor?: number | null
+    last_cursor?: number | null
+    leading_prompt_row_id?: number | null
   }
+}
+
+interface HistorySlice {
+  rows: SessionMessage[]
+  offset: number
+  returned: number
+  firstCursor: number
+  lastCursor: number
+  leadingPromptRowId?: number
+  olderAvailable: boolean
+  newerAvailable: boolean
 }
 
 interface HistoryPage {
   messages: ChatMessage[]
+  /** Only cursor-capable servers supply these bounded raw slices. */
+  slices?: HistorySlice[]
+  leadingPromptRowId?: number
   olderAvailable: boolean
   newerAvailable: boolean
   /** Display rows before this page's first row; how two pages prove they touch. */
@@ -52,17 +70,21 @@ function rawRowId(message: SessionMessage | undefined): number | undefined {
   return message?.row_id ?? (typeof message?.id === 'number' ? message.id : undefined)
 }
 
-export async function fetchHistoryWindow(
+type HistoryAddress = { row_id: number } | { before_cursor: number } | { after_cursor: number }
+
+const cursor = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+
+async function fetchAround(
   storedId: string,
-  rowId: number,
+  address: HistoryAddress,
   scope: ProfileScope,
   signal: AbortSignal
-): Promise<HistoryPage> {
+): Promise<HistoryWindowResponse> {
   signal.throwIfAborted()
-
   const route = historyRoute(storedId, scope)
   const query = new URLSearchParams({
-    row_id: String(rowId),
+    ...Object.fromEntries(Object.entries(address).map(([key, value]) => [key, String(value)])),
     limit: String(HISTORY_WINDOW_LIMIT),
     tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
   })
@@ -71,21 +93,98 @@ export async function fetchHistoryWindow(
     query.set('profile', route.profile)
   }
 
-  // The Electron REST bridge cannot transfer AbortSignal over IPC. Cancellation
-  // below releases the caller immediately and fences the eventual bounded read;
-  // it does not pretend to cancel backend I/O or fall back to a full transcript.
   const response = await hermesApi<HistoryWindowResponse>({
     ...route,
     method: 'GET',
     path: `/api/sessions/${encodeURIComponent(storedId)}/messages/around?${query}`
   })
-
   signal.throwIfAborted()
-
   if (!Array.isArray(response.messages) || response.messages.length > HISTORY_WINDOW_LIMIT) {
     throw new Error('History response exceeds the bounded page size.')
   }
 
+  return response
+}
+
+function rawSlice(response: HistoryWindowResponse): HistorySlice | undefined {
+  const firstCursor = cursor(response.pagination.first_cursor)
+  const lastCursor = cursor(response.pagination.last_cursor)
+  const returned = Number(response.pagination.returned)
+  const offset = Number(response.pagination.offset)
+  if (
+    firstCursor === undefined ||
+    lastCursor === undefined ||
+    firstCursor > lastCursor ||
+    !Number.isSafeInteger(returned) ||
+    returned <= 0 ||
+    returned > HISTORY_WINDOW_LIMIT ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    response.messages.length > returned
+  ) {
+    return undefined
+  }
+
+  return {
+    rows: response.messages,
+    offset,
+    returned,
+    firstCursor,
+    lastCursor,
+    leadingPromptRowId: cursor(response.pagination.leading_prompt_row_id),
+    olderAvailable: response.pagination.has_older === true,
+    newerAvailable: response.pagination.has_newer === true
+  }
+}
+
+function cursorHistoryPage(slices: HistorySlice[]): HistoryPage {
+  // Fold from raw rows after a boundary moves. A tool result on a different
+  // slice still completes its own call instead of becoming an orphan.
+  const occurrences = new Map<string, number>()
+  const messages = toChatMessages(slices.flatMap(slice => slice.rows)).map(message => {
+    const tool = message.parts.find(part => part.type === 'tool-call')
+    const base =
+      message.rowId !== undefined
+        ? `row-${message.rowId}`
+        : tool?.type === 'tool-call' && tool.toolCallId
+          ? `tool-${encodeURIComponent(tool.toolCallId)}`
+          : message.id
+    const occurrence = occurrences.get(base) ?? 0
+    occurrences.set(base, occurrence + 1)
+
+    return { ...message, id: `history-${base}${occurrence ? `-${occurrence}` : ''}` }
+  })
+  const head = slices[0]
+  const tail = slices.at(-1)!
+
+  return {
+    messages,
+    slices,
+    leadingPromptRowId: head.leadingPromptRowId,
+    olderAvailable: head.olderAvailable,
+    newerAvailable: tail.newerAvailable,
+    offset: head.offset,
+    endOffset: tail.offset + tail.returned,
+    boundaryRowId: rawRowId(tail.rows.at(-1))
+  }
+}
+
+export async function fetchHistoryWindow(
+  storedId: string,
+  rowId: number,
+  scope: ProfileScope,
+  signal: AbortSignal
+): Promise<HistoryPage> {
+  const response = await fetchAround(storedId, { row_id: rowId }, scope, signal)
+  const slice = rawSlice(response)
+  if (slice) {
+    return cursorHistoryPage([slice])
+  }
+  if ('first_cursor' in response.pagination || 'last_cursor' in response.pagination) {
+    throw new Error('Invalid bounded history page.')
+  }
+
+  // A mixed-version server still uses the old prompt + offset path.
   const offset = Math.max(0, Number(response.pagination.offset) || 0)
   const returned = Math.max(response.messages.length, Number(response.pagination.returned) || 0)
 
@@ -173,6 +272,7 @@ function mergeOlderHistoryPages(current: HistoryPage, next: HistoryPage): { cont
     contiguous: true,
     page: {
       ...next,
+      slices: undefined,
       messages: mergeOlderTranscriptPage(current.messages, next.messages),
       newerAvailable: current.newerAvailable,
       endOffset: Math.max(current.endOffset, next.endOffset),
@@ -274,6 +374,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
   const latest = useRef({ lifetime, page: null as HistoryPage | null, storedId, scope, isCurrent })
   const pending = useRef<AbortController | null>(null)
   const [selection, setSelection] = useState<{ lifetime: object; page: HistoryPage } | null>(null)
+  const [failed, setFailed] = useState<object | null>(null)
   const page = selection?.lifetime === lifetime ? selection.page : null
 
   latest.current = { lifetime, page, storedId, scope, isCurrent }
@@ -288,6 +389,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
   const returnToLatest = useCallback(() => {
     cancel()
     setSelection(null)
+    setFailed(null)
   }, [cancel])
 
   const revealRow = useCallback(
@@ -306,6 +408,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
 
       const controller = new AbortController()
       pending.current = controller
+      setFailed(null)
       const abort = () => controller.abort()
       signal.addEventListener('abort', abort, { once: true })
       let release!: () => void
@@ -355,6 +458,95 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
     [cancel]
   )
 
+  /** A cursor-capable owner returns a contiguous adjacent slice, not a growing detached transcript. */
+  const revealAdjacent = useCallback(
+    async (older: boolean, beforeChange?: () => void): Promise<boolean> => {
+      const captured = latest.current
+      const current = captured.page
+      if (
+        !current?.slices ||
+        !captured.storedId ||
+        !captured.isCurrent() ||
+        !(older ? current.olderAvailable : current.newerAvailable)
+      ) {
+        return false
+      }
+
+      cancel()
+      const controller = new AbortController()
+      pending.current = controller
+      const boundary = older ? current.slices[0].firstCursor : current.slices.at(-1)!.lastCursor
+      const address = older ? { before_cursor: boundary } : { after_cursor: boundary }
+      setFailed(null)
+      try {
+        const response = await fetchAround(captured.storedId, address, captured.scope, controller.signal)
+        if (
+          controller.signal.aborted ||
+          latest.current.lifetime !== captured.lifetime ||
+          latest.current.page !== current ||
+          !captured.isCurrent()
+        ) {
+          return false
+        }
+
+        if (
+          response.messages.length === 0 &&
+          response.pagination.returned === 0 &&
+          response.pagination.first_cursor === null &&
+          response.pagination.last_cursor === null &&
+          (older ? response.pagination.has_older === false : response.pagination.has_newer === false)
+        ) {
+          const slices = [...current.slices]
+          const edge = older ? 0 : slices.length - 1
+          slices[edge] = { ...slices[edge], ...(older ? { olderAvailable: false } : { newerAvailable: false }) }
+          setSelection({
+            lifetime: captured.lifetime,
+            page: {
+              ...current,
+              slices,
+              ...(older ? { olderAvailable: false } : { newerAvailable: false })
+            }
+          })
+
+          return false
+        }
+
+        const next = rawSlice(response)
+        if (!next || (older ? next.lastCursor >= boundary : next.firstCursor <= boundary)) {
+          throw new Error('History cursor did not advance.')
+        }
+        // Offsets can move under compaction. The backend proves adjacency to the
+        // exact slot; the strict cursor direction above rejects a repeated page.
+
+        const all = older ? [next, ...current.slices] : [...current.slices, next]
+        const slices = older ? all.slice(0, HISTORY_RETAINED_PAGES) : all.slice(-HISTORY_RETAINED_PAGES)
+        if (all.length > slices.length) {
+          if (older) {
+            slices[slices.length - 1] = { ...slices.at(-1)!, newerAvailable: true }
+          } else {
+            slices[0] = { ...slices[0], olderAvailable: true }
+          }
+        }
+        const page = cursorHistoryPage(slices)
+        // Capture after network I/O, immediately before renderer publication.
+        beforeChange?.()
+        setSelection({ lifetime: captured.lifetime, page })
+
+        return true
+      } catch {
+        if (!controller.signal.aborted && latest.current.lifetime === captured.lifetime && captured.isCurrent()) {
+          setFailed(captured.lifetime)
+        }
+        return false
+      } finally {
+        if (pending.current === controller) {
+          pending.current = null
+        }
+      }
+    },
+    [cancel]
+  )
+
   /**
    * Prepend the page before this window's first prompt. The anchor's
    * predecessor comes from the same prompt index the rail draws, so the
@@ -369,6 +561,10 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
       // No older rows before this page's first row, or nothing to anchor on yet.
       if (!current?.olderAvailable || !captured.storedId || !captured.isCurrent()) {
         return false
+      }
+
+      if (current.slices) {
+        return revealAdjacent(true, beforePrepend)
       }
 
       const anchor = current.messages.find(message => message.role === 'user' && message.rowId !== undefined)?.rowId
@@ -429,7 +625,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         }
       }
     },
-    [cancel]
+    [cancel, revealAdjacent]
   )
 
   /**
@@ -438,77 +634,89 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
    * remaining rows (including turns longer than 120 rows) instead of hitting a
    * hard stop.
    */
-  const revealNewer = useCallback(async (): Promise<boolean> => {
-    const captured = latest.current
-    const current = captured.page
+  const revealNewer = useCallback(
+    async (beforeChange?: () => void): Promise<boolean> => {
+      const captured = latest.current
+      const current = captured.page
 
-    if (!current?.newerAvailable || !captured.storedId || !captured.isCurrent()) {
-      return false
-    }
-
-    cancel()
-    const controller = new AbortController()
-    pending.current = controller
-
-    const isStale = () =>
-      controller.signal.aborted ||
-      latest.current.lifetime !== captured.lifetime ||
-      latest.current.page !== current ||
-      !captured.isCurrent()
-
-    try {
-      const next = await fetchNewerHistoryPage(captured.storedId, current.endOffset, captured.scope, controller.signal)
-
-      if (isStale()) {
+      if (!current?.newerAvailable || !captured.storedId || !captured.isCurrent()) {
         return false
       }
 
-      // A rotated compression lineage counts its ancestors' rows in
-      // `/messages?order=oldest`, so the same offset can land anywhere relative
-      // to `/around`'s window, overlapping it by part of a page. Row ids are not
-      // in display order after compaction, so only the row the read starts on
-      // proves it continues this window; otherwise continue on /around's own
-      // rows (resolveShiftedNewerPage).
-      if (current.boundaryRowId !== undefined && next.headRowId !== current.boundaryRowId) {
-        const resolved = await resolveShiftedNewerPage(captured.storedId, captured.scope, current, controller.signal)
+      if (current.slices) {
+        return revealAdjacent(false, beforeChange)
+      }
+
+      cancel()
+      const controller = new AbortController()
+      pending.current = controller
+
+      const isStale = () =>
+        controller.signal.aborted ||
+        latest.current.lifetime !== captured.lifetime ||
+        latest.current.page !== current ||
+        !captured.isCurrent()
+
+      try {
+        const next = await fetchNewerHistoryPage(
+          captured.storedId,
+          current.endOffset,
+          captured.scope,
+          controller.signal
+        )
 
         if (isStale()) {
           return false
         }
 
-        setSelection({ lifetime: captured.lifetime, page: resolved.page })
+        // A rotated compression lineage counts its ancestors' rows in
+        // `/messages?order=oldest`, so the same offset can land anywhere relative
+        // to `/around`'s window, overlapping it by part of a page. Row ids are not
+        // in display order after compaction, so only the row the read starts on
+        // proves it continues this window; otherwise continue on /around's own
+        // rows (resolveShiftedNewerPage).
+        if (current.boundaryRowId !== undefined && next.headRowId !== current.boundaryRowId) {
+          const resolved = await resolveShiftedNewerPage(captured.storedId, captured.scope, current, controller.signal)
 
-        return resolved.changed
-      }
+          if (isStale()) {
+            return false
+          }
 
-      if (next.rawReturned === 0) {
-        setSelection({ lifetime: captured.lifetime, page: { ...current, newerAvailable: false } })
+          setSelection({ lifetime: captured.lifetime, page: resolved.page })
 
-        return false
-      }
-
-      const merged = mergeNewerTranscriptPage(current.messages, next.messages)
-
-      setSelection({
-        lifetime: captured.lifetime,
-        page: {
-          ...current,
-          messages: merged,
-          newerAvailable: next.hasMore,
-          endOffset: current.endOffset + next.rawReturned,
-          boundaryRowId: next.boundaryRowId ?? current.boundaryRowId
+          return resolved.changed
         }
-      })
 
-      return merged !== current.messages
-    } catch {
-      return false
-    } finally {
-      if (pending.current === controller) {
-        pending.current = null
+        if (next.rawReturned === 0) {
+          setSelection({ lifetime: captured.lifetime, page: { ...current, newerAvailable: false } })
+
+          return false
+        }
+
+        const merged = mergeNewerTranscriptPage(current.messages, next.messages)
+
+        setSelection({
+          lifetime: captured.lifetime,
+          page: {
+            ...current,
+            messages: merged,
+            newerAvailable: next.hasMore,
+            endOffset: current.endOffset + next.rawReturned,
+            boundaryRowId: next.boundaryRowId ?? current.boundaryRowId
+          }
+        })
+
+        return merged !== current.messages
+      } catch {
+        return false
+      } finally {
+        if (pending.current === controller) {
+          pending.current = null
+        }
       }
-    }
-  }, [cancel])
+    },
+    [cancel, revealAdjacent]
+  )
 
   return {
     page,
@@ -516,6 +724,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
     revealRow,
     returnToLatest,
     revealOlder,
-    revealNewer
+    revealNewer,
+    historyFailed: failed === lifetime
   }
 }

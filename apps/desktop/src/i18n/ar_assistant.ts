@@ -49,6 +49,8 @@ export const arAssistant = {
     thread: {
       loadingSession: 'جار تحميل الجلسة...',
       showEarlier: 'عرض الرسائل الأقدم',
+      jumpToLatest: 'الانتقال إلى أحدث الرسائل',
+      historyLoadFailed: 'تعذر تحميل السجل. حاول مرة أخرى.',
       showNewer: 'عرض الرسائل الأحدث',
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,

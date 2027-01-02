@@ -29,7 +29,7 @@ from persistence.sqlite.conversation._store.uid_projection import (
 )
 from persistence.sqlite.conversation._store.uid_rows import uid_source
 from persistence.sqlite.conversation._store.tool_preview import (
-    build_tool_preview_select, fetch_rows_by_ids_with_preview,
+    fetch_rows_by_ids_with_preview,
 )
 
 
@@ -269,33 +269,60 @@ def _lineage_read(db, session_id, read):
         return (read(lineage),) if len(lineage) > 1 else None
 
 
-def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, extra_whole_tool_names=frozenset()):
-    """``(rows, offset, total)`` of the lineage display set from prompt *row_id*, else None. Offsets index the
-    same list /messages pages with ``include_compacted``; full payloads are read for the page only.
+def _page_bounds(items, row_id, before_cursor, after_cursor, limit, is_prompt):
+    """Select a chronological contiguous slice; an adjacent cursor is exclusive and must still exist."""
+    if row_id is not None:
+        at = next((i for i, (row, slot) in enumerate(items) if row["id"] == row_id and is_prompt(row)), None)
+        return None if at is None else (at, min(at + limit, len(items)))
+    cursor = before_cursor if before_cursor is not None else after_cursor
+    at = next((i for i, (_row, slot) in enumerate(items) if slot == cursor), None)
+    if at is None:
+        return None
+    if before_cursor is not None:
+        return max(0, at - limit), at
+    return at + 1, min(at + 1 + limit, len(items))
 
-    The page is good when the payload read finds every row the list selected. A rewrite committing in
-    between can remove some: then the list is read again. An append only adds rows, so it never costs a
-    retry; it can leave ``total`` short by the rows appended meanwhile, like any read racing a write. The
-    last try keeps the found rows from the anchor up to the first missing one, so positions ``offset ..
-    offset + returned - 1`` are exactly the rows returned (never a hole) and ``has_newer`` stays true for the
-    rest; the anchor gone answers None."""
-    shown, at, ids, full = [], 0, [], {}
+
+def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None,
+                         extra_whole_tool_names=frozenset(), *, before_cursor=None, after_cursor=None):
+    """Read the selected payloads only, using the existing lineage display identity and read snapshot."""
     for _ in range(_STABLE_READS):
-        shown = [row for row, _ in _lineage_display_rows(db, lineage)]
-        at = next((i for i, row in enumerate(shown) if row["id"] == row_id), None)
-        if at is None or shown[at]["role"] != "user" or not _row_preview(db, shown[at]):
+        shown = _lineage_display_rows(db, lineage)
+        is_prompt = lambda row: row["role"] == "user" and bool(_row_preview(db, row))
+        bounds = _page_bounds(shown, row_id, before_cursor, after_cursor, limit, is_prompt)
+        if bounds is None:
             return None
-        ids = [row["id"] for row in shown[at:at + limit]]
+        at, end = bounds
+        selected = shown[at:end]
+        ids = [row["id"] for row, _ in selected]
+        leading = next((row["id"] for row, _ in reversed(shown[:at + 1]) if is_prompt(row)), None) if ids else None
+        if not ids:
+            return [], at, len(shown), None, None, leading
         with db._read_ctx() as conn:
             full = {row["id"]: row for row in (conn.execute(
                 f"SELECT * FROM messages WHERE id IN ({_placeholders(ids)})", ids) if tool_preview_chars is None
                 else fetch_rows_by_ids_with_preview(conn, ids, tool_preview_chars=tool_preview_chars,
-                                                    extra_whole_tool_names=extra_whole_tool_names))}
-        stamps = {row["id"]: row["timestamp"] for row in shown[at:at + limit]}
+                                                    extra_whole_tool_names=extra_whole_tool_names))
+                if row["active"] or row["compacted"]}
+        stamps = {row["id"]: row["timestamp"] for row, _ in selected}
+        # Never combine a truncated/missing page with a later cursor: on a
+        # concurrent destructive rewrite retry, or leave the painted window intact.
         if len(full) == len(ids):
-            return [with_timestamp(full[i], stamps[i]) for i in ids], at, len(shown)
-    run = list(takewhile(lambda i: i in full, ids))
-    return ([with_timestamp(full[i], stamps[i]) for i in run], at, len(shown)) if run else None
+            return ([with_timestamp(full[i], stamps[i]) for i in ids], at, len(shown),
+                    selected[0][1], selected[-1][1], leading)
+    # Existing jump semantics allow the contiguous part nearest its anchor
+    # after retries. Before-pages take the suffix next to their boundary;
+    # after-pages take the prefix. Never create an internal gap.
+    if before_cursor is not None:
+        run = list(reversed(list(takewhile(lambda item: item[0]["id"] in full, reversed(selected)))))
+        at = end - len(run)
+    else:
+        run = list(takewhile(lambda item: item[0]["id"] in full, selected))
+    if not run:
+        return None
+    leading = next((row["id"] for row, _ in reversed(shown[:at + 1]) if is_prompt(row)), None)
+    return ([with_timestamp(full[row["id"]], stamps[row["id"]]) for row, _ in run], at, len(shown),
+            run[0][1], run[-1][1], leading)
 
 
 def _register_functions(db, conn):
@@ -314,69 +341,98 @@ def _register_functions(db, conn):
 
 
 def get_session_messages_around(
-    db, session_id, row_id, *, limit=120, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
+    db, session_id, row_id=None, *, limit=120, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
+    before_cursor=None, after_cursor=None,
 ):
-    """Read at most *limit* display rows starting at an exact human prompt.
-
-    Existence probes/counts contain ids only. Full payloads are fetched only for
-    the selected bounded page, even when the anchor is deep in a transcript.
-    """
+    """One bounded page from an exact prompt or adjacent stable display slot, within the owning lineage."""
+    if sum(value is not None for value in (row_id, before_cursor, after_cursor)) != 1:
+        raise ValueError("Provide exactly one history address")
+    if not 1 <= limit <= 120:
+        raise ValueError("history page limit must be between 1 and 120")
+    if any(value is not None and (type(value) is not int or not 1 <= value < 2**63)
+           for value in (row_id, before_cursor, after_cursor)):
+        raise ValueError("invalid history address")
     found = _lineage_read(db, session_id, lambda lineage: _lineage_prompt_page(
-        db, lineage, row_id, limit, tool_preview_chars, extra_whole_tool_names))
-    if found is not None:
-        (page,) = found
-        if page is None:
-            return None
-        rows, offset, total = page
-    else:
-        found = _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names)
-        if found is None:
-            return None
-        rows, offset, total = found
+        db, lineage, row_id, limit, tool_preview_chars, extra_whole_tool_names,
+        before_cursor=before_cursor, after_cursor=after_cursor))
+    page = found[0] if found is not None else _segment_prompt_page(
+        db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names,
+        before_cursor=before_cursor, after_cursor=after_cursor)
+    if page is None:
+        return None
+    rows, offset, total, first, last, leading = page
     messages = [_row_to_message_dict(db, row, warn_context="timeline jump", summary_flag=True) for row in rows]
     return {"messages": messages, "pagination": {
         "row_id": row_id, "limit": limit, "returned": len(messages), "order": "oldest",
         "offset": offset, "total": total,
         "has_older": offset > 0,
         "has_newer": offset + len(messages) < total,
+        "first_cursor": first, "last_cursor": last, "leading_prompt_row_id": leading,
     }}
 
 
-def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names):
+def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names,
+                         *, before_cursor=None, after_cursor=None):
     with _snapshot(db) as conn:
         _register_functions(db, conn)
-        anchor = conn.execute(
-            "SELECT content, display_kind, _compressed_summary, display_metadata FROM messages "
-            "WHERE session_id = ? AND id = ? AND role = 'user' AND (active = 1 OR compacted = 1)",
-            (session_id, row_id),
-        ).fetchone()
-        if anchor is None or not _prompt_preview(db, *anchor):
-            return None
         sql = _display_rows_sql(conn, session_id)
         params = {"sid": session_id, "row_id": row_id, "limit": limit}
-        selected = conn.execute(sql + """
-            SELECT sort_id FROM display_rows WHERE row_id = :row_id
-        """, params).fetchone()
-        if selected is None:
-            return None
-        params["start"] = selected["sort_id"]
-        counts = conn.execute(sql + """
-            SELECT COUNT(*) AS total, COALESCE(SUM(sort_id < :start), 0) AS offset FROM display_rows
-        """, params).fetchone()
-        if tool_preview_chars is not None:
-            cols_sql, preview_params = build_tool_preview_select(
-                conn, "m", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names, named=True)
-            row_params = {**params, **preview_params}
+        if row_id is not None:
+            anchor = conn.execute(
+                "SELECT content, display_kind, _compressed_summary, display_metadata FROM messages "
+                "WHERE session_id = ? AND id = ? AND role = 'user' AND (active = 1 OR compacted = 1)",
+                (session_id, row_id),
+            ).fetchone()
+            if anchor is None or not _prompt_preview(db, *anchor):
+                return None
+            selected = conn.execute(sql + " SELECT sort_id FROM display_rows WHERE row_id = :row_id", params).fetchone()
+            if selected is None:
+                return None
+            start = selected["sort_id"]
+            predicate, order = "sort_id >= :start", "ASC"
         else:
-            cols_sql, row_params = "m.*", params
-        rows = conn.execute(sql + f"""
-            SELECT {cols_sql} FROM (SELECT row_id, sort_id FROM display_rows
-                            WHERE sort_id >= :start ORDER BY sort_id LIMIT :limit) AS page
-            JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
-        """, row_params).fetchall()
+            start = before_cursor if before_cursor is not None else after_cursor
+            params["start"] = start
+            # A bare key must be an actual slot of the exact owning session's
+            # display set (not even a raw row id from a different session).
+            if conn.execute(sql + " SELECT 1 FROM display_rows WHERE sort_id = :start", params).fetchone() is None:
+                return None
+            predicate, order = ("sort_id < :start", "DESC") if before_cursor is not None else ("sort_id > :start", "ASC")
+        params["start"] = start
+        # Ordering and predicates are internal constants, never interpolated request text.
+        slots = conn.execute(sql + f"""
+            SELECT * FROM (SELECT row_id, sort_id FROM display_rows WHERE {predicate}
+                           ORDER BY sort_id {order} LIMIT :limit) AS selected ORDER BY sort_id
+        """, params).fetchall()
+        first = slots[0]["sort_id"] if slots else None
+        last = slots[-1]["sort_id"] if slots else None
+        params["first"] = first if first is not None else start
+        counts = conn.execute(sql + """
+            SELECT COUNT(*) AS total, COALESCE(SUM(sort_id < :first), 0) AS offset FROM display_rows
+        """, params).fetchone()
+        if not slots:
+            return [], 0 if before_cursor is not None else counts["total"], counts["total"], None, None, None
+        ids = [slot["row_id"] for slot in slots]
+        # Only the bounded payload crosses the SQLite/Python boundary.
+        full = {row["id"]: row for row in (conn.execute(
+            f"SELECT * FROM messages WHERE id IN ({_placeholders(ids)})", ids) if tool_preview_chars is None
+            else fetch_rows_by_ids_with_preview(conn, ids, tool_preview_chars=tool_preview_chars,
+                                                extra_whole_tool_names=extra_whole_tool_names))}
+        if len(full) != len(ids):
+            return None
+        rows = [full[i] for i in ids]
         if legacy_copy_filter(conn):
             rows = with_earliest_timestamps(conn, session_id, rows)
-    return rows, counts["offset"], counts["total"]
+        # Find the prompt that owns a middle-of-turn page even after older
+        # raw slices have been released. Its identity comes from the same
+        # prompt set the rail reads, not from hydrated bubble counts.
+        leading = conn.execute(_display_rows_sql(conn, session_id, users_only=True) + f"""
+            SELECT row_id FROM display_rows JOIN messages m ON m.id = row_id
+            WHERE sort_id <= :first AND (({_PLAIN_ELIGIBLE_SQL}) OR
+                timeline_preview(m.content, m.display_kind, m._compressed_summary, m.display_metadata) <> '')
+            ORDER BY sort_id DESC LIMIT 1
+        """, params).fetchone()
+    return rows, counts["offset"], counts["total"], first, last, leading["row_id"] if leading else None
 
 
 def _lineage_timeline(db, lineage, *, limit, after_row_id):

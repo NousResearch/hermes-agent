@@ -54,10 +54,14 @@ interface TranscriptEdgePagingOptions {
   cancelRestoreRef: MutableRefObject<(() => void) | null>
   stopScroll: () => void
   showEarlier: () => void
-  expandNewerWindow: () => void | Promise<boolean>
+  expandNewerWindow: (beforeChange?: () => void) => void | Promise<boolean>
   requestToLatest: () => void
   /** Called before a newer page is requested: pin the rows the reader has mounted. */
   onNewerRequested: () => void
+  /** Capture history position only when a cursor page is about to commit. */
+  onNewerBeforeCommit?: () => void
+  /** Release the page anchor when the focused composer routes keyboard scrolling here. */
+  releaseHistoryLayout?: () => void
 }
 
 interface NewerPagePinOptions {
@@ -144,7 +148,9 @@ export function useTranscriptEdgePaging({
   showEarlier,
   expandNewerWindow,
   requestToLatest,
-  onNewerRequested
+  onNewerRequested,
+  onNewerBeforeCommit,
+  releaseHistoryLayout
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
   const pendingEdgeRef = useRef<{ pending: boolean }>({ pending: false })
@@ -174,7 +180,7 @@ export function useTranscriptEdgePaging({
     onNewerRequested()
 
     try {
-      const applied = await expandNewerWindow()
+      const applied = await (onNewerBeforeCommit ? expandNewerWindow(onNewerBeforeCommit) : expandNewerWindow())
 
       if (newerRequestRef.current === request && applied !== false) {
         stopScroll()
@@ -186,7 +192,7 @@ export function useTranscriptEdgePaging({
         newerRequestRef.current = null
       }
     }
-  }, [expandNewerWindow, isHistorical, newerAvailable, onNewerRequested, paneVisible, stopScroll])
+  }, [expandNewerWindow, isHistorical, newerAvailable, onNewerRequested, onNewerBeforeCommit, paneVisible, stopScroll])
 
   const showNewer = useCallback(() => {
     if (!isHistorical || !newerAvailable) {
@@ -234,6 +240,9 @@ export function useTranscriptEdgePaging({
           return
         }
 
+        // Composer-focused PageUp/PageDown never bubble through the viewport.
+        // Release its observer hold before the new reader position is written.
+        releaseHistoryLayout?.()
         cancelRestoreRef.current?.()
         stopScroll()
         // The reader paged: the scroll this writes is theirs, not layout.
@@ -288,6 +297,7 @@ export function useTranscriptEdgePaging({
       loadSettledRef,
       newerAvailable,
       olderAvailable,
+      releaseHistoryLayout,
       requestToLatest,
       restoreFromBottomRef,
       scrollRef,

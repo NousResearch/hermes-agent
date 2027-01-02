@@ -489,3 +489,19 @@ def test_spillover_reference_rows_have_no_row_cap(backend, scope_a):
     store_a.messages.append_batch(S, [msg(f"spillover/{i}.txt") for i in range(20002)])
     # CONTRACT: every referencing row, in no defined order (a capped read left the sweep unable to remove anything).
     assert set(store_a.messages.spillover_reference_rows()) == {(f"spillover/{i}.txt", None) for i in range(20002)}
+
+
+def test_read_prompt_page_adjacent_cursor_is_exclusive_and_owner_exact(backend, scope_a):
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    first = repo.read_prompt_page(S, ids[0], limit=2)
+    assert first.first_cursor == ids[0] and first.last_cursor == ids[1]
+    assert first.leading_prompt_row_id == ids[0]
+    second = repo.read_prompt_page(S, after_cursor=first.last_cursor, limit=2)
+    assert [r.id for r in second.messages] == ids[2:4]
+    backward = repo.read_prompt_page(S, before_cursor=second.first_cursor, limit=2)
+    assert [r.id for r in backward.messages] == ids[:2]
+    assert not backward.has_older and backward.has_newer
+    exhausted = repo.read_prompt_page(S, before_cursor=first.first_cursor)
+    assert exhausted.messages == () and not exhausted.has_older
+    assert repo.read_prompt_page(OTHER, after_cursor=first.last_cursor) is None

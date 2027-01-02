@@ -1251,24 +1251,32 @@ async def get_session_timeline(
 
 @manage_router.get("/api/sessions/{session_id}/messages/around")
 async def get_session_messages_around(
-    session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
+    session_id: str, row_id: Annotated[Optional[int], Query(ge=1, lt=2**63)] = None, profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
     tool_preview_chars: _ToolPreviewChars = None,
+    before_cursor: Annotated[Optional[int], Query(ge=1, lt=2**63)] = None,
+    after_cursor: Annotated[Optional[int], Query(ge=1, lt=2**63)] = None,
 ):
-    """Bounded display page starting at a timeline prompt; no intervening payloads."""
+    """Bounded display page at a timeline prompt or adjacent to its stable first/last cursor."""
+    if sum(value is not None for value in (row_id, before_cursor, after_cursor)) != 1:
+        raise HTTPException(status_code=422, detail="Provide exactly one history address")
     owner = _serving_profile(profile)
 
     def _read(store):
         sid, read_sid = _timeline_session_id(store, session_id, owner)
+        cursor = {} if row_id is not None else ({"before_cursor": before_cursor} if before_cursor is not None
+                                                else {"after_cursor": after_cursor})
         page = store.messages.read_prompt_page(
-            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
+            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars, **cursor)
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
         return {"session_id": sid, "profile": owner,
                 "messages": [row.as_wire_row() for row in page.messages],
                 "pagination": {"row_id": page.row_id, "limit": page.limit, "returned": page.returned,
                                "order": "oldest", "offset": page.offset, "total": page.total,
-                               "has_older": page.has_older, "has_newer": page.has_newer}}
+                               "has_older": page.has_older, "has_newer": page.has_newer,
+                               "first_cursor": page.first_cursor, "last_cursor": page.last_cursor,
+                               "leading_prompt_row_id": page.leading_prompt_row_id}}
 
     result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     result["messages"] = await _on_transcript_pool(

@@ -4235,6 +4235,8 @@ export const ruOverrides = {
       errorResolvedNote: title => `${title} · Решено: следующий ответ прошёл.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
+      jumpToLatest: 'К последним сообщениям',
+      historyLoadFailed: 'Не удалось загрузить историю. Попробуйте ещё раз.',
       showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,

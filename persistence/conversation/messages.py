@@ -1133,16 +1133,21 @@ class SessionTimeline:
 
 @dataclass(frozen=True, slots=True)
 class PromptPage:
-    """A display page starting at one human prompt, oldest first, with its position in the display set (``offset`` rows before it, ``total`` rows in all)."""
+    """A bounded display page, oldest first. Cursors are exact stable display slots in this session's lineage;
+    row_id names the initial human prompt only, while leading_prompt_row_id keeps timeline ownership
+    when a page starts inside a long turn. Offsets are informational."""
 
     messages: tuple[TranscriptRow, ...]
-    row_id: MessageId
+    row_id: Optional[MessageId]
     limit: int
     returned: int
     offset: int
     total: int
     has_older: bool
     has_newer: bool
+    first_cursor: Optional[MessageId] = None
+    last_cursor: Optional[MessageId] = None
+    leading_prompt_row_id: Optional[MessageId] = None
 
 
 class ReadCheck:
@@ -1379,13 +1384,18 @@ class MessageRepository(Protocol):
     def read_prompt_page(
         self,
         session_id: SessionId,
-        row_id: MessageId,
+        row_id: Optional[MessageId] = None,
         *,
+        before_cursor: Optional[MessageId] = None,
+        after_cursor: Optional[MessageId] = None,
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
     ) -> Optional[PromptPage]:
-        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
+        """Exactly one address: human prompt row_id, or the stable display slot from a preceding page's first/last_cursor.
+        Read at most limit rows, chronological order, exclusively before/after a cursor. Return None for a
+        missing, foreign, or rewound boundary. An exhausted bound returns an empty page, not an error.
+        The selected cursor must still exist in the exact display lineage; never guess a shifted offset."""
         ...
 
     def read_display_message(

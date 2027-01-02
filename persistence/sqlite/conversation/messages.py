@@ -731,8 +731,10 @@ class SQLiteMessageRepository:
     def read_prompt_page(
         self,
         session_id: SessionId,
-        row_id: MessageId,
+        row_id: Optional[MessageId] = None,
         *,
+        before_cursor: Optional[MessageId] = None,
+        after_cursor: Optional[MessageId] = None,
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
@@ -741,14 +743,18 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             result = timeline.get_session_messages_around(
                 holder, session_id, row_id, limit=limit,
-                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
+                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
+                before_cursor=before_cursor, after_cursor=after_cursor)
             if result is None:
                 return None
             mark_live_replies(holder, result["messages"])
         page = result["pagination"]
-        return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
+        message_id = lambda key: MessageId(page[key]) if page[key] is not None else None
+        return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=message_id("row_id"),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
-                          has_older=page["has_older"], has_newer=page["has_newer"])
+                          has_older=page["has_older"], has_newer=page["has_newer"],
+                          first_cursor=message_id("first_cursor"), last_cursor=message_id("last_cursor"),
+                          leading_prompt_row_id=message_id("leading_prompt_row_id"))
 
     def read_display_message(
         self,

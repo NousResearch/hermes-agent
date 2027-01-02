@@ -492,6 +492,8 @@
     "assistant.thread.filesChanged",
     "assistant.thread.finishingUp",
     "assistant.thread.goForward",
+    "assistant.thread.historyLoadFailed",
+    "assistant.thread.jumpToLatest",
     "assistant.thread.loadingLocalModel",
     "assistant.thread.loadingResponse",
     "assistant.thread.loadingSession",

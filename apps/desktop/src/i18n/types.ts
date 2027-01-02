@@ -4499,6 +4499,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     thread: DataPolicyErrorCopy & {
       loadingSession: string
       showEarlier: string
+      jumpToLatest: string
+      historyLoadFailed: string
       showNewer: string
       loadingResponse: string
       loadingLocalModel: (model: string) => string

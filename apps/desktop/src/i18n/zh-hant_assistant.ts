@@ -49,6 +49,8 @@ export const zhHantAssistant = {
     thread: {
       loadingSession: '正在載入工作階段',
       showEarlier: '顯示較早的訊息',
+      jumpToLatest: '跳至最新訊息',
+      historyLoadFailed: '無法載入歷史記錄，請重試。',
       showNewer: '顯示較新的訊息',
       loadingResponse: 'Hermes 正在載入回覆',
       waitingForModel: model => `正在等待 ${model}`,

@@ -378,34 +378,62 @@ class MessageReadsMixin(MessageBase):
     def read_prompt_page(
         self,
         session_id: SessionId,
-        row_id: MessageId,
+        row_id: Optional[MessageId] = None,
         *,
+        before_cursor: Optional[MessageId] = None,
+        after_cursor: Optional[MessageId] = None,
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
     ) -> Optional[PromptPage]:
+        if sum(value is not None for value in (row_id, before_cursor, after_cursor)) != 1:
+            raise ValueError("Provide exactly one history address")
+        if not 1 <= limit <= 120:
+            raise ValueError("history page limit must be between 1 and 120")
+        if any(value is not None and (type(value) is not int or not 1 <= value < 2**63)
+               for value in (row_id, before_cursor, after_cursor)):
+            raise ValueError("invalid history address")
         scope = self._backend.scope
-        anchor = self._row_in_session(scope, session_id, row_id)
-        if anchor is None or anchor.message.role != "user" or anchor.visibility is RowVisibility.REWOUND:
-            return None
-        if not policy.prompt_preview(anchor.message.content, anchor.message.display_kind, anchor.message.compressed_summary, anchor.message.display_metadata):
-            return None
-        slots = display_slots(self._pairs(scope, [str(session_id)]))
-        start = next((slot for slot, (_sid, row) in slots if row.id == int(row_id)), None)
-        if start is None:
-            return None
-        offset = sum(1 for slot, _pair in slots if slot < start)
-        page = [pair for slot, pair in slots if slot >= start][:limit]
-        rows = tuple(row.as_transcript_row(sid) for sid, row in page)
+        lineage = resume_lineage(self._backend, scope, str(session_id))
+        pairs = self._pairs(scope, lineage)
+        if len(lineage) > 1:
+            first_ids: dict[int, int] = {}
+            shown = dedupe_display(pairs, first_ids=first_ids)
+            slots = [(first_ids[row.id], (sid, row)) for sid, row in shown]
+        else:
+            slots = display_slots(pairs)
+        def is_prompt(row):
+            m = row.message
+            return m.role == "user" and bool(policy.prompt_preview(m.content, m.display_kind, m.compressed_summary, m.display_metadata))
+        if row_id is not None:
+            at = next((i for i, (_slot, (_sid, row)) in enumerate(slots)
+                       if row.id == int(row_id) and is_prompt(row)), None)
+            if at is None:
+                return None
+            offset, end = at, min(at + limit, len(slots))
+        else:
+            cursor = before_cursor if before_cursor is not None else after_cursor
+            at = next((i for i, (slot, _pair) in enumerate(slots) if slot == int(cursor)), None)
+            if at is None:
+                return None
+            if before_cursor is not None:
+                offset, end = max(0, at - limit), at
+            else:
+                offset, end = at + 1, min(at + 1 + limit, len(slots))
+        selected = slots[offset:end]
+        rows = tuple(row.as_transcript_row(sid) for _, (sid, row) in selected)
         if tool_preview_chars is not None:
             rows = _apply_preview_to_transcript_rows(
-                rows,
-                context_rows=tuple(row.as_transcript_row(sid) for _slot, (sid, row) in slots),
-                limit=tool_preview_chars,
-                extra_whole_tool_names=extra_whole_tool_names,
+                rows, context_rows=tuple(row.as_transcript_row(sid) for _slot, (sid, row) in slots),
+                limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
             )
+        leading = next((MessageId(row.id) for _, (_, row) in reversed(slots[:offset + 1])
+                        if is_prompt(row)), None) if selected else None
         return PromptPage(messages=rows, row_id=row_id, limit=limit, returned=len(rows),
-                          offset=offset, total=len(slots), has_older=offset > 0, has_newer=offset + len(page) < len(slots))
+                          offset=offset, total=len(slots), has_older=offset > 0, has_newer=end < len(slots),
+                          first_cursor=MessageId(selected[0][0]) if selected else None,
+                          last_cursor=MessageId(selected[-1][0]) if selected else None,
+                          leading_prompt_row_id=leading)
 
     def read_display_message(
         self,

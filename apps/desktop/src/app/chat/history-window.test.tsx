@@ -853,3 +853,93 @@ describe('opening a chat', () => {
     expect(paint([])).toBe('')
   })
 })
+
+
+describe('cursor-backed historical pages', () => {
+  const cursorPage = (start: number, returned = 120, total = 960) => ({
+    ...page(start),
+    pagination: {
+      ...page(start).pagination,
+      returned,
+      offset: start - 1,
+      total,
+      first_cursor: returned ? start : null,
+      last_cursor: returned ? start + returned - 1 : null,
+      leading_prompt_row_id: returned ? start : null,
+      has_older: start > 1,
+      has_newer: start + returned - 1 < total
+    },
+    messages: page(start).messages.slice(0, returned)
+  })
+
+  it('retains three raw slices, pages exclusively in both directions and keeps live store untouched', async () => {
+    const api = vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async ({ path }) => {
+      const query = new URL(path, 'http://test').searchParams
+      const start = query.has('row_id') ? Number(query.get('row_id'))
+        : query.has('after_cursor') ? Number(query.get('after_cursor')) + 1
+        : Number(query.get('before_cursor')) - 120
+      return cursorPage(start)
+    })
+    const mounted = mount()
+    const live = mounted.view.$messages.get()
+    await act(async () => { await mounted.window.revealRow(1, new AbortController().signal) })
+    expect(mounted.window.boundedHistorical).toBe(true)
+    const capture = vi.fn()
+    for (let i = 0; i < 5; i++) {
+      await act(async () => { expect(await mounted.window.expandNewerWindow(capture)).toBe(true) })
+      expect(mounted.window.currentMessages!.length).toBeLessThanOrEqual(360)
+    }
+    expect(capture).toHaveBeenCalledTimes(5)
+    expect(mounted.window.currentMessages![0].rowId).toBe(361)
+    expect(mounted.window.currentMessages!.at(-1)?.rowId).toBe(720)
+    expect(mounted.window.leadingPromptRowId).toBe(361)
+    expect(mounted.window.olderAvailable).toBe(true)
+    await act(async () => { expect(await mounted.window.expandWindow(capture)).toBe(true) })
+    expect(mounted.window.currentMessages![0].rowId).toBe(241)
+    expect(mounted.window.currentMessages!.at(-1)?.rowId).toBe(600)
+    expect(mounted.window.newerAvailable).toBe(true)
+    expect(api.mock.calls.at(-1)?.[0].path).toContain('before_cursor=361')
+    expect(mounted.view.$messages.get()).toBe(live)
+    act(() => mounted.window.returnToLatest())
+    expect(mounted.window.isHistorical).toBe(false)
+    expect(mounted.runtime.thread.getState().messages).toHaveLength(120)
+  })
+
+  it('folds a tool call and result across adjacent raw pages and tolerates changed display offsets', async () => {
+    const api = vi.spyOn(window.hermesDesktop, 'api')
+      .mockResolvedValueOnce({
+        ...cursorPage(1, 2),
+        messages: [{ id: 1, role: 'user', content: 'Ask', timestamp: 1 },
+          { id: 2, role: 'assistant', content: '', timestamp: 2,
+            tool_calls: [{ id: 'tool-1', function: { name: 'terminal', arguments: '{}' } }] }]
+      }).mockResolvedValueOnce({
+        ...cursorPage(3, 2),
+        pagination: { ...cursorPage(3, 2).pagination, offset: 77, leading_prompt_row_id: 1 },
+        messages: [{ id: 3, role: 'tool', content: 'finished result', tool_call_id: 'tool-1', timestamp: 3 },
+          { id: 4, role: 'assistant', content: 'Answer', timestamp: 4 }]
+      })
+    const mounted = mount()
+    await act(async () => { await mounted.window.revealRow(1, new AbortController().signal) })
+    await act(async () => { expect(await mounted.window.expandNewerWindow()).toBe(true) })
+    const tools = mounted.window.currentMessages!.flatMap(message => message.parts)
+      .filter(part => part.type === 'tool-call')
+    expect(tools).toHaveLength(1)
+    expect(tools[0]).toMatchObject({ toolCallId: 'tool-1', result: 'finished result' })
+    expect(mounted.window.leadingPromptRowId).toBe(1)
+    expect(api.mock.calls.at(-1)?.[0].path).toContain('after_cursor=2')
+  })
+
+  it('rejects repeated cursor response without replacing current selection, and safely retries', async () => {
+    vi.spyOn(window.hermesDesktop, 'api').mockResolvedValueOnce(cursorPage(1))
+      .mockResolvedValueOnce(cursorPage(1)).mockResolvedValueOnce(cursorPage(121))
+    const mounted = mount()
+    await act(async () => { await mounted.window.revealRow(1, new AbortController().signal) })
+    const current = mounted.window.currentMessages
+    await act(async () => { expect(await mounted.window.expandNewerWindow()).toBe(false) })
+    expect(mounted.window.currentMessages).toBe(current)
+    expect(mounted.window.historyFailed).toBe(true)
+    await act(async () => { expect(await mounted.window.expandNewerWindow()).toBe(true) })
+    expect(mounted.window.historyFailed).toBe(false)
+    expect(mounted.window.currentMessages).toHaveLength(240)
+  })
+})

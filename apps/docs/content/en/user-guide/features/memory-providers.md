@@ -1,12 +1,12 @@
 ---
 sidebar_position: 4
 title: "Memory Providers"
-description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hindsight, Holographic, Supermemory, ByteRover, RetainDB"
+description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hindsight, Holographic, Supermemory, ByteRover, RetainDB, AtMem"
 ---
 
 # Memory Providers
 
-External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
+External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. Most install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
 
 ## Quick Start
 
@@ -783,6 +783,52 @@ package command. Restart Hermes after successful dependency preparation.
 
 ---
 
+### AtMem
+
+:::info[Externally managed provider]
+This recipe is for **Hermes 0.21.5 on macOS** (local CLI and TUI). AtMem
+2.9.5 declares `requires_hermes: '==0.21.5'`. For Hermes 1.x or any other
+version, check [AtMem's Hermes guide](https://atmem.ai/docs/integrations/hermes)
+for a compatible provider before installing. Skip these commands if your
+version is outside that range.
+:::
+
+AtMem lets you review proposed memories locally before admitting them.
+Setup saves the previous provider and starts in **shadow mode**. AtMem
+records proposals without adding its own context to model requests.
+
+**Setup:** Check `hermes --version` and confirm that `$HERMES_HOME` points to
+the intended agent's home (default `~/.hermes`). Keep that agent's `hermes`
+executable on `PATH`. Install the CLI in a separate Python 3.10+ virtual environment.
+Never install it into Hermes's selected Python environment.
+
+```bash
+python3 -m venv "$HOME/.venvs/atmem"
+export PATH="$HOME/.venvs/atmem/bin:$PATH"
+python -m pip install "atmem==2.9.5"
+atmem init                 # First use only, for a new AtMem store
+atmem install hermes       # Preview the home, memory scope and provider change
+```
+
+The CLI alone does not register a provider. If the preview shows the right
+home, run the installer below. It connects the local service and writes a
+directory provider to `$HERMES_HOME/plugins/atmem`. The provider uses Hermes
+APIs and the Python standard library, with no extra Python packages required
+in Hermes.
+
+```bash
+atmem install hermes --yes
+atmem hermes status
+hermes memory status       # Expect Provider: atmem
+```
+
+If Hermes does not list AtMem, stop and check provider compatibility.
+Restart any open Hermes TUI after setup. To restore the previous provider, run
+`atmem restore hermes --yes` with the same home. Restore preserves AtMem
+records and refuses to overwrite later configuration edits.
+
+---
+
 ## Provider Comparison
 
 | Provider | Storage | Cost | Tools | Dependencies | Unique Feature |
@@ -796,12 +842,14 @@ package command. Restart Hermes after successful dependency preparation.
 | **ByteRover** (Hermes Labs, unsupported) | Local/Cloud | Free/Paid | 3 | `hermes plugins install byterover` + `brv` CLI | Pre-compression extraction |
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |
 | **Memori** | Cloud | Free/Paid | 5 | `hermes-memori` | Tool-aware memory + structured recall |
+| **[AtMem](#atmem)** (external, Hermes 0.21.5 only) | Local | Free | 0 | AtMem 2.9.5 CLI + local service | Review before admission, shadow mode and provider restore |
 
 ## Agent Isolation [#profile-isolation]
 
 Each provider's data is isolated per [agent](../profiles.md):
 
 - **Local storage providers** (Holographic, ByteRover) use `$HERMES_HOME/` paths which differ per agent
+- **AtMem** gives each agent home an isolated memory scope by default. To share the primary AtMem scope, choose `--memory shared` during setup. Restore before changing scopes.
 - **Config file providers** (Honcho, Mem0, Hindsight, Supermemory) store config in `$HERMES_HOME/` so each agent has its own credentials
 - **Cloud providers** (RetainDB) auto-derive agent-scoped project names
 - **Env var providers** (OpenViking) are configured via each agent's `.env` file

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -109,14 +111,162 @@ def test_recency_weighted_ranking_favors_active_habits(tmp_path):
     assert habits.top_habits(hermes_home=tmp_path, now=now) == ["fresh habit", "stale old habit"]
 
 
-def test_corrupt_store_fails_open_and_recovers(tmp_path):
+def test_unreadable_or_corrupt_store_fails_closed_without_wiping(tmp_path):
+    """TLA+ Inv_NoStoreWipeOnReadError: unreadable/corrupt file is never overwritten."""
     path = habits.habits_path(tmp_path)
-    path.write_text("{not valid json", encoding="utf-8")
+    corrupt_bytes = "{not valid json"
+    path.write_text(corrupt_bytes, encoding="utf-8")
     assert habits.top_habits(hermes_home=tmp_path) == []
 
+    # Writes fail closed instead of clobbering a potentially transient partial/unreadable store.
+    assert habits.record_user_prompt("check CI", hermes_home=tmp_path) is False
+    assert path.read_text(encoding="utf-8") == corrupt_bytes
+
+    # Explicit reset clears the store cleanly and restores learning.
+    assert habits.clear_habits(hermes_home=tmp_path) is True
     assert habits.record_user_prompt("check CI", hermes_home=tmp_path) is True
     assert habits.record_user_prompt("check CI", hermes_home=tmp_path) is True
     assert habits.top_habits(hermes_home=tmp_path) == ["check CI"]
+
+
+@pytest.mark.parametrize("filler", ["yes", "Yes.", "ok", "okay!", "thanks", "thank you", "continue", "looks good", "lgtm"])
+def test_low_entropy_fillers_are_rejected(filler):
+    assert habits.clean_habit_phrase(filler) is None
+
+
+def test_explicit_dismiss_immediately_suppresses_until_rehabilitated(tmp_path):
+    """TLA+ Inv_NoZombieAfterDismiss + NoRehabYet witness."""
+    t0 = 1_700_000_000.0
+    habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0)
+    habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0 + 1)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 2) == ["check CI"]
+
+    # One explicit Esc dismiss suppresses immediately.
+    assert habits.record_suggestion_dismissed("check CI", hermes_home=tmp_path, now=t0 + 3) is True
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 4) == []
+    assert [e.text for e in habits.list_habits(hermes_home=tmp_path, include_suppressed=False)] == []
+    suppressed = habits.list_habits(hermes_home=tmp_path, include_suppressed=True)
+    assert len(suppressed) == 1 and suppressed[0].suppressed is True
+
+    # 1st fresh user send does not yet rehabilitate; 2nd fresh send rehabilitates cleanly.
+    habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0 + 5)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 6) == []
+    habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0 + 7)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 8) == ["check CI"]
+
+
+def test_repeated_ignores_auto_demote_and_fresh_send_recovers(tmp_path):
+    """TLA+ Inv_NoIgnoredSpam: consecutive ignored offers self-prune without waiting a week."""
+    t0 = 1_700_000_000.0
+    habits.record_user_prompt("rebase on main", hermes_home=tmp_path, now=t0)
+    habits.record_user_prompt("rebase on main", hermes_home=tmp_path, now=t0 + 1)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 2) == ["rebase on main"]
+
+    # 1st ignore keeps it eligible; 2nd consecutive ignore auto-demotes it.
+    habits.record_suggestion_ignored("rebase on main", hermes_home=tmp_path, now=t0 + 3)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 4) == ["rebase on main"]
+    habits.record_suggestion_ignored("rebase on main", hermes_home=tmp_path, now=t0 + 5)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 6) == []
+
+    # Fresh user send resets ignore streak and restores promotion.
+    habits.record_user_prompt("rebase on main", hermes_home=tmp_path, now=t0 + 7)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 8) == ["rebase on main"]
+
+
+def test_edit_after_accept_suppresses_original_and_learns_replacement(tmp_path):
+    t0 = 1_700_000_000.0
+    habits.record_user_prompt("run tests", hermes_home=tmp_path, now=t0)
+    habits.record_user_prompt("run tests", hermes_home=tmp_path, now=t0 + 1)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 2) == ["run tests"]
+
+    # Accepted with Tab then rewritten before Enter -> original suppressed, replacement learned.
+    habits.record_turn_outcome(
+        user_text="run desktop e2e",
+        offered="run tests",
+        accepted=True,
+        hermes_home=tmp_path,
+        now=t0 + 3,
+    )
+    assert "run tests" not in habits.top_habits(hermes_home=tmp_path, now=t0 + 4)
+    habits.record_user_prompt("run desktop e2e", hermes_home=tmp_path, now=t0 + 5)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 6) == ["run desktop e2e"]
+
+
+def test_exact_accept_does_not_inflate_raw_count_while_extension_learns_new_phrase(tmp_path):
+    t0 = 1_700_000_000.0
+    habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0)
+    habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0 + 1)
+
+    habits.record_turn_outcome(user_text="check CI", offered="check CI", hermes_home=tmp_path, now=t0 + 2)
+    entry = habits.list_habits(hermes_home=tmp_path, now=t0 + 3)[0]
+    assert entry.count == 2
+    assert entry.accepts == 1
+
+    # Extending the suggestion accepts the base and records the extended phrase.
+    habits.record_turn_outcome(
+        user_text="check CI on netcup", offered="check CI", hermes_home=tmp_path, now=t0 + 4
+    )
+    habits.record_user_prompt("check CI on netcup", hermes_home=tmp_path, now=t0 + 5)
+    top = habits.top_habits(hermes_home=tmp_path, now=t0 + 6)
+    assert "check CI" in top and "check CI on netcup" in top
+
+
+def test_workspace_scoping_promotes_to_global_across_two_repos(tmp_path):
+    repo_a = tmp_path / "repo-alpha"
+    repo_b = tmp_path / "repo-beta"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    scope_a = habits.workspace_scope(repo_a)
+    scope_b = habits.workspace_scope(repo_b)
+    assert scope_a and scope_b and scope_a != scope_b
+
+    # Seen twice in repo A -> visible in repo A, hidden in repo B.
+    habits.record_user_prompt("deploy staging", scope=scope_a, hermes_home=tmp_path)
+    habits.record_user_prompt("deploy staging", scope=scope_a, hermes_home=tmp_path)
+    assert habits.top_habits(scope=scope_a, hermes_home=tmp_path) == ["deploy staging"]
+    assert habits.top_habits(scope=scope_b, hermes_home=tmp_path) == []
+
+    # Raw filesystem path must never appear in the persisted JSON.
+    raw_json = habits.habits_path(tmp_path).read_text(encoding="utf-8-sig")
+    assert "repo-alpha" not in raw_json and "repo-beta" not in raw_json
+
+    # Used once in repo B -> promotes to global across all workspaces.
+    habits.record_user_prompt("deploy staging", scope=scope_b, hermes_home=tmp_path)
+    assert habits.top_habits(scope=scope_b, hermes_home=tmp_path) == ["deploy staging"]
+    assert habits.top_habits(scope="other0000000", hermes_home=tmp_path) == ["deploy staging"]
+
+
+def test_v1_schema_entries_load_as_global_habits(tmp_path):
+    path = habits.habits_path(tmp_path)
+    path.write_text(
+        json.dumps({"version": 1, "entries": {"check ci": {"text": "check CI", "count": 3, "last_seen": 1_700_000_000.0}}}),
+        encoding="utf-8",
+    )
+    assert habits.top_habits(scope="anyscope1234", hermes_home=tmp_path, now=1_700_000_010.0) == ["check CI"]
+
+
+def _mp_worker_record(home_str: str, phrase: str, repeats: int) -> None:
+    home = Path(home_str)
+    for _ in range(repeats):
+        habits.record_user_prompt(phrase, hermes_home=home)
+
+
+def test_cross_process_file_lock_prevents_lost_updates(tmp_path):
+    """TLA+ Inv_NoLostCrossProcessFeedback: concurrent processes never overwrite each other."""
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    p1 = ctx.Process(target=_mp_worker_record, args=(str(tmp_path), "run targeted tests", 6))
+    p2 = ctx.Process(target=_mp_worker_record, args=(str(tmp_path), "check CI status", 6))
+    p1.start()
+    p2.start()
+    p1.join(timeout=30)
+    p2.join(timeout=30)
+    assert p1.exitcode == 0 and p2.exitcode == 0
+
+    rows = {e.text: e.count for e in habits.list_habits(hermes_home=tmp_path)}
+    assert rows["run targeted tests"] == 6
+    assert rows["check CI status"] == 6
 
 
 def test_profile_isolation_via_hermes_home(tmp_path, monkeypatch):
@@ -166,3 +316,41 @@ def test_prompt_suggestion_records_eligible_turns_and_enriches_tail(tmp_path, mo
     prompt_suggestion.capture_after_turn(agent, disabled_messages, "t3")
     prompt_suggestion.capture_after_turn(agent, disabled_messages, "t4")
     assert "never record me" not in habits.top_habits()
+
+
+def test_capture_after_turn_settles_ignored_and_scoped_offers(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(prompt_suggestion, "enabled", lambda: True)
+
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    agent = SimpleNamespace(
+        platform="tui",
+        cwd=str(repo_a),
+        _last_turn_usage={"cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 10},
+    )
+
+    # Promote a repo-A habit across two turns.
+    for turn in ("t1", "t2"):
+        prompt_suggestion.capture_after_turn(
+            agent,
+            [{"role": "user", "content": "run targeted tests"}, {"role": "assistant", "content": "Done."}],
+            turn,
+        )
+    scope_a = habits.workspace_scope(repo_a)
+    scope_b = habits.workspace_scope(repo_b)
+    assert "run targeted tests" in prompt_suggestion.build_prediction_prompt(scope=scope_a)
+    assert "run targeted tests" not in prompt_suggestion.build_prediction_prompt(scope=scope_b)
+
+    # Publish the habit as a suggestion twice and ignore it both times -> auto-demoted.
+    capture = SimpleNamespace(parent_ref=lambda: agent)
+    for turn, reply in (("t3", "check git status"), ("t4", "rebase onto main")):
+        prompt_suggestion.note_published(capture, "run targeted tests")
+        prompt_suggestion.capture_after_turn(
+            agent,
+            [{"role": "user", "content": reply}, {"role": "assistant", "content": "Done."}],
+            turn,
+        )
+    assert "run targeted tests" not in prompt_suggestion.build_prediction_prompt(scope=scope_a)

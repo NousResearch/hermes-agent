@@ -543,15 +543,15 @@ Behavior:
 
 **Type:** boolean — **Default:** `true`
 
-When enabled, the bot recovers missed channel messages on each `@mention`. With `require_mention: true`, the bot only processes messages that tag it directly — everything else in the channel is invisible to the session transcript. History backfill scans backwards through recent channel history when triggered, collecting messages between the bot's last response and the current mention, and includes them as context.
+When enabled, the bot looks back through recent channel messages to recover context missing from the current session. With `require_mention: true`, the bot only processes messages that tag it directly, so other channel messages are not automatically in the session transcript.
 
 Behavior by surface:
 
-- **Server channels** (with `require_mention: true`): backfill scans the channel since the bot's last response. Useful when other participants posted while the bot wasn't addressed.
+- **Server channels** (with `require_mention: true`): backfill scans since the bot's last response in the current conversation, when it can identify that response. A scheduled report posted to the channel without attaching it to a session does not end the scan.
 - **Threads**: backfill scans the thread only — Discord's `channel.history()` on a thread returns only that thread's messages, not the parent channel. This is the right scope because threads are usually self-contained conversations. On the first scan of a thread opened from a channel message (the bot has not spoken in it yet), the message the thread was opened from is added at the top, marked `(thread starter)`, since it lives in the parent channel.
 - **Forwards and embeds**: a forwarded message is read from its forwarded copy; a message whose only content is an embed (bot alerts, CI notices) is read from the embed's title, description, fields and footer. The same applies to the message you reply to, so replying to a forward or an alert quotes its text. Text that came from a forward or an alert never runs as a command.
 - **DMs**: skipped. Every DM message triggers the bot, so the session transcript is already complete — there's no mention gap to fill.
-- **Free-response channels** and **bot's own auto-created threads**: skipped for the same reason — no mention gating means no gap.
+- **Free-response channels**: plain follow-ups can pick up scheduled reports posted without a session and, with per-user sessions, bot replies to other participants. Ordinary channel chatter is not repeated on these follow-ups.
 
 Per-user sessions (`group_sessions_per_user: true`, the default) also benefit: a user's session is missing the context posted by other channel participants and the user's own messages from before they tagged the bot. Backfill fills both gaps.
 

@@ -24,7 +24,7 @@ import tempfile
 import time
 import traceback
 from contextlib import nullcontext, suppress
-from typing import Callable, Dict, List, Optional, Any, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Any, Tuple
 from urllib.parse import quote, urljoin
 
 from agent.async_utils import (consume_detached_task_result as _consume_background_task_result)
@@ -84,6 +84,8 @@ _DISCORD_COMMAND_SYNC_POLICIES = {"safe", "bulk", "off"}
 _DISCORD_COMMAND_SYNC_STATE_SUBDIR = "gateway"
 _DISCORD_COMMAND_SYNC_STATE_FILENAME = "discord_command_sync_state.json"
 _DISCORD_NONCONVERSATIONAL_STATE_FILENAME = "discord_nonconversational_messages.json"
+_DISCORD_HISTORY_SENDS_FILENAME = "discord_history_sends.json"
+_FLAT_CRON_HISTORY_SEND = "flat_cron"
 
 _DISCORD_COMMAND_SYNC_MUTATION_INTERVAL_SECONDS = 4.5
 _DISCORD_COMMAND_SYNC_MAX_RATE_LIMIT_SLEEP_SECONDS = 30.0
@@ -438,59 +440,51 @@ def _format_privileged_intents_guidance(*, needs_members: bool) -> str:
     return "\n".join(lines)
 
 
-class _DiscordNonConversationalMessageTracker:
-    """Persistent bounded set of Discord message IDs that are status noise."""
+class _DiscordMessageTracker:
+    """Persist a bounded set of Discord message IDs, optionally with send provenance."""
 
     _MAX_TRACKED = 2000
 
-    def __init__(self, max_tracked: int = _MAX_TRACKED):
+    def __init__(self, filename: str, max_tracked: int = _MAX_TRACKED):
+        from hermes_constants import get_hermes_home
+
         self._max_tracked = max_tracked
-        self._ids: dict[str, None] = dict.fromkeys(self._load())
+        # Adapter construction is scoped to the bot owner, which may differ from the
+        # runtime profile that sends through it.
+        self._path = get_hermes_home() / _DISCORD_COMMAND_SYNC_STATE_SUBDIR / filename
+        self._ids = self._load()
         # Serializes the offloaded flushes so two concurrent mark_many() calls
         # cannot land their writes out of order (last-writer-wins would drop
         # the newer ids from disk).
         self._persist_lock = asyncio.Lock()
 
-    def _state_path(self) -> _Path:
-        from hermes_constants import get_hermes_home
-        return (
-            get_hermes_home()
-            / _DISCORD_COMMAND_SYNC_STATE_SUBDIR
-            / _DISCORD_NONCONVERSATIONAL_STATE_FILENAME
-        )
-
-    def _load(self) -> list[str]:
-        path = self._state_path()
-        if not path.exists():
-            return []
+    def _load(self) -> dict[str, Optional[str]]:
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(self._path.read_text(encoding="utf-8-sig"))
             if isinstance(data, list):
-                return [str(message_id) for message_id in data if str(message_id).strip()]
-        except Exception:
-            logger.debug("[%s] Failed to load non-conversational Discord IDs", "Discord")
-        return []
+                return dict.fromkeys(str(message_id) for message_id in data if str(message_id).strip())
+            if isinstance(data, dict):
+                return {key: value for key, value in data.items() if isinstance(value, str)}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            logger.debug("[Discord] Failed to load message markers from %s", self._path.name)
+        return {}
 
-    def _snapshot(self) -> list[str]:
-        """Trim in-memory state and return the ids to persist (loop-side)."""
-        ids = list(self._ids)
-        if len(ids) > self._max_tracked:
-            ids = ids[-self._max_tracked:]
-            self._ids = dict.fromkeys(ids)
-        return ids
-
-    def _save(self, ids: list[str]) -> None:
+    def _save(self, markers: dict[str, Optional[str]]) -> None:
         try:
-            atomic_json_write(self._state_path(), ids, indent=None)
+            # Keep the existing status-only file readable by older Hermes versions.
+            data = list(markers) if self._path.name == _DISCORD_NONCONVERSATIONAL_STATE_FILENAME else markers
+            atomic_json_write(self._path, data, indent=None)
         except Exception:
-            logger.debug("[%s] Failed to save non-conversational Discord IDs", "Discord", exc_info=True)
+            logger.debug("[Discord] Failed to save message markers to %s", self._path.name, exc_info=True)
 
-    async def mark_many(self, message_ids: list[str]) -> None:
+    async def mark_many(self, message_ids: Iterable[Optional[str]], marker: Optional[str] = None) -> None:
         changed = False
         for message_id in message_ids:
             key = str(message_id or "").strip()
             if key and key not in self._ids:
-                self._ids[key] = None
+                self._ids[key] = marker
                 changed = True
         if changed:
             # atomic_json_write() calls os.fsync(), which blocks until the
@@ -501,11 +495,15 @@ class _DiscordNonConversationalMessageTracker:
             # never touches the dict while another task mutates it; the lock
             # keeps flushes in mutation order.
             async with self._persist_lock:
-                ids = self._snapshot()
-                await asyncio.to_thread(self._save, ids)
+                while len(self._ids) > self._max_tracked:
+                    self._ids.pop(next(iter(self._ids)))
+                await asyncio.to_thread(self._save, self._ids.copy())
 
     def __contains__(self, message_id: str) -> bool:
         return str(message_id or "") in self._ids
+
+    def get(self, message_id: str) -> Optional[str]:
+        return self._ids.get(message_id)
 
 
 def _discord_snowflake_time(snowflake: int) -> dt.datetime:
@@ -789,7 +787,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # Bot's last message ID per channel: lets history backfill skip the full channel.history() scan.
         self._last_self_message_id: dict[str, str] = {}
         # Bot-authored lifecycle/status message IDs that must not bound history after restart.
-        self._nonconversational_messages = _DiscordNonConversationalMessageTracker()
+        self._nonconversational_messages = _DiscordMessageTracker(_DISCORD_NONCONVERSATIONAL_STATE_FILENAME)
+        self._history_sends = _DiscordMessageTracker(_DISCORD_HISTORY_SENDS_FILENAME)
+        self._history_trigger_authors: dict[str, str] = {}
         # Last truncated mid-stream preview per (chat_id, message_id): past the 2000 cap every edit
         # truncates to the SAME text, and re-sending only burns edit rate limit. Dropped on finalize.
         # Once an oversized streaming edit saturates at the 2000-char preview cap, every subsequent
@@ -2555,13 +2555,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     else:
                         raise
                 message_ids.append(str(msg.id))
-            # Track the last sent message for history backfill (skips the full history scan).
-            if message_ids:
-                _target_id = thread_id or chat_id
-                if nonconversational:
-                    await self._nonconversational_messages.mark_many(message_ids)
-                elif not _looks_like_nonconversational_history_message(content):
-                    self._last_self_message_id[_target_id] = message_ids[-1]
+            await self._record_history_send(
+                channel, thread_id or chat_id, message_ids, content, reply_to, metadata, nonconversational,
+            )
             # Connection-shaped failure (WS drop / closed session): use the ledger's runtime-retryable
             # marker so the reconnect sweep can replay this final response instead of stranding it until a
             # process restart (#95382 silent partial loss).
@@ -2815,7 +2811,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             delivered += 1
             prev_msg = sent
         last_id = continuation_ids[-1] if continuation_ids else message_id
-        # Point the history-backfill fast path at the final visible chunk.
+        # The continuation has the same owner as the message being edited.
+        if marker := self._history_sends.get(message_id):
+            await self._history_sends.mark_many(continuation_ids, marker)
         if not _looks_like_nonconversational_history_message(content):
             self._last_self_message_id[str(channel.id)] = last_id
         logger.debug(
@@ -4514,27 +4512,83 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except (ValueError, TypeError):
             return 50
 
+    async def _record_history_send(
+        self, channel: Any, channel_id: str, message_ids: list[str], content: str, reply_to: Optional[str],
+        metadata: Optional[dict[str, Any]], nonconversational: bool,
+    ) -> None:
+        if not message_ids:
+            return
+        if nonconversational:
+            await self._nonconversational_messages.mark_many(message_ids)
+            return
+        if _looks_like_nonconversational_history_message(content):
+            return
+        if not isinstance(channel, getattr(discord, "DMChannel", ())) and not isinstance(
+            channel, getattr(discord, "Thread", ()),
+        ):
+            metadata = metadata or {}
+            if metadata.get("cron_channel_only") is True:
+                await self._history_sends.mark_many(message_ids, _FLAT_CRON_HISTORY_SEND)
+                return  # A delivery outside the transcript cannot be a history cutoff.
+            anchor = metadata.get("reply_to_message_id") or reply_to
+            if author := self._history_trigger_authors.get(str(anchor)):
+                await self._history_sends.mark_many(message_ids, author)
+        self._last_self_message_id[channel_id] = message_ids[-1]
+
+    def _remember_history_trigger(self, message: DiscordMessage, chat_type: str) -> None:
+        if chat_type != "group" or not self._discord_history_backfill():
+            return
+        self._history_trigger_authors[str(message.id)] = str(message.author.id)
+        if len(self._history_trigger_authors) > _DiscordMessageTracker._MAX_TRACKED:
+            self._history_trigger_authors.pop(next(iter(self._history_trigger_authors)))
+
+    def _history_reply_owner(self, message: Any) -> Optional[str]:
+        if marker := self._history_sends.get(str(message.id)):
+            return marker
+        # A Discord reference can identify an older reply from before we tracked it locally.
+        reference = getattr(message, "reference", None)
+        resolved = getattr(reference, "resolved", None)
+        author = getattr(getattr(resolved, "author", None), "id", None)
+        return str(author) if author is not None else None
+
+    @staticmethod
+    def _outside_history_session(owner: Optional[str], participant: Optional[str]) -> bool:
+        return owner == _FLAT_CRON_HISTORY_SEND or (
+            owner is not None and participant is not None and owner != participant)
+
+    def _history_after(
+        self, channel_id: str, message_id: Any, participant: Optional[str],
+    ) -> Optional[_Snowflake]:
+        cached_id = self._last_self_message_id.get(channel_id)
+        if cached_id is None or self._outside_history_session(self._history_sends.get(cached_id), participant):
+            return None
+        try:
+            cached = int(cached_id)
+            return _Snowflake(cached) if cached < int(message_id) else None
+        except (ValueError, TypeError):
+            return None
+
     async def _fetch_channel_context(
         self, channel: Any, before: DiscordMessage, reply_target: Optional[Any] = None,
+        *, deliveries_only: bool = False,
     ) -> str:
         """Fetch recent channel messages; returns a ``[Recent channel messages]`` block or "".
         Scans back from *before* to the bot's own message or ``history_backfill_limit``; with
         ``reply_target`` a second scan ending at the target is merged chronologically, deduped by ID."""
         limit = self._discord_history_backfill_limit()
-        if limit <= 0:
+        if limit <= 0 or not callable(getattr(channel, "history", None)):
             return ""
         allow_bots_raw = self._get_allow_bots()
         include_other_bots = allow_bots_raw != "none"
         # Narrow via cached last-self-message id (`after`) only if it predates the trigger; miss => full scan.
         channel_id = str(getattr(channel, "id", ""))
-        _cached_id = self._last_self_message_id.get(channel_id)
-        _after_obj = None
-        try:
-            if _cached_id and int(_cached_id) < int(before.id):
-                _after_obj = discord.Object(id=int(_cached_id))
-        except (ValueError, TypeError):
-            pass  # Malformed cache entry — fall back to cold-start scan
         is_thread_channel = isinstance(channel, discord.Thread)
+        before_author = getattr(getattr(before, "author", None), "id", None)
+        participant = (
+            str(before_author) if not is_thread_channel and before_author is not None
+            and self.config.extra.get("group_sessions_per_user", True) else None
+        )
+        _after_obj = self._history_after(channel_id, before.id, participant)
         has_unverified = False
         try:
             def _keep(msg, starter: bool = False) -> Optional[str]:
@@ -4598,10 +4652,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     or _looks_like_nonconversational_history_message(_content)
                 ):
                     continue
-                # Partition point: our own conversational message (needed for cold start).
+                # Only a reply in this conversation partitions the channel history.
                 if msg.author == self._client.user:
-                    warm = True
-                    break
+                    if is_thread_channel or not self._outside_history_session(
+                        self._history_reply_owner(msg), participant,
+                    ):
+                        warm = True
+                        break
+                elif deliveries_only:
+                    # These users already see every conversational input in a free-response
+                    # channel. Only add bot posts outside this session on a plain follow-up.
+                    continue
                 line = _keep(msg)
                 if line is None:
                     continue
@@ -5592,20 +5653,18 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             self._collect_attachment_media, message, forwarded_files, quoted_files, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
-        # With require_mention, messages between bot turns never reach the transcript; fetch
-        # history after the bot's last message (cold start: last N, stop at first self-message)
-        # and prepend it. DMs skipped (every DM triggers the bot); in-flight arrivals not captured.
+        # Mention-gated channels need missed chatter; free-response channels only need
+        # out-of-session bot posts for plain follow-ups. Keep DMs and new threads out.
         _channel_context = None
         _is_dm = isinstance(message.channel, discord.DMChannel)
         if not _is_dm and self._discord_history_backfill():
-            # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
-            # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
             _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
             _is_reply = _msg_text.is_reply(message)
-            if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
+            if auto_threaded_channel is None:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
                     reply_target=self._reply_target(message.reference) if _is_reply else None,
+                    deliveries_only=not (_has_mention_gap or is_thread or _is_reply),
                 )
                 if _backfill_text:
                     _channel_context = _backfill_text
@@ -5642,6 +5701,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # Track participation so follow-ups in this thread don't need @mention.
         if thread_id:
             await self._threads.mark_async(thread_id)
+        self._remember_history_trigger(message, chat_type)
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0):
             self._enqueue_text_event(event)

@@ -39,6 +39,8 @@ export interface SimplifiedAgent {
  *  profile display name. Both are presentation-only; `profile` stays the id. */
 interface AgentNameSource {
   displayName?: string
+  /** The title is the fleet roster's copy, which is read less often than Bot Mode's own. */
+  rosterCopy?: boolean
   title?: string
 }
 
@@ -48,8 +50,8 @@ interface AgentNameSource {
  *  rename. Reconciliation replaces a stale local title with the backend's own
  *  on the next roster read, which is why its title and the roster's
  *  `profileMetadata.title` come next. Then the core display name, then the
- *  canonical name. */
-function agentLabel(
+ *  canonical name. Ignore only the specific name that was cleared. */
+export function agentLabel(
   meta: BotMetaSnapshot,
   connectionId: null | string,
   profile: string,
@@ -57,7 +59,10 @@ function agentLabel(
   machineName?: null | string
 ): string {
   const key = connectionId ? `${connectionId}::${profile}` : profile
-  const title = (meta[key]?.title || '').trim() || (server.title || '').trim()
+  const held = meta[key]
+  const reported = (server.title || '').trim()
+  const title =
+    (held?.title || '').trim() || (server.rosterCopy && held?.localClearedTitle === reported ? '' : reported)
 
   if (title) {
     return title
@@ -220,6 +225,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
           agent.profile,
           {
             displayName: agent.profileMetadata?.display_name,
+            rosterCopy: true,
             title: agent.profileMetadata?.title
           },
           machineName(agent.connectionId, agent.connectionLabel)

@@ -16,6 +16,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -99,8 +100,8 @@ import {
   resolveFastControl
 } from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
-import { ModelPickerHeaderControls } from './model-picker/filter-controls'
-import { providerDisplayName } from './model-picker/filter-state'
+import { HiddenModelsRow, ModelPickerHeaderControls } from './model-picker/filter-controls'
+import { describeHidingFilters, providerDisplayName } from './model-picker/filter-state'
 import { ModelCatalogFooter } from './model-picker/model-catalog-footer'
 import {
   LOCAL_PROVIDER_SLUG,
@@ -433,19 +434,6 @@ export function ModelCatalogMenu({
 
   // MoA presets arrive as the virtual `moa` provider row and list like any other provider.
   const pickerProviders = usePickerProviders({ customModels, includeMoa, localModelsShown, providers })
-  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
-
-  const current = controller.current
-
-  const q = normalize(search)
-
-  // In-flight downloads render inside the Local provider group when it
-  // exists, else as their own trailing 'Local' group (first download —
-  // nothing staged yet, so the catalog has no local provider row).
-  const localProviderVisible = filterState.providerId === null || filterState.providerId === LOCAL_PROVIDER_SLUG
-  const shownDownloads = localProviderVisible ? (q ? downloads.filter(job => foldIncludes(job.target || '', q)) : downloads) : []
-  const hasLocalGroup =
-    localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
   // Resolve visibility HERE, against the catalog we actually fetched: an empty
   // provider list would otherwise resolve to an empty key set that reads as
@@ -467,6 +455,34 @@ export function ModelCatalogMenu({
   // Favorite models, same reasoning as the shortlist above: one global preference owned by the catalog,
   // so the composer pill, session tiles and the kanban override all show the same Favorites section.
   const favoriteKeys = useFavoriteKeys(pickerProviders)
+
+  const current = controller.current
+
+  const hasRows = useCallback(
+    (list: readonly ModelOptionProvider[], query: string, favoritesOnly: boolean) =>
+      paintsModelRows(
+        list,
+        query,
+        { model: current.model, provider: current.provider },
+        shownKeys,
+        favoriteKeys,
+        !favoritesOnly
+      ),
+    [current.model, current.provider, shownKeys, favoriteKeys]
+  )
+
+  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } =
+    useModelPickerFilterState(portal, search, pickerProviders, Boolean(providers), favoriteKeys, hasRows)
+
+  const q = normalize(search)
+
+  // In-flight downloads render inside the Local provider group when it
+  // exists, else as their own trailing 'Local' group (first download —
+  // nothing staged yet, so the catalog has no local provider row).
+  const localProviderVisible = filterState.providerId === null || filterState.providerId === LOCAL_PROVIDER_SLUG
+  const shownDownloads = localProviderVisible ? (q ? downloads.filter(job => foldIncludes(job.target || '', q)) : downloads) : []
+  const hasLocalGroup =
+    localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
   // Portal only. Classic renders the full catalog exactly as before.
   const filteredProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
@@ -503,6 +519,7 @@ export function ModelCatalogMenu({
   )
 
   const hideCatalog = slugEntry && !search
+  const hidingReason = describeHidingFilters(filterState, pickerProviders, filteredProviders, pickerCopy)
 
   // The scrolling catalog list only mounts when it has rows; otherwise a
   // section below it (custom slug) would sit under two separators.
@@ -541,12 +558,14 @@ export function ModelCatalogMenu({
   // One flat list mirroring EXACTLY what's rendered (Favorites section,
   // collapse, filter), so the selection can never sit on a hidden row.
   type KbRow =
+    | { key: string; kind: 'show-all' }
     | { key: string; kind: 'reauth'; provider: ModelOptionProvider }
     | { key: string; kind: 'custom'; provider: ModelOptionProvider; slug: string }
     | { family: ModelFamily; key: string; kind: 'family'; provider: ModelOptionProvider }
 
   const kbRows = useMemo<KbRow[]>(
     () => [
+      ...(hidingReason && !hideCatalog ? [{ key: 'show-all', kind: 'show-all' } as const] : []),
       ...expired.map((provider): KbRow => ({ key: `reauth:${provider.slug}`, kind: 'reauth', provider })),
       ...favoriteRows.map(({ family, provider }): KbRow => ({
         family,
@@ -573,16 +592,19 @@ export function ModelCatalogMenu({
           }))
         : [])
     ],
-    [expired, favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
+    [hidingReason, hideCatalog, expired, favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
   )
 
-  useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length, search })
+  // Show all is on the way of the arrow keys, but no result: Enter never lands on it by itself.
+  const firstResult = kbRows.filter(row => row.kind === 'show-all').length
+
+  useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length - firstResult, search })
 
   const [kbOverride, setKbOverride] = useState<null | string>(null)
 
   // A refresh can reorder matches before the first arrow press. Never let Enter pick a replacement.
-  if (q && kbOverride === null && kbRows.length > 0) {
-    setKbOverride(kbRows[0].key)
+  if (q && kbOverride === null && kbRows.length > firstResult) {
+    setKbOverride(kbRows[firstResult].key)
   }
 
   const rowIsCurrent = (row: KbRow) =>
@@ -599,15 +621,27 @@ export function ModelCatalogMenu({
       return
     }
 
-    const from = kbIndex >= 0 ? kbIndex : delta === 1 ? -1 : 0
+    const from = kbIndex >= 0 ? kbIndex : delta === 1 ? firstResult - 1 : 0
 
     setKbOverride(kbRows[(from + delta + kbRows.length) % kbRows.length].key)
+  }
+
+  const showAll = () => {
+    changeFilterState({ favoritesOnly: false, providerId: null })
+    setKbOverride(null)
+    searchRef.current?.focus()
   }
 
   const commitKbRow = () => {
     const row = kbIndex >= 0 ? kbRows[kbIndex] : undefined
 
     if (!row) {
+      return
+    }
+
+    if (row.kind === 'show-all') {
+      showAll()
+
       return
     }
 
@@ -802,7 +836,12 @@ export function ModelCatalogMenu({
         state={filterState}
       />
 
-      {!hideCatalog && <DropdownMenuSeparator className="mx-0" />}
+      {!hideCatalog && (
+        <>
+          <DropdownMenuSeparator className="mx-0" />
+          <HiddenModelsRow onShowAll={showAll} reason={hidingReason} {...kbRowProps('show-all')} />
+        </>
+      )}
 
       {hideCatalog ? null : loading ? (
         <DropdownMenuGroup className="py-1">
@@ -1018,6 +1057,23 @@ function resolveFavoriteRows(
   }
 
   return [...byProvider.values()].flat()
+}
+
+/** Whether these providers paint a model to pick, the active one included as in the list; a sign-in row is none. */
+function paintsModelRows(
+  providers: readonly ModelOptionProvider[],
+  search: string,
+  current: { model: string; provider: string },
+  visible: Set<string>,
+  favoriteKeys: readonly string[],
+  includeCurrent: boolean
+): boolean {
+  const { available } = splitExpiredProviders(providers, '')
+
+  return (
+    groupModels(available, search, current, visible, null, includeCurrent).some(group => group.families.length > 0) ||
+    (!normalize(search) && resolveFavoriteRows(available, favoriteKeys).length > 0)
+  )
 }
 
 interface ModelFamilyRowProps {

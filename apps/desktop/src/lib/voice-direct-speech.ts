@@ -28,8 +28,11 @@ import type { SpeechStreamSession } from './voice-playback'
 export const DIRECT_LOOKAHEAD = 2
 
 export interface DirectSpeechHost {
+  /** The context the session speaks through, and how to end its sound there (default: its own context). */
+  closePlayer?: (player: PcmPlayer, context: AudioContext) => void
+  openContext?: (rate?: number) => AudioContext
   /** Register the session's barge stop until it settles; returns the unregister. */
-  track: (stop: () => void) => () => void
+  track: (stop: (dismissed?: boolean) => void) => () => void
   /** The session's first audio is sounding now. */
   onFirstAudio: () => void
   /** Where the session's audio goes in `context` (its destination, through the talk-over mute). */
@@ -101,7 +104,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
   // Opened at the rate of the first audio: whole MP3s decode to the device's own.
   const audio = (rate?: number): AudioContext => {
     if (!context) {
-      context = rate ? openPcmContext(rate) : new AudioContext()
+      context = host.openContext?.(rate) ?? (rate ? openPcmContext(rate) : new AudioContext())
       player = new PcmPlayer(context, host.output(context))
 
       // A wake-word-started turn has no user gesture: resume a suspended context.
@@ -126,7 +129,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     timers.add(timer)
   }
 
-  const stop = () => settle(started ? 'done' : 'fallback')
+  const stop = (dismissed = false) => settle(started || dismissed ? 'done' : 'fallback')
   const untrack = host.track(stop)
 
   const done = new Promise<'done' | 'fallback'>(resolve => {
@@ -142,7 +145,13 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
       timers.clear()
       audibleEnds.forEach(end => end())
       audibleEnds.clear()
-      player?.close()
+
+      if (player && context && host.closePlayer) {
+        host.closePlayer(player, context)
+      } else {
+        player?.close()
+      }
+
       player = null
       context = null
       notify()

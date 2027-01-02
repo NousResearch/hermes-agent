@@ -15,7 +15,8 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeProfile, $profiles, $profilesSource } from '@/store/profile'
 
 import { GHOST_ICON_BTN } from '../control-classes'
-import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import type { ConversationStatus } from '../hooks/voice-conversation-status'
+import { useTouchTapClick } from '../touch-text-entry'
 import { VoiceSpeechFailureNotice } from '../voice-speech-failure-notice'
 
 import { PortalMicWaveform } from './portal-mic-waveform'
@@ -84,12 +85,13 @@ export function PortalVoiceGlow({
 
 type VoiceStripCopy = Pick<
   ReturnType<typeof useI18n>['t']['composer'],
-  'hermesListening' | 'hermesTalking' | 'thinking' | 'transcribing'
+  'hermesListening' | 'hermesTalking' | 'tapToHearReply' | 'thinking' | 'transcribing'
 >
 
 /** The spoken state after the mic: the reply plays, your words are transcribed, or the agent
  *  works on its answer (the same states the classic conversation pill names). */
 const VOICE_STRIP_LABEL: Record<ConversationStatus, (agent: string, c: VoiceStripCopy) => string> = {
+  blocked: (_agent, c) => c.tapToHearReply,
   idle: (agent, c) => c.hermesListening(agent),
   listening: (agent, c) => c.hermesListening(agent),
   speaking: (agent, c) => c.hermesTalking(agent),
@@ -113,6 +115,8 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
   const { t } = useI18n()
   const c = t.composer
   const agent = useAgentName(profile, connectionId)
+  const muteTap = useTouchTapClick()
+  const endTap = useTouchTapClick()
   const speaking = conversation.status === 'speaking'
   // Mute is only the microphone: while Hermes works or talks, that is still what the strip says.
   const waitsForVoice = conversation.status === 'idle' || conversation.status === 'listening'
@@ -135,6 +139,7 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
       <PortalMicWaveform levelStore={conversation.micLevelStore} muted={conversation.muted} />
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={conversation.muted ? c.unmuteMic : c.muteMic} placement="control">
         <Button
+          {...muteTap}
           aria-label={conversation.muted ? c.unmuteMic : c.muteMic}
           aria-pressed={conversation.muted}
           className={cn(GHOST_ICON_BTN, conversation.muted && 'bg-muted text-muted-foreground')}
@@ -149,6 +154,7 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
       </Tip>
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.endConversation} placement="control">
         <Button
+          {...endTap}
           aria-label={c.endConversation}
           className="portal-voice-end"
           disabled={disabled}

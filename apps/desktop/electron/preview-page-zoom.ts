@@ -18,6 +18,7 @@ import path from 'node:path'
 
 import { app, ipcMain, type Session, type WebContents, webContents } from 'electron'
 
+import { isAskingIn } from './app-question'
 import { isHardReloadChord } from './preview-guest-escape'
 import { findIsUnanswered, GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, isFindChord } from './preview-guest-find'
 import { GUEST_KEY_CHANNEL, isPageChord, type PageKey, type PageKeyEvent } from './preview-guest-keys'
@@ -178,9 +179,16 @@ function adoptGuest(guest: WebContents): void {
 
   installZoomShortcuts(guest, isMac, action => changePageZoom(guest, action))
 
+  // A busy page can hand a key over late, when the window around it already asks whether to quit.
+  const passOn = (channel: string, ...args: unknown[]) => {
+    if (!isAskingIn(guest.hostWebContents)) {
+      guest.hostWebContents?.send(channel, ...args)
+    }
+  }
+
   // The host sees its `<webview>` element focused, which is what scopes the
   // find bar to this page (store/find-in-page.ts).
-  const openFindBar = () => guest.hostWebContents?.send('hermes:open-find-bar')
+  const openFindBar = () => passOn('hermes:open-find-bar')
 
   // The page had first refusal (preview-guest-find.ts), except in a frame
   // nothing listens in: there the key is claimed before the page sees it.
@@ -191,7 +199,7 @@ function adoptGuest(guest: WebContents): void {
   guest.ipc.on(GUEST_FIND_CHANNEL, openFindBar)
 
   const sendKey = ({ altKey, code, ctrlKey, key, metaKey, shiftKey }: PageKey) =>
-    guest.hostWebContents?.send('hermes:preview-page-key', {
+    passOn('hermes:preview-page-key', {
       altKey,
       code,
       ctrlKey,

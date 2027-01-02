@@ -412,7 +412,7 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
             entry = pool.peek()
             candidates = [entry] if entry is not None else []
             try:
-                for extra in pool.entries():
+                for extra in pool.candidates():
                     if extra is not None and getattr(extra, "last_status", None) != STATUS_DEAD and all(extra is not c for c in candidates):
                         candidates.append(extra)
             except Exception:
@@ -1026,16 +1026,14 @@ def _merge_disk_cooldown_state(
     if not isinstance(disk_entry, dict):
         return entry
     try:
-        from agent.credential_pool import (
-            PooledCredential, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, _parse_absolute_timestamp,
-        )
+        from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, _parse_absolute_timestamp
         # Per model, the latest cooldown wins; a newer reset wins for the cooldowns (and kinds) it cleared, and a
         # re-authed entry cleared its status on purpose: no old cooldown is resurrected onto the fresh credential.
         from agent.credential_pool_model_cooldowns import merge_row_model_cooldowns
-        from agent.credential_pool_selection import with_disk_status
+        from agent.credential_pool_selection import with_binding_status, with_disk_status
         cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
-            reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at")
+            reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at", "model_cooldown_provider_dated")
             entry = {**entry, **{f: disk_entry.get(f) for f in reset_fields}}
         merged, reauthed = merge_row_model_cooldowns(entry, disk_entry, base_fingerprint)
 
@@ -1047,14 +1045,7 @@ def _merge_disk_cooldown_state(
             return merged
         if reauthed:
             return entry
-        disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
-        if disk_ts <= mem_ts:
-            return merged
-        if disk_status == STATUS_EXHAUSTED:
-            until = _exhausted_until(PooledCredential.from_dict(provider_id, disk_entry))
-            if until is None or until <= time.time():
-                return merged
-        return with_disk_status(merged, disk_entry)
+        return with_binding_status(merged, disk_entry, provider_id)
     except Exception:  # pragma: no cover - best-effort merge
         return entry
 

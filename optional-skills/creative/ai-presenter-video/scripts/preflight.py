@@ -47,6 +47,31 @@ def write_atomic(path: Path, text: str) -> None:
     temporary.replace(path)
 
 
+def check_storyboard(job: dict[str, Any], job_dir: Path, media: dict[str, Any],
+                     remote_blockers: list[str]) -> None:
+    storyboard_value = str(job.get("artifacts", {}).get("storyboard", "")).strip()
+    if storyboard_value:
+        from storyboard_proof import build_report
+
+        board = (job_dir / storyboard_value).resolve()
+        if not board.is_file():
+            remote_blockers.append(f"storyboard not found: {board}")
+        else:
+            proof: dict[str, Any]
+            try:
+                proof = build_report(board)
+            except (SystemExit, ValueError, OSError, TypeError, AttributeError) as exc:  # missing source / bad JSON
+                proof = {"review_status": "invalid", "stale_scenes": [], "placeholders": [],
+                         "errors": [str(exc)], "generation_allowed": False}
+            media["storyboard_proof"] = {k: proof[k] for k in (
+                "review_status", "stale_scenes", "placeholders", "errors")}
+            if not proof["generation_allowed"]:
+                remote_blockers.append(
+                    f"storyboard proof is {proof['review_status']}"
+                    f" (stale: {proof['stale_scenes'] or 'none'}, errors: {len(proof['errors'])});"
+                    " run storyboard_proof.py check/approve before paid generation")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("Usage: preflight.py ~/Videos/my-presenter-video/job.json", file=sys.stderr)
@@ -154,6 +179,8 @@ def main() -> int:
         errors.append("creative width/height must be between 256 and 7680")
     if int(creative.get("fps") or 0) not in (24, 25, 30, 50, 60):
         errors.append("creative.fps must be one of 24, 25, 30, 50, or 60")
+
+    check_storyboard(job, job_dir, media, remote_blockers)
 
     report_path = job_dir / "qa" / "reports" / "preflight.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)

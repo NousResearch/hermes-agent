@@ -90,5 +90,32 @@ class TestSenderIdentityEndToEnd(unittest.TestCase):
         self.assertEqual(self._reply_recipients("Doe, John <John@Evil.com>", "evil.com"), ["john@evil.com"])
 
 
+class TestAuthservIdPinMatching(unittest.TestCase):
+    """The receiver pin matches exactly unless the operator opts into a hostname family with a trailing *."""
+
+    @staticmethod
+    def _message(stamped: str) -> email.message.Message:
+        return email.message_from_string(
+            "From: Doe <doe@gmail.com>\r\n"
+            f"Authentication-Results: {stamped}; dmarc=pass header.from=gmail.com\r\n\r\nbody")
+
+    def _authenticated(self, stamped: str, pin: str) -> bool:
+        return _verify_sender_authentication(self._message(stamped), "doe@gmail.com", authserv_id=pin)[0]
+
+    def test_exact_pin_still_refuses_another_host(self):
+        self.assertTrue(self._authenticated("mx1.mail.test", "mx1.mail.test"))
+        self.assertFalse(self._authenticated("mx2.mail.test", "mx1.mail.test"))
+
+    def test_trailing_star_accepts_the_family_and_refuses_outside_it(self):
+        pin = "mail-nwsmtp-mxfront-production-main-*"
+        self.assertTrue(self._authenticated("mail-nwsmtp-mxfront-production-main-723", pin))
+        self.assertTrue(self._authenticated("mail-nwsmtp-mxfront-production-main-13", pin))
+        self.assertFalse(self._authenticated("mx.attacker.test", pin))
+
+    def test_bare_star_pins_nothing(self):
+        # A pin that accepts every receiver name would trust a header the sender wrote itself.
+        self.assertFalse(self._authenticated("mx.attacker.test", "*"))
+
+
 if __name__ == "__main__":
     unittest.main()

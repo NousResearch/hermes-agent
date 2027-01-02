@@ -121,6 +121,7 @@ and it works on headless servers with no desktop browser at all.
 - **Automatic cleanup.** The browser is closed after `browser.inactivity_timeout`
   seconds idle (default 120), when Hermes exits, and by an orphan sweep if a
   process crashed.
+  Time Hermes spends waiting for your answer or approval does not count as idle.
 - **Private hosts are reachable.** With a local terminal backend, the local
   Chromium can open `localhost` and LAN addresses whatever
   `security.allow_private_urls` says: it reaches nothing the terminal can't.

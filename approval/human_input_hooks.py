@@ -12,8 +12,11 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sys
 import uuid
 from dataclasses import dataclass
+
+from terminal_backends.terminal_scope import bound_terminal_task
 
 logger = logging.getLogger(__name__)
 
@@ -71,10 +74,21 @@ class ClarifyQuestion:
                 "choices": [_redacted(choice) for choice in self.choices], "multi_select": self.multi_select}
 
 
+def _browser_held_open() -> contextlib.AbstractContextManager[None]:
+    """Hold the asking turn's browser out of the idle reaper: an unanswered prompt is not idle. The browser code is
+    looked up, never imported: until it is loaded there is no browser to hold."""
+    lifecycle = sys.modules.get("browser.session_lifecycle")
+    task_id = bound_terminal_task()
+    if lifecycle is None or not task_id:
+        return contextlib.nullcontext()
+    return lifecycle.pin_task_browsers(task_id)
+
+
 @contextlib.contextmanager
 def human_input_request(kind: str, *, prompt: str = "", session_key: str | None = None,
                         questions: tuple[ClarifyQuestion, ...] = (), **extra):
-    """Fire the request hook, run the block (the human wait), then fire the resolved hook.
+    """Fire the request hook, run the block (the human wait) with the turn's browser held open, then fire the
+    resolved hook.
     An exception escaping the block, or a block that never sets ``outcome``, resolves as ``error``."""
     payload = {"kind": kind, "request_id": uuid.uuid4().hex, **_identity(), "prompt": _redacted(prompt, is_command=kind == "sudo"), **extra}
     if questions:
@@ -84,6 +98,7 @@ def human_input_request(kind: str, *, prompt: str = "", session_key: str | None 
     request = HumanInputRequest(payload["request_id"])
     _fire("on_human_input_request", payload)
     try:
-        yield request
+        with _browser_held_open():
+            yield request
     finally:
         _fire("on_human_input_resolved", {**payload, "outcome": str(request.outcome or "error")})

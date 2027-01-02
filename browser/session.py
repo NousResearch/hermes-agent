@@ -64,6 +64,8 @@ _session_owner_homes: dict[str, str] = {}
 _cleanup_failures: dict[str, int] = {}  # consecutive janitor failures (#100738)
 # Ref-counts of tasks a blocking user prompt holds out of the idle reaper (``session_lifecycle.pin_session_activity``).
 _pinned_activity_tasks: dict[str, int] = {}
+# Tasks that drove each named session: its key (``bu-named-<name>``) does not say whose prompt should hold it.
+_named_session_tasks: dict[str, set[str]] = {}
 _cleanup_lock = threading.Lock()  # protects every dict above
 _cleanup_thread: Optional[threading.Thread] = None
 _cleanup_running = False

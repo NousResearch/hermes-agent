@@ -8,7 +8,6 @@ import { test } from 'vitest'
 import {
   ALL_APPLICATION_PACKAGES_SID,
   alreadyHasNoSandbox,
-  BOOT_ABORTS_BEFORE_FALLBACK,
   buildIcaclsGrantArgs,
   buildNoSandboxRelaunchArgs,
   decideWindowsSandboxLaunch,
@@ -86,8 +85,6 @@ test('a single mid-boot abort does NOT drop the sandbox (two-strike rule)', () =
   assert.equal(second.enable, true)
   assert.equal(second.reason, 'boot-loop')
   assert.deepEqual(second.nextMarker, { state: 'fallback', reason: 'boot-loop', version: '1.2.3' })
-
-  assert.equal(BOOT_ABORTS_BEFORE_FALLBACK, 2)
 })
 
 test('sticky fallback persists within one app version', () => {

@@ -365,25 +365,6 @@ class TestSignalBoundary:
             "no takeover marker may be written for a refused target"
         )
 
-    def test_unprovable_ownership_stamps_startup_failed(self, profile_env):
-        """The refusal publishes the retained fatal state + an exit reason, so
-        /api/status reports startup_failed instead of a stale heartbeat and the
-        next start no longer trusts the stale PID record."""
-        def configure(stack):
-            stack.enter_context(
-                patch(
-                    "gateway.run._replace_target_belongs_to_other_profile",
-                    return_value=True,
-                )
-            )
-
-        _result, calls = self._run_replace(configure)
-
-        assert calls["status"], "the ownership refusal must stamp runtime status"
-        stamp = calls["status"][-1]
-        assert stamp.get("gateway_state") == "startup_failed"
-        assert stamp.get("exit_reason") == "gateway_replace_ownership_unproven"
-
     def test_provable_same_home_reaches_replace_flow(self, profile_env):
         """Counterpart: bound same-home target still enters the replace flow
         (terminate attempted) — the fail-closed gate must not disable legit

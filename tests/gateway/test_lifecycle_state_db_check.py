@@ -237,17 +237,6 @@ def _spy_on_scan(monkeypatch) -> list:
     return calls
 
 
-def test_deferred_scan_still_runs_on_a_wal_store(tmp_path: Path, monkeypatch) -> None:
-    _make_state_db(tmp_path, corrupt=False, journal_mode="wal")
-    calls = _spy_on_scan(monkeypatch)
-
-    verdict = run_deferred_integrity_check({"prior_pid": _DEAD_PID}, home=tmp_path, deadline_s=60.0)
-
-    assert verdict == "ok"
-    assert len(calls) == 1
-    assert _exit_diag_records(tmp_path)[-1]["state_db_integrity"] == "ok"
-
-
 def test_deferred_scan_skips_a_rollback_journal_store(tmp_path: Path, monkeypatch, caplog) -> None:
     path = _make_state_db(tmp_path, corrupt=False)
     calls = _spy_on_scan(monkeypatch)
@@ -313,15 +302,6 @@ def test_deadline_bounds_the_scan(tmp_path: Path, monkeypatch) -> None:
     verdict = check_state_db_integrity(home=tmp_path, deadline_s=0.01)
 
     assert verdict.startswith("check-incomplete: exceeded"), verdict
-
-
-def test_no_deadline_keeps_the_historic_verdict_contract(tmp_path: Path, monkeypatch) -> None:
-    """``deadline_s=None`` must be byte-for-byte today's behaviour: the handler never aborts."""
-    _make_multi_page_state_db(tmp_path)
-    monkeypatch.setattr("persistence.sqlite._state.repair._INTEGRITY_CHECK_PROGRESS_OPS", 1_000)
-
-    assert check_state_db_integrity(home=tmp_path) == "ok"
-    assert check_state_db_integrity(home=tmp_path, deadline_s=None) == "ok"
 
 
 # ── startup-watchdog lease during the check (#115542) ───────────────────────

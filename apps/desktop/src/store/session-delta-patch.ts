@@ -1,12 +1,14 @@
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { syncArchivedOwnerRow } from '@/store/archived-owner-rows'
 import {
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
   normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
+import { dropClosedChat } from '@/store/closed-tabs'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   beginDeltaFenceRead,
@@ -22,6 +24,7 @@ import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/s
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { ALL_PROFILES } from '@/store/profile'
 import { patchProjectTreeSessionRow, removeProjectTreeSessionRow } from '@/store/project-tree-delta'
+import { chatListedAgain, forgetRemovedChat } from '@/store/removed-chat-copies'
 import {
   $cronSessions,
   $messagingSessions,
@@ -31,12 +34,14 @@ import {
   setMessagingSessions,
   setSessions
 } from '@/store/session'
+import { primaryConnectionId } from '@/store/session-copy'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -92,6 +97,8 @@ interface AllowedDeltaTargets {
   isPortalProjectCurrent: (projectId: string) => boolean
   messaging: boolean
   projectTree: boolean
+  /** When the answer was asked for; none for a notice that needs no read. */
+  readAt?: number
   recents: boolean
 }
 
@@ -116,6 +123,7 @@ function allowedTargetsFor(
       isDeltaTargetCurrent('portalProjects', owner, stamp.startedAt, { projectId, sessionId }),
     messaging: isDeltaTargetCurrent('messaging', owner, stamp.startedAt, { sessionId }),
     projectTree: isDeltaTargetCurrent('projectTree', owner, stamp.startedAt, { sessionId }),
+    readAt: stamp.startedAt,
     recents: isDeltaTargetCurrent('recents', owner, stamp.startedAt, { sessionId })
   }
 }
@@ -167,6 +175,32 @@ function removeFromArchivedSlice(owner: { connectionId: null | string; profile: 
   return true
 }
 
+/** Log a removal the gateway confirmed, only for the lists this answer is still recent enough to change. */
+function logConfirmedRemoval(
+  owner: { connectionId: null | string; profile: string },
+  sessionIds: string[],
+  allow: AllowedDeltaTargets
+): void {
+  const lists = (['cron', 'messaging', 'recents'] as const).filter(list => allow[list])
+  forgetRemovedChat({ connection_id: noticeMachine(owner), profile: owner.profile }, sessionIds, { at: allow.readAt, lists })
+}
+
+/** A notice that names no machine is this computer's, unless the window is on a remote without a name. */
+const noticeMachine = (owner: { connectionId: null | string }) =>
+  owner.connectionId ?? (primaryConnectionId() ? 'local' : null)
+
+/** An archived or hidden chat left the lists for good; an empty one or one hidden here only optimistically did not. */
+function logRemovedRow(
+  owner: { connectionId: null | string; profile: string },
+  row: SessionInfo,
+  hidden: boolean,
+  allow: AllowedDeltaTargets
+): void {
+  if (row.archived || hidden) {
+    logConfirmedRemoval(owner, tombstoneRowIds(row), allow)
+  }
+}
+
 function removeSessionEverywhere(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
@@ -207,7 +241,11 @@ function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
     const a = prev[idx]
     const b = next[idx]
 
-    if (Boolean(a.unread) !== Boolean(b.unread) || Boolean(a.is_active) !== Boolean(b.is_active)) {
+    if (
+      Boolean(a.unread) !== Boolean(b.unread) ||
+      Boolean(a.is_active) !== Boolean(b.is_active) ||
+      Boolean(a.is_running) !== Boolean(b.is_running)
+    ) {
       return false
     }
   }
@@ -249,7 +287,7 @@ function findExistingRow(
 }
 
 function derivePatchedUnread(
-  fetched: SessionInfo & { last_read_at?: null | number },
+  fetched: SessionInfo,
   existing: SessionInfo | undefined,
   fallbackLastActive: number
 ): boolean | undefined {
@@ -324,6 +362,12 @@ function normalizePatchedRow(
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)
       : fetched.ended_at == null && Date.now() / 1000 - fallbackLastActive < 300
+  const isRunning =
+    fetched.is_running !== undefined
+      ? Boolean(fetched.is_running)
+      : fetched.ended_at != null && existing?.is_running
+        ? false
+        : undefined
   const unread = derivePatchedUnread(raw, existing, fallbackLastActive)
   const stampedConnectionId = resolvePatchedConnectionId(fetched, owner, activeConnectionId)
 
@@ -334,6 +378,7 @@ function normalizePatchedRow(
     archived: Boolean(fetched.archived),
     is_active: isActive,
     is_default_profile: profile === 'default',
+    ...(isRunning !== undefined ? { is_running: isRunning } : {}),
     last_active: fallbackLastActive,
     pinned: Boolean(fetched.pinned),
     preview: fetched.preview || existing?.preview || null,
@@ -382,8 +427,18 @@ function fetchScopeFor(
 /** The listing's message floor: a row needs a message, unless it is a voice-only chat (`_voice_chat`). */
 const belowMessageFloor = (row: SessionInfo) => (row.message_count ?? 0) < 1 && row._voice_chat !== true
 
+/** Its turn is running or just ended, so a row with no message is a first send read before the gateway
+ *  stored it, not an empty draft. A list refresh keeps the same rows (`sessionsToKeep`). */
+const hasLiveTurn = (id: string) => $workingSessionIds.get().includes(id) || getRecentlySettledSessionIds().includes(id)
+
 function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
-  return Boolean(row.archived || hidden || row.is_internal_child || belowMessageFloor(row) || rowIsTombstoned(row))
+  return Boolean(
+    row.archived ||
+    hidden ||
+    row.is_internal_child ||
+    rowIsTombstoned(row) ||
+    (belowMessageFloor(row) && !hasLiveTurn(row.id))
+  )
 }
 
 function reconcileArchivedForDelta(
@@ -491,8 +546,13 @@ function upsertInDestinationSlice(
   row: SessionInfo,
   destination: 'cron' | 'messaging' | 'recents',
   allow: AllowedDeltaTargets,
-  activeConnectionId: null | string
+  activeConnectionId: null | string,
+  skipProjectCaches = false
 ): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
+  if (allow[destination]) {
+    chatListedAgain({ ...row, connection_id: row.connection_id ?? noticeMachine(owner) ?? undefined }, allow.readAt)
+  }
+
   if (destination === 'cron') {
     if (allow.cron) {
       upsertInSlice(setCronSessions, owner, row)
@@ -513,6 +573,10 @@ function upsertInDestinationSlice(
     upsertInSlice(setSessions, owner, row)
   }
 
+  if (skipProjectCaches) {
+    return { needsProjectTreeRefresh: false, stalePortalProjects: [] }
+  }
+
   return patchProjectCaches(owner, row, allow, activeConnectionId)
 }
 
@@ -522,19 +586,27 @@ function routePatchedSessionRow(
   existing: SessionInfo | undefined,
   hidden: boolean,
   allow: AllowedDeltaTargets,
-  activeConnectionId: null | string
+  activeConnectionId: null | string,
+  subagentVisibleInSidebar = false
 ): SessionDeltaPatchResult {
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
+  syncArchivedOwnerRow(row)
 
   if (shouldRemoveFromSidebar(row, hidden)) {
+    logRemovedRow(owner, row, hidden, allow)
+
     const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
 
     return { fallbackToFullRefresh: false, needsProjectTreeRefresh, stalePortalProjects: [], touchedArchived }
   }
 
+  if (belowMessageFloor(row)) {
+    return emptyDeltaPatchResult({ touchedArchived })
+  }
+
   const source = normalizeSessionSource(row.source ?? '')
 
-  if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
+  if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar) {
     const projectSync = routeNonSidebarLocalSource(owner, row, source, allow, activeConnectionId)
 
     return {
@@ -544,7 +616,6 @@ function routePatchedSessionRow(
       touchedArchived
     }
   }
-
   const destination: 'cron' | 'messaging' | 'recents' =
     source === 'cron' ? 'cron' : isMessagingSource(source) ? 'messaging' : 'recents'
 
@@ -554,11 +625,13 @@ function routePatchedSessionRow(
   // the list endpoint, unless a fresher refresh for that slice fenced this owner.
   // For Recents rows, still patch project caches (and keep their refresh targets)
   // because the flat-list fallback does not refresh `$projectTree` or Portal projects.
+  const skipProjectCaches = Boolean(source && NON_PROJECT_LOCAL_SOURCES.has(source))
+
   if (!existing && !row.title?.trim() && !row.preview?.trim()) {
     const destinationAllowed =
       destination === 'cron' ? allow.cron : destination === 'messaging' ? allow.messaging : allow.recents
     const projectSync =
-      destination === 'recents'
+      destination === 'recents' && !skipProjectCaches
         ? patchProjectCaches(owner, row, allow, activeConnectionId)
         : { needsProjectTreeRefresh: false, stalePortalProjects: [] }
 
@@ -570,7 +643,14 @@ function routePatchedSessionRow(
     }
   }
 
-  const upsertSync = upsertInDestinationSlice(owner, row, destination, allow, activeConnectionId)
+  const upsertSync = upsertInDestinationSlice(
+    owner,
+    row,
+    destination,
+    allow,
+    activeConnectionId,
+    skipProjectCaches
+  )
 
   return {
     fallbackToFullRefresh: false,
@@ -625,6 +705,7 @@ async function applySingleSessionDelta(
       const allow = allowedTargetsFor(owner, stamp, sessionId)
 
       if (isNotFoundError(err)) {
+        logConfirmedRemoval(owner, [sessionId], allow)
         const { needsProjectTreeRefresh, removedArchived } = removeSessionEverywhere(owner, sessionId, true, allow)
 
         return emptyDeltaPatchResult({ needsProjectTreeRefresh, touchedArchived: removedArchived })
@@ -643,9 +724,25 @@ async function applySingleSessionDelta(
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
-    const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
-
-    if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
+    const raw = fetched as SessionInfo & {
+      end_reason?: null | string
+      hidden?: boolean | number
+      show_subagents?: boolean
+    }
+    const source = normalizeSessionSource(fetched.source ?? '')
+    // Honor an explicit boolean from the backend (false wins over any leftover cached row);
+    // only fall back to scanning $sessions on older backends that omit show_subagents.
+    const subagentVisibleInSidebar =
+      source === 'subagent' &&
+      (typeof raw.show_subagents === 'boolean'
+        ? raw.show_subagents
+        : $sessions.get().some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
+    const isNonSidebarSource = Boolean(source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar)
+    // compression lineage rotation — never trigger a full sidebar reload for them.
+    if (
+      raw.end_reason === 'compression' ||
+      (fetched.parent_session_id && !existing && !isNonSidebarSource && !subagentVisibleInSidebar)
+    ) {
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
@@ -657,7 +754,15 @@ async function applySingleSessionDelta(
 
     const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
 
-    return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow, activeConnectionId)
+    return routePatchedSessionRow(
+      owner,
+      row,
+      existing,
+      Boolean(raw.hidden),
+      allow,
+      activeConnectionId,
+      subagentVisibleInSidebar
+    )
   } finally {
     endDeltaFenceRead(startedAt)
   }
@@ -686,7 +791,9 @@ export async function applySessionsChangeDelta(
       }
 
       advanceDeltaWriteFence(owner, deletedId)
+      logConfirmedRemoval(owner, [deletedId], ALL_DELTA_TARGETS)
       const removed = removeSessionEverywhere(owner, deletedId, true)
+      dropClosedChat([deletedId], { ...owner, connectionId: owner.connectionId ?? '' })
       touchedArchived ||= removed.removedArchived
       needsProjectTreeRefresh ||= removed.needsProjectTreeRefresh
     }

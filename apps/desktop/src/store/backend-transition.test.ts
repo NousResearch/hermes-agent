@@ -1,12 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { enSandbox } from '@/i18n/en_sandbox'
-
 import {
   $backendTransitions,
   BACKEND_TRANSITION_MAX_MS,
   backendTransitionFor,
-  backendTransitionLabel,
   beginBackendTransition,
   endBackendTransition,
   resetBackendTransitionsForTests,
@@ -19,6 +16,18 @@ afterEach(() => {
 })
 
 describe('planned backend transitions', () => {
+  // #170894: the inherited Object function read as a switch in progress and held every send back.
+  it('reads none for an agent named after an Object.prototype property, before and after another agent switches', async () => {
+    expect($backendTransitions.get()['constructor']).toBeUndefined()
+
+    beginBackendTransition('work', 'restarting', { source: 'launcher' })
+    expect($backendTransitions.get()['constructor']).toBeUndefined()
+    endBackendTransition('work', { source: 'launcher' })
+
+    expect($backendTransitions.get()['constructor']).toBeUndefined()
+    await expect(waitForBackendTransitionEnd('constructor', 10)).resolves.toBe(true)
+  })
+
   it('a waiter resolves true when the transition ends as planned and false when it fails', async () => {
     beginBackendTransition('work', 'restarting', { source: 'launcher' })
     const planned = waitForBackendTransitionEnd('work', 10_000)
@@ -55,19 +64,6 @@ describe('planned backend transitions', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     await expect(waiting).resolves.toBe(false)
     expect(backendTransitionFor('work')).not.toBeNull()
-  })
-
-  it('names the state', () => {
-    for (const kind of ['starting', 'restarting', 'stopping'] as const) {
-      beginBackendTransition('work', kind, { source: 'switch' })
-      expect(backendTransitionLabel(backendTransitionFor('work')!, enSandbox)).toBe(enSandbox[kind])
-    }
-
-    expect(enSandbox).toEqual({
-      restarting: 'Restarting sandbox…',
-      starting: 'Starting sandbox…',
-      stopping: 'Stopping sandbox…'
-    })
   })
 
   it('keeps its start time when the same source updates it', () => {

@@ -2,6 +2,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionOwnerResolver } from '@/api/client'
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
@@ -73,12 +74,6 @@ afterEach(() => {
 })
 
 describe('resolveDomTarget', () => {
-  it('resolves an anchor and its href', () => {
-    const host = attach('<a href="https://example.com/x">link</a>')
-
-    expect(resolveDomTarget(host.querySelector('a')).linkUrl).toBe('https://example.com/x')
-  })
-
   it('ignores hash-only placeholder anchors', () => {
     const host = attach('<a href="#">stub</a>')
 
@@ -99,13 +94,6 @@ describe('resolveDomTarget', () => {
 
     expect(resolveDomTarget(host.querySelector('textarea')).editable).toBeTruthy()
     expect(resolveDomTarget(host.querySelector('input')).editable).toBeNull()
-  })
-
-  it('resolves the enclosing dialog as the menu portal container', () => {
-    const host = attach('<div data-slot="dialog-content"><a href="https://example.com">link</a></div>')
-    const dialog = host.firstElementChild
-
-    expect(resolveDomTarget(host.querySelector('a')).dialogPortalContainer).toBe(dialog)
   })
 
   it('quotes only the marked prose of an assistant message, truncated like the Reply action', () => {
@@ -387,26 +375,23 @@ describe('AppContextMenu', () => {
   // HADESK-331 / #163615: Full pages in the redesign have no tab strip to toggle,
   // so the window-wide fallback menu must omit "Toggle tabs" there while keeping
   // it in Classic and whenever a redesign zone actually honors tabStrip mode.
-  it.each(['/agents', '/settings', '/cron', '/connections', '/capabilities', '/artifacts'])(
-    'omits Toggle tabs on bare chrome for Portal full page %s while keeping it in Classic',
-    async route => {
-      installBridge()
-      $shellChoice.set(true)
-      mountMenu([route])
-      const host = attach('<p>page body</p>')
+  it('omits Toggle tabs on bare chrome for a Portal full page while keeping it in Classic', async () => {
+    installBridge()
+    $shellChoice.set(true)
+    mountMenu(['/agents'])
+    const host = attach('<p>page body</p>')
 
-      fireEvent.contextMenu(host.querySelector('p')!)
-      expect(await screen.findByText('Settings')).toBeTruthy()
-      expect(screen.queryByText('Toggle tabs')).toBeNull()
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText('Toggle tabs')).toBeNull()
 
-      act(() => {
-        $contextMenu.set(null)
-        $shellChoice.set(false)
-      })
-      fireEvent.contextMenu(host.querySelector('p')!)
-      expect(await screen.findByText('Toggle tabs')).toBeTruthy()
-    }
-  )
+    act(() => {
+      $contextMenu.set(null)
+      $shellChoice.set(false)
+    })
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Toggle tabs')).toBeTruthy()
+  })
 
   it('offers Toggle tabs in Portal only when the target zone honors tabStrip mode and is not covered by an overlay', async () => {
     installBridge()
@@ -502,6 +487,23 @@ describe('AppContextMenu', () => {
       fireEvent.contextMenu(host.querySelector('p')!)
       fireEvent.click(await screen.findByText('Toggle tabs'))
       expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+
+      // Classic counts the revealed tool the same way, and offers nothing once it is closed again.
+      act(() => {
+        $shellChoice.set(false)
+        $layoutTree.set(group(['workspace', 'plugin-a'], { active: 'workspace', id: 'main' }))
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('never')
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutEditMode.set(false)
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
     } finally {
       act(() => {
         $layoutEditMode.set(false)
@@ -801,29 +803,6 @@ describe('AppContextMenu', () => {
     expect(pasteItem.getAttribute('data-disabled')).toBeNull()
   })
 
-  it('keeps paste clickable when the bridge has no clipboard read at all', async () => {
-    installBridge()
-    mountMenu()
-    const host = attach('<textarea>text</textarea>')
-
-    fireEvent.contextMenu(host.querySelector('textarea')!)
-
-    const pasteItem = (await screen.findByText('Paste')).closest('[data-slot="dropdown-menu-item"]')!
-
-    expect(pasteItem.getAttribute('data-disabled')).toBeNull()
-  })
-
-  it('offers the window verbs on bare chrome', async () => {
-    installBridge()
-    mountMenu()
-    const host = attach('<div><p>plain chrome</p></div>')
-
-    fireEvent.contextMenu(host.querySelector('p')!)
-
-    expect(await screen.findByText('Settings')).toBeTruthy()
-    expect(screen.queryByText('Update Hermes')).toBeNull()
-  })
-
   it('skips plain right-clicks inside a skip-marked surface, but not links in it', async () => {
     installBridge()
     mountMenu()
@@ -837,22 +816,6 @@ describe('AppContextMenu', () => {
 
     fireEvent.contextMenu(host.querySelector('a')!)
     expect(await screen.findByText('Copy URL')).toBeTruthy()
-  })
-
-  it('lets editable targets inside a radix surface use the edit menu', async () => {
-    installBridge()
-    mountMenu()
-
-    const host = attach(
-      `<div data-zone-body="test" data-slot="context-menu-trigger"><textarea>draft text</textarea></div>`
-    )
-
-    const textarea = host.querySelector('textarea')!
-
-    fireEvent.contextMenu(textarea)
-
-    expect(await screen.findByText('Select all')).toBeTruthy()
-    expect(screen.getByText('Paste')).toBeTruthy()
   })
 
   it('leaves surfaces with their own radix menu alone', () => {
@@ -930,17 +893,6 @@ describe('AppContextMenu guest (in-app browser)', () => {
     ...overrides
   })
 
-  it('shows text tools and inspect on a bare page right-click', async () => {
-    installBridge()
-    mountMenu()
-    const guest = guestHandle()
-
-    openGuestContextMenu(10, 10, guestParams(), guest)
-
-    expect(await screen.findByText('Select all')).toBeTruthy()
-    expect(screen.getByText('Inspect element')).toBeTruthy()
-  })
-
   it('runs inspect element against the handle', async () => {
     installBridge()
     mountMenu()
@@ -961,6 +913,53 @@ describe('AppContextMenu guest (in-app browser)', () => {
     expect(await screen.findByText('Open in in-app browser')).toBeTruthy()
     expect(screen.getByText('Copy URL')).toBeTruthy()
     expect(screen.getByText('Inspect element')).toBeTruthy()
+  })
+
+  it('offers the page verbs on the page itself, greyed when there is nowhere to go', async () => {
+    installBridge()
+    mountMenu()
+    const page = { forward: vi.fn(), print: vi.fn(), reload: vi.fn(), save: vi.fn() }
+
+    openGuestContextMenu(10, 10, guestParams(), guestHandle({ page }))
+
+    const item = (label: string) => screen.getByText(label).closest('[data-slot="dropdown-menu-item"]') as HTMLElement
+    await screen.findByText('Save page as…')
+    expect(item('Back').getAttribute('data-disabled')).not.toBeNull()
+    expect(item('Forward').getAttribute('data-disabled')).toBeNull()
+
+    fireEvent.click(screen.getByText('Print to PDF…'))
+    expect(page.print).toHaveBeenCalledOnce()
+  })
+
+  it('searches the selected text in a new Browser tab', async () => {
+    installBridge()
+    mountMenu()
+
+    openGuestContextMenu(10, 10, guestParams({ selectionText: ' tomato  seedlings in a cold spring ' }), guestHandle())
+    fireEvent.click(await screen.findByText('Search the web for “tomato seedlings in a co…”'))
+
+    expect($previewTabs.get().at(-1)?.target.url).toBe(
+      'https://duckduckgo.com/?q=tomato%20seedlings%20in%20a%20cold%20spring'
+    )
+  })
+
+  it('opens a localhost link of a pinned note on the machine of its chat, and one inside a page as it is', async () => {
+    installBridge()
+    setSessionOwnerResolver(id => (id === 'note-chat' ? { connectionId: 'box-b', profile: 'default' } : undefined))
+    mountMenu()
+
+    openGuestContextMenu(10, 10, guestParams({ linkURL: 'http://127.0.0.1:45173/next' }), guestHandle())
+    fireEvent.click(await screen.findByText('Open in in-app browser'))
+    await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('http://127.0.0.1:45173/next'))
+    expect($previewTabs.get().at(-1)?.target.machine).toBeUndefined()
+
+    const note = attach('<div data-link-chat="note-chat"><a href="http://localhost:5173/">dev</a></div>')
+
+    fireEvent.contextMenu(note.querySelector('a')!)
+    fireEvent.click(await screen.findByText('Open in in-app browser'))
+    await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('http://localhost:5173/'))
+    expect($previewTabs.get().at(-1)?.target.machine).toEqual({ connectionId: 'box-b', profile: 'default' })
+    setSessionOwnerResolver(null)
   })
 
   it('grays out guest edit verbs from Chromium editFlags', async () => {

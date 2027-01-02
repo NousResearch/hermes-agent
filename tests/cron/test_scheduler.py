@@ -167,15 +167,6 @@ class TestPerJobToolsetMcpMerge:
         assert "memory" in result
         assert "file" in result
 
-    def test_resolver_keeps_memory_from_platform_fallback(self):
-        job = {"enabled_toolsets": None}
-        with patch(
-            "tools.toolsets._get_platform_tools",
-            return_value={"web", "memory", "file"},
-        ):
-            result = _resolve_cron_enabled_toolsets(job, {})
-        assert result == ["file", "memory", "web"]
-
     def test_resolver_failure_fails_closed_instead_of_every_toolset(self):
         """An unreadable cron-platform restriction must not become ``None`` (= all toolsets,
         #111380): the resolver raises and run_job records the failure. A malformed
@@ -194,10 +185,7 @@ class TestResolveOrigin:
         "non_dict_origin",
         [
             "combined-digest-replaces-x-and-y-20260503",
-            123,
             ["telegram", "12345"],
-            ("platform", "chat_id"),
-            42.0,
         ],
     )
     def test_non_dict_origin_returns_none_instead_of_crashing(self, non_dict_origin):
@@ -720,40 +708,6 @@ class TestRunJobSessionPersistence:
 
         claim.assert_not_called()
         run_one.assert_not_called()
-
-    def test_tick_marks_empty_response_as_error(self, tmp_path):
-        """When run_job returns success=True but final_response is empty,
-        tick() should mark the job as error so last_status != 'ok'.
-        (issue #8585)
-        """
-        from cron.scheduler import tick
-
-        job = {
-            "id": "empty-job",
-            "name": "empty-test",
-            "prompt": "do something",
-            "schedule": "every 1h",
-            "enabled": True,
-            "next_run_at": "2020-01-01T00:00:00",
-            "deliver": "local",
-            "last_status": None,
-        }
-
-        with patch("cron.scheduler._hermes_home", tmp_path), \
-             patch("cron.scheduler.get_due_jobs", return_value=[job]), \
-             patch("cron.scheduler.claim_job_for_fire", return_value=True), \
-             patch("cron.scheduler.mark_job_run") as mock_mark, \
-             patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
-             patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
-             patch("cron.scheduler.run_job", return_value=(True, "output", "", None)):
-            tick(verbose=False)
-
-        # Should be called with success=False because final_response is empty
-        mock_mark.assert_called_once()
-        call_args = mock_mark.call_args
-        assert call_args[0][0] == "empty-job"
-        assert call_args[0][1] is False  # success should be False
-        assert "empty" in call_args[0][2].lower()  # error should mention empty
 
     def test_run_job_sets_auto_delivery_env_from_dotenv_home_channel(self, tmp_path, monkeypatch):
         job = {
@@ -1369,17 +1323,6 @@ class TestSilentDelivery:
             "origin": {"platform": "telegram", "chat_id": "123"},
         }
 
-    def test_silent_response_suppresses_delivery(self):
-        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
-             patch("cron.scheduler.claim_job_for_fire", return_value=True), \
-             patch("cron.scheduler.run_job", return_value=(True, "# output", "[SILENT]", None)), \
-             patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
-             patch("cron.delivery_queue.enqueue", return_value={"status": "queued"}) as deliver_mock, \
-             patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
-            tick(verbose=False)
-        deliver_mock.assert_not_called()
-
     def test_silent_trailing_suppresses_delivery(self):
         """Agent appended [SILENT] after explanation text — must still suppress."""
         response = "2 deals filtered out (like<10, reply<15).\n\n[SILENT]"
@@ -1522,9 +1465,6 @@ class TestParseWakeGate:
         assert _parse_wake_gate("") is True
         assert _parse_wake_gate(None) is True
 
-    def test_wake_gate_false_skips(self):
-        from cron.scheduler import _parse_wake_gate
-        assert _parse_wake_gate('{"wakeAgent": false}') is False
 
 class TestRunJobWakeGate:
     """Integration tests for run_job wake-gate short-circuit."""

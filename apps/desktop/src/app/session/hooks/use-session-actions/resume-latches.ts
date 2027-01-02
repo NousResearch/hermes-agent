@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { isRedialingError } from '@/store/gateway-dial-failures'
 import { clearNotifications, notifyError } from '@/store/notifications'
 import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
 
@@ -61,7 +62,8 @@ export function notifyResumeFailed(
   storedSessionId: string,
   options: ResumeAttemptOptions | undefined
 ): void {
-  if (!options?.reattach) {
+  // A machine still being redialed is not a failure of this chat: the resume runs again once it is open.
+  if (!options?.reattach && !isRedialingError(error)) {
     notifyError(error, fallback, { id: resumeFailedToastId(storedSessionId) })
   }
 }

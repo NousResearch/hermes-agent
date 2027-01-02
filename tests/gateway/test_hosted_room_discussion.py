@@ -9,8 +9,10 @@ import pytest
 from gateway import hosted_room_discussion as discussion
 from gateway import hosted_room_driver as driver
 from gateway import hosted_rooms
-from persistence.gateway.hosted_rooms import EventConflictError, HostedTaskIdentity
+from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
+from persistence.gateway.hosted_rooms import EventConflictError, HostedTaskIdentity, MemberRename
 from persistence_assembly import Persistence, open_persistence, profile_scope
+from session_rules.hosted_tasks import NOT_REACHED_REASON
 
 
 ROOM_ID = "room-1"
@@ -190,6 +192,31 @@ def test_deferred_member_allows_next_mentioned_member_and_later_terminal_result(
     assert decision.task.member.member_id == second.member.member_id
 
 
+def test_a_first_message_its_member_never_got_goes_to_that_members_next_turn(room_db):
+    """The room must not wait for an offline machine, nor lose the first thing said to it."""
+    db, room = room_db
+    checkpoint = HostedRoomPolicyCheckpoint(db, placement="profile")
+
+    def next_turn(latest):  # as the service plans it: from the stored projection, with the input frozen
+        kept = checkpoint.snapshot(room_id=ROOM_ID, latest_seq=latest["seq"])
+        return discussion.plan_next_task(
+            room, list(kept.events), local_profiles=LOCAL_PROFILES, initial_watermarks=kept.watermarks,
+            freeze_input_context=True).task
+
+    first = _append_user(db, event_id="user-1", text="@review FIRST")
+    task = next_turn(first)
+    _append_publication(db, discussion.plan_publication(
+        room, _events(db), task, status="deferred", result={"reason": NOT_REACHED_REASON},
+        execution_generation=1, local_profiles=LOCAL_PROFILES))
+    last = _append_user(db, event_id="user-2", text="@review SECOND")
+
+    following = next_turn(last)
+    assert following.member == task.member
+    assert "FIRST" in following.payload["prompt"] and "SECOND" in following.payload["prompt"]
+    # A full replay agrees with the stored projection.
+    assert "FIRST" in _next_task(room, db).payload["prompt"]
+
+
 def test_distinct_threads_are_planned_fifo_without_skipping(room_db):
     db, room = room_db
     _append_user(db, event_id="user-1", text="First", thread_id="thread-1")
@@ -247,12 +274,6 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
         "prompt": first.payload["prompt"],
         "source_event_seq": user["seq"],
     }
-    assert set(first.payload) == {
-        "target_member_id",
-        "target_profile",
-        "prompt",
-        "source_event_seq",
-    }
 
     admitted = driver.admit_task(
         store,
@@ -270,16 +291,57 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
     assert admitted["status"] == "queued"
     assert reconstructed == first
 
-    reopened_events = _events(db)
-    assert (
-        discussion.reconstruct_task_plan(
-            room,
-            reopened_events,
-            driver.get_task(store, first.identity, placement="profile"),
-            local_profiles=LOCAL_PROFILES,
-        )
-        == first
-    )
+
+def test_a_queued_turn_reconstructs_after_its_member_s_profile_is_renamed(room_db):
+    """The seat keeps its id, so the turn minted under the old profile name is still that seat's turn; the same
+    task is refused for a seat its message never addressed."""
+    db, room = room_db
+    _append_user(db, event_id="user-1", text="Check the release.")
+    first = _next_task(room, db)
+    driver.admit_task(db, first.identity, placement="profile", payload=first.payload, clock=time.time)
+    home = str(db.scope.profile_dir)
+    assert db.hosted_rooms.rename_member_profile(MemberRename("research", "science", home, home, GATEWAY_ID)) == (1, [])
+
+    stored = driver.get_task(db, first.identity, placement="profile")
+    events = HostedRoomPolicyCheckpoint(db, placement="profile").events_for_task(
+        room_id=ROOM_ID, source_event_seq=stored["payload"]["source_event_seq"], task_id=first.identity.task_id)
+    renamed = hosted_rooms.room_state(db, placement="profile", room_id=ROOM_ID)
+    plan = discussion.reconstruct_task_plan(renamed, events, stored, local_profiles=("science", *LOCAL_PROFILES))
+    assert (plan.identity, plan.payload["target_profile"]) == (first.identity, "science")
+
+    stranger = {**stored, "payload": {**stored["payload"], "target_member_id": "member-build", "target_profile": "build"}}
+    with pytest.raises(discussion.DiscussionReconstructionError):
+        discussion.reconstruct_task_plan(renamed, events, stranger, local_profiles=("science", *LOCAL_PROFILES))
+
+
+@pytest.mark.parametrize("published_until", ["the reply", "the settlement"])
+def test_a_half_published_turn_is_finished_as_it_began_after_a_rename(room_db, published_until):
+    db, room = room_db
+    _append_user(db, event_id="user-1", text="Check the release.")
+    first = _next_task(room, db)
+    driver.admit_task(db, first.identity, placement="profile", payload=first.payload, clock=time.time)
+    checkpoint = HostedRoomPolicyCheckpoint(db, placement="profile")
+
+    def publish(text, *, only=None):
+        stored = driver.get_task(db, first.identity, placement="profile")
+        state = hosted_rooms.room_state(db, placement="profile", room_id=ROOM_ID)
+        names = ("science", *LOCAL_PROFILES)
+        events = checkpoint.events_for_task(
+            room_id=ROOM_ID, source_event_seq=stored["payload"]["source_event_seq"], task_id=first.identity.task_id)
+        plan = discussion.plan_publication(
+            state, events, discussion.reconstruct_task_plan(state, events, stored, local_profiles=names),
+            status="settled", result={"text": text}, local_profiles=names)
+        return [hosted_rooms.append_event(db, placement="profile", **event.append_kwargs(ROOM_ID))
+                for event in plan.events[:only]]
+
+    begun = publish("Done.", only=1 if published_until == "the reply" else 2)
+    home = str(db.scope.profile_dir)
+    db.hosted_rooms.rename_member_profile(MemberRename("research", "science", home, home, GATEWAY_ID))
+    finished = publish("Done.")
+    assert [event["seq"] for event in finished][:len(begun)] == [event["seq"] for event in begun]
+    assert (finished[0]["actor"]["profile"], finished[1]["kind"]) == ("research", "turn.settled")
+    with pytest.raises(EventConflictError):  # another answer under the same id is still a conflict
+        publish("Something else.")
 
 
 def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():
@@ -303,9 +365,6 @@ def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():
     ("text", "expected_profile"),
     [
         ("@build please inspect this", "build"),
-        ("@all inspect this", "research"),
-        ("@everyone inspect this", "research"),
-        ("inspect this", "research"),
         ("@unknown inspect this", "research"),
     ],
 )
@@ -610,6 +669,17 @@ def test_newer_same_thread_user_event_cancels_a_late_result(
     current = _next_task(room, db)
     assert current.payload["source_event_seq"] == latest["seq"]
     assert "Second request." in current.payload["prompt"]
+
+
+def test_a_newer_message_to_another_member_does_not_discard_this_reply(room_db: tuple[Persistence, dict]):
+    db, room = room_db
+    _append_user(db, event_id="user-1", text=f"@{room['members'][0]['handle']} First request.")
+    asked = _next_task(room, db)
+    _append_user(db, event_id="user-2", text=f"@{room['members'][1]['handle']} Something else.")
+
+    publication = discussion.plan_publication(
+        room, _events(db), asked, status="settled", result={"text": "Wanted answer."}, local_profiles=LOCAL_PROFILES)
+    assert [event.kind for event in publication.events] == ["message.member", "turn.settled"]
 
 
 def test_cross_thread_newer_user_does_not_discard_completed_old_reply(

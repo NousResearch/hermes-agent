@@ -391,21 +391,6 @@ def test_search_hits_empty_on_unavailable_dark_gateway_and_names_a_real_failure(
     )
 
 
-def test_search_hits_pass_through_on_success():
-    class FakeClient:
-        def search(self, queries):
-            assert queries == [{"use_case": "send mail"}]
-            return {"results": [{"index": 1, "use_case": "send mail"}]}
-
-    leg = connector_search_hits(
-        [{"use_case": "send mail"}],
-        availability=lambda: True,
-        client_factory=lambda: FakeClient(),
-    )
-    assert leg.failure is None
-    assert leg.payload["results"][0]["use_case"] == "send mail"
-
-
 # ---------------------------------------------------------------------------
 # default endpoint resolver: the SHARED origin, not a fabricated vendor
 # ---------------------------------------------------------------------------

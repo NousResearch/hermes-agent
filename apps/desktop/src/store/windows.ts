@@ -134,6 +134,10 @@ export function isPeerInstanceWindow(search = typeof window === 'undefined' ? ''
 // renderer, not a full peer (⌘⇧N) and not a subagent watcher.
 export const isMainWindow = (): boolean => !isAuxiliaryWindow() && !isPeerInstanceWindow() && !isWatchWindow()
 
+/** The app's own window, launched onto this machine: what it kept from the last launch is its own
+ *  (`localProfile`, from the main process), so it can show that before a gateway answers. */
+export const launchesOnThisMachine = (): boolean => isMainWindow() && Boolean(window.hermesDesktop?.localProfile)
+
 // Set by Electron only for an explicit "Open profile in new window". An
 // ordinary ⌘⇧N peer also carries profile/connectionId (its boot seed) but not
 // this marker, so a later device/profile selection stays the New-session
@@ -170,6 +174,53 @@ export function windowConnectionOverride(): null | string {
     return new URLSearchParams(window.location.search).get('connectionId')?.trim() || null
   } catch {
     return null
+  }
+}
+
+const RESTARTED = 'restarted'
+
+/** This window restarted on one gateway (restartOnConnection), so its launch preference has no say. */
+export function isRestartedWindow(): boolean {
+  return new URLSearchParams(window.location.search).get(RESTARTED) === '1'
+}
+
+/** Reload this window without the gateway it was opened on. */
+export const reloadWithoutLaunchRoute = (): void => restartWindow(null)
+
+/** Reload this window on *connectionId*, on the profile every gateway has. */
+export const restartOnConnection = (connectionId: string): void => restartWindow(connectionId)
+
+/** Reload this window where it is, keeping a profile pin to that gateway and profile. No id: the gateway
+ *  that profile is routed to. */
+export function restartInPlace(connectionId: null | string, profile: string): void {
+  if (isProfilePinnedWindow() && windowConnectionOverride() === connectionId && windowProfileOverride() === profile) {
+    window.location.reload()
+  } else {
+    restartWindow(connectionId, profile, true)
+  }
+}
+
+/** Electron keeps its own record of the window's gateway, and a profile-less boot follows it, so set
+ *  that along with the address. `location.replace`, as a native window is file://. */
+function restartWindow(connectionId: null | string, profile = 'default', keep = Boolean(connectionId)): void {
+  window.hermesDesktop?.setActiveConnectionRoute?.(
+    keep ? { connectionId, profile, registryScoped: Boolean(connectionId) } : null
+  )
+  const url = new URL(window.location.href)
+
+  for (const param of ['profile', 'connectionId', 'profileWindow', RESTARTED]) {
+    url.searchParams.delete(param)
+  }
+
+  if (connectionId || (window.hermesDesktop?.remoteOnlyBackend && isMainWindow())) {
+    url.searchParams.set(RESTARTED, '1')
+  }
+
+  // Replacing an address that already ends in a #route with itself never leaves the page.
+  if (url.href === window.location.href) {
+    window.location.reload()
+  } else {
+    window.location.replace(url)
   }
 }
 

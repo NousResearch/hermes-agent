@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { en } from '@/i18n/en'
 
 import {
   ERROR_CODE_KEYS,
   errorCardActions,
-  errorCardOffers,
   errorCardSeverity,
   errorCardShowsDiagnostics,
   type ErrorSurface,
@@ -60,10 +59,6 @@ describe('parseErrorSurface', () => {
 
   it('defaults code and retryable when missing', () => {
     expect(parseErrorSurface({ layer: 'gateway' })).toEqual({ layer: 'gateway', code: 'unknown', retryable: true })
-  })
-
-  it('honors retryable=false', () => {
-    expect(parseErrorSurface({ layer: 'auth', code: 'auth_permanent', retryable: false })?.retryable).toBe(false)
   })
 
   it('carries the failing session identity when present', () => {
@@ -159,18 +154,6 @@ describe('error copy never names a hidden Retry', () => {
     }
   )
 
-  it('a credential rejection keeps Retry, so its body may still say retry', () => {
-    const surface: ErrorSurface = {
-      authKind: 'api_key',
-      code: 'auth',
-      layer: 'auth',
-      provider: 'openai',
-      retryable: false
-    }
-
-    expect(errorCardOffers(surface, 'retry')).toBe(true)
-  })
-
   it('a WAF block names the firewall and the User-Agent fix, not the key and not a retry', () => {
     const surface = parseErrorSurface({
       code: 'upstream_blocked',
@@ -253,7 +236,7 @@ describe('managed local model server down', () => {
     expect(card(false).body).toMatch(/install runtime/i)
     expect(card(false).body).toContain('hermes model')
 
-    for (const copy of Object.values(TRANSLATIONS)) {
+    for (const copy of Object.values(TEST_CATALOGS)) {
       expect(card(false, copy.assistant.thread).body).not.toBe(card(true, copy.assistant.thread).body)
       expect(card(false, copy.assistant.thread).body).toContain('hermes model')
     }

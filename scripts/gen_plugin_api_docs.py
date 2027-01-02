@@ -29,6 +29,16 @@ description: "The Hermes modules and names a plugin may import; hermes plugins v
 
 # Public plugin API
 
+:::caution[Python plugins: import only `hermes_sdk`]
+Import Hermes code only from `hermes_sdk` and its public submodules (see the
+[Python SDK guide](./sdk-guide.md)). The `agent.*`, `hermes_cli.*`, `providers.*` and other module rows
+stay listed for legacy `register(ctx)` plugins that have not moved yet.
+
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use `hermes_sdk`.
+[Migrate now](./sdk-guide.md#migrate-a-native-plugin). If the SDK lacks something you need,
+[ask for a seam](./sdk-guide.md#outside-the-current-sdk) early.
+:::
+
 These are the Hermes modules and names a plugin may import. `hermes plugins validate` reads the same
 list (`hermes_cli/data/plugin_api.json`) and warns, without failing, on any other import of a Hermes
 module (catalog rule 9: public surfaces only). Imports of the standard library, third-party packages,

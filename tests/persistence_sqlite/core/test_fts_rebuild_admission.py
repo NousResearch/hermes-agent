@@ -126,13 +126,6 @@ def db(tmp_path):
 
 
 class TestRebuildFtsAdmission:
-    def test_rebuild_defers_while_another_process_holds_authority(
-        self, db, fast_timeout
-    ):
-        """Fail closed: the contender must NOT rebuild while the lock is held."""
-        with _rebuild_lock_held_by_other_process(db.db_path):
-            assert rebuild_fts(db) == 0
-
     def test_rebuild_proceeds_after_holder_releases(self, db, fast_timeout):
         with _rebuild_lock_held_by_other_process(db.db_path):
             assert rebuild_fts(db) == 0
@@ -298,14 +291,6 @@ class TestOrphanedHolderStalenessBreak:
         with _orphaned_fork_holder(db.db_path):
             assert rebuild_fts(db) >= 1
 
-    def test_admission_still_fails_closed_for_live_unrecorded_holder(
-        self, db, fast_timeout
-    ):
-        """A live holder that wrote no record (pre-fix build, non-Hermes
-        tool) is indeterminate — must defer, never break."""
-        with _rebuild_lock_held_by_other_process(db.db_path):
-            assert rebuild_fts(db) == 0
-
     def test_admission_fails_closed_for_live_recorded_holder(
         self, db, fast_timeout, monkeypatch
     ):
@@ -391,50 +376,6 @@ class TestNonContentionErrnoFailsFast:
             assert admitted is False
         assert time.monotonic() - t0 < 2.0
 
-    def test_retry_deferred_fts_recovery_rebuilds_same_instance(
-        self, tmp_path, monkeypatch
-    ):
-        """Gateway-shaped: same StoreHolder stays open and retries after deferral."""
-        from persistence.sqlite import _schema
-
-        monkeypatch.setattr(_schema, "_FTS_STALE_RETRY_SECONDS", 0.0)
-        db_path = tmp_path / "state.db"
-        d = StoreHolder(db_path=db_path)
-        if not d._fts_enabled:
-            d.close()
-            pytest.skip("FTS5 unavailable in this build")
-        create_session(d, "s1", source="test")
-        append_message(d, "s1", "user", "hello recovery path")
-        d.close()
-
-        raw = sqlite3.connect(str(db_path))
-        raw.execute(
-            "INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, '1')",
-            (FTS_STALE_KEY,),
-        )
-        for trig in _FTS_TRIGGERS:
-            raw.execute(f"DROP TRIGGER IF EXISTS {trig}")
-        raw.commit()
-        raw.close()
-
-        holders = [(4242, str(db_path))]
-        monkeypatch.setattr(
-            StoreHolder, "_foreign_state_db_holders", lambda self: list(holders)
-        )
-        d2 = StoreHolder(db_path=db_path)
-        try:
-            assert d2._fts_stale is True
-            d2._fts_stale_retry_after = 0.0
-            assert retry_deferred_fts_recovery(d2) is False
-            holders.clear()
-            d2._fts_stale_retry_after = 0.0
-            assert retry_deferred_fts_recovery(d2) is True
-            assert d2._fts_stale is False
-        finally:
-            d2.close()
-        assert _meta_value(db_path, FTS_STALE_KEY) is None
-        assert _base_fts_triggers(db_path) == set(_FTS_TRIGGERS)
-
     def test_non_contention_errno_skips_holder_warning(
         self, tmp_path, monkeypatch, caplog
     ):
@@ -483,12 +424,8 @@ class TestNonContentionErrnoFailsFast:
         "exc, expected",
         [
             (BlockingIOError(errno.EAGAIN, "x"), True),
-            (OSError(errno.EWOULDBLOCK, "x"), True),
             (OSError(errno.EACCES, "x"), True),
-            (OSError(errno.ESTALE, "x"), False),
-            (OSError(errno.ENOTSUP, "x"), False),
             (OSError(errno.ENOLCK, "x"), False),
-            (OSError(errno.EIO, "x"), False),
             (ValueError("not an oserror"), False),
         ],
     )

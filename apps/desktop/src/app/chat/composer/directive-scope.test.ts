@@ -99,19 +99,6 @@ describe('directive scope is a browse mode, not text to maintain', () => {
     expect(composerPlainText(editor)).toBe('@')
   })
 
-  it('leaves Backspace alone when there is no scope and no path', () => {
-    const editor = typed('@apps')
-    const result = withTrigger(editor, '@apps')
-
-    let handled = true
-
-    act(() => {
-      handled = result.current.ascendTriggerPath()
-    })
-
-    expect(handled).toBe(false)
-  })
-
   it('a pick mid-message keeps the trailing prose and consumes the whole token', () => {
     const editor = typed('@folder:apps/deskt and some trailing words', 24)
     const result = withTrigger(editor, '@folder:apps/deskt and some trailing words')

@@ -16,7 +16,7 @@ import { CATCH_UP_CHOICES, type CatchUpChoice } from '../cron/run-control'
 
 import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
 import { AgentSelect } from './routine-fields'
-import { useAgentLabel } from './routine-parts'
+import { useOwnerLabel } from './routine-parts'
 import { useRoutinesCopy } from './routines-copy'
 
 /** A field's description, moved into a tooltip (rev 1399:22870): an info button that opens it on
@@ -44,11 +44,13 @@ interface AgentFieldProps {
   /** Editing: the agent shows, but a routine never moves to another agent. */
   locked: boolean
   onChange: (profile: string) => void
+  /** Editing: the machine the routine is on. */
+  connectionId?: null | string
 }
 
-export function AgentField({ locked, onChange, profile }: AgentFieldProps) {
+export function AgentField({ connectionId, locked, onChange, profile }: AgentFieldProps) {
   const copy = useRoutinesCopy()
-  const agentLabel = useAgentLabel()
+  const ownerLabel = useOwnerLabel()
 
   if (!locked) {
     return (
@@ -63,7 +65,7 @@ export function AgentField({ locked, onChange, profile }: AgentFieldProps) {
   return (
     <Field htmlFor="routine-agent" label={copy.agent}>
       <Tip label={copy.agentLocked}>
-        <Input aria-disabled className="routines-locked" id="routine-agent" readOnly value={agentLabel(profile)} />
+        <Input aria-disabled className="routines-locked" id="routine-agent" readOnly value={ownerLabel({ connection_id: connectionId, profile })} />
       </Tip>
     </Field>
   )
@@ -180,7 +182,7 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
           <span>{copy.runsUnit}</span>
         </span>
       </Field>
-      <div className="routines-label-row">
+      <div className="routines-label-row" data-sheet-reveal="line">
         <label className="routines-check">
           <Checkbox checked={draft.remember} onCheckedChange={next => set({ remember: next === true })} />
           <span>{copy.rememberLastRun}</span>
@@ -188,7 +190,7 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
         <InfoTip hint={copy.rememberHint} label={copy.rememberLastRun} />
       </div>
       {routineId && (
-        <p className="routines-field-note">
+        <p className="routines-field-note" data-sheet-reveal="line">
           {copy.routineId}: <code>{routineId}</code>
         </p>
       )}

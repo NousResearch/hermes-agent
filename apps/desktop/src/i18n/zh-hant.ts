@@ -42,10 +42,27 @@ export const zhHantOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: {
+    categories: {
+      editor: '檔案編輯器（固定按鍵）'
+    },
     actions: {
+      'browser.reload': '瀏覽器頁面：重新載入',
+      'browser.hardReload': '瀏覽器頁面：忽略快取重新載入',
+      'browser.address': '瀏覽器頁面：前往網址列',
+      'browser.print': '瀏覽器頁面：列印為 PDF',
+      'editor.save': '儲存檔案',
+      'editor.comment': '註解或取消註解行',
+      'editor.indent': '增加縮排',
+      'editor.outdent': '減少縮排',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '刪除行',
+      'editor.undo': '復原',
+      'editor.redo': '重做',
+      'editor.cancel': '取消編輯',
       'agents.new': '新增設定檔（設定檔頁面）',
       'nav.back': '上一頁',
       'nav.forward': '下一頁',
+      'view.editPreview': '編輯預覽中的檔案',
       'composer.voice': '開始 / 停止語音對話',
       'composer.dictate': '開始 / 停止語音聽寫'
     }
@@ -62,6 +79,7 @@ export const zhHantOverrides = {
   },
 
   catalog: {
+    tierLabels: { official: '官方', verified: '已驗證', community: '社群' },
     searchCategories: '搜尋分類',
     noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
     clearSearch: '清除搜尋',
@@ -189,7 +207,7 @@ export const zhHantOverrides = {
     whatIsCollected: '統計哪些內容',
     collectedActivity: '工作階段：長度、結果、錯誤類型、每日活躍時間',
     collectedModels: '使用的模型、token 總量、Welcome 或 Portal 路由、重試與備援切換，以及安裝觸發來源、中斷的任務和指標傳送狀態',
-    collectedNames: '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定。每日版面配置：經典或新版介面、已儲存的側邊欄樣式、介面密度與工作階段清單密度（含預設值）',
+    collectedNames: '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定。每日版面配置：經典或新版介面、已儲存的側邊欄樣式、介面密度與工作階段清單密度（含預設值）。功能測試：選擇分享的新安裝可能會比其他安裝更晚取得新功能，並會統計它屬於哪一組',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和排程工作的數量',
     collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
     collectedUsage: '代理品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
@@ -217,6 +235,7 @@ export const zhHantOverrides = {
   boot: zhHantBoot.boot,
   notifications: zhHantDiagnostics.notifications,
   remoteDisplayBanner: zhHantBoot.remoteDisplayBanner,
+  previewDraft: zhHantBoot.previewDraft,
   butterbar: zhHantBoot.butterbar,
   promptNotices: zhHantBoot.promptNotices,
   keepAwakeOffer: zhHantBoot.keepAwakeOffer,
@@ -245,6 +264,7 @@ export const zhHantOverrides = {
   artifactPreview: zhHantArtifacts.artifactPreview,
   sidebar: zhHantChrome.sidebar,
   composer: {
+    imageAttachmentLimit: limit => `一則訊息最多可包含 ${limit} 張圖片。請移除多餘的圖片後重新傳送。`,
     ...portalComposerCopy.zhhant,
     ...zhHantChat.composer,
     redirect: '重新導向目前的執行',
@@ -260,6 +280,16 @@ export const zhHantOverrides = {
     workerReadFailed: '無法讀取已儲存的進度。',
     restoreImageDraft: '還原圖片草稿',
     queueCancelFailed: '無法移除排隊的回合',
+    steerAnsweredTitle: '更正已送達代理',
+    steerAnsweredBody: '連線中斷了，但 Hermes 顯示代理已收到你的更正，並在本輪結束前於其後作出回覆。未重新傳送——請查看回覆確認是否生效。',
+    steerUnansweredTitle: '更正已傳送，但未獲回覆',
+    steerUnansweredBody: '你的更正已傳送，但本輪在代理回覆前結束。未重新傳送——重複之前請先確認是否生效。',
+    steerUnknownTitle: '無法確認更正',
+    steerUnknownBody: 'Hermes 確認你的更正之前連線已中斷，無法核實是否送達。未重新傳送——重複之前請先查看對話。',
+    steerRanSeparatelyTitle: '已作為單獨訊息傳送',
+    steerRanSeparatelyBody: 'Hermes 將你的更正引導進目前輪次之前連線已中斷，因此佇列改為將它作為單獨的一輪執行。它已送達，不會再次傳送——回覆在對話中。',
+    steerRanSeparatelyFailedTitle: '已作為單獨訊息傳送，但執行失敗',
+    steerRanSeparatelyFailedBody: 'Hermes 將你的更正引導進目前輪次之前連線已中斷，因此佇列改為將它作為單獨的一輪執行，而該輪以錯誤結束。它已送達，不會再次傳送——請在對話中查看錯誤。',
     queueLostDiscard: '捨棄',
     queueLostDiscardTip: '閘道在該回合進行中重新啟動，無法完成。捨棄後其後的排隊回合將繼續執行。'
   },
@@ -300,9 +330,10 @@ export const zhHantOverrides = {
   tips: zhHantChat.tips,
   ui: zhHantCommon.ui,
   pageDescriptions: {
+    inbox: '你的智能體傳來的結果，最新的在最前面。',
     library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
     agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
-    providers: '你的智能體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
+    providers: '此智慧體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
     toolsKeys: '讓你的智能體使用外部工具（例如網頁搜尋或語音）的金鑰。',
     mainModel: '新對話開始使用的模型，以及它的思考強度。',
     behavior: '你的智能體如何與你交流，以及在對話中顯示什麼。',

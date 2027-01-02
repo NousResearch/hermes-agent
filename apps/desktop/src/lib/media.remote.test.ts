@@ -8,8 +8,6 @@ import {
   downloadGatewayMediaFile,
   filePathFromMediaPath,
   gatewayImageProxyDataUrl,
-  gatewayMediaDataUrl,
-  isInlineMediaSrc,
   mediaExternalUrl,
   mediaGatewayStreamUrl,
   resolveMediaDisplaySrc,
@@ -72,6 +70,32 @@ describe('mediaExternalUrl', () => {
     expect(mediaExternalUrl('/tmp/a b.png')).toBe(
       'https://gw/api/files/download?path=%2Ftmp%2Fa%20b.png&token=s%20e%2Fcret'
     )
+  })
+
+  // #85238: the gateway resolves an agent's container path in the profile that owns the
+  // session; a download URL that names no profile reads the launch profile's sandbox.
+  it('carries the owning profile and session so the gateway resolves that sandbox', () => {
+    $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 't' } as never)
+
+    const url = new URL(mediaExternalUrl('/workspace/report.txt', { profile: 'other' }, 'local-1'))
+
+    expect(url.pathname).toBe('/api/files/download')
+    expect(url.searchParams.get('path')).toBe('/workspace/report.txt')
+    expect(url.searchParams.get('profile')).toBe('other')
+    expect(url.searchParams.get('session_id')).toBe('local-1')
+  })
+
+  // A scope that names another gateway is not this URL's: that gateway would look the
+  // session up in a profile it does not own.
+  it('leaves a scope that names another gateway out of the URL', () => {
+    $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 't', connectionId: 'primary' } as never)
+
+    const url = new URL(
+      mediaExternalUrl('/workspace/report.txt', { connectionId: 'other', profile: 'other' }, 'local-1')
+    )
+
+    expect(url.searchParams.get('profile')).toBeNull()
+    expect(url.searchParams.get('session_id')).toBeNull()
   })
 
   it('downloads a Windows gateway file URL by its native path', () => {
@@ -184,12 +208,6 @@ describe('resolveMediaDisplaySrc', () => {
     $connection.set(null)
   })
 
-  it('recognizes inline image URLs', () => {
-    expect(isInlineMediaSrc('https://example.com/a.png')).toBe(true)
-    expect(isInlineMediaSrc('data:image/png;base64,ZHVtbXk=')).toBe(true)
-    expect(isInlineMediaSrc('/Users/me/a.png')).toBe(false)
-  })
-
   it('leaves web, data, and relative markdown image sources unchanged', async () => {
     vi.stubGlobal('window', { hermesDesktop: { api } })
     $connection.set({ mode: 'remote', profile: 'remote-work' } as never)
@@ -288,6 +306,19 @@ describe('resolveMediaPlaybackSrc', () => {
     )
   })
 
+  it("names the chat on a local clip, so main can ask the gateway for its Docker sandbox's file", async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ mode: 'local', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-1' ? 'work' : null))
+
+    await expect(resolveMediaPlaybackSrc('/workspace/clip.mp4', undefined, 'sess-1')).resolves.toBe(
+      'hermes-media://stream/%2Fworkspace%2Fclip.mp4?profile=work&sessionId=sess-1'
+    )
+    await expect(resolveMediaPlaybackSrc('/workspace/clip.mp4', { connectionId: 'local' }, 'sess-1')).resolves.toBe(
+      'hermes-media://remote/%2Fworkspace%2Fclip.mp4?connectionId=local&profile=work&sessionId=sess-1'
+    )
+  })
+
   it('routes Electron playback by explicit owner or session scope instead of the foreground connection', async () => {
     vi.stubGlobal('window', { hermesDesktop: {} })
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'work' } as never)
@@ -302,12 +333,45 @@ describe('resolveMediaPlaybackSrc', () => {
 
     setSessionOwnerResolver(id => (id === 'sess-vps' ? { connectionId: 'vps', profile: 'research' } : null))
     await expect(resolveMediaPlaybackSrc('/home/user/clip.mp4', undefined, 'sess-vps')).resolves.toBe(
-      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=research'
+      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=research&sessionId=sess-vps'
     )
 
     $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
     await expect(resolveMediaPlaybackSrc('/tmp/local.mp4', { connectionId: 'local', profile: 'work' })).resolves.toBe(
       'hermes-media://remote/%2Ftmp%2Flocal.mp4?connectionId=local&profile=work'
+    )
+  })
+
+  it("reads an image from a local profile's own remote override, never this disk (#174620)", async () => {
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,bG9jYWw=')
+    const api = vi.fn(async (_request: { path: string }) => ({ dataUrl: 'data:image/png;base64,cmVtb3Rl' }))
+    const getConnectionConfig = vi.fn(async (profile: string) => ({ mode: profile === 'second' ? 'remote' : 'local' }))
+    vi.stubGlobal('window', { hermesDesktop: { api, getConnectionConfig, readFileDataUrl } })
+    $connection.set({ mode: 'remote', profile: 'second' } as never)
+
+    await expect(
+      resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'second' })
+    ).resolves.toBe('data:image/png;base64,cmVtb3Rl')
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect(api.mock.calls[0]?.[0]).toMatchObject({ connectionId: 'local', profile: 'second' })
+
+    await expect(
+      resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'work' })
+    ).resolves.toBe('data:image/png;base64,bG9jYWw=')
+    expect(api).toHaveBeenCalledOnce()
+  })
+
+  it("asks a tile's own remote override for its clip, not this disk, in a window on this computer (#174620)", async () => {
+    const getConnectionConfig = vi.fn(async (profile: string) => ({ mode: profile === 'second' ? 'remote' : 'local' }))
+    vi.stubGlobal('window', { hermesDesktop: { getConnectionConfig } })
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-tile' ? 'second' : 'work'))
+
+    await expect(resolveMediaPlaybackSrc('/srv/clip.mp4', undefined, 'sess-tile')).resolves.toBe(
+      'hermes-media://remote/%2Fsrv%2Fclip.mp4?connectionId=local&profile=second&sessionId=sess-tile'
+    )
+    await expect(resolveMediaPlaybackSrc('/srv/clip.mp4', undefined, 'sess-here')).resolves.toBe(
+      'hermes-media://stream/%2Fsrv%2Fclip.mp4?profile=work&sessionId=sess-here'
     )
   })
 
@@ -326,7 +390,7 @@ describe('resolveMediaPlaybackSrc', () => {
     $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
     setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: 'local', profile: 'laptop' } : null))
 
-    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop'
+    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop&sessionId=sess-local'
 
     await expect(
       resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
@@ -340,36 +404,6 @@ describe('resolveMediaPlaybackSrc', () => {
     ).resolves.toBe(ownerResolved)
   })
 
-})
-
-describe('gatewayMediaDataUrl', () => {
-  const api = vi.fn(async ({ path }: { path: string }) => {
-    if (path.startsWith('/api/fs/read-data-url?')) {
-      return { dataUrl: 'data:image/png;base64,ZHVtbXk=' }
-    }
-
-    throw new Error(`unexpected path ${path}`)
-  })
-
-  beforeEach(() => {
-    api.mockClear()
-    vi.stubGlobal('window', { hermesDesktop: { api } })
-    $connection.set({ mode: 'remote' } as never)
-  })
-
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    $connection.set(null)
-  })
-
-  it('reads gateway media through the desktop fs bridge instead of /api/media roots', async () => {
-    const url = await gatewayMediaDataUrl('/home/u/.hermes/skills/demo/images/a b.png')
-
-    expect(url).toBe('data:image/png;base64,ZHVtbXk=')
-    expect(api).toHaveBeenCalledWith({
-      path: '/api/fs/read-data-url?path=%2Fhome%2Fu%2F.hermes%2Fskills%2Fdemo%2Fimages%2Fa%20b.png'
-    })
-  })
 })
 
 describe('gatewayImageProxyDataUrl (#74564)', () => {

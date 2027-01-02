@@ -100,6 +100,7 @@ def rpc(req_id: int, method: str) -> dict:
         "prompt.cancel",
         "prompt.replace_queued",
         "prompt.steer_queued",
+        "prompt.send_queued_next",
     ],
 )
 async def test_control_verb_runs_while_a_long_handler_holds_the_lane(rig, method):

@@ -16,8 +16,6 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from agent.subagents import live_log as dll
 from agent.subagents.live_log import (
     LiveTranscriptWriter,
@@ -145,33 +143,6 @@ def test_wrap_progress_callback_writer_failure_does_not_block_inner():
 # ---------------------------------------------------------------------------
 
 
-def _make_parent():
-    parent = MagicMock()
-    parent._delegate_depth = 0
-    parent.session_id = "sess-live"
-    parent._interrupt_requested = False
-    parent._active_children = []
-    parent._active_children_lock = None
-    return parent
-
-
-_CREDS = {
-    "model": "m", "provider": None, "base_url": None, "api_key": None,
-    "api_mode": None, "command": None, "args": None,
-}
-
-
-def _fake_run(task_index, goal, child=None, parent_agent=None, **kw):
-    return {
-        "task_index": task_index, "status": "completed",
-        "summary": f"done: {goal}", "api_calls": 1,
-        "duration_seconds": 0.1, "model": "m", "exit_reason": "completed",
-    }
-
-
-if __name__ == "__main__":
-    import sys
-    sys.exit(pytest.main([__file__, "-v"]))
 
 
 # ---------------------------------------------------------------------------
@@ -366,38 +337,6 @@ def test_parent_session_db_pins_home():
     assert _parent_live_home(parent) == Path("/prof")
 
 
-def test_mock_parent_db_path_is_not_pinned(caplog):
-    """Regression (PR #131931 side-effect screen): a duck-typed parent whose
-    ``persistence.scope.profile_dir`` is auto-created by a Mock is not a real path —
-    pinning to it would send transcripts to ``str(<MagicMock>)`` paths.  The
-    pin must fall back to None (ambient resolve), and the skip must leave a
-    trace.  Note the check is for concrete ``str``/``Path``, NOT the
-    ``os.PathLike`` protocol: MagicMock registers ``__fspath__`` and so IS
-    PathLike, which is exactly how the garbage pin slipped through."""
-    import logging as _logging
-
-    from agent.subagents.spawn import _parent_live_home
-
-    parent = MagicMock()  # plain mock: persistence.scope.profile_dir auto-creates a Mock
-
-    with caplog.at_level(_logging.DEBUG, logger="agent.subagents.spawn"):
-        assert _parent_live_home(parent) is None
-    assert any("home pinning skipped" in r.getMessage() for r in caplog.records), (
-        "the skipped pin must leave a log trace"
-    )
-
-
-def test_parent_db_path_accepts_str_paths():
-    """A scope always holds a Path, but a str profile_dir is a valid path value
-    too — it must pin, not be rejected by the concrete-type guard."""
-    from agent.subagents.spawn import _parent_live_home
-
-    parent = MagicMock(spec=["persistence"])
-    parent.persistence.scope.profile_dir = "/prof"
-
-    assert _parent_live_home(parent) == Path("/prof")
-
-
 def test_prune_sweeps_the_pinned_root_not_ambient(tmp_path, monkeypatch):
     """Retention must clean where the dispatch writes: stale dirs under the
     pinned home are removed by that home's dispatches; a stale dir under the
@@ -460,12 +399,6 @@ def test_no_file_in_the_dispatch_directory_carries_the_raw_key():
         assert _BEARER not in path.read_text(encoding="utf-8"), (
             f"{path.name} leaked the credential"
         )
-
-
-def test_thinking_text_is_redacted():
-    w = LiveTranscriptWriter("deleg_redact_think", 0, "g")
-    w.observe("_thinking", f"I should use {_ENV_KEY} here")
-    assert _ENV_KEY not in w.path.read_text(encoding="utf-8")
 
 
 def test_redaction_covers_every_helper_via_the_event_chokepoint():

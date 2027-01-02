@@ -72,7 +72,8 @@ def _set_session_title(holder: StoreHolder, session_id: str, title: Optional[str
     """Write a title, enforcing provenance precedence. A ``user`` write always lands;
     ``derived``/``llm`` land only when the row is untitled or holds strictly lower
     authority (derived upgrades to llm exactly once, nothing overwrites a user name,
-    re-running the titler on an llm row is a no-op). No writer may move a hidden
+    re-running the titler on an llm row is a no-op), except that a nonempty ``derived``
+    title replaces another ``derived`` one: both are placeholders. No writer may move a hidden
     canonical Bot Chat off its title. Read and write are one compare-and-swap
     transaction, so a manual ``/title`` racing an in-flight generation is not clobbered."""
     return bool(holder._execute_write(
@@ -104,7 +105,8 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
                              "To start fresh, create a new bot instead.")
         return []
     if new_rank is not None and current["title"] is not None and _title_rank(current["title_source"]) >= new_rank:
-        return []
+        if not (title and source == current["title_source"] == TITLE_SOURCE_DERIVED):
+            return []
     if title:
         cleared = _resolve_title_conflict(holder, conn, session_id, title)
         if cleared:

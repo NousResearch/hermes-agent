@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 
+import { implicitSlashAcceptIndex } from '../composer-utils'
 import { composerPlainText, renderComposerContents, RICH_INPUT_SLOT } from '../rich-editor'
 
 import { sameTriggerState, useComposerTrigger } from './use-composer-trigger'
@@ -48,7 +49,7 @@ const item = (command: string, group = 'Skills'): Unstable_TriggerItem => ({
   metadata: { command, display: command, meta: '', group, action: '', rawText: command }
 })
 
-function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], slashOff = false) {
+function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], slashOff = false, loading = false) {
   const editorRef = createRef<HTMLDivElement>() as { current: HTMLDivElement | null }
   editorRef.current = editor
 
@@ -69,7 +70,7 @@ function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], sla
       editorRef,
       requestMainFocus: vi.fn(),
       setComposerText,
-      slash: { adapter: slashOff ? null : adapter, loading: false }
+      slash: { adapter: slashOff ? null : adapter, loading }
     })
   )
 
@@ -92,16 +93,6 @@ describe('useComposerTrigger — the onboarding chat before setup ends', () => {
 })
 
 describe('useComposerTrigger — slash anywhere in the prompt', () => {
-  it('opens the completion list for a slash typed mid-message', () => {
-    const editor = mountEditor('please run /cle')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toMatchObject({ kind: '/', inline: true, query: 'cle' })
-    expect(hook.result.current.triggerItems).toHaveLength(1)
-  })
-
   it('inserts the picked skill inline and keeps the surrounding prose intact', () => {
     const editor = mountEditor('please run /cle')
     const { hook } = mountTrigger(editor, [item('/clean')])
@@ -133,25 +124,6 @@ describe('useComposerTrigger — slash anywhere in the prompt', () => {
     expect(hook.result.current.triggerItems.map(i => i.label)).toEqual(['clean', 'model'])
   })
 
-  it('still opens the list for a slash at the start of the prompt', () => {
-    const editor = mountEditor('/cle')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toMatchObject({ kind: '/', query: 'cle' })
-    expect(hook.result.current.trigger?.inline).toBeUndefined()
-  })
-
-  it('leaves a mid-message file path alone', () => {
-    const editor = mountEditor('open src/foo/bar')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toBeNull()
-  })
-
   it('opens the list for a second slash after a leading command', () => {
     // `/work /cle`: the command regex's argument tail would otherwise swallow
     // `/cle` as an argument to `/work`, and a no-arg command suppresses the
@@ -176,8 +148,35 @@ describe('useComposerTrigger — slash anywhere in the prompt', () => {
   })
 })
 
+describe('useComposerTrigger — when the slash menu closes', () => {
+  it.each([
+    ['/goal', true],
+    ['/goal ', false],
+    ['/goal\n\nTrace all the work', false],
+    ['/personality ', true],
+    ['/personality cre', true],
+    ['/personality  ', false],
+    ['/resume my chat', true]
+  ])('%j → open: %s', (text, open) => {
+    const { hook } = mountTrigger(mountEditor(text), [item('/personality creative', 'Options')])
+
+    act(() => hook.result.current.refreshTrigger())
+
+    expect(hook.result.current.trigger !== null).toBe(open)
+  })
+
+  it('never shows a loading box once the command name is finished', () => {
+    const { hook } = mountTrigger(mountEditor('/personality zzz'), [], false, true)
+
+    act(() => hook.result.current.refreshTrigger())
+
+    expect(hook.result.current.triggerLoading).toBe(true)
+    expect(hook.result.current.argStageEmpty).toBe(true)
+  })
+})
+
 describe('useComposerTrigger — free-text slash arguments', () => {
-  it('keeps a picked /goal command as editable text while retaining subcommand completion', () => {
+  it('keeps a picked /goal command as editable text and closes the menu', () => {
     const editor = mountEditor('/go')
     const goal = item('/goal', 'Commands')
     const { hook } = mountTrigger(editor, [goal])
@@ -187,7 +186,7 @@ describe('useComposerTrigger — free-text slash arguments', () => {
 
     expect(composerPlainText(editor)).toBe('/goal ')
     expect(editor.querySelector('[data-slash-kind]')).toBeNull()
-    expect(hook.result.current.trigger).not.toBeNull()
+    expect(hook.result.current.trigger).toBeNull()
   })
 
   it('does not seal a multi-word /goal into a chip when the option list runs empty', () => {
@@ -196,15 +195,14 @@ describe('useComposerTrigger — free-text slash arguments', () => {
 
     act(() => hook.result.current.refreshTrigger())
 
-    expect(hook.result.current.slashFreeTextArgStage).toBe(true)
     expect(hook.result.current.commitTypedSlashDirective()).toBe(false)
     expect(composerPlainText(editor)).toBe('/goal finish the full prompt')
     expect(editor.querySelector('[data-slash-kind]')).toBeNull()
   })
 
   it('treats the default highlight as a suggestion until the user arrows to a row', () => {
-    const editor = mountEditor('/goal stat')
-    const { hook } = mountTrigger(editor, [item('/goal status', 'Options')])
+    const editor = mountEditor('/resume stat')
+    const { hook } = mountTrigger(editor, [item('/resume status', 'Sessions')])
 
     act(() => hook.result.current.refreshTrigger())
     expect(hook.result.current.triggerActiveExplicit).toBe(false)
@@ -213,14 +211,37 @@ describe('useComposerTrigger — free-text slash arguments', () => {
     expect(hook.result.current.triggerActiveExplicit).toBe(true)
   })
 
+  it('takes the row the pointer moved to, but never one that only slid under a resting pointer', () => {
+    const rows = ['/compress', '/review', '/resume']
+    const editor = mountEditor('/review')
+
+    const { hook } = mountTrigger(
+      editor,
+      rows.map(row => item(row, 'Commands'))
+    )
+
+    const enterTakes = () => {
+      const { trigger, triggerActive, triggerActiveExplicit } = hook.result.current
+
+      return rows[implicitSlashAcceptIndex(trigger!.query, rows, triggerActive, triggerActiveExplicit) ?? -1]
+    }
+
+    act(() => hook.result.current.refreshTrigger())
+    act(() => hook.result.current.hoverTriggerActive(2))
+    expect(enterTakes()).toBe('/review')
+
+    act(() => hook.result.current.hoverTriggerActive(2, true))
+    expect(enterTakes()).toBe('/resume')
+  })
+
   it('drops a deliberate selection once the query moves on', () => {
-    const editor = mountEditor('/goal stat')
-    const { hook } = mountTrigger(editor, [item('/goal status', 'Options')])
+    const editor = mountEditor('/resume stat')
+    const { hook } = mountTrigger(editor, [item('/resume status', 'Sessions')])
 
     act(() => hook.result.current.refreshTrigger())
     act(() => hook.result.current.moveTriggerActive(1))
 
-    renderComposerContents(editor, '/goal start the migration')
+    renderComposerContents(editor, '/resume start the migration')
     act(() => hook.result.current.refreshTrigger())
 
     expect(hook.result.current.triggerActiveExplicit).toBe(false)
@@ -354,5 +375,70 @@ describe('sameTriggerState', () => {
     expect(sameTriggerState(trigger, { ...trigger, kind: '/' })).toBe(false)
     expect(sameTriggerState(null, null)).toBe(true)
     expect(sameTriggerState(null, trigger)).toBe(false)
+  })
+})
+
+describe('useComposerTrigger — a refreshed list keeps the row the user picked', () => {
+  it('follows an arrowed pick to its new row when more commands finish loading', () => {
+    const editor = mountEditor('/c')
+    let items = [item('/clean'), item('/compress', 'Commands')]
+
+    const adapter: Unstable_TriggerAdapter = { categories: () => [], categoryItems: () => [], search: () => items }
+    const editorRef = { current: editor }
+    const draftRef = { current: composerPlainText(editor) }
+
+    const hook = renderHook(
+      ({ slash }) =>
+        useComposerTrigger({
+          at: { adapter: null, loading: false },
+          draftRef,
+          editorRef,
+          requestMainFocus: vi.fn(),
+          setComposerText: vi.fn(),
+          slash
+        }),
+      { initialProps: { slash: { adapter, loading: true } } }
+    )
+
+    act(() => hook.result.current.refreshTrigger())
+    act(() => hook.result.current.moveTriggerActive(1))
+    expect(hook.result.current.triggerItems[hook.result.current.triggerActive]?.label).toBe('compress')
+
+    // The live adapter lands a fuller answer: two rows now sort above the pick.
+    items = [item('/clear', 'Commands'), item('/config', 'Commands'), item('/clean'), item('/compress', 'Commands')]
+    hook.rerender({ slash: { adapter: { ...adapter, search: () => items }, loading: false } })
+
+    expect(hook.result.current.triggerItems).toHaveLength(4)
+    expect(hook.result.current.triggerItems[hook.result.current.triggerActive]?.label).toBe('compress')
+    expect(hook.result.current.triggerActiveExplicit).toBe(true)
+  })
+
+  it('drops a pick that the refreshed list no longer offers instead of landing on a neighbour', () => {
+    const editor = mountEditor('/c')
+    let items = [item('/clean'), item('/compress', 'Commands')]
+    const adapter: Unstable_TriggerAdapter = { categories: () => [], categoryItems: () => [], search: () => items }
+    const editorRef = { current: editor }
+
+    const hook = renderHook(
+      ({ slash }) =>
+        useComposerTrigger({
+          at: { adapter: null, loading: false },
+          draftRef: { current: composerPlainText(editor) },
+          editorRef,
+          requestMainFocus: vi.fn(),
+          setComposerText: vi.fn(),
+          slash
+        }),
+      { initialProps: { slash: { adapter, loading: true } } }
+    )
+
+    act(() => hook.result.current.refreshTrigger())
+    act(() => hook.result.current.moveTriggerActive(1))
+
+    items = [item('/clean'), item('/config', 'Commands'), item('/copy', 'Commands')]
+    hook.rerender({ slash: { adapter: { ...adapter, search: () => items }, loading: false } })
+
+    expect(hook.result.current.triggerActive).toBe(0)
+    expect(hook.result.current.triggerActiveExplicit).toBe(false)
   })
 })

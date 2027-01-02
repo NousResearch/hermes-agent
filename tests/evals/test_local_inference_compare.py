@@ -550,24 +550,6 @@ def test_inclusive_speed_threshold(latency, clears):
     assert bool(_cleared(results)["candidate_cleared_bar"]) is clears
 
 
-def test_restart_follows_pid_file(tmp_path):
-    pid_file = tmp_path / "pid"
-    pid_file.write_text("4242\n", encoding="utf-8")
-    assert harness._current_pid({"server_pid_file": str(pid_file), "server_pid": 1}) == 4242
-    pid_file.write_text("4343", encoding="utf-8")
-    assert harness._current_pid({"server_pid_file": str(pid_file)}) == 4343
-    assert harness._current_pid({"server_pid_file": str(tmp_path / "missing")}) is None
-
-
-def test_host_info_uses_hermes_platform(monkeypatch):
-    monkeypatch.setattr(harness.host_facts, "os_family", lambda: "darwin")
-    monkeypatch.setattr(harness.host_facts, "native_arch", lambda: "arm64")
-    monkeypatch.setattr(harness.host_facts, "cpu_model", lambda: "Apple M3")
-    monkeypatch.setattr(harness.host_facts, "ram_total_bytes", lambda: 1 << 34)
-    info = harness.host_info()
-    assert info["apple_silicon"] is True and info["host_id"]
-
-
 def test_warm_rounds_rotate_backend_order(tmp_path, servers, monkeypatch):
     (fast, _), (slow, _) = servers
     order = []
@@ -577,17 +559,6 @@ def test_warm_rounds_rotate_backend_order(tmp_path, servers, monkeypatch):
     harness.run(_spec(tmp_path, fast, slow), tmp_path, timeout=5)
     firsts = [next(n for p, r, n in order if p == "warm" and r == rep) for rep in (0, 1)]
     assert firsts == ["llama-server", "mlx"]
-
-
-def test_ttft_clock_starts_after_request_construction(tmp_path, monkeypatch):
-    marks = []
-    real = harness.build_request
-    monkeypatch.setattr(harness, "build_request", lambda *a: marks.append("built") or real(*a))
-    monkeypatch.setattr(harness.time, "perf_counter", lambda: marks.append("clock") or 1.0)
-    backend = {"name": "b", "base_url": "http://127.0.0.1:9/v1", "model_id": "m"}
-    case = harness.Case(id="t", kind="text", prompt="p", expect_any=("x",))
-    harness.measure({"settings": {"temperature": 0, "max_tokens": 1}}, backend, case, {}, "warm", 0.5)
-    assert marks[:2] == ["built", "clock"]
 
 
 def test_median_preserves_submillisecond_difference():

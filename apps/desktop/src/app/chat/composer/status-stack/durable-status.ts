@@ -1,8 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useMemo } from 'react'
-import { useLocation } from 'react-router'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useSurfaceLocation } from '@/app/chat/use-surface-location'
 import { isNewChatRoute, routeSessionId, sessionRouteOwner } from '@/app/routes'
 import { useSessionSlice, useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { $backgroundSettledAtByRuntime, $statusItemsBySession, type StatusGroup } from '@/store/composer-status'
@@ -88,9 +88,16 @@ function cachedRuntime(durableId: string): null | string {
   return match
 }
 
-function hasActiveGoal(id: string) {
+/** A finished goal keeps its row until it is dismissed, so it counts too: leaving it out for the frames before the
+ *  runtime rebinds dropped the row and put it back, moving the whole transcript. The legacy slice only lingers. */
+function hasGoalRow(id: string) {
   const control = $sessionControlBySession.get()[id]
-  const goal = control?.capability === 'supported' ? control.snapshot?.goal : $goalsBySession.get()[id]
+
+  if (control?.capability === 'supported') {
+    return Boolean(control.snapshot?.goal)
+  }
+
+  const goal = $goalsBySession.get()[id]
 
   return Boolean(goal && goal.status !== 'done')
 }
@@ -138,7 +145,7 @@ function useStatusRuntime(boundId: null | string, routedId: null | string, searc
  * it must never become the target of a control action or a refresh. */
 export function useStatusBinding(sessionId: null | string): StatusBinding {
   const view = useSessionView()
-  const { pathname, search } = useLocation()
+  const { pathname, search } = useSurfaceLocation(view.kind === 'primary')
   const storedSessionId = useStore(view.$storedId)
   const { durableId, runtimeBelongsToRoute } = durableStatusTarget(view.kind, pathname, storedSessionId, sessionId)
   const boundStoredId = useStoreSelector($storedIdByRuntime, map => (sessionId ? (map[sessionId] ?? null) : null))
@@ -179,7 +186,7 @@ export function useStatusBinding(sessionId: null | string): StatusBinding {
   const actionSessionId = bound ? id : null
   const previewTodos = useStoreSelector($todosBySession, map => Boolean(!bound && id && todoListActive(map[id] ?? [])))
   const previewGoal = useStoresSelector([$sessionControlBySession, $goalsBySession], () =>
-    Boolean(!bound && id && hasActiveGoal(id))
+    Boolean(!bound && id && hasGoalRow(id))
   )
   const displaySessionId = previewTodos || previewGoal ? id : actionSessionId
   // The owner this pane's chat is routed to (a pop-out visit's explicit profile wins over the

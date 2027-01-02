@@ -17,7 +17,6 @@ import hashlib
 import json
 import logging
 import os
-import platform
 import signal
 import subprocess
 import sys
@@ -45,7 +44,7 @@ REAPABLE_PURPOSES = frozenset({"serve", "dashboard", "gateway", "mcp-helper"})
 #: serve/dashboard/gateway subset. The mcp-helper rung stays owned by reap_orphaned_mcp_helpers.
 _BACKEND_OWNER_PURPOSES = REAPABLE_PURPOSES - {"mcp-helper"}
 
-_IS_WINDOWS = platform.system() == "Windows"
+_IS_WINDOWS = sys.platform == "win32"
 
 # Module-global job handle: must live exactly as long as this process so the
 # kernel closes it (and kills the job) when we die. Never close it manually.
@@ -54,6 +53,20 @@ _JOB_HANDLE = None
 _OWNED_JOB_HANDLE = None
 _OWNED_JOB_LOCK = threading.Lock()
 _LEDGER_LOCK = threading.Lock()
+
+
+# Process-local on purpose: an env var would make every child (a PTY chat, a tool shell) read as the backend.
+_serve_backend = False
+
+
+def mark_serve_backend() -> None:
+    """Record that this process is a ``hermes serve`` / ``hermes dashboard`` backend."""
+    global _serve_backend
+    _serve_backend = True
+
+
+def is_serve_backend() -> bool:
+    return _serve_backend
 
 
 def install_id(project_root: Optional[Path] = None) -> str:

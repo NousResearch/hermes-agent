@@ -25,6 +25,9 @@ import { useGatewayBoot } from './use-gateway-boot'
 // primary and selects <name> on top of it, the way a live switch does: every request for <name> carries
 // `profile`. These tests boot the real hook against the real browser bridge.
 
+// These sockets die while the gateway itself is fine: it answers a fresh connection.
+vi.mock(import('@/api/fresh-gateway-answer'), () => ({ freshGatewayAnswer: async () => true }))
+
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
   notifyError: vi.fn()
@@ -223,22 +226,6 @@ it("a tab loaded on a profile its gateway does not serve stays on the gateway's 
   expect(FakeWebSocket.instances).toHaveLength(1)
 })
 
-it('logs profile names literally and keeps the profile switch error separate', async () => {
-  const error = new Error('switch failed')
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-  vi.spyOn(await import('@/store/profile'), 'ensureGatewayProfile').mockRejectedValueOnce(error)
-  installed.push('work%s')
-  await bootWebappTab('/?profile=work%25s#/')
-
-  expect(warn).toHaveBeenCalledWith(
-    '[gateway] could not open this tab on profile "%s"; it stays on "%s"',
-    'work%s',
-    'default',
-    error
-  )
-  expect(warn.mock.calls.find(([, profile]) => profile === 'work%s')?.[3]).toBe(error)
-})
-
 it('picking a profile the gateway does not serve is refused with the reason and dials nothing', async () => {
   installed = ['default', 'research', 'solo']
   served = ['default', 'research']
@@ -267,6 +254,17 @@ it('a refused pick is final: the store does not redial the profile the gateway d
   expect(FakeWebSocket.instances).toHaveLength(1)
 })
 
+it("a tab reloaded on an agent's chat opens on the agent that chat's route names", async () => {
+  // Opening the chat dropped the tab's own `?profile=`: only the route in the hash names the agent.
+  await bootWebappTab(`/#${sessionRoute('chat-1', { connectionId: 'local', profile: 'research' })}`)
+
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect($connection.get()).toMatchObject({ profile: 'research', sharedPrimary: true })
+  expect(await sentFor('research', 'groups.list')).toEqual({ profile: 'research' })
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('research')
+  expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'research' })
+})
+
 it('a direct session URL without ?profile= does not stamp the saved default profile into the address bar', async () => {
   window.localStorage.setItem(
     'hermes:webapp:default-profile:/',
@@ -285,8 +283,9 @@ it('a default-profile session link opened on a gateway launched as a named profi
 
   await bootWebappTab(`/#${defaultRoute}`, 'research')
 
-  expect($activeGatewayProfile.get()).toBe('research')
-  expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
+  // The tab shows the agent whose chat is on screen, not the gateway's own.
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('default')
   expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'default' })
   expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
 })

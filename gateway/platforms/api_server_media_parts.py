@@ -109,4 +109,5 @@ def audio_input_native(adapter: Any, *, route: Optional[dict[str, Any]], overrid
     return decide_media_input_mode(
         "audio", str(rk.get("provider") or ""), str(model or ""), load_config(),
         requested_provider=str(overrides.get("requested_provider") or ""),
-        api_mode=str(rk.get("api_mode") or "")) == "native"
+        api_mode=str(rk.get("api_mode") or ""),
+        base_url=str(rk.get("base_url") or "").strip() or None) == "native"

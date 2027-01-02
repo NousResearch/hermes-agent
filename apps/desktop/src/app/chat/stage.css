@@ -22,10 +22,11 @@
   container: chat-stage / size;
 }
 
-/* Docked 30px above the stage floor (491:40634). The band under the card is the stage itself
-   (its veiled art, portal-artwork.css) so the transcript never shows through beneath the edge, and it
-   fades in over a short run above the card's top edge, so a line scrolling under the composer
-   dissolves instead of being cut mid-glyph (short windows show it most). */
+/* Docked 30px above the stage floor (491:40634). A line scrolling under the composer dissolves over a
+   short run above the dock's content instead of being cut mid-glyph (short windows show it most).
+   On a plain page the dock's floor does that: it is painted in exactly the page's colour. A page with a
+   picture or texture has no colour to match, so there the floor stands down and the transcript itself
+   fades out (below). An empty chat has nothing to cover and gets neither. */
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
   isolation: isolate;
   width: calc(var(--portal-conversation-column) + 10px);
@@ -50,6 +51,57 @@
   pointer-events: none;
 }
 
+/* What puts a picture or texture on the page: the launch's artwork, the OS material under Glass, a
+   theme's own CSS (data-theme-css, themes/context.tsx) and the Backdrop image. */
+:root[data-shell='portal']:is(
+    [data-hermes-glass],
+    [data-custom-skin][data-theme-css],
+    .dark[data-artwork-dark]:not([data-custom-skin], [data-artwork-dark='none']),
+    [data-artwork-light]:not(.dark, [data-custom-skin], [data-artwork-light='none'])
+  )
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal']
+  [data-chat-backdrop]
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal']
+  [data-chat-empty]:not([data-chat-empty-owned])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
+  content: none;
+}
+
+/* The dock's top edge is the composer surface's height above the scroller's end (portal-composer.css,
+   --thread-viewport-height), so the fade sits where the floor's does. The mask belongs to the still
+   scroller, not to the turns moving in it. Beside the dock's column it stays open for the scrollbar.
+   The height is published in 8px steps (use-composer-metrics.ts), so the fade starts half a step early
+   and is over by the dock's content whichever way it was rounded. Only where a composer is docked
+   (data-composer-docked, surface-vars.ts): anywhere else it would erase the last lines for good. */
+:root[data-shell='portal']:is(
+    [data-hermes-glass],
+    [data-custom-skin][data-theme-css],
+    .dark[data-artwork-dark]:not([data-custom-skin], [data-artwork-dark='none']),
+    [data-artwork-light]:not(.dark, [data-custom-skin], [data-artwork-light='none'])
+  )
+  [data-composer-docked]:not([data-chat-empty]:not([data-chat-empty-owned]))
+  :is([data-slot='aui_thread-viewport'], [data-slot='held-exchange']):not([data-hud-shell] *),
+:root[data-shell='portal']
+  [data-composer-docked][data-chat-backdrop]:not([data-chat-empty]:not([data-chat-empty-owned]))
+  :is([data-slot='aui_thread-viewport'], [data-slot='held-exchange']):not([data-hud-shell] *) {
+  --dock-side: calc((100% - var(--portal-conversation-column) - 10px) / 2);
+  --dock-top: calc(100% - var(--dock-overlap, var(--composer-surface-measured-height)) - 4px);
+  mask-image:
+    linear-gradient(
+      to bottom,
+      var(--portal-raw-black) var(--dock-top),
+      transparent calc(var(--dock-top) + var(--portal-composer-dock-fade))
+    ),
+    linear-gradient(
+      to right,
+      var(--portal-raw-black) var(--dock-side),
+      transparent var(--dock-side) calc(100% - var(--dock-side)),
+      var(--portal-raw-black) calc(100% - var(--dock-side))
+    );
+}
+
 :root[data-shell='portal']
   [data-chat-landing='true']
   [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
@@ -71,19 +123,46 @@
     translate: -50% -50%;
     padding-block: 0;
   }
+}
 
-  :root[data-shell='portal']
-    [data-chat-landing='true']:where(:not([data-chat-empty-owned]))
-    [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
-    content: none;
-  }
+.chat-landing-agent {
+  display: flex;
+  align-items: center;
+  gap: var(--portal-space-compact);
+}
+
+.chat-landing-agent .discovery-welcome-title,
+.chat-landing-agent + .discovery-landing-subtitle {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 /* When a `chat.empty` plugin owns the empty stage, suppress core's landing
-   greeting above the composer so the two never double-stack. */
+   greeting and starters above the composer so the two never double-stack. */
 :root[data-shell='portal']
   [data-chat-landing='true'][data-chat-empty-owned]
-  .discovery-landing-greeting {
+  :is(.discovery-landing-greeting, .chat-landing-starters) {
+  display: none;
+}
+
+/* An agent's starters, between its greeting and the composer: the composer's 5px
+   grab inset keeps all three on one left edge. */
+:root[data-shell='portal'] .chat-landing-starters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--portal-space-tight);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block-start: var(--portal-space-compact);
+  padding-inline: 5px;
+}
+
+:root[data-shell='portal'] [data-slot='composer-dock'][data-popped-out] .chat-landing-starters,
+:root[data-shell='portal'][data-virtual-keyboard='open'] .chat-landing-starters {
   display: none;
 }
 
@@ -111,7 +190,7 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] {
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-tools'], [data-room-of='portal-chat-bar-tools']) {
   position: relative;
   z-index: 1;
   display: flex;
@@ -126,12 +205,12 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chrome-button {
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-tools'], [data-room-of='portal-chat-bar-tools']) .portal-chrome-button {
   inline-size: 1.75rem;
   block-size: 1.75rem;
 }
 
-:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] :is(.portal-chat-view, [data-slot='button']) {
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-tools'], [data-room-of='portal-chat-bar-tools']) :is(.portal-chat-view, [data-slot='button']) {
   block-size: 1.75rem;
 }
 /* The status pill (the conversation's machine // agent): quiet mono ink, no band of its own. */
@@ -169,6 +248,10 @@
 @media (max-width: 639.98px), (max-height: 30rem) {
   :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
     --portal-composer-dock-floor: var(--portal-space-compact);
+  }
+
+  /* On the surface: the scroller's fade reads it as well as the dock's. */
+  :root[data-shell='portal'] [data-chat-surface] {
     --portal-composer-dock-fade: var(--portal-space-tight);
   }
 }
@@ -176,5 +259,8 @@
 :root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
   [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
   --portal-composer-dock-floor: var(--portal-space-compact);
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-chat-surface] {
   --portal-composer-dock-fade: var(--portal-space-tight);
 }

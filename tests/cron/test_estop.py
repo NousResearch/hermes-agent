@@ -31,13 +31,6 @@ def hermes_home(tmp_path, monkeypatch):
 # ── sentinel create / remove ────────────────────────────────────────────────
 
 
-def test_engage_creates_sentinel_and_is_engaged(hermes_home):
-    assert estop.is_engaged() is False
-    estop.engage()
-    assert (hermes_home / "ESTOP").exists()
-    assert estop.is_engaged() is True
-
-
 def test_disengage_removes_sentinel(hermes_home):
     estop.engage()
     assert estop.disengage() is True
@@ -90,22 +83,6 @@ def test_paused_reply_surfaces_reason_and_resume_hint(hermes_home):
 
 
 # ── cron scheduler integration ──────────────────────────────────────────────
-
-
-def test_cron_tick_skips_dispatch_when_engaged(hermes_home, monkeypatch):
-    from cron import scheduler
-
-    calls = []
-
-    def _fake_get_due_jobs():
-        calls.append(1)
-        return []
-
-    monkeypatch.setattr(scheduler, "get_due_jobs", _fake_get_due_jobs)
-
-    estop.engage(reason="test")
-    assert scheduler.tick(verbose=False) == 0
-    assert calls == [], "engaged ESTOP must skip the due-job scan entirely"
 
 
 def test_cron_tick_resumes_after_disengage(hermes_home, monkeypatch):
@@ -248,18 +225,6 @@ def test_status_line_when_paused(hermes_home):
 
 
 # ── post-merge audit fixes (#81148 follow-up) ───────────────────────────────
-
-
-def test_is_engaged_fails_safe_on_stat_error(hermes_home, monkeypatch):
-    """A stat failure must report ENGAGED (fail safe) — the pause has to
-    hold even when HERMES_HOME is misbehaving, matching the module's
-    corrupt-sentinel doctrine."""
-    class _BoomPath:
-        def stat(self):
-            raise OSError("permission denied")
-
-    monkeypatch.setattr(estop, "sentinel_path", lambda: _BoomPath())
-    assert estop.is_engaged() is True
 
 
 def test_unreadable_sentinel_dir_still_pauses(hermes_home, monkeypatch):

@@ -227,7 +227,7 @@ def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturate
         return False
 
     authority = types.SimpleNamespace(
-        persistence=store, epoch=1, _mutation_tasks=set(), _retired=False,
+        persistence=store, epoch=1, _mutation_tasks=set(), _retired=False, runner=None,
         _classic_turn_holds=no_classic_hold, _require_admission_open=lambda: None,
         gate_refusal=lambda: None,
         _stamp_claim=lambda ref, live, row: stamped.append(row) or row,
@@ -384,7 +384,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
     class _Admissions:
         def list(self, *, session_id):
             threads.append(("list", threading.current_thread().name))
-            return [{"admission_id": "adm-1", "request_id": "req-1", "status": "queued", "payload": {"text": "x"}}]
+            return [types.SimpleNamespace(admission_id="adm-1", request_id="req-1", status="queued", payload={"text": "x"})]
 
         def queue_hold(self, *, session_id):
             threads.append(("queue_hold", threading.current_thread().name))
@@ -407,7 +407,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
         return False
 
     authority = types.SimpleNamespace(
-        persistence=store, epoch=1, _mutation_tasks=set(), _retired=False,
+        persistence=store, epoch=1, _mutation_tasks=set(), _retired=False, runner=None,
         _classic_turn_holds=no_classic_hold, _require_admission_open=lambda: None,
         gate_refusal=lambda: None, physical_target=lambda ref: "phys", _stamp_claim=lambda ref, live, row: row)
     ref = types.SimpleNamespace(session_id="s1")
@@ -422,7 +422,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
 
     try:
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("gateway.session_authority.admission_row", lambda record: record)
+            patch.setattr("gateway.session_authority.admission_row", vars)
             patch.setattr("gateway.session_api_turn.check_api_turn", lambda *a: None)
             patch.setattr("gateway.session_api.authority_persistence", lambda authority: store)
             asyncio.run(scenario())

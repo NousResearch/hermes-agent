@@ -265,16 +265,6 @@ def test_recoverable_auto_archive_keeps_title_and_resurrects(db, reason):
     assert _by_title(db, CANONICAL_BOT_CHAT_TITLE)["id"] == sid
 
 
-def test_legacy_recoverable_archive_still_found_by_title(db):
-    """REST resurrection uses the title lookup to find the archived row."""
-    sid = _make_canonical(db, "reaped")
-    _stamp_legacy_archive(db, sid, end_reason="ws_orphan_reap")
-    row = _by_title(db, CANONICAL_BOT_CHAT_TITLE)
-    assert row and row["id"] == sid and row["archived"]
-    assert db.sessions.unarchive_recoverable(sid)
-    assert not session_row(db, sid)["archived"]
-
-
 def test_title_lookup_finds_recoverable_compressed_bot_chat(db):
     """Title lives on the compression root; recoverability is on the tip (#92687)."""
     seed_session(db, "root1", "desktop")

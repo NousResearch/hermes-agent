@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
+from hermes_cli.config_backend import supports_file_tooling
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -259,6 +260,40 @@ def selection_config_keys() -> frozenset[str]:
         f"{section}.{key}"
         for section, name_keys in _SELECTION_NAME_KEYS.items()
         for key in ("use_gateway", *name_keys, *_EXTRA_SELECTION_KEYS.get(section, ())))
+
+
+def selection_name_keys(section: str) -> tuple[str, ...]:
+    """The key(s) holding ``section``'s provider pick, as read_selection() reads them; ``()`` for a
+    section it does not serve."""
+    return _SELECTION_NAME_KEYS.get(section, ())
+
+
+def drop_overriding_gateway_flag(section_config: object) -> bool:
+    """Clear the legacy ``use_gateway`` of a section a provider was just picked in: read_selection() and
+    ``tts_tool._get_provider`` read a true flag as the managed Nous pick whatever the name key says, so
+    a pick saved next to it never ran (#171208). True when a true flag was cleared.
+
+    A plain config file loses the key. Remote Config merges upper levels under the profile, so a removed
+    key would show an inherited true one again: there the profile stores an explicit false, which a later
+    pick keeps."""
+    if not isinstance(section_config, dict) or "use_gateway" not in section_config:
+        return False
+    overriding = is_truthy_value(section_config["use_gateway"])
+    if supports_file_tooling():
+        del section_config["use_gateway"]
+    else:
+        section_config["use_gateway"] = False
+    return overriding
+
+
+def drop_gateway_flag_for_set(config: dict, parts: list[str]) -> list[str]:
+    """``hermes config set <section>.<name key> <vendor>`` is a provider pick: drop the section's true
+    ``use_gateway`` (drop_overriding_gateway_flag), with the note the CLI prints for it."""
+    section = config.get(parts[0]) if len(parts) == 2 else None
+    if (isinstance(section, dict) and parts[1] in selection_name_keys(parts[0])
+            and str(section.get(parts[1]) or "").strip() and drop_overriding_gateway_flag(section)):
+        return [f"  (removed the legacy {parts[0]}.use_gateway, which overrides {parts[0]}.{parts[1]})"]
+    return []
 
 
 def _raw_section(section: str) -> dict[str, Any] | None:

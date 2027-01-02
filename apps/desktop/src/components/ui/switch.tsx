@@ -2,6 +2,7 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { Switch as SwitchPrimitive } from 'radix-ui'
 import * as React from 'react'
 
+import { useFieldLabel } from '@/components/ui/field-label'
 import { cn } from '@/lib/utils'
 
 const switchVariants = cva(
@@ -39,8 +40,15 @@ function Switch({
   size,
   ...props
 }: React.ComponentProps<typeof SwitchPrimitive.Root> & VariantProps<typeof switchVariants>) {
+  const labelledBy = useFieldLabel(props)
+
   return (
-    <SwitchPrimitive.Root className={cn(switchVariants({ size }), className)} data-slot="switch" {...props}>
+    <SwitchPrimitive.Root
+      className={cn(switchVariants({ size }), className)}
+      data-slot="switch"
+      {...props}
+      aria-labelledby={labelledBy}
+    >
       <SwitchPrimitive.Thumb className={switchThumbVariants({ size })} data-slot="switch-thumb" />
     </SwitchPrimitive.Root>
   )

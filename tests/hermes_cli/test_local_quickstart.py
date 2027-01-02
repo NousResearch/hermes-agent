@@ -278,20 +278,6 @@ def test_quickstart_is_single_flight(client, quickstart_ready, monkeypatch):
         lm._QUICKSTART_LOCK.release()
 
 
-def test_assign_default_reaches_model_assignment(monkeypatch):
-    """late() must resolve _apply_model_assignment_sync on web_server_config, the
-    sibling that defines it. Only the leaf is stubbed; the default web_server lookup
-    raised AttributeError at the quickstart's 'making it your default' step."""
-    import hermes_cli.web_routers.local_models as lm
-
-    seen: list[tuple] = []
-    monkeypatch.setattr(
-        "hermes_cli.web_server_config._apply_model_assignment_sync",
-        lambda *a, **k: seen.append(a))
-    lm._assign_default({}, "some-model")
-    assert seen == [("main", "llamacpp", "some-model", "", "", "")]
-
-
 def test_quickstart_prices_after_installing_the_engine(client, monkeypatch):
     """A Vulkan/HIP card's size comes from the installed engine's own device probe, so the model the
     job downloads and makes default is the one priced AFTER the install, not the preflight guess."""

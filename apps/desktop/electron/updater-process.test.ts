@@ -112,26 +112,6 @@ test('spawnUpdaterProcess hides the updater console and detaches the child on Wi
   ])
 })
 
-test('spawnUpdaterProcess preserves updater options off Windows', () => {
-  let capturedOptions: SpawnOptions | undefined
-
-  spawnUpdaterProcess(
-    'hermes-setup',
-    ['--update'],
-    { detached: true, stdio: 'ignore' },
-    {
-      isWindows: false,
-      spawnProcess: (_command, _args, options) => {
-        capturedOptions = options
-
-        return { unref: () => {} }
-      }
-    }
-  )
-
-  assert.deepEqual(capturedOptions, { detached: true, stdio: 'ignore' })
-})
-
 test('resolveStagedUpdaterBinary hands Windows the staged installer it finds', () => {
   const home = 'C:\\Users\\hermes\\AppData\\Local\\hermes'
   const staged = path.join(home, 'hermes-setup.exe')

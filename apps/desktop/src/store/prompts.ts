@@ -1,11 +1,14 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
+import { answerCounted, answerCounts } from '@/api/prompt-answers'
+
 import { $clarifyRequest, $clarifyRequests } from './clarify'
 import { $deviceConsents, dropDeviceConsents } from './device-consents'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
+import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
-import { setSessionsWaitingOnCard } from './session-card-wait'
+import { $userRequest, setSessionsWaitingOnCard } from './session-card-wait'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
@@ -92,6 +95,8 @@ export interface ApprovalRequest extends KeyedPrompt {
   choices?: string[]
   command: string
   description: string
+  /** A batched schedule card's jobs (2+), each of which the user can leave out. */
+  jobs?: ApprovalJob[]
   /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
   kind?: ApprovalKind
   requestId?: string
@@ -110,6 +115,15 @@ export interface ApprovalRequest extends KeyedPrompt {
   why?: string
   /** What a connector call will do, read from its arguments by the backend (`tools/connectors/effects.py`). */
   effect?: ApprovalEffect
+  /** A file write: the change itself, drawn instead of `command` (which carries it as plain text). */
+  fileDiff?: ApprovalFileDiff
+}
+
+export interface ApprovalFileDiff {
+  diff: string
+  /** Too long to send whole: its middle is left out. */
+  partial: boolean
+  path: string
 }
 
 export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
@@ -128,7 +142,15 @@ export interface ApprovalEffect {
 // A sandbox asks for a folder (`access`) or a site (`network`) through the same
 // `approval` request and answer as a command. These cards can outlive the turn
 // that raised them: the sandbox, not the agent loop, waits on the answer.
-export type ApprovalKind = 'command' | 'access' | 'network'
+// A new scheduled job (`schedule`) is asked from inside the turn, like a command.
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend'
+
+const SCHEDULE_KINDS: ReadonlySet<unknown> = new Set(['schedule', 'schedule_edit'])
+
+/** A new scheduled job or a change to one: the card's body is the job description. */
+export const isScheduleApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean => SCHEDULE_KINDS.has(request.kind)
+/** One paid job: the card's body is what it costs. */
+export const isSpendApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean => request.kind === 'spend'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 
 export interface ApprovalAccessTarget {
@@ -144,7 +166,14 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'kind' | 'risk' | 'runsOn' | 'target'>
+/** One job of a batched schedule card; `index` (1-based) is what the answer's `include` names. */
+export interface ApprovalJob {
+  index: number
+  name: string
+  summary: string
+}
+
+type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -206,6 +235,17 @@ const nameText = (value: unknown): string | undefined =>
 export const withSpaceRuns = (name: string): string =>
   name.replace(/ {2,}/g, spaces => ` ${'\u00a0'.repeat(spaces.length - 1)}`)
 
+/** A batched schedule card's jobs; fewer than two valid entries is a plain one-job card. */
+function scheduleJobs(raw: unknown): ApprovalJob[] | undefined {
+  const jobs = (Array.isArray(raw) ? raw : []).flatMap(job =>
+    job && typeof job === 'object' && Number.isInteger(job.index)
+      ? [{ index: job.index as number, name: wireText(job.name) ?? '', summary: wireText(job.summary) ?? '' }]
+      : []
+  )
+
+  return jobs.length >= 2 ? jobs : undefined
+}
+
 const EFFECT_ACTIONS: readonly ApprovalEffectAction[] = ['send', 'draft', 'delete']
 
 const nameList = (value: unknown): string[] =>
@@ -234,6 +274,15 @@ export function approvalEffect(raw: unknown): ApprovalEffect | undefined {
     ...(account ? { account } : {}),
     ...(typeof value.reversible === 'boolean' ? { reversible: value.reversible } : {})
   }
+}
+
+function approvalFileDiff(raw: unknown): ApprovalFileDiff | undefined {
+  const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const path = nameText(value.path)
+
+  return path && typeof value.diff === 'string' && value.diff
+    ? { diff: value.diff, partial: value.partial === true, path }
+    : undefined
 }
 
 const BACKEND_NAME = /^[A-Za-z0-9_.-]{1,64}$/
@@ -288,20 +337,36 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
 /** The kind, target, risk and effect an approval payload carries, and for a command the machine
  *  it runs on (live request params, `approval.pending` entries, resume snapshots). Missing or
  *  unknown kinds read as a command, so an older or newer backend never gets a blank card. */
+/** A command card's machine (`runs_on`, a backend's name, never free text: anything else is dropped
+ *  rather than drawn on the card) and the boundary facts for it. */
+function commandFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
+  const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
+  const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
+
+  const fileDiff = approvalFileDiff(raw?.file_diff)
+
+  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(fileDiff ? { fileDiff } : {}) }
+}
+
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   const effect = approvalEffect(raw?.effect)
 
-  if (!raw || (raw.kind !== 'access' && raw.kind !== 'network')) {
-    // A backend's name, never free text: anything else is dropped rather than drawn on the card.
-    const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
+  if (raw?.kind === 'spend') {
+    return { kind: 'spend' }
+  }
 
-    const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
-
-    return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(effect ? { effect } : {}) }
+  if (!raw || (raw.kind !== 'access' && raw.kind !== 'network' && !SCHEDULE_KINDS.has(raw.kind))) {
+    return { ...commandFields(raw), ...(effect ? { effect } : {}) }
   }
 
   const risk = wireText(raw.risk)
-  const fields: ApprovalKindFields = { kind: raw.kind, ...(risk ? { risk } : {}) }
+  const fields: ApprovalKindFields = { kind: raw.kind as ApprovalKind, ...(risk ? { risk } : {}) }
+
+  if (SCHEDULE_KINDS.has(raw.kind)) {
+    const jobs = scheduleJobs(raw.jobs)
+
+    return jobs ? { ...fields, jobs } : fields
+  }
 
   if (raw.kind === 'access') {
     const path = nameText(raw.path)
@@ -322,7 +387,12 @@ export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boole
 /** A folder or site request that names no folder or site. It is refused and never parked:
  *  its card would offer Allow for something the user cannot read. */
 export const approvalNamesNothing = (request: Pick<ApprovalRequest, 'kind' | 'target'>): boolean =>
-  !isCommandApproval(request) && !request.target
+  (request.kind === 'access' || request.kind === 'network') && !request.target
+
+/** A command, a new scheduled job or a paid job: the turn's own tool call waits on it, so
+ *  it ends with the turn and stands in for the turn's tool rows. */
+export const isTurnApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
+  isCommandApproval(request) || isScheduleApproval(request) || isSpendApproval(request)
 
 export const accessTarget = (request: ApprovalRequest): ApprovalAccessTarget | null =>
   request.kind === 'access' && request.target && 'path' in request.target && !('host' in request.target)
@@ -348,6 +418,7 @@ interface PendingApprovalPayload {
   command?: unknown
   description?: unknown
   host?: unknown
+  jobs?: unknown
   kind?: unknown
   label?: unknown
   path?: unknown
@@ -388,7 +459,7 @@ const $approvalQueues = atom<Record<string, ApprovalRequest[]>>({})
 $approvalQueues.listen(queues => {
   setSessionsWaitingOnCard(
     Object.entries(queues)
-      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isCommandApproval(request)))
+      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isTurnApproval(request)))
       .map(([sessionId]) => sessionId)
   )
 })
@@ -504,8 +575,45 @@ export const $approvalRequest = computed(
   [approval.$all, $activeSessionId],
   (all, activeId) => all[keyFor(activeId)] ?? null
 )
-export const setApprovalRequest = approval.set
 export const clearApprovalRequest = approval.clear
+
+// Requests that follow one that ended without this window's answer, and chats whose next request will: the
+// agent often asks for the next one only once the first has expired. Kept outside the card stack, because the
+// chat may be left and opened again before anyone sees that the front card changed.
+const followsUnanswered = new Set<string>()
+const endedUnanswered = new Set<string>()
+
+/** Names one request; an older gateway sends no approval id. */
+export const approvalKey = (request: ApprovalRequest): string =>
+  request.requestId ?? request.serverRequestId ?? 'legacy'
+
+export function setApprovalRequest(request: ApprovalRequest): void {
+  if (endedUnanswered.delete(keyFor(request.sessionId))) {
+    followsUnanswered.add(approvalKey(request))
+  }
+
+  approval.set(request)
+}
+
+/** Drop a request that ended without this window's answer: it timed out, or another window answered it. */
+export function withdrawApprovalRequest(sessionId: string | null, requestId?: string): void {
+  const key = keyFor(sessionId)
+  const wasFront = approval.$all.get()[key]?.requestId === requestId
+  clearApprovalRequest(sessionId, requestId)
+  const next = approval.$all.get()[key]
+
+  if (wasFront && next) {
+    followsUnanswered.add(approvalKey(next))
+  } else if (wasFront) {
+    endedUnanswered.add(key)
+  }
+}
+
+export const approvalFollowsUnanswered = (request: ApprovalRequest): boolean =>
+  followsUnanswered.has(approvalKey(request))
+
+/** The request with this `approvalKey` was in view long enough: it does not wait again, wherever it is shown. */
+export const approvalSeen = (key: string | undefined): void => void followsUnanswered.delete(key ?? '')
 
 export async function receiveApprovalRequest(gateway: ApprovalGateway | null, request: ApprovalRequest): Promise<void> {
   // Nothing is parked for it, so nothing is acknowledged either.
@@ -527,6 +635,10 @@ export async function receiveApprovalRequest(gateway: ApprovalGateway | null, re
   }
 
   setApprovalRequest(request)
+
+  if (!current && request.sessionId) {
+    $userRequest.set({ sessionId: request.sessionId })
+  }
 
   if (gateway && request.requestId && request.sessionId) {
     try {
@@ -589,7 +701,7 @@ export async function replayPendingApproval(gateway: ApprovalGateway | null, ses
 
   for (const request of previous ?? EMPTY_APPROVALS) {
     if (request.requestId && !ids.has(request.requestId)) {
-      clearApprovalRequest(sessionId, request.requestId)
+      withdrawApprovalRequest(sessionId, request.requestId)
     }
   }
 
@@ -640,18 +752,29 @@ function isRequestTimeoutError(error: unknown): boolean {
 }
 
 /** `reason`: why the user denied a folder or site card, passed back with the
- *  answer. Command approvals never send one. */
-export async function answerApproval(
+ *  answer. Command approvals never send one. `include`: the 1-based jobs an
+ *  allow of a batched schedule card keeps (absent = every job). `given` in the
+ *  result: whether the gateway used the answer; it had not if the request ended first. */
+export async function sendApprovalAnswer(
   gateway: ApprovalGateway | null,
-  request: Pick<ApprovalRequest, 'requestId' | 'serverRequestId' | 'sessionId'>,
+  request: Pick<ApprovalRequest, 'jobs' | 'requestId' | 'serverRequestId' | 'sessionId'>,
   choice: string,
   all = false,
-  reason?: string
-): Promise<void> {
-  const why = reason?.trim() ? { reason: reason.trim() } : {}
+  reason?: string,
+  include?: number[]
+): Promise<{ given: Promise<boolean> }> {
+  // A batched schedule card's allow always names the jobs it keeps, from the card's own selection
+  // when the caller passes none (a native notification's Allow): the gateway refuses an allow of a
+  // card that lists jobs without `include` rather than reading it as every job.
+  const kept = include ?? (request.jobs?.length ? scheduleSelection(request) : undefined)
+
+  const why = {
+    ...(reason?.trim() ? { reason: reason.trim() } : {}),
+    ...(kept && choice !== 'deny' ? { include: kept } : {})
+  }
 
   if (respondToServerRequest(request.serverRequestId, { choice, ...(all ? { all: true } : {}), ...why })) {
-    return
+    return { given: answerCounted(request.serverRequestId) }
   }
 
   if (!gateway) {
@@ -666,29 +789,31 @@ export async function answerApproval(
     session_id: request.sessionId ?? undefined
   }
 
-  try {
-    await requestForOwnedSession(
+  const send = () =>
+    requestForOwnedSession(
       request.sessionId,
       ambientRequestFor(gateway),
       'approval.respond',
       params,
       APPROVAL_RESPOND_REQUEST_TIMEOUT_MS
     )
-  } catch (error) {
+
+  const reply = await send().catch(error => {
     if (!isRequestTimeoutError(error)) {
       throw error
     }
 
     // The deadline fired while the approval may still be pending server-side
     // (WS stall behind a long LLM stream). Resolve is idempotent: re-send once.
-    await requestForOwnedSession(
-      request.sessionId,
-      ambientRequestFor(gateway),
-      'approval.respond',
-      params,
-      APPROVAL_RESPOND_REQUEST_TIMEOUT_MS
-    )
-  }
+    return send()
+  })
+
+  return { given: Promise.resolve(answerCounts(reply)) }
+}
+
+/** `sendApprovalAnswer` for a surface that says nothing about the outcome itself. */
+export async function answerApproval(...answer: Parameters<typeof sendApprovalAnswer>): Promise<void> {
+  await sendApprovalAnswer(...answer)
 }
 
 /** The prompt request for one specific session — the tile counterpart of the
@@ -699,10 +824,18 @@ export const sessionApprovalRequests = (sessionId: string | null) =>
   computed($approvalQueues, all => all[keyFor(sessionId)] ?? EMPTY_APPROVALS)
 export const sessionApprovalRequest = (sessionId: string | null) =>
   computed(approval.$all, all => all[keyFor(sessionId)] ?? null)
-/** True while the session holds a command approval. Folder and site cards are
- *  not about the turn's tool rows, so they never stand in for them. */
+/** True while the session holds a command (or new-job) approval. Folder and site
+ *  cards are not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
-  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isCommandApproval))
+  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isTurnApproval))
+/** True while the session holds a computer-use approval. The card names its tool only in the
+ *  description the backend writes (`_request_approval` in `tools/computer_use/tool.py`). */
+export const sessionComputerUseApprovalPending = (sessionId: string | null) =>
+  computed($approvalQueues, all =>
+    (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(
+      request => isCommandApproval(request) && request.description.startsWith('Allow computer_use to perform ')
+    )
+  )
 /** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
  *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>
@@ -838,6 +971,8 @@ export type ClearPromptsMode = 'all' | 'turn-end'
 
 export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMode = 'all'): void {
   if (sessionId === undefined) {
+    endedUnanswered.clear()
+    followsUnanswered.clear()
     approval.reset()
     sudo.reset()
     secret.reset()
@@ -849,7 +984,8 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
-  approval.clear(sessionId, undefined, mode === 'turn-end' ? isCommandApproval : undefined)
+  endedUnanswered.delete(keyFor(sessionId))
+  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : undefined)
   sudo.clear(sessionId)
   secret.clear(sessionId)
   vaultUnlock.clear(sessionId)

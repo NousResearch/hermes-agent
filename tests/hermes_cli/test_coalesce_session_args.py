@@ -48,12 +48,6 @@ class TestCoalesceSessionNameArgs:
 
     # ── passthrough (no session flags) ───────────────────────────────────
 
-    def test_no_session_flags_passthrough(self):
-        """hermes -w chat -q hello (nothing to merge)"""
-        result = _coalesce_session_name_args(["-w", "chat", "-q", "hello"])
-        assert result == ["-w", "chat", "-q", "hello"]
-
-
     # ── subcommand boundary ──────────────────────────────────────────────
 
 

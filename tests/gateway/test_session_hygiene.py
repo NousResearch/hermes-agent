@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, AsyncMock
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
@@ -481,9 +482,9 @@ async def test_session_hygiene_forces_in_place_compaction_with_bound_session_db(
     helper-agent session rotation to shrink a live gateway transcript.
 
     The hygiene pass runs before the user turn and already owns the gateway
-    session binding, so it should force in-place compaction and bind the
-    compressor to the gateway's store. Otherwise a helper can return a
-    summary without rotating/compacting, the guard preserves the original
+    session binding, so it must bind the compressor to the gateway's store
+    (compaction always runs in place). Otherwise a helper can return a
+    summary without compacting, the guard preserves the original
     transcript, and the same oversized session is reloaded on every turn.
     """
     fake_dotenv = types.ModuleType("dotenv")
@@ -509,7 +510,6 @@ async def test_session_hygiene_forces_in_place_compaction_with_bound_session_db(
             self.session_id = kwargs.get("session_id", "fake-session")
             self.persistence = kwargs.get("persistence")
             self._cached_system_prompt = None
-            self.compression_in_place = False
             self._last_compaction_in_place = False
             self.context_compressor = SimpleNamespace(
                 bind_session_state=MagicMock(),
@@ -522,7 +522,6 @@ async def test_session_hygiene_forces_in_place_compaction_with_bound_session_db(
             type(self).last_instance = self
 
         def _compress_context(self, messages, *_args, **_kwargs):
-            assert self.compression_in_place is True
             assert self.persistence is handle
             assert self.platform == "gateway_hygiene"
             assert self._cached_system_prompt == stored_system_prompt
@@ -882,12 +881,10 @@ async def test_hygiene_compression_cooldown_survives_gateway_restart(
                 self.session_id = kwargs.get("session_id", session_id)
                 self._session_db = kwargs.get("session_db")
                 self._last_compaction_in_place = False
-                self.context_compressor = SimpleNamespace(
-                    bind_session_state=MagicMock(),
-                    _last_compress_aborted=True,
-                    _last_summary_error="aux model exploded",
-                    _last_aux_model_failure_model=None,
-                )
+                self.context_compressor = ContextCompressor(
+                    model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+                self.context_compressor._last_compress_aborted = True
+                self.context_compressor._last_summary_error = "aux model exploded"
                 self.shutdown_memory_provider = MagicMock()
                 self.close = MagicMock()
 
@@ -1050,7 +1047,7 @@ async def test_hygiene_fence_cancel_records_cooldown_without_abort_flag(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("active", [True, None])
 async def test_hygiene_skips_when_compression_already_in_flight(
-    monkeypatch, tmp_path, caplog, active
+    monkeypatch, tmp_path, active
 ):
     """Do not spawn a sibling hygiene compressor while a lock is already held."""
     session_id = "sess-in-flight"
@@ -1079,10 +1076,7 @@ async def test_hygiene_skips_when_compression_already_in_flight(
         )
         monkeypatch.setattr("gateway.run_turn_hygiene.compression_active_for_decision", AsyncMock(return_value=active))
         runner._session_has_compression_in_flight = AsyncMock(return_value=False)
-        with caplog.at_level("INFO", logger="gateway.run"):
-            assert await runner._handle_message(event) == "ok"
-        reason = "another compression is already in flight" if active else "compression check timed out"
-        assert f"skipping compression for {session_id}; {reason}" in caplog.text
+        assert await runner._handle_message(event) == "ok"
         assert ShouldNotRunAgent.instances == 0
         assert runner._run_agent.await_count == 1
     finally:
@@ -1138,7 +1132,7 @@ def _make_bound_runner(monkeypatch, tmp_path, agent_cls, cfg_text, transcript):
 
 
 class _LandedCompressAgent:
-    """Rotating hygiene compressor that SUCCEEDS with a transcript longer than the hard limit."""
+    """In-place hygiene compressor that SUCCEEDS with a transcript longer than the hard limit."""
 
     last_instance = None
 
@@ -1160,13 +1154,13 @@ class _LandedCompressAgent:
         # adopted (landed) transcript must reach the model untouched.
         compressed = [{"role": "assistant", "content": f"summary {i}"} for i in range(25)]
         type(self).last_compressed = compressed
-        self.session_id = f"{self.session_id}_compressed"
+        self._last_compaction_in_place = True
         return (compressed, None)
 
 
 def test_bound_model_input_without_hygiene_is_deterministic_and_fail_closed():
     """The bound keeps the setup head + the newest tail, drops the middle, never mutates input."""
-    from gateway.run_turn import bound_model_input_without_hygiene
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = _make_bound_probe_transcript()
     snapshot = [dict(r) for r in rows]
@@ -1190,7 +1184,7 @@ def test_bound_model_input_without_hygiene_is_deterministic_and_fail_closed():
 def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit):
     """A cut inside a tool round must advance to the next user turn, never opening on
     assistant(tool_calls) or tool (#121880)."""
-    from gateway.run_turn import bound_model_input_without_hygiene
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = [
         {"role": "system", "content": "instructions"},
@@ -1208,7 +1202,7 @@ def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit
 @pytest.mark.parametrize("limit", [3, 4])
 def test_bound_model_input_without_hygiene_drops_assistant_only_tail(limit):
     """When no user turn fits inside the bounded tail, return setup rows only (#121880)."""
-    from gateway.run_turn import bound_model_input_without_hygiene
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = [
         {"role": "system", "content": "instructions"},

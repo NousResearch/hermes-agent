@@ -53,7 +53,7 @@ class TestOpenaiBackendInstructions:
 
         sent = self._run(tmp_path, monkeypatch, tts_config=stock).call_args[1]
         assert sent["voice"] == "marin"
-        assert sent["instructions"].startswith("Speak warmly and conversationally")
+        assert sent["instructions"] == stock["openai"]["instructions"]
 
         override = self._run(tmp_path, monkeypatch, tts_config=stock, instructions="Whisper.").call_args[1]
         assert override["instructions"] == "Whisper."

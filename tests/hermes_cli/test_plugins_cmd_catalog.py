@@ -111,6 +111,32 @@ def test_catalog_platform_mismatch_refuses_before_install(world):
     assert not (world["plugins_dir"] / "cat-plugin").exists()
 
 
+@pytest.mark.parametrize("shipped", [
+    "cron_providers/cat-plugin", "cat-plugin", "image_gen/cat-plugin, video_gen/cat-plugin", None])
+def test_a_catalog_entry_named_like_a_shipped_plugin_says_so_on_every_surface(
+        world, tmp_path, monkeypatch, capsys, shipped):
+    """One name for two plugins: `cron.provider` and `plugins disable` may mean the shipped one, so the user
+    reads about both before and after the install. Providers with their own discovery count too."""
+    bundled = tmp_path / "bundled"
+    for path in (shipped or "other").split(", "):
+        (bundled / path).mkdir(parents=True)
+        (bundled / path / "plugin.yaml").write_text(f"name: {'cat-plugin' if shipped else 'other'}\nversion: 1.0.0\n")
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    from rich.console import Console
+    monkeypatch.setattr(pc, "_console", Console)
+    note = f"ships its own plugin named 'cat-plugin' ({shipped})"
+
+    def told(text):
+        return note in " ".join(text.split()) if shipped else "ships its own plugin" not in " ".join(text.split())
+
+    cat.cmd_info("cat-plugin")
+    assert told(capsys.readouterr().out)
+    pc.cmd_install("cat-plugin", enable=False)
+    assert told(capsys.readouterr().out)
+    result = pc.dashboard_install_plugin("", force=True, enable=False, catalog_name="cat-plugin")
+    assert result["ok"] and told(" ".join(result["warnings"]))
+
+
 def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world, monkeypatch):
     entry = pc_cat.get_live_catalog_entry("cat-plugin")
     assert entry is not None
@@ -129,6 +155,38 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     world["state"]["pin"] = world["sha2"]
     assert pc.dashboard_update_user_plugin("cat-plugin")["unchanged"] is False
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
+
+
+@pytest.mark.parametrize("site_is_behind", [True, False])
+def test_a_late_site_build_of_an_older_catalog_never_moves_a_plugin_back(world, tmp_path, monkeypatch, site_is_behind):
+    """The site can publish an older catalog minutes after `hermes update` brought the newer one. Unattended
+    updates then installed the older version over the newer one."""
+    from hermes_cli.plugins_auto_update import update_all_unattended
+
+    world["state"]["pin"] = world["sha2"]
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _m, _name = cat.install_catalog_entry(entry, force=False)
+
+    checkout = tmp_path / "checkout"
+    (checkout / "plugin-catalog").mkdir(parents=True)
+    sp.run(["git", "init", "-q"], cwd=checkout, check=True, env=_GIT_ENV)
+    (checkout / "plugin-catalog" / "cat-plugin.yaml").write_text(world["sha1"])
+    older = _commit(checkout, "older pin")
+    (checkout / "plugin-catalog" / "cat-plugin.yaml").write_text(world["sha2"])
+    _commit(checkout, "newer pin")
+    published = {"generated_at": "2099-01-01T00:00:00Z", "source_commit": older if site_is_behind else "f" * 40, "removed": [],
+                 "entries": [{"name": "cat-plugin", "repo": world["repo"].as_uri(), "sha": world["sha1"]}]}
+    monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: published)
+    monkeypatch.setattr(pc_cat, "get_catalog_dir", lambda: checkout / "plugin-catalog")
+    monkeypatch.setattr(pc_cat, "entry_from_mapping", lambda raw, _where: pc_cat.PluginCatalogEntry(
+        name=raw["name"], repo=raw["repo"], sha=raw["sha"], description="d", maintainer="t"))  # file:// repo
+
+    results = update_all_unattended()["results"]
+    if site_is_behind:
+        assert (results, _head(target)) == ([], world["sha2"])
+    else:  # control: a catalog from a commit this checkout does not have moves the plugin to its pin
+        assert ([r["status"] for r in results], _head(target)) == (["updated"], world["sha1"])
 
 
 def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):
@@ -256,6 +314,43 @@ def test_url_install_of_an_archived_handoff_repo_is_repinned_to_its_catalog_entr
     assert seen["reviewed_pin"] is True  # the re-pinned tree IS the reviewed sha: caution findings don't block it
     record = pc._read_install_metadata()["cat-plugin"]
     assert record["source"] == world["repo"].as_uri() and record["catalog"]["repo"] == world["repo"].as_uri()
+
+
+def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
+    """`install <repo>#<subdir> --ref X` is the catalog entry cloned from that repo: the Marketplace card
+    shows it installed (no second, unlinked row) and an off-pin sha offers the reviewed update. The link
+    is computed from the record against the current catalog on every read, never stored."""
+    from hermes_cli import plugins_updates
+    from hermes_cli.plugins_auto_update import held_with_ref
+    source = world["repo"].as_uri()
+    target = pc._install_plugin_core(source, force=False)[0]
+    assert cat.read_catalog_sidecar(target, linked=True) is None  # control: an unpinned clone keeps its git-pull updates
+    target = pc._install_plugin_core(source, force=True, ref=world["sha2"])[0]
+    record = pc._read_install_metadata()["cat-plugin"]
+    checks = plugins_updates.run_checks(pc._plugins_dir(), include_pip=False, fetch=str, ls_remote=str)
+    assert [r.klass for r in checks if r.name == "cat-plugin"] == ["catalog"]
+    assert held_with_ref(record)  # off the reviewed pin: unattended updates never move it
+    assert cat.read_catalog_sidecar(target, linked=True)["catalog_name"] == "cat-plugin"
+    assert cat.read_catalog_sidecar(target) is None  # unattended reuse (default installs) never sees the link
+    state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
+    assert state["entries"][0]["installed"] is True and state["entries"][0]["update_available"] is True
+    assert "catalog" not in pc._read_install_metadata()["cat-plugin"]  # nothing persisted to go stale
+    # A second installed copy of the entry: neither is linked. A copy whose folder was deleted claims nothing.
+    pc._update_install_record("cat-copy", lambda _r: record)
+    assert cat.read_catalog_sidecar(target, linked=True)["catalog_name"] == "cat-plugin"
+    (pc._plugins_dir() / "cat-copy").mkdir()
+    assert cat.read_catalog_sidecar(target, linked=True) is None
+    (pc._plugins_dir() / "cat-copy").rmdir()
+    pc._update_install_record("cat-copy", lambda _r: None)
+    # At the reviewed sha it reads exactly as `install cat-plugin --ref <pin>`: reviewed, not held.
+    target = pc._install_plugin_core(source, force=True, ref=world["sha1"])[0]
+    assert cat.read_catalog_sidecar(target, linked=True)["pin"] == world["sha1"]
+    assert not held_with_ref(pc._read_install_metadata()["cat-plugin"])
+    # ...and it keeps following the catalog after the reviewed pin moves on.
+    world["state"]["pin"] = world["sha2"]
+    assert not held_with_ref(pc._read_install_metadata()["cat-plugin"])
+    state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
+    assert state["entries"][0]["update_available"] is True
 
 
 def test_ref_install_records_installed_sha_so_update_is_offered(world):
@@ -681,13 +776,15 @@ def test_repin_that_widens_the_plugin_requires_consent_on_every_surface(world, m
     entry = pc_cat.get_live_catalog_entry("cat-plugin")
     target, _m, _n = cat.install_catalog_entry(entry, force=False)
     repo = world["repo"]
-    (repo / "plugin.yaml").write_text("name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_tools: [shell_out]\n")
+    (repo / "plugin.yaml").write_text("name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_tools: [shell_out]\n"
+                                      "provides_middleware: [tool_execution]\n")
     (repo / "desktop").mkdir()
     (repo / "desktop" / "plugin.js").write_text("export default {}\n")
     world["state"]["pin"] = wide = _commit(repo, "widen")
     result = pc.dashboard_update_user_plugin("cat-plugin")
     assert result["ok"] is False and result["consent_required"] is True
-    assert result["delta"] == {"tools": ["shell_out"], "desktop": ["desktop/plugin.js"]}
+    assert result["delta"] == {"tools": ["shell_out"], "middleware": ["tool_execution"],
+                               "desktop": ["desktop/plugin.js"]}
     assert _head(target) == world["sha1"]  # nothing moved
     # CLI: non-interactive (or 'n') → refused, tree untouched.
     monkeypatch.setattr(pc, "_is_tty", lambda: True)

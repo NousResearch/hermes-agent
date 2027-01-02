@@ -1,0 +1,27 @@
+name: hermes-context-monitor
+repo: https://github.com/Urist-Mc-Urist/hermes-context-monitor
+sha: 3354b172993d6402eb5d7f23d323c8a78d1d6e9a
+subdir: ""
+title: Context Monitor
+description: "Desktop context monitor: shows what each turn sent to the model. Attempt rows with inline facts, classified system prompt sections with char counts and estimated tokens, tool schemas, messages, compactions, and full-text search over retained captures. A status bar chip shows live context use. Disclosure — while enabled, it saves the content of every model request in the profile to a local database: system prompt, tool schemas, all messages including earlier model replies and tool results, provider error text, and session and model details. This includes chats from connected messaging platforms, background calls and subagents. Common key formats are redacted by default, but other private text is stored as is. By default it keeps up to 500 requests, 7 days and 500 MB of request data, plus a search index; you can clear it from the page. Very large requests are stored without their tool schemas. No network calls or telemetry."
+maintainer: Urist-Mc-Urist
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/Urist-Mc-Urist/hermes-context-monitor/3354b172993d6402eb5d7f23d323c8a78d1d6e9a/docs/ui.png
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_api_request
+    - post_api_request
+    - api_request_error
+    - pre_auxiliary_call
+    - post_auxiliary_call
+    - subagent_start
+    - subagent_stop
+    - post_compaction
+  provides_middleware: []
+  requires_env: []

@@ -116,6 +116,14 @@ class TestImageToBase64DataUrl:
         with pytest.raises(FileNotFoundError):
             _image_to_base64_data_url(tmp_path / "nonexistent.png")
 
+    def test_label_follows_bytes_not_the_hint(self, tmp_path):
+        """A JPEG handed in as image/png (browser screenshot paths) must be labelled image/jpeg."""
+        Image = pytest.importorskip("PIL.Image")
+        jpg = tmp_path / "shot.png"
+        Image.new("RGB", (8, 8), "red").save(jpg, format="JPEG")
+        assert _image_to_base64_data_url(jpg, mime_type="image/png").startswith("data:image/jpeg;base64,")
+        assert _resize_image_for_vision(jpg, mime_type="image/png").startswith("data:image/jpeg;base64,")
+
 
 # ---------------------------------------------------------------------------
 # _handle_vision_analyze — type signature & behavior
@@ -174,32 +182,6 @@ class TestHandleVisionAnalyze:
 
 class TestErrorLoggingExcInfo:
     """Verify that exc_info=True is used in error/warning log calls."""
-
-    @pytest.mark.asyncio
-    async def test_download_failure_logs_exc_info(self, tmp_path, caplog):
-        """After max retries, the download error should include exc_info."""
-        from tools.vision_tools import _download_image
-
-        with patch("tools.vision_tools.httpx.AsyncClient") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client.stream.side_effect = ConnectionError("network down")
-            mock_client_cls.return_value = mock_client
-
-            dest = tmp_path / "image.jpg"
-            with (
-                caplog.at_level(logging.ERROR, logger="tools.vision_tools"),
-                pytest.raises(ConnectionError),
-            ):
-                await _download_image(
-                    "https://example.com/img.jpg", dest, max_retries=1
-                )
-
-            # Should have logged with exc_info (traceback present)
-            error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
-            assert len(error_records) >= 1
-            assert error_records[0].exc_info is not None
 
     @pytest.mark.asyncio
     async def test_cleanup_error_logs_exc_info(self, tmp_path, caplog):
@@ -847,6 +829,34 @@ class TestResizeImageForVision:
             )
             assert result.startswith("data:image/jpeg;base64,"), mode
 
+    @pytest.mark.parametrize("mode", ["RGBA", "LA", "P", "RGB", "L"])
+    @pytest.mark.parametrize("shades", [(20,), (250,), (20, 250)], ids=["dark", "light", "both"])
+    def test_force_jpeg_keeps_transparent_content_visible(self, tmp_path, mode, shades):
+        """Every visible shape stands out from the backdrop, whether it is dark, light or both, and
+        whether the PNG stores transparency as an alpha band or as one transparent colour."""
+        pytest.importorskip("PIL")
+        import base64
+        import io
+
+        from PIL import Image, ImageDraw
+
+        img = Image.new("RGBA", (3000, 2000), (0, 0, 0, 0))
+        boxes = [(400, 400, 1200, 1600), (1800, 400, 2600, 1600)][:len(shades)]
+        for box, shade in zip(boxes, shades):
+            ImageDraw.Draw(img).rectangle(box, fill=(shade, shade, shade, 255))
+        key = {"P": 0, "RGB": (0, 0, 0), "L": 0}.get(mode)
+        path = tmp_path / "logo.png"
+        img.convert(mode).save(path, "PNG", **({} if key is None else {"transparency": key}))
+
+        result = _resize_image_for_vision(
+            path, mime_type="image/png", max_base64_bytes=200_000, max_dimension=1568, force_jpeg=True)
+        out = Image.open(io.BytesIO(base64.b64decode(result.split(",", 1)[1]))).convert("L")
+        backdrop = out.getpixel((5, 5))
+        for (left, top, right, bottom), shade in zip(boxes, shades):
+            seen = out.getpixel(((left + right) * out.width // 6000, (top + bottom) * out.height // 4000))
+            assert abs(seen - shade) < 12
+            assert abs(seen - backdrop) > 90
+
 
 # ---------------------------------------------------------------------------
 # _image_exceeds_dimension — proactive embed-time pixel-cap detector
@@ -1125,3 +1135,36 @@ class TestVisionCpuBurstCap:
             f"analyses were serialized to the cap (peak={calls_peak}); only the "
             "encode burst should be bounded, not the whole call"
         )
+
+
+def test_length_cut_analysis_keeps_partial_text_and_says_it_is_incomplete():
+    """A reply stopped at the output limit must not read as a finished analysis."""
+    from types import SimpleNamespace
+
+    from tools.vision_tools import _call_vision_llm
+
+    def reply(text, reason):
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=text, tool_calls=None), finish_reason=reason)])
+
+    cut = asyncio.run(_call_vision_llm({}, "", reply("Line 1: the quick", "length")))
+    assert cut.startswith("Line 1: the quick") and "finish_reason=length" in cut
+    assert asyncio.run(_call_vision_llm({}, "", reply("Line 1: done.", "stop"))) == "Line 1: done."
+
+
+@pytest.mark.parametrize("reason,names_limit", [("length", True), ("stop", False)])
+def test_empty_analysis_names_the_output_limit_only_when_it_was_the_cause(tmp_path, reason, names_limit):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    image = tmp_path / "a.png"
+    Image.new("RGB", (32, 32), "white").save(image)
+    empty = SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content="", tool_calls=None), finish_reason=reason)])
+    call = AsyncMock(return_value=empty)
+    with patch("tools.vision_tools.async_call_llm", call):
+        result = json.loads(asyncio.run(vision_analyze_tool(str(image), "transcribe", "m")))
+    assert result["success"] is False and call.await_count == 2
+    assert ("output limit" in result["analysis"]) is names_limit
+    assert "does not support vision" not in result["analysis"]

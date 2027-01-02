@@ -113,6 +113,77 @@ it.each([true, false])(
   }
 )
 
+// The script comes from the checkout, so it can be older than this app: it is asked to stop work only
+// when it knows how, and running work is then named first.
+const SHIPPED_SCRIPT = path.resolve(import.meta.dirname, '../../../../scripts/desktop-update/posix.sh')
+
+it.skipIf(IS_WINDOWS).each([
+  ['the script this app ships with', () => fs.readFileSync(SHIPPED_SCRIPT, 'utf8'), true],
+  ['an older script', () => 'case "$1" in\n    --no-gateway) shift ;;\nesac\n', false]
+])('names running work and stops it only through a script that can: %s', async (_name, script, supported) => {
+  const { root, deps } = handoffFixture(false, script())
+  const chat = { kind: 'chat', title: 'Long report' }
+  let work: unknown[] = [chat]
+  let args: string[] | undefined
+  let canStop = true
+  deps.activeWork = async () => ({ work, canStop })
+  deps.handoffClaimTimeoutMs = 10_000
+
+  // Each script claims the update the way it really does: the shipped one by run id, the older one by marker.
+  const runs = supported ? mockProtocol2Spawn(deps.hermesHome, 'adopts') : []
+
+  if (!supported) {
+    vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation((_command, spawnArgs, options) => {
+      args = spawnArgs
+      scriptTakesMarker(deps.hermesHome, options)
+
+      return { unref: (): void => {} }
+    })
+  }
+
+  /** Apply, and whether the script it started was told to stop work (undefined: none was started). */
+  const apply = async (opts?: Parameters<ReturnType<typeof createCheckoutStrategy>['apply']>[0]) => {
+    args = undefined
+    const result = await createCheckoutStrategy(deps).apply(opts)
+    const run = runs.pop()
+    await run?.claimant
+    fs.rmSync(markerPath(deps.hermesHome), { force: true })
+
+    return { result, forced: (run?.args ?? args)?.includes('--force') }
+  }
+
+  const started = (forced: boolean) => ({ result: { ok: true, handedOff: true }, forced })
+  const stop = { confirmActiveWork: true, stopActiveWork: true }
+
+  try {
+    expect(await apply()).toMatchObject(
+      supported
+        ? { result: { ok: false, error: 'active-work', activeWork: [chat], canStopActiveWork: true }, forced: undefined }
+        : started(false)
+    )
+    if (supported) {
+      canStop = false // another supervisor runs that gateway: named, with only the wait on offer
+      expect((await apply()).result).toMatchObject({ error: 'active-work', activeWork: [chat], canStopActiveWork: false })
+    }
+
+    expect(await apply({ confirmActiveWork: true })).toMatchObject(started(false))
+    expect(await apply(stop)).toMatchObject(started(supported))
+
+    // Unconfirmed, nothing is stopped, even when the work could not be listed.
+    work = []
+    expect(await apply({ stopActiveWork: true })).toMatchObject(started(false))
+    work = [chat]
+
+    // The fresh check decides: with nothing to install no work is stopped, and a failed check says so.
+    deps.readSourceUpdate = async () => ({ supported: true, branch: 'main', updateAvailable: false })
+    expect(await apply(stop)).toMatchObject(started(false))
+    deps.readSourceUpdate = async () => ({ supported: true, branch: 'main', error: 'fetch-failed' })
+    expect(await apply()).toMatchObject({ result: { ok: false, error: 'fetch-failed' }, forced: undefined })
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it('cancels the live Windows wrapper tree when a legacy script misses the claim deadline', async () => {
   const { root, deps } = handoffFixture(false)
   fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), '')
@@ -154,39 +225,6 @@ it('cancels the live Windows wrapper tree when a legacy script misses the claim 
     expect(closed).toHaveBeenCalledBefore(vi.mocked(deps.startHermes))
     expect(deps.startHermes).toHaveBeenCalledOnce()
     expect(deps.quit).not.toHaveBeenCalled()
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-  }
-})
-
-// #103222: the Windows wrapper must own the hidden console the script shares.
-it('the Windows hand-off wrapper is spawned non-detached so the script shares its hidden console', async (): Promise<void> => {
-  const { root, deps } = handoffFixture(false)
-  fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), '')
-  const resolveHandoff: typeof updaterProcess.resolveUpdateScriptHandoff = updaterProcess.resolveUpdateScriptHandoff
-  vi.spyOn(updaterProcess, 'resolveUpdateScriptHandoff').mockImplementation(
-    (updateRoot: string): updaterProcess.UpdateScriptHandoff | null => resolveHandoff(updateRoot, { isWindows: true })
-  )
-  const spawned: { command: string; args: string[]; detached: unknown }[] = []
-  vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation(
-    (
-      command: string,
-      args: string[],
-      options: Parameters<typeof updaterProcess.spawnUpdaterProcess>[2]
-    ): updaterProcess.UpdaterChild => {
-      spawned.push({ command, args, detached: options.detached })
-      scriptTakesMarker(deps.hermesHome, options)
-
-      return { unref: (): void => {} }
-    }
-  )
-
-  try {
-    expect(await createCheckoutStrategy({ ...deps, isWindows: true }).apply()).toMatchObject({ ok: true })
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0]).toMatchObject({ command: expect.stringMatching(/\\cmd\.exe$/), detached: false })
-    expect(spawned[0]!.args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
-    expect(spawned[0]!.args[3]).toMatch(/\\powershell\.exe$/i)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

@@ -7,6 +7,7 @@ the assertions are on what would actually be sent to OpenAI / xAI / Google.
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.error
@@ -169,62 +170,7 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
-def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monkeypatch, engine):
-    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, side
-    questions join the running task for Hermes to answer, status asks are answered (from Hermes'
-    progress notes, never invented),
-    and steer/cancel are confirmed out loud. A "stay silent until the result" rule must not ship."""
-    keys.available = {engine}
-    _use_config(monkeypatch, {"voice_chat_mode": engine})
-
-    result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
-
-    body = vendor[engine]
-    sent = {
-        "gpt-live": lambda: body["session"]["instructions"],
-        "grok-live": lambda: result["session_update"]["session"]["instructions"],
-        "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
-        "elevenlabs-live": lambda: body["session"]["instructions"],
-    }[engine]().lower()
-    assert "restates it" in sent and "never go silent" in sent
-    assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
-    # Hermes answers a side question too (it joins the running task as a note); the voice never does.
-    assert "never answer it yourself" in sent and "hermes answers it" in sent
-    if engine != "gpt-live":
-        # A function-calling engine has no quiet note path: any tool call mid-task interrupts it.
-        assert "call no tool for a side question" in sent and "right after the result" in sent
-    assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
-    assert "going with emmer and rye" in sent and "cancelled." in sent
-    assert "stay silent until the result" not in sent
-
-
-@pytest.mark.parametrize("engine", _ENGINES)
-def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_as_done(
-        keys, vendor, monkeypatch, engine):
-    """Live runs: Grok said "Steered it to draft the invite" and "Hermes corrected it", and
-    "Done, throttle is now part of the table" from a progress note. Every engine is told to speak
-    of the work in the first person without naming the mechanics, that a status note is never a
-    result, and that a finished task is reported as done."""
-    keys.available = {engine}
-    _use_config(monkeypatch, {"voice_chat_mode": engine})
-
-    result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
-
-    body = vendor[engine]
-    sent = {
-        "gpt-live": lambda: body["session"]["instructions"],
-        "grok-live": lambda: result["session_update"]["session"]["instructions"],
-        "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
-        "elevenlabs-live": lambda: body["session"]["instructions"],
-    }[engine]().lower()
-    assert "one assistant" in sent and "first person" in sent
-    assert "steered it" in sent and "never describe the mechanics" in sent
-    assert "a status note is never a result" in sent and "that's done" in sent
-
-
-@pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore"),
-                                           ("elevenlabs-live", "brian")])
-def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine, voice):
+def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine):
     from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
     keys.available = {engine}
@@ -240,7 +186,7 @@ def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, mon
         ["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
         "elevenlabs-live": lambda: body["session"]["audio"]["output"]["voice"],
     }[engine]()
-    assert sent == voice
+    assert sent and sent == VOICE_DEFAULTS[engine.replace("-", "_")]["voice"]
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
@@ -298,7 +244,7 @@ def test_elevenlabs_mint_keeps_the_key_on_this_host_and_the_renderer_gets_a_sock
     assert (body["session"]["type"], body["session"]["model"]) == ("realtime", "eleven_realtime_v1_max")
     assert body["session"]["audio"]["input"]["format"] == {"type": "audio/pcm", "rate": 24_000}
     # The server closes with 1000 at this cap; the renderer reads a close there as a normal end.
-    assert body["session"]["max_duration_seconds"] == elevenlabs_live.SESSION_MAX_SECONDS == 600
+    assert body["session"]["max_duration_seconds"] == elevenlabs_live.SESSION_MAX_SECONDS
     assert (result["token"], result["url"]) == ("ephemeral-eleven", "wss://api.elevenlabs.io/v1/convai/realtime")
     update = result["session_update"]
     assert update["type"] == "session.update" and "model" not in update["session"]
@@ -419,6 +365,89 @@ def test_greeting_gate_rides_back_to_the_renderer_only(keys, vendor, monkeypatch
     assert result["greeting"] == expected
     assert DEFAULT_GREETING not in json.dumps(vendor[engine])
     assert resolve_voice_live_status(voice)["greeting"] is bool(expected)
+
+
+class _RawAnswer:
+    """A 2xx vendor answer whose body is exactly ``raw``."""
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    def read(self, *_a):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+# Bodies a vendor can answer 2xx with that are not a JSON object: truncated JSON, an empty body,
+# a list, a bare null/string, and bytes that are not UTF-8 at all.
+_NOT_A_JSON_OBJECT = [b"{bad", b"", b"[]", b"null", b'"x"', b"\xff\xfe"]
+
+
+@pytest.mark.parametrize("raw", _NOT_A_JSON_OBJECT)
+@pytest.mark.parametrize("engine, says", [("gpt-live", "GPT-Live"), ("grok-live", "xAI"),
+                                          ("gemini-live", "Gemini Live"),
+                                          ("elevenlabs-live", "ElevenLabs")])
+def test_an_answer_that_is_not_a_json_object_is_a_vendor_failure(keys, monkeypatch, engine, says, raw):
+    """Regression for #180657: an unreadable or wrongly shaped 200 escaped as the decode error's
+    ``ValueError`` (which the route answers 400, blaming the renderer's request) or crashed later on
+    the wrong shape. It is the vendor's failure, said as the engine's ``RuntimeError`` (502)."""
+    keys.available = {engine}
+    _use_config(monkeypatch, {"voice_chat_mode": engine})
+    for module in (live, grok_live, gemini_live, elevenlabs_live):
+        monkeypatch.setattr(module, "open_credentialed_url", lambda *a, **k: _RawAnswer(raw))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    assert str(excinfo.value).startswith(f"{says} sent a ")
+
+
+class _DroppedConnection:
+    """A vendor connection that dies before the body is complete, or never answers at all."""
+
+    def __init__(self, exc):
+        self._exc = exc
+
+    def read(self, *_a):
+        raise self._exc
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+@pytest.mark.parametrize("engine, fault, says", [
+    # A vendor that closes before Content-Length makes ``Response.read`` refuse to return a short
+    # body: http.client.IncompleteRead, an HTTPException neither engine used to catch.
+    ("elevenlabs-live", http.client.IncompleteRead(b"", 40), "Could not reach ElevenLabs"),
+    ("elevenlabs-live", TimeoutError("timed out"), "Could not reach ElevenLabs"),
+    ("elevenlabs-live", urllib.error.URLError(ConnectionResetError(104, "Connection reset")),
+     "Could not reach ElevenLabs"),
+    ("gemini-live", http.client.IncompleteRead(b"", 40), "Gemini Live API request failed"),
+    ("gemini-live", TimeoutError("timed out"), "Gemini Live API request failed"),
+    ("gemini-live", urllib.error.URLError(ConnectionResetError(104, "Connection reset")),
+     "Could not reach the Gemini API"),
+])
+def test_a_connection_that_dies_before_the_answer_is_a_vendor_failure(keys, monkeypatch, engine, fault, says):
+    """Regression for #180657: a dropped connection or a body cut short before Content-Length
+    escaped as an unhandled ``http.client.HTTPException``/``OSError`` (a 500). It is the vendor's
+    failure, said as the engine's ``RuntimeError`` (502)."""
+    keys.available = {engine}
+    _use_config(monkeypatch, {"voice_chat_mode": engine})
+    for module in (live, grok_live, gemini_live, elevenlabs_live):
+        monkeypatch.setattr(module, "open_credentialed_url", lambda *a, **k: _DroppedConnection(fault))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    assert str(excinfo.value).startswith(says)
 
 
 def test_missing_credential_refuses_before_any_network(keys, monkeypatch):

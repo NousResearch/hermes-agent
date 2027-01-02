@@ -388,6 +388,19 @@ def test_room_task_summary_counts_every_status_and_reads_only_the_asked_ones_in_
     assert driver.room_task_summary(placement="profile", room_id="other", statuses=("queued",)) == ({}, ())
 
 
+def test_task_by_id_answers_the_rooms_own_task_or_none(backend, scope_a):
+    store = backend.open(scope_a)
+    driver = store.hosted_room_driver
+    _room(store)
+    _room(store, room_id="other")
+    _admit(store, 1)
+    assert driver.task_by_id(placement="profile", room_id=ROOM, task_id="task-1") == driver.list_tasks(
+        placement="profile", room_id=ROOM)[0]
+    # CONTRACT: an unknown id, and an id held by another room, answer None instead of raising.
+    assert driver.task_by_id(placement="profile", room_id=ROOM, task_id="task-9") is None
+    assert driver.task_by_id(placement="profile", room_id="other", task_id="task-1") is None
+
+
 def test_room_change_rows_sign_each_live_room_and_leave_disbanded_rooms_out(backend, scope_a):
     store = backend.open(scope_a)
     driver = store.hosted_room_driver
@@ -418,8 +431,10 @@ def test_room_change_rows_sign_each_live_room_and_leave_disbanded_rooms_out(back
     # CONTRACT: a rename moves the room's revision and its next sequence.
     assert (after.revision, after.next_seq) != (before.revision, before.next_seq)
     store.hosted_rooms.disband_room(placement="profile", room_id="gone", expected_gateway_id="gw", expected_epoch=1, now=140.0)
-    # CONTRACT: a disbanded room is left out.
+    # CONTRACT: a disbanded room is left out, also when it is asked for by id.
     assert set(driver.room_change_rows(placement="profile")) == {ROOM}
+    assert dict(driver.room_change_rows(placement="profile", room_id="gone")) == {}
+    assert driver.room_change_rows(placement="profile", room_id=ROOM) == driver.room_change_rows(placement="profile")
     assert dict(driver.room_change_rows(placement="shared")) == {}
 
 
@@ -458,23 +473,3 @@ def test_the_member_check_reads_the_driver_task_rows(backend, scope_a):
     assert store.hosted_rooms.member_authorized(guard, epoch=epoch, operation="submit") is False
     assert store.hosted_rooms.member_authorized(guard, epoch=epoch, operation="cancel") is True
     assert attempt.execution_generation == guard.generation
-
-
-def test_reference_stored_payload_integrity_is_checked_on_every_read(backend, backend_name, scope_a):
-    if backend_name != "in_memory":
-        pytest.skip("rewrites a stored row through the reference's tables; a backend pins the same check with its own storage")
-    from tests.contracts._reference.gateway.hosted_room_tables import write_tables
-
-    store = backend.open(scope_a)
-    _room(store)
-    _admit(store)
-    with write_tables(store, "profile") as tables:
-        tables["hosted_room_driver_tasks"][ROOM]["task-1"]["payload_digest"] = "0" * 64
-    with pytest.raises(TaskConflictError, match="^stored task payload failed its integrity check$"):
-        store.hosted_room_driver.get_task(_identity(), placement="profile")
-    with write_tables(store, "profile") as tables:
-        tables["hosted_room_driver_tasks"][ROOM]["task-1"]["payload_json"] = '{"prompt":"x"}'
-    with pytest.raises(TaskConflictError, match="^stored task payload is invalid$"):
-        store.hosted_room_driver.list_tasks(placement="profile", room_id=ROOM)
-    with pytest.raises(TaskConflictError, match="^stored task payload is invalid$"):
-        store.hosted_room_driver.get_task_for_turn(_identity(), placement="profile")

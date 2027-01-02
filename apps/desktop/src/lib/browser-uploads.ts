@@ -258,6 +258,7 @@ function selectBrowserFiles(
 
           notify({
             kind: 'error',
+            durationMs: 0,
             title: translateNow('desktop.attachFailed'),
             message: `Could not attach ${failure.name}: ${reason}`
           })

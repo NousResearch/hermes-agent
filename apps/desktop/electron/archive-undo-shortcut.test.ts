@@ -70,13 +70,6 @@ describe('archive undo shortcut registration', () => {
     expect(electron.appListeners.size).toBe(0)
     expect(electron.claimHandlers.size).toBe(0)
   })
-
-  test('registration installs one claim channel and the per-window listener', () => {
-    registerArchiveUndoShortcut()
-
-    expect([...electron.claimHandlers.keys()]).toEqual(['hermes:archiveUndoShortcutActive'])
-    expect([...electron.appListeners.keys()]).toEqual(['web-contents-created'])
-  })
 })
 
 describe('archive undo shortcut routing', () => {

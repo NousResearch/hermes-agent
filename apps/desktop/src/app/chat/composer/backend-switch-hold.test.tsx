@@ -23,6 +23,7 @@ import {
   endBackendTransition,
   resetBackendTransitionsForTests
 } from '@/store/backend-transition'
+import { completeDesktopBoot } from '@/store/boot'
 import { announceNewSessionDraftKey, mainComposerScope } from '@/store/composer'
 import {
   $queuedPromptsBySession,
@@ -170,6 +171,7 @@ beforeEach(() => {
   window.localStorage.removeItem('hermes.desktop.composerQueue.v1')
   resetFrozenQueuedTransportsForTests()
   setSessionsLoading(false)
+  completeDesktopBoot()
   setGatewayState('open')
   // This computer's backend owns its chats' queues (the gateway FIFO): nothing may be put there
   // while the profile leaves that backend.

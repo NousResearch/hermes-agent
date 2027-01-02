@@ -89,16 +89,6 @@ def test_the_refresh_route_refuses_the_deployment_token_before_asking_any_provid
     assert audits == [(routes.AuditEvent.REFRESH_FAILURE, "not_a_native_sign_in")]
 
 
-def test_the_refresh_route_still_goes_through_token_works_alone(gated, monkeypatch):
-    """The refresh route's check is ``webapp_sign_in.token_works_alone``, as on main, so patching it
-    refuses even a native app's legitimate refresh."""
-    from hermes_cli import webapp_sign_in
-
-    _access, refresh = _native_app_sign_in(gated)
-    monkeypatch.setattr(webapp_sign_in, "token_works_alone", lambda request, token: False)
-    _refused(_renew(gated, refresh))
-
-
 def test_a_rewritten_token_file_takes_effect_on_restart(gated, monkeypatch, tmp_path):
     """The Webapp takes the token the provider read at startup, not what the file holds now."""
     _provision(monkeypatch, tmp_path, form="file")

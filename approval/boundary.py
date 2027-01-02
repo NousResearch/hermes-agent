@@ -22,9 +22,12 @@ user's computer is not connected). The card then says so; nothing falls back to 
 from __future__ import annotations
 
 import contextvars
+import logging
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _REMOTE_SANDBOX = frozenset({"modal", "managed_modal", "daytona", "vercel_sandbox"})
 
@@ -198,3 +201,32 @@ def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access
         facts.update(availability=pinned or ("configured" if env_type in _REMOTE_SANDBOX else "unknown"),
                      mounts=dict(_UNKNOWN_MOUNTS), network=dict(_UNKNOWN_NETWORK))
     return facts
+
+
+def card_boundary(env_type: str, has_host_access: bool) -> dict:
+    """An approval card's boundary facts (``approval/gate.py``); the terminal config is read only where it
+    holds them (containers), and a user-device route is checked live (the dispatch's own check can be
+    minutes old by now)."""
+    if env_type == "device":
+        return boundary_facts(env_type, live=_device_availability())
+    config = None
+    if env_type == "docker":
+        # health: allow PLC0415 -- tools.terminal_tool imports approval.gate at module scope
+        from tools.terminal_tool import _get_env_config
+        try:
+            config = _get_env_config()
+        except (ValueError, OSError):  # a bad config makes the listed facts unknown, never blocks the card
+            logger.debug("approval: terminal config unreadable for boundary facts", exc_info=True)
+    return boundary_facts(env_type, config, has_host_access=has_host_access)
+
+
+def _device_availability() -> str:
+    """``verified`` while the route of the ``device="user"`` call being guarded is connected and on,
+    ``unavailable`` once it dropped or was withdrawn, ``unknown`` outside such a call."""
+    # health: allow PLC0415 -- tools.user_device pulls in the tool registry; read only for a device card
+    from tools.user_device.routes import current_call
+    held = current_call.get()
+    route = held.route if held is not None else None
+    if route is None:
+        return "unknown"
+    return "verified" if not route.withdrawn and route.connected() else "unavailable"

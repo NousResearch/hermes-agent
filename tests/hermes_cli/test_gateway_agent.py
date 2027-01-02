@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from agent.compaction.ui.display import context_snapshot
 from hermes_cli.gateway_agent import GatewayAgent
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, GatewayConnection
@@ -156,6 +157,74 @@ def test_approval_request_calls_cli_approval_callback_then_responds(make_agent):
     assert respond == {"session_id": SID, "execution_generation": 7, "prompt_id": "p1", "choice": "once"}
 
 
+def test_a_card_closed_without_this_terminal_leaves_the_screen_and_the_turn_goes_on(make_agent, monkeypatch):
+    """The gateway withdrew the card for a message already queued, or another window answered it: the real
+    panel closes by itself and nothing is sent back, so what runs next is not hidden behind a dead card."""
+    from tests.hermes_cli.test_cli_approval_ui import _make_cli_stub
+    from tools.terminal_tool import set_approval_callback
+    cli = _make_cli_stub()
+    monkeypatch.setattr(cli, "_persist_prompt_summary", lambda *_: None, raising=False)
+    agent, client = make_agent(
+        [frame("approval.request", {"kind": "approval", "prompt_id": "p1", "execution_generation": 7,
+                                    "approval_kind": "schedule", "command": "<cronjob_manage>",
+                                    "description": 'Schedule "Pack"', "choices": ["once", "deny"]}),
+         "wait",
+         frame("approval.settled", {"prompt_id": "p1", "execution_generation": 7}),
+         frame("message.complete", {"text": "ok", "outcome": "completed"})])
+
+    def turn():
+        set_approval_callback(cli._approval_callback)  # per thread, as the CLI's agent thread sets it
+        agent.run_conversation("do it")
+    worker = threading.Thread(target=turn, daemon=True)
+    worker.start()
+    worker.join(20)
+    closed = not worker.is_alive()
+    if not closed:
+        cli._approval_state["response_queue"].put("deny")  # let the thread go
+    assert closed, "the turn still waits on a card the gateway closed"
+    assert cli._approval_state is None and "approval.respond" not in dict(client.calls)
+
+
+@pytest.mark.parametrize("order", ["open", "queued", "answered late"])
+def test_a_card_the_gateway_timed_out_closes_as_timed_out(make_agent, monkeypatch, order):
+    """The panel's own countdown starts when the panel opens, so a card opened late in its request's life outlived
+    the request by a full window and held back the finished turn. The gateway's time-out ends the panel, with the
+    panel's own wording, and an answer given after it is neither sent nor reported as given."""
+    from agent.i18n import t
+    from tests.hermes_cli.test_cli_approval_ui import _make_cli_stub
+    from tests.waiting import wait_until
+    from tools.terminal_tool import set_approval_callback
+    cli, summaries = _make_cli_stub(), []
+    monkeypatch.setattr(cli, "_persist_prompt_summary", lambda *a: summaries.append(a[-1]), raising=False)
+
+    def request(prompt_id):
+        return frame("approval.request", {"kind": "approval", "prompt_id": prompt_id, "execution_generation": 7,
+                                          "command": prompt_id, "description": "d", "choices": ["once", "deny"]})
+
+    def expired(prompt_id):
+        return frame("approval.settled", {"prompt_id": prompt_id, "execution_generation": 7, "reason": "timeout"})
+    if order == "answered late":
+        poll = cli._poll_modal_queue
+        monkeypatch.setattr(cli, "_poll_modal_queue",
+                            lambda q, *a, **kw: (wait_until(kw["settled"], what="the time-out"), q.put("once"), poll(q, *a, **kw))[-1])
+    script = [request("p1"), "wait", expired("p1")] if order != "queued" else [
+        request("p1"), request("p2"), "wait", expired("p1"), expired("p2")]
+    agent, client = make_agent([*script, frame("message.complete", {"text": "ok", "outcome": "completed"})])
+
+    def turn():
+        set_approval_callback(cli._approval_callback)  # per thread, as the CLI's agent thread sets it
+        agent.run_conversation("do it")
+    worker = threading.Thread(target=turn, daemon=True)
+    worker.start()
+    worker.join(20)
+    closed = not worker.is_alive()
+    if not closed:
+        cli._approval_state["response_queue"].put("deny")  # let the thread go
+    assert closed, "the finished turn waits behind a panel whose request is over"
+    assert "approval.respond" not in dict(client.calls)
+    assert summaries == [t("cli.approval.timed_out_no_response")] * (2 if order == "queued" else 1)
+
+
 def test_connection_card_events_reach_the_cli_card(make_agent):
     """The gateway runs manage_connections; its card events must reach the CLI's card callbacks."""
     opened, updates = [], []
@@ -188,6 +257,16 @@ def test_interrupt_sends_session_interrupt_and_settles_interrupted(make_agent):
     assert out["interrupted"] is True and out["completed"] is False
 
 
+def test_gateway_stop_reason_is_not_cli_followup_input(make_agent):
+    agent, _ = make_agent(
+        [frame("message.complete", {"outcome": "interrupted"})],
+        result={"interrupted": True, "interrupt_message": "Turn made no progress; aborting.",
+                "final_response": "Check what changed."})
+    result = agent.run_conversation("q")
+    assert result["interrupted"] and result["final_response"] == "Check what changed."
+    assert result["interrupt_message"] is None
+
+
 def test_result_dict_has_every_key_hermes_cli_reads(make_agent):
     agent, _ = make_agent([frame("message.complete", {"text": "x", "outcome": "completed"})],
                           result={"final_response": "x", "api_calls": 2, "input_tokens": 10, "output_tokens": 3},
@@ -198,8 +277,8 @@ def test_result_dict_has_every_key_hermes_cli_reads(make_agent):
                 "response_previewed", "response_transformed", "pre_transform_response", "billing_block",
                 "session_id", "auxiliary_usage"):
         assert key in result, key
-    assert agent.context_compressor.last_prompt_tokens == 42
-    assert agent.context_compressor.context_length == 1000
+    meter = _meter(agent)
+    assert (meter.prompt_tokens, meter.context_window) == (42, 1000)
     assert agent.session_api_calls == 2
 
 
@@ -230,9 +309,11 @@ def test_agent_print_routes_to_print_fn(make_agent):
     assert printed == ["⚡ Interrupted during API call."]
 
 
-def test_hard_interrupt_is_a_real_method():
-    import inspect
-    assert inspect.getattr_static(GatewayAgent, "hard_interrupt")
+def _meter(agent):
+    """The remote viewer's meter as every CLI surface reads it (``context_snapshot``)."""
+    meter = context_snapshot(agent)
+    assert meter is not None
+    return meter
 
 
 SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 0, "cache_write_tokens": 0,
@@ -243,22 +324,38 @@ SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 
                  "active_subagents": 0, "model": "fake-model", "provider": "custom", "fallback_model": None}
 
 
+def test_viewer_meter_normalizes_sources_and_drops_a_compacted_reading(make_agent):
+    """The stand-in engine keeps the frame's own context_source (unknown ones read as an estimate), and
+    the -1 sentinel after a gateway compaction is "no reading yet", never a stale or negative figure."""
+    agent, _ = make_agent([])
+    agent.apply_session_usage(dict(SESSION_USAGE, context_source="mystery"))
+    meter = _meter(agent)
+    assert (meter.prompt_tokens, meter.source, meter.estimated) == (229, "local_estimate", True)
+    agent.apply_session_usage({"last_prompt_tokens": -1, "compression_count": 1})
+    meter = _meter(agent)
+    assert meter.awaiting_real_usage and not meter.has_reading and meter.prompt_tokens == 0
+    assert (meter.compression_count, meter.context_window, meter.percent) == (1, 128000, 0)
+    agent.apply_session_usage(dict(SESSION_USAGE, last_prompt_tokens=300, context_source="provider_usage",
+                                   compression_count=1))
+    meter = _meter(agent)
+    assert (meter.prompt_tokens, meter.source, meter.awaiting_real_usage) == (300, "provider_usage", False)
+
+
 def test_session_usage_event_feeds_mains_status_bar_attributes(make_agent):
     """The wave_a2 `session.usage` frame (session-cumulative) lands on the attributes main's status
     bar, spinner and /usage read: counters, pin, estimate marker, latency/velocity, rate limits."""
-    from agent.context_breakdown import context_display_source
-    from agent.context_pin import is_context_pinned
+    from agent.compaction.context_accounting import is_context_pinned
     agent, _ = make_agent([frame("session.usage", {"usage": SESSION_USAGE}, admission=None),
                            frame("message.complete", {"text": "x", "outcome": "completed"})])
     agent.run_conversation("q")
     assert (agent.session_input_tokens, agent.session_output_tokens, agent.session_total_tokens) == (500, 80, 580)
     assert agent.session_prompt_tokens == 500 and agent.session_completion_tokens == 80
     assert agent.session_api_calls == 5
-    comp = agent.context_compressor
-    assert comp.last_prompt_tokens == 229 and comp.context_length == 128000
-    assert is_context_pinned(comp.context_length, comp._config_context_length)
-    assert is_context_pinned(comp.context_length, agent._config_context_length)
-    assert context_display_source(comp) == "local_estimate"
+    meter = _meter(agent)
+    assert meter.prompt_tokens == 229 and meter.context_window == 128000
+    assert is_context_pinned(meter.context_window, agent.context_compressor._config_context_length)
+    assert is_context_pinned(meter.context_window, agent._config_context_length)
+    assert meter.source == "local_estimate" and meter.estimated
     n = len(agent._api_latency_history)
     assert n == 1 and round(sum(agent._api_output_history) / sum(agent._api_latency_history)) == 116
     assert agent.get_rate_limit_state() is None
@@ -272,11 +369,11 @@ def test_gateway_session_usage_frame_feeds_the_status_bar_mid_turn(make_agent):
     seen = []
     agent, _ = make_agent([frame("session.usage", usage_frame(usage), admission=None),
                            frame("message.complete", {"text": "x", "outcome": "completed"})])
-    agent.context_compressor.context_length = 0
+    assert _meter(agent).context_window == 0
     # Runs after the agent's own listener: what the status bar shows right after the mid-turn frame.
     agent._state().usage_listeners.append(lambda cached: seen.append((
-        dict(cached), agent.session_api_calls, agent.context_compressor.context_length,
-        agent.context_compressor.compression_count, list(agent._api_latency_history))))
+        dict(cached), agent.session_api_calls, _meter(agent).context_window,
+        _meter(agent).compression_count, list(agent._api_latency_history))))
     agent.run_conversation("q")
     cached, *bar = seen[0]
     assert bar == [5, 128000, 2, [0.2]]
@@ -303,7 +400,7 @@ def test_turn_end_reads_session_stats_cumulative(make_agent):
 def test_status_bar_context_is_the_gateways_anchored_figure_with_mains_estimate_marker(make_agent):
     """Main's bar re-derives context_tokens from _turn_base_usage_anchor over _session_messages and
     shows `~` when rows follow the turn's first response; an interrupted turn (no response) is `~`."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.context_accounting import anchored_context_tokens
     usage = dict(SESSION_USAGE, context_tokens=700, api_calls=2)
     suffix = [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
                "function": {"name": "read_file", "arguments": "{}"}}]},
@@ -380,27 +477,6 @@ def test_agent_follows_mains_session_id_switch(make_agent):
     assert ("session.resume", {"session_id": "local-other"}) in client.calls
     agent.connection.state("local-other").apply_usage({"api_calls": 3, "input_tokens": 9})
     assert agent.session_api_calls == 3
-
-
-def test_turn_after_a_rewind_anchors_on_its_first_response(make_agent):
-    """/undo and /retry bump the session's runtime generation, so the gateway rebuilds its agent and the
-    cumulative counters restart below this viewer's turn base. The turn still completed an API call:
-    the bar anchors on its reply (no `~`), as main's does after /retry."""
-    usage = dict(SESSION_USAGE, context_tokens=120, api_calls=1)
-    agent, client = make_agent([frame("message.complete", {"text": "done", "outcome": "completed"})],
-                               result={"final_response": "done", "api_calls": 1})
-    original = client.rpc
-
-    async def rpc(method, *, _timeout=None, **params):
-        if method == "session.stats":
-            return usage
-        return await original(method, _timeout=_timeout, **params)
-    client.rpc = rpc
-    agent.session_api_calls = 4  # the previous agent's cumulative count
-    agent.run_conversation("again", conversation_history=[{"role": "user", "content": "a"},
-                                                          {"role": "assistant", "content": "b"}])
-    msgs = agent._session_messages
-    assert agent._turn_base_usage_anchor["base_count"] == len(msgs) - 1  # through the ask; reply follows
 
 
 def test_verbose_mode_reaches_the_gateway_session(make_agent):
@@ -683,6 +759,105 @@ def test_native_image_parts_are_staged_and_submitted_as_attachments(make_agent):
     assert submit["attachments"] == [{"path": "/owner/cache/images/upload_1.png", "mime": "image/png"}]
 
 
+def _upload_turn_agent(make_agent, tmp_path, describe_errors=()):
+    """An agent whose owner stages images and clips and answers ``runtime.describe`` (raising
+    ``describe_errors`` first). An upload on a socket that already dropped is refused like a closed one."""
+    import base64
+    from agent.image_routing import build_native_content_parts
+    png = tmp_path / "pixel.png"
+    png.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC"))
+    clip = tmp_path / "beep.wav"
+    clip.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+    image_parts, skipped = build_native_content_parts("what is this?", [str(png)])
+    assert not skipped
+    turns = {"image": ((str(png),), image_parts),
+             "clip": ((str(clip),), [{"type": "text", "text": f"listen\n[Audio attached at: {clip} | 1s]"}]),
+             "text": ((), "follow up")}
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    original, errors = client.rpc, list(describe_errors)
+
+    async def rpc(method, *, _timeout=None, **params):
+        if method == "runtime.describe" and errors:
+            client.calls.append((method, params))
+            raise errors.pop(0)
+        if method in ("image.attach_bytes", "media.attach_bytes"):
+            if agent.connection.client is None:
+                raise GatewayClientError(NOT_SENT)
+            client.calls.append((method, params))
+            return {"path": f"/owner/cache/{method}", "mime": "image/png" if method[0] == "i" else "audio/wav"}
+        return await original(method, _timeout=_timeout, **params)
+    client.rpc = rpc
+    return agent, client, turns
+
+
+def _hang_up(agent, client):
+    """The socket drops; the next call redials (a new epoch on the owner)."""
+    from tests.waiting import wait_until
+    conn = agent.connection
+    conn.loop.call_soon_threadsafe(client.events.put_nowait, GatewayClientError("Gateway disconnected"))
+    wait_until(lambda: conn.client is None, timeout=5, what="old gateway disconnected")
+    client.events = asyncio.Queue()  # the redial runs a new loop: a fresh queue for its socket
+
+
+def _upload_turns(agent, client, turns, script):
+    """Run ``script`` (turn names or ``"hangup"``); per turn, its describe/upload calls and its result."""
+    seen = []
+    for name in script:
+        if name == "hangup":
+            _hang_up(agent, client)
+            continue
+        paths, message = turns[name]
+        agent.set_turn_attachments(paths)
+        start = len(client.calls)
+        result = agent.run_conversation(message, persist_user_message=None)
+        seen.append(([m for m, _ in client.calls[start:] if m in (
+            "runtime.describe", "image.attach_bytes", "media.attach_bytes")], result))
+    return seen
+
+
+def test_uploads_declare_explicit_attachments_once_per_socket_so_an_abandoned_upload_never_rides_a_later_turn(
+        make_agent, tmp_path):
+    """A legacy-queue owner hands an upload whose turn was abandoned (Ctrl-C, a refused file) to the next
+    plain submit. Before the first image or clip upload on a socket the CLI calls ``runtime.describe`` on
+    that socket so the owner keeps no such queue: once per socket (again after a redial, also for a
+    clip-only turn), never on a text-only turn; a drop right after the describe sends no upload at all."""
+    agent, client, turns = _upload_turn_agent(make_agent, tmp_path)
+    seen = _upload_turns(agent, client, turns, ["image", "clip", "text", "hangup", "clip", "image"])
+    assert [calls for calls, _ in seen] == [["runtime.describe", "image.attach_bytes"], ["media.attach_bytes"], [],
+                                            ["runtime.describe", "media.attach_bytes"], ["image.attach_bytes"]]
+    conn, declare = agent.connection, agent.connection._declare_explicit_attachments
+
+    def declare_then_drop(*args):  # the owner answered, then the socket died before the upload
+        declare(*args)
+        _hang_up(agent, client)
+    conn._declare_explicit_attachments = declare_then_drop
+    (calls, refused), = _upload_turns(agent, client, turns, ["hangup", "image"])
+    conn._declare_explicit_attachments = declare
+    assert calls == ["runtime.describe"] and refused["admitted"] is False and "again" in refused["error"]
+    (calls, ok), = _upload_turns(agent, client, turns, ["image"])
+    assert calls == ["runtime.describe", "image.attach_bytes"] and not ok["failed"]
+    assert sum(m == "prompt.submit" for m, _ in client.calls) == 6  # the refused turn submitted nothing
+
+
+def test_a_refused_describe_stops_the_upload_and_only_an_owner_without_the_verb_keeps_legacy_uploads(
+        make_agent, tmp_path):
+    """Any describe failure but an unknown method (a transient refusal, a lost socket) sends no upload
+    and no prompt: the turn says to send again, and the next image turn declares and uploads once. An
+    owner without the verb (``-32601``) is asked once per socket and still takes uploads."""
+    agent, client, turns = _upload_turn_agent(make_agent, tmp_path, [
+        GatewayRPCError("runtime_draining", 4001), GatewayClientError(DISCONNECTED),
+        GatewayRPCError("unknown_method", -32601)])
+    seen = _upload_turns(agent, client, turns, ["image", "clip", "image", "image"])
+    assert [calls for calls, _ in seen] == [["runtime.describe"], ["runtime.describe"],
+                                            ["runtime.describe", "image.attach_bytes"], ["image.attach_bytes"]]
+    for _, refused in seen[:2]:
+        assert refused["failed"] and refused["admitted"] is False and "Send the message" in refused["error"]
+    submits = [p for m, p in client.calls if m == "prompt.submit"]
+    assert [s["attachments"] for s in submits] == [[{"path": "/owner/cache/image.attach_bytes",
+                                                     "mime": "image/png"}]] * 2
+
+
 def test_after_a_redirect_the_redirect_row_is_the_turns_ask_like_main(make_agent):
     """busy_input_mode=interrupt redirects the streaming call: main's first completed response answers
     the redirect row, so the reply is anchored (no `~`), unlike a /steer row."""
@@ -870,6 +1045,16 @@ def test_model_switch_is_the_session_model_mutation_and_a_rebuilt_agent_shows_it
     assert (rebuilt.model, rebuilt.provider) == ("new-model", "anthropic")
 
 
+def test_a_switch_on_the_users_own_address_never_names_the_custom_entry(make_agent):
+    """An address no entry names is ``custom`` here, but ``custom`` is the ``providers.custom`` entry to the
+    owner: a second model on the same address goes without a provider, another address still names its own."""
+    agent, client = make_agent([], model="m1", provider="custom", base_url="http://127.0.0.1:5001/v1")
+    for model, url in (("m2", "http://127.0.0.1:5001/v1/"), ("m3", "http://127.0.0.1:5002/v1")):
+        agent.switch_model(new_model=model, new_provider="custom", base_url=url)
+    assert [p["payload"] for m, p in client.calls if m == "session.mutate"] == [
+        {"model": "m2"}, {"model": "m3", "provider": "custom"}]
+
+
 def test_a_guarded_model_target_commits_only_on_the_users_yes_to_the_owners_warning(make_agent):
     """The owner's guard refusal (cost, data policy, large context) is the user's to answer: its
     warning goes to the CLI's prompt and only a yes re-sends with its token. A no commits nothing;
@@ -1054,7 +1239,7 @@ def test_ctrl_c_during_the_first_api_call_keeps_mains_estimate_marker(make_agent
     """T4: Ctrl+C while the turn's first request is in flight. The gateway agent counted the attempt
     (``api_calls: 1`` in the turn result) but no response priced the ask, so main's in-process bar kept
     the previous turn's anchor and estimated the ask (``~``). The stand-in must not anchor after the ask."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.context_accounting import anchored_context_tokens
     usage = dict(SESSION_USAGE, context_tokens=700, api_calls=2)  # no response: cumulative calls unchanged
     agent, client = make_agent([frame("message.complete", {"text": "", "outcome": "cancelled", "status": "interrupted"})],
                                result={"final_response": "", "api_calls": 1, "interrupted": True, "messages": []})
@@ -1252,6 +1437,16 @@ def test_slash_steer_unconfirmed_prints_only_unconfirmed_notice(make_agent, caps
     assert "Steer queued" not in out
 
 
+def test_slash_steer_the_turn_can_no_longer_take_runs_as_the_next_message(make_agent, capsys):
+    """After a reply Hermes may still ask itself whether to offer a routine: a steer is refused there."""
+    shell, _, _, _ = _busy_correction_shell(
+        make_agent, "queue", {"status": "rejected", "delivered": False, "execution_generation": 7})
+    shell._agent_running = True
+    shell._cmd_steer("/steer also check the calendar")
+    assert shell._pending_input.get_nowait() == "also check the calendar" and shell._pending_input.empty()
+    assert "also check the calendar" in capsys.readouterr().out
+
+
 def test_a_session_switch_drops_the_previous_sessions_figures(make_agent):
     """/new, /resume and /branch repoint ``session_id`` then call ``reset_session_state``: the bar and
     /usage show the target's gateway figures (``session.stats``), never the session left behind, and
@@ -1270,7 +1465,7 @@ def test_a_session_switch_drops_the_previous_sessions_figures(make_agent):
     agent.session_id = "local-other"
     agent.reset_session_state()
     assert (agent.session_api_calls, agent.session_input_tokens, agent.session_output_tokens) == (3, 9, 0)
-    assert agent.context_compressor.last_prompt_tokens == 0 and agent._api_latency_history == []
+    assert _meter(agent).prompt_tokens == 0 and agent._api_latency_history == []
     agent.connection.state(SID).apply_usage(dict(SESSION_USAGE, api_calls=6))
     assert agent.session_api_calls == 3
     assert agent._on_request_withdrawn not in agent.connection.state(SID).request_listeners

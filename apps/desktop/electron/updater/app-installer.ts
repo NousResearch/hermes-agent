@@ -3,12 +3,12 @@
 // The OS App Installer owns the apply. The package was installed from an
 // .appinstaller, which registered the feed URI as the package's update source;
 // the OS checks it and swaps the package wholesale. The app's only jobs:
-//   check()  ask the OS whether an update is available (via the bundled
-//            payload python's winrt), surfacing UNKNOWN honestly;
+//   check()  ask the OS whether an update is available, surfacing UNKNOWN
+//            honestly;
 //   apply()  stage the descriptor, tear down, open it, and quit with
 //            a pending-relaunch marker so Hermes comes back by itself.
 //
-// Pure-injectable: the impure pieces (python runner, shell, quit, relaunch
+// Pure-injectable: the impure pieces (package check, shell, quit, relaunch
 // marker) are injected, so vitest covers the arm without a payload.
 
 import {
@@ -23,8 +23,9 @@ import { channelPublicBase } from './channel-protocol'
 import type { StagedMsixResult, StageMsixProgress } from './msix-stage'
 import { applyPackagedHandoff } from './packaged-handoff'
 import type { RelaunchRegistration } from './relaunch'
+import { runningWorkRefusal } from './running-work'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire } from './index'
 
 export interface StagedMsixHandoff {
   stagedPackageFullName?: string
@@ -32,11 +33,8 @@ export interface StagedMsixHandoff {
 }
 
 export interface AppInstallerStrategyDeps {
-  /** Absolute path to the bundled payload python (tools/<entry>/python.exe). */
-  python: string
-  /** The checker's module name, run with the payload python. */
-  module: string
-  run: PayloadPythonRunner['run']
+  /** Whether the installed package has an update, and the feed Windows registered for it. */
+  checkPackage: () => Promise<AppInstallerCheck>
   /** Channel + variant from the baked install stamp. */
   channel: string
   /** Verification must bind descriptor, artifact digest, native identity and signer. */
@@ -47,6 +45,8 @@ export interface AppInstallerStrategyDeps {
   installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> }
   /** Optional descriptor reader that extracts MainBundle/MainPackage Version so pre-staged MSIX invalidates on newer releases. */
   readDescriptorVersion?: (descriptorFile: string) => Promise<string | null>
+  /** Optional best-effort resolver mapping the 4-part Windows quad to a release tag for display/notes. */
+  resolveReleaseTag?: (windowsVersion: string) => Promise<string | null>
   /**
    * Optional pre-stop MSIX stager (`StagePackageByUriAsync`; the relaunch waiter registers the expected full name).
    * Runs while Hermes and its bundled backend stay live; returning `null` falls back to App Installer UI.
@@ -56,6 +56,8 @@ export interface AppInstallerStrategyDeps {
     descriptorUrl: string,
     onProgress: (progress: StageMsixProgress) => void
   ) => Promise<StagedMsixResult | null>
+  /** What the gateways running from this package are doing; Windows waits for them to exit. */
+  activeWork?: () => Promise<readonly unknown[]>
   /** Graceful backend teardown before the package swap. */
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
@@ -117,6 +119,9 @@ interface PreparedMsix {
   descriptorFile: string
 }
 
+/** apply() is called right after asking what is running. After longer than this, ask again even without a download. */
+const WORK_ANSWER_HOLDS_MS = 2_000
+
 export class AppInstallerStrategy {
   readonly mechanism = 'app-installer' as const
   readonly canPrestage: boolean
@@ -130,6 +135,10 @@ export class AppInstallerStrategy {
 
   preparedVersion(): string | undefined {
     return this.prepared?.version
+  }
+
+  async activeWork(): Promise<readonly unknown[]> {
+    return (await this.deps.activeWork?.()) ?? []
   }
 
   private async resolveAppInstallerUrl(): Promise<string | null> {
@@ -147,8 +156,7 @@ export class AppInstallerStrategy {
     }
 
     if (!feedBaseUrl && !sourceUri) {
-      const { code, stdout } = await this.deps.run(this.deps.python, this.deps.module)
-      sourceUri = parseCheckOutput(code, stdout).sourceUri
+      sourceUri = (await this.deps.checkPackage()).sourceUri
 
       if (sourceUri) {
         channelPublicBase(sourceUri)
@@ -192,6 +200,7 @@ export class AppInstallerStrategy {
       return {
         supported: true,
         mechanism: this.mechanism,
+        channel: this.deps.channel,
         prestageSupported: false,
         currentVersion: this.deps.appVersion,
         updateAvailable: newerWindowsVersion(this.deps.feed.version, this.deps.appVersion),
@@ -199,8 +208,7 @@ export class AppInstallerStrategy {
       }
     }
 
-    const { code, stdout } = await this.deps.run(this.deps.python, this.deps.module)
-    const check = parseCheckOutput(code, stdout)
+    const check = await this.deps.checkPackage()
 
     if (check.available === false) {
       this.prepared = null
@@ -224,6 +232,9 @@ export class AppInstallerStrategy {
       }
     }
 
+    const releaseTag =
+      check.available && liveVersion ? await this.deps.resolveReleaseTag?.(liveVersion).catch((): null => null) : null
+
     const status = appInstallerCheckToStatus(check, this.deps.appVersion)
 
     const preparedVersion =
@@ -233,7 +244,9 @@ export class AppInstallerStrategy {
 
     return {
       ...status,
+      channel: this.deps.channel,
       latestTag: liveVersion ?? status.latestTag,
+      ...(releaseTag ? { releaseTag } : {}),
       prestageSupported: this.canPrestage,
       preparedVersion,
       prestageStatus: preparedVersion ? 'ready' : undefined
@@ -298,8 +311,24 @@ export class AppInstallerStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  /** Work can start during a download, which can take minutes. The backend still runs, and nothing has changed yet. */
+  private async askAgain(due: boolean, opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire | null> {
+    const refusal = due ? await runningWorkRefusal(this, opts?.confirmActiveWork === true) : null
+
+    if (refusal) {
+      this.deps.emitUpdateProgress({ stage: 'activeWork', message: '', percent: null })
+    }
+
+    return refusal
+  }
+
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
+    const asked = performance.now()
+    let downloading = this.preparing !== null
     const feed = this.deps.feed
+
+    // Reading the feed downloads its descriptor, so this is the download step until the installer's turn.
+    opts?.onStep?.('fetch')
 
     if (this.preparing) {
       await this.preparing.catch(() => null)
@@ -328,10 +357,19 @@ export class AppInstallerStrategy {
       {
         teardown: this.deps.teardownBundledBackend,
         restore: this.deps.restoreBundledBackend,
+        onStep: opts?.onStep,
         emitProgress: this.deps.emitUpdateProgress,
         relaunch: {
-          register: (): Promise<RelaunchRegistration> =>
-            this.deps.registerPendingRelaunch(this.deps.appVersion, stagedHandoff),
+          register: async (): Promise<RelaunchRegistration> => {
+            const registration = await this.deps.registerPendingRelaunch(this.deps.appVersion, stagedHandoff)
+
+            // From here the waiter installs a staged package whenever Hermes exits, even during teardown.
+            if (stagedHandoff && registration.automatic) {
+              opts?.onStep?.('install')
+            }
+
+            return registration
+          },
           onManual: (): void => {
             automaticRelaunch = false
             this.deps.emitUpdateProgress({
@@ -345,6 +383,7 @@ export class AppInstallerStrategy {
       async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
         let file: string
         let prefetchedFile: string | undefined
+        let downloaded: PreparedMsix | null = null
 
         if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
           const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
@@ -362,6 +401,7 @@ export class AppInstallerStrategy {
             fallbackInstallerFile: file
           }
         } else {
+          downloading = true
           file = prefetchedFile ?? (await this.serializeDescriptor(() => this.deps.installer.prepare(appinstallerUrl)))
           await this.deps.feed?.verifyPrepared(file)
 
@@ -382,8 +422,22 @@ export class AppInstallerStrategy {
 
             if (staged?.stagedFullName) {
               stagedHandoff = { stagedPackageFullName: staged.stagedFullName, fallbackInstallerFile: file }
+              downloaded = {
+                version: staged.version || staged.stagedFullName,
+                stagedFullName: staged.stagedFullName,
+                descriptorFile: file
+              }
             }
           }
+
+        }
+
+        const refusal = await this.askAgain(downloading || performance.now() - asked > WORK_ANSWER_HOLDS_MS, opts)
+
+        if (refusal) {
+          this.prepared ??= downloaded
+
+          return refusal
         }
 
         this.deps.emitUpdateProgress({
@@ -414,7 +468,7 @@ export class AppInstallerStrategy {
   }
 }
 
-function newerWindowsVersion(target: string, current: string): boolean {
+export function newerWindowsVersion(target: string, current: string): boolean {
   const parse = (version: string): number[] => {
     if (!/^\d+\.\d+\.\d+\.\d+$/.test(version)) {
       throw new Error('Windows channel updates require native numeric versions')

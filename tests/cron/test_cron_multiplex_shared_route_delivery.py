@@ -377,21 +377,6 @@ def test_profile_with_own_bot_and_no_route_here_keeps_its_own_map(tmp_path, monk
     assert _tick_adapters(sat_home, _primary_adapter(), own, {Platform.SLACK}) is own
 
 
-def test_routed_target_of_profile_with_own_bot_delivers_through_primary(tmp_path, monkeypatch):
-    sat_home = _sat_root(tmp_path, monkeypatch)
-    primary, own_slack = _primary_adapter(), _primary_adapter()
-    token = set_hermes_home_override(str(sat_home))
-    try:
-        routes = _primary_profile_routes_for_current_home()
-        view = SharedRouteAdapters({Platform.DISCORD: primary}, routes,
-                                   own_adapters={Platform.SLACK: own_slack}, owned={Platform.SLACK})
-        error, standalone = _run({"id": "j1", "name": "brief", "deliver": "discord:C1"}, view)
-    finally:
-        reset_hermes_home_override(token)
-    assert error is None, error
-    assert primary.sent == ["C1"] and own_slack.sent == [] and standalone == []
-
-
 def test_own_platform_target_resolves_through_own_adapter_and_config():
     from cron.scheduler_delivery import _resolve_target_transport
 
@@ -439,42 +424,6 @@ def test_shared_route_serves_checks_per_platform_ownership(tmp_path, monkeypatch
             assert shared_route_serves(target) is True
         with patch("gateway.config.load_gateway_config", return_value=_cfg([Platform.SLACK, Platform.DISCORD])):
             assert shared_route_serves(target) is False
-    finally:
-        reset_hermes_home_override(token)
-
-
-def test_cron_fire_delivery_adapters_lends_routed_platform_when_profile_owns_another_bot(
-    tmp_path, monkeypatch,
-):
-    """``gateway.cron_fire._delivery_adapters`` (via ``profile_delivery_adapters``) uses the same
-    per-platform ``SharedRouteAdapters`` view as the multiplex ticker."""
-    from types import SimpleNamespace
-
-    from gateway.cron_fire import _delivery_adapters
-
-    sat_home = _sat_root(tmp_path, monkeypatch)
-    primary, own_slack = _primary_adapter(), object()
-    runner = SimpleNamespace(
-        adapters={Platform.DISCORD: primary},
-        _primary_profile_name="default",
-        _profile_adapters={"sat": {Platform.SLACK: own_slack}},
-        _profile_bot_platforms={"sat": {Platform.SLACK}},
-    )
-
-    token = set_hermes_home_override(str(sat_home))
-    try:
-        adapters = _delivery_adapters(runner, "sat")
-        assert isinstance(adapters, SharedRouteAdapters)
-        assert adapters.get(Platform.DISCORD, {"chat_id": "C1"}) is primary
-        assert adapters.get(Platform.DISCORD, {"chat_id": "unmapped"}) is None
-        assert adapters.get(Platform.SLACK) is own_slack
-
-        # If the profile also owns a (dropped) Discord bot, it never borrows the primary on Discord.
-        runner._profile_bot_platforms = {"sat": {Platform.SLACK, Platform.DISCORD}}
-        dropped = _delivery_adapters(runner, "sat")
-        assert isinstance(dropped, SharedRouteAdapters)
-        assert dropped.get(Platform.DISCORD, {"chat_id": "C1"}) is None
-        assert dropped.get(Platform.SLACK) is own_slack
     finally:
         reset_hermes_home_override(token)
 

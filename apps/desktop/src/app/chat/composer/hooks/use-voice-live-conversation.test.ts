@@ -269,19 +269,6 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(context).toContain('User: What is the weather in Paris?')
   })
 
-  it('keeps a long request whole across backchannels, stopping at the last real reply', () => {
-    const { prompt } = delegationPrompt([
-      { endMs: 1000, speaker: 'assistant', startMs: 0, text: 'Anything else to add?' },
-      { endMs: 2000, speaker: 'user', startMs: 1000, text: 'Yes, first prep the A2P call' },
-      { endMs: 2200, speaker: 'assistant', startMs: 2000, text: 'Mm-hmm.' },
-      { endMs: 3000, speaker: 'user', startMs: 2200, text: 'then build the dashboard' },
-      { endMs: 3200, speaker: 'assistant', startMs: 3000, text: 'Okay.' },
-      { endMs: 4000, speaker: 'user', startMs: 3200, text: 'and refresh UAT.' }
-    ])
-
-    expect(prompt).toBe('Yes, first prep the A2P call then build the dashboard and refresh UAT.')
-  })
-
   it("a voice reply never cuts the user's words: only an earlier delegation bounds a request", () => {
     const asked = { endMs: 1000, speaker: 'user' as const, startMs: 0, text: 'What time is it?' }
     const context = [

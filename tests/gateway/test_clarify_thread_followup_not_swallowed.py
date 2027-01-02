@@ -306,3 +306,41 @@ async def test_prose_still_accepted_after_other_flips_text_capture():
     assert entry.event.is_set()
     assert entry.response == "a carousel actually"
     _clear_clarify_state()
+
+
+async def _tap_other_telegram(clarify_id):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt
+    from tests.gateway.test_telegram_clarify_buttons import _make_adapter
+
+    adapter = _make_adapter({"allow_from": ["U1"]})
+    adapter._clarify_state[clarify_id] = ClarifyPrompt(session_key=SESSION_KEY, chat_id="1", message_id="2")
+    query = AsyncMock(data=f"cl:{clarify_id}:other", from_user=MagicMock(id="U1", first_name="Ann"),
+                      message=MagicMock(chat_id=1, message_id=2, message_thread_id=None, text="Q"))
+    with patch.dict("os.environ", {"TELEGRAM_ALLOWED_USERS": "*"}):
+        await adapter._handle_callback_query(SimpleNamespace(callback_query=query), MagicMock())
+
+
+async def _tap_other_discord(clarify_id):
+    from plugins.platforms.discord.adapter import ClarifyChoiceView
+    from tests.gateway.test_discord_clarify_buttons import _make_interaction
+
+    await ClarifyChoiceView(["x"], clarify_id, {"42"})._on_other(_make_interaction(user_id="42"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tap_other", [_tap_other_telegram, _tap_other_discord])
+@pytest.mark.parametrize(("multi", "typed", "before_other"), [(False, "3", "5"), (True, "1, 3", '["1", "5"]')])
+async def test_number_after_other_is_the_answer_but_selects_before_it(tap_other, multi, typed, before_other):
+    """Choices 1, 2, 5: "3" picks the third option (5) at the card, and means 3 once 'Other' is tapped."""
+    from approval import clarify_gateway as cm
+
+    for tapped, expected in ((False, before_other), (True, typed)):
+        _clear_clarify_state()
+        entry = cm.register("cl-num", SESSION_KEY, "How many?", ["1", "2", "5"], multi_select=multi, authority={})
+        if tapped:
+            await tap_other("cl-num")
+        assert await _dispatch(_make_runner(_StubAdapter()), _event(typed)) == ""
+        assert entry.response == expected
+    _clear_clarify_state()

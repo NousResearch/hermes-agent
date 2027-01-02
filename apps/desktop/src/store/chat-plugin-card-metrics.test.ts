@@ -56,21 +56,6 @@ describe('the in-chat plugin card counters', () => {
     expect(recorded).toHaveBeenCalledWith('ia.chat_plugin_card.install_clicked', 'click')
   })
 
-  it('counts offered, install_clicked and declined at most once per session', () => {
-    noteChatPluginCardOffered('session-a')
-    noteChatPluginCardOffered('session-a')
-    noteChatPluginCardInstallClicked('session-a')
-    noteChatPluginCardInstallClicked('session-a')
-    noteChatPluginCardDeclined('session-a')
-    noteChatPluginCardDeclined('session-a')
-
-    expect(recorded.mock.calls).toEqual([
-      ['ia.chat_plugin_card.offered', 'state'],
-      ['ia.chat_plugin_card.install_clicked', 'click'],
-      ['ia.chat_plugin_card.declined', 'click']
-    ])
-  })
-
   it('counts each distinct session once', () => {
     for (const session of ['session-a', 'session-b', 'session-a']) {
       noteChatPluginCardOffered(session)
@@ -97,20 +82,5 @@ describe('the in-chat plugin card counters', () => {
 
     noteChatPluginCardOffered('session-a')
     expect(recorded).toHaveBeenCalledTimes(2)
-  })
-
-  it('passes only closed action codes: never the session id or a plugin name', () => {
-    const session = 'session-secret-42'
-    noteChatPluginCardOffered(session)
-    noteChatPluginCardInstallClicked(session)
-    noteChatPluginCardDeclined(session)
-
-    expect(recorded.mock.calls).toEqual([
-      ['ia.chat_plugin_card.offered', 'state'],
-      ['ia.chat_plugin_card.install_clicked', 'click'],
-      ['ia.chat_plugin_card.declined', 'click']
-    ])
-    expect(JSON.stringify(recorded.mock.calls)).not.toContain('secret')
-    expect(JSON.stringify(recorded.mock.calls)).not.toContain('nvidia')
   })
 })

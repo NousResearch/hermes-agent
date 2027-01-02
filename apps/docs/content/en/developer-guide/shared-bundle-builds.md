@@ -260,14 +260,20 @@ The `tools` store ships a user install's pinned PM tools, except:
   (~1.04 GiB on Windows x64, ~498 MiB on Windows ARM64, ~996 MiB on Linux x64,
   ~799 MiB on Linux ARM64). Local Models downloads only the host's matching
   engine into the writable store on demand, matching CLI/source installs.
-- **Chromium on macOS and Linux:** those desktop bundles leave it out so the
-  browser tool installs it into the writable store on first use (~200 MiB per
-  architecture, keeping the macOS update ZIP below Squirrel.Mac's pre-Electron
-  44.7 1 GiB limit). Windows bundles keep Chromium: Smart App Control blocks an
-  unsigned executable unless Microsoft's cloud already trusts its exact hash,
-  which a new Chrome for Testing pin may not have yet. In the payload, the
-  bundle's signing pass (`batch-sign-binaries.mjs`) signs every `.exe` and
-  `.dll` with the app's certificate.
+- **Chromium:** desktop bundles leave it out so the browser tool installs it
+  into the writable store on first use (~200 MiB per architecture, keeping the
+  macOS update ZIP below Squirrel.Mac's pre-Electron 44.7 1 GiB limit). On
+  Windows, Smart App Control blocks an unsigned executable unless Microsoft's
+  cloud already trusts its exact hash, so `sign-pm-inputs.yml` signs the pinned
+  archive and PM downloads that copy. A Windows bundle built before
+  `pm/signed-artifacts.json` maps the current pin keeps Chromium in the payload,
+  where the bundle's signing pass (`batch-sign-binaries.mjs`) signs every `.exe`
+  and `.dll` with the app's certificate. Preparation refuses a `--ref` whose
+  mapping for that pin differs from the builder's, as it does for a different
+  `pm/lock.json`.
+- **Whisper on Windows ARM64 (`whispercpp-cpu`):** left out of the bundle. Only
+  users who keep Whisper or set a language TinyASR lacks download it, and
+  `sign-pm-inputs.yml` signs that archive too.
 
 Docker keeps its existing TUI product at `/opt/hermes/ui-tui` and web output
 at `/opt/hermes/hermes_cli/web_dist`. The assembler also plants its shared TUI
@@ -340,9 +346,15 @@ consumers. They are not interchangeable cleanup targets.
   excludes cached sdist `src/` trees (including Rust `target/` outputs) before
   copying. On macOS and Linux, uv's wheel entries stay relative symlinks into
   `archive-v0/`, so each unpacked wheel ships once; on Windows uv writes
-  pointer files instead. Off Windows, each `archive-v0/` file the payload venv
-  holds byte for byte is then replaced by a relative link to the venv copy.
-  That shrinks the macOS update ZIP, which Squirrel.Mac before Electron 44.7
+  pointer files instead. Each `archive-v0/` file the payload venv holds byte
+  for byte also ships once. Off Windows it becomes a relative link to the venv
+  copy. An MSIX cannot hold links, so `uv-cache.hpkg` leaves the file out and
+  records its venv path and SHA-256 in `.venv-files.json`; the seed reads it
+  back from there (`pm/uv_cache_archive.py`). Signing later rewrites the venv's
+  executables, so the record also keeps the header fields and the original
+  certificate that signing replaces. `payload.py rehash`, which runs after
+  signing, reads the whole cache back and fails the build on a mismatch.
+  Shipping each file once shrinks the macOS update ZIP, which Squirrel.Mac before Electron 44.7
   cannot download at 1 GiB or more. The first-use seed copies those links'
   bytes into the machine cache. The provider cache is unchanged; native
   signing reaches the extracted binaries without scanning build-only artifacts.
@@ -437,7 +449,8 @@ install-and-chat smoke; canary feeds publish via `publish-linux-updater` only
 when both arches pass smoke, and opt-in stable claims persist
 `linux-evidence.json` under the same condition for post-publication feed
 reconciliation in
-`scripts/releases/sequencer.py`.
+`scripts/releases/sequencer.py`. Hermes Light builds on canary tags the same way,
+for all three platforms, and `publish-light` moves its feeds.
 
 Focused helper tests cannot establish all of these requirements:
 

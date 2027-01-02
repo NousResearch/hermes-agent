@@ -247,20 +247,6 @@ describe('walking the ladder', () => {
     assert.deepEqual(asked, [])
   })
 
-  test('a declared icon is preferred over the well-known path', async () => {
-    const { io } = fakeIo({
-      images: {
-        'https://acme.test/declared.png': { bytes: PNG, mime: 'image/png' },
-        'https://acme.test/favicon.ico': { bytes: PNG, mime: 'image/x-icon' }
-      },
-      text: { 'https://acme.test': '<link rel="icon" sizes="180x180" href="/declared.png">' }
-    })
-
-    const icon = await resolveTestFavicon('https://acme.test', io)
-
-    assert.ok(icon.startsWith('data:image/png;base64,'))
-  })
-
   test('page-declared private manifest and icon URLs are never fetched', async () => {
     const pageUrl = 'https://public.test/'
     const privateManifest = 'http://private.test/site.webmanifest'

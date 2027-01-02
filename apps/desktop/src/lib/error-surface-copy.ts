@@ -36,6 +36,40 @@ export function errorProviderName(thread: Translations['assistant']['thread'], s
   return surface?.providerLabel || surface?.provider || thread.errorGenericProvider
 }
 
+function oauthCardText(thread: Translations['assistant']['thread'], surface: ErrorSurface, provider: string) {
+  const renewedExternally = surface.code === 'claude_code_refresh_blocked'
+
+  return {
+    body: (renewedExternally && surface.message) || thread.errorOauthExpired(provider),
+    title: render(thread.errorAuthKinds.oauth.title, renewedExternally ? 'Claude Code' : provider)
+  }
+}
+
+/** A credential failure is worded by what the provider lacks (any setup, a sign-in, a working key),
+ *  which the code alone (`auth`) cannot tell. Null when the backend did not say. */
+function authCardText(
+  thread: Translations['assistant']['thread'],
+  surface: ErrorSurface,
+  provider: string,
+  model: string
+): ErrorCardText | null {
+  if (surface.providerMissing) {
+    return { body: thread.errorProviderMissing.body, title: thread.errorProviderMissing.title }
+  }
+
+  if (surface.authKind === 'oauth') {
+    return oauthCardText(thread, surface, provider)
+  }
+
+  if (surface.authKind === 'api_key') {
+    const copy = thread.errorAuthKinds.api_key
+
+    return { body: render(copy.body, provider, model), title: render(copy.title, provider, model) }
+  }
+
+  return null
+}
+
 export function errorCardText(
   thread: Translations['assistant']['thread'],
   surface: ErrorSurface | null | undefined
@@ -43,16 +77,10 @@ export function errorCardText(
   const provider = errorProviderName(thread, surface)
   const model = errorModelName(surface)
 
-  // A credential rejection is worded by HOW the provider is credentialed
-  // (key vs sign-in), which the code alone (`auth`) cannot tell.
-  if (surface?.layer === 'auth' && surface.authKind === 'oauth') {
-    return { body: thread.errorOauthExpired(provider), title: render(thread.errorAuthKinds.oauth.title, provider) }
-  }
+  const auth = surface?.layer === 'auth' ? authCardText(thread, surface, provider, model) : null
 
-  if (surface?.layer === 'auth' && surface.authKind === 'api_key') {
-    const copy = thread.errorAuthKinds.api_key
-
-    return { body: render(copy.body, provider, model), title: render(copy.title, provider, model) }
+  if (auth) {
+    return auth
   }
 
   // A rate limit on the user's own account that names its reset moment is a usage quota

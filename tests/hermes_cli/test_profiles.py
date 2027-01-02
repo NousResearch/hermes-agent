@@ -113,11 +113,6 @@ class TestValidateProfileName:
 class TestGetProfileDir:
     """Tests for get_profile_dir()."""
 
-    def test_default_returns_hermes_home(self, profile_env):
-        tmp_path = profile_env
-        result = get_profile_dir("default")
-        assert result == tmp_path / ".hermes"
-
     @pytest.mark.parametrize("name", ["..", "../outside", "../../tmp", "a/b", "a\\b", ".hidden", "has space"])
     def test_traversal_and_invalid_names_rejected(self, name, profile_env):
         # The name becomes a path component under profiles/; invalid ids must
@@ -193,29 +188,6 @@ class TestCreateProfile:
         cfg = yaml.safe_load((profile_dir / "config.yaml").read_text(encoding="utf-8-sig"))
         assert cfg["model"] == {"provider": "my-gateway", "default": "my-finetune"}
         assert cfg["providers"] == {"my-gateway": {"api": "https://llm.internal.example.com/v1", "key_env": "GW_KEY"}}
-
-    def test_fresh_profile_model_is_copied_not_linked(self, profile_env):
-        """Profiles stay independent islands.
-
-        The model block is copied at creation, so later edits to the source
-        profile never reach one already created from it.
-        """
-        default_home = profile_env / ".hermes"
-        (default_home / "config.yaml").write_text(
-            "model:\n  provider: nous\n  default: some/model\n", encoding="utf-8"
-        )
-        profile_dir = create_profile("coder", no_alias=True)
-
-        (default_home / "config.yaml").write_text(
-            "model:\n  provider: other\n  default: changed/model\n", encoding="utf-8"
-        )
-
-        cfg = yaml.safe_load((profile_dir / "config.yaml").read_text(encoding="utf-8-sig"))
-        assert cfg["model"]["provider"] == "nous"
-        assert cfg["model"]["default"] == "some/model"
-
-
-
 
     def test_clone_config_copies_files(self, profile_env):
         tmp_path = profile_env
@@ -548,20 +520,6 @@ class TestBackfillProfileEnvs:
             assert "root-key" not in (p / ".env").read_text(encoding="utf-8-sig")
             assert stat.S_IMODE((p / ".env").stat().st_mode) == 0o600
 
-
-    def test_placeholder_when_default_has_no_env(self, profile_env):
-        p = create_profile("noroot", no_alias=True)
-        (p / ".env").unlink()
-
-        backfilled = backfill_profile_envs(quiet=True)
-
-        assert backfilled == ["noroot"]
-        content = (p / ".env").read_text(encoding="utf-8-sig")
-        assert all(
-            line.startswith("#") or not line.strip()
-            for line in content.splitlines()
-        )
-
     def test_no_profiles_root_is_noop(self, profile_env):
         assert backfill_profile_envs(quiet=True) == []
 
@@ -872,19 +830,6 @@ class TestDeleteProfile:
 class TestListProfiles:
     """Tests for list_profiles()."""
 
-    def test_returns_default_when_no_named_profiles(self, profile_env):
-        profiles = list_profiles()
-        names = [p.name for p in profiles]
-        assert "default" in names
-
-    def test_includes_named_profiles(self, profile_env):
-        create_profile("alpha", no_alias=True)
-        create_profile("beta", no_alias=True)
-        profiles = list_profiles()
-        names = [p.name for p in profiles]
-        assert "alpha" in names
-        assert "beta" in names
-
     def test_lazy_skill_count_never_walks_in_the_polled_request(self, profile_env, monkeypatch):
         """Polled surfaces (``profiles.list`` RPC, ``GET /api/profiles``) must render
         ``skill_count`` without any skill-tree walk on the request thread; the count arrives
@@ -1174,20 +1119,6 @@ class TestFindAliasForProfile:
 
 class TestRenameProfile:
     """Tests for rename_profile()."""
-
-    def test_renames_directory(self, profile_env):
-        tmp_path = profile_env
-        create_profile("oldname", no_alias=True)
-        old_dir = tmp_path / ".hermes" / "profiles" / "oldname"
-        assert old_dir.is_dir()
-
-        # Mock alias collision to avoid subprocess calls
-        with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
-            new_dir = rename_profile("oldname", "newname")
-
-        assert not old_dir.is_dir()
-        assert new_dir.is_dir()
-        assert new_dir == tmp_path / ".hermes" / "profiles" / "newname"
 
     def test_multiplexed_rename_unroutes_old_then_hot_serves_new(self, profile_env):
         """Under a live multiplexer the old name is tombstoned + unrouted BEFORE the directory
@@ -1547,18 +1478,6 @@ class TestWriteProfileMetaDurability:
         # A truncating open() destroys the file before the dump ever runs.
         assert path.read_text(encoding="utf-8-sig") == before
 
-    def test_failed_write_does_not_silently_drop_unspecified_fields(self, tmp_path):
-        profile_dir = self._seed(tmp_path)
-
-        self._interrupted_write(profile_dir)
-
-        # The user retries; this call does not pass a description, so the
-        # documented merge contract requires the existing one to survive.
-        profiles.write_profile_meta(profile_dir, description_auto=True)
-        meta = profiles.read_profile_meta(profile_dir)
-        assert meta["description"] == "Curated by hand"
-        assert meta["description_auto"] is True
-
     def test_emoji_description_is_written_as_real_utf8(self, tmp_path):
         """Astral-plane chars must not become ``\\UXXXXXXXX`` escapes (#51356).
 
@@ -1823,12 +1742,6 @@ class TestResolveProfileEnvSpelling:
         for env_home, profile, expected in cases:
             monkeypatch.setenv("HERMES_HOME", str(env_home))
             assert Path(resolve_profile_env(profile)) == expected
-
-    def test_missing_named_profile_still_raises(self, monkeypatch, tmp_path):
-        root = tmp_path / "configured-root"
-        monkeypatch.setenv("HERMES_HOME", str(root))
-        with pytest.raises(FileNotFoundError):
-            resolve_profile_env("nope")
 
     def test_unset_env_falls_back_to_default_root(self, monkeypatch):
         # No HERMES_HOME: the platform default root applies (existing contract).

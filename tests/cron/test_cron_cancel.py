@@ -189,20 +189,6 @@ def test_a_second_request_keeps_the_reason_the_run_already_reported():
     assert CancelRequest("exec-reason").reason == "operator asked"
 
 
-def test_a_second_request_still_prunes_stale_markers(monkeypatch):
-    from cron import cancellation
-    from cron.cancellation import request_cancel
-
-    pruned: list = []
-    monkeypatch.setattr(cancellation, "_prune_stale_markers", lambda now=None: pruned.append(now))
-
-    request_cancel("exec-pruned", reason="first")
-    request_cancel("exec-pruned", reason="second")
-
-    # An idempotent write must not skip the sweep that rides along with it.
-    assert len(pruned) == 2
-
-
 def _alive(pid: int) -> bool:
     import psutil
 

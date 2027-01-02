@@ -7,6 +7,7 @@ is the inverse that ``restore_primary_runtime`` runs once its gates pass.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
@@ -53,8 +54,8 @@ def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str,
         api_mode=api_mode, pool_choice=choice)
     if client is not None and provider != "moa":
         try:
-            from hermes_cli.model_normalize import normalize_model_for_provider
-            model = normalize_model_for_provider(model, provider)
+            from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
+            model = normalize_model_for_provider(strip_ollama_prefix(model, str(client.base_url)), provider)
         except Exception as norm_err:  # health: allow BLE001 -- a bad catalog entry keeps the raw id
             logger.warning("Could not normalize fallback model %r for provider %r: %s", model, provider, norm_err)
     return RouteEntryClient(client, model, api_mode_explicit, api_mode, choice if client is not None else None)
@@ -94,13 +95,15 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
     old_client = getattr(agent, "client", None)
     pre_swap = None if getattr(agent, "_fallback_activated", False) else _capture_pre_swap_route(agent)
+    _record_session_reasoning(agent)
     # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
     from hermes_cli.fallback_config import resolve_entry_api_key
     agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
     agent._explicit_route_entry = entry  # its key_env is re-read on refresh, so a rotated key follows
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
-    agent._config_context_length = None
+    from agent.agent_init import set_config_context_length
+    set_config_context_length(agent, None)
     agent.model, agent.provider, agent.requested_provider = model, provider, provider
     agent.base_url, agent.api_mode = base_url, api_mode
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
@@ -125,7 +128,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     # Only once the fallback client is installed: ``try_recover_primary_transport`` skips an
     # "active" fallback, so a failed install must leave the primary's deferred rebuild owed.
     agent._fallback_activated = True
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, old_client, getattr(agent, "client", None), model=old_model)
 
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
@@ -136,6 +139,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent._ensure_lmstudio_runtime_loaded()  # LM Studio: preload before probing context length
     _update_fallback_context_compressor(agent)
     _reresolve_fallback_reasoning_config(agent)
+    agent._fallback_reasoning = (getattr(agent, "reasoning_config", None),)
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()
@@ -178,6 +182,80 @@ def _undo_failed_install(agent: Any, pre_swap: dict[str, Any]) -> None:
         setattr(agent, name, value)
 
 
+def _is_swap_effort(agent: Any, effort: Any) -> bool:
+    """Whether ``effort`` is still the object a fallback swap set. Compared by identity: a user who picks the
+    backup's own level, or a gateway re-applying the session's, has set a new object of equal value."""
+    bound = getattr(agent, "_fallback_reasoning", None)
+    return isinstance(bound, tuple) and effort is bound[0]
+
+
+def _record_session_reasoning(agent: Any) -> None:
+    """Keep the session's effort for the restore as a swap leaves it: the live one, or the one a voice turn
+    has set aside. An effort an earlier swap set is not the session's."""
+    voice, primary = getattr(agent, "_voice_route_state", None), getattr(agent, "_primary_runtime", None)
+    effort = voice["reasoning_config"] if isinstance(voice, dict) else getattr(agent, "reasoning_config", None)
+    if isinstance(primary, dict) and not _is_swap_effort(agent, effort):
+        primary["reasoning_config"] = copy.deepcopy(effort)
+
+
+def reasoning_after_restore(agent: Any, rt: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The effort ``agent`` runs with once the primary ``rt`` is back: the recorded one, unless another was set
+    while the fallback was serving."""
+    live = getattr(agent, "reasoning_config", None)
+    swap_recorded = isinstance(getattr(agent, "_fallback_reasoning", None), tuple)
+    if "reasoning_config" not in rt or (swap_recorded and not _is_swap_effort(agent, live)):
+        return live
+    return copy.deepcopy(rt["reasoning_config"])
+
+
+def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched,
+                                    explicit_credential: bool = False) -> None:
+    """Rebind and re-select the primary credential pool after a fallback turn. A cross-provider
+    fallback attaches its own pool, which would trip the provider-mismatch guard on the next
+    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after rotation;
+    re-select the best entry serving the snapshot's base_url, else keep the snapshot key (as rotation does).
+    A primary whose credential was explicit sent no pool at startup, so a fallback's pool (same provider
+    or not) is dropped and the snapshot's own key stays (#180741)."""
+    if explicit_credential:
+        # Never let a fallback's stored account replace the key the session was started with; keep the
+        # provenance a later same-route switch reads, which a one-turn switch had cleared.
+        agent.credential_source = "explicit"
+        agent._credential_pool = agent._credential_pool_entry_id = None
+        return
+    pool = getattr(agent, "_credential_pool", None)
+    pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
+    if pool is not None and pool_provider and not matches_primary(pool):
+        agent._credential_pool = None
+        agent._credential_pool_entry_id = None
+        try:
+            # Reuse the pool the reset-aware gate already loaded (avoids a second auth.json read).
+            agent._credential_pool = prefetched_pool if prefetched else load_primary_pool()
+        except Exception as exc:
+            logger.warning(
+                "Restore could not reload primary credential pool for %s: %s", primary_provider, exc
+            )
+    agent._credential_pool_entry_id = None
+    pool = getattr(agent, "_credential_pool", None)
+    entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
+    if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
+        return
+    if matches_primary(entry):
+        # ``_swap_credential`` rebuilds the OpenAI/Anthropic client, reapplies base-url-scoped headers, and
+        # carries the accumulated base_url / OAuth-detection fixes (#33163).
+        agent._swap_credential(entry)
+        logger.info(
+            "Restore re-selected pool entry %s (%s)",
+            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
+        )
+    else:
+        logger.info(
+            "Restore skipped pool entry %s (%s): provider %s does not match primary provider %s",
+            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
+            str(getattr(entry, "provider", "") or "").strip().lower() or "?",
+            primary_provider or "?",
+        )
+
+
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     """Put ``agent`` on the runtime recorded in ``rt`` (a ``_primary_runtime``-shaped snapshot):
     identity, client, caching flags, compressor, reasoning and prompt identity. Credential pool
@@ -200,19 +278,31 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
         agent._use_prompt_caching = False
         agent._use_native_cache_layout = False
     _rebuild_primary_client(agent, rt, reason="restore_primary")
+    window = rt["compressor_context_length"]
+    if window is None:  # Pin removed by a settings edit while the primary was inactive.
+        from agent.model_metadata import get_model_context_length
+        window = get_model_context_length(rt["compressor_model"], base_url=rt["compressor_base_url"],
+                                          api_key=rt["compressor_api_key"], provider=rt["compressor_provider"],
+                                          custom_providers=getattr(agent, "_custom_providers", None))
+    from agent.compaction.output_reservation import refresh_compressor_output_reservation
+    refresh_compressor_output_reservation(agent)  # update_model() keeps the old route's reservation
     agent.context_compressor.update_model(
-        model=rt["compressor_model"], context_length=rt["compressor_context_length"],
+        model=rt["compressor_model"], context_length=window,
         base_url=rt["compressor_base_url"], api_key=rt["compressor_api_key"],
         provider=rt["compressor_provider"], api_mode=rt.get("compressor_api_mode", ""),
     )
+    if "config_context_length" in rt:
+        from agent.agent_init import set_config_context_length
+        set_config_context_length(agent, rt["config_context_length"])
     # Same rule as fallback activation: refresh an existing verdict only; never-probed sessions stay lazy.
     if getattr(agent, "_compression_feasibility_checked", False) is True:
-        from agent.conversation_compression_feasibility import revalidate_compression_feasibility
+        from agent.compaction._feasibility import revalidate_compression_feasibility
         revalidate_compression_feasibility(agent)
-    # Older snapshots have no reasoning_config; keep the current value.
-    saved_reasoning = rt.get("reasoning_config")
-    if saved_reasoning is not None:
-        agent.reasoning_config = dict(saved_reasoning)
+    # Older snapshots have no reasoning_config key; keep the current value. A recorded None is the
+    # route's own default and must replace a fallback's per-model override.
+    if "reasoning_config" in rt:
+        saved_reasoning = rt["reasoning_config"]
+        agent.reasoning_config = dict(saved_reasoning) if saved_reasoning else None
     # Reset the stale-call circuit breaker: its streak measured the route being left.
     from agent.chat_completion_helpers import _reset_stale_streak, rewrite_prompt_model_identity
     _reset_stale_streak(agent)
@@ -226,10 +316,12 @@ def reinstall_primary_runtime(
     load_primary_pool, prefetched_pool=None, prefetched: bool = False,
 ) -> None:
     """Put ``agent`` back on its ``_primary_runtime`` snapshot ``rt`` and clear the fallback state."""
-    from agent.agent_runtime_helpers import _rebind_primary_credential_pool
+    reasoning = reasoning_after_restore(agent, rt)  # read before the snapshot replaces the live effort
     reinstall_runtime_snapshot(agent, rt)
+    agent.reasoning_config, agent._fallback_reasoning = reasoning, None
     _rebind_primary_credential_pool(
-        agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched
+        agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched,
+        explicit_credential=bool(rt.get("explicit_credential")),
     )
     from agent.route_verdicts import restore_primary_route_verdicts
     restore_primary_route_verdicts(agent, rt)

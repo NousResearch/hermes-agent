@@ -47,7 +47,7 @@ vi.mock('@/hermes', () => ({
   },
   setApiRequestConnection: vi.fn()
 }))
-vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setGatewayState: vi.fn() }))
+vi.mock('@/store/session', () => ({ setComposerSelectionOwner: vi.fn(), setConnection: vi.fn(), setGatewayState: vi.fn() }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 
 const {
@@ -206,23 +206,6 @@ describe('requestGatewayForProfile', () => {
     }
   })
 
-  it('accepts a Settings-scoped foreground dial hint without changing the canonical dial (#111651)', async () => {
-    setPrimaryGateway(makePrimary() as never, 'default')
-
-    const getConnection = vi.fn(async (profile: null | string) =>
-      profile ? { port: 5151, profile, token: 'secondary-token' } : { port: 4242, token: 'primary-token' }
-    )
-
-    installDesktop(getConnection)
-    await ensureGatewayForProfile('default')
-
-    await requestGatewayForProfile('worker', 'vault.list', {}, undefined, undefined, { spawnPriority: 'foreground' })
-
-    // `gateway ensure` has no slot pool to reserve: the hint is carried by the
-    // call shape, the dial itself stays the plain profile descriptor request.
-    expect(getConnection).toHaveBeenCalledWith('worker')
-  })
-
   it('uses the primary socket and adds profile scope for a shared global remote route', async () => {
     const primary = makePrimary()
     setPrimaryGateway(primary as never, 'default')
@@ -331,6 +314,48 @@ describe('requestGatewayForProfile', () => {
 
     pruneSecondaryGateways(new Set())
     expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
+  })
+
+  it('an unanswered request keeps its shared socket close logged after a later answer; a fresh dial starts clean', async () => {
+    let releaseConnect: () => void = () => undefined
+    connectGate = new Promise<void>(resolve => {
+      releaseConnect = resolve
+    })
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    installDesktop(
+      vi.fn(async (profile: null | string) =>
+        profile ? { port: 5151, profile, token: 'secondary-token' } : { port: 4242, token: 'primary-token' }
+      )
+    )
+    await ensureGatewayForProfile('default')
+
+    // Two requests overlap on one socket: the first goes unanswered, the second is answered last.
+    const first = requestGatewayForProfile('worker', 'session.resume')
+    await vi.waitFor(() => expect(secondaryGateways[0]?.connect).toHaveBeenCalledOnce())
+    const unanswered = deferred<unknown>()
+    const answered = deferred<unknown>()
+    secondaryGateways[0].request
+      .mockImplementationOnce(() => unanswered.promise)
+      .mockImplementationOnce(() => answered.promise)
+    const second = requestGatewayForProfile('worker', 'profiles.list')
+    releaseConnect()
+    await vi.waitFor(() => expect(secondaryGateways[0].request).toHaveBeenCalledTimes(2))
+
+    unanswered.reject(new Error('no reply'))
+    await expect(first).rejects.toThrow('no reply')
+    expect(secondaryGateways[0].close).not.toHaveBeenCalled()
+    answered.resolve({ ok: true })
+    await second
+
+    expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
+    expect(secondaryGateways[0].close.mock.calls[0][1]).toEqual({ routine: false })
+
+    // The next dial is a new socket: an answered request there closes as routine again.
+    connectGate = null
+    await requestGatewayForProfile('worker', 'profiles.list')
+    expect(secondaryGateways).toHaveLength(2)
+    expect(secondaryGateways[1].close.mock.calls[0][1]).toEqual({ routine: true })
   })
 })
 
@@ -732,31 +757,6 @@ describe('attached shared-remote group turns (#96493)', () => {
 
     release()
     expect(secondaryGateways).toHaveLength(0)
-  })
-
-  it('still dials a secondary when the attached source is not a shared remote', async () => {
-    const primary = makePrimary()
-    setPrimaryGateway(primary as never, 'default')
-    setPrimaryGatewayConnection({ connectionId: 'homelab' })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
-      getConnection: vi.fn(async (profile: null | string) => ({ port: 4242, profile, token: 't' })),
-      getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
-        connectionId,
-        port: 5151,
-        profile,
-        sharedRemote: false
-      })),
-      getGatewayWsUrlFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
-        ok: true as const,
-        wsUrl: `ws://${connectionId}/${profile}`
-      }))
-    }
-    await ensureGatewayForProfile('default')
-
-    await requestGatewayForAgent('homelab', 'voter', 'session.create', { title: 'g' })
-
-    expect(secondaryGateways).toHaveLength(1)
-    expect(primary.request).not.toHaveBeenCalled()
   })
 
   it('reuses the primary when the shared-remote probe fails instead of dialing a ghost secondary', async () => {

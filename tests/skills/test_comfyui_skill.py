@@ -49,28 +49,6 @@ def test_rest_download_uses_separate_cloud_and_storage_requests(tmp_path):
     assert "x-api-key" not in " ".join(storage).lower()
 
 
-# Text reads that must not depend on the host locale. The workflow and schema
-# JSON are user-authored files (exported by ComfyUI or hand-edited), so they
-# are read BOM-tolerantly: Notepad prepends U+FEFF, which makes json.load
-# raise JSONDecodeError. See the jobs.json regression in #66607. The /proc
-# reads are Linux-gated and never carry a BOM, so they pin plain utf-8.
-_ENCODING_SENSITIVE_READS = [
-    ("hardware_check.py", 'with open("/proc/version", "r", encoding="utf-8") as fh:'),
-    ("hardware_check.py", 'with open("/proc/meminfo", "r", encoding="utf-8") as fh:'),
-    ("run_workflow.py", 'with open(schema_path, encoding="utf-8-sig") as f:'),
-    ("run_workflow.py", 'with wf_path.open(encoding="utf-8-sig") as f:'),
-    # Sibling call paths: every other script that parses a user-authored
-    # workflow JSON reads it the same BOM-tolerant way (same bug class).
-    ("auto_fix_deps.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("check_deps.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("extract_schema.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("health_check.py", 'wf_path.open(encoding="utf-8-sig")'),
-    ("run_batch.py", 'wf_path.open(encoding="utf-8-sig")'),
-]
-
-
-
-
 def _run_under_c_locale(snippet: str) -> subprocess.CompletedProcess:
     """Execute a snippet in a child interpreter forced to a non-UTF-8 locale.
 

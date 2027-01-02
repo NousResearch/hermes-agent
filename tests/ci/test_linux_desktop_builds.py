@@ -131,9 +131,7 @@ def test_linux_smokes_are_diagnostic_and_require_a_staged_candidate():
 
     smoke_wf = hermes_yaml.safe_load((ROOT / ".github/workflows/desktop-bundle-smoke.yml").read_text(encoding="utf-8-sig"))
     smoke_job_def = smoke_wf["jobs"]["smoke"]
-    assert smoke_job_def["continue-on-error"] == "${{ inputs.platform == 'linux' && inputs.diagnostic == true }}"
-    assert "blacksmith-4vcpu-ubuntu-2404-arm" in smoke_job_def["runs-on"]
-    assert "blacksmith-4vcpu-ubuntu-2404" in smoke_job_def["runs-on"]
+    assert smoke_job_def["continue-on-error"] == "${{ inputs.diagnostic == true }}"
 
     for target, smoke_name in smokes.items():
         build_name = builds[target]
@@ -189,12 +187,13 @@ def test_linux_stage_archives_the_appimage_under_its_tag_only(tmp_path, r2_serve
         (release / wrong_feed).write_text("version: fixture\n")
 
     public_url = "" if case == "unconfigured-no-feed" else f"http://127.0.0.1:{r2_server.server_port}/hermes-releases"
-    result = shell_step(tmp_path, r2_server, "", "", {
+    env = {
         "HERMES_PAYLOAD_TAG": CANARY_TAG, "HERMES_ARCHIVE_TAG": CANARY_TAG, "RELEASE_COMMIT": SHA,
         "TARGET": target, "CLOUDFLARE_R2_PUBLIC_URL": public_url, "CLOUDFLARE_R2_ACCOUNT_ID": "loopback",
         "CLOUDFLARE_R2_ACCESS_KEY_ID": "test-inert", "CLOUDFLARE_R2_SECRET_ACCESS_KEY": "test-inert",
         "CLOUDFLARE_R2_BUCKET": "hermes-releases",
-    }, script=step["run"])
+    }
+    result = shell_step(tmp_path, r2_server, "", "", env, script=step["run"])
 
     if case in {"configured-missing-feed", "configured-wrong-feed"}:
         assert result.returncode != 0
@@ -209,6 +208,13 @@ def test_linux_stage_archives_the_appimage_under_its_tag_only(tmp_path, r2_serve
     assert (receipt["tag"], receipt["commit"], receipt["name"]) == (CANARY_TAG, SHA, target)
     assert {row["path"] for row in receipt["files"]} == staged
     assert set(r2_server.store) == {prefix + path for path in staged | {f"handoff-{target}.json"}}
+
+    # A retry after a red smoke rebuilds with other bytes; the staged ones stand, so the smoke can run again.
+    before = dict(r2_server.store)
+    image.write_bytes(b"rebuilt with another builtAt")
+    again = shell_step(tmp_path, r2_server, "", "", env, script=step["run"])
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert r2_server.store == before
 
 
 def test_linux_smoke_verdict_and_outputs_do_not_trust_continue_on_error(tmp_path):

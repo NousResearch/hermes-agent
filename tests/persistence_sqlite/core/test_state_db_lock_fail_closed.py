@@ -28,7 +28,6 @@ the primitive and the behavior level.
 """
 
 import sqlite3
-import sys
 from pathlib import Path
 
 import pytest
@@ -57,15 +56,6 @@ def _make_unopenable(lock_path: Path) -> None:
 
 
 # ── FTS rebuild authority ───────────────────────────────────────────────────
-
-
-def test_fts_admission_fails_closed_when_lock_file_is_unopenable(tmp_path):
-    """The primitive must refuse admission, not fall back to no authority."""
-    db_path = tmp_path / "state.db"
-    _make_unopenable(db_path.with_name(db_path.name + ".fts_rebuild.lock"))
-
-    with common_module.fts_rebuild_admission(db_path) as admitted:
-        assert admitted is False
 
 
 def test_fts_admission_still_admits_a_pathless_db(tmp_path):

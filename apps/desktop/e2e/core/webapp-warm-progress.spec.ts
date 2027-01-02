@@ -36,6 +36,8 @@ test('a warm switch shows the incoming goal and tasks with the selected chat', a
       await input.press('Enter')
       await expect(stack.locator('[data-slot="session-control-goal"]')).toBeVisible({ timeout: 30_000 })
       await expect(stack.getByRole('button', { name: /Tasks 0\/1/ })).toBeVisible({ timeout: 30_000 })
+      // The plan opens on the task being worked on, never on the whole checklist.
+      await expect(stack.getByRole('button', { name: /Tasks 0\/1/ })).toHaveAttribute('aria-expanded', 'false')
 
       const id = await currentSessionId(page)
       await page.evaluate(() => {

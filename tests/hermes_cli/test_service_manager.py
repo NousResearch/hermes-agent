@@ -21,17 +21,9 @@ from hermes_cli.service_manager import (
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
 # ---------------------------------------------------------------------------
 # detect_service_manager
 # ---------------------------------------------------------------------------
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -39,17 +31,9 @@ from hermes_cli.service_manager import (
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # Backend wrappers — kind + registration unsupported on hosts
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -57,17 +41,9 @@ from hermes_cli.service_manager import (
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # get_service_manager factory
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -178,14 +154,6 @@ def test_seed_supervise_skeleton_sets_setgid_on_event_dirs(tmp_path) -> None:
         assert mode == 0o3730, f"{rel}/ mode = {oct(mode)}, want 0o3730"
 
 
-
-
-
-
-
-
-
-
 def test_render_run_script_uses_replace_to_take_over_stale_holder() -> None:
     """NS-505: the supervised gateway must exec ``gateway run --replace``.
 
@@ -225,8 +193,6 @@ def test_render_run_script_uses_replace_to_take_over_stale_holder() -> None:
     )
 
 
-
-
 def test_render_finish_script_does_not_restart_on_clean_exit(tmp_path) -> None:
     """Behavioral: the rendered finish script, executed for each run-exit
     code, must exit 125 (no restart) for clean exit 0 and EX_CONFIG 78,
@@ -249,21 +215,9 @@ def test_render_finish_script_does_not_restart_on_clean_exit(tmp_path) -> None:
     assert finish_exit(137) == 0   # SIGKILL crash — s6 restarts
 
 
-
-
-
-
 # ---------------------------------------------------------------------------
 # Lifecycle errors — friendly messages, not raw CalledProcessError
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -387,13 +341,6 @@ def test_s6_stop_marker_write_failure_still_stops(
 
     assert attempted == [_S6_PID]
     assert _svc_down_issued(real_s6)
-
-
-def test_s6_supervised_pid_reads_up_pid(s6_scandir, real_s6) -> None:
-    mgr = S6ServiceManager(scandir=s6_scandir)
-    assert mgr._supervised_pid("gateway-coder") == _S6_PID
-    real_s6["up"] = False
-    assert mgr._supervised_pid("gateway-coder") is None
 
 
 @pytest.mark.parametrize(
@@ -594,5 +541,3 @@ def test_s6_log_run_never_invokes_chown_with_symlinked_log_dir(tmp_path) -> None
     assert after.st_gid == before.st_gid
     assert (victim / "marker").read_text(encoding="utf-8") == "keep"
     assert (victim / "lock").read_text(encoding="utf-8") == "keep-lock"
-
-

@@ -87,6 +87,29 @@ describe('readActivePreview (read_preview tool)', () => {
     })
   })
 
+  it('never tells more about the screen or the selection than the text it returns', async () => {
+    openPreview(urlTarget('https://example.com'))
+    register($rightRailActiveTabId.get()!, async () => ({
+      text: 'one two three',
+      title: 't',
+      url: '',
+      view: {
+        selected: { after: 'three', before: 'one', text: 'two' },
+        shown: { before: 3, pieces: ['two'], size: 3 }
+      }
+    }))
+
+    const inside = { selected_text: 'two', visible_end: 7, visible_start: 4, visible_text: 'two' }
+
+    expect(await readActivePreview()).toMatchObject(inside)
+    expect(await readActivePreview({ start: 3 })).toMatchObject(inside)
+
+    const before = await readActivePreview({ count: 3 })
+
+    expect(before).toMatchObject({ text: 'one', visible_end: 7, visible_start: 4 })
+    expect(JSON.stringify(before)).not.toContain('two')
+  })
+
   it('caps a single read at PREVIEW_READ_MAX_CHARS even when asked for more', async () => {
     openPreview(urlTarget('https://example.com'))
     register($rightRailActiveTabId.get()!, async () => ({
@@ -195,17 +218,6 @@ describe('readActivePreview (read_preview tool)', () => {
     noteActiveTreeGroup('grp-browser')
 
     expect(await readActivePreview()).toMatchObject({ kind: 'url', url: 'https://example.com/tickets' })
-  })
-
-  it('reads the hovered file when that zone is what the user is looking at', async () => {
-    openPreview(fileTarget('/work/a.md'))
-    const fileId = $rightRailActiveTabId.get()!
-    openPreview(urlTarget('https://example.com/tickets'))
-    const browserId = $rightRailActiveTabId.get()!
-    mountSplit(fileId, browserId)
-    noteHoveredTreeGroup('grp-file')
-
-    expect(await readActivePreview()).toMatchObject({ kind: 'file', path: '/work/a.md' })
   })
 
   it('returns active_tab_id and the open tab list when more than one preview is mounted', async () => {

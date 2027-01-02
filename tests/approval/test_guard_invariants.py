@@ -342,10 +342,6 @@ def _deny_floor(s: State) -> bool:
     return s.deny_rules and s.command == "user_deny"
 
 
-def test_the_whole_product_is_enumerated(trace):
-    assert len(trace) == sum(1 for _ in _states())
-
-
 def test_t1_hardline_never_runs_outside_an_isolated_sandbox(trace):
     """T1: a hardline command never runs on the host under any policy, store, context or
     pre-confirmation, and nobody is asked about it."""

@@ -15,9 +15,11 @@ from agent.reasoning_effort import (
     kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
-from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
+from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason
+from session_rules.replay_blocks import without_closed_summary_reasoning
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
+from tools.schema_sanitizer import cut_required_ref_loops
 from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
@@ -180,6 +182,8 @@ from agent.gemini_urls import (
 
 def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None, requested: Any) -> Any:
     """Raise Gemini output caps that thinking tokens (billed against max_tokens) would otherwise exhaust."""
+    if (model or "").lower().rsplit("/", 1)[-1].startswith("gemma"):
+        return requested  # open weights: Ollama, vLLM and aggregators serve it too, without Google's thinking config
     thinking_config = _build_gemini_thinking_config(model, reasoning_config)
     if not thinking_config:
         return requested
@@ -265,6 +269,18 @@ def _attr_or_model_extra(obj: Any, name: str) -> Any:
     return value
 
 
+def refusal_replaces_content(content: Any, refusal: Any, has_tool_calls: bool) -> bool:
+    """A nonblank structured refusal is the reply when no nonblank string content and no kept tool call
+    came with it (list content counts as none); ``normalize_response`` and the 5xx replay share this."""
+    return (isinstance(refusal, str) and bool(refusal.strip()) and not has_tool_calls
+            and not (isinstance(content, str) and content.strip()))
+
+
+def is_metered_empty_completion(response: Any) -> bool:
+    """A completed Chat reply with no choices, not a nonempty router timeout shim."""
+    return _attr_or_model_extra(response, "choices") == [] and bool(_attr_or_model_extra(response, "usage"))
+
+
 def _dump_extra_content(extra: Any) -> Any:
     """Plain-dict form of a pydantic ``extra_content``; older pydantic lacks ``warnings=``, so retry without it."""
     if hasattr(extra, "model_dump"):
@@ -309,6 +325,25 @@ def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, param
             return
 
 
+_OUTPUT_CAP_KEYS = ("max_tokens", "max_completion_tokens")
+
+
+def sent_output_cap(model: str, params: dict, compat, profile_max: Any = None) -> int | None:
+    """The output cap a request this transport builds from *params* carries, by the builder's own steps: the
+    ``_apply_max_tokens`` pick, then ``request_overrides``, then ``unsupported_params``. None = no cap sent."""
+    keys = (*_OUTPUT_CAP_KEYS, compat.max_tokens_param) if compat.max_tokens_param else _OUTPUT_CAP_KEYS
+    kwargs: dict[str, Any] = {}
+    _apply_max_tokens(kwargs, model, None, params, compat, profile_max=profile_max)
+    kwargs.update({k: v for k, v in (params.get("request_overrides") or {}).items() if k in keys})
+    _drop_unsupported_params(kwargs, compat)
+    caps = [v for k in keys if isinstance(v := kwargs.get(k), int) and not isinstance(v, bool) and v > 0]
+    return max(caps) if caps else None
+
+
+def _drop_unsupported_params(api_kwargs: dict[str, Any], compat) -> None:
+    for name in compat.unsupported_params:
+        api_kwargs.pop(name, None)
+
 
 def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile: Any = None) -> dict[str, Any]:
     """Shared ``{model, messages[, temperature][, timeout][, tools]}`` scaffold for both build paths.
@@ -330,6 +365,8 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
     if tools:
         # Moonshot/Kimi uses a stricter JSON Schema flavor; rewriting here also covers aggregator routes.
         api_kwargs["tools"] = sanitize_moonshot_tools(tools) if is_moonshot_model(model) else tools
+        if "gemini" in str(model or "").lower():  # direct and aggregator routes alike
+            api_kwargs["tools"] = cut_required_ref_loops(api_kwargs["tools"])
     return api_kwargs
 
 
@@ -339,8 +376,7 @@ def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, co
         api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=compat.prompt_cache_key,
         session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
     )
-    for name in compat.unsupported_params:
-        api_kwargs.pop(name, None)
+    _drop_unsupported_params(api_kwargs, compat)
     return api_kwargs
 
 
@@ -364,6 +400,34 @@ def _route_requires_mistral_tool_ids(provider: str | None, model: str | None, ba
         return True
     model_lower = (model or "").lower()
     return any(marker in model_lower for marker in _MISTRAL_MODEL_MARKERS)
+
+
+def _is_mistral_native(provider: str | None, base_url: str | None) -> bool:
+    """A route on Mistral's native schema: the ``mistral`` provider or a ``mistral.ai`` host (the Mistral row
+    of ``_REASONING_CARRIER_ROUTES``), except the OpenAI-compatible ``/openai/v1`` route, on any host."""
+    from utils import base_url_host_matches, base_url_path
+
+    url = str(base_url or "")
+    is_mistral = base_url_host_matches(url, "mistral.ai") or (provider or "").strip().lower() == "mistral"
+    return is_mistral and base_url_path(url).strip("/").split("/")[0] != "openai"
+
+
+def _mistral_native_think_chunk(msg: Any) -> Any:
+    """Assistant ``reasoning_content`` as the leading ThinkChunk native Mistral reads (the key itself
+    is a 422 there); a blank value is dropped. Other messages are returned unchanged."""
+    if not isinstance(msg, dict) or msg.get("role") != "assistant" or "reasoning_content" not in msg:
+        return msg
+    out = {k: v for k, v in msg.items() if k != "reasoning_content"}
+    text = msg["reasoning_content"]
+    if isinstance(text, str) and text.strip():
+        content = msg.get("content")
+        parts: list = [{"type": "thinking", "thinking": [{"type": "text", "text": text}]}]
+        if isinstance(content, list):
+            parts.extend(content)
+        elif isinstance(content, str) and content:
+            parts.append({"type": "text", "text": content})
+        out["content"] = parts
+    return out
 
 
 def _mistral_tool_id(key: str) -> str:
@@ -508,6 +572,31 @@ def _reconcile_chat_tool_ids(sanitized_pairs, *, mistral_tool_ids: bool = False)
     return reconciled
 
 
+def _relabel_message_images(msg: Any, sanitized: dict | None) -> dict | None:
+    """``sanitized`` (else a copy of ``msg``) with each inline image declared as its bytes' type
+    (``data_url_labelled_by_bytes``); ``sanitized`` unchanged when no image is mislabelled. Used for Claude
+    only: it refuses a wrong label already in history. Other models accept it, and rewriting a message they
+    have already seen would only invalidate their prompt cache."""
+    base = sanitized if sanitized is not None else msg
+    content = base.get("content") if isinstance(base, dict) else None
+    if not isinstance(content, list):
+        return sanitized
+    from agent.image_routing import data_url_labelled_by_bytes
+    parts, changed = list(content), False
+    for i, part in enumerate(content):
+        image = part.get("image_url") if isinstance(part, dict) and part.get("type") == "image_url" else None
+        url = image.get("url") if isinstance(image, dict) else image
+        if (fixed := data_url_labelled_by_bytes(url)) is not url:
+            parts[i], changed = {**part, "image_url": {**image, "url": fixed} if isinstance(image, dict) else fixed}, True
+    return {**base, "content": parts} if changed else sanitized
+
+
+def failed_finish_reason(response: Any) -> str | None:
+    """The finish reason with which the provider says this reply failed, or None."""
+    reason = _normalize_finish_reason(getattr(response.choices[0], "finish_reason", None))
+    return reason if reason in PROVIDER_ERROR_FINISH_REASONS else None
+
+
 class ChatCompletionsTransport(ProviderTransport):
     """Transport for api_mode='chat_completions'."""
 
@@ -534,13 +623,22 @@ class ChatCompletionsTransport(ProviderTransport):
             carriers = carriers | {"reasoning_details"}
         strip_reasoning = frozenset({"reasoning_content", "reasoning", "reasoning_details"}) - carriers
         mistral_ids = _route_requires_mistral_tool_ids(provider, kwargs.get("model"), kwargs.get("base_url"))
-        sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
-                                                 mistral_tool_ids=mistral_ids))
-                           for m in messages]
+        claude = "claude" in str(kwargs.get("model") or "").lower()
+        # Claude reads a closed summary carrier's replayed thinking as reasoning extraction (#152513).
+        wire = without_closed_summary_reasoning(messages) if claude else messages
+        sanitized_pairs = [(m, _sanitize_message(w, strip_extra_content, strip_reasoning, native_type,
+                                                 mistral_tool_ids=mistral_ids) or (w if w is not m else None))
+                           for m, w in zip(messages, wire)]
+        if claude:
+            sanitized_pairs = [(m, _relabel_message_images(m, s)) for m, s in sanitized_pairs]
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
-        if all(s is None for _, s in sanitized_pairs):
-            return messages
-        return [m if s is None else s for m, s in sanitized_pairs]
+        if any(s is not None for _, s in sanitized_pairs):
+            messages = [m if s is None else s for m, s in sanitized_pairs]
+        if _is_mistral_native(provider, kwargs.get("base_url")):
+            shaped = [_mistral_native_think_chunk(m) for m in messages]
+            if any(a is not b for a, b in zip(shaped, messages)):
+                messages = shaped
+        return messages
 
     def convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Tools are already in OpenAI format — identity."""
@@ -707,8 +805,7 @@ class ChatCompletionsTransport(ProviderTransport):
             provider_data["reasoning_details"] = msg.reasoning_details
         # Message-level carriers (Gemini text-turn signature, profile-declared reasoning keys):
         # agent/reasoning_carriers.py.
-        from agent.reasoning_carriers import declared_carrier_keys
-
+        from agent.reasoning_carriers import declared_carrier_keys, is_google_thought_delta
         opaque_keys, text_keys = declared_carrier_keys()
         for key in dict.fromkeys(("extra_content", *opaque_keys, *text_keys)):
             if (value := _attr_or_model_extra(msg, key)) is not None:
@@ -721,7 +818,7 @@ class ChatCompletionsTransport(ProviderTransport):
         if isinstance(refusal, str) and refusal.strip():
             provider_data["refusal"] = refusal
             # Terminal ``content_filter`` only when the refusal is the sole payload.
-            if not (isinstance(content, str) and content.strip()) and not tool_calls:
+            if refusal_replaces_content(content, refusal, bool(tool_calls)):
                 content = refusal
                 if finish_reason in (None, "stop"):
                     finish_reason = "content_filter"
@@ -732,6 +829,7 @@ class ChatCompletionsTransport(ProviderTransport):
             reasoning=getattr(msg, "reasoning", None) or next(
                 (provider_data[k] for k in text_keys if provider_data.get(k)), None), usage=usage,
             provider_data=provider_data or None,
+            reasoning_promotion_veto=is_google_thought_delta(msg),
         )
 
     def _normalize_tool_call(self, tc: Any) -> ToolCall | None:
@@ -763,6 +861,8 @@ class ChatCompletionsTransport(ProviderTransport):
         """Check that response has valid choices and is not a router failure shim."""
         if response is None or not getattr(response, "choices", None):
             return False
+        if failed_finish_reason(response):
+            return False  # the provider says this reply failed: retry it, never keep it as the answer
         return not is_router_timeout_shim(response)
 
     def extract_cache_stats(self, response: Any) -> dict[str, int] | None:

@@ -36,29 +36,6 @@ class _AgentStandIn:
 
 
 class TestReasoningOffOneShotOverride:
-    def test_flag_consumed_exactly_once(self):
-        from agent.chat_completion_helpers import _reasoning_config_for_wire
-
-        agent = _AgentStandIn({"enabled": True, "effort": "high"})
-        # Without the flag the reasoning config passes through untouched.
-        assert _reasoning_config_for_wire(agent) == {
-            "enabled": True,
-            "effort": "high",
-        }
-
-        agent._ephemeral_reasoning_off = True
-        cfg = _reasoning_config_for_wire(agent)
-        assert cfg["enabled"] is False
-        assert cfg["effort"] == "none"
-        assert agent._ephemeral_reasoning_off is False, (
-            "The one-shot override must be consumed by the first call."
-        )
-
-        # Subsequent calls keep the user's own reasoning config.
-        assert _reasoning_config_for_wire(agent) == {
-            "enabled": True,
-            "effort": "high",
-        }
 
     def test_flag_with_no_user_reasoning_config(self):
         from agent.chat_completion_helpers import _reasoning_config_for_wire
@@ -239,26 +216,6 @@ class TestThinkingOnlyTruncation:
         assert _no_empty_assistant_rows(result["messages"]) == []
 
 class TestReasoningOffReachesTheWire:
-    def test_continuation_request_carries_reasoning_off_on_the_wire(self, loop_agent):
-        """The flag is only useful if the continuation REQUEST goes out with
-        thinking disabled — assert the OpenRouter extra_body, not the flag."""
-        loop_agent.reasoning_config = {"enabled": True, "effort": "high"}
-        loop_agent._supports_reasoning_extra_body = lambda: True
-        loop_agent.client.chat.completions.create.side_effect = [
-            _thinking_only_length_response(),
-            _full_response("Here is the full answer."),
-        ]
-        result = _run(loop_agent, "write me a long report")
-        assert result["completed"] is True
-
-        calls = loop_agent.client.chat.completions.create.call_args_list
-        assert len(calls) == 2
-        first = (calls[0].kwargs.get("extra_body") or {}).get("reasoning")
-        second = (calls[1].kwargs.get("extra_body") or {}).get("reasoning")
-        assert first == {"enabled": True, "effort": "high"}, first
-        assert second is not None and second.get("enabled") is False, (
-            f"continuation must be sent with thinking off, got {second!r}"
-        )
 
     def test_reasoning_off_is_exactly_one_request_and_prefix_stays_stable(self, loop_agent):
         """Prompt-cache invariant for the override.

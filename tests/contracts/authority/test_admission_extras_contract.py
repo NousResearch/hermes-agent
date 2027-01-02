@@ -8,7 +8,7 @@ from persistence import AuthorityRefusal, FenceStale
 from persistence.authority.admissions import ActiveReplace, ApiTargetClaim, CarrierRewind, GateRefusal, QueuedReplacement, RetryRewriteRefused
 from session_rules.automation import FOLDED_COMPLETION_TEXT
 from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
-from persistence.conversation.messages import NewMessage
+from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession
 
 SESSION = "sess-extra"
@@ -133,6 +133,9 @@ def test_active_replace_rewrites_the_transcript_inside_the_admission(backend, sc
     rewrite = ActiveReplace(SESSION, messages=({"role": "user", "content": "first"},), expected_active_ids=pinned)
     _record, created = _admit(store, epoch, "retry", rewrite=rewrite)
     assert created and [r.content for r in store.messages.read_transcript(SESSION)] == ["first"]
+    # CONTRACT: the replaced rows stay stored, marked removed, so no archived or parent copy of them is shown again.
+    stored = store.messages.read_transcript(SESSION, TranscriptRead(view=TranscriptView.ALL))
+    assert [r.content for r in stored] == ["first", "answer"]
     # CONTRACT: a transcript that moved since the plan refuses both the rewrite and the admission.
     store.messages.append(SESSION, NewMessage(role="assistant", content="later"))
     stale = ActiveReplace(SESSION, messages=(), expected_active_ids=pinned)

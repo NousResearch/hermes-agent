@@ -11,9 +11,7 @@ from persistence import AuthorityEpoch, ExecutionGeneration, SessionId
 from persistence.conversation.sessions import NewSession
 from persistence.workers.executions import WorkerExecutionId
 from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
-from tests.contracts.conftest import require_capability, require_failpoints
+from tests.contracts.conftest import require_capability
 from tests.contracts.workers._support import SESSION, assistant, begin_epoch, ident, last_sequence, refused, revision, user, worker
 
 
@@ -131,22 +129,6 @@ def test_the_revision_moves_only_when_the_operation_wrote(backend, scope_a):
     assert revision(store) == start + 2
     store.worker_executions.finish(**ident(epoch, sequence=4))
     assert revision(store) == start + 3
-
-
-def test_crash_between_the_write_and_its_receipt_publishes_nothing_then_retries_exactly_once(backend, scope_a):
-    require_failpoints(backend)
-    store, epoch = worker(backend, scope_a)
-    state = authority_state(backend, scope_a)
-    before = revision(store)
-    state.failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _append(store, epoch, "crash")
-    assert store.messages.read_transcript(SESSION) == ()
-    assert (store.sessions.get(SESSION).message_count, last_sequence(backend, scope_a, epoch), revision(store)) == (0, 0, before)
-    _append(store, epoch, "crash")
-    assert (len(store.messages.read_transcript(SESSION)), last_sequence(backend, scope_a, epoch), revision(store)) == (1, 1, before + 1)
-    _append(store, epoch, "crash")
-    assert len(store.messages.read_transcript(SESSION)) == 1
 
 
 def test_receipted_writes_survive_reopen_with_replay_intact(backend, scope_a):

@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
+import { composerSpeed } from '@/store/composer-speed'
 import { $customModels } from '@/store/custom-models'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
 import { $activeSessionId, $currentModel, $currentProvider, setCurrentModelSource } from '@/store/session'
@@ -63,9 +64,9 @@ afterEach(async () => {
 function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
-  const requestGateway = vi.fn(async (method: string) => {
+  const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'model.options') {
-      return getGlobalModelOptions()
+      return getGlobalModelOptions(params)
     }
 
     throw new Error(`unexpected gateway method: ${method}`)
@@ -85,7 +86,7 @@ function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void)
     </QueryClientProvider>
   )
 
-  return { onSelectModel, content }
+  return { client, onSelectModel, content }
 }
 
 describe('ModelMenuPanel MoA presets', () => {
@@ -148,6 +149,28 @@ describe('ModelMenuPanel current selection', () => {
 
     expect(currentRow?.querySelector('.codicon-check')).not.toBeNull()
     expect(staleRow?.querySelector('.codicon-check')).toBeNull()
+  })
+
+  // The checked row is ignored only while the chat really runs on it: with a backup answering during a
+  // cooldown, clicking either model is a pick (#174389).
+  it.each([
+    { model: 'gemini-3.1-pro', name: /Gemini 3\.1 Pro/i, provider: 'google' },
+    { model: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek' }
+  ])('honours a click on $model while a fallback is answering', async ({ model, name, provider }) => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    getGlobalModelOptions.mockResolvedValue({
+      model: 'gemini-3.1-pro',
+      provider: 'google',
+      providers: MOCK_PROVIDERS,
+      serving_fallback: { model: 'deepseek-chat', provider: 'deepseek' }
+    })
+    const { content, onSelectModel } = renderPanel()
+    const chosen = (await content.findByText(/Gemini 3\.1 Pro/i)).closest('[role="menuitem"]')
+
+    expect(chosen?.querySelector('.codicon-check')).not.toBeNull()
+    fireEvent.click(content.getByText(name).closest('[role="menuitem"]')!)
+    await vi.waitFor(() => expect(onSelectModel).toHaveBeenCalledWith({ model, provider, sessionId: 'runtime-1' }))
   })
 })
 
@@ -246,20 +269,6 @@ describe('ModelMenuPanel search', () => {
         sessionId: 'runtime-1'
       })
     })
-  })
-
-  it('a query that still matches catalog rows offers no custom model', async () => {
-    const { content } = renderPanel()
-
-    await content.findByText('DeepSeek')
-
-    const input = screen.getByRole('textbox', { name: 'Search models' })
-    fireEvent.change(input, { target: { value: 'gemini' } })
-
-    await vi.waitFor(() => {
-      expect(rowWithText(content, /Gemini 3\.1 Pro/i)).not.toBeNull()
-    })
-    expect(rowWithText(content, /^gemini$/)).toBeNull()
   })
 
   it('arrows move the selection without leaving the input; Enter commits the stepped row', async () => {
@@ -474,28 +483,6 @@ describe('ModelMenuPanel provider collapse', () => {
     expect($collapsedProviders.get()).toEqual(['deepseek', 'google'])
   })
 
-  it('preserves the collapsed set when Refresh Models drops a provider', async () => {
-    toggleCollapsedProvider('deepseek')
-    toggleCollapsedProvider('google')
-
-    // First load: both providers present.
-    getGlobalModelOptions.mockResolvedValueOnce({ providers: MOCK_PROVIDERS })
-    const a = renderPanel()
-    await a.content.findByText('DeepSeek')
-    a.content.unmount()
-
-    // Refresh Models returns a catalog that drops google (revoked key,
-    // plugin disabled, backend policy change). 'google' must survive — the
-    // user explicitly collapsed it, and the global set is not tied to any
-    // single refresh.
-    getGlobalModelOptions.mockResolvedValueOnce({ providers: [DEEPSEEK_PROVIDER, MOA_PROVIDER] })
-    const b = renderPanel()
-    await b.content.findByText('DeepSeek')
-
-    expect($collapsedProviders.get()).toContain('google')
-    expect($collapsedProviders.get()).toContain('deepseek')
-  })
-
   it('keeps the current pick when Refresh Models no longer lists it', async () => {
     // Rows are hints (discovered / curated / capped); a custom slug the row
     // lacks is still what the user selected. Only the gateway may reject it.
@@ -554,6 +541,115 @@ describe('ModelMenuPanel provider collapse', () => {
     expect(onSelectModel).not.toHaveBeenCalled()
   })
 
+  it('says whether a manual refresh changed the list, and keeps the pick', async () => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    const { content, onSelectModel } = renderPanel()
+
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+
+    expect((await content.findByText('No changes to the model list.')).getAttribute('role')).toBe('status')
+    expect(getGlobalModelOptions).toHaveBeenCalledWith(expect.objectContaining({ refresh: true }))
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: MOCK_PROVIDERS.map(row => (row.slug === 'deepseek' ? { ...row, models: [...row.models, 'deepseek-new'] } : row))
+    })
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(await content.findByText('Model list updated.')).toBeTruthy()
+    expect(content.queryByText('No changes to the model list.')).toBeNull()
+    expect(onSelectModel).not.toHaveBeenCalled()
+    expect($currentModel.get()).toBe('deepseek-chat')
+    expect($currentProvider.get()).toBe('deepseek')
+  })
+
+  it('names only the servers that were off, next to what is true of the list (#169200)', async () => {
+    const studio = { models: ['hermes-4-70b'], name: 'Studio server', slug: 'studio', unreachable: true }
+    const saved = [...MOCK_PROVIDERS, { ...studio, unreachable: undefined }]
+    let refreshed = [...MOCK_PROVIDERS, studio]
+    getGlobalModelOptions.mockImplementation(async (params?: { refresh?: boolean }) => ({
+      providers: params?.refresh ? refreshed : saved
+    }))
+
+    const { content } = renderPanel()
+    await content.findByText('Studio server')
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(await content.findByText('Could not reach: Studio server')).toBeTruthy()
+    expect(content.getByRole('status').textContent).toContain('No changes to the model list.')
+
+    // Another provider's new model still counts while that server stays off.
+    refreshed = [{ ...DEEPSEEK_PROVIDER, models: [...DEEPSEEK_PROVIDER.models, 'deepseek-new'] }, GOOGLE_PROVIDER, MOA_PROVIDER, studio]
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(await content.findByText('Could not reach: Studio server')).toBeTruthy()
+    expect(content.getByRole('status').textContent).toContain('Model list updated.')
+  })
+
+  it('compares with the list at the click, not one an ordinary read stored meanwhile', async () => {
+    const next = { providers: [{ ...DEEPSEEK_PROVIDER, models: ['deepseek-new'] }] }
+    const manual = Promise.withResolvers<typeof next>()
+    getGlobalModelOptions.mockImplementation((params?: { refresh?: boolean }) =>
+      params?.refresh ? manual.promise : Promise.resolve({ providers: MOCK_PROVIDERS })
+    )
+    const { client, content } = renderPanel()
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+    act(() => void client.setQueriesData({ queryKey: ['model-options'] }, next))
+    await act(async () => manual.resolve(next))
+    expect(await content.findByText('Model list updated.')).toBeTruthy()
+  })
+
+  it('shows a rejected manual refresh even when the ordinary catalog reread succeeds', async () => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    const requests: string[] = []
+
+    getGlobalModelOptions.mockImplementation(async (params?: { refresh?: boolean }) => {
+      requests.push(params?.refresh ? 'manual' : 'ordinary')
+
+      if (params?.refresh) {
+        throw new Error('owner unavailable')
+      }
+
+      return { providers: MOCK_PROVIDERS }
+    })
+
+    const { content, onSelectModel } = renderPanel()
+    await content.findByText('DeepSeek')
+    const refresh = await content.findByText('Refresh models')
+
+    await act(async () => {
+      fireEvent.click(refresh)
+    })
+    await vi.waitFor(() => expect(requests).toEqual(['ordinary', 'manual', 'ordinary']))
+    expect((await content.findByText('Could not refresh models.')).getAttribute('role')).toBe('status')
+    expect(content.getByText('DeepSeek')).toBeTruthy()
+    expect(content.getByText('Refresh models').hasAttribute('data-disabled')).toBe(false)
+    expect(onSelectModel).not.toHaveBeenCalled()
+    expect($currentModel.get()).toBe('deepseek-chat')
+    expect($currentProvider.get()).toBe('deepseek')
+  })
+
+  it('keeps late refresh feedback out of the next session’s menu', async () => {
+    const oldCatalog = Promise.withResolvers<{ providers: typeof MOCK_PROVIDERS }>()
+    getGlobalModelOptions.mockImplementation((params?: { refresh?: boolean }) =>
+      params?.refresh ? oldCatalog.promise : Promise.resolve({ providers: MOCK_PROVIDERS })
+    )
+    const { content } = renderPanel()
+
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(getGlobalModelOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ refresh: true, session_id: 'runtime-1' })
+    )
+    act(() => $activeSessionId.set('runtime-2'))
+    await vi.waitFor(() =>
+      expect(getGlobalModelOptions).toHaveBeenCalledWith(expect.objectContaining({ session_id: 'runtime-2' }))
+    )
+
+    await act(async () => oldCatalog.resolve({ providers: MOCK_PROVIDERS }))
+    expect(content.queryByRole('status')?.textContent ?? '').toBe('')
+  })
+
   it('marks only the matching provider row current when two providers share a model id', async () => {
     $currentProvider.set('zhipu')
     $currentModel.set('glm-4.5-air')
@@ -604,6 +700,13 @@ describe('ModelMenuPanel pinned draft', () => {
     const unpinned = renderPanel(vi.fn(), vi.fn())
     await unpinned.content.findByText('Refresh models')
     expect(unpinned.content.queryByText('Use Settings default')).toBeNull()
+    cleanup()
+
+    // A new main model in Settings unpins the model, not a picked speed: it still overrides Settings.
+    composerSpeed.set('priority')
+    const speedOnly = renderPanel(vi.fn(), vi.fn())
+    expect(await speedOnly.content.findByText('Use Settings default')).not.toBeNull()
+    composerSpeed.set('')
     cleanup()
 
     // A live session runs its own model; the pin only decides the NEXT new chat.

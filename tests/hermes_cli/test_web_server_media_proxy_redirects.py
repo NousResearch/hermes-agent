@@ -43,6 +43,27 @@ async def test_redirect_off_the_allowlist_is_not_followed(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize("address", ["::1", "::ffff:127.0.0.1"])
+async def test_ipv6_zone_id_does_not_match_the_allowlist(monkeypatch, address, redirected):
+    fetched = []
+    literal = f"http://[{address}%.fal.media]/x.png"
+
+    def handler(request):
+        fetched.append(request.url.host)
+        if request.url.host == "v3.fal.media":
+            return httpx.Response(302, headers={"location": literal})
+        return _image(request)
+
+    _route_through(monkeypatch, handler)
+    url = "https://v3.fal.media/media/abc" if redirected else literal
+    with pytest.raises(HTTPException) as exc:
+        await files.proxy_remote_media(url, request=None)
+    assert exc.value.status_code == 403
+    assert fetched == (["v3.fal.media"] if redirected else [])
+
+
+@pytest.mark.asyncio
 async def test_redirect_between_allowlisted_hosts_is_followed(monkeypatch):
     def handler(request):
         if request.url.host == "fal.run":

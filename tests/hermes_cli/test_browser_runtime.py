@@ -7,6 +7,7 @@ import pytest
 import pm
 from hermes_cli import browser_runtime
 from pm import paths
+from pm.artifact_mirror import resolve_artifacts
 
 
 def _fake_pm_chromium(store):
@@ -23,7 +24,7 @@ def _fake_pm_chromium(store):
     facts = pm.Facts(store / "facts.json")
     facts.record(
         "chromium", version, entry.name, {"PLAYWRIGHT_BROWSERS_PATH": str(store)}, store,
-        target=target, artifacts=[a["sha256"] for a in lock.artifacts("chromium", target)],
+        target=target, artifacts=[a["sha256"] for a in resolve_artifacts(lock.artifacts("chromium", target), target)],
     )
     return binary, facts
 

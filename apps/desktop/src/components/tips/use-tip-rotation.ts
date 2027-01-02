@@ -21,20 +21,21 @@
  */
 
 import { useEffect } from 'react'
-import { useNavigate } from 'react-router'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
+import { useStableNavigateSource } from '@/app/stable-navigate'
 import type { Translations } from '@/i18n/types'
 import { resolveTipAnchor } from '@/lib/tips/anchor'
 import { TIP_CATALOG } from '@/lib/tips/catalog'
 import { nextTip } from '@/lib/tips/rotation'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { onboardingSurfaceActive } from '@/store/onboarding-presence'
-import { $awaitingResponse, $busy } from '@/store/session'
+import { $awaitingResponse, $busy, $connection } from '@/store/session'
 import { $activeTip, $lastTipId, $nextTipAt, $retiredTips, $tipsEnabled, $tipShownAt, showTip } from '@/store/tips'
+import { $toursEnabled } from '@/store/tours'
 import { checkTutorialLifetime } from '@/store/tutorial-lifetime'
 
-import { offerLocalRuntimeUpdateTip } from './local-runtime-update-offer'
+import { localRuntimeUpdateNextCheckMs, offerLocalRuntimeUpdateTip } from './local-runtime-update-offer'
 
 export const TICK_MS = 30_000
 const UPDATE_TICK_MS = 1_000
@@ -71,7 +72,8 @@ export function appIsQuiet(lastTypedAt: number): boolean {
 
 /** Drive the ambient rotation for as long as the host is mounted. */
 export function useTipRotation(copy: Translations['tips']) {
-  const navigate = useNavigate()
+  // Stable: a navigation must not restart the clock below, nor measure the page again on every chat switch.
+  const navigate = useStableNavigateSource()
 
   useEffect(() => {
     checkTutorialLifetime()
@@ -94,11 +96,15 @@ export function useTipRotation(copy: Translations['tips']) {
     }
 
     // Engine updates use the first quiet chat moment, independently of the tutorial clock.
+    const isUpdateEligible = () =>
+      $connection.get()?.mode === 'local' &&
+      $localModelsEnabled.get() &&
+      $tipsEnabled.get() &&
+      !$activeTip.get()
+
     const offerUpdate = () => {
       if (
-        !$localModelsEnabled.get() ||
-        !$tipsEnabled.get() ||
-        $activeTip.get() ||
+        !isUpdateEligible() ||
         !appIsQuiet(lastTypedAt) ||
         !resolveTipAnchor(document, ['[data-tour="model-pill"]'])
       ) {
@@ -154,6 +160,58 @@ export function useTipRotation(copy: Translations['tips']) {
       })
     }
 
+    // Track explicit blur events rather than starting paused on `!hasFocus()`,
+    // so callers/tests that mount with focus mocked false and later restore it
+    // without dispatching a `focus` event still get checked when `mode === 'local'`.
+    let blurred = false
+    let disposed = false
+    let timer: number | undefined
+    let updateTimer: number | undefined
+
+    const clearUpdateTimer = () => {
+      if (updateTimer !== undefined) {
+        window.clearTimeout(updateTimer)
+        updateTimer = undefined
+      }
+    }
+
+    const scheduleUpdate = () => {
+      clearUpdateTimer()
+
+      if (disposed || blurred || document.visibilityState !== 'visible' || !isUpdateEligible()) {
+        return
+      }
+
+      const delay = localRuntimeUpdateNextCheckMs(UPDATE_TICK_MS)
+      updateTimer = window.setTimeout(() => {
+        updateTimer = undefined
+        offerUpdate()
+        scheduleUpdate()
+      }, delay)
+    }
+
+    const syncTimers = () => {
+      const paused = blurred || document.visibilityState !== 'visible'
+      const needsOfferTick = $tipsEnabled.get() || $toursEnabled.get()
+
+      if (paused || !needsOfferTick) {
+        if (timer !== undefined) {
+          window.clearInterval(timer)
+          timer = undefined
+        }
+
+        clearUpdateTimer()
+
+        return
+      }
+
+      if (timer === undefined) {
+        timer = window.setInterval(offer, TICK_MS)
+      }
+
+      scheduleUpdate()
+    }
+
     // Turning tips on is its own kind of settled: the delay guards a
     // launch you came into with a purpose, and has nothing to say about someone
     // who just asked for tips and is owed the sight of one working.
@@ -163,23 +221,66 @@ export function useTipRotation(copy: Translations['tips']) {
         offerUpdate()
         offer()
       }
+
+      syncTimers()
     })
 
-    const timer = window.setInterval(offer, TICK_MS)
-    const updateTimer = $localModelsEnabled.get() ? window.setInterval(offerUpdate, UPDATE_TICK_MS) : undefined
-    offerUpdate()
+    const unbindConnection = $connection.listen(syncTimers)
+    const unbindLocalModels = $localModelsEnabled.listen(syncTimers)
+    const unbindActiveTip = $activeTip.listen(syncTimers)
+    const unbindTours = $toursEnabled.listen(syncTimers)
 
-    window.addEventListener('keydown', noteTyping, true)
+    const onBlur = () => {
+      blurred = true
+      syncTimers()
+    }
 
-    return () => {
-      unbindSwitch()
-      window.clearInterval(timer)
+    const onFocus = () => {
+      blurred = false
+      offerUpdate()
+      syncTimers()
+    }
 
-      if (updateTimer !== undefined) {
-        window.clearInterval(updateTimer)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !blurred) {
+        offerUpdate()
       }
 
+      syncTimers()
+    }
+
+    offerUpdate()
+    syncTimers()
+
+    const onPowerResume = () => {
+      offerUpdate()
+      syncTimers()
+    }
+
+    window.addEventListener('keydown', noteTyping, true)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
+    const stopPower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
+
+    return () => {
+      disposed = true
+      unbindSwitch()
+      unbindConnection()
+      unbindLocalModels()
+      unbindActiveTip()
+      unbindTours()
+      stopPower?.()
+
+      if (timer !== undefined) {
+        window.clearInterval(timer)
+      }
+
+      clearUpdateTimer()
       window.removeEventListener('keydown', noteTyping, true)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [copy, navigate])
 }

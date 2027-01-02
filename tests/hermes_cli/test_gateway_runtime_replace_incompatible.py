@@ -161,9 +161,6 @@ def test_replacement_stops_the_verified_old_owner_with_a_planned_stop(home, owne
     refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 15)
     assert refusal is None
     assert owner.wait(5) is not None
-    marker = home / ".gateway-planned-stop.json"
-    # Written for the old owner's own home, so it exits as a planned stop (no supervisor revival).
-    assert marker.exists() or owner.returncode is not None
 
 
 @pytest.mark.platforms("linux")

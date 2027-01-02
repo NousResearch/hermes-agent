@@ -82,6 +82,42 @@ async def test_transport_reads_the_approved_file_after_a_later_directory_swap(wo
 
 
 @pytest.mark.asyncio
+async def test_closing_staged_media_from_another_thread_still_removes_the_copies(workspace):
+    """An abandoned turn is closed off its own context: the staged-path reset cannot apply there,
+    but it must not raise out of ``close()`` and skip the turn's remaining cleanup."""
+    import threading
+
+    cleanup = ExitStack()
+    ran = []
+    cleanup.callback(ran.append, "turn cleanup")
+    out = await _extract("done MEDIA:/workspace/out/report.txt", cleanup)
+    [(attachment, _voice)] = out.media_files
+    assert attachment in BasePlatformAdapter.staged_media_paths.get()
+    errors = []
+
+    def close():
+        try:
+            cleanup.close()
+        except BaseException as e:
+            errors.append(e)
+    worker = threading.Thread(target=close)
+    worker.start()
+    worker.join()
+    assert errors == []
+    assert ran == ["turn cleanup"]
+    assert not Path(attachment).exists()
+
+
+@pytest.mark.asyncio
+async def test_in_context_close_restores_the_staged_paths(workspace):
+    before = BasePlatformAdapter.staged_media_paths.get()
+    with ExitStack() as cleanup:
+        out = await _extract("done MEDIA:/workspace/out/report.txt", cleanup)
+        assert out.media_files[0][0] in BasePlatformAdapter.staged_media_paths.get()
+    assert BasePlatformAdapter.staged_media_paths.get() == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("link_to", ["elsewhere", "nothing_yet"])
 async def test_path_changed_between_validation_and_pinning_is_not_sent(workspace, monkeypatch, tmp_path, link_to):
     validate = BasePlatformAdapter.filter_media_delivery_paths

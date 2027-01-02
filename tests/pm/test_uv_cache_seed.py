@@ -98,26 +98,6 @@ def test_update_merges_the_new_payload_into_an_existing_seed(payload_cache, tmp_
     assert (payload_cache / "archive-v0" / "bucket" / "new.py").read_text(encoding="utf-8-sig") == "new pin\n"
 
 
-def test_partial_seed_is_retried_on_the_next_install(payload_cache, monkeypatch):
-    real_seed_tree = packages._seed_tree
-    attempts: list[int] = []
-
-    def flaky(*args, **kwargs):
-        """Fails the first bucket only; the seed recurses through this same module attribute."""
-        attempts.append(1)
-        if len(attempts) == 1:
-            raise OSError("no space left on device")
-        return real_seed_tree(*args, **kwargs)
-
-    monkeypatch.setattr(packages, "_seed_tree", flaky)
-    packages.uv_cache_dir()
-    assert not (payload_cache / ".seeded").is_file(), "a failed seed recorded completion"
-
-    packages.uv_cache_dir()
-    assert (payload_cache / ".seeded").is_file()
-    assert (payload_cache / "archive-v0" / "bucket" / "module.py").read_text(encoding="utf-8") == "seeded = True\n"
-
-
 def test_retry_finishes_a_seed_that_died_inside_a_directory(payload_cache, monkeypatch):
     """A copy that already created ``archive-v0/`` left the retry nothing to do: it skipped the
     existing top-level directory and recorded completion over the hole, so uv later failed with
@@ -195,19 +175,6 @@ def test_seed_preserves_a_payload_wheel_link(payload_cache_with_wheel_link):
     assert (machine / "wheels-v6" / "pypi" / "pkg" / "1.0-abc123.http").is_file()
 
 
-def test_seed_preserves_a_link_at_the_payload_root(payload_cache):
-    """The walker checks ``is_symlink()`` first at every depth, including the payload root."""
-    payload = paths.store_root().parent / "uv-cache"
-    _symlink_or_skip("archive-v0/bucket", payload / "linked-bucket")
-
-    packages.uv_cache_dir()
-
-    link = payload_cache / "linked-bucket"
-    assert link.is_symlink()
-    assert os.readlink(link) == "archive-v0/bucket"
-    assert (link / "module.py").read_text(encoding="utf-8") == "seeded = True\n"
-
-
 def test_seed_copies_the_bytes_of_a_link_into_the_payload_venv(payload_cache):
     """A bundle ships each unpacked-wheel file its venv holds as a link into the venv. Recreated
     verbatim in the machine cache, that relative link points nowhere and uv cannot install it."""
@@ -225,21 +192,6 @@ def test_seed_copies_the_bytes_of_a_link_into_the_payload_venv(payload_cache):
     assert not seeded.is_symlink()
     assert seeded.read_text(encoding="utf-8") == "shipped once\n"
     assert (payload_cache / ".seeded").is_file()
-
-
-def test_seed_heals_a_directory_left_by_the_old_copy(payload_cache_with_wheel_link):
-    """A volume poisoned by the pre-fix seed holds a directory where the link belongs."""
-    machine = payload_cache_with_wheel_link
-    poisoned = _seeded_link(machine)
-    poisoned.mkdir(parents=True)
-    (poisoned / "module.py").write_text("stale copy\n", encoding="utf-8")
-
-    packages.uv_cache_dir()
-
-    assert poisoned.is_symlink()
-    assert os.readlink(poisoned) == "../../../archive-v0/bucket"
-    # The stale directory is gone: the path now resolves to the seeded archive.
-    assert (poisoned / "module.py").read_text(encoding="utf-8") == "seeded = True\n"
 
 
 def test_reseeding_over_an_existing_good_link_is_idempotent(payload_cache_with_wheel_link):

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from agent.chat_completion_helpers import _codex_summary_attempt
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+from agent.media_input import remember_video_frames
 from agent.transports import video_read
 from agent.transports.codex import ResponsesApiTransport
 
@@ -31,7 +32,12 @@ def test_only_a_real_group_in_the_callers_own_conversation_is_readable(tmp_path,
     lone = [{"role": "user", "content": [_label(clip)]}]
     assert serve(_agent(), args, InlineToolContext(effective_task_id="t", messages=lone)) == "Unknown video_id."
 
+    # Nor does a typed label beside an image the user attached.
+    typed = [_label(clip), {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0="}}]
+    assert video_read.replace_video_groups(typed) == (typed, 0)
+
     # A real group in THIS conversation reads; another conversation holding no such group cannot.
+    remember_video_frames(clip, [_IMG, _IMG])
     own = [{"role": "user", "content": [_label(clip), _IMG, _IMG]}]
     assert video_read.replace_video_groups(own[0]["content"])[1] == 1
     assert str(clip) in serve(_agent(), args, InlineToolContext(effective_task_id="t", messages=own))
@@ -69,6 +75,7 @@ def test_a_tool_free_summary_request_carries_frames_not_a_video_reference(tmp_pa
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(b"\0")
     messages = [{"role": "user", "content": [{"type": "text", "text": "what happens?"}, _label(clip), _IMG, _IMG]}]
+    remember_video_frames(clip, [_IMG, _IMG])
     sent: list[dict] = []
     agent = SimpleNamespace(
         _build_api_kwargs=lambda msgs: ResponsesApiTransport().build_kwargs(

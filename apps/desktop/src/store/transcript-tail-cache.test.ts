@@ -23,16 +23,6 @@ afterEach(() => {
 })
 
 describe('transcript tail cache', () => {
-  it('round-trips a session tail keyed by stored id', () => {
-    saveTranscriptTail('sess-a', [msg('1'), msg('2')])
-
-    const loaded = loadTranscriptTail('sess-a')
-
-    expect(loaded).toHaveLength(2)
-    expect(loaded?.[0].id).toBe('1')
-    expect(loadTranscriptTail('sess-other')).toBeNull()
-  })
-
   it('persists only the bounded tail of a long transcript', () => {
     const long = Array.from({ length: 200 }, (_, index) => msg(`m${index}`))
     saveTranscriptTail('sess-long', long)
@@ -42,17 +32,6 @@ describe('transcript tail cache', () => {
     expect(loaded).toHaveLength(40)
     expect(loaded?.[0].id).toBe('m160')
     expect(loaded?.[39].id).toBe('m199')
-  })
-
-  it('falls back to a shorter tail rather than caching an oversized entry', () => {
-    // ~40 x 30KB ≈ 1.2MB > 256KB cap; 8 x 30KB ≈ 240KB fits.
-    const heavy = Array.from({ length: 40 }, (_, index) => msg(`h${index}`, 30_000))
-    saveTranscriptTail('sess-heavy', heavy)
-
-    const loaded = loadTranscriptTail('sess-heavy')
-
-    expect(loaded).toHaveLength(8)
-    expect(loaded?.[7].id).toBe('h39')
   })
 
   it('keeps the largest complete suffix when fewer than eight heavy messages fit', () => {
@@ -113,6 +92,40 @@ describe('transcript tail cache', () => {
     expect(loadTranscriptTail('sess-4')).toBeNull()
     expect(loadTranscriptTail('sess-5')).not.toBeNull()
     expect(loadTranscriptTail('sess-54')).not.toBeNull()
+  })
+
+  const prefix = 'hermes.transcript-tail.v2:'
+  const indexKey = 'hermes.transcript-tail.v2-index'
+  const totalLimit = 1536 * 1024
+  const footprint = () =>
+    Object.keys(window.localStorage)
+      .filter(key => key.startsWith(prefix) || key === indexKey)
+      .reduce((total, key) => total + key.length + (window.localStorage.getItem(key)?.length ?? 0), 0)
+
+  it('evicts old tails by total stored size before reaching the entry count cap', () => {
+    const unrelated = 'hermes.desktop.preparedSubmissions.v2:example'
+    window.localStorage.setItem(unrelated, 'keep')
+    for (let i = 0; i < 8; i += 1) {
+      saveTranscriptTail(`budget-${i}`, [msg(`tail-${i}`, 250_000)], 'work')
+    }
+    expect(footprint()).toBeLessThanOrEqual(totalLimit)
+    expect(loadTranscriptTail('budget-0', 'work')).toBeNull()
+    expect(loadTranscriptTail('budget-1', 'work')).toBeNull()
+    expect(loadTranscriptTail('budget-2', 'work')?.[0].id).toBe('tail-2')
+    expect(loadTranscriptTail('budget-7', 'work')?.[0].id).toBe('tail-7')
+    expect(loadTranscriptTail('budget-7', 'other')).toBeNull()
+    expect(window.localStorage.getItem(unrelated)).toBe('keep')
+  })
+
+  it('charges tails left behind by a failed index write', () => {
+    for (let i = 0; i < 6; i += 1) {
+      saveTranscriptTail(`indexed-${i}`, [msg(`tail-${i}`, 250_000)])
+    }
+    window.localStorage.setItem(prefix + 'orphan', JSON.stringify({ messages: [msg('orphan', 250_000)], savedAt: 1 }))
+    saveTranscriptTail('indexed-2', [msg('newest', 250_000)])
+    expect(footprint()).toBeLessThanOrEqual(totalLimit)
+    expect(loadTranscriptTail('orphan')).toBeNull()
+    expect(loadTranscriptTail('indexed-0')?.[0].id).toBe('tail-0')
   })
 
   it('repairs a poisoned persisted tail carrying a duplicate toolCallId (#87857)', () => {

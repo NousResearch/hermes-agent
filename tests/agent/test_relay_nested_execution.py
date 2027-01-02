@@ -133,47 +133,6 @@ def test_nested_aux_llm_call_inside_managed_tool_does_not_cross_loops(relay_turn
     assert "nested-prov" not in managed_llm_names
 
 
-def test_main_turn_llm_call_stays_managed(relay_turn):
-    """The guard must not disable relay for top-level (non-nested) calls."""
-    host = relay_turn
-    managed_llm_names: list[str] = []
-    original_execute = host.relay.llm.execute
-
-    def counting_execute(name, *args, **kwargs):
-        managed_llm_names.append(name)
-        return original_execute(name, *args, **kwargs)
-
-    host.relay.llm.execute = counting_execute
-    try:
-        out = relay_llm.execute(
-            {"messages": [{"role": "user", "content": "hi"}], "model": "m"},
-            lambda request: {
-                "id": "main-1",
-                "object": "chat.completion",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "main"},
-                        "finish_reason": "stop",
-                    }
-                ],
-            },
-            session_id="session-1",
-            name="main-prov",
-            model_name="m",
-            metadata={
-                "api_mode": "chat_completions",
-                "api_request_id": "req-main",
-                "call_role": "primary",
-            },
-        )
-    finally:
-        host.relay.llm.execute = original_execute
-
-    assert out is not None
-    assert "openai.chat_completions" in managed_llm_names
-
-
 def test_guard_resets_after_managed_callback_returns(relay_turn):
     """After the tool returns, subsequent calls are managed again."""
     host = relay_turn

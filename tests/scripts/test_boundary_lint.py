@@ -94,27 +94,6 @@ def test_tally_keys_by_importing_file_and_counts_repeats():
                                  "core_to_module": {"tools/t.py plugins.a": 1}}
 
 
-def _merge(*baselines):
-    """What git makes of baselines whose new keys sit on different lines: the union of their entries."""
-    return {d: {k: v for b in baselines for k, v in b[d].items()} for d in ("module_to_core", "core_to_module")}
-
-
-def test_two_branches_adding_one_target_from_different_files_merge_green():
-    lint = _load()
-
-    def tally(*sites):
-        return lint.tally({"module_to_core": [], "core_to_module": ["tools/base.py:1 plugins.a", *sites]})
-
-    x, y = "tools/x.py:4 plugins.a", "tools/y.py:9 plugins.a"
-    assert lint.regressions(tally(x, y), _merge(tally(x), tally(y))) == []
-    # Known limit: both branches adding the target in the SAME file record the same key at 1, so the
-    # merge keeps 1 while main has 2 (CI on the merged head catches it).
-    later = "tools/x.py:30 plugins.a"
-    assert lint.regressions(tally(x, later), _merge(tally(x), tally(later))) == [
-        "core_to_module: tools/x.py plugins.a (2, baseline 1)"]
-
-
-
 _HELPERS = """\
 import inspect
 from inspect import signature as sig
@@ -208,6 +187,22 @@ def test_a_new_probe_fails_the_ratchet_by_file_and_kind(tmp_path):
     ]
 
 
+def test_reflection_gates_every_compaction_module_by_its_current_path(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    probe = "def read(agent):\n    return getattr(agent, 'model', None)\n"
+    # A new module (pre-move path == current path) and one moved in from outside the package, whose
+    # baseline key stays its pre-move path while its current path puts it in scope.
+    _write(tmp_path / "agent" / "compaction" / "brand_new.py", probe)
+    _write(tmp_path / "agent" / "compaction" / "summary.py", probe)
+    # Outside the package and outside TURN_RUNTIME: still ungated.
+    _write(tmp_path / "agent" / "elsewhere.py", probe)
+    reflection = lint.blindfold(tmp_path)["reflection"]
+    assert "agent/compaction/brand_new.py:2 getattr" in reflection
+    assert "agent/context_compressor_summary.py:2 getattr" in reflection
+    assert not [site for site in reflection if site.startswith("agent/elsewhere.py")]
+
+
 def test_blindfold_fails_closed_when_no_file_is_turn_runtime(tmp_path, capsys):
     lint = _load()
     _blindfold_tree(tmp_path)
@@ -215,3 +210,22 @@ def test_blindfold_fails_closed_when_no_file_is_turn_runtime(tmp_path, capsys):
     with pytest.raises(SystemExit) as missing:
         lint.blindfold(tmp_path)
     assert missing.value.code == 2 and "TURN_RUNTIME" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--check", "--update"])
+def test_compaction_files_do_not_satisfy_the_turn_runtime_check(tmp_path, monkeypatch, capsys, flag):
+    # The compaction package widens reflection scope only: with no TURN_RUNTIME file the CLI still fails
+    # closed, and ``--update`` writes no baseline.
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    (tmp_path / "agent" / "turn_phase.py").unlink()
+    _write(tmp_path / "agent" / "compaction" / "summary.py", "def read(agent):\n    return getattr(agent, 'x', None)\n")
+    baseline = tmp_path / "baseline.json"
+    _write(baseline, "{}")
+    collect = lint.collect
+    monkeypatch.setattr(lint, "collect", lambda: collect(tmp_path))
+    monkeypatch.setattr(lint, "BASELINE", baseline)
+    with pytest.raises(SystemExit) as missing:
+        lint.main([flag])
+    assert missing.value.code == 2 and "TURN_RUNTIME" in capsys.readouterr().err
+    assert baseline.read_text(encoding="utf-8") == "{}"

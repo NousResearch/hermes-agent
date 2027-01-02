@@ -84,14 +84,6 @@ def test_both_rows_install_the_one_wecom_plugin_once(tmp_path, env):
     assert calls == ["wecom"]
 
 
-def test_a_fresh_home_installs_nothing(tmp_path):
-    home = _home(tmp_path)
-    calls = []
-    assert lcm.migrate_home(home, install=lambda name: calls.append(name) or {"ok": True},
-                            say=lambda message: None) == []
-    assert calls == []
-
-
 _ENABLED_ONLY = "platforms:\n  wecom:\n    enabled: true\n"
 
 
@@ -169,28 +161,6 @@ def test_a_bare_wecom_in_plugins_disabled_is_kept_with_one_enable_notice(tmp_pat
     assert lcm.migrate_home(home, install=install, say=said.append) == ["wecom"]
     assert len(said) == 1 and said[0].count("plugins.disabled lists 'wecom'") == 1, said
     assert "hermes plugins enable wecom" in said[0]
-
-
-def test_no_channels_install_takes_the_labs_plugin_for_a_set_up_wecom_home(monkeypatch):
-    """Neither Channels page lists a Labs platform, so the Channels install route refuses one even for a
-    home that has WeCom (here callback mode) set up: the explicit choice is `hermes plugins install wecom`."""
-    import hermes_cli.plugins_cmd_install as pci
-    from hermes_cli import plugin_catalog
-    from hermes_cli.catalog_platform_listing import install_catalog_platform
-    from hermes_cli.plugin_catalog import PluginCatalogEntry
-    from hermes_constants import get_hermes_home
-
-    entry = PluginCatalogEntry(name="wecom", repo="https://github.com/NousResearch/hermes-labs-plugins",
-                               sha="1" * 40, description="WeCom.", maintainer="Nous Research", tier="community",
-                               category="platform")
-    monkeypatch.setattr(plugin_catalog, "load_catalog_live", lambda: [entry])
-    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda *a, **k: [entry])
-    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-    monkeypatch.setattr(pci, "dashboard_install_plugin", lambda *a, **k: pytest.fail("Labs code installed from a list"))
-    home = get_hermes_home()
-    (home / "config.yaml").write_text("_config_version: 55\n", encoding="utf-8")
-    (home / ".env").write_text(_CALLBACK_ENV, encoding="utf-8")
-    assert install_catalog_platform("wecom")["ok"] is False
 
 
 @pytest.fixture

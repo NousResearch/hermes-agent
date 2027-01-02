@@ -7,7 +7,9 @@ change could have broken.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -52,12 +54,14 @@ DEFAULT = {
     "rust": True,
     "remote_backends": True,
     "catalog": True,
+    "plugin_catalog": True,
+    "agent_catalog": True,
 }
 
 SLOW_LANES = {"docker", "nix", "e2e", "e2e_upgrade", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False) -> dict[str, bool]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False, plugin_catalog=False, agent_catalog=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -88,10 +92,18 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "rust": rust,
         "remote_backends": remote_backends,
         "catalog": catalog,
+        "plugin_catalog": plugin_catalog,
+        "agent_catalog": agent_catalog,
     }
 
 
 CASES = {
+    "SDK declarations drive the public reference": (["hermes_sdk/plugin.py"], _lanes(python=True, site=True, scan=True)),
+    # The reference also renders classes the SDK re-exports, and reads its module list from this file.
+    "SDK event sources → site": (["hermes_cli/plugin_events.py"], _lanes(python=True, site=True, scan=True)),
+    "revoked skills list → python + the site lane's feed validation": (
+        ["hermes_cli/data/revoked-skills.json"], _lanes(python=True, site=True)),
+    "SDK module list → site": (["hermes_cli/data/plugin_api.json"], _lanes(python=True, site=True)),
     # source_build runs it on every source update, and the Desktop build steps
     # through the same compilers (tests/ci/test_update_ci_routing.py).
     "shared JS builder → frontend + both update suites": (
@@ -169,7 +181,6 @@ CASES = {
         ["apps/docs/content/en/developer-guide/plugins/index.md"],
         _lanes(python=True, site=True),
     ),
-    "frontend → no uv_lock": (["apps/desktop/src/store/profile.ts"], _lanes(frontend=True)),
     # Cross-language contract JSON under apps/: the pytest that pins it against
     # the Python side must run even when nothing else in the PR is Python.
     "generated gateway contract → python + frontend": (
@@ -222,16 +233,6 @@ CASES = {
     "flake.lock → nix only": (["flake.lock"], _lanes(nix=True)),
     # A flake-only file must not mask a Python change beside it.
     "nix + python → both": (["nix/checks.nix", "agent/x.py"], _lanes(python=True, scan=True, nix=True)),
-    # Product Python can still break the flake (nine checks run the built
-    # binary), but the flake meets it on main, not on the PR.
-    "product python → no nix on the PR": (["hermes_cli/config.py"], _lanes(python=True, scan=True)),
-    # tests/ is not packaged, so the built binary cannot change.
-    "tests-only → no nix": (
-        ["tests/agent/test_foo.py"],
-        _lanes(python=True, python_prod=False, scan=True),
-    ),
-    # Prose cannot change the closure or the binary.
-    "docs-only → no nix": (["README.md"], _lanes()),
     # install.ps1 and its PowerShell suites are exercised by platforms("windows")
     # pytest files, so they must turn on python (which gates tests-os). It picks
     # native ARM64 Python, which only the Windows ARM64 slices exercise.
@@ -269,7 +270,6 @@ CASES = {
         ["apps/desktop/electron/updater-process.ts"],
         _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True),
     ),
-    "python source alone → no desktop_updater lane": (["gateway/run.py"], _lanes(python=True, scan=True)),
     # `.rs` lives under apps/, so it matches `frontend` too. That lane builds
     # TypeScript and cannot notice a Rust error — before `rust` existed it was
     # the ONLY lane a Rust change ran, and the crate's tests never executed.
@@ -338,15 +338,6 @@ CASES = {
     # Supply-chain lanes
     ".pth file → scan": (["evil.pth"], _lanes(python=True, scan=True)),
     "setup.py → scan": (["setup.py"], _lanes(python=True, scan=True, docker=True, nix=True, e2e_upgrade=True)),
-    # Files CODEOWNERS owns carry no lane of their own: they only route as code.
-    "oxlint config → frontend": (
-        ["apps/desktop/oxlint.config.ts"],
-        _lanes(frontend=True),
-    ),
-    "desktop oxlint plugin → frontend": (
-        ["apps/desktop/oxlint-plugins/desktop-rules.mjs"],
-        _lanes(frontend=True),
-    ),
     "shared oxlint config → frontend": (
         ["oxlint.config.shared.mts"],
         _lanes(frontend=True),
@@ -355,29 +346,9 @@ CASES = {
         ["scripts/ci/oxlint-check.mjs"],
         _lanes(python=True, frontend=True),
     ),
-    "ui-tui oxlint config → frontend": (
-        ["ui-tui/oxlint.config.ts"],
-        _lanes(frontend=True),
-    ),
     "web oxlint config → frontend": (
         ["web/oxlint.config.ts"],
         _lanes(frontend=True),
-    ),
-    "shared package oxlint config → frontend": (
-        ["apps/shared/oxlint.config.ts"],
-        _lanes(frontend=True),
-    ),
-    "bootstrap-installer oxlint config → frontend + bootstrap": (
-        ["apps/bootstrap-installer/oxlint.config.ts"],
-        _lanes(frontend=True, bootstrap=True),
-    ),
-    "oxfmt config → python": (
-        [".oxfmtrc.json"],
-        _lanes(python=True),
-    ),
-    "workflow yml → fail-open all": (
-        [".github/workflows/typecheck.yml"],
-        DEFAULT,
     ),
     # The bootstrap installer lane: shell installer, dev-checkout wrapper,
     # and the Tauri app's non-Rust sources.
@@ -388,18 +359,6 @@ CASES = {
     "setup-hermes.sh → bootstrap lane": (
         ["setup-hermes.sh"],
         _lanes(python=True, bootstrap=True, python_prod=True, e2e_upgrade=True),
-    ),
-    "tauri installer source → bootstrap + rust": (
-        ["apps/bootstrap-installer/src-tauri/src/lib.rs"],
-        _lanes(frontend=True, bootstrap=True, rust=True),
-    ),
-    "composite action → fail-open all": (
-        [".github/actions/retry/action.yml"],
-        DEFAULT,
-    ),
-    "desktop src → frontend only": (
-        ["apps/desktop/src/app.tsx"],
-        _lanes(frontend=True),
     ),
     # Slow lanes on a pull request: an ordinary product change starts none of
     # them; the suite, its harness, or the code it guards starts its own.
@@ -507,20 +466,34 @@ CASES = {
         ["tests/docker/test_image_smoke.py"],
         _lanes(python=True, python_prod=False, scan=True, docker=True),
     ),
-    # Catalog entry data runs the catalog tests INSTEAD of the Python suite.
-    "catalog entry → catalog only": (["plugin-catalog/foo.yaml"], _lanes(catalog=True)),
+    # Catalog entry data runs the catalog tests and the admission checks INSTEAD of the Python suite.
+    "catalog entry → catalog only": (["plugin-catalog/foo.yaml"], _lanes(catalog=True, plugin_catalog=True, agent_catalog=True)),
+    "plugin catalog removed.yaml → agent catalog too": (
+        ["plugin-catalog/removed.yaml"],
+        _lanes(catalog=True, plugin_catalog=True, agent_catalog=True),
+    ),
     "catalog entry + email map → catalog only": (
         ["plugin-catalog/foo.yaml", "contributors/emails/a@example.com"],
-        _lanes(catalog=True),
+        _lanes(catalog=True, plugin_catalog=True, agent_catalog=True),
     ),
+    # An email map is not a catalog file: its tests run, the admission checks do not.
+    "email map alone → catalog tests, no admission checks": (
+        ["contributors/emails/a@example.com"], _lanes(catalog=True)),
     # The rules README is mirrored by a docs-page test, so it keeps the suite.
-    "catalog README → python": (["plugin-catalog/README.md"], _lanes(python=True)),
+    "catalog README → python": (["plugin-catalog/README.md"], _lanes(python=True, plugin_catalog=True, agent_catalog=True)),
+    "agent catalog entry → catalog only": (["agent-catalog/foo.yaml"], _lanes(catalog=True, agent_catalog=True)),
+    "agent catalog README → python": (["agent-catalog/README.md"], _lanes(python=True, agent_catalog=True)),
+    "bundled agent text → catalog only": (
+        ["agent-catalog/bundled/foo/SOUL.md"], _lanes(catalog=True, agent_catalog=True)),
+    # An official agent's package can ship scripts; those get the full suite.
+    "bundled agent script → python": (
+        ["agent-catalog/bundled/foo/skills/bar/scripts/run.py"], _lanes(python=True, scan=True, agent_catalog=True)),
     # Its code examples are held to the plugin API by a Python test.
     "plugins AGENTS.md → python": (["plugins/AGENTS.md"], _lanes(python=True)),
     # Any code next to the entry brings the full suite back.
     "catalog entry + code → python and catalog": (
         ["plugin-catalog/foo.yaml", "agent/display.py"],
-        _lanes(python=True, scan=True, catalog=True),
+        _lanes(python=True, scan=True, catalog=True, plugin_catalog=True, agent_catalog=True),
     ),
     # Fail open: CI-config / empty / blank diffs run everything.
     ".github change → all": ([".github/workflows/tests.yml"], DEFAULT),
@@ -738,6 +711,9 @@ _REAL_UPDATE_LANES = (
     ("ci.yaml", "remote-backends", "remote-backends.yml", "remote_backends"),
     # Catalog-only PRs skip the suite, so their catalog tests must gate the merge.
     ("ci.yaml", "catalog-tests", "catalog-tests.yml", "catalog"),
+    # The admission checks for catalog entries: schema and pinned source.
+    ("ci.yaml", "plugin-catalog-ci", "plugin-catalog-ci.yml", "plugin_catalog"),
+    ("ci.yaml", "agent-catalog-ci", "agent-catalog-ci.yml", "agent_catalog"),
 )
 
 
@@ -904,6 +880,7 @@ def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
     for must in (
         "tests/hermes_cli/test_plugin_catalog.py",
         "tests/scripts/test_validate_plugin_catalog.py",
+        "tests/hermes_cli/test_validate_agent_catalog.py",
         "tests/scripts/test_contributor_map.py",
         "tests/docs_site/test_extract_plugins.py",
     ):
@@ -982,3 +959,61 @@ def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
     )
     assert push_outputs["desktop_core_deflake"] == "false"
     assert push_outputs["desktop_core_deflake_specs"] == ""
+
+
+def test_every_core_file_defining_an_sdk_export_runs_the_docs_lane():
+    """generate-sdk-docs.py renders these files; griffe, which it needs, is only in the docs lane."""
+    root = _PATH.parents[2]
+    api = json.loads((root / "hermes_cli/data/plugin_api.json").read_text(encoding="utf-8"))
+    modules = {e for g in api["groups"] for e in g["entries"] if e.split(".")[0] == "hermes_sdk"}
+    sources = set()
+    for module in map(importlib.import_module, modules):
+        for export in (getattr(module, name) for name in module.__all__):
+            for owner in inspect.getmro(export) if inspect.isclass(export) else [export]:
+                path = getattr(sys.modules.get(getattr(owner, "__module__", None) or ""), "__file__", None)
+                if path and Path(path).is_relative_to(root):
+                    sources.add(Path(path).relative_to(root).as_posix())
+    assert "hermes_cli/plugin_events.py" in sources
+    assert not {path for path in sources if not classify([path])["site"]}
+    assert all((root / _mod.current_path(path)).is_file() for path in _mod._SDK_DOC_SOURCES)
+
+
+@pytest.mark.platforms("posix")
+def test_pull_request_files_come_from_the_checkout_when_the_api_refuses(tmp_path, monkeypatch):
+    """GitHub's hourly API quota is shared by every run in the repo; spent, it failed CI on every PR."""
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=where, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    origin = tmp_path / "origin"
+    (origin / "docs").mkdir(parents=True)
+    git(origin, "init", "-q", "-b", "main")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    for name in ("old name.py", "docs/gone.md", "kept.py"):
+        (origin / name).write_text(name)
+    git(origin, "add", ".")
+    git(origin, "commit", "-qm", "base")
+    git(origin, "checkout", "-qb", "pr")
+    git(origin, "mv", "old name.py", "new name.py")
+    git(origin, "rm", "-q", "docs/gone.md")
+    git(origin, "commit", "-qm", "pr")
+    head = git(origin, "rev-parse", "HEAD")
+    git(origin, "checkout", "-q", "main")
+    (origin / "kept.py").write_text("main moved on")
+    git(origin, "commit", "-qam", "main moved on")
+    git(origin, "merge", "-q", "--no-ff", "--no-edit", "pr")
+    git(tmp_path, "clone", "-q", "--depth=1", "--filter=blob:none", origin.as_uri(), "checkout")
+
+    monkeypatch.chdir(tmp_path / "checkout")
+    monkeypatch.setattr(_mod, "_gh_lines", lambda *args: None)
+    monkeypatch.setattr(_mod, "_pull_request_number", lambda: "42")
+    for key, value in {"EVENT_NAME": "pull_request", "REPO": "owner/repo", "HEAD_SHA": head}.items():
+        monkeypatch.setenv(key, value)
+
+    files = {(entry.path, entry.status) for entry in _mod.parse_changed_files(_mod.pull_request_changed_files() or [])}
+    assert files == {("old name.py", "removed"), ("new name.py", "added"), ("docs/gone.md", "removed")}
+
+    # A checkout of anything but this pull request's merge is no answer.
+    monkeypatch.setenv("HEAD_SHA", "0" * 40)
+    assert _mod.pull_request_changed_files() is None

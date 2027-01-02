@@ -21,6 +21,25 @@ drift apart:
    behind (the docs cite the Cloudflare Tunnel's ~100 s). Where one longer cycle already owns the
    budget (the SSH-tunnel path's 60/600), the transport's own single-strike arithmetic is kept.
 
+3. **Drain guard** (``listener_ws_protocol``, what both builders hand uvicorn): on every bind,
+   loopback included, a connection whose gateway-side TCP writes are stalled (bytes owed, and the
+   peer acknowledged none of them for ``WS_WRITE_STALL_ABORT_S``) is reset. That periodic verdict
+   is the only reset rule, and it applies only while the app owns the transport: a connection
+   another path closes first is the kernel's: a frozen peer's unread backlog stays as a FIN-WAIT-1
+   orphan until the kernel's orphan probes give up (measured on Linux 6.17 loopback:
+   ~340 s for a 400 KiB backlog, aborted once the zero-window probe backoff reaches TCP_RTO_MAX).
+   A frozen client
+   (SIGSTOP, a suspended terminal) sends no FIN, and no close can be written to it, so without
+   this its socket and session are held indefinitely. Linux only: elsewhere the kernel send queue
+   is not a proven progress measure, so a slow reader cannot be told from a frozen one and the
+   transport is left as it was.
+
+   What it does NOT see: the guard judges only this socket's own TCP peer. A client behind a TCP
+   proxy (Tailscale Serve terminates at tailscaled, which dials 127.0.0.1) has the proxy as that
+   peer, and the proxy keeps draining our writes however frozen the client beyond it is; a frozen
+   client that is owed nothing has no stalled write at all. Both rely on the proxy's and the
+   client's own keepalives (Desktop runs its own liveness check), not on this guard.
+
 The strike policy overrides the sansio keepalive, so it applies only while uvicorn's own
 ``ws="auto"`` transport is a sansio that HAS that keepalive: on an older uvicorn there is nothing
 to extend, and the listener keeps uvicorn's transport untouched rather than a subclass whose ping
@@ -28,7 +47,12 @@ never fires.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import socket
+import struct
+import sys
 from typing import Any, Mapping, Optional
 
 _log = logging.getLogger(__name__)
@@ -207,3 +231,155 @@ def strike_keepalive_protocol(ws_ping: tuple[Optional[float], Optional[float]]) 
     protocol = _make_strike_protocol(base, strikes)
     _STRIKE_PROTOCOLS[strikes] = protocol
     return protocol
+
+
+#: A peer that has taken none of what it was sent for this long is gone, and its connection is
+#: reset. Measured on a suspended CLI: the kernel kept ~2.6 MB unsent and ACKed zero-window probes
+#: for 17 h, while the app's own 30 s send deadline had already given up on the socket and asked
+#: for a close that could never be written. Above that deadline, so the app's graceful 1011 always
+#: gets its turn. Any acknowledged byte is progress, so a slow reader is never cut.
+WS_WRITE_STALL_ABORT_S = 60.0
+
+#: Offset of ``tcpi_bytes_acked`` (u64) in Linux's ``struct tcp_info`` (Linux 4.2+).
+_TCP_INFO_BYTES_ACKED = 120
+
+_DRAIN_GUARDED: dict[Any, type[Any]] = {}
+
+
+def _sock_counters(sock: Any) -> Optional[tuple[int, int]]:
+    """``(unsent, acked)`` for one TCP socket: the kernel send queue (``SIOCOUTQ``: bytes not yet
+    acknowledged) and the kernel's running count of bytes the peer acknowledged. ``None`` off
+    Linux, or when either cannot be read.
+
+    The kernel's ACK counter is the progress measure because nothing above it sees a slow reader
+    reliably: a selector transport only hands the kernel more once its queue drops under the
+    writable threshold (a peer reading a few KB/s moves nothing it can see for minutes), and a
+    Proactor transport reports a pending send at full length until it completes. It also keeps
+    counting while this event loop stalls. Off Linux there is no proven equivalent (macOS's
+    ``SO_NWRITE`` did not move for a steady ~128 KB/s reader on its CI lane), so the guard is off.
+    """
+    if sys.platform != "linux":
+        return None
+    with contextlib.suppress(OSError, AttributeError, TypeError, ValueError, ImportError, struct.error):
+        import fcntl
+        import termios
+        unsent = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
+        info = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 256)
+        return unsent, struct.unpack_from("Q", info, _TCP_INFO_BYTES_ACKED)[0]
+    return None
+
+
+def _drain_state(transport: Any) -> Optional[tuple[int, int]]:
+    """``(outstanding, acked)`` for a live connection: the transport's own buffer plus the kernel
+    send queue, and the kernel's ACK count (``_sock_counters``)."""
+    with contextlib.suppress(AttributeError, TypeError):
+        counters = _sock_counters(transport.get_extra_info("socket"))
+        if counters is not None:
+            return transport.get_write_buffer_size() + counters[0], counters[1]
+    return None
+
+
+def _zero_linger(sock: Any) -> None:
+    """Make the next close reset the connection. Without it the kernel keeps the megabytes the peer
+    never read, as a FIN-WAIT orphan still probing a zero window."""
+    with contextlib.suppress(OSError, AttributeError, TypeError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+
+class _StallClock:
+    """The guard's ONE reset rule, fed by its periodic samples (every half window): a stall is
+    confirmed when bytes are outstanding at two samples a full ``WS_WRITE_STALL_ABORT_S`` apart and
+    the peer acknowledged nothing between them. Any ACK progress, or nothing owed, restarts it.
+    Nothing else (a close, a missed pong, bytes written at close time) is evidence."""
+
+    __slots__ = ("acked", "since")
+
+    def __init__(self) -> None:
+        self.acked: Optional[int] = None  # the ACK count when the current stall began
+        self.since: Optional[float] = None
+
+    def confirmed(self, outstanding: int, acked: int, now: float) -> bool:
+        if outstanding == 0 or acked != self.acked or self.since is None:
+            self.acked = acked
+            self.since = None if outstanding == 0 else now
+            return False
+        return now - self.since >= WS_WRITE_STALL_ABORT_S
+
+
+def _make_drain_guard_protocol(base: type) -> type:
+    class DrainGuardProtocol(base):  # type: ignore[valid-type]
+        """A WebSocket transport that resets a connection whose peer stopped reading.
+
+        Neither a close frame nor ``transport.close()`` can end such a connection: uvicorn's
+        ``send`` (``websocket.close`` included) waits for writing to resume, and asyncio's
+        ``close`` waits for the buffer to flush, so the socket, its buffers and the app's session
+        stay held for as long as the peer stays frozen. So each connection is sampled twice per
+        window, and a stall ``_StallClock`` confirms resets it with zero linger. The app sees an
+        ordinary disconnect. An idle peer has nothing outstanding; a reading one keeps
+        acknowledging.
+
+        The guard acts only while the app owns the transport. A close another path completes
+        first (a LAN bind's missed-pong close, an app or shutdown close) is left as it is: the app
+        has torn the session down and holds no socket, and any backlog the frozen peer never read
+        is a kernel orphan that the kernel's own orphan probes reclaim (about 340 s measured on
+        loopback; see the module docstring).
+
+        Scope: a directly connected peer with queued output. A proxied client's frozen state is
+        invisible here (the proxy is the TCP peer and keeps reading), as is a frozen client owed
+        nothing; those rely on proxy and client keepalives.
+        """
+
+        _drain_timer: Any = None
+        _drain_clock: Optional[_StallClock] = None
+
+        def connection_made(self, transport: Any) -> None:
+            super().connection_made(transport)
+            if _drain_state(transport) is not None:
+                self._drain_clock = _StallClock()
+                self._schedule_drain_check()
+
+        def connection_lost(self, exc: Optional[Exception]) -> None:
+            if self._drain_timer is not None:
+                self._drain_timer.cancel()
+                self._drain_timer = None
+            super().connection_lost(exc)
+
+        def _schedule_drain_check(self) -> None:
+            self._drain_timer = asyncio.get_running_loop().call_later(
+                WS_WRITE_STALL_ABORT_S / 2, self._check_drain)
+
+        def _check_drain(self) -> None:
+            self._drain_timer = None
+            state = _drain_state(self.transport)
+            if state is None or self._drain_clock is None:  # the socket went away under us
+                return
+            outstanding, acked = state
+            if self._drain_clock.confirmed(outstanding, acked, asyncio.get_running_loop().time()):
+                _log.warning("ws peer %s acknowledged nothing for %.0fs (%d bytes outstanding): resetting the connection",
+                             getattr(self, "client", None), WS_WRITE_STALL_ABORT_S, outstanding)
+                _zero_linger(self.transport.get_extra_info("socket"))
+                self.transport.abort()
+                return
+            self._schedule_drain_check()
+
+    return DrainGuardProtocol
+
+
+def listener_ws_protocol(ws_ping: tuple[Optional[float], Optional[float]]) -> Any:
+    """The ``uvicorn.Config(ws=...)`` value for every Hermes listener: the transport the keepalive
+    policy picks (``strike_keepalive_protocol``), with the drain guard on top. ``"auto"`` only when
+    this uvicorn has no WebSocket transport at all.
+    """
+    chosen = strike_keepalive_protocol(ws_ping)
+    if chosen == "auto":
+        try:
+            from uvicorn.protocols.websockets.auto import AutoWebSocketsProtocol
+        except ImportError:  # pragma: no cover -- a uvicorn build without websocket protocols
+            return "auto"
+        if AutoWebSocketsProtocol is None:  # neither websockets nor wsproto installed
+            return "auto"
+        chosen = AutoWebSocketsProtocol
+    guarded = _DRAIN_GUARDED.get(chosen)
+    if guarded is None:
+        guarded = _DRAIN_GUARDED[chosen] = _make_drain_guard_protocol(chosen)
+    return guarded

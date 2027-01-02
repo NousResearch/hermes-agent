@@ -19,9 +19,10 @@ import {
   setConnectionRequest
 } from '@/store/connection-request'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $profiles } from '@/store/profile'
-import { setSessionOwnerHint } from '@/store/session'
+import { forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
 
 vi.mock('@/store/chat-plugin-card-metrics', () => ({
   noteChatPluginCardDeclined: vi.fn(),
@@ -186,6 +187,8 @@ afterEach(() => {
   $connectionRequests.set({})
   $desktopMetricsGate.set(null)
   $gateway.set(null)
+  $fleetRoster.set(null)
+  forgetSessionOwnerHintsForSession(SESSION_ID)
   setPrimaryGateway(null)
   vi.clearAllMocks()
 })
@@ -208,39 +211,33 @@ describe('the catalog install card', () => {
     expect(row('obsidian-notes').queryByText('Windows')).toBeNull()
   })
 
-  it('draws one borderless install surface, with a type badge distinct from the row state', () => {
+  it('names the agent on the machine the install runs on, not the one in front', async () => {
+    const agent = (connectionId: string, display_name: string) => ({
+      connectionId,
+      connectionKind: 'remote' as const,
+      connectionLabel: connectionId,
+      handle: `default@${connectionId}`,
+      profile: 'default',
+      profileMetadata: { display_name }
+    })
+
+    $profiles.set($profiles.get().map(profile => ({ ...profile, display_name: 'Front' })))
+    $fleetRoster.set({ agents: [agent('local', 'Front'), agent('beta', 'Backroom')], sources: [] })
+    forgetSessionOwnerHintsForSession(SESSION_ID)
+    setSessionOwnerHint(SESSION_ID, { connectionId: 'beta', profile: 'default' })
     openCard()
 
-    const card = screen.getByTestId('catalog')
-
-    expect(card.querySelector('[data-catalog-install-card]')).toBeTruthy()
-    expect(card.querySelector('[data-catalog-card]')).toBeNull()
-    expect(card.querySelectorAll('.connector-card')).toHaveLength(1)
-
-    const plugin = row('nvidia-app').getByText('Plugin')
-    const skill = row('obsidian-notes').getByText('Skill')
-
-    for (const badge of [plugin, skill]) {
-      expect(badge.getAttribute('class')).toContain('--ui-surface-type-badge')
-      expect(badge.getAttribute('class')).toContain('text-xs')
-      expect(badge.getAttribute('class')).not.toContain('border')
-    }
-    expect(row('nvidia-app').queryByText('Installed')).toBeNull()
-    expect(row('obsidian-notes').queryByText('Installed')).toBeNull()
+    expect(await screen.findByText(en.assistant.catalogInstall.targetProfile('Backroom'))).toBeTruthy()
+    expect(screen.queryByText(en.assistant.catalogInstall.targetProfile('Front'))).toBeNull()
   })
 
-  it('puts the 16px Pixelarticons check before Installed only after the backend confirms', () => {
+  it('says Installed only after the backend confirms', () => {
     openCard()
     expect(row('nvidia-app').queryByText('Installed')).toBeNull()
 
     pushFrame([{ ...NVIDIA_APP, resolved: true, state: 'connected' }], 2)
 
-    const status = row('nvidia-app').getByRole('status')
-    const check = status.querySelector('[data-pixel-icon="check"]')
-
-    expect(check).toBeTruthy()
-    expect(check?.getAttribute('class')).toContain('size-4')
-    expect(check?.nextElementSibling?.textContent).toContain('Installed')
+    expect(row('nvidia-app').getByRole('status').textContent).toContain('Installed')
     expect(row('obsidian-notes').queryByText('Installed')).toBeNull()
   })
 

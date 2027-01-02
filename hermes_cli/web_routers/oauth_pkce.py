@@ -32,6 +32,7 @@ from typing import Any, Callable, Optional
 from fastapi import HTTPException
 
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers._common import sign_in_error
 from hermes_cli.web_server_oauth import _new_oauth_session, _oauth_sessions_lock, _start_poller
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -141,7 +142,7 @@ def _outcome(sess: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "status": "approved", "account_email": sess.get("account_email")}
     message = sess.get("error_message") or (
         "OAuth session was cancelled." if status == "cancelled" else "Sign-in has not completed.")
-    return {"ok": False, "status": status or "cancelled", "message": message}
+    return {"ok": False, "status": status or "cancelled", "message": sign_in_error(message)}
 
 
 def _publish(sess: dict[str, Any]) -> dict[str, Any]:
@@ -317,9 +318,11 @@ def disconnect_account(
         kind, message = refused
         raise HTTPException(400, message) if kind == "inherited_from_default" else http_error(409, provider_name)
     removed_subs = outcome.get("removed_subs") or []
+    if revoke_error := outcome.get("revoke_error"):
+        revoke_error = sign_in_error(revoke_error)
     _log.info("oauth/disconnect: %s (mode=%s, revoked=%s)", provider_id, action_mode, outcome.get("revoked"))
     return {
         "ok": True, "provider": provider_id, "mode": outcome.get("mode", action_mode),
-        "revoked": bool(outcome.get("revoked", False)), "revoke_error": outcome.get("revoke_error"),
+        "revoked": bool(outcome.get("revoked", False)), "revoke_error": revoke_error,
         "connections_url": outcome.get("connections_url"), "removed_subs": list(removed_subs),
     }

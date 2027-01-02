@@ -1,11 +1,9 @@
 import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, cloudSignInIpcFacts, normalizeBasePath } from '@hermes/shared'
 
-import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
-import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { ImportReplyLost, TransferTargetChanged } from '@/lib/agent-transfer'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
-import { announceCloudSignIn } from '@/lib/cloud-signin-refusal'
+import { announceCloudSignIn, cloudSignInWording } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -39,7 +37,9 @@ export class BrowserApiError extends Error {
 /**
  * The serving gateway's relay refused a Hermes Cloud machine because this Hermes's Nous login
  * cannot open it (409 `cloud_signin_required`): only a new Nous sign-in helps. Still an HTTP error
- * (callers that read a 409 keep reading it), worded for its cause instead of the raw body.
+ * (callers that read a 409 keep reading it), worded for its cause instead of the raw body. The
+ * app installs that wording: this module loads before the app (the Webapp's preferences read), so it
+ * must not import the translations.
  */
 export class CloudSignInRequiredError extends BrowserApiError {
   /** Offered to the user as the sign-in prompt (a request the user made); a background read is not. */
@@ -51,10 +51,7 @@ export class CloudSignInRequiredError extends BrowserApiError {
     body = ''
   ) {
     super(409, body)
-    const copy = cloudMachinesCopy(getRuntimeI18nLocale())
-    // The relay's `reason` (the portal's code) worded on its own; any other reads as scope.
-    const known = reason === 'org_selection_required' || reason === 'portal_signin_required' ? reason : null
-    this.message = known ? copy.errors[known] : copy.scopeRequiredHint
+    this.message = cloudSignInWording(reason) ?? this.message
     this.name = 'CloudSignInRequiredError'
   }
 }

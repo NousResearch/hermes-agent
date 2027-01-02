@@ -14,7 +14,10 @@ since it, which identical inputs rule out, and bootstrap repair follows the chec
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -70,3 +73,51 @@ def packaged_desktop_reusable(desktop_dir: Path, project_root: Path, env: dict) 
         import pm
         env = pm.ensure("git", base_env=env).env
     return commit if _stamp_drift(project_root, baked_path, env) == [] else None
+
+
+def _is_module(name: str) -> bool:
+    # AppleDouble ``._*.mjs`` sidecars can appear after packing and are not modules.
+    return name.startswith("electron-") and name.endswith(".mjs")
+
+
+def _indexed_modules(archive: Path) -> dict[str, str]:
+    """SHA-256 of each main-process module in ``dist`` that an ``app.asar`` header indexes."""
+    with archive.open("rb") as stream:
+        size_payload, header_size, _string_size, json_size = struct.unpack("<4I", stream.read(16))
+        if size_payload != 4 or json_size > header_size or header_size > archive.stat().st_size:
+            raise ValueError("invalid ASAR header")
+        files = json.loads(stream.read(json_size))["files"]["dist"]["files"]
+    indexed = {}
+    for name, entry in files.items():
+        if _is_module(name):
+            integrity = entry["integrity"]
+            digest = integrity["hash"]
+            if (not entry["unpacked"] or integrity["algorithm"] != "SHA256"
+                    or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)):
+                raise ValueError(f"no comparable index entry for {name}")
+            indexed[name] = digest
+    return indexed
+
+
+def _archive_disagrees(dist: Path) -> bool:
+    """Whether ``app.asar`` indexes other main-process modules than the ones unpacked beside it.
+
+    Electron reads those modules from disk but resolves their imports through the archive's index.
+    Only these modules are compared: macOS signing rewrites native binaries after packing.
+    """
+    if dist.parent.name != "app.asar.unpacked":
+        return False
+    try:
+        indexed = _indexed_modules(dist.parents[1] / "app.asar")
+        present = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                   for path in dist.iterdir() if _is_module(path.name)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error):
+        return False
+    return indexed != present
+
+
+def desktop_product_current(project_root: Path, dist: Path) -> bool:
+    """Whether the Desktop build in *dist* is current and, when packaged, matches its ``app.asar``."""
+    from hermes_cli.source_build import source_product_current
+
+    return source_product_current(project_root, "desktop", dist) and not _archive_disagrees(dist)

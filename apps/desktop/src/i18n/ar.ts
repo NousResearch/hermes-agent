@@ -52,6 +52,7 @@ export const arOverrides = {
   },
 
   catalog: {
+    tierLabels: { official: 'رسمي', verified: 'موثّق', community: 'مجتمعي' },
     searchCategories: 'البحث في الفئات',
     noCategoryMatches: (query: string) => `لا توجد فئات تطابق «${query}».`,
     clearSearch: 'مسح البحث',
@@ -165,6 +166,7 @@ export const arOverrides = {
   boot: arBoot.boot,
   notifications: arDiagnostics.notifications,
   remoteDisplayBanner: arBoot.remoteDisplayBanner,
+  previewDraft: arBoot.previewDraft,
   butterbar: arBoot.butterbar,
   promptNotices: arBoot.promptNotices,
   keepAwakeOffer: arBoot.keepAwakeOffer,
@@ -185,6 +187,7 @@ export const arOverrides = {
   artifactPreview: arArtifacts.artifactPreview,
   sidebar: arChrome.sidebar,
   composer: {
+    imageAttachmentLimit: limit => `يمكن أن تتضمن الرسالة ما يصل إلى ${limit} صور. أزِل الصور الزائدة وأرسل مرة أخرى.`,
     ...portalComposerCopy.ar,
     ...arChat.composer,
     redirect: 'إعادة توجيه التشغيل الحالي',
@@ -200,6 +203,16 @@ export const arOverrides = {
     workerReadFailed: 'تعذرت قراءة التقدم المحفوظ.',
     restoreImageDraft: 'استعادة مسودة الصورة',
     queueCancelFailed: 'تعذّر إزالة الدور المنتظر',
+    steerAnsweredTitle: 'وصل التصحيح إلى الوكيل',
+    steerAnsweredBody: 'انقطع الاتصال، لكن Hermes يُظهر أن الوكيل تلقّى تصحيحك وردّ بعده قبل انتهاء الدور. لم يُرسَل مرة أخرى — راجع الرد لتعرف إن كان قد أثّر.',
+    steerUnansweredTitle: 'أُرسل التصحيح دون رد',
+    steerUnansweredBody: 'أُرسل تصحيحك، لكن الدور انتهى قبل أن يردّ الوكيل عليه. لم يُرسَل مرة أخرى — تحقّق مما إذا كان قد أثّر قبل تكراره.',
+    steerUnknownTitle: 'تعذّر تأكيد التصحيح',
+    steerUnknownBody: 'انقطع الاتصال قبل أن يؤكد Hermes تصحيحك، ولا يمكن التحقق من وصوله. لم يُرسَل مرة أخرى — راجع المحادثة قبل تكراره.',
+    steerRanSeparatelyTitle: 'أُرسل كرسالة مستقلة',
+    steerRanSeparatelyBody: 'انقطع الاتصال قبل أن يوجّه Hermes تصحيحك إلى الدور الجاري، لذا شغّلته قائمة الانتظار كدور مستقل. لقد وصل ولن يُرسَل مرة أخرى — الرد موجود في المحادثة.',
+    steerRanSeparatelyFailedTitle: 'أُرسل كرسالة مستقلة، لكنه فشل',
+    steerRanSeparatelyFailedBody: 'انقطع الاتصال قبل أن يوجّه Hermes تصحيحك إلى الدور الجاري، لذا شغّلته قائمة الانتظار كدور مستقل، وانتهى ذلك الدور بخطأ. لقد وصل ولن يُرسَل مرة أخرى — راجع الخطأ في المحادثة.',
     queueLostDiscard: 'تجاهل',
     queueLostDiscardTip: 'أعادت البوابة التشغيل أثناء هذا الدور ولا يمكن إكماله. تجاهله لتستمر الأدوار المنتظرة خلفه.'
   },
@@ -222,9 +235,10 @@ export const arOverrides = {
   tips: arChat.tips,
   ui: arCommon.ui,
   pageDescriptions: {
+    inbox: 'النتائج التي أرسلها إليك وكلاؤك، الأحدث أولًا.',
     library: 'الصور والملفات والروابط التي أنشأها وكلاؤك أو حفظوها، في مكان واحد.',
     agent: 'ما يستطيع هذا الوكيل فعله، وما يعرفه، ومتى يعمل من تلقاء نفسه.',
-    providers: 'خدمات الذكاء الاصطناعي التي تعمل عليها وكلاؤك. سجّل الدخول بحساب أو أضف مفتاحًا.',
+    providers: 'خدمات الذكاء الاصطناعي التي يعمل عليها هذا الوكيل. سجّل الدخول بحساب أو أضف مفتاحًا.',
     toolsKeys: 'مفاتيح تتيح لوكلائك استخدام أدوات خارجية، مثل البحث على الويب أو الصوت.',
     mainModel: 'النموذج الذي تبدأ به المحادثات الجديدة، ومدى عمق تفكيره.',
     behavior: 'كيف يتحدث إليك وكلاؤك وما يعرضونه في المحادثة.',

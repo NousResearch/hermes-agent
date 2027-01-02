@@ -1,7 +1,7 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { readJson, writeJson } from '@/lib/storage'
+import { persistString, readJson, storedString, writeJson } from '@/lib/storage'
 
 import type { ModelPickerCopy } from './copy'
 import { formatModelPickerCopy } from './copy'
@@ -39,6 +39,57 @@ export function modelPickerKey(provider: string, model: string): string {
  *  without touching backend payloads or deliberate provider casing. */
 export function providerDisplayName(name: string): string {
   return name.trim() === 'custom' ? 'Custom' : name
+}
+
+const SORT_STORAGE_KEY = 'hermes.desktop.modelPicker.sort.v1'
+const FILTER_STORAGE_KEY = 'hermes.desktop.modelPicker.filters.v1'
+const SORTS: readonly ModelPickerSort[] = ['alphabetical', 'coding', 'everyday', 'recent']
+
+/** What the picker opens with: the sort, provider and favorites filter the user last chose (#169504).
+ *  Anything unreadable falls back to that field's default. */
+export function initialModelPickerFilterState(): ModelPickerFilterState {
+  const stored = storedString(SORT_STORAGE_KEY)
+  const filters = readJson<Partial<Record<keyof ModelPickerFilterState, unknown>>>(FILTER_STORAGE_KEY)
+
+  return {
+    favoritesOnly: filters?.favoritesOnly === true,
+    providerId: typeof filters?.providerId === 'string' && filters.providerId.trim() ? filters.providerId : null,
+    sort: SORTS.find(sort => sort === stored) ?? 'alphabetical'
+  }
+}
+
+/** What one control changes; the other fields keep what the person chose before. */
+export type ModelPickerFilterChange = Partial<ModelPickerFilterState>
+
+/**
+ * The filter applied right now, which is not always the one the person chose. A field `set` in this opening does
+ * what it says. A remembered one is ignored while it leaves nothing to pick, each on its own: the provider when it
+ * can show no model at all, then the favorites when none is in that provider. A search whose matches the remembered
+ * fields hide looks through the whole catalog. `hasRows` says whether a filter paints any model row.
+ */
+export function appliedFilterState(
+  chosen: ModelPickerFilterState,
+  set: ModelPickerFilterChange,
+  hasRows: (state: ModelPickerFilterState, search: string) => boolean,
+  search: string
+): ModelPickerFilterState {
+  const everyModel = { ...chosen, favoritesOnly: false, providerId: null, ...set }
+  const applied = { ...chosen }
+
+  if (set.providerId === undefined && !hasRows({ ...chosen, favoritesOnly: false }, '')) {
+    applied.providerId = null
+  }
+
+  if (set.favoritesOnly === undefined && !hasRows(applied, '')) {
+    applied.favoritesOnly = false
+  }
+
+  return search.trim() && !hasRows(applied, search) && hasRows(everyModel, search) ? everyModel : applied
+}
+
+export function rememberModelPickerFilters({ favoritesOnly, providerId, sort }: ModelPickerFilterState): void {
+  persistString(SORT_STORAGE_KEY, sort)
+  writeJson(FILTER_STORAGE_KEY, { favoritesOnly, providerId })
 }
 
 const RECENT_STORAGE_KEY = 'hermes.desktop.modelPicker.recents.v1'
@@ -247,6 +298,27 @@ export function describeProviderFilter(
       providers.find(provider => provider.slug === state.providerId)?.name ?? state.providerId
     )
   })
+}
+
+/** Which filters leave models out of the list, '' when none does. */
+export function describeHidingFilters(
+  state: ModelPickerFilterState,
+  providers: readonly ModelOptionProvider[],
+  shown: readonly ModelOptionProvider[],
+  copy: ModelPickerCopy
+): string {
+  const count = (rows: readonly ModelOptionProvider[]) => rows.reduce((sum, row) => sum + (row.models?.length ?? 0), 0)
+
+  if (count(shown) >= count(providers)) {
+    return ''
+  }
+
+  return [
+    isProviderFilterApplied(state) ? describeProviderFilter(state, providers, copy) : '',
+    state.favoritesOnly ? copy.favoritesOnly : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 export function sortLabel(sort: ModelPickerSort, copy: ModelPickerCopy): string {

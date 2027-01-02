@@ -355,7 +355,6 @@ def test_lost_and_found_lane_recovers_schema_unreadable_source(
     assert _list_count(output, 10) == expected["sessions"]
 
 
-
 @pytest.mark.skipif(
     not HAVE_SQLITE3_CLI,
     reason="sqlite3 CLI not on PATH; .recover is a shell-only feature",

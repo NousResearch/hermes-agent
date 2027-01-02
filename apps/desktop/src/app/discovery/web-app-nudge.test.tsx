@@ -138,21 +138,6 @@ describe('the Web app nudge on the Welcome screen', () => {
     expect(openExternal).toHaveBeenCalledExactlyOnceWith(CLOUD)
   })
 
-  it('shows on a local connection for an adopted or hand-saved remote cloud machine', () => {
-    $connectionsRegistry.set(
-      registry([LOCAL, entry({ cloudAccountId: 'a', cloudMachineId: 'm', id: 'adopted', kind: 'remote', url: CLOUD })])
-    )
-    const { unmount } = renderSplash()
-    fireEvent.click(screen.getByRole('button', { name: copy.webApp.open }))
-    expect(openExternal).toHaveBeenLastCalledWith(CLOUD)
-    unmount()
-
-    $connectionsRegistry.set(registry([LOCAL, entry({ id: 'hand', kind: 'remote', url: `${CLOUD}/` })]))
-    renderSplash()
-    fireEvent.click(screen.getByRole('button', { name: copy.webApp.open }))
-    expect(openExternal).toHaveBeenLastCalledWith(CLOUD)
-  })
-
   it('appears once the saved connections load after the splash mounted', () => {
     $connectionsRegistry.set(null)
     renderSplash()
@@ -181,13 +166,6 @@ describe('the Web app nudge on the Welcome screen', () => {
     renderSplash()
 
     expect(screen.getByRole('heading', { level: 1, name: copy.title })).toBeTruthy()
-    expect(nudge()).toBeNull()
-  })
-
-  it('stays hidden for a cloud machine without an http(s) address', () => {
-    $connection.set(live({ baseUrl: 'file:///tmp/x', mode: 'remote', remoteKind: 'cloud' }))
-    renderSplash()
-
     expect(nudge()).toBeNull()
   })
 

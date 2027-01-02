@@ -25,6 +25,8 @@ _LAST_DEFAULTED: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
 # endpoint's model matched by name in the built-in catalog): the turn still uses it, but nothing may save it as the
 # endpoint's own window.
 _UNCONFIRMED: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("context_unconfirmed", default=None)
+# Whether the calling context's last resolution was such a guess.
+_LAST_UNCONFIRMED: contextvars.ContextVar[bool] = contextvars.ContextVar("last_context_unconfirmed", default=False)
 # (profile home, model, base_url) -> the window a source confirmed on the route's last resolution. Keyed by route, so a
 # model switch, fallback or primary restore reads the route the compressor is on now, never the one it started on.
 _CONFIRMED: dict[tuple[str, str, str], int] = {}
@@ -43,11 +45,14 @@ def mark_context_defaulted() -> None:
         flag[0] = True
 
 
-def mark_context_unconfirmed() -> None:
-    """Called by a resolver branch that returns a catalog guess the endpoint did not confirm."""
+def mark_context_unconfirmed(*, defaulted: bool = False) -> None:
+    """Called by a resolver branch that returns a catalog guess the endpoint did not confirm; *defaulted* when
+    the guess is no better than a static default."""
     flag = _UNCONFIRMED.get()
     if flag is not None:
         flag[0] = True
+    if defaulted:
+        mark_context_defaulted()
 
 
 def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
@@ -69,6 +74,7 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
         if guess[0] and outer_guess is not None:
             outer_guess[0] = True
         _LAST_DEFAULTED.set(context_length if flag[0] else None)
+        _LAST_UNCONFIRMED.set(guess[0])
         if is_offline():  # an offline read reports to its caller only: it never relabels a route
             return context_length
         call = signature.bind_partial(*args, **kwargs).arguments
@@ -101,6 +107,11 @@ def confirm_context_length(context_length, model, base_url="") -> None:
 def last_defaulted_context_length() -> Optional[int]:
     """The window this context's most recent resolution defaulted to, or None when a source knew it."""
     return _LAST_DEFAULTED.get()
+
+
+def last_context_unconfirmed() -> bool:
+    """Whether this context's most recent resolution was a catalog value its provider did not confirm."""
+    return _LAST_UNCONFIRMED.get()
 
 
 def was_context_confirmed(context_length, model, base_url="") -> bool:

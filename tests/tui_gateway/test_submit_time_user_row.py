@@ -124,7 +124,8 @@ def test_completion_receipt_covers_only_committed_current_turn_rows(monkeypatch,
         current = [{"role": "user", "content": "again"}, {"role": "assistant", "content": "same"}]
         messages = old + current
         agent._persist_user_message_idx = len(old)
-        agent.context_compressor = SimpleNamespace(compression_count=0)
+        from agent.compaction.context_compressor import ContextCompressor
+        agent.context_compressor = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
         st = _TurnRun(agent, None, None, False, history=old, compression_count=0,
                       result={"messages": messages, "final_response": "same"})
         agent._flush_messages_to_session_db(messages, old)
@@ -138,7 +139,7 @@ def test_completion_receipt_covers_only_committed_current_turn_rows(monkeypatch,
             "user_row_ids": [rows[-2]["_row_id"]],
         }
         # Compression can discard an already-streamed segment even while the old prefix survives.
-        agent.context_compressor = SimpleNamespace(compression_count=1)
+        agent.context_compressor.compression_count = 1
         compressed, _, _ = server._complete_turn_payload(session, st, None, 80)
         assert compressed["persisted_turn"]["complete"] is False
         # The row address alone does not assert that a subsequently mutated body was committed.

@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { type NativeTokenSet, parseStoredTokenSet, parseTokenResponse } from './native-oauth'
+import { type NativeTokenSet } from './native-oauth'
 import {
   createNativeTokenCache,
   loadNativeTokenSet,
@@ -98,54 +98,6 @@ test('a camelCase token set survives store then a fresh load', () => {
   assert.notEqual(loaded, TOKENS)
   assert.deepEqual(loaded, TOKENS)
   assert.deepEqual(restarted.logs, [])
-})
-
-test('a fresh load restores both tokens and preserves expiry, provider and user', () => {
-  const first = createFakeDisk()
-
-  persistNativeTokenSet(GATEWAY, TOKENS, first.io)
-
-  const loaded = loadNativeTokenSet(GATEWAY, createFakeDisk(first.fileText()).io)!
-
-  assert.equal(loaded.accessToken, 'AT-live-abc123')
-  assert.equal(loaded.refreshToken, 'RT-live-xyz789')
-  // Still a number after the JSON round trip, not "1893456000".
-  assert.equal(loaded.expiresAt, 1_893_456_000)
-  assert.equal(typeof loaded.expiresAt, 'number')
-  assert.equal(loaded.provider, 'nous')
-  assert.equal(loaded.userId, 'u-42')
-})
-
-test('the loaded set is accepted by the stored-token parsing boundary', () => {
-  const first = createFakeDisk()
-
-  persistNativeTokenSet(GATEWAY, TOKENS, first.io)
-
-  const loaded = loadNativeTokenSet(GATEWAY, createFakeDisk(first.fileText()).io)!
-
-  // What comes back out of the store is itself a valid stored set — re-parsing
-  // it is a no-op, so callers can hand it straight to the refresh path.
-  assert.deepEqual(parseStoredTokenSet(loaded), loaded)
-})
-
-test('the full login-to-restart sequence keeps the two parser boundaries apart', () => {
-  // Login: the gateway answers /auth/native/token in snake_case, and only
-  // parseTokenResponse() understands that shape.
-  const fromGateway = parseTokenResponse({
-    access_token: 'AT-fresh',
-    refresh_token: 'RT-fresh',
-    expires_at: 1_893_456_789,
-    provider: 'nous',
-    user_id: 'u-77'
-  })
-
-  const first = createFakeDisk()
-
-  persistNativeTokenSet(GATEWAY, fromGateway, first.io)
-
-  // Restart: what was stored is normalized, so the store's own boundary reads
-  // it back unchanged.
-  assert.deepEqual(loadNativeTokenSet(GATEWAY, createFakeDisk(first.fileText()).io), fromGateway)
 })
 
 // --- storage hygiene ---

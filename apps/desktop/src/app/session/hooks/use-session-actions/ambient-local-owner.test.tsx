@@ -7,7 +7,13 @@ import { getLatestSessionMessages, type SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import * as gateways from '@/store/gateway'
 import { $activeGatewayProfile, $showAllProfiles } from '@/store/profile'
-import { _resetSessionOwnerHintsForTests, getSessionOwnerHint, setConnection, setSessions } from '@/store/session'
+import {
+  _resetSessionOwnerHintsForTests,
+  getSessionOwnerHint,
+  setConnection,
+  setSessionOwnerHint,
+  setSessions
+} from '@/store/session'
 import { clearAllSessionStates, publishSessionState, requestForOwnedSession } from '@/store/session-states'
 
 import type { ClientSessionState } from '../../../types'
@@ -166,6 +172,33 @@ describe('untagged resume ambient owner', () => {
       expect(ambientRequest).not.toHaveBeenCalled()
     }
   )
+
+  it.each([
+    { connectionId: 'studio', profile: 'default' },
+    { connectionId: 'local', profile: 'work' }
+  ])('remembers the copy it loads ($connectionId/$profile), not another one opened before', async opened => {
+    const primary = { connectionState: 'open', request: vi.fn(async (method: string) => rpcResult(method)) }
+    gateways.setPrimaryGateway(primary as never, 'default')
+    gateways.setPrimaryGatewayConnection(descriptor('local'))
+    setConnection(descriptor('local'))
+    setSessions([{ connection_id: 'local', id: 'stored', message_count: 0, profile: 'default' } as SessionInfo])
+    setSessionOwnerHint('stored', { connectionId: 'local', profile: 'default' })
+    let resume!: Resume
+    render(
+      <Harness
+        onReady={ready => {
+          resume = ready
+        }}
+      />
+    )
+    await act(() => resume('stored', true, opened))
+    expect(getSessionOwnerHint('stored')).toEqual(opened)
+
+    // Both copies known: opening one again leaves only that one, with what was known about it.
+    setSessionOwnerHint('stored', { connectionId: 'local', profile: 'default', targetProfile: 'ceo' })
+    await act(() => resume('stored', true, { connectionId: 'local', profile: 'default' }))
+    expect(getSessionOwnerHint('stored')).toEqual({ connectionId: 'local', profile: 'default', targetProfile: 'ceo' })
+  })
 
   it('does not remember the foreground source for a session it could not resolve', async () => {
     const primary = { connectionState: 'open', request: vi.fn(async (method: string) => rpcResult(method)) }

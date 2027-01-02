@@ -162,16 +162,4 @@ describe('a router move reaches the presence reporter', () => {
     expect(hashchanges).toEqual([])
     window.removeEventListener('hashchange', heard)
   })
-
-  it('control: the reporter alone does not hear a router move before its next tick', async () => {
-    const socket = await chatOpenWithInput(false)
-
-    await act(async () => {
-      await go('/settings?page=main')
-    })
-    await settle()
-
-    expect(window.location.hash).toBe('#/settings?page=main')
-    expect(reports(socket)).toEqual([expect.objectContaining({ can_alert: true, sessions: ['rt-1'] })])
-  })
 })

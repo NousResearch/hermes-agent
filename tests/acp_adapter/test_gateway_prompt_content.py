@@ -1,5 +1,7 @@
 """ACP prompt blocks reach canonical admission with the same conversion main's server uses."""
 import base64
+import json
+import logging
 
 import pytest
 from acp.schema import ImageContentBlock, TextContentBlock
@@ -124,3 +126,101 @@ async def test_a_remote_image_that_cannot_be_fetched_stays_a_text_note(tmp_path,
     ((_, params),) = agent._gateway.calls
     assert 'attachments' not in params
     assert params['text'].startswith('describe\n[Image attached: ') and f'{image_host}{path}' in params['text']
+
+
+# -- Through the SDK's own dispatcher: one unparseable block never rejects the prompt (#181008)
+
+
+class _Wire:
+    """The agent's stdio writer: records every JSON-RPC frame the SDK dispatcher sends."""
+
+    def __init__(self):
+        self.frames = []
+
+    def write(self, data):
+        self.frames.append(json.loads(data))
+
+    async def drain(self):
+        pass
+
+
+def _dispatched_agent(tmp_path, monkeypatch):
+    """A real ``GatewayACPAgent`` behind the connection + router ``acp.run_agent`` builds."""
+    from types import SimpleNamespace
+
+    from acp.agent.router import build_agent_router
+    from acp.connection import Connection
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    agent = GatewayACPAgent()
+    agent._gateway = _Client(agent)
+    agent._snapshots['s'] = {}
+    wire = _Wire()
+    connection = Connection(build_agent_router(agent, use_unstable_protocol=True), wire, None, listening=False)
+    agent.on_connect(SimpleNamespace(_conn=connection))
+    return agent, connection, wire
+
+
+async def _dispatch(connection, method, params):
+    """One request through the SDK's request runner (what its dispatcher calls): ``(error code, result)``."""
+    from acp.exceptions import RequestError
+
+    try:
+        result = await connection._run_request({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
+    except RequestError as exc:
+        return exc.code, None
+    return None, result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('block, note', [
+    ({'type': 'resource_link', 'uri': 'C:\\Users\\me\\attachments\\attachment-001.zip'}, 'attachment-001.zip'),
+    ({'type': 'video', 'uri': 'https://example.test/clip.mp4'}, '[Unsupported ACP content block omitted: type=video]'),
+], ids=['resource-link-without-name', 'unknown-content-type'])
+async def test_unparseable_prompt_block_degrades_to_a_text_note_instead_of_rejecting_the_prompt(
+        tmp_path, monkeypatch, block, note):
+    """#181008: Open Design 0.27.4 omits ``ResourceLink.name``; the strict schema rejected the whole
+    ``session/prompt`` with -32602 and the run died non-retryably. The prompt now runs, the block as text."""
+    agent, connection, wire = _dispatched_agent(tmp_path, monkeypatch)
+    try:
+        code, response = await _dispatch(connection, 'session/prompt', {
+            'sessionId': 's', 'prompt': [{'type': 'text', 'text': 'see attached'}, block]})
+    finally:
+        await connection.close()
+    assert code is None and response == {'stopReason': 'end_turn'}
+    ((_, submitted),) = agent._gateway.calls
+    assert submitted['text'].startswith('see attached') and note in submitted['text']
+    assert 'attachments' not in submitted
+    assert wire.frames[-1].get('error') is None and wire.frames[-1]['result'] == {'stopReason': 'end_turn'}
+
+
+@pytest.mark.asyncio
+async def test_a_block_omitted_from_the_prompt_is_never_dumped_into_the_logs(tmp_path, monkeypatch, caplog):
+    """The rejected block can carry base64 media or private paths: the warning keeps metadata only."""
+    _, connection, _wire = _dispatched_agent(tmp_path, monkeypatch)
+    try:
+        with caplog.at_level(logging.WARNING):
+            code, _response = await _dispatch(connection, 'session/prompt', {
+                'sessionId': 's', 'prompt': [{'type': 'image', 'data': 'SECRET_BASE64_PAYLOAD'}]})
+    finally:
+        await connection.close()
+    assert code is None
+    assert 'SECRET_BASE64_PAYLOAD' not in caplog.text
+    assert 'type=' in caplog.text and 'keys=' in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method, params', [
+    ('session/prompt', {'prompt': [{'type': 'text', 'text': 'no session'}]}),
+    ('session/prompt', {'sessionId': 's', 'prompt': 'not a list'}),
+    ('session/new', {}),
+], ids=['session-prompt-without-session-id', 'prompt-not-a-list', 'other-rpc-malformed-params'])
+async def test_a_request_that_is_itself_malformed_still_raises_invalid_params(tmp_path, monkeypatch, method, params):
+    """Leniency is scoped to the prompt's content blocks: a bad envelope still gets -32602."""
+    _, connection, wire = _dispatched_agent(tmp_path, monkeypatch)
+    try:
+        code, _response = await _dispatch(connection, method, params)
+    finally:
+        await connection.close()
+    assert code == -32602
+    assert wire.frames[-1]['error']['code'] == -32602

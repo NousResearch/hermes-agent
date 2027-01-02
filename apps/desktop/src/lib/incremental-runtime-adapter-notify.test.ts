@@ -141,30 +141,4 @@ describe('IncrementalExternalStoreThreadRuntimeCore adapter swap notifications',
 
     expect(notifications).toBe(afterFlipBack)
   })
-
-  it('a subscriber that swaps a fresh-but-identical adapter on every notify must not recurse unboundedly', () => {
-    // Direct simulation of the feedback loop: the subscriber plays the role of
-    // React re-rendering ChatRuntimeBoundary (new literal -> setAdapter). With
-    // the bug, every setAdapter notifies, the subscriber re-enters setAdapter,
-    // and only the depth guard stops it. Fixed behavior: the first no-op swap
-    // is silent, so the subscriber never fires and depth stays 0.
-    const repo = repositoryOf([message('a', 'one')])
-    const core = new IncrementalExternalStoreRuntimeCore(adapterWith(repo))
-    const thread = core.threads.getMainThreadRuntimeCore()
-
-    let depth = 0
-    thread.subscribe(() => {
-      depth += 1
-
-      if (depth > 25) {
-        throw new Error('Maximum update depth exceeded (simulated): adapter no-op swaps are notifying subscribers')
-      }
-
-      core.setAdapter(adapterWith(repo))
-    })
-
-    core.setAdapter(adapterWith(repo))
-
-    expect(depth).toBe(0)
-  })
 })

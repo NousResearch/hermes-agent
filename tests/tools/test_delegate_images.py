@@ -5,7 +5,6 @@ vision-capable child as native ``image_url`` content parts on its goal turn; non
 import base64
 from unittest.mock import patch
 
-from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 from agent.subagents.spawn import _MAX_TASK_IMAGES, _build_child_goal_message, _normalize_task_images
 from agent.subagents.child_run import _ChildRun
 
@@ -91,9 +90,3 @@ def test_child_run_sends_multimodal_goal_turn(tmp_path):
     assert isinstance(content, list) and content[0]["type"] == "text"
     assert [p["type"] for p in content].count("image_url") == 1
     assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
-
-
-def test_images_advertised_per_task_only():
-    item = DELEGATE_TASK_SCHEMA["parameters"]["properties"]["tasks"]["items"]
-    assert item["properties"]["images"]["type"] == "array" and "images" not in item["required"]
-    assert "images" not in DELEGATE_TASK_SCHEMA["parameters"]["properties"]

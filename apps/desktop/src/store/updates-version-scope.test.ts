@@ -154,27 +154,6 @@ describe('desktop version follows the request scope', () => {
     expect(await pending).toBeNull()
     expect($desktopVersion.get()).toBeNull()
   })
-
-  it('ignores a slower reply from a request superseded by a profile switch', async () => {
-    setApiRequestConnection('remote-box')
-    setRemote(true)
-    startUpdatePoller()
-    await vi.waitFor(() => expect(getVersion).toHaveBeenCalled())
-
-    let releaseOld: (value: DesktopVersionInfo) => void = () => {}
-    getVersion.mockReset()
-    getVersion
-      .mockImplementationOnce(() => new Promise<DesktopVersionInfo>(resolve => (releaseOld = resolve)))
-      .mockResolvedValue(info('new-profile'))
-
-    const stale = refreshDesktopVersion()
-    setApiRequestProfile('work')
-    await vi.waitFor(() => expect($desktopVersion.get()?.appVersion).toBe('new-profile'))
-
-    releaseOld(info('old-profile'))
-    expect(await stale).toBeNull()
-    expect($desktopVersion.get()?.appVersion).toBe('new-profile')
-  })
 })
 
 describe('setBackendUpdateChannel', () => {

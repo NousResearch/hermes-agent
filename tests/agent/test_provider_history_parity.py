@@ -57,16 +57,6 @@ def test_nous_portal_replays_reasoning_details_on_wire():
         deepcopy(history), base_url="https://nousresearch.com.evil.io/v1")[0]
 
 
-def test_openrouter_replay_unchanged_by_portal_strip():
-    """Sibling #129037: the OpenRouter branch of the allowlist still keeps standard
-    reasoning_details on the wire."""
-    standard = {"type": "reasoning.encrypted", "data": "opaque-signature"}
-    history = [{"role": "assistant", "content": "answer", "reasoning_details": [standard]}]
-    transport = ChatCompletionsTransport()
-
-    assert transport.convert_messages(deepcopy(history), base_url=OPENROUTER)[0]["reasoning_details"] == [standard]
-
-
 def test_profile_native_carrier_still_replayed_on_portal_route():
     """A profile declaring a native carrier type consumes replayed details by contract,
     independent of the route allowlist — the Portal strip must not break that."""

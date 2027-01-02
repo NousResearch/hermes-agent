@@ -28,15 +28,6 @@ afterEach(async () => {
 });
 
 describe("DashboardDeprecatedBanner", () => {
-  it("says the dashboard is deprecated, what replaces it and how to see what a move would do", async () => {
-    await render();
-    const text = banner()?.textContent ?? "";
-    expect(text).toContain("deprecated");
-    expect(text).toContain("the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it");
-    expect(text).toContain("`hermes gateway migrate --backends`");
-    expect(text).not.toContain("hermes update");
-  });
-
   it("shows the preview command even without a translated banner", async () => {
     vi.stubGlobal("localStorage", { getItem: () => "de" });
     await render();

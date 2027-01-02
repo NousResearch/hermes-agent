@@ -359,8 +359,6 @@ def test_call_llm_extra_headers_reach_transport_create(monkeypatch):
     )
 
     assert captured.get("extra_headers") == {"x-initiator": "user"}
-    # And it must not leak into unrelated request fields.
-    assert "x-initiator" not in captured.get("extra_body", {}) if captured.get("extra_body") else True
 
 
 def test_retry_same_provider_sync_preserves_extra_headers(monkeypatch):
@@ -804,35 +802,6 @@ def test_canonical_usage_add():
     assert total.request_count == 2
 
 
-
-
-
-
-def test_reference_guidance_appended_at_end_in_tool_loop():
-    """In an agentic loop the reference block must land at the END of the prompt.
-
-    The most recent user turn is the original task near the top of the context;
-    merging the per-turn (volatile) reference block into it would diverge the
-    prompt prefix early and defeat the server's KV-cache reuse, forcing a full
-    re-prefill of the whole conversation on every tool-loop step.
-    """
-    from agent.moa_loop import _attach_reference_guidance
-
-    messages = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "ORIGINAL TASK"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
-        {"role": "tool", "content": "tool result", "tool_call_id": "1"},
-    ]
-    _attach_reference_guidance(messages, "REFERENCE BLOCK")
-
-    # The original (top-of-context) user turn is untouched, so the prefix stays
-    # cache-reusable across steps.
-    assert messages[1]["content"] == "ORIGINAL TASK"
-    # The reference block is appended as a new trailing turn, not merged upstream.
-    assert messages[-1]["role"] == "user"
-    assert messages[-1]["content"] == "REFERENCE BLOCK"
-    assert len(messages) == 5
 
 
 

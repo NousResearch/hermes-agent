@@ -723,7 +723,7 @@ DISCORD_HOME_CHANNEL_NAME="#bot-updates"
 
 Hermes Agent 支持 Discord 语音消息：
 
-- **传入语音消息**使用配置的 STT 提供商自动转录：本地 `faster-whisper`（无需密钥）、Groq Whisper（`GROQ_API_KEY`）或 OpenAI Whisper（`VOICE_TOOLS_OPENAI_KEY`）。
+- **传入语音消息**使用配置的 STT 提供商自动转录：本地转录（默认，无需密钥）、Groq Whisper（`GROQ_API_KEY`）或 OpenAI Whisper（`VOICE_TOOLS_OPENAI_KEY`）。
 - **文字转语音**：使用 `/voice tts` 让机器人在文字回复的同时发送语音音频响应。
 - **Discord 语音频道**：Hermes 还可以加入语音频道，聆听用户说话，并在频道中回话。
 

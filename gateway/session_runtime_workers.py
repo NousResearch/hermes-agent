@@ -4,10 +4,17 @@ from contextlib import nullcontext, suppress
 import logging
 
 from gateway.session_authorities import all_authorities
+from gateway.session_worker_return import note_claim_worker
 
 logger = logging.getLogger(__name__)
 
 WORK_COUNT_PUBLISH_S = 0.25
+
+
+def cancel_turn_warmup(runner):
+    """First input ends speculation for the whole gateway, even if admission later fails."""
+    with suppress(AttributeError):  # Standalone adapters may have no gateway runner.
+        runner._turn_warmup_cancelled = True
 
 
 def executing_sessions(authority):
@@ -254,6 +261,8 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
     cancelled while the commit is in flight hands ``after`` to the commit's completion instead,
     so a committed row is never stranded without a drain. ``refused(exc)`` (sync or a coroutine)
     runs in the same tracked task when the write raises, so a cancelled caller still runs it."""
+    if ordered:  # Includes direct ledger admissions without a SessionAuthority.submit call.
+        cancel_turn_warmup(getattr(authority, 'runner', None))
     order = getattr(authority, '_ordered_writes', None)
     if ordered and order is None:
         order = authority._ordered_writes = asyncio.Lock()
@@ -291,6 +300,7 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
 
 
 def start_turn_worker(runner, worker, agent_holder, run_sync):
+    note_claim_worker(worker)  # the claim's returned mark waits for this worker's worker_done
     authority = track_turn_worker(runner, worker, agent_holder)
     worker.executor_task = asyncio.ensure_future(runner._run_in_executor_with_context(run_sync))
     if authority is not None:

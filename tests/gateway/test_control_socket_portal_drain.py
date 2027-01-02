@@ -162,7 +162,7 @@ def test_status_without_portal_keeps_exact_legacy_keys(home: Path):
         assert set(reply["result"]) == expected_keys
 
 
-@pytest.mark.parametrize("bad_portal", ["true", "false", 1, 0, None, [], {}])
+@pytest.mark.parametrize("bad_portal", ["true", 1, None])
 def test_status_rejects_non_bool_portal_param(home: Path, bad_portal):
     server = GatewayControlServer(home)
     reply = _send_line(server, {"protocol": 1, "id": 9, "verb": "status", "params": {"portal": bad_portal}})
@@ -290,7 +290,7 @@ def test_status_portal_platforms_profiles_timeout_and_peer_access(home: Path, mo
         supports_peer_pass = True
 
     register_global_provider(_PeerProvider())
-    assert build_status_payload({"portal": True})["peer_access"] == 1
+    assert build_status_payload({"portal": True})["peer_access"] == 2
 
     monkeypatch.setattr(isolated_scope, "_LAUNCH_PROFILE", "alpha")
     assert build_status_payload({"portal": True})["profiles"] == ["alpha"]

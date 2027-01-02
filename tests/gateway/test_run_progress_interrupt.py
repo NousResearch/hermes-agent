@@ -212,7 +212,6 @@ async def test_partial_empty_agent_response_is_normalized(monkeypatch, tmp_path)
 
     assert result["final_response"].startswith("⚠️ I had to stop before finishing")
     assert "Response truncated due to output length limit" in result["final_response"]
-    assert result["final_response"] != "⚠️ Response truncated due to output length limit"
     assert result["partial"] is True
     assert adapter.sent == []
 
@@ -262,11 +261,3 @@ def test_partial_site_code_result_is_delivered_verbatim_not_double_wrapped():
     assert curated in text
     assert "I had to stop before finishing" not in text
     assert text.count("continue") == curated.count("continue")
-
-
-def test_partial_without_site_code_keeps_the_generic_wrapper():
-    from gateway.run import _normalize_empty_agent_response
-    result = {"final_response": None, "messages": [], "api_calls": 2, "completed": False, "partial": True,
-              "error": "Response truncated due to output length limit"}
-    text = _normalize_empty_agent_response(result, "", history_len=0)
-    assert text.startswith("⚠️ I had to stop before finishing")

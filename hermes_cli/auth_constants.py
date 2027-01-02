@@ -128,6 +128,11 @@ ACTUAL_LOCAL_NOAUTH_PLACEHOLDER = "dummy-actual-local-api-key"
 CODEX_RATE_LIMITED_CODE = "codex_rate_limited"
 # The same for an Anthropic key the credential pool benched after a 429 (one model, or the whole seat).
 MODEL_RATE_LIMITED_CODE = "model_rate_limited"
+CLAUDE_CODE_REFRESH_BLOCKED = "claude_code_refresh_blocked"
+CLAUDE_CODE_RENEWAL_MESSAGE = (
+    "Hermes cannot safely update this large macOS Keychain item. Renew your login in Claude Code on the Mac "
+    "running Hermes, then retry. Or sign in to Anthropic separately in Hermes."
+)
 # An external-process provider's CLI is not installed, or every pooled login is signed out: the refusal's
 # sentence names the CLI's own install or sign-in step, so every surface shows it as worded (no "/login",
 # no trailing `hermes model`). Only reached when no fallback provider answered instead.
@@ -150,6 +155,17 @@ class AuthError(RuntimeError):
         # "retryable, no hint" for transport-shaped errors and as terminal for auth refusals.
         self.retry_after = retry_after
         self.retryable = retryable
+
+
+# The provider's token/auth service failed transiently (5xx, timeout, reset connection): the stored
+# sign-in is intact and a later attempt can succeed.
+TEMPORARILY_UNAVAILABLE_CODE = "temporarily_unavailable"
+
+
+def is_transient_auth_error(error: BaseException) -> bool:
+    """True for an :class:`AuthError` whose raiser said a later attempt can succeed and no re-login
+    is needed (token endpoint 5xx, edge challenge): not a missing or lost credential."""
+    return isinstance(error, AuthError) and error.retryable is True and not error.relogin_required
 
 
 def _provider_error_factory(provider: str) -> Callable[..., AuthError]:

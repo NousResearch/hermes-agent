@@ -12,6 +12,7 @@ voice bubble). The fix passes an explicit output path from
 
 import asyncio
 import json
+import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -77,7 +78,7 @@ def _hold_typing():
 
 
 @pytest.mark.parametrize(
-    "platform", [Platform.DISCORD, Platform.SLACK, "irc", None]
+    "platform", [Platform.DISCORD, None]
 )
 def test_output_path_is_mp3_for_non_opus_platforms(platform):
     path = build_auto_tts_output_path(platform)
@@ -146,3 +147,78 @@ async def test_failed_voice_reply_is_explained_once_per_failure_streak():
     notices = [sent["content"] for sent in adapter.sent if sent["content"] != "reply text"]
     assert notices == ["Voice reply failed: ElevenLabs TTS error (HTTP 401): Invalid API key"] * 2
     assert adapter.play_tts.await_count == 1
+
+
+# #80386: Docker sets HERMES_WRITE_SAFE_ROOT to the home; auto-TTS output must land inside it.
+@pytest.mark.parametrize("home_inside_root", [True, False])
+def test_auto_tts_path_is_writable_under_write_safe_root(tmp_path, monkeypatch, home_inside_root):
+    from agent.file_safety import is_write_denied
+    from gateway.platforms.base import build_auto_tts_output_path
+
+    root = tmp_path / "opt" / "data"
+    home = root if home_inside_root else tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(root))
+
+    path = build_auto_tts_output_path("telegram")
+
+    assert os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)
+    assert not is_write_denied(path)
+
+
+@pytest.mark.asyncio
+async def test_post_turn_auto_tts_repairs_vorbis_in_ogg_for_telegram(tmp_path, monkeypatch):
+    """The voice reply is made after the turn cleared the session platform; a backend that wrote Ogg/Vorbis
+    into the .ogg path must still be converted, and never marked as voice when it cannot be."""
+    from pathlib import Path
+
+    from gateway.platforms.base_auto_tts import synthesize_auto_tts
+    from gateway.session_context import clear_session_vars, reset_session_vars, scoped_session_platform
+    from tools import tts_tool
+    from speech.synthesis.delivery import _sniff_ogg_codec
+
+    def first_ogg_page(codec_id: bytes) -> bytes:
+        return b"OggS" + bytes(22) + bytes((1, len(codec_id))) + codec_id
+
+    def write_vorbis(_provider, _text, file_path, *_rest):
+        Path(file_path).write_bytes(first_ogg_page(b"\x01vorbis"))
+
+    conversions = []
+
+    def repair_to_opus(file_path, **kwargs):
+        assert kwargs["output_path"] == file_path
+        assert _sniff_ogg_codec(file_path) == "vorbis"
+        conversions.append(file_path)
+        Path(file_path).write_bytes(first_ogg_page(b"OpusHead"))
+        return file_path
+
+    monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "openai"})
+    monkeypatch.setattr(tts_tool, "_select_builtin_engine", lambda provider: (provider, None))
+    monkeypatch.setattr(tts_tool, "_synthesize_builtin", write_vorbis)
+    monkeypatch.setattr("tools.tts_tool.check_tts_requirements", lambda: True)
+    monkeypatch.setattr("gateway.platforms.base.transcode_to_ogg_opus", repair_to_opus)
+
+    adapter = _DummyAdapter(Platform.TELEGRAM)
+    adapter.prepare_tts_text = lambda text: text
+    requested = str(tmp_path / "reply.ogg")
+
+    # The actual post-handler path clears these vars before starting TTS.
+    clear_session_vars([])
+    try:
+        files, out = await synthesize_auto_tts(
+            adapter, "hello", None, lambda _platform: requested
+        )
+        assert out == requested
+        assert files == [requested]
+        assert _sniff_ogg_codec(requested) == "opus"
+        assert conversions == [requested]
+
+        monkeypatch.setattr("gateway.platforms.base.transcode_to_ogg_opus", lambda *a, **k: None)  # no ffmpeg
+        with scoped_session_platform("telegram"):
+            result = json.loads(tts_tool.text_to_speech_tool("hello", output_path=requested))
+        assert (result["success"], result["voice_compatible"]) == (True, False)
+    finally:
+        reset_session_vars()

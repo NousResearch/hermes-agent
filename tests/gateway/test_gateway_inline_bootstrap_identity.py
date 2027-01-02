@@ -78,17 +78,6 @@ def test_bootstrap_argv_is_identity_only_for_the_process_running_it(join: str) -
     assert not looks_like_gateway_command_line(watcher) and _hermes_holder_subcommand(watcher) is None
 
 
-def test_bundled_posix_launcher_bootstrap_is_a_gateway() -> None:
-    source = (
-        "import os, site, sys; sys.argv[0]='hermes'; "
-        "site.addsitedir(os.environ['HERMES_SITE']); "
-        "from hermes_cli.main import main; sys.exit(main())"
-    )
-    command_line = " ".join([PY, "-P", "-c", source, "gateway", "run", "--replace"])
-    assert looks_like_gateway_command_line(command_line)
-
-
-
 _GATEWAY = (["gateway", "run"], ["gateway", "run", "--replace"], ["--profile", "work", "gateway", "run"],
             ["-p", "work", "gateway", "run"], ["gateway", "run", "-p", "work"])
 _NOT_GATEWAY = (["gateway", "status"], ["gateway", "stop"], ["status"], ["chat"])

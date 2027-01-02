@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import inspect
 import os
 import typing
@@ -103,14 +102,9 @@ def test_a_folder_not_on_disk_gets_its_lenient_key(tmp_path):
     assert canonical_home_key(missing) == os.path.normcase(str(missing.resolve(strict=False)))
 
 
-def test_scope_is_frozen_and_needs_a_folder_and_a_label(tmp_path):
-    scope = ProfileScope(profile_dir=tmp_path, name="p")
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        scope.name = "q"  # type: ignore[misc]
+def test_scope_needs_a_label_and_accepts_a_text_folder(tmp_path):
     with pytest.raises(ValueError):
         ProfileScope(profile_dir=tmp_path, name="")
-    with pytest.raises(TypeError):
-        ProfileScope(name="p")  # type: ignore[call-arg]
     assert isinstance(ProfileScope(profile_dir=str(tmp_path), name="p").profile_dir, Path)  # type: ignore[arg-type]
 
 

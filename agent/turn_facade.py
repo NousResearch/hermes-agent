@@ -14,6 +14,7 @@ from typing import Any, Generator, Iterator, List, Optional
 from agent.activity_tracking import reset_local_activity_labels
 from agent.interrupt_control import unbind_execution_thread
 from agent.lazy_forward import forward as _forward
+from terminal_backends.credential_files import bind_conversation
 from terminal_backends.terminal_scope import bind_terminal_task
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -66,6 +67,7 @@ class TurnFacadeMixin:
 
     _adopted_turn: list[dict] | None = None
     _turn_origin: str | None = None  # Review forks set this before starting their turn.
+    _delegate_depth: int = 0  # Above 0 in a subagent.
 
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,
@@ -210,7 +212,8 @@ class TurnFacadeMixin:
             with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
                   bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
                   bind_session_data_use(data_use_requirement(conversation_history)),
-                  bind_terminal_task(effective_task_id)):
+                  bind_terminal_task(effective_task_id),
+                  bind_conversation(session_id, subagent=self._delegate_depth > 0)):
                 try:
                     if lease is not None:
                         start_turn_clock(self)

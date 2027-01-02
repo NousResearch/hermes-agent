@@ -1,0 +1,237 @@
+"""A skill's credential file stays in a file-copying sandbox for its conversation, and only for that one.
+
+Every turn is the real one (agent, tool dispatch, ``skill_view``, sync manager); the model and the transport are fakes.
+"""
+
+import json
+import os
+import shutil
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from terminal_backends import credential_files, file_sync
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
+from tests.waiting import wait_until
+
+CRED = "/root/.hermes/svc_cred.json"
+LOAD = ToolCall("skill_view", {"name": "svc"})
+COMMAND = ToolCall("read_file", {"path": "/nowhere"})  # stands for a command: the patched dispatch syncs before it
+
+
+def _synced():
+    return [e.host_path for e in file_sync.iter_sync_files() if e.remote_path == CRED]
+
+
+class Sandbox:
+    """One remote environment: what is on it, and the manager every command syncs through."""
+
+    def __init__(self):
+        self.files, self.seen = {}, []
+        self.manager = file_sync.FileSyncManager(
+            get_files_fn=lambda: [e for e in file_sync.iter_sync_files() if e.remote_path == CRED],
+            upload_fn=lambda host, path: self.files.__setitem__(path, host),
+            delete_fn=lambda paths: [self.files.pop(path, None) for path in paths], sync_interval=0.0)
+
+    def command(self):
+        self.manager.sync()
+        self.seen.append(sorted(self.files))
+
+
+@pytest.fixture
+def chat(monkeypatch):
+    """``chat(session_id, *replies)`` runs one turn; each COMMAND in it is a command in ``chat.sandbox``."""
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+    from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
+    from tools.registry import registry
+
+    home = Path(os.environ["HERMES_HOME"])
+    skill = home / "skills" / "svc"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: svc\ndescription: Service.\nrequired_credential_files:\n"
+                                    "  - svc_cred.json\n---\n\nUse the service.\n", encoding="utf-8")
+    (home / "svc_cred.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(credential_files, "_registered_files_var", ContextVar("files", default=None))
+    replies, child_replies, agents = [], [], {}
+
+    def respond(record):
+        script = child_replies if "use the service account" in str(record["body"]["messages"][1]) else replies
+        return script.pop(0) if script else Text("done")
+
+    with FakeLLMServer(respond) as srv:
+        write_hermes_home(home, srv.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW)
+        db = open_persistence(profile_scope(home=home))
+
+        def build(session_id, **attrs):
+            agent = AIAgent(provider="custom", base_url=srv.base_url, api_key="sk-fake-e2e", model="fake-model",
+                            session_db=db, persistence=db, session_id=session_id, quiet_mode=True, platform="cli")
+            vars(agent).update(attrs)
+            return agent
+
+        def run(session_id, *script, agent=None):
+            agent = agent or agents.setdefault(session_id, build(session_id))
+            replies[:] = [*script, Text("done")]
+            agent.run_conversation("go")
+            return agent
+
+        run.sandbox, run.build, run.child_replies, run.home = Sandbox(), build, child_replies, home
+        entry = registry.get_entry("read_file")
+        monkeypatch.setattr(entry, "handler", lambda args, **kw: run.sandbox.command() or "{}")
+        yield run
+
+
+def test_the_file_is_there_on_every_command_and_on_the_next_turn(chat):
+    chat("chat-a", COMMAND, LOAD, COMMAND, COMMAND, COMMAND)
+    chat("chat-a", COMMAND)
+    assert chat.sandbox.seen == [[], *[[CRED]] * 4]
+
+
+def test_a_rebuilt_agent_of_the_same_conversation_keeps_it(chat):
+    """``/model`` and a login drop the cached agent in the middle of a conversation."""
+    chat("chat-a", LOAD)
+    chat("chat-a", COMMAND, agent=chat.build("chat-a"))
+    assert chat.sandbox.seen == [[CRED]]
+
+
+def test_an_agent_reused_for_a_new_conversation_starts_without_it(chat):
+    from gateway.slash_commands_session import _reset_process_scoped_tool_state
+
+    agent = chat("chat-a", LOAD, COMMAND)
+    gateway = threading.Thread(target=_reset_process_scoped_tool_state)  # /new, /reset and /branch clear from there
+    gateway.start()
+    gateway.join()
+    agent.session_id = "chat-a-after-new"
+    agent.reset_session_state()
+    chat("", COMMAND, agent=agent)
+    assert chat.sandbox.seen == [[CRED], []]
+
+
+@pytest.mark.parametrize("loaded", ["in the turn", "before the turn"])
+def test_nothing_stays_on_the_thread_for_the_next_conversation(chat, loaded):
+    """The first turn's environment probe reads the list in the turn's own context, which outlives the turn."""
+    from terminal_backends.credential_files import get_credential_file_mounts, register_credential_file
+
+    agent = chat.build("chat-a")
+    if loaded == "before the turn":
+        register_credential_file("svc_cred.json")
+    with credential_files.bind_conversation("chat-a"):
+        get_credential_file_mounts()
+        if loaded == "in the turn":
+            register_credential_file("svc_cred.json")
+        assert _synced() == [str((chat.home / "svc_cred.json").resolve())]
+    agent.reset_session_state()
+    with credential_files.bind_conversation("chat-b"):
+        assert _synced() == []
+
+
+def test_another_conversation_does_not_get_it_on_its_list(chat):
+    chat("chat-a", LOAD, COMMAND)
+    first, chat.sandbox = chat.sandbox, Sandbox()  # each chat has a remote environment of its own
+    chat("chat-b", COMMAND)
+    chat("chat-a", COMMAND)
+    assert chat.sandbox.seen == [[], [CRED]] and first.seen == [[CRED]]
+
+
+@pytest.mark.parametrize("loader", ["parent", "child"])
+def test_parent_and_subagent_keep_each_others_file(chat, loader):
+    from agent.subagents import background
+
+    spawn = ToolCall("delegate_task", {"tasks": [{"goal": "use the service account"}]})
+    chat.child_replies[:] = [*([LOAD] if loader == "child" else []), COMMAND, COMMAND]
+    chat("chat-a", *([LOAD, COMMAND] if loader == "parent" else []), spawn)
+    wait_until(lambda: background.active_count() == 0 and not chat.child_replies, timeout=30)
+    chat("chat-a", COMMAND, COMMAND)
+    assert chat.sandbox.seen == [[CRED]] * (5 if loader == "parent" else 4)
+
+
+def test_a_subagent_in_another_profile_gets_nothing_of_the_parents(chat, tmp_path):
+    from agent.subagents.routes import delegated_profile_scope
+
+    other = tmp_path / "other-home"
+    other.mkdir()
+    shutil.copy(chat.home / "config.yaml", other / "config.yaml")
+    chat("chat-a", LOAD)
+    with credential_files.bind_conversation("chat-a"):
+        assert _synced() == [str((chat.home / "svc_cred.json").resolve())]
+        with delegated_profile_scope(str(other)):
+            assert _synced() == []
+
+
+def test_a_file_registered_just_after_a_sync_does_not_wait_for_the_next_interval(chat):
+    chat.sandbox.manager._sync_interval = 3600.0
+    chat("chat-a", COMMAND, LOAD, COMMAND)
+    assert chat.sandbox.seen == [[], [CRED]]
+
+
+def test_docker_mounts_do_not_change_during_a_conversation(chat, monkeypatch):
+    """They are part of a container's identity and every chat of a profile shares it: see ``credential_mounts``."""
+    from terminal_backends.docker import _readonly_skill_mount_args
+
+    mounts = []
+    monkeypatch.setattr(chat.sandbox, "command", lambda: mounts.append(_readonly_skill_mount_args(include_caches=False)))
+    chat("chat-a", COMMAND, LOAD, COMMAND)
+    assert mounts[0] == mounts[1]
+
+
+@contextmanager
+def _modal_gateway():
+    made = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            made.append(self.path)
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = json.dumps({"id": "sandbox-1", "status": "terminated"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", made
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_managed_modal_starts_without_a_skills_file_and_refuses_a_configured_one(chat, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from terminal_backends import managed_modal
+
+    started = []
+    with _modal_gateway() as (origin, made):
+        monkeypatch.setattr(managed_modal, "resolve_managed_tool_gateway", lambda vendor: SimpleNamespace(
+            gateway_origin=origin, nous_user_token="t"))
+
+        def start():
+            try:
+                managed_modal.ManagedModalEnvironment(image="python:3.11")
+                started.append(True)
+            except ValueError as exc:
+                started.append(str(exc))
+
+        monkeypatch.setattr(chat.sandbox, "command", start)
+        credential_files.register_credential_file("svc_cred.json")  # as /svc does, before the turn
+        try:
+            chat("chat-a", LOAD, COMMAND)
+            assert started == [True] and made.count("/v1/sandboxes") == 1
+            assert sum("svc_cred.json" in r.getMessage() for r in caplog.records if r.levelname == "WARNING") == 1
+            with (chat.home / "config.yaml").open("a", encoding="utf-8") as config:
+                config.write("terminal:\n  credential_files: [svc_cred.json]\n")
+            credential_files._config_files.clear()
+            chat("chat-b", LOAD, COMMAND)  # a skill that declares it too does not lift the refusal
+        finally:
+            credential_files._config_files.clear()
+    assert "credential-file passthrough" in started[1] and made.count("/v1/sandboxes") == 1

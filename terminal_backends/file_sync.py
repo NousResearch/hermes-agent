@@ -30,6 +30,7 @@ import psutil
 
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
 from hermes_constants import get_hermes_home
+from terminal_backends import conversation_credentials
 from terminal_backends.environment import _file_mtime_key
 from terminal_backends.teardown_scope import profile_home_scope, teardown_in_progress
 from utils import mtime_is_racy
@@ -176,7 +177,7 @@ def iter_sync_files(container_base: str = "/root/.hermes") -> list[SyncEntry]:
 
     files = [
         SyncEntry(entry["host_path"], entry["container_path"].replace("/root/.hermes", container_base, 1))
-        for entry in get_credential_file_mounts()]
+        for entry in conversation_credentials.with_kept(get_credential_file_mounts())]
     files += [
         SyncEntry(entry["host_path"], entry["container_path"], entry["skill_path"])
         for entry in iter_skills_files(container_base=container_base)]
@@ -207,7 +208,7 @@ def _credential_host_paths() -> set[str]:
     """Return credential files that are upload-only for remote sandboxes."""
     try:
         from terminal_backends.credential_files import get_credential_file_mounts
-        mounts = get_credential_file_mounts()
+        mounts = conversation_credentials.with_kept(get_credential_file_mounts())
     except Exception:
         return set()
     return {
@@ -303,7 +304,8 @@ class FileSyncManager:
         if (
             not force
             and not os.environ.get(_FORCE_SYNC_ENV)
-            and _monotonic() - self._last_sync_time < self._sync_interval):
+            and _monotonic() - self._last_sync_time < self._sync_interval
+            and _credential_host_paths() <= self._upload_only_host_paths):  # a skill just registered one: sync now
             return
 
         current_files = self._current_files()

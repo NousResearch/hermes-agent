@@ -428,7 +428,10 @@ class AIAgent(
         """
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
         from agent.turn_usage import flush_pending_moa_usage
+        # health: allow PLC0415 -- loads the terminal backends' config readers; only a session switch needs it
+        from terminal_backends.credential_files import clear_credential_files
 
+        clear_credential_files()  # a skill loaded between turns (``/skill-name``) belongs to the session being left
         flush_pending_moa_usage(self, session_id=old_session_id)
         with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming

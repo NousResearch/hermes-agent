@@ -254,7 +254,8 @@ Each entry supports:
 
 When loaded, Hermes checks if these files exist. Missing files trigger `setup_needed`. Existing files are automatically:
 - **Mounted into Docker** containers as read-only bind mounts
-- **Synced into Modal** sandboxes (at creation + before each command, so mid-session OAuth works)
+- **Copied into SSH, direct Modal, Daytona and Vercel** sandboxes before each command, for the rest of the conversation that loaded the skill
+- **Left out of managed Modal** sandboxes, with a warning in the log
 - Available on **local** backend without any special handling
 
 :::tip[When to use which]

@@ -12,10 +12,12 @@ import os
 import posixpath
 import stat
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from terminal_backends import conversation_credentials
 from terminal_backends.terminal_scope import bound_terminal_task
 from hermes_cli.config import cfg_get
 from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
@@ -37,7 +39,7 @@ logger = logging.getLogger(__name__)
 _MOUNTABLE_SERVICE_TOKENS = frozenset({"google_token.json", "google_client_secret.json"})
 
 # Session-scoped registry; ContextVar prevents cross-session bleed in the gateway.
-_registered_files_var: ContextVar[dict[str, str]] = ContextVar("_registered_files")
+_registered_files_var: ContextVar[Optional[dict[str, str]]] = ContextVar("_registered_files")
 
 # Cache for config-based file list, one entry per profile home (tests reset it).
 _config_files: dict[str, list[dict[str, str]]] = {}
@@ -163,6 +165,7 @@ def register_credential_file(relative_path: str, container_base: str = "/root/.h
 
     container_path = f"{container_base.rstrip('/')}/{relative_path}"
     _get_registered()[container_path] = str(resolved)
+    _keep_for_conversation(container_path, str(resolved))
     logger.debug("credential_files: registered %s -> %s", resolved, container_path)
     return True
 
@@ -226,6 +229,31 @@ def get_credential_file_mounts() -> list[dict[str, str]]:
         if cp not in mounts and Path(hp).is_file():
             mounts[cp] = hp
     return [_mount(hp, cp) for cp, hp in mounts.items()]
+
+
+def _keep_for_conversation(container_path: str, host_path: str) -> None:
+    if all(entry["container_path"] != container_path for entry in _load_config_files()):
+        conversation_credentials.keep(container_path, host_path)
+
+
+@contextmanager
+def bind_conversation(session_id: Optional[str], *, subagent: bool = False) -> Iterator[None]:
+    """Run a turn as *session_id*'s (see ``conversation_credentials``). A subagent stays in the conversation that
+    started it, as it uses its sandbox. The turn starts from what its context registered before it (``/skill-name``)
+    and leaves nothing there: the next turn on this thread may be another conversation's."""
+    if subagent and conversation_credentials.current.get():
+        yield
+        return
+    before = dict(_registered_files_var.get(None) or {})
+    registry = _registered_files_var.set(before or None)
+    conversation = conversation_credentials.current.set(session_id or None)
+    try:
+        for container_path, host_path in before.items():
+            _keep_for_conversation(container_path, host_path)
+        yield
+    finally:
+        conversation_credentials.current.reset(conversation)
+        _registered_files_var.reset(registry)
 
 
 # --- Skills directory mounts ---
@@ -532,3 +560,4 @@ def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, st
 def clear_credential_files() -> None:
     """Reset the skill-scoped registry (e.g. on session reset)."""
     _get_registered().clear()
+    conversation_credentials.forget()

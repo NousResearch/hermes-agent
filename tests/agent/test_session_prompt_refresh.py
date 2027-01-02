@@ -13,6 +13,7 @@ it), the real store in a temp HERMES_HOME, the real CLI entrypoint, and a record
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -296,10 +297,89 @@ def test_refresh_keeps_the_sessions_tools_pin(profile, monkeypatch):
     assert _tool_description(srv.main_requests()[-1], "clarify") == changed
 
 
-def test_refresh_prompts_unknown_session_fails(profile, monkeypatch, capsys):
+def test_status_on_a_fresh_profile_does_not_create_the_store(monkeypatch, tmp_path, capsys):
+    home = tmp_path / "empty"
+    home.mkdir()
+    _refresh_prompts(monkeypatch, home, "--status", "--json")
+    assert json.loads(capsys.readouterr().out) == {
+        "profile_epoch": 0, "not_requested": 0, "pending": 0, "pending_open": 0, "pending_ended": 0, "applied": 0,
+    }
+    assert not (home / "state.db").exists()
+
+
+def test_status_splits_pending_by_session_end_not_archive(monkeypatch, capsys):
+    home = Path(os.environ["HERMES_HOME"])
+    store = storage_handle(home)
+    seed_session(store, "open", "cli", system_prompt="one", archived=True)
+    seed_session(store, "ended", "cli", system_prompt="two", end_reason="done")
+    seed_session(store, "also-ended", "cli", system_prompt="three", end_reason="done")
+    store.sessions.request_prompt_refresh()
+
+    _refresh_prompts(monkeypatch, home, "--status", "--json")
+    assert json.loads(capsys.readouterr().out) == {
+        "profile_epoch": 1, "not_requested": 0, "pending": 3, "pending_open": 1, "pending_ended": 2, "applied": 0,
+    }
+    _refresh_prompts(monkeypatch, home, "--status")
+    assert "3 pending (1 open, 2 ended)" in capsys.readouterr().out
+
+
+def test_status_follows_a_compressed_session_and_distinguishes_a_missing_prompt(monkeypatch, capsys):
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+
+    home = Path(os.environ["HERMES_HOME"])
+    store = storage_handle(home)
+    seed_session(store, "root", "cli", system_prompt="old prompt")
+    store.lineage.publish_compression_child(
+        "root", CompressionChild("tip", "cli"), [NewMessage("user", "summary", timestamp=1.0)],
+        require_compression_lease=False,
+    )
+    store.sessions.update_system_prompt("tip", "")
+    store.sessions.request_prompt_refresh("tip")
+    _refresh_prompts(monkeypatch, home, "--session", "root", "--status", "--json")
+    assert json.loads(capsys.readouterr().out) == {
+        "session_id": "tip", "requested_epoch": 1, "applied_epoch": 0, "status": "no_prompt",
+    }
+    store.sessions.update_system_prompt("tip", "current prompt")
+    _refresh_prompts(monkeypatch, home, "--status", "--session", "root")
+    assert "tip: pending" in capsys.readouterr().out
+
+
+def test_status_tracks_a_request_across_the_next_turn(profile, monkeypatch, capsys):
+    srv, home, project = profile
+    history, _ = _turn(srv, home, "chat-status", "hello", [])
+    _update_profile(home, project)
+
+    def status(*args):
+        capsys.readouterr()
+        _refresh_prompts(monkeypatch, home, "--status", "--json", *args)
+        return json.loads(capsys.readouterr().out)
+
+    assert status("--session", "chat-stat")["status"] == "not_requested"
+    _refresh_prompts(monkeypatch, home, "--json")
+    assert json.loads(capsys.readouterr().out) == {"epoch": 1, "session_id": None, "sessions": 1}
+    pending = status("--session", "chat-stat")
+    assert pending == {"session_id": "chat-status", "requested_epoch": 1, "applied_epoch": 0, "status": "pending"}
+    assert status("--session", "chat-status") == pending
+    assert len(srv.main_requests()) == 1
+    _, refreshed = _turn(srv, home, "chat-status", "next", history)
+    _assert_updated(refreshed)
+    assert status("--session", "chat-status") == {**pending, "applied_epoch": 1, "status": "applied"}
+    assert status() == {
+        "profile_epoch": 1, "not_requested": 0, "pending": 0, "pending_open": 0, "pending_ended": 0, "applied": 1,
+    }
+    storage_handle(home).sessions.end("chat-status", "done")
+    _refresh_prompts(monkeypatch, home, "--session", "chat-status")
+    assert status() == {
+        "profile_epoch": 1, "not_requested": 0, "pending": 1, "pending_open": 0, "pending_ended": 1, "applied": 0,
+    }
+
+
+@pytest.mark.parametrize("extra", [(), ("--status",)])
+def test_refresh_prompts_unknown_session_fails(profile, monkeypatch, capsys, extra):
     import hermes_cli.main as main_mod
 
-    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "refresh-prompts", "--session", "nope"])
+    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "refresh-prompts", "--session", "nope", *extra])
     with pytest.raises(SystemExit) as exc:
         main_mod.main()
     assert exc.value.code == 1

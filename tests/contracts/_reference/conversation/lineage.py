@@ -41,7 +41,7 @@ from .transcript_store import (
     _messages_namespace,
 )
 
-__all__ = ["InMemoryLineageRepository", "compression_tip"]
+__all__ = ["InMemoryLineageRepository", "compression_tip", "superseded_compression_parents"]
 
 _FORK_KINDS = (SessionLineageKind.BRANCH, SessionLineageKind.DELEGATE)
 _FORK_MARKERS = ("_branched_from", "_delegate_from", "_reset_from")
@@ -53,7 +53,7 @@ _ORPHAN_FINALIZE_AGE_SECONDS = 7 * 86400.0
 # created_source values that are no creation provenance.
 _UNSET_CREATED = (None, "", "unknown", "local")
 # model_config keys that belong to the whole conversation: a rotation carries them onto the child.
-_CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch")
+_CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_chat_adopted")
 
 
 def _sessions_table(backend: InMemoryBackend, scope: ProfileScope) -> dict[str, dict[str, Any]]:
@@ -76,12 +76,42 @@ def _non_continuation(row: Mapping[str, Any], parent_id: str) -> bool:
     return row["source"] == "tool" or any(row["model_config"].get(marker) == parent_id for marker in _FORK_MARKERS)
 
 
+def _worker_can_continue(parent: Mapping[str, Any], child: Mapping[str, Any]) -> bool:
+    # A worker can continue its own compression chain, but never the chat that spawned it.
+    config = child["model_config"]
+    if (child.get("created_source") != "subagent" or config.get("_chat_adopted") is not None
+            or config.get("_reset_from") is not None):
+        return True
+    worker = (parent.get("created_source") == "subagent" or parent["source"] == "subagent"
+              or bool(parent["model_config"].get("_delegate_from")))
+    return (worker and parent["end_reason"] == END_REASON_COMPRESSION
+            and parent["model_config"].get("_chat_adopted") is None)
+
+
+def superseded_compression_parents(table: Mapping[str, dict[str, Any]]) -> set[str]:
+    """Published handoffs include inherited fork markers that a chat resume must not follow."""
+    superseded = set()
+    for child in table.values():
+        parent_id = child["parent_session_id"]
+        parent = table.get(parent_id)
+        if parent is None or parent["end_reason"] != END_REASON_COMPRESSION or _non_continuation(child, parent_id):
+            continue
+        config = child["model_config"]
+        if config.get("_delegate_from") or config.get("_branched_from") or _worker_can_continue(parent, child):
+            superseded.add(parent_id)
+    return superseded
+
+
 def _descent_child(table: Mapping[str, dict[str, Any]], row: Mapping[str, Any]) -> bool:
-    """A child a resume descends into: no fork marker at all, no legacy reset child of a reset-ended parent on the same routing key, not a tool row."""
+    """Follow a continuation, not a fork, tool call, worker run or legacy reset."""
     if row["source"] == "tool" or any(row["model_config"].get(marker) is not None for marker in _FORK_MARKERS):
         return False
     parent = table.get(row["parent_session_id"]) if row["parent_session_id"] else None
-    return not (parent is not None and parent["end_reason"] in RESET_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])
+    if parent is None:
+        return True
+    if not _worker_can_continue(parent, row):
+        return False
+    return not (parent["end_reason"] in RESET_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])
 
 
 def _carry_parent_timestamps(parent: Optional[_Transcript], handoff: Sequence[NewMessage]) -> list[NewMessage]:

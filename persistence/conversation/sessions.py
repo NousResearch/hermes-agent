@@ -65,6 +65,7 @@ __all__ = [
     "PickerFacts",
     "PickerRoot",
     "PickerSegment",
+    "PromptRefreshSummary",
     "RecentBrowseQuery",
     "RecentBrowseTimeout",
     "RecentSessionEntry",
@@ -413,6 +414,21 @@ class NewSession:
             raise ValueError("NewSession.source must be non-empty")
         if self.lineage_kind is not SessionLineageKind.NONE and not self.parent_session_id:
             raise ValueError(f"lineage_kind {self.lineage_kind.value!r} requires parent_session_id")
+
+
+@dataclass(frozen=True, slots=True)
+class PromptRefreshSummary:
+    """Stored prompts by the newest request that applies to each session."""
+
+    profile_epoch: int = 0
+    not_requested: int = 0
+    pending_open: int = 0
+    pending_ended: int = 0
+    applied: int = 0
+
+    @property
+    def pending(self) -> int:
+        return self.pending_open + self.pending_ended
 
 
 @dataclass(frozen=True, slots=True)
@@ -1286,6 +1302,10 @@ class SessionRepository(Protocol):
 
     def prompt_refresh_epoch(self, session_id: SessionId) -> int:
         """The newest refresh epoch that applies to the session: the larger of the profile-wide epoch and the session's own, 0 when neither was requested."""
+        ...
+
+    def prompt_refresh_summary(self) -> PromptRefreshSummary:
+        """Count stored prompts by refresh state, excluding superseded compression parents."""
         ...
 
     def count_with_stored_prompt(self) -> int:

@@ -21,7 +21,7 @@ from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, 
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.conversation.sessions import path_text
 from persistence.sqlite.conversation._store.sql_common import (
-    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
+    _CHAT_WORKER_EDGE_SQL, _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
     _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
@@ -118,8 +118,8 @@ def _walk_compression_chain(session_id: str, step) -> list[str]:
 
 def _chain_sql_reader(sql: str, read: Callable[..., _T]) -> Callable[..., _T]:
     """``read(sql, *args)``. A reader never migrates, so a store from before ``created_source`` lacks the column;
-    none of its rows can then be subagent-created without the ``_delegate_from`` marker the step already excludes.
-    The first refusal switches every later read."""
+    only explicit fork markers can then distinguish workers. Keep those filters in both the chat walk
+    and the published-handoff check. The first refusal switches every later read."""
     def attempt(*args) -> _T:
         nonlocal sql
         try:
@@ -127,7 +127,7 @@ def _chain_sql_reader(sql: str, read: Callable[..., _T]) -> Callable[..., _T]:
         except sqlite3.OperationalError as exc:
             if "created_source" not in str(exc):
                 raise
-            sql = sql.replace(_SUBAGENT_CHILD_CLAUSE, "")
+            sql = sql.replace(_CHAT_WORKER_EDGE_SQL, "0")
             return read(sql, *args)
     return attempt
 

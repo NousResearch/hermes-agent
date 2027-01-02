@@ -19,6 +19,7 @@ from persistence.conversation.sessions import (
     CanonicalTitleLocked,
     ONBOARDING_RUN_KEY,
     OnboardingAdvance,
+    PromptRefreshSummary,
     ReplaceSessionConfig,
     RuntimeLock,
     SessionLineageKind,
@@ -395,6 +396,30 @@ class SessionTitlesConfigMixin:
     def prompt_refresh_epoch(self, session_id: SessionId) -> int:
         epochs = self._backend.scope_store(self._backend.scope).get("prompt_refresh_epochs", {})
         return max(epochs.get(None, 0), epochs.get(str(session_id), 0))
+
+    def prompt_refresh_summary(self) -> PromptRefreshSummary:
+        from .lineage import superseded_compression_parents
+
+        scope = self._backend.scope
+        epochs = self._backend.scope_store(scope).get("prompt_refresh_epochs", {})
+        table = self._table(scope)
+        superseded = superseded_compression_parents(table)
+        not_requested = pending_open = pending_ended = applied = 0
+        for sid, row in table.items():
+            if not row["system_prompt"] or sid in superseded:
+                continue
+            requested = self.prompt_refresh_epoch(sid)
+            stamp = row["model_config"].get("prompt_refresh_epoch")
+            if not requested:
+                not_requested += 1
+            elif isinstance(stamp, int) and stamp >= requested:
+                applied += 1
+            elif row["ended_at"] is None:
+                pending_open += 1
+            else:
+                pending_ended += 1
+        return PromptRefreshSummary(profile_epoch=epochs.get(None, 0), not_requested=not_requested,
+                                    pending_open=pending_open, pending_ended=pending_ended, applied=applied)
 
     def count_with_stored_prompt(self) -> int:
         return sum(1 for row in self._table(self._backend.scope).values() if row["system_prompt"] is not None)

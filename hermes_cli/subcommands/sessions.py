@@ -51,7 +51,9 @@ def _add_refresh_prompts(sessions_subparsers) -> None:
             "kept; each refreshed session pays one prompt-cache miss. Works while the gateway runs "
             "and across restarts. Use -p/--profile to target another profile.")
     refresh.add_argument("--session", default=None, metavar="SESSION_ID",
-        help="Refresh only this session (id or unique prefix)")
+        help="Limit the request or status check to this session (id or unique prefix)")
+    _flag(refresh, "--status", help="Show pending counts for open and ended sessions, or check one session, "
+          "without requesting a refresh")
     _flag(refresh, "--json", help="Machine-readable output")
 
 

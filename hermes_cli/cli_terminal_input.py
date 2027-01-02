@@ -13,6 +13,7 @@ import shutil
 import sys
 import time
 from contextlib import suppress
+from itertools import chain
 from pathlib import Path
 from typing import Dict, Any, Optional, Mapping
 from urllib.parse import unquote, urlparse
@@ -563,14 +564,23 @@ def _estimate_tui_input_height(
         get_cwidth = lambda value: len(value or "")  # type: ignore[assignment]
 
     columns = max(1, _int_or(terminal_columns or 0, 0))
-    prompt_width = max(0, get_cwidth(prompt_text or ""))
-
+    limit = max(1, int(max_height or 1))
     visual_lines = 0
     for index, line in enumerate(lines or [""]):
-        display_width = get_cwidth(line or "") + (prompt_width if index == 0 else 0)
-        visual_lines += max(1, -(-display_width // columns))
-
-    return min(max(visual_lines, 1), max(1, int(max_height or 1)))
+        visual_lines += 1
+        column = 0
+        prompt = prompt_text if index == 0 else ""
+        # BufferControl appends a cursor space to each line. Window wraps *before*
+        # a wide character that won't fit, so total cell count alone loses gaps.
+        for char in chain(prompt or "", line or "", " "):
+            if visual_lines >= limit:
+                return limit
+            width = get_cwidth(char)
+            if column + width > columns:
+                visual_lines += 1
+                column = 0
+            column += width
+    return visual_lines
 
 
 def _status_bar_visible_from_display_config(display_config: object) -> bool:

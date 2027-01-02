@@ -28,6 +28,7 @@ from speech.synthesis.openai_compatible import (
     _resolve_openai_audio_client_config, default_openai_voice, openai_tts_instructions)
 from speech.synthesis.plugins import _plugin_pcm_streaming_provider, _plugin_voice_kwargs
 from speech.synthesis.providers import DEFAULT_XAI_SAMPLE_RATE
+from speech.synthesis.text_normalize import _strip_markdown_for_tts
 
 logger = logging.getLogger(__name__)
 
@@ -78,24 +79,43 @@ _THINK_BLOCK_RE = re.compile(rf"<({_THINK_NAMES})[\s>].*?</\1>", flags=re.DOTALL
 _THINK_OPEN_RE = re.compile(rf"<(?:{_THINK_NAMES})(?=[\s>]|$)", flags=re.IGNORECASE)
 
 
-class SentenceChunker:
-    """Incremental sentence cutter for LLM token deltas, shared by the speaker pipeline and the
-    speak-stream WebSocket so every surface cuts speech identically. Strips ``<think>`` blocks (even
-    split across deltas) and merges fragments shorter than *min_len* into the following sentence."""
+def _positive_int(value: Any) -> Optional[int]:
+    """A config threshold floored at 1 (0 would emit every boundary); None when unset or invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
-    def __init__(self, min_len: int = 20):
-        self.min_len = min_len
+
+class SentenceChunker:
+    """Incremental sentence cutter shared by the Python streaming TTS paths. Strips ``<think>``
+    blocks across deltas and bundles sentences until the current chunk's threshold is met."""
+
+    def __init__(self, min_len: int | list[int] = 20) -> None:
+        self._schedule: list[int] = (min_len.copy() or [20]) if isinstance(min_len, list) else [min_len]
+        self.min_len: int = self._schedule[0]
         self.buf = ""
+        self._schedule_index: int = 0
 
     @classmethod
     def from_config(cls, tts_config: dict) -> SentenceChunker:
-        """Chunker honouring ``tts.streaming.min_len``. 20 suits English; a CJK opener of 5–7
-        characters is a whole clause, so voice setups lower it to speak the first sentence
-        alone instead of buffering it behind the second. Floor 1: 0 would emit every boundary."""
+        """Read ``tts.streaming.min_len`` as a fixed threshold or a schedule starting at the opener.
+
+        The last threshold repeats. Invalid input (including an empty list) falls back to 20.
+        A CJK opener of 5–7 characters can be a whole clause; use a smaller threshold to let
+        it play on its own. Floor 1: 0 would emit every boundary.
+        """
         try:
-            return cls(min_len=max(1, int((tts_config.get("streaming") or {}).get("min_len", 20))))
-        except (AttributeError, TypeError, ValueError):  # non-mapping / non-numeric → default
+            streaming = tts_config.get("streaming") or {}
+            value = streaming.get("min_len")
+        except AttributeError:  # non-mapping → defaults
             return cls()
+        if isinstance(value, list):
+            sizes = [size for entry in value if (size := _positive_int(entry)) is not None]
+            return cls(sizes) if sizes and len(sizes) == len(value) else cls()
+        return cls(_positive_int(value) or 20)
 
     def feed(self, delta: str) -> list[str]:
         """Absorb *delta*; return every complete sentence now ready to speak."""
@@ -106,10 +126,17 @@ class SentenceChunker:
         start = 0  # skip boundaries that would leave the head too short
         while m := SENTENCE_BOUNDARY_RE.search(self.buf, start):
             head = self.buf[: m.end()]
-            if len(head.strip()) < self.min_len:
+            threshold = self._schedule[self._schedule_index]
+            # A punctuation boundary consumes just the first newline of a blank line.
+            if self._schedule_index and "\n\n" in self.buf[m.start(): m.end() + 1]:
+                threshold = min(threshold, self.min_len)
+            if len(head.strip()) < threshold:
                 start = m.end()
                 continue
             out.append(head)
+            # Only voiced chunks advance the schedule, and the last threshold repeats.
+            if self._schedule_index + 1 < len(self._schedule) and _strip_markdown_for_tts(head).strip():
+                self._schedule_index += 1
             self.buf = self.buf[m.end():]
             start = 0
         return out
@@ -117,6 +144,7 @@ class SentenceChunker:
     def flush(self) -> list[str]:
         """Drain the tail (end-of-text or long-idle flush)."""
         tail, self.buf = _THINK_BLOCK_RE.sub("", self.buf), ""
+        self._schedule_index = 0  # the next segment starts at the opener threshold
         if m := _THINK_OPEN_RE.search(tail):
             tail = tail[: m.start()]  # unterminated reasoning block: never speak it
         tail = tail.strip()

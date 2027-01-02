@@ -49,7 +49,8 @@ tts:
   provider: gemini
   streaming:
     provider: gemini      # or "auto"
-    min_len: 20           # shortest first sentence (chars) spoken on its own; CJK setups use ~6
+    min_len: 20           # minimum chars per chunk; CJK setups use ~6 for the opener
+    # A list like [20, 60, 160] sets a schedule: opener first, last value repeats.
   gemini:
     model: gemini-3.8-flash-tts
     voice: Kore

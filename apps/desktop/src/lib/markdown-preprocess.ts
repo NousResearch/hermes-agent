@@ -12,6 +12,15 @@ import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
 // A run of adjacent closed blocks is one match, so the seam check below sees the
 // prose on either side of the whole run rather than the previous block's `>`.
 const REASONING_BLOCK_RE = new RegExp(`(?:<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\1>\\s*)+`, 'gi')
+// Whichever opens first owns the text. Stop at the reasoning close tag so the
+// scan can still see the start of an indented fence on the next line.
+const REASONING_OR_LISTING_RE = new RegExp(
+  `(<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\2>)|` +
+    '^[ \\t]*(?:>[ \\t]*)*(?:(?:[-+*]|\\d+[.)])[ \\t]+)?(([`~])\\4{2,})(?!\\4)(?!(?<=`)[^\\n]*`)[^\\n]*' +
+    '(?:\\n(?:[\\s\\S]*?\\n)??[ \\t]*(?:>[ \\t]*)*\\3\\4*[ \\t]*\\r?(?=\\n|(?![\\s\\S]))|[\\s\\S]*)|' +
+    '(?<!`)(`+)(?!`)[^\\n]*?(?<!`)\\5(?!`)',
+  'gim'
+)
 // An open tag that starts its own block with no close tag yet. The block-boundary
 // requirement is what lets a real reasoning preamble (always its own block) vanish
 // while prose that merely mentions `<thinking>` mid-sentence survives — the same
@@ -476,88 +485,31 @@ const MARKDOWN_INLINE_META_RE = /[\\`*_~[\]<>$&]/g
 const DIRECTIVE_SLOT_RE = /\uE000(\d+)\uE001/g
 const DIRECTIVE_OR_CODE_RE = new RegExp(`(${DIRECTIVE_WITH_BODY_RE.source})|${INLINE_CODE_SPLIT_RE.source}`, 'g')
 
-/**
- * Returns true when `body` contains a line that's exactly `marker` (modulo
- * leading/trailing horizontal whitespace) — i.e. an unambiguous close fence
- * for an opening fence with the same marker.
- *
- * Implemented with string comparisons (not RegExp) so that input-derived
- * `marker` values can never bleed into a regex pattern. This matters for
- * CodeQL's `js/incomplete-hostname-regexp` dataflow, which would otherwise
- * trace test-fixture URLs from the input through `marker` into the regex
- * source, even though `marker` is captured by `(`{3,}|~{3,})` and can only
- * ever be backticks or tildes.
- */
-function hasCloseFenceLine(body: string, marker: string): boolean {
-  const lines = body.split('\n')
-
-  // Original regex required `\n` immediately before the close fence, so the
-  // first line of `body` (which has no preceding newline within `body`)
-  // cannot itself be the close fence.
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i]
-    let lo = 0
-    let hi = line.length
-
-    while (lo < hi && (line[lo] === ' ' || line[lo] === '\t')) {
-      lo += 1
-    }
-
-    while (hi > lo && (line[hi - 1] === ' ' || line[hi - 1] === '\t')) {
-      hi -= 1
-    }
-
-    if (line.slice(lo, hi) === marker) {
-      return true
-    }
-  }
-
-  return false
-}
-
-function scrubBacktickNoise(text: string): string {
+// Fenced listings pass through byte for byte; stray backtick runs are noise only
+// in prose. An opener that never closed is a listing while it streams; once the
+// reply settled it needs a language tag and a body that does not read as prose.
+function scrubBacktickNoise(text: string, streaming: boolean): string {
   if (!text.includes('``')) {
     return text
   }
 
-  const balancedFenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
-  const protectedRanges: { end: number; start: number }[] = []
-  let match: RegExpExecArray | null
+  return splitFencedCode(text)
+    .map(({ code, text: part, unclosed }) => {
+      if (code && !unclosed) {
+        return part
+      }
 
-  while ((match = balancedFenceRe.exec(text)) !== null) {
-    const start = match.index + match[1].length
+      const [, info = '', body = ''] = (code && part.match(/^(?:`+|~+)([^\n]*)\n?([\s\S]*)$/)) || []
 
-    protectedRanges.push({ end: balancedFenceRe.lastIndex, start })
-  }
+      const listing = code && (streaming || (sanitizeLanguageTag(info) && !isLikelyProseFence(info, body)))
 
-  const danglingCodeFenceRe = /(^|\n)[ \t]*(`{3,}|~{3,})([a-z0-9][a-z0-9+#-]{0,15})[ \t]*\n([\s\S]*)$/gi
+      return listing ? part : scrubProseBackticks(part)
+    })
+    .join('')
+}
 
-  while ((match = danglingCodeFenceRe.exec(text)) !== null) {
-    const start = match.index + match[1].length
-    const marker = match[2] || '```'
-    const info = match[3] || ''
-    const body = match[4] || ''
-
-    if (!hasCloseFenceLine(body, marker) && sanitizeLanguageTag(info) && !isLikelyProseFence(info, body)) {
-      protectedRanges.push({ end: text.length, start })
-
-      break
-    }
-  }
-
-  protectedRanges.sort((a, b) => a.start - b.start)
-
-  const fenceNoiseRe = /`{3,}/g
-  let out = ''
-  let cursor = 0
-
-  for (const range of protectedRanges) {
-    out += text.slice(cursor, range.start).replace(fenceNoiseRe, '')
-    out += text.slice(range.start, range.end)
-    cursor = range.end
-  }
-
-  out += text.slice(cursor).replace(fenceNoiseRe, '')
+function scrubProseBackticks(text: string): string {
+  let out = text.replace(/`{3,}/g, '')
 
   for (let pass = 0; pass < 2; pass += 1) {
     // Match EXACTLY 2 backticks (not part of a longer run) on each side.
@@ -586,14 +538,27 @@ export function stripReasoningBlocks(text: string): string {
     return text
   }
 
-  const closed = text.replace(REASONING_BLOCK_RE, (match: string, _tag: string, offset: number, whole: string) => {
-    const prev = whole[offset - 1]
-    const next = whole[offset + match.length]
-
-    return prev && next && !/\s/.test(prev) && !/\s/.test(next) ? ' ' : ''
-  })
-
-  return closed.replace(OPEN_REASONING_BLOCK_RE, '$1').replace(PARTIAL_OPEN_REASONING_TAG_RE, '$1')
+  // Mask tag starts at the same offsets, so a tag written inside a visible
+  // listing or inline code is not read as reasoning.
+  const masked = text.replace(REASONING_OR_LISTING_RE, (span: string, reasoning?: string) =>
+    reasoning ? span : span.replace(/</g, ' ')
+  )
+  let cursor = 0
+  let visible = ''
+  let visibleMask = ''
+  for (const match of masked.matchAll(REASONING_BLOCK_RE)) {
+    const end = match.index + match[0].length
+    const prev = text[match.index - 1]
+    const next = text[end]
+    const seam = prev && next && !/\s/.test(prev) && !/\s/.test(next) ? ' ' : ''
+    visible += text.slice(cursor, match.index) + seam
+    visibleMask += masked.slice(cursor, match.index) + seam
+    cursor = end
+  }
+  visible += text.slice(cursor)
+  visibleMask += masked.slice(cursor)
+  const tail = OPEN_REASONING_BLOCK_RE.exec(visibleMask) ?? PARTIAL_OPEN_REASONING_TAG_RE.exec(visibleMask)
+  return tail ? visible.slice(0, tail.index + tail[1].length) : visible
 }
 
 export interface MarkdownSegment {
@@ -601,6 +566,8 @@ export interface MarkdownSegment {
   // A closed fence whose closer is the very next line.
   empty: boolean
   text: string
+  // The text ended before a closer.
+  unclosed?: true
 }
 
 const hasFenceMarker = (text: string): boolean => text.includes('```') || text.includes('~~~')
@@ -656,7 +623,7 @@ export function splitFencedCode(text: string): MarkdownSegment[] {
   if (fence) {
     segments.push(
       { code: false, empty: false, text: text.slice(cursor, fence.start) },
-      { code: true, empty: false, text: text.slice(fence.start) }
+      { code: true, empty: false, text: text.slice(fence.start), unclosed: true }
     )
   } else {
     segments.push({ code: false, empty: false, text: text.slice(cursor) })
@@ -1319,6 +1286,16 @@ function pushProseFence(out: string[], indent: string, info: string, lines: stri
   extend(out, lines)
 }
 
+// A label that isn't a language (`src/app.ts`, `{python}`) still opens a listing.
+// A web address or list item on the opener is prose, and so is one that never closed.
+function isProseOpener(info: string, unfinished: boolean): boolean {
+  return (
+    Boolean(info) &&
+    !sanitizeLanguageTag(info) &&
+    (unfinished || /^(?:https?:\/\/|(?:[-*+]|\d+[.)])(?:\s|$))/i.test(info))
+  )
+}
+
 function findClosingFence(lines: string[], start: number, marker: string): number {
   for (let cursor = start + 1; cursor < lines.length; cursor += 1) {
     const closeMatch = (lines[cursor] || '').match(FENCE_LINE_RE)
@@ -1354,7 +1331,12 @@ function isMathFence(language: string): boolean {
   return MATH_FENCE_LANGUAGES.has(language.toLowerCase())
 }
 
-function normalizeFenceBlocks(text: string): string {
+// A closed fence is a code block however much its text reads like prose. The
+// exceptions are not listings: an empty fence and a lone local preview address
+// are dropped, and a fence holding nothing but web addresses becomes links the
+// reader can open (#55152). The prose heuristic only rescues an opener that never closed once the reply settled; a
+// streaming opener is expected to get its closer.
+function normalizeFenceBlocks(text: string, streaming: boolean): string {
   const sourceLines = text.split('\n')
   const out: string[] = []
   let index = 0
@@ -1373,18 +1355,15 @@ function normalizeFenceBlocks(text: string): string {
     const indent = match[1] || ''
     const marker = match[2] || '```'
     const infoRaw = (match[3] || '').trim()
-    const languageToken = infoRaw.split(/\s+/, 1)[0] || ''
-    const language = sanitizeLanguageTag(languageToken)
-    const openerValid = !infoRaw || Boolean(language)
+    const language = sanitizeLanguageTag(infoRaw)
+    const closeIndex = findClosingFence(sourceLines, index, marker)
 
-    if (!openerValid) {
+    if (isProseOpener(infoRaw, closeIndex === -1 && !streaming)) {
       out.push(`${indent}${infoRaw}`.trimEnd())
       index += 1
 
       continue
     }
-
-    const closeIndex = findClosingFence(sourceLines, index, marker)
     const bodyLines = sourceLines.slice(index + 1, closeIndex === -1 ? sourceLines.length : closeIndex)
     const body = bodyLines.join('\n')
 
@@ -1414,7 +1393,7 @@ function normalizeFenceBlocks(text: string): string {
         continue
       }
 
-      if (isLikelyProseFence(infoRaw, body)) {
+      if (!streaming && isLikelyProseFence(infoRaw, body)) {
         pushProseFence(out, indent, infoRaw, bodyLines)
       } else if (isMathFence(language)) {
         // Streaming math fence — rewrite the language tag to "math".
@@ -1431,13 +1410,6 @@ function normalizeFenceBlocks(text: string): string {
       }
 
       break
-    }
-
-    if (isLikelyProseFence(infoRaw, body)) {
-      pushProseFence(out, indent, infoRaw, bodyLines)
-      index = closeIndex + 1
-
-      continue
     }
 
     if (isMathFence(language)) {
@@ -1488,11 +1460,11 @@ function preprocessProseSegment(part: string, sourceListIds: Set<string>, cachea
   return result
 }
 
-export function preprocessMarkdown(text: string): string {
+export function preprocessMarkdown(text: string, streaming = false): string {
   const stripped = stripReasoningBlocks(text)
   const cleaned = stripped.includes('[') && stripped.includes('#') ? stripped.replace(PREVIEW_MARKER_RE, '') : stripped
-  const scrubbed = scrubBacktickNoise(cleaned)
-  const normalizedFences = hasFenceMarker(scrubbed) ? normalizeFenceBlocks(scrubbed) : scrubbed
+  const scrubbed = scrubBacktickNoise(cleaned, streaming)
+  const normalizedFences = hasFenceMarker(scrubbed) ? normalizeFenceBlocks(scrubbed, streaming) : scrubbed
   const initialSegments = splitFencedCode(normalizedFences)
   let hasEmptyFence = false
 

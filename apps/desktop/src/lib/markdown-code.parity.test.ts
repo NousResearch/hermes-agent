@@ -325,7 +325,8 @@ describe('fence heuristics agree with a full scan', () => {
 
       expect(done).toContain(code)
       expect(done).toMatch(/(`{3,}|~{3,})ts/)
-      expect(done).not.toMatch(/(`{3,}|~{3,})text/)
+      // Closed, so it stays a block although its body reads like prose (#77253).
+      expect(done).toMatch(/(`{3,}|~{3,})text/)
     }
   })
 })

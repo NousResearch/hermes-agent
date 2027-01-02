@@ -900,3 +900,59 @@ async def test_moving_to_a_tunnel_replaces_the_kept_local_webhook(monkeypatch, s
     assert await adapter._register_webhook() is (status == 200)
     await adapter.client.aclose()
     assert deleted == (["/api/v1/webhook/1"] if status == 200 else [])
+
+
+class TestBlueBubblesStandaloneSendBesideGateway:
+    """A one-shot ``_standalone_send`` runs while a gateway may already own this platform's
+    webhook port, its server-side webhook registration and the shared runtime status."""
+
+    @staticmethod
+    def _run(monkeypatch, *, port_held: bool, callback: dict):
+        import socket
+
+        from plugins.platforms.bluebubbles import adapter as mod
+
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        port = holder.getsockname()[1]
+        if port_held:
+            holder.listen()  # the running gateway's webhook listener
+        else:
+            holder.close()
+        cfg = PlatformConfig(enabled=True, extra={
+            "server_url": "http://bb.test:1234", "password": "secret", "webhook_port": port, **callback})
+        # The gateway's row as main registers and matches it: the token-bearing URL.
+        gateway_hook = {"id": 7, "url": mod.BlueBubblesAdapter(cfg)._webhook_register_url}
+        calls = []
+
+        def server(request):
+            calls.append((request.method, request.url.path))
+            data = {"/api/v1/server/info": {"private_api": False},
+                    "/api/v1/webhook": [gateway_hook],
+                    "/api/v1/message/text": {"guid": "msg-1"}}.get(request.url.path, {})
+            return httpx.Response(200, json={"status": 200, "data": data})
+
+        real_client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(
+            transport=httpx.MockTransport(server), timeout=kw.get("timeout")))
+        published = []
+        monkeypatch.setattr("gateway.status.publish_runtime_status",
+                            lambda *a, **kw: published.append(kw.get("platform_state")))
+        try:
+            result = asyncio.run(mod._standalone_send(cfg, "iMessage;-;+15550001111", "hello"))
+        finally:
+            holder.close()
+        return result, calls, published
+
+    @pytest.mark.parametrize("port_held", [True, False], ids=["port-held", "port-free"])
+    @pytest.mark.parametrize("callback", [
+        {},  # local listener URL: disconnect keeps it on main anyway
+        {"webhook_url": "https://hermes.example.com/bb"},  # nonlocal advertised URL: the path that still deletes
+    ], ids=["local-callback", "advertised-callback"])
+    def test_send_leaves_the_gateways_webhook_and_status_alone(self, monkeypatch, port_held, callback):
+        result, calls, published = self._run(monkeypatch, port_held=port_held, callback=callback)
+        assert result["success"] is True, result
+        assert ("POST", "/api/v1/message/text") in calls
+        assert ("DELETE", "/api/v1/webhook/7") not in calls, calls
+        assert not [c for c in calls if c[1].startswith("/api/v1/webhook")], calls
+        assert published == []

@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -182,6 +183,16 @@ def _extract_path_word(text: str) -> str | None:
     """Word under the cursor when it contains ``/`` and no ``://`` scheme (URLs aren't paths)."""
     word = text.rpartition(" ")[2]
     return word if word and "://" not in word and "/" in word else None
+
+
+_TRAILING_SLASH_TOKEN = re.compile(r"(?:^|\s)(/[\w.:-]*)$")
+
+
+def _trailing_command_token(text: str) -> str | None:
+    """A ``/word`` token ending the draft (mid-line, not only at the start), else None.
+    Excludes paths and URLs: a command token holds no second ``/``."""
+    match = _TRAILING_SLASH_TOKEN.search(text)
+    return match.group(1) if match else None
 
 
 def _dir_completions(
@@ -421,9 +432,35 @@ class SlashCommandCompleter(Completer):
             yield _completion(
                 f"@{'folder' if is_dir else 'file'}:{fp}", word, os.path.basename(fp), meta)
 
+    def _command_completions(self, word: str):
+        """Completions for a command name typed after ``/`` (*word* is the text after the slash)."""
+        def _cmd_completion(cmd_name: str, meta: str):
+            return _completion(self._completion_text(cmd_name, word), word, f"/{cmd_name}", meta)
+
+        for cmd, desc in COMMANDS.items():
+            if self._command_allowed(cmd) and cmd[1:].startswith(word):
+                yield _cmd_completion(cmd[1:], desc)
+        for cmd, info in self._call_provider(self._skill_bundles_provider).items():
+            if cmd[1:].startswith(word):
+                skill_count = len(info.get("skills", []))
+                yield _cmd_completion(
+                    cmd[1:], f"▣ {info.get('description', 'Skill bundle')} ({skill_count} skills)")
+        for cmd, info in self._iter_skill_commands().items():
+            if cmd[1:].startswith(word):
+                yield _cmd_completion(cmd[1:], f"⚡ {info.get('description', 'Skill command')}")
+        for cmd_name, desc in self._plugin_commands().items():
+            if cmd_name.startswith(word):
+                yield _cmd_completion(cmd_name, f"🔌 {desc or 'Plugin command'}")
+
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
         if not text.startswith("/"):
+            token = _trailing_command_token(text)
+            if token is not None:
+                found = list(self._command_completions(token[1:]))
+                if found:
+                    yield from found
+                    return
             ctx_word = self._extract_context_word(text)
             path_word = _extract_path_word(text)
             if ctx_word is not None:
@@ -448,25 +485,7 @@ class SlashCommandCompleter(Completer):
                 yield from _prefix_completions(
                     ((s, None) for s in SUBCOMMANDS[base_cmd]), sub_text)
             return
-        word = text[1:]
-
-        def _cmd_completion(cmd_name: str, meta: str):
-            return _completion(self._completion_text(cmd_name, word), word, f"/{cmd_name}", meta)
-
-        for cmd, desc in COMMANDS.items():
-            if self._command_allowed(cmd) and cmd[1:].startswith(word):
-                yield _cmd_completion(cmd[1:], desc)
-        for cmd, info in self._call_provider(self._skill_bundles_provider).items():
-            if cmd[1:].startswith(word):
-                skill_count = len(info.get("skills", []))
-                yield _cmd_completion(
-                    cmd[1:], f"▣ {info.get('description', 'Skill bundle')} ({skill_count} skills)")
-        for cmd, info in self._iter_skill_commands().items():
-            if cmd[1:].startswith(word):
-                yield _cmd_completion(cmd[1:], f"⚡ {info.get('description', 'Skill command')}")
-        for cmd_name, desc in self._plugin_commands().items():
-            if cmd_name.startswith(word):
-                yield _cmd_completion(cmd_name, f"🔌 {desc or 'Plugin command'}")
+        yield from self._command_completions(text[1:])
 
     def _plugin_commands(self) -> Mapping[str, str]:
         """``{name: description}``: the provider's (the classic CLI asks its gateway), else, when it
@@ -494,23 +513,32 @@ class SlashCommandAutoSuggest(AutoSuggest):
     def _allowed(self, cmd: str) -> bool:
         return self._completer is None or self._completer._command_allowed(cmd)
 
+    def _command_ghost(self, word: str) -> str | None:
+        """Remainder of the shortest allowed command starting with *word* (lowercase, no slash)."""
+        for cmd in sorted(COMMANDS.keys(), key=lambda c: len(c)):
+            cmd_name = cmd[1:]
+            if self._allowed(cmd) and cmd_name.startswith(word) and cmd_name != word:
+                return cmd_name[len(word):]
+        return None
+
     def _history_suggestion(self, buffer, document):
         return self._history.get_suggestion(buffer, document) if self._history else None
 
     def get_suggestion(self, buffer, document):
         text = document.text_before_cursor
         if not text.startswith("/"):
+            token = _trailing_command_token(text)
+            if token is not None:
+                ghost = self._command_ghost(token[1:].lower())
+                if ghost is not None:
+                    return Suggestion(ghost)
             return self._history_suggestion(buffer, document)
         parts = text.split(maxsplit=1)
         base_cmd = parts[0].lower()
         if len(parts) == 1 and not text.endswith(" "):
             # Still typing the name: prefer the SHORTEST match so /he ghosts "lp", not "artbeat".
-            word = text[1:].lower()
-            for cmd in sorted(COMMANDS.keys(), key=lambda c: len(c)):
-                cmd_name = cmd[1:]
-                if self._allowed(cmd) and cmd_name.startswith(word) and cmd_name != word:
-                    return Suggestion(cmd_name[len(word):])
-            return None
+            ghost = self._command_ghost(text[1:].lower())
+            return Suggestion(ghost) if ghost is not None else None
 
         sub_text = parts[1] if len(parts) > 1 else ""
         sub_lower = sub_text.lower()

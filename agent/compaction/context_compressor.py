@@ -1771,8 +1771,8 @@ class ContextCompressor(
         )
         summary = None
         # The row _finalize_compressed restates after the summary: the summary sections must not quote it too.
-        self._restated_inflight_row = self._task_for_restatement(
-            canonical_messages, self._find_inflight_user_task(canonical_messages))
+        from agent.compaction._inflight import restated_inflight_for_window
+        self._restated_inflight_row = restated_inflight_for_window(self, canonical_messages, compress_start, scan.tail_start, scan.summary_indices)
         try:
             if prepared:
                 # The pass ran this window through _generate_summary; adopt its result as an inline call would.

@@ -962,14 +962,10 @@ class PreparedCompaction:
         focus = planner._derive_auto_focus_topic(working)
 
         def job() -> tuple[Any, ...]:
-            # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
-            # archives what it replaces once its summary is adopted (summarize first, archive after).
-            from agent.compaction.attempt import summary_view
-
-            source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
+            # Summarize the window's original rows and write nothing (splicing archives after adoption).
+            from agent.compaction._inflight import prepare_summary_worker_inputs
             worker = _worker_copy(compressor)  # the gating scan mutated the planner
-            turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
-            return worker, copy.deepcopy(turns), focus
+            return worker, prepare_summary_worker_inputs(compressor, worker, working, messages, start, end), focus
 
         window = _Window(compressor._session_id, start, end, prefix_identities(working, end))
         return self._start(window, origin, self._run_pass, job)
@@ -1008,7 +1004,11 @@ class PreparedCompaction:
         def summarize() -> _Prepared | _Failed:
             from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
 
-            window, summary = token.window, worker._generate_summary(turns, focus_topic=focus)
+            window = token.window
+            try:
+                summary = worker._generate_summary(turns, focus_topic=focus)
+            finally:
+                worker._restated_inflight_row = None
             if not summary:
                 return _Failed(
                     worker._last_summary_error or "summariser returned nothing", summary_failure_class(worker),

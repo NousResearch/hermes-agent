@@ -498,13 +498,9 @@ class HandoffAndInflightMixin:
         never re-animated (#80622). A carrier an earlier cycle merged the live request
         onto counts: it is the only copy left.
         """
-        from agent.compaction.row_kinds import is_real_user_message
+        from agent.compaction._inflight import is_inflight_ask_row
 
-        def asks(msg: Message) -> bool:
-            # is_real_user_message also rejects metadata-flagged scaffolding that _is_actionable_user_turn cannot see.
-            return (cls._is_actionable_user_turn(msg) and is_real_user_message(msg)) or cls._has_merged_inflight_replay(msg)
-
-        ask_idx = next((i for i in range(len(messages) - 1, -1, -1) if asks(messages[i])), None)
+        ask_idx = next((i for i in range(len(messages) - 1, -1, -1) if is_inflight_ask_row(cls, messages[i])), None)
         if ask_idx is None:
             return None
         for msg in reversed(messages[ask_idx + 1:]):
@@ -540,9 +536,9 @@ class HandoffAndInflightMixin:
         onto the handoff carrier instead — after ``_SUMMARY_END_MARKER``, which
         is the boundary the prefix's rule is written against.
         """
-        from agent.compaction.attempt import _append_text_to_content, _request_text_as_typed, _restated_request_text
-        from agent.compaction.row_kinds import is_real_user_message
-        from session_rules.turns import message_uid_or_none, record_absorbed_message
+        from agent.compaction._inflight import inflight_task_text, merge_restated_onto_carrier
+        from agent.compaction.row_kinds import is_real_user_message, request_behind_summary
+        from session_rules.turns import message_uid_or_none
 
         carrier_idx = self._newest_carrier_idx(compressed)
         if inflight is None or carrier_idx < 0:  # no handoff was emitted: nothing reordered the instruction
@@ -555,13 +551,13 @@ class HandoffAndInflightMixin:
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))
         live_at = live_text_start(carrier_text)
-        if live_at is None or carrier_text[live_at:].strip():
-            # No boundary, or the _force_user_leading layout keeps the live request after it.
+        if live_at is None or self._has_merged_inflight_replay(carrier) or request_behind_summary(carrier) is not None:
+            # No boundary, or the carrier already keeps a live request after it.
             return compressed
         # Keep any reply pointer: the restated task still needs its disambiguation.
-        if not _restated_request_text(inflight.get("content")):
+        task_text = inflight_task_text(inflight)
+        if not task_text:
             return compressed
-        task_text = _request_text_as_typed(inflight.get("content"))
         if not self.quiet_mode:
             logger.info(
                 "Re-appending the in-flight user task after the compaction "
@@ -584,27 +580,23 @@ class HandoffAndInflightMixin:
             compressed.append(replay)
             return compressed
         # Alternation is judged on template-visible rows only (tool_calls / tool rows are exempt), so a user-pinned
-        # summary followed by a tool tail still "ends on user": a standalone user row would break the Mistral-style
-        # pre-flight check (#58753). Merge onto the carrier instead: its own metadata marks it synthetic, and the
-        # header after its end marker lets _has_merged_inflight_replay see the intent as present.
-        restated = "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text
-        carrier["content"] = _append_text_to_content(carrier.get("content"), restated)
-        carry_summary_into_replay_sidecars(carrier, suffix=restated)
-        # The carrier absorbed a durable user turn: record its uid (merge witness).
-        record_absorbed_message(carrier, inflight)
+        # summary followed by a tool tail still "ends on user": merge onto the carrier instead (#58753).
+        merge_restated_onto_carrier(carrier, carrier_text, live_at, task_text, inflight, _insert_after_end_marker)
         return compressed
 
     @classmethod
     def _task_replay_row(cls, inflight: Message, task_text: str) -> Message:
         """The standalone user row restating *inflight* under the replay header."""
         from agent.compaction.attempt import _append_text_to_content
-        from agent.message_metadata import mark_inflight_restatement, typed_ask_fields
-        from session_rules.turns import submission_fields
+        from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
+        from session_rules.turns import message_uid_or_none, submission_fields
 
-        if cls._has_merged_inflight_replay(inflight):
+        if cls._is_context_summary_message(inflight):
             # Never copy a summary carrier (its metadata marks it synthetic): a user row with its ask stamp and send ids.
             replay: Message = {"role": "user", "content": task_text, "display_metadata": {
                 **(typed_ask_fields(inflight) or {}), **submission_fields(inflight)} or None}
+            if not cls._has_merged_inflight_replay(inflight) and (uid := message_uid_or_none(inflight)):
+                replay[MESSAGE_UID] = uid
         else:
             replay = _fresh_compaction_message_copy(inflight)
         replay.pop(_COMPACTION_TAIL_MARKER, None)

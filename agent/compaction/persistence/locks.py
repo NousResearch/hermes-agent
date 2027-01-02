@@ -948,7 +948,7 @@ def resolve_compression_fallback_route() -> Optional[dict]:
     ``_resolve_fallback_entry`` applies too): if it errors, the aux client's own exception path walks the rest.
     ``None`` when none is usable (skip compression)."""
     try:
-        from agent.auxiliary_client import _coerce_positive_timeout, _fallback_entry_api_key, _get_auxiliary_task_config
+        from agent.auxiliary_client import PinnedRouteTimeout, _fallback_entry_api_key, _get_auxiliary_task_config
         chain = _get_auxiliary_task_config("compression").get("fallback_chain")
     except Exception:
         logger.debug("compression fallback_chain lookup failed", exc_info=True)
@@ -971,7 +971,7 @@ def resolve_compression_fallback_route() -> Optional[dict]:
             "base_url": _entry_text(entry, "base_url"),
             "api_key": api_key or None,
             "api_mode": _entry_text(entry, "api_mode", "transport"),
-            "timeout": _coerce_positive_timeout(entry.get("timeout")),
+            "timeout": PinnedRouteTimeout.from_entry(entry),
         }
     return None
 

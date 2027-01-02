@@ -42,6 +42,10 @@ from agent.auxiliary_custom_credentials import (
 from agent.errors import InvalidProviderResponseError
 from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
+from agent.auxiliary_task_config import (
+    PinnedRouteTimeout,
+    _coerce_positive_timeout, _get_auxiliary_task_config, compression_budget, no_progress_timeout,
+)
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
@@ -3509,6 +3513,7 @@ def _prepare_same_provider_retry(
     max_tokens: Optional[int], tools: Optional[list], effective_timeout: float,
     effective_extra_body: dict, reasoning_config: Optional[dict], async_mode: bool,
     extra_headers: Optional[dict[str, str]] = None, repairs: tuple = (),
+    timeout_override: Optional[float] = None,
 ) -> tuple[Any, dict[str, Any], str]:
     """Rebuild (client, request kwargs, provider) for a same-provider retry after credential recovery. ``repairs``: the
     parameter rungs' strips the failed request already carried, re-applied so a stripped field stays stripped."""
@@ -3529,6 +3534,8 @@ def _prepare_same_provider_retry(
         )
     retry_base = str(getattr(retry_client, "base_url", "") or "")
     request_provider = effective_provider or resolved_provider
+    if task == "compression":
+        effective_timeout = _route_timeout(task, timeout_override, retry_client, request_provider, resolved_base_url)
     retry_kwargs = _build_call_kwargs(
         request_provider, retry_model or final_model, messages,
         temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=effective_timeout,
@@ -3678,22 +3685,8 @@ def _fallback_chain_entry(task: Optional[str], fb_label: str) -> Optional[dict[s
     return entry if isinstance(entry, dict) else None
 
 
-def _coerce_positive_timeout(raw: Any) -> Optional[float]:
-    """Coerce a config ``timeout`` to a positive float, or None (rejects bools, which are ints)."""
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
-        return float(raw)
-    return None
-
-
 def _fallback_entry_timeout(task: Optional[str], fb_label: str) -> Optional[float]:
-    """Per-entry ``timeout`` for a configured fallback candidate, or None (keep the task-level
-    timeout). Inheriting the primary's deadline used to kill healthy-but-slower fallbacks.
-
-    A fallback candidate previously inherited the exact timeout the primary provider was called with. When
-    that deadline was tuned for the primary (or the primary simply consumed its whole budget before failing
-    over), the fallback aborted on the same clock even when independently healthy — a 163k-token compression
-    that needs ~90s on the fallback died at the primary's 30s deadline every turn (#62452).
-    """
+    """A slower fallback may need a different deadline from its primary (#62452)."""
     entry = _fallback_chain_entry(task, fb_label)
     return _coerce_positive_timeout(entry.get("timeout") if entry else None)
 
@@ -3790,38 +3783,45 @@ def _fallback_request_kwargs(
 
 def _plan_fallback_candidate(
     fb_client: Any, fb_model: Optional[str], fb_label: str, *, task: Optional[str],
-    effective_timeout: float, apply_fast_lane: bool, **request,
+    effective_timeout: float, apply_fast_lane: bool, timeout_override: Optional[float] = None, **request,
 ) -> tuple[_FallbackDestination, dict[str, Any], Callable[[str, Any, Optional[str]], tuple[_FallbackDestination, dict[str, Any]]]]:
     """Resolve the destination + first-attempt kwargs for a fallback candidate.
 
     Returns ``(destination, kwargs, rebuild)`` where ``rebuild(provider, client, model)`` produces
-    kwargs for the credential-refreshed retry destination. A configured-chain entry's own
-    ``timeout`` overrides ``effective_timeout``.
+    kwargs for the credential-refreshed retry destination. Compression budgets are resolved per
+    destination: caller, then entry, then task. Other tasks keep the entry or primary budget.
     """
-    fb_timeout = _fallback_entry_timeout(task, fb_label)
-    if fb_timeout is not None and fb_timeout != effective_timeout:
-        logger.info(
-            "Auxiliary %s: %s using its configured timeout %.0fs "
-            "(task-level was %.0fs)",
-            task or "call", fb_label, fb_timeout, effective_timeout,
-        )
-        effective_timeout = fb_timeout
     destination = _fallback_destination(task, fb_client, fb_model, fb_label)
     task_config = _get_auxiliary_task_config(task) if task == "compression" else {}
     fallback_entry = _fallback_chain_entry(task, fb_label) or {}
-    common = dict(
-        task=task, effective_timeout=effective_timeout, fallback_entry=fallback_entry,
-        task_config=task_config, apply_fast_lane=apply_fast_lane, **request,
-    )
+    entry_timeout = _coerce_positive_timeout(fallback_entry.get("timeout"))
+
+    def _kwargs(dest: _FallbackDestination) -> dict[str, Any]:
+        budget = entry_timeout if entry_timeout is not None else effective_timeout
+        if task == "compression":
+            budget = _effective_aux_timeout(
+                task, timeout_override if timeout_override is not None else entry_timeout, base_url=dest.base_url,
+            )
+        # Even equal numbers can mean different things to Bedrock (FloorTimeout vs explicit).
+        if budget != effective_timeout:
+            logger.info("Auxiliary %s: %s using timeout %.0fs (initial route %.0fs)",
+                        task or "call", fb_label, budget, effective_timeout)
+        return _fallback_request_kwargs(
+            dest, task=task, effective_timeout=budget, fallback_entry=fallback_entry,
+            task_config=task_config, apply_fast_lane=apply_fast_lane, **request,
+        )
 
     def _rebuild(provider: str, client: Any, model: Optional[str], base_url: Optional[str] = None) -> tuple[_FallbackDestination, dict[str, Any]]:
+        client_base = str(getattr(client, "base_url", "") or "")
+        # Only compression needs to reclassify a rebuilt local vs remote endpoint.
+        default_base = (client_base or destination.base_url) if task == "compression" else (destination.base_url or client_base)
         retry_destination = _FallbackDestination(
-            provider, base_url or destination.base_url or str(getattr(client, "base_url", "") or ""),
+            provider, base_url or default_base,
             destination.api_mode, model or destination.model,
         )
-        return retry_destination, _fallback_request_kwargs(retry_destination, **common)
+        return retry_destination, _kwargs(retry_destination)
 
-    return destination, _fallback_request_kwargs(destination, **common), _rebuild
+    return destination, _kwargs(destination), _rebuild
 
 
 def _quarantine_fallback_candidate(
@@ -3853,6 +3853,7 @@ def _call_fallback_candidate_sync(
     fb_client: Any, fb_model: Optional[str], fb_label: str, *, task: Optional[str], messages: list,
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict], refused: tuple = (),
+    timeout_override: Optional[float] = None,
 ) -> Optional[Any]:
     """Call one fallback candidate with credential recovery (``candidate_ladder``; ``refused``: see there).
 
@@ -3862,6 +3863,7 @@ def _call_fallback_candidate_sync(
     """
     destination, fb_kwargs, rebuild = _plan_fallback_candidate(
         fb_client, fb_model, fb_label, task=task, effective_timeout=effective_timeout,
+        timeout_override=timeout_override,
         apply_fast_lane=True, messages=messages, tools=tools, temperature=temperature,
         max_tokens=max_tokens, effective_extra_body=effective_extra_body,
         reasoning_config=reasoning_config,
@@ -3896,10 +3898,12 @@ async def _call_fallback_candidate_async(
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict], classify_as: str,
     pins: Optional[tuple[str, bool]] = None, refused: tuple = (),
+    timeout_override: Optional[float] = None,
 ) -> Optional[Any]:
     """Async mirror of :func:`_call_fallback_candidate_sync` (no fast-lane cap on this wire)."""
     destination, fb_kwargs, rebuild = _plan_fallback_candidate(
         fb_client, fb_model, fb_label, task=task, effective_timeout=effective_timeout,
+        timeout_override=timeout_override,
         apply_fast_lane=False, messages=messages, tools=tools, temperature=temperature,
         max_tokens=max_tokens, effective_extra_body=effective_extra_body,
         reasoning_config=reasoning_config,
@@ -4381,7 +4385,7 @@ def _resolve_auto_route(
         fb_client, fb_model, fb_label = _try_configured_fallback_chain(
             task, main_provider or "auto", reason="main provider unavailable")
         if fb_client is not None:
-            return fb_client, fb_model, _fallback_provider_from_label(fb_label)
+            return fb_client, fb_model, fb_label
     fb_client, fb_model, fb_label = _try_main_fallback_chain(
         task, main_provider or "auto", reason="main provider unavailable")
     if fb_client is not None:
@@ -4676,7 +4680,9 @@ def _route_or_warn(req: _ResolveRequest, client: Any, default: Optional[str], un
 
 def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     """Auto: try all providers in priority order; tag the client with the effective provider (survives cache reuse)."""
-    client, resolved, effective_provider = _resolve_auto_route(main_runtime=req.main_runtime, task=req.task)
+    client, resolved, label = _resolve_auto_route(main_runtime=req.main_runtime, task=req.task)
+    chain_label = label if label and label.startswith("fallback_chain[") else ""
+    effective_provider = _fallback_provider_from_label(label) if chain_label else label
     if client is None:
         return None, None
     model = req.model
@@ -4694,6 +4700,9 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
                 _tag_backend(routed_client, getattr(client, "_hermes_aux_backend_provider", None))
                 if (pins := getattr(client, "_hermes_fallback_pins", None)) is not None:
                     routed_client._hermes_fallback_pins = pins
+            # Keep the index separate from the concrete provider used to classify errors.
+            if req.task == "compression":
+                routed_client._hermes_aux_fallback_label = chain_label
         except (AttributeError, TypeError):
             logger.debug("Auxiliary client %s cannot retain effective provider %s",
                          type(routed_client).__name__, effective_provider)
@@ -5482,6 +5491,11 @@ def _client_cache_key(
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
+    # A promoted fallback stores its index. Don't reuse it for a different chain.
+    if provider == "auto" and task == "compression":
+        chain = _get_auxiliary_task_config(task).get("fallback_chain")
+        if chain:
+            task_key = (task_key, hashlib.blake2b(repr(chain).encode("utf-8"), digest_size=16).digest())
     pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
@@ -5940,14 +5954,9 @@ def _resolve_task_provider_model(
 _DEFAULT_AUX_TIMEOUT = 30.0
 
 # A reasoning summary model can outlast the default 120 s ``auxiliary.compression.timeout`` and drop to the
-# deterministic marker (#54915). A *floor* for config-derived compression timeouts only: a higher config value
-# or an explicit per-call timeout is kept, and Bedrock still honors a longer providers.bedrock timeout.
+# deterministic marker (#54915). Floor only remote, task-derived budgets. Explicit caller or entry
+# budgets stay exact; a FloorTimeout still yields to a longer Bedrock model budget.
 _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
-
-
-# Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
-# re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
-from agent.auxiliary_task_config import _get_auxiliary_task_config
 
 
 class CompressionFastLane(NamedTuple):
@@ -6012,27 +6021,8 @@ def _compression_fast_lane_controls(
 
 
 def _get_task_no_progress_timeout(task: str) -> Optional[float]:
-    """``auxiliary.<task>.no_progress_timeout`` from config, or None when unset/invalid
-    (the Codex and chat-stream watchdogs then keep the built-in ``_AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS``
-    default). Lets an operator widen the substantive-progress window independently of the
-    overall request timeout — see #108104."""
-    if not task:
-        return None
-    raw = _get_auxiliary_task_config(task).get("no_progress_timeout")
-    if raw is None:
-        return None
-    try:
-        value = float(raw)
-    except (ValueError, TypeError):
-        value = 0.0
-    if isinstance(raw, bool) or value <= 0:
-        # Fail clearly: a typo here silently leaving the 60s default is exactly the
-        # "why did my 600s request abort after 60s" confusion the key exists to remove.
-        logger.warning(
-            "auxiliary.%s.no_progress_timeout=%r is not a positive number of seconds; "
-            "using the built-in %.0fs default", task, raw, _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS)
-        return None
-    return value
+    raw = _get_auxiliary_task_config(task).get("no_progress_timeout") if task else None
+    return no_progress_timeout(task, raw, _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS)
 
 
 def _get_task_timeout(task: str, default: float = _DEFAULT_AUX_TIMEOUT) -> float:
@@ -6040,21 +6030,30 @@ def _get_task_timeout(task: str, default: float = _DEFAULT_AUX_TIMEOUT) -> float
     if not task:
         return default
     raw = _get_auxiliary_task_config(task).get("timeout")
-    if raw is not None:
+    if raw is not None and not (task == "compression" and isinstance(raw, bool)):
         with contextlib.suppress(ValueError, TypeError):
             return float(raw)
     return default
 
 
-def _effective_aux_timeout(task: str, timeout: Optional[float]) -> float:
-    """Explicit ``timeout`` wins, else config; compression gets a floor so a reasoning model
-    summarising a large context isn't cut off (a ``FloorTimeout``: only the floor chose it)."""
+def _effective_aux_timeout(task: str, timeout: Optional[float], *, base_url: Optional[str] = None) -> float:
+    """A caller or entry override is exact. Floor only task-derived remote compression budgets."""
     if timeout is not None:
         return timeout
-    effective = _get_task_timeout(task)
-    if task == "compression" and effective < _COMPRESSION_TIMEOUT_FLOOR_SECONDS:
-        return FloorTimeout(_COMPRESSION_TIMEOUT_FLOOR_SECONDS)
-    return effective
+    if task != "compression":
+        return _get_task_timeout(task)
+    # Don't turn absent/invalid settings into a 30s local deadline. A normal resolved
+    # compression config already supplies the default (120s), unlike a missing task.
+    floor = FloorTimeout(_COMPRESSION_TIMEOUT_FLOOR_SECONDS)
+    return compression_budget(_get_task_timeout(task, default=floor), floor, base_url)
+
+
+def _route_timeout(task, timeout, client, provider, base_url):
+    """A fallback promoted before the first request can be cached under 'auto'."""
+    label = getattr(client, "_hermes_aux_fallback_label", None) if task == "compression" else None
+    if timeout is None:
+        timeout = _fallback_entry_timeout(task, label if isinstance(label, str) and label else provider)
+    return _effective_aux_timeout(task, timeout, base_url=getattr(client, "base_url", None) or base_url)
 
 
 def _with_custom_endpoint_extra_body(
@@ -7169,7 +7168,7 @@ def _prepare_aux_request(
     )
     request_provider = effective_provider or resolved_provider
     # A fallback entry standing in for a credential-less primary keeps its own ``timeout``, unless the caller set one (#62452).
-    effective_timeout = (_fallback_entry_timeout(task, request_provider) if timeout is None else None) or _effective_aux_timeout(task, timeout)
+    effective_timeout = _route_timeout(task, timeout, client, request_provider, resolved_base_url)
     # Codex-Responses-only: real SDK clients reject an unrecognized ``no_progress_timeout``
     # kwarg, so only resolve/forward it when the route is actually a Codex stream (#108104).
     no_progress_timeout = (
@@ -7827,11 +7826,16 @@ def _plan_aux_call(
         tools=tools, effective_timeout=req.effective_timeout,
         effective_extra_body=req.effective_extra_body, reasoning_config=reasoning_config,
     )
+    if task == "compression":
+        candidate_kwargs["timeout_override"] = timeout
     retry_kwargs = dict(
         candidate_kwargs, resolved_base_url=req.resolved_base_url,
         resolved_api_key=req.resolved_api_key, resolved_api_mode=req.resolved_api_mode,
         main_runtime=main_runtime, final_model=req.final_model, extra_headers=extra_headers,
     )
+    # A stall retry pins one route. Keep its timeout on same-provider recovery only.
+    if isinstance(timeout, PinnedRouteTimeout):
+        candidate_kwargs.pop("timeout_override", None)
     return req, retry_kwargs, candidate_kwargs
 
 

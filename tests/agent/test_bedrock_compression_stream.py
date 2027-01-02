@@ -405,6 +405,23 @@ def test_summary_read_budget_honors_explicit_and_longer_configured_timeouts(
     assert bedrock_aux.ops() == [("ConverseStream", expected)]
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("entry,expected", [("", 810), ("        timeout: 300\n", 300)])
+def test_equal_fallback_budget_preserves_its_origin(bedrock_aux, mode, entry, expected):
+    """300 chosen by the floor yields to a longer model budget. An explicit 300 does not."""
+    write_config("  transient_retries: 1\n",
+                 compression=f"    fallback_chain:\n      - provider: bedrock\n        model: {LLAMA}\n{entry}",
+                 providers=f"providers:\n  bedrock:\n    models:\n      {LLAMA}:\n        timeout_seconds: 810\n")
+    bedrock_aux.reset(lambda op, model_id: (200, COMPLETE) if op == "Converse" else (200, {"stream": Stream(
+        SUMMARY if model_id == LLAMA else SUMMARY[:2] + [fault_frame(FAULT_CODES[0])])}))
+    if mode == "sync":
+        aux.call_llm("compression", messages=MESSAGES)
+    else:
+        asyncio.run(aux.async_call_llm("compression", messages=MESSAGES))
+    assert [(timeout, model) for op, timeout, _, model in bedrock_aux.calls if op == "ConverseStream"] == [
+        (300, NOVA), (300, NOVA), (expected, LLAMA)]
+
+
 def _fallback_config(retries: int) -> None:
     write_config(f"  transient_retries: {retries}\n",
                  compression=f"    fallback_chain:\n      - provider: bedrock\n        model: {LLAMA}\n",

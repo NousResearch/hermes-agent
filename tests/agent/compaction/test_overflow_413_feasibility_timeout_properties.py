@@ -170,7 +170,7 @@ def _completion(body: dict, message: dict, usage: dict | None = None) -> dict:
 
 def _todo_call(i: int) -> dict:
     return {"role": "assistant", "content": None, "tool_calls": [
-        {"id": f"call_{i}", "type": "function", "function": {"name": "todo", "arguments": "{}"}}]}
+        {"id": f"call_{i}", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}}]}
 
 
 def _write_config(text: str) -> None:
@@ -548,6 +548,25 @@ def test_progress_timeout_wrapper_budgets(kind: str, raising_callback: bool) -> 
 
 _TIMEOUT_VALUES = st.one_of(st.none(), st.floats(0.01, 2_000, allow_nan=False), st.integers(1, 2_000),
                             st.sampled_from(["45", "abc", "", "1e3"]))
+
+
+@pytest.mark.parametrize("host,local", [
+    ("localhost:8888", True), ("http://LOCALHOST./v1", True), ("http://127.0.0.2/v1", True),
+    ("http://[::1]:8000/v1", True), ("http://0.0.0.0/v1", True), (None, False), ("http://[", False),
+    ("https://localhost.invalid/v1", False), ("https://localhost@remote.invalid/v1", False),
+    ("http://192.168.1.2/v1", False), ("https://example.invalid/127.0.0.1", False),
+])
+def test_compression_budget_follows_destination(host, local):
+    from agent.auxiliary_client import _effective_aux_timeout
+    from agent.auxiliary_task_config import session_auxiliary_scope
+    from hermes_cli.timeouts import FloorTimeout
+
+    for seconds in (45, 120, 300, 600):
+        with session_auxiliary_scope({"compression": {"timeout": seconds}}):
+            budget = _effective_aux_timeout("compression", None, base_url=host)
+            assert budget == (seconds if local else max(300, seconds))
+            assert isinstance(budget, FloorTimeout) is (not local and seconds < 300)
+            assert _effective_aux_timeout("compression", 15, base_url=host) == 15
 
 
 def _oracle_task_timeout(raw: Any) -> float:

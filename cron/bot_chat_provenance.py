@@ -20,7 +20,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterator
 
-from session_rules.bot_chat_cron import is_undeclared_cron_brief
+from session_rules.bot_chat_cron import is_undeclared_cron_brief, scheduled_mirror_view
 from session_rules.display_kinds import notice_presentation
 
 logger = logging.getLogger(__name__)
@@ -81,6 +81,7 @@ def holds_old_reports(messages: list) -> bool:
 def declare_delivered_reports(messages: list, home: Path | str | None) -> list:
     """*messages* with each old report the scheduler provably delivered declared a notice, as new ones are
     stored. A display copy: the stored rows and what the model reads do not change."""
+    messages = [scheduled_mirror_view(message) for message in messages]
     wanted = {owner for message in messages if (owner := _owner_of(message))}
     if not wanted:
         return messages

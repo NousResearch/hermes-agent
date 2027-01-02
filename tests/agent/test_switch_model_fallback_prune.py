@@ -7,6 +7,7 @@ Reported: "switched from openrouter provider to anthropic api key via hermes
 model and the tui keeps trying openrouter".
 """
 
+import logging
 from unittest.mock import MagicMock, patch
 
 from run_agent import AIAgent
@@ -67,6 +68,25 @@ def test_switch_drops_old_primary_from_fallback_chain():
     assert "anthropic" not in providers, "new primary is redundant in the chain"
     assert providers == ["nous"]
     assert agent._fallback_model == {"provider": "nous", "model": "hermes-4"}
+
+
+def test_switch_prunes_all_entries_and_rearms_empty_chain_diagnosis(caplog):
+    agent = _make_agent([{"provider": "openrouter", "model": "x-ai/grok-4"}])
+    agent._fallback_index = len(agent._fallback_chain)
+
+    with caplog.at_level(logging.DEBUG, logger="agent.fallback_cooldown"):
+        assert agent._try_activate_fallback() is False
+        _switch_to_anthropic(agent)
+        assert agent._fallback_chain == []
+        assert agent._try_activate_fallback() is False
+
+    records = [
+        r for r in caplog.records
+        if r.name == "agent.fallback_cooldown"
+        and r.getMessage().startswith("Fallback not activated:")
+    ]
+    assert [r.levelno for r in records] == [logging.WARNING, logging.INFO]
+    assert "effective fallback chain is empty" in records[-1].getMessage()
 
 
 def test_manual_switch_clears_provider_fallback_provenance():

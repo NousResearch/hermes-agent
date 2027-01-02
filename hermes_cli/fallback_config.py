@@ -256,6 +256,9 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
     agent._fallback_model = new_chain[0] if new_chain else None
     if not getattr(agent, "_fallback_activated", False):
         agent._fallback_index = 0
+        agent._fallback_unavailable_logged = False
+    elif new_chain != old_chain:
+        agent._fallback_unavailable_logged = False
     # A config edit means the user changed something — drop the session-scoped unavailability
     # memo so re-configured entries (e.g. credentials added mid-uptime) get retried. Only on real
     # content change, so the per-message no-op refresh keeps the memo's rate-limiting benefit.

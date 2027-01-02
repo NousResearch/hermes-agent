@@ -15,7 +15,12 @@ restore stays gated (and does NOT reset the index) until the cooldown clears.
 Rate-limit / billing failures keep their own 60s cooldown and are unaffected.
 """
 
+import logging
+import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pytest
 from run_agent import AIAgent
 from agent.error_classifier import FailoverReason
 from agent.fallback_cooldown import _FALLBACK_EXHAUSTED_COOLDOWN_S
@@ -44,6 +49,123 @@ def _mock_client(base_url="https://openrouter.ai/api/v1", api_key="fb-key"):
     mock.base_url = base_url
     mock.api_key = api_key
     return mock
+
+
+def _declines(caplog):
+    return [
+        record for record in caplog.records
+        if record.name == "agent.fallback_cooldown"
+        and record.getMessage().startswith("Fallback not activated:")
+    ]
+
+
+class TestExhaustionDiagnosis:
+    @pytest.mark.parametrize("fallback_model,level,why", [
+        (None, logging.INFO, "effective fallback chain is empty"),
+        ([{"provider": "openai", "models": "gpt-4o"}], logging.INFO, "effective fallback chain is empty"),
+        ([{"provider": "openai", "model": "gpt-4o"}], logging.WARNING, "fallback chain exhausted"),
+    ])
+    def test_decline_once_per_attempt_and_rearm_after_no_activation(self, caplog, fallback_model, level, why):
+        agent = _make_agent(fallback_model=fallback_model)
+        with (
+            caplog.at_level(logging.DEBUG, logger="agent.fallback_cooldown"),
+            patch("agent.route_binding.bind_route_entry", return_value=None),
+            patch("hermes_time.deadline_clock", return_value=1000.0),
+        ):
+            assert agent._try_activate_fallback() is False
+            assert agent._try_activate_fallback() is False
+            assert agent._fallback_activated is False
+            assert agent._restore_primary_runtime() is False
+            assert agent._fallback_index == 0
+            assert agent._try_activate_fallback() is False
+        records = _declines(caplog)
+        assert [r.levelno for r in records] == [level, logging.DEBUG, level]
+        assert all(why in r.getMessage() for r in records)
+
+    def test_successful_restore_rearms_diagnosis(self, caplog):
+        agent = _make_agent(fallback_model=[{"provider": "openai", "model": "gpt-4o"}])
+        with (
+            caplog.at_level(logging.DEBUG, logger="agent.fallback_cooldown"),
+            patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_client(), "resolved")),
+            patch("hermes_time.deadline_clock", return_value=1000.0),
+        ):
+            assert agent._try_activate_fallback() is True
+            assert agent._try_activate_fallback() is False
+            assert agent._try_activate_fallback() is False
+            assert agent._restore_primary_runtime() is False  # cooldown stays active
+            assert agent._try_activate_fallback() is False
+            agent._rate_limited_until = 0
+            assert agent._restore_primary_runtime() is True
+            assert agent._try_activate_fallback() is True
+            assert agent._try_activate_fallback() is False
+        assert [r.levelno for r in _declines(caplog)] == [
+            logging.WARNING, logging.DEBUG, logging.DEBUG, logging.WARNING,
+        ]
+
+    def test_primary_rebuild_rearms_within_turn(self, caplog):
+        from agent.turn_api_error import _rebuild_primary_once
+        agent = _make_agent()
+        retry = SimpleNamespace(primary_recovery_attempted=False, has_retried_429=True)
+        with (
+            caplog.at_level(logging.DEBUG, logger="agent.fallback_cooldown"),
+            patch.object(agent, "_try_recover_primary_transport", return_value=True),
+        ):
+            assert agent._try_activate_fallback() is False
+            assert _rebuild_primary_once(agent, RuntimeError("transport"), retry, 0, 3) is True
+            assert agent._try_activate_fallback() is False
+        assert [r.levelno for r in _declines(caplog)] == [logging.INFO, logging.INFO]
+
+    def test_cached_chain_change_rearms_diagnosis(self, caplog):
+        from hermes_cli.fallback_config import apply_fallback_chain_to_agent
+        agent = _make_agent()
+        with (
+            caplog.at_level(logging.DEBUG, logger="agent.fallback_cooldown"),
+            patch("agent.route_binding.bind_route_entry", return_value=None),
+        ):
+            assert agent._try_activate_fallback() is False
+            apply_fallback_chain_to_agent(agent, [{"provider": "openai", "model": "gpt-4o"}])
+            assert agent._try_activate_fallback() is False
+            apply_fallback_chain_to_agent(agent, [])
+            assert agent._try_activate_fallback() is False
+        assert [r.levelno for r in _declines(caplog)] == [
+            logging.INFO, logging.WARNING, logging.INFO,
+        ]
+
+    def test_cached_chain_refresh_preserves_cooldown_but_rearms_on_replacement(self, caplog):
+        from hermes_cli.fallback_config import apply_fallback_chain_to_agent
+        chain = [{"provider": "openai", "model": "gpt-4o"}]
+        agent = _make_agent(fallback_model=chain)
+        with (
+            caplog.at_level(logging.DEBUG, logger="agent.fallback_cooldown"),
+            patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_client(), "resolved")),
+            patch("hermes_time.deadline_clock", return_value=1000.0),
+        ):
+            assert agent._try_activate_fallback() is True
+            assert agent._try_activate_fallback() is False
+            apply_fallback_chain_to_agent(agent, [])
+            assert agent._fallback_chain == chain  # active cooldown prevents rewrite
+            assert agent._try_activate_fallback() is False
+            agent._rate_limited_until = 0
+            apply_fallback_chain_to_agent(agent, chain)
+            assert agent._try_activate_fallback() is False  # unchanged active chain
+            agent._rate_limited_until = 0
+            apply_fallback_chain_to_agent(agent, [])
+            assert agent._try_activate_fallback() is False
+        assert [r.levelno for r in _declines(caplog)] == [
+            logging.WARNING, logging.DEBUG, logging.DEBUG, logging.INFO,
+        ]
+
+    def test_intentional_short_wait_is_not_chain_exhaustion(self, caplog):
+        agent = _make_agent(fallback_model=[{"provider": "openai", "model": "gpt-4o"}])
+        now = time.time()
+        with (
+            caplog.at_level(logging.DEBUG, logger="agent.fallback_cooldown"),
+            patch("hermes_cli.config.load_config", return_value={"fallback": {"min_switch_reset_seconds": 120}}),
+            patch("time.time", return_value=now),
+        ):
+            assert agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=now + 30) is False
+        assert _declines(caplog) == []
+        assert agent._fallback_index == 0
 
 
 class TestExhaustionArmsCooldown:

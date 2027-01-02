@@ -23,6 +23,20 @@ def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
     """Chain exhausted (always False). A non-empty chain walked on a non-rate-limit failure arms a
     short cooldown so next turn's restore_primary_runtime stays gated instead of replaying the whole
     context across every provider again."""
+    chain_len = len(agent._fallback_chain)
+    # An empty effective chain can be intentional, filtered at init, or pruned
+    # by a provider switch. Report exhaustion only when there was a chain.
+    why = "effective fallback chain is empty" if not chain_len else "fallback chain exhausted"
+    level = logging.WARNING if chain_len else logging.INFO
+    # Retry-loop calls in one attempt cycle must not flood the operator's log.
+    # Every lifecycle path that reopens/replaces the chain re-arms this latch.
+    logger.log(
+        logging.DEBUG if getattr(agent, "_fallback_unavailable_logged", False) else level,
+        "Fallback not activated: %s (index=%d, chain_len=%d, reason=%s)",
+        why, agent._fallback_index, chain_len, getattr(reason, "name", reason),
+    )
+    agent._fallback_unavailable_logged = True
+
     if agent._fallback_chain and reason not in _RATE_LIMIT_FAILOVER_REASONS:
         agent._rate_limited_until = max(
             getattr(agent, "_rate_limited_until", 0) or 0, hermes_time.deadline_clock() + _FALLBACK_EXHAUSTED_COOLDOWN_S)

@@ -322,6 +322,7 @@ def _rebuild_primary_once(agent: Any, api_error: Any, _retry: Any, retry_count: 
     _retry.has_retried_429 = False
     agent._fallback_index = 0
     agent._fallback_activated = False
+    agent._fallback_unavailable_logged = False
     return True
 
 

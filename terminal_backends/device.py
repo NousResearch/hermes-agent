@@ -20,7 +20,7 @@ from functools import partial
 import uuid
 from pathlib import Path
 
-from terminal_backends.environment import BaseEnvironment, FileFetchError
+from terminal_backends.environment import SHA256_OF_STDIN, BaseEnvironment, FileFetchError
 from terminal_backends.environment_output import _ThreadedProcessHandle
 from tools.user_device.routes import may_ask_user
 from tools.user_device.routes import (
@@ -143,9 +143,7 @@ class DeviceEnvironment(BaseEnvironment):
                 raise FileFetchError(f"transfer of {remote_path!r} returned a wrong-sized chunk")
         if prefix:
             # An edit must not persist a splice of two same-sized versions across execs.
-            check = self.execute(
-                f"(if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi) < {quoted}",
-                timeout=60, rewrite_compound_background=False)
+            check = self.execute(f"{SHA256_OF_STDIN} < {quoted}", timeout=60, rewrite_compound_background=False)
             digest = str(check.get("output") or "").split()[:1]
             if check.get("returncode") != 0 or digest != [hashlib.sha256(data).hexdigest()]:
                 raise FileFetchError(f"could not verify the complete contents of {remote_path!r}")

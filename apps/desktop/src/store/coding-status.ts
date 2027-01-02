@@ -163,12 +163,20 @@ export function repoWorktreesForCwd(cwd?: null | string): ReadableAtom<HermesGit
 
 export type RepoChangeKind = 'added' | 'conflicted' | 'modified'
 
+// What a folder shows when its descendants disagree: a conflict outranks an
+// edit, which outranks an untracked file.
+const CHANGE_PRIORITY: Record<RepoChangeKind, number> = { added: 0, modified: 1, conflicted: 2 }
+
 // Absolute file path → its git change kind, for VS Code-style file-tree tinting.
 // Reuses the bounded per-CWD repo-status probes (capped file list); git reports
 // repo-root-relative paths, so we join them onto their corresponding probed cwd.
 // Deletions never appear — the file is gone from disk, so there's no tree row to tint.
-export const $repoChangeByPath = computed([$repoStatusByCwd], byCwd => {
-  const map = new Map<string, RepoChangeKind>()
+// Every ancestor folder of a changed file is derived here too, from the same
+// status list rather than the lazily loaded tree: a collapsed folder shows its
+// changes without reading any descendant from disk.
+const $repoChanges = computed([$repoStatusByCwd], byCwd => {
+  const files = new Map<string, RepoChangeKind>()
+  const directories = new Map<string, RepoChangeKind>()
 
   for (const [cwd, status] of Object.entries(byCwd)) {
     const root = (cwd || '').trim().replace(/[/\\]+$/, '')
@@ -178,14 +186,35 @@ export const $repoChangeByPath = computed([$repoStatusByCwd], byCwd => {
     }
 
     for (const file of status.files) {
-      const cleanPath = (file.path || '').replace(/^[/\\]+/, '')
+      // `--untracked-files=normal` reports a whole untracked folder as `dir/`.
+      const cleanPath = (file.path || '').replace(/^[/\\]+/, '').replace(/\/+$/, '')
       const kind: RepoChangeKind = file.conflicted ? 'conflicted' : file.untracked ? 'added' : 'modified'
-      map.set(gitPathKey(`${root}/${cleanPath}`), kind)
+      files.set(gitPathKey(`${root}/${cleanPath}`), kind)
+
+      let parent = cleanPath
+      let lastSlash = parent.lastIndexOf('/')
+
+      while (lastSlash > 0) {
+        parent = parent.slice(0, lastSlash)
+        const directory = gitPathKey(`${root}/${parent}`)
+        const previous = directories.get(directory)
+
+        if (!previous || CHANGE_PRIORITY[kind] > CHANGE_PRIORITY[previous]) {
+          directories.set(directory, kind)
+        }
+
+        lastSlash = parent.lastIndexOf('/')
+      }
     }
   }
 
-  return map
+  return { directories, files }
 })
+
+// Direct Git entries stay separate from the aggregate: a folder that is only
+// 'added' because something below it changed does NOT make its clean siblings
+// untracked. Only a direct untracked-folder entry confers 'added' downward.
+export const $repoChangeByPath = computed($repoChanges, changes => changes.files)
 
 /**
  * Per-row Git decoration subscription. A visible file row reads one scalar, so
@@ -193,9 +222,9 @@ export const $repoChangeByPath = computed([$repoStatusByCwd], byCwd => {
  * Supports directory inheritance for untracked folders under `--untracked-files=normal`.
  */
 export function repoChangeKindForPath(path: string): ReadableAtom<RepoChangeKind | undefined> {
-  return computed($repoChangeByPath, changes => {
+  return computed($repoChanges, ({ directories, files }) => {
     const key = gitPathKey(path)
-    const direct = changes.get(key)
+    const direct = files.get(key)
 
     if (direct) {
       return direct
@@ -212,14 +241,14 @@ export function repoChangeKindForPath(path: string): ReadableAtom<RepoChangeKind
       }
 
       parent = parent.slice(0, lastSlash)
-      const parentKind = changes.get(parent)
+      const parentKind = files.get(parent)
 
       if (parentKind === 'added') {
         return 'added'
       }
     }
 
-    return undefined
+    return directories.get(key)
   })
 }
 

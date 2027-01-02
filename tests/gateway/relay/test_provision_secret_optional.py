@@ -19,6 +19,7 @@ snapshots of it:
 
 from __future__ import annotations
 
+import io
 import os
 
 import pytest
@@ -44,25 +45,9 @@ def _clean_env(monkeypatch):
     monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
 
 
-class _Resp:
-    """Minimal stand-in for the urlopen context manager `_post_provision` uses."""
-
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-
-    def read(self) -> bytes:
-        return self._body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc) -> bool:
-        return False
-
-
 def _post_returning(monkeypatch, body: str) -> None:
     def _fake_json_post(url, token, payload, timeout):
-        return _Resp(body.encode())
+        return io.BytesIO(body.encode())
 
     monkeypatch.setattr(relay, "_json_post", _fake_json_post, raising=True)
 

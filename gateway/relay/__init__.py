@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import http.client
 import json
 import logging
 import os
@@ -38,6 +39,7 @@ _AMBIENT_TOKEN_SHAPE = re.compile(
 )
 
 _HTTP_TIMEOUT_S = 15.0
+_PROVISION_RESPONSE_BODY_MAX_BYTES = 1024 * 1024
 
 # Boot self-provision retry (a relay configured but no credentials obtained). Delays
 # before each retry; the last one repeats until credentials exist. The first retry
@@ -380,6 +382,18 @@ def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
     }
 
 
+def _read_provision_body(response, source: str) -> bytes:
+    """Read one extra byte so a truncated token or JSON document is never accepted."""
+    body = response.read(_PROVISION_RESPONSE_BODY_MAX_BYTES + 1)
+    if len(body) > _PROVISION_RESPONSE_BODY_MAX_BYTES:
+        raise RuntimeError(f"{source} response exceeded {_PROVISION_RESPONSE_BODY_MAX_BYTES} bytes")
+    # Unlike read(), HTTPResponse.read(size) can return a short body on EOF.
+    remaining = getattr(response, "length", None)
+    if isinstance(remaining, int) and remaining > 0:
+        raise http.client.IncompleteRead(body, remaining)
+    return body
+
+
 def _post_provision(
     *,
     provision_url: str,
@@ -412,7 +426,7 @@ def _post_provision(
             body[key] = value
     try:
         with _json_post(provision_url, access_token, body, timeout) as resp:
-            payload = json.loads(resp.read().decode())
+            payload = json.loads(_read_provision_body(resp, "connector").decode())
     except urllib.error.HTTPError as exc:
         from gateway.relay import http_diagnostics as diag
 
@@ -502,7 +516,7 @@ def _resolve_relay_identity_token() -> str:
             token_url, method="GET", headers={"Accept": "application/json, text/plain"}
         )
         with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-            body = resp.read().decode().strip()
+            body = _read_provision_body(resp, "ambient token endpoint").decode().strip()
         token = ""
         if body.startswith("{"):
             try:
@@ -544,7 +558,7 @@ def _resolve_relay_identity_token() -> str:
         headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-        payload = json.loads(resp.read().decode())
+        payload = json.loads(_read_provision_body(resp, "IdP client_credentials").decode())
     access_token = (payload or {}).get("access_token")
     if not isinstance(access_token, str) or not access_token.strip():
         raise RuntimeError("IdP client_credentials response had no access_token")

@@ -91,6 +91,21 @@ def test_raises_when_no_access_token_in_response(monkeypatch):
 _FAKE_JWT = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2ln"
 
 
+@pytest.mark.parametrize("mode", ["ambient", "client_credentials"])
+def test_identity_response_limit_applies_before_parsing(monkeypatch, mode):
+    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://idp.test/token")
+    reply = _FAKE_JWT
+    if mode == "client_credentials":
+        monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_ID", "agent-client")
+        monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_SECRET", "shh")
+        reply = json.dumps({"access_token": _FAKE_JWT})
+
+    body = reply.encode().ljust(1024 * 1024 + 1)
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: io.BytesIO(body))
+    with pytest.raises(RuntimeError, match="response exceeded"):
+        relay._resolve_relay_identity_token()
+
+
 def test_ambient_get_when_no_client_credentials(monkeypatch):
     """token_url without client_id/secret selects a plain GET, not a raise."""
     monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://proxy.local/access-token")

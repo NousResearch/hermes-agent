@@ -12,9 +12,12 @@ managed, which is False on a NAS-hosted Fly agent). The real gate is
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import logging
 import os
+import urllib.error
 
 import pytest
 
@@ -147,23 +150,12 @@ def test_post_provision_body_includes_instanceId_only_when_set(monkeypatch):
     """The real _post_provision adds `instanceId` to the JSON body ONLY when a
     value is supplied — omitting it lets the connector store null (back-compat),
     rather than binding an empty string."""
-    import json
-
     sent: dict = {}
-
-    class _Resp:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def read(self):
-            return json.dumps({"secret": "a" * 64, "deliveryKey": "b" * 64, "tenant": "t", "gatewayId": "gw-1"}).encode()
+    reply = {"secret": "a" * 64, "deliveryKey": "b" * 64, "tenant": "t", "gatewayId": "gw-1"}
 
     def _fake_urlopen(req, timeout=None):
         sent["body"] = json.loads(req.data.decode())
-        return _Resp()
+        return io.BytesIO(json.dumps(reply).encode())
 
     monkeypatch.setattr("gateway.relay.open_tls_or_loopback_url", _fake_urlopen)
 
@@ -191,6 +183,66 @@ def test_post_provision_body_includes_instanceId_only_when_set(monkeypatch):
         route_keys=[],
     )
     assert "instanceId" not in sent["body"]
+
+
+def _post_once():
+    return relay._post_provision(
+        provision_url="https://c.example/relay/provision",
+        access_token="test-token",
+        gateway_id="gw-1",
+        platform="discord",
+        bot_id="app",
+        gateway_endpoint=None,
+        route_keys=[],
+    )
+
+
+def test_provision_rejects_incomplete_http_response_even_when_json_parses(monkeypatch):
+    body = b'{"secretIssued": false, "gatewayId": "gw-1"}'
+
+    class Socket:
+        def makefile(self, *args):
+            headers = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body) + 2}\r\n\r\n"
+            return io.BytesIO(headers.encode() + body)
+
+    response = http.client.HTTPResponse(Socket())
+    response.begin()
+    monkeypatch.setattr(relay, "open_tls_or_loopback_url", lambda req, timeout: response)
+    with pytest.raises(http.client.IncompleteRead) as exc:
+        _post_once()
+    assert exc.value.expected == 2
+
+
+def test_provision_accepts_exact_limit_and_rejects_one_more_byte(monkeypatch):
+    limit = 1024 * 1024
+    # Both responses are valid JSON. A silently truncated reply would also parse.
+    reply = b'{"secretIssued": false, "gatewayId": "gw-1"}'.ljust(limit)
+    sizes = []
+
+    class Response(io.BytesIO):
+        def read(self, size=-1):
+            sizes.append(size)
+            return super().read(size)
+
+    monkeypatch.setattr(relay, "open_tls_or_loopback_url", lambda req, timeout: Response(reply))
+    assert _post_once()["secretIssued"] is False
+    reply += b" "
+    with pytest.raises(RuntimeError, match="connector response exceeded"):
+        _post_once()
+    assert sizes == [limit + 1, limit + 1]
+
+
+def test_provision_error_keeps_bounded_redacted_refusal(monkeypatch):
+    body = io.BytesIO(b'{"error":"refused test-token"}'.ljust(4096) + b"more")
+
+    def refuse(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, body)
+
+    monkeypatch.setattr(relay, "open_tls_or_loopback_url", refuse)
+    with pytest.raises(relay.ProvisionRefused, match="HTTP 403: refused") as exc:
+        _post_once()
+    assert "test-token" not in str(exc.value)
+    assert body.tell() == 4096
 
 
 # ─────────────────── wake-url forwarding (Phase 5 Unit C) ───────────────────

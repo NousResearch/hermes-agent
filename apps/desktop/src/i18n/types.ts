@@ -3351,6 +3351,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queuedOffline: (count: number) => string
     queueUnconfirmedNote: string
     queueNotSentNote: string
+    queueNotDelivered: string
     queuedAutomatic: (count: number) => string
     queueAutomaticNote: string
     attachmentOnly: string

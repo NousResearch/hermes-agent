@@ -230,10 +230,20 @@ function composerRestoresSend(options: SubmitTextOptions | undefined): boolean {
 /** How the thread answers a refused send: rolled back whole (redesign, words back in the composer),
  *  else the bubble stays with an error card. */
 function answerRefusedSend(options: SubmitTextOptions | undefined, answer: { rollBack: () => void; card: () => void }) {
-  if ($failedSendRollsBack.get() && composerRestoresSend(options)) {
+  if (options?.keepsWords || ($failedSendRollsBack.get() && composerRestoresSend(options))) {
     answer.rollBack()
   } else {
     answer.card()
+  }
+}
+
+/** A lost connection the caller's own held words already tell about (`keepsWords`). */
+const toldByCaller = (options: SubmitTextOptions | undefined, err: unknown): boolean =>
+  Boolean(options?.keepsWords) && !(err instanceof JsonRpcGatewayError) && gatewayFailureKind(err) !== null
+
+const notifySendError = (options: SubmitTextOptions | undefined, ...[err, ...rest]: Parameters<typeof notifyError>) => {
+  if (!toldByCaller(options, err)) {
+    notifyError(err, ...rest)
   }
 }
 
@@ -290,7 +300,7 @@ function handleSubmitCatch(params: {
       : undefined
 
   if (params.queueAdmission) {
-    notifyError(params.err, params.copy.promptFailed, refusal)
+    notifySendError(params.options, params.err, params.copy.promptFailed, refusal)
 
     return false
   }
@@ -312,7 +322,7 @@ function handleSubmitCatch(params: {
   }
 
   if (params.targetIsCurrentView()) {
-    notifyError(params.err, params.copy.promptFailed, refusal)
+    notifySendError(params.options, params.err, params.copy.promptFailed, refusal)
   }
 
   return false
@@ -794,7 +804,7 @@ async function handleSubmitError(error: unknown, journaled: Promise<string>, sen
     })
   }
 
-  if (send.queueAdmission || send.targetIsCurrentView()) {
+  if (!send.options?.keepsWords && (send.queueAdmission || send.targetIsCurrentView())) {
     notify({ kind: 'warning', durationMs: 0, message })
   }
 
@@ -1067,7 +1077,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return false
         }
       } catch (err) {
-        notifyError(err, copy.promptFailed)
+        notifySendError(options, err, copy.promptFailed)
 
         return false
       }
@@ -1495,7 +1505,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           releaseBusy()
 
           if (targetIsCurrentView()) {
-            notifyError(err, copy.sessionUnavailable, { askHermes: false })
+            notifySendError(options, err, copy.sessionUnavailable, { askHermes: false })
           }
 
           return false

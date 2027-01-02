@@ -198,6 +198,7 @@ export const zhHantChat = {
     queuedOffline: count => `${count} 個排隊中 — 等待重新連線`,
     queueUnconfirmedNote: '可能已經執行。再次傳送前請先查看對話。',
     queueNotSentNote: '無法傳送，請再次傳送。',
+    queueNotDelivered: '未送達',
     queuedAutomatic: count => `${count} 個自動`,
     queueAutomaticNote: '自動加入，並非由你傳送',
     attachmentOnly: '僅附件回合',

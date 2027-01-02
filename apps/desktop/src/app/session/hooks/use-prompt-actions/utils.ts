@@ -937,6 +937,9 @@ export interface SubmitTextOptions {
   onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
   /** A prompt was dispatched but no admission or definite refusal came back. */
   onDeliveryUnknown?: () => void
+  /** The caller keeps the words of a failed send and offers them again: no failed bubble, and no second notice
+   *  for a lost connection. */
+  keepsWords?: boolean
   /** The send may have arrived on a backend that cannot recognise a repeat of it. A queue drain that passes
    *  this keeps the message and never sends it again by itself. */
   onResendUnsafe?: () => void

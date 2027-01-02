@@ -32,7 +32,7 @@ import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { freshDraftScope, migrateSessionDraft } from '@/store/composer'
-import { migrateQueuedPrompts } from '@/store/composer-queue'
+import { carryUndeliveredPrompts, migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
 import { draftedSession, recordDraftedSession } from '@/store/drafted-sessions'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
@@ -478,7 +478,9 @@ export function useSessionActions({
       const replaceRoute = draftOptions.replaceRoute ?? false
 
       if (draftOptions.rotateFreshDraftKey !== false || draftedSession(freshDraftScope())) {
+        const leaving = freshDraftScope()
         rotateFreshDraftKey()
+        carryUndeliveredPrompts(leaving)
       }
 
       resetViewSync()

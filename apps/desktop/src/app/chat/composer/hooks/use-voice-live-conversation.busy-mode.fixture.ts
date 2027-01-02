@@ -5,7 +5,7 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import type { VoiceLiveHandlers } from '@/lib/voice-live'
 import { clearNotifications } from '@/store/notifications'
 
-import type { LiveAdmission, TurnStart } from './live-voice-admissions'
+import type { LiveAdmission, LiveUndelivered, TurnStart } from './live-voice-admissions'
 
 // Shared harness of the busy-mode hook tests (#142410): a fake Gemini Live transport and a fake
 // chat whose owner turns start by admission. Each test file mocks the transport with
@@ -124,8 +124,9 @@ export function useAdmissionChatSetup() {
 /** A call in a fake chat: the owner's turn starts by admission (what `turnAdmissionId` and
  *  `turnAnchorId` record live), real reply windows and collection. */
 export async function admissionChat({
-  busyInputMode = 'queue' as 'queue' | 'steer',
+  busyInputMode = 'queue' as 'interrupt' | 'queue' | 'steer',
   held = [] as string[],
+  offline = false,
   mode = 'gemini-live' as 'gemini-live' | 'gpt-live',
   numbered = false,
   onSteer = undefined as undefined | ((text: string, mode?: 'interrupt' | 'steer') => Promise<boolean>),
@@ -140,6 +141,7 @@ export async function admissionChat({
   const commentary = (message: ChatMessage | undefined) => (message?.parts[0] as undefined | { text: string })?.text
   const chat = { messages: [] as ChatMessage[], spoken: null as null | string, starts: [] as TurnStart[] }
   const onInterrupt = vi.fn()
+  const link = { offline }
   // The chat's `prompt.cancel`; a chat switch gives the hook another one.
   const cancels = { current: vi.fn<(admissionId: string) => Promise<unknown> | void>() }
   const cancelAdmission = cancels.current
@@ -162,7 +164,11 @@ export async function admissionChat({
   const acks = new Map<string, () => void>()
 
   // Each spoken request is admitted as `adm-<request's first word>`, or refused.
-  const onSubmit = vi.fn((text: string, _context?: string): LiveAdmission | Promise<LiveAdmission> => {
+  const onSubmit = vi.fn((text: string, _context?: string): LiveAdmission | LiveUndelivered | Promise<LiveAdmission> => {
+    if (link.offline) {
+      return { undelivered: 'offline' }
+    }
+
     const name = text.split(' ')[0].toLowerCase()
     const admitted: LiveAdmission = refuse.includes(name)
       ? false
@@ -178,6 +184,7 @@ export async function admissionChat({
         admissionStatus,
         busyInputMode,
         cancelAdmission: cancels.current,
+        chatOffline: () => link.offline,
         consumePendingResponse: turn => {
           chat.spoken = inTurnWindow(chat.messages, turn).findLast(message => message.role === 'assistant')?.id ?? chat.spoken
         },
@@ -229,5 +236,5 @@ export async function admissionChat({
       await Promise.resolve()
     })
 
-  return { ack, cancelAdmission, cancels, chat, handlersNow, hook, idle, receiptGate, receipts, onInterrupt, onSubmit, push, said, say, speaking, start, wait }
+  return { ack, cancelAdmission, cancels, chat, handlersNow, hook, idle, link, receiptGate, receipts, onInterrupt, onSubmit, push, said, say, speaking, start, wait }
 }

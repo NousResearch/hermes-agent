@@ -181,6 +181,7 @@ export const arChat = {
     queuedOffline: count => `${count} في قائمة الانتظار — بانتظار إعادة الاتصال`,
     queueUnconfirmedNote: 'ربما نُفّذت بالفعل. راجع المحادثة قبل إرسالها مجددًا.',
     queueNotSentNote: 'تعذّر إرسالها. أرسلها مرة أخرى.',
+    queueNotDelivered: 'لم يُسلَّم',
     queuedAutomatic: count => `${count} تلقائي`,
     queueAutomaticNote: 'تلقائي، ليس منك',
     attachmentOnly: 'إرفاق فقط',

@@ -161,6 +161,26 @@ it('classic: a refused composer send keeps the bubble with its error card, as on
   expect(state().messages.some(message => message.error)).toBe(true)
 })
 
+// A spoken request (#180982): its caller holds the words, so no bubble and no second notice, whichever way the line went.
+it.each([
+  ['connection_changed', true],
+  ['disconnected', true],
+  ['no_reply', true],
+  ['not_connected', false]
+] as const)('a send whose caller keeps the words leaves them to it (%s)', async (kind, mayHaveArrived) => {
+  const { result, state } = refusedSend(() => { throw new GatewayTransportError(kind, 'gone') })
+  const onDeliveryUnknown = vi.fn()
+
+  await act(async () => {
+    expect(await result.current('hello', { keepsWords: true, onDeliveryUnknown, submission_id: `kept-${kind}` })).toBe(false)
+  })
+
+  expect(onDeliveryUnknown.mock.calls.length > 0).toBe(mayHaveArrived)
+  expect(state().messages).toHaveLength(0)
+  expect(state().busy).toBe(false)
+  expect($notifications.get()).toHaveLength(0)
+})
+
 // A sent message (and a newcomer's first one) is one the backend took: a refused send spends nothing.
 it('counts a message only once prompt.submit acknowledges it', async () => {
   const refused = refusedSend()

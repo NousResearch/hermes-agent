@@ -53,6 +53,10 @@ const shouldOfferExpandedPreview = (preview: string) => preview.length > 140 || 
 
 /** Why a message this app holds will not go by itself. */
 const heldReason = (entry: QueuedPromptEntry, offline: boolean, c: Translations['composer']): null | string => {
+  if (entry.undelivered === 'not_sent') {
+    return c.queueNotSentNote
+  }
+
   if (entry.deliveryUnknown) {
     return c.queueUnconfirmedNote
   }
@@ -227,7 +231,9 @@ export function QueuePanel({
     ? c.queuedPaused(entries.length)
     : waiting
       ? c.queuedOffline(entries.length)
-      : c.queued(entries.length)
+      : entries.every(entry => entry.undelivered === 'not_sent')
+        ? c.queueNotDelivered
+        : c.queued(entries.length)
 
   return (
     <StatusSection
@@ -284,6 +290,8 @@ function renderEntryActions({
   onSendNow,
   onSteerNow
 }: EntryActionsArgs) {
+  const sendLabel = busy && !entry.undelivered ? c.queueSendNext : c.queueSend
+
   return lost && onDiscardLost ? (
     <Tip label={c.queueLostDiscardTip}>
       <Button
@@ -331,17 +339,17 @@ function renderEntryActions({
         </Tip>
       )}
       {(!entry.serverStatus || entry.serverControls?.includes('send_next')) && (
-        <Tip label={busy ? c.queueSendNext : c.queueSend}>
+        <Tip label={sendLabel}>
           <Button
-            aria-label={busy ? c.queueSendNext : c.queueSend}
-            className="size-5 rounded-md"
+            aria-label={sendLabel}
+            className={entry.undelivered ? 'h-5 rounded-md px-1.5 text-[0.66rem]' : 'size-5 rounded-md'}
             disabled={isEditing}
             onClick={() => onSendNow(entry.id)}
-            size="icon-xs"
+            size={entry.undelivered ? 'micro' : 'icon-xs'}
             type="button"
-            variant="ghost"
+            variant={entry.undelivered ? 'text' : 'ghost'}
           >
-            <CornerDownLeft className={iconSize.xs} />
+            {entry.undelivered ? c.queueSend : <CornerDownLeft className={iconSize.xs} />}
           </Button>
         </Tip>
       )}

@@ -33,6 +33,7 @@ import {
   type AdmissionRoute,
   admissionTurn,
   type LiveAdmission,
+  type LiveUndelivered,
   neededFrom,
   pruneTurnStarts,
   type TurnStart,
@@ -53,6 +54,15 @@ import {
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './voice-conversation-status'
 import { useQuietHangUp } from './wake-call-quiet'
+
+/** Said when a request did not get through. Its words stay in the chat with a Send button. */
+const UNDELIVERED_LINES: Record<LiveUndelivered['undelivered'], string> = {
+  offline:
+    'I have lost the connection to Hermes, so I did not pass that on. Your words are in the chat. Press Send there once the connection is back.',
+  refused: 'I could not pass that on to Hermes. Your words are in the chat with a Send button.',
+  unconfirmed:
+    'I lost the connection to Hermes while passing that on, so Hermes may already have it. Check the chat before you send it again.'
+}
 
 /** How long an accepted delegation may sit before the gateway shows the turn running. */
 const SUBMIT_SETTLE_GRACE_MS = 15_000
@@ -99,6 +109,8 @@ interface VoiceLiveConversationOptions {
   /** The agent the call was pinned to when it started: every session of the call (the first and
    *  each engine restart) opens for it, never for the composer's owner of the moment. */
   callOwner?: () => null | OwnerScope
+  /** Whether the chat's machine has no connection now: a running turn can be neither stopped nor redirected. */
+  chatOffline?: () => boolean
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
@@ -109,7 +121,10 @@ interface VoiceLiveConversationOptions {
   onQuietEnd?: () => void
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model. */
-  onSubmit: (text: string, voiceContext: string) => LiveAdmission | Promise<LiveAdmission | void> | void
+  onSubmit: (
+    text: string,
+    voiceContext: string
+  ) => LiveAdmission | LiveUndelivered | Promise<LiveAdmission | LiveUndelivered | void> | void
   /** The voice starts a line in its own words: where to show it once it is over (bound now, to
    *  the chat on screen), or null. Shown in the chat only (store/voice-spoken-lines.ts), never
    *  submitted or given to any model. */
@@ -214,6 +229,7 @@ export function useVoiceLiveConversation({
   onAside,
   onReconnect,
   callOwner,
+  chatOffline,
   onInterrupt,
   onStartFailed,
   onSteer,
@@ -392,6 +408,7 @@ export function useVoiceLiveConversation({
     onAuthFallback,
     onReconnect,
     callOwner,
+    chatOffline,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -713,9 +730,17 @@ export function useVoiceLiveConversation({
               submit()
             }
           },
-          () => undefined
+          // The connection went away under it: it may have landed, and its words are held like a lost request's.
+          () => {
+            if (stillOwns(session, undefined, epoch)) {
+              session.speak(delegationRef.current, UNDELIVERED_LINES.unconfirmed)
+            }
+          }
         )
     }
+
+    /** Without a connection a redirect or a note reaches nothing: as a request its words are kept. */
+    const turnReachable = () => busyRef.current && !latest.current.chatOffline?.()
 
     /** A steer redirects the turn already running (its reply keeps streaming into this call); an
      *  aside joins it as a note. With nothing running, or when the turn refuses, either is a fresh
@@ -746,13 +771,15 @@ export function useVoiceLiveConversation({
         return
       }
 
-      if (action === 'steer' && busyRef.current && steer) {
+      const reachable = turnReachable()
+
+      if (action === 'steer' && reachable && steer) {
         redirectRunningTurn(steer, prompt, generation, submit)
       } else if (
         // GPT-Live's ordinary hand-off carries no action: it is a request too.
         (action === undefined || action === 'ask') &&
         latest.current.busyInputMode === 'steer' &&
-        busyRef.current &&
+        reachable &&
         delegationRef.current &&
         steer
       ) {
@@ -760,7 +787,7 @@ export function useVoiceLiveConversation({
         // as the running request, so Gemini's repeated hand-off of it is not steered twice.
         runningRequestRef.current = request
         redirectRunningTurn(text => steer(text, 'steer'), prompt, generation, submit)
-      } else if (action === 'aside' && busyRef.current && delegationRef.current && note) {
+      } else if (action === 'aside' && reachable && delegationRef.current && note) {
         return noteRunningTurn(note, prompt, generation, submit)
       } else {
         submit()
@@ -1159,13 +1186,30 @@ export function useVoiceLiveConversation({
 
         const request = requestKey(options?.request)
 
+        /** Say that a request did not get through, unless the user called it off or the call is over. */
+        const sayUndelivered = (
+          entry: QueuedDelegation,
+          result: LiveAdmission | LiveUndelivered | void
+        ): LiveAdmission | void => {
+          if (!result || !('undelivered' in result)) {
+            return result
+          }
+
+          if (!entry.cancelled && stillOwns(session, entry)) {
+            session.speak(delegationId, UNDELIVERED_LINES[result.undelivered])
+          }
+
+          return false
+        }
+
         const submit = () => {
           // A newer request supersedes an in-flight turn: stop it so the answer the voice speaks is
           // for what the user asked last. busy_input_mode steer/queue keeps the turn (and its tool
           // call) running; the busy submit queues the request behind it (#142410).
           const busyMode = latest.current.busyInputMode
 
-          const keepsTurn = busyMode === 'steer' || busyMode === 'queue'
+          // Without a connection too: this request probably fails, so the turn it follows goes on and keeps its answer.
+          const keepsTurn = busyMode === 'steer' || busyMode === 'queue' || Boolean(latest.current.chatOffline?.())
 
           if (busyRef.current && !keepsTurn) {
             void latest.current.onInterrupt?.()
@@ -1191,7 +1235,9 @@ export function useVoiceLiveConversation({
             floor.touch(Date.now())
             refreshStatus()
             void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).then(
-              admitted => {
+              result => {
+                const admitted = sayUndelivered(entry, result)
+
                 // Refused, or accepted with no admission to follow: no turn of its own to wait for.
                 if (admitted && admitted.admissionId) {
                   // The route travels with the request: its receipt, cancel and every Retry use it.
@@ -1244,7 +1290,8 @@ export function useVoiceLiveConversation({
           resultFlowingRef.current = false
           latest.current.consumePendingResponse()
           refreshStatus()
-          void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).then(admitted => {
+          void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).then(result => {
+            const admitted = sayUndelivered(own, result)
             own.route = admitted ? admitted.route : undefined
 
             if (own.cancelled && admitted && admitted.admissionId) {

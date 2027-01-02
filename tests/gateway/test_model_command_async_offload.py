@@ -25,10 +25,10 @@ def _make_runner():
     return runner
 
 
-def _make_event():
+def _make_event(text: str = "/model"):
     """A bare ``/model`` (no args) — triggers the listing branch."""
     return MessageEvent(
-        text="/model",
+        text=text,
         message_type=MessageType.TEXT,
         source=SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="dm"),
     )
@@ -119,4 +119,30 @@ async def test_picker_path_lists_cache_only_and_probes_only_the_current_custom_e
     assert seen, "listing never ran"
     flags = {k: seen[0].get(k) for k in ("non_blocking_catalogs", "probe_custom_providers", "probe_current_custom_provider")}
     assert flags == {"non_blocking_catalogs": True, "probe_custom_providers": False,
+                     "probe_current_custom_provider": True}, flags
+
+
+@pytest.mark.asyncio
+async def test_refresh_path_lists_blocking_after_busting_the_cache(_isolated_config, monkeypatch):
+    """#178502 review: ``/model --refresh`` busts every cache, then must list blocking.
+    A non-blocking read would spawn the background warm and render the same open without
+    the fresh data the user explicitly asked to wait for."""
+    seen: list[dict] = []
+
+    def _fake_list_picker_providers(**kwargs):
+        seen.append(kwargs)
+        return [{"slug": "openrouter", "name": "OpenRouter", "is_current": True,
+                 "models": ["gpt-x"], "total_models": 1}]
+
+    monkeypatch.setattr("hermes_cli.model_switch_providers.list_picker_providers", _fake_list_picker_providers)
+    monkeypatch.setattr("hermes_cli.model_catalog.refresh_catalogs", lambda: True)
+    runner = _make_runner()
+    runner.adapters = {Platform.TELEGRAM: _FakePickerAdapter()}
+    monkeypatch.setattr(runner, "_thread_metadata_for_source", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(runner, "_reply_anchor_for_event", lambda *a, **k: None, raising=False)
+
+    assert await runner._handle_model_command(_make_event("/model --refresh")) is None
+    assert seen, "listing never ran"
+    flags = {k: seen[0].get(k) for k in ("non_blocking_catalogs", "probe_custom_providers", "probe_current_custom_provider")}
+    assert flags == {"non_blocking_catalogs": False, "probe_custom_providers": True,
                      "probe_current_custom_provider": True}, flags

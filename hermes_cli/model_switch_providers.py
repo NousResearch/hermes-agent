@@ -521,10 +521,11 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
                          non_blocking: bool = False, incomplete: set[str] | None = None) -> list:
     """Read the provider catalog, falling back to the curated list when live is empty.
     ``non_blocking`` (GUI read path) reads the disk cache only — a provider that is slow or down
-    contributes its curated list instead of stalling the whole picker (#114215)."""
+    contributes its curated list instead of stalling the whole picker (#114215). A live-first
+    provider's fallback leaves models.dev out: that list has ids the provider does not serve (#178465)."""
     from hermes_cli.chat_catalog import without_generation_models
     from hermes_cli.models import (
-        _MODELS_DEV_PREFERRED, _merge_with_models_dev,
+        _LIVE_FIRST_PICKER_PROVIDERS, _MODELS_DEV_PREFERRED, _drop_delisted_opencode_models, _merge_with_models_dev,
         cached_provider_model_ids, fetch_openrouter_models,
     )
 
@@ -537,9 +538,9 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
         if incomplete is not None:
             incomplete.add(slug)
         model_ids = _first_curated(curated, fallback_keys or (slug,))
-        if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
+        if merge_models_dev and slug in _MODELS_DEV_PREFERRED and slug not in _LIVE_FIRST_PICKER_PROVIDERS:
             model_ids = _merge_with_models_dev(slug, model_ids)
-    return without_generation_models(model_ids)
+    return without_generation_models(_drop_delisted_opencode_models(slug, model_ids) or [])
 
 
 def _first_curated(curated: dict, keys) -> list:

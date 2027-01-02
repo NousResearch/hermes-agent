@@ -600,7 +600,7 @@ class GatewayModelCommandsMixin:
             return ctx.with_endpoint_key()
 
     async def _model_listing_reply(
-        self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home
+        self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home, *, force_refresh: bool = False
     ) -> Optional[str]:
         """``/model`` with no args: interactive picker where supported, else the text list."""
         from hermes_cli.model_switch import list_authenticated_providers
@@ -618,8 +618,9 @@ class GatewayModelCommandsMixin:
             # Chat `/model` is a read path: catalogs come from the disk cache and stale ones warm
             # in the background, and only the selected custom endpoint is probed live, so one
             # degraded provider can't stall the reply (#74003). Mirrors the GUI read path.
-            non_blocking_catalogs=True, probe_custom_providers=False, probe_current_custom_provider=True,
-            renew_logins=False,
+            # `--refresh` just emptied the caches, so it waits for the new lists.
+            non_blocking_catalogs=not force_refresh, probe_custom_providers=force_refresh,
+            probe_current_custom_provider=True, renew_logins=False,
         )
         adapter = self._delivery_adapter_for(ctx.source)
         if adapter is not None and getattr(type(adapter), "send_model_picker", None) is not None:
@@ -711,7 +712,7 @@ class GatewayModelCommandsMixin:
             if not listing:
                 return await self._switch_model_locked(event, request, ctx)
         # The listing commits nothing: its catalog and endpoint reads must not hold up another chat's switch.
-        return await self._model_listing_reply(event, ctx, profile_home)
+        return await self._model_listing_reply(event, ctx, profile_home, force_refresh=request.force_refresh)
 
     async def _model_switch_context(self, event: MessageEvent, request, profile_home) -> _ModelSwitchContext:
         """The route the chat is on now, key-free: a bare ``/model`` shows it, a switch adds the key."""

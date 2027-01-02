@@ -3565,6 +3565,7 @@ cli:
       base_step: "A verificar primeiro a base ({base})…"
       alone_step: "  falha em conjunto; a verificar {branch} isoladamente…"
       base_red: "✗ A verificação `{check}` já falha na base ({base}, {commit}), antes de adicionar qualquer branch. Nenhuma branch tem culpa e nada foi integrado:"
+      folders_left_out: "Estas pastas de .worktreeinclude não estão na cópia limpa onde a verificação corre: {folders}. Se a verificação precisar delas, inclua o passo de instalação, como faz a CI: --check \"npm ci && npm test\""
       landed: "{count} de {total} branches estão em {branch}; `{check}` passou depois de cada uma:"
       none: "Nenhuma branch foi integrada:"
       up_to_date: "Nada a integrar: a base já tem todas as branches."
@@ -3572,6 +3573,7 @@ cli:
       conflict: "em conflito com {others} em {files}"
       conflict_git: "o git não conseguiu fazer o merge: {detail}"
       together: "passa sozinha, mas não junto com {others} ({detail})"
+      together_all: "passa sozinha, mas não junto com estas branches integradas antes: {others} ({detail})"
       red: "falha na verificação por si só ({detail})"
       stale_conflict: "partiu de uma base mais antiga e está em conflito com a atual em {files}"
       stale_base: "passa na base mais antiga de que partiu, falha na atual ({detail})"
@@ -3579,6 +3581,8 @@ cli:
       uncommitted: "nenhum commit foi feito; as alterações estão aqui: {where}"
       gone: "a branch já não existe"
       uncommitted_note: "tem alterações sem commit que não foram integradas: {where}"
+      checks_run: "Verificações executadas: {count}"
+      checks_reused: "Verificações aprovadas retomadas da execução interrompida: {count}"
       take: "Nada mais foi alterado. Ver: git log --oneline {base}..{branch} · Adotar: git merge {branch}"
 display:
   verb:

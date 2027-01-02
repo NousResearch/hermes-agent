@@ -3565,6 +3565,7 @@ cli:
       base_step: "Ag seiceáil an bhoinn ({base}) ar dtús…"
       alone_step: "  teip le chéile; ag seiceáil {branch} ina aonar…"
       base_red: "✗ Teipeann an tseiceáil `{check}` ar an mbonn cheana ({base}, {commit}), sular cuireadh aon bhrainse leis. Níl an locht ar aon bhrainse, agus níor tugadh aon rud isteach:"
+      folders_left_out: "Níl na fillteáin seo ó .worktreeinclude sa chóip ghlan ina ritheann an tseiceáil: {folders}. Má tá siad de dhíth ar an tseiceáil, cuir an chéim suiteála inti, mar a dhéanann CI: --check \"npm ci && npm test\""
       landed: "Tá {count} as {total} brainse ar {branch}; d'éirigh le `{check}` tar éis gach ceann:"
       none: "Níor tugadh aon bhrainse isteach:"
       up_to_date: "Níl aon rud le tabhairt isteach: tá gach brainse sa bhonn cheana."
@@ -3572,6 +3573,7 @@ cli:
       conflict: "coimhlint le {others} in {files}"
       conflict_git: "níorbh fhéidir le git é a chumasc: {detail}"
       together: "éiríonn leis ina aonar, ach ní le {others} ({detail})"
+      together_all: "éiríonn leis ina aonar, ach ní leis na brainsí seo a tugadh isteach roimhe: {others} ({detail})"
       red: "teipeann air sa tseiceáil ina aonar ({detail})"
       stale_conflict: "thosaigh sé ó bhonn níos sine agus tá coimhlint leis an mbonn reatha in {files}"
       stale_base: "éiríonn leis ar an mbonn níos sine ónar thosaigh sé, teipeann air ar an mbonn reatha ({detail})"
@@ -3579,6 +3581,8 @@ cli:
       uncommitted: "níor rinneadh aon commit; tá na hathruithe anseo: {where}"
       gone: "níl an brainse ann a thuilleadh"
       uncommitted_note: "tá athruithe gan commit ann nár tugadh isteach: {where}"
+      checks_run: "Seiceálacha a ritheadh: {count}"
+      checks_reused: "Seiceálacha rathúla a tógadh ón rith ar briseadh isteach air: {count}"
       take: "Níor athraíodh aon rud eile. Féach: git log --oneline {base}..{branch} · Glac leis: git merge {branch}"
 display:
   verb:

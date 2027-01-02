@@ -3565,6 +3565,7 @@ cli:
       base_step: "جارٍ فحص الأساس ({base}) أولاً…"
       alone_step: "  فشل مع غيره؛ جارٍ فحص {branch} وحده…"
       base_red: "✗ الفحص `{check}` يفشل أصلاً على الأساس ({base}، {commit}) قبل إضافة أي فرع. لا ذنب لأي فرع، ولم يُدمج شيء:"
+      folders_left_out: "هذه المجلدات من .worktreeinclude غير موجودة في النسخة النظيفة التي يعمل فيها الفحص: {folders}. إذا كان الفحص يحتاجها، فأضف خطوة التثبيت إليه كما يفعل CI: --check \"npm ci && npm test\""
       landed: "{count} من {total} من الفروع موجودة على {branch}؛ نجح `{check}` بعد كل واحد:"
       none: "لم يُدمج أي فرع:"
       up_to_date: "لا شيء للدمج: الأساس يحتوي على كل الفروع."
@@ -3572,6 +3573,7 @@ cli:
       conflict: "يتعارض مع {others} في {files}"
       conflict_git: "تعذّر على git دمجه: {detail}"
       together: "ينجح وحده، لكن ليس مع {others} ({detail})"
+      together_all: "ينجح وحده، لكن ليس مع هذه الفروع التي دُمجت قبله: {others} ({detail})"
       red: "يفشل في الفحص وحده ({detail})"
       stale_conflict: "بدأ من أساس أقدم ويتعارض مع الحالي في {files}"
       stale_base: "ينجح على الأساس الأقدم الذي بدأ منه، ويفشل على الحالي ({detail})"
@@ -3579,6 +3581,8 @@ cli:
       uncommitted: "لم يُحفظ أي commit؛ التعديلات هنا: {where}"
       gone: "الفرع لم يعد موجوداً"
       uncommitted_note: "فيه تعديلات بلا commit لم تُدمج: {where}"
+      checks_run: "عدد الفحوص المنفّذة: {count}"
+      checks_reused: "فحوص ناجحة مأخوذة من التشغيل الذي انقطع: {count}"
       take: "لم يتغيّر شيء آخر. للمعاينة: git log --oneline {base}..{branch} · للأخذ به: git merge {branch}"
 display:
   verb:

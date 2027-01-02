@@ -64,6 +64,8 @@ def _print_report(report: Report) -> None:
     if report.status == "base_red":
         print(t("cli.worktree.land.base_red", base=report.base, commit=short, check=report.check))
         print(_tail(report.base_output))
+        if report.folders_left_out:
+            print(t("cli.worktree.land.folders_left_out", folders=", ".join(report.folders_left_out)))
         return
     total = len(report.landed) + len(report.left_out)
     if report.branch:
@@ -84,6 +86,10 @@ def _print_report(report: Report) -> None:
             print(_tail(left.output))
         if left.uncommitted and left.kind != "uncommitted":
             print("      " + t("cli.worktree.land.uncommitted_note", where=left.uncommitted))
+    if report.checks_run:
+        print(t("cli.worktree.land.checks_run", count=report.checks_run))
+    if report.checks_reused:
+        print(t("cli.worktree.land.checks_reused", count=report.checks_reused))
     if report.branch:
         print(t("cli.worktree.land.take", branch=report.branch, base=short))
 
@@ -91,6 +97,7 @@ def _print_report(report: Report) -> None:
 def _reason(left: LeftOut) -> str:
     kind = "conflict_git" if left.kind == "conflict" and not left.files else left.kind
     kind = "stale_conflict" if left.kind == "stale_base" and left.files else kind
+    kind = "together_all" if left.kind == "together" and len(left.clashes_with) > 1 else kind
     return t(f"cli.worktree.land.{kind}", files=", ".join(left.files), others=", ".join(left.clashes_with) or "?",
              detail=left.detail, where=left.uncommitted)
 

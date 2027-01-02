@@ -57,15 +57,15 @@ def build_worktree_parser(subparsers) -> None:
         description="Merge finished branches one at a time on a new hermes-land/<commit> branch and run --check "
             "after each. A branch that conflicts or turns the check red is taken out again and reported with the "
             "reason; the others go on. Your checkout, main and every remote stay untouched, and no branch is "
-            "deleted. Interrupted? Run the same command again: checks that passed are not repeated. Exit code 0 "
-            "means every branch is in.")
+            "deleted. If a run is killed, the same command continues it. Exit code 0 means every branch is in.")
     worktree_land.add_argument("branches", nargs="*", metavar="BRANCH", help="Branches to land, in this order")
     worktree_land.add_argument(
         "--subagents", action="store_true",
         help="Land the finished worktree branches of this conversation's subagents (inside a Hermes chat)")
     worktree_land.add_argument(
         "--check", required=True, metavar="CMD",
-        help="Shell command that must pass; it runs at the repository root of a clean checkout")
+        help="Shell command that must pass; it runs in a clean checkout outside the "
+             "repository, so include the install step, e.g. 'npm ci && npm test'")
     worktree_land.add_argument("--base", default="HEAD", help="Start from this commit or branch (default: HEAD)")
     worktree_land.add_argument(
         "--check-timeout", type=float, default=1800, metavar="SECONDS", dest="check_timeout",

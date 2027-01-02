@@ -3565,6 +3565,7 @@ cli:
       base_step: "Önce temel ({base}) denetleniyor…"
       alone_step: "  birlikte başarısız; {branch} tek başına denetleniyor…"
       base_red: "✗ `{check}` denetimi, hiçbir dal eklenmeden önce temelde zaten başarısız ({base}, {commit}). Hiçbir dalın suçu yok ve hiçbir şey birleştirilmedi:"
+      folders_left_out: ".worktreeinclude içindeki şu klasörler denetimin çalıştığı temiz kopyada yok: {folders}. Denetim bunlara ihtiyaç duyuyorsa, CI'da olduğu gibi kurulum adımını denetime ekleyin: --check \"npm ci && npm test\""
       landed: "{total} daldan {count} tanesi {branch} üzerinde; `{check}` her birinden sonra geçti:"
       none: "Hiçbir dal birleştirilmedi:"
       up_to_date: "Birleştirilecek bir şey yok: temelde tüm dallar zaten var."
@@ -3572,6 +3573,7 @@ cli:
       conflict: "{others} ile çakışıyor: {files}"
       conflict_git: "git birleştiremedi: {detail}"
       together: "tek başına geçiyor, ama {others} ile birlikte geçmiyor ({detail})"
+      together_all: "tek başına geçiyor, ama ondan önce birleştirilen şu dallarla birlikte geçmiyor: {others} ({detail})"
       red: "denetimi tek başına da geçemiyor ({detail})"
       stale_conflict: "eski bir temelden başladı ve şimdikiyle çakışıyor: {files}"
       stale_base: "başladığı eski temelde geçiyor, şimdikinde başarısız ({detail})"
@@ -3579,6 +3581,8 @@ cli:
       uncommitted: "commit yapılmadı; değişiklikler burada: {where}"
       gone: "dal artık yok"
       uncommitted_note: "commit edilmemiş değişiklikleri birleştirilmedi: {where}"
+      checks_run: "Çalıştırılan denetim: {count}"
+      checks_reused: "Yarıda kesilen çalıştırmadan alınan başarılı denetim: {count}"
       take: "Başka hiçbir şey değişmedi. Bak: git log --oneline {base}..{branch} · Al: git merge {branch}"
 display:
   verb:

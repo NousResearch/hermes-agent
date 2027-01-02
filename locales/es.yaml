@@ -3565,6 +3565,7 @@ cli:
       base_step: "Comprobando primero la base ({base})…"
       alone_step: "  falla en conjunto; comprobando {branch} por separado…"
       base_red: "✗ La comprobación `{check}` ya falla en la base ({base}, {commit}), antes de añadir ninguna rama. Ninguna rama tiene la culpa y no se integró nada:"
+      folders_left_out: "Estas carpetas de .worktreeinclude no están en la copia limpia donde se ejecuta la comprobación: {folders}. Si las necesita, incluye el paso de instalación en ella, como hace CI: --check \"npm ci && npm test\""
       landed: "{count} de {total} ramas están en {branch}; `{check}` pasó después de cada una:"
       none: "No se integró ninguna rama:"
       up_to_date: "Nada que integrar: la base ya tiene todas las ramas."
@@ -3572,6 +3573,7 @@ cli:
       conflict: "conflicto con {others} en {files}"
       conflict_git: "git no pudo fusionarla: {detail}"
       together: "pasa sola, pero no junto con {others} ({detail})"
+      together_all: "pasa sola, pero no junto con estas ramas integradas antes: {others} ({detail})"
       red: "falla la comprobación por sí sola ({detail})"
       stale_conflict: "partió de una base más antigua y tiene conflictos con la actual en {files}"
       stale_base: "pasa en la base más antigua de la que partió, falla en la actual ({detail})"
@@ -3579,6 +3581,8 @@ cli:
       uncommitted: "no se hizo ningún commit; los cambios están aquí: {where}"
       gone: "la rama ya no existe"
       uncommitted_note: "tiene cambios sin commit que no se integraron: {where}"
+      checks_run: "Comprobaciones ejecutadas: {count}"
+      checks_reused: "Comprobaciones superadas tomadas de la ejecución interrumpida: {count}"
       take: "No se cambió nada más. Ver: git log --oneline {base}..{branch} · Incorporar: git merge {branch}"
 display:
   verb:

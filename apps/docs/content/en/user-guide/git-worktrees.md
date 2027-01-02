@@ -320,17 +320,18 @@ add migration `0002`, or one renames a function the other calls.
 and runs your check after each one:
 
 ```bash
-hermes worktree land docs-fix users-table orders-table --check "make test"
-hermes worktree land --subagents --check "make test"   # in a chat: its subagents' finished worktrees
+hermes worktree land docs-fix users-table orders-table --check "npm ci && npm test"
+hermes worktree land --subagents --check "npm ci && npm test"   # in a chat: its subagents' finished worktrees
 ```
 
 ```text
-On hermes-land/45dc6a510271: 2 of 4 branches. `make test` passed after each one:
+On hermes-land/45dc6a510271: 2 of 4 branches. `npm ci && npm test` passed after each one:
   ✓ docs-fix
   ✓ users-table
-  ✗ orders-table: passes alone, but not together with users-table (exit 2)
+  ✗ orders-table: passes alone, but not together with users-table (exit 1)
       FAILED: migration number used twice: 0002
   ✗ timeout-10: conflicts with docs-fix in app/config.py
+Checks run: 7
 Nothing else was changed. Look: git log --oneline 6c83351fd0c2..hermes-land/45dc6a510271 · Take it: git merge hermes-land/45dc6a510271
 ```
 
@@ -340,7 +341,7 @@ go on. `kind` is the value in `--json`:
 | `kind` | Meaning |
 |--------|---------|
 | `conflict` | Git cannot merge it after the branches that already landed. `files` and `clashes_with` say where and with which. |
-| `together` | The check passes on this branch alone and fails on the combination. `clashes_with` is the landed branch that flips it. |
+| `together` | The check passes on this branch alone and fails on the combination. One name in `clashes_with`: the check also fails on just those two. Several: it takes all of them together. |
 | `red` | The check fails on this branch alone. |
 | `stale_base` | It started from an older base: it conflicts with the current one, or passes only on the old one. |
 | `unfinished`, `uncommitted`, `gone` | Only with `--subagents`: the subagent did not complete, left edits but no commit, or its branch was deleted. |
@@ -354,13 +355,22 @@ to send a branch back to (`delegate_task` with `action="continue"`).
 - Your checkout, your branch and every remote are never changed, conflicts are
   never resolved for you, and no branch is deleted. The result is one
   `hermes-land/<commit>` branch to look at and merge.
-- The check runs in a temporary worktree, `.worktrees/hermes-land`, as a clean
-  checkout every time. Files a test needs that git ignores (`.env`,
-  `node_modules`) come from `.worktreeinclude`, as for any Hermes worktree;
-  otherwise let the check install them.
-- Interrupted, even by a crash? Run the same command again. No branch was made,
-  and checks that passed in the last 24 hours are not repeated. A check that
-  failed always runs again.
+- The check runs in a temporary, clean checkout outside your repository, in the
+  Hermes cache folder, with nothing linked to your files. Put the install step
+  into it, as CI does:
+
+  ```bash
+  hermes worktree land a b --check "npm ci && npm test"
+  hermes worktree land a b --check "python3 -m venv .venv && .venv/bin/pip install -e . pytest && .venv/bin/pytest"
+  ```
+
+  Single files listed in `.worktreeinclude` (such as `.env`) are copied in,
+  unless the branch tracks that file itself. Folders listed there (such as
+  `node_modules`) are not; when the base fails, the report names them.
+- If a run is killed or the machine goes down, no branch was made. Run the same
+  command again: it checks the base afresh, takes over the checks that had
+  passed (`checks_reused`) and clears up the old checkout. A run that ended,
+  also by Ctrl+C, leaves nothing to take over.
 - A check over `--check-timeout` (default 1800 seconds) counts as failed. From a
   chat, run slow checks as a background command.
 - The exit code is 0 only when every branch is in. Git 2.38 or newer is required.

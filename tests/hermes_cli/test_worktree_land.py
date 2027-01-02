@@ -62,15 +62,25 @@ class Project:
         return git(self.root, "rev-parse", branch)
 
     def argv(self, *args: str) -> list[str]:
-        return ["worktree", "land", *args, "--repo", str(self.root), "--check", self.check, "--json"]
+        return ["worktree", "land", *args, "--repo", str(self.root), "--check", self.check]
 
-    def land(self, capsys, *args: str) -> tuple[int, dict]:
+    def text(self, capsys, *args: str) -> tuple[int, str]:
         parser = argparse.ArgumentParser()
         build_worktree_parser(parser.add_subparsers())
         parsed = parser.parse_args(self.argv(*args))
         capsys.readouterr()
         code = parsed.func(parsed)
-        return code, json.loads(capsys.readouterr().out)
+        return code, capsys.readouterr().out
+
+    def land(self, capsys, *args: str) -> tuple[int, dict]:
+        code, out = self.text(capsys, *args, "--json")
+        return code, json.loads(out)
+
+    def checking(self, tmp_path: Path, code: str) -> None:
+        """Make the check this Python code."""
+        script = tmp_path / "other_check.py"
+        script.write_text(code, encoding="utf-8")
+        self.check = f'"{sys.executable}" "{script}"'
 
     def checks_run(self) -> list[str]:
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -109,7 +119,7 @@ def test_each_branch_lands_or_is_left_out_with_its_own_reason(project, capsys):
     assert git(project.root, "rev-parse", report["branch"]) == report["head"]
     # The user's branch, edits and folder are as they were, and no branch is gone.
     assert (git(project.root, "rev-parse", "main"), git(project.root, "status", "--porcelain")) == before
-    assert not (project.root / ".worktrees" / "hermes-land").exists()
+    assert len(git(project.root, "worktree", "list").splitlines()) == 1
     assert all(git(project.root, "branch", "--list", name) for name in left)
 
 
@@ -147,10 +157,80 @@ def test_a_killed_run_leaves_nothing_and_the_next_one_goes_on(project, capsys, t
     hold.unlink()
     exit_code, report = project.land(capsys, "b1", "b2", "b3")
     assert exit_code == 0 and [row["branch"] for row in report["landed"]] == ["b1", "b2", "b3"]
-    assert len(project.checks_run()) == 5  # only the interrupted check ran again
-    assert not (project.root / ".worktrees" / "hermes-land").exists()
-    # Once more: the same commit, so no second branch.
-    assert project.land(capsys, "b1", "b2", "b3")[1]["branch"] == report["branch"]
+    # The base is always checked; b1 and b2 passed in the run that was cut off, and the report says so.
+    assert project.checks_run()[4:] == ["0", "1,2,3,0"]
+    assert (report["checks_run"], report["checks_reused"]) == (2, 2)
+    assert [row["reused"] for row in report["landed"]] == [True, True, False]
+    assert len(git(project.root, "worktree", "list").splitlines()) == 1  # the killed run's tree is gone too
+    # That run ended, so nothing is taken over from it. The result is the same commit: no second branch.
+    again = project.land(capsys, "b1", "b2", "b3")[1]
+    assert (again["checks_run"], again["checks_reused"], again["branch"]) == (4, 0, report["branch"])
+
+
+def test_the_check_runs_outside_the_repository_and_never_reaches_the_users_folders(project, capsys, tmp_path):
+    (project.root / ".git" / "info" / "exclude").write_text("deps/\n.worktrees/\n", encoding="utf-8")
+    project.commit("main", {".worktreeinclude": "deps"})
+    project.commit("one", {"parts/one": "1"})
+    (project.root / "deps").mkdir()
+    (project.root / "deps" / "local").write_text("only here", encoding="utf-8")
+    theirs = project.root / ".worktrees" / "hermes-land"  # somebody's own worktree, whatever its name
+    git(project.root, "worktree", "add", "-q", "-b", "theirs", str(theirs))
+    (theirs / "draft").write_text("not committed", encoding="utf-8")
+    git(project.root, "worktree", "lock", str(theirs))
+    # What an installer does: empty the dependency folder and fill it again.
+    project.checking(tmp_path, f"""import pathlib, shutil
+shutil.rmtree(pathlib.Path("deps").resolve(), ignore_errors=True)
+pathlib.Path("deps").mkdir(exist_ok=True)
+assert pathlib.Path({str(project.root)!r}).resolve() not in pathlib.Path.cwd().resolve().parents, "inside the repository"
+""")
+    assert project.land(capsys, "one")[0] == 0
+    assert (project.root / "deps" / "local").read_text(encoding="utf-8") == "only here"
+    assert (theirs / "draft").read_text(encoding="utf-8") == "not committed"
+
+    # A check that counts on the folder being there is told which one is missing and what to do.
+    project.checking(tmp_path, "import os; assert os.path.exists('deps')")
+    code, text = project.text(capsys, "one")
+    assert code == 1 and "deps. If the check needs them, put the install step into it" in text
+
+
+def test_a_finished_run_is_not_remembered(project, capsys, tmp_path):
+    (project.root / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    project.commit("main", {".worktreeinclude": ".env"})
+    project.commit("one", {"parts/one": "1"})
+    project.commit("two", {"parts/two": "2"})
+    (project.root / ".env").write_text("ok", encoding="utf-8")
+    project.checking(tmp_path, "assert open('.env').read() == 'ok'")
+    assert project.land(capsys, "one")[0] == 0
+    (project.root / ".env").write_text("bad", encoding="utf-8")
+    report = project.land(capsys, "one", "two")[1]
+    assert (report["status"], report["left_out"]) == ("base_red", [])
+
+
+def test_a_listed_local_file_never_replaces_the_branchs_own(project, capsys, tmp_path):
+    project.commit("main", {".worktreeinclude": "settings"})
+    project.commit("plain", {"parts/plain": "1"})
+    project.commit("ships-it", {"settings": "bad"})
+    (project.root / "settings").write_text("ok\n", encoding="utf-8")
+    project.checking(tmp_path, "assert open('settings').read().strip() == 'ok'")
+    report = project.land(capsys, "plain", "ships-it")[1]
+    assert [row["branch"] for row in report["landed"]] == ["plain"]  # the base and this one get the local file
+    assert [(row["branch"], row["kind"]) for row in report["left_out"]] == [("ships-it", "red")]
+
+
+def test_a_pair_is_named_only_when_it_fails_by_itself(project, capsys, tmp_path):
+    for name in ("a", "b", "c", "d"):
+        project.commit(name, {f"parts/{name}": name})
+    project.checking(tmp_path, """import os
+have = {name for name in "abcd" if os.path.exists("parts/" + name)}
+assert not have >= {"a", "b", "c"} and not have >= {"a", "d"}
+""")
+    report = project.land(capsys, "a", "b", "c", "d")[1]
+    assert [(row["branch"], row["clashes_with"]) for row in report["left_out"]] == [("c", ["a", "b"]), ("d", ["a"])]
+    # base, a, b; c together, alone, with a, with b; d together, alone, with a
+    assert report["checks_run"] == 10
+    text = project.text(capsys, "a", "b", "c")[1]
+    assert "c: passes alone, but not together with these branches landed before it: a, b" in text
+    assert "Checks run: 7" in text
 
 
 def test_uncommitted_work_is_named_and_a_fix_on_top_brings_its_base_branch_in(project, capsys, tmp_path):

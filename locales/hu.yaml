@@ -3582,6 +3582,7 @@ cli:
       base_step: "Először az alap ({base}) ellenőrzése…"
       alone_step: "  együtt hibás; {branch} ellenőrzése önmagában…"
       base_red: "✗ A(z) `{check}` ellenőrzés már az alapon is hibázik ({base}, {commit}), mielőtt bármelyik ág hozzáadódott volna. Egyik ág sem hibás, és semmi sem került be:"
+      folders_left_out: "Ezek a .worktreeinclude fájlban felsorolt mappák nincsenek ott a tiszta másolatban, ahol az ellenőrzés fut: {folders}. Ha az ellenőrzésnek kellenek, tedd bele a telepítési lépést, ahogy a CI is: --check \"npm ci && npm test\""
       landed: "{count}/{total} ág van itt: {branch}; a(z) `{check}` mindegyik után sikeres volt:"
       none: "Egyik ág sem került be:"
       up_to_date: "Nincs mit beemelni: az alap már minden ágat tartalmaz."
@@ -3589,6 +3590,7 @@ cli:
       conflict: "ütközik ezzel: {others}, itt: {files}"
       conflict_git: "a git nem tudta egyesíteni: {detail}"
       together: "egyedül sikeres, de ezzel együtt nem: {others} ({detail})"
+      together_all: "egyedül sikeres, de ezekkel az előtte bekerült ágakkal együtt nem: {others} ({detail})"
       red: "önmagában is megbukik az ellenőrzésen ({detail})"
       stale_conflict: "régebbi alapról indult, és ütközik a jelenlegivel itt: {files}"
       stale_base: "sikeres azon a régebbi alapon, ahonnan indult, a jelenlegin hibázik ({detail})"
@@ -3596,6 +3598,8 @@ cli:
       uncommitted: "nem készült commit; a módosítások itt vannak: {where}"
       gone: "az ág már nem létezik"
       uncommitted_note: "commit nélküli módosításai nem kerültek be: {where}"
+      checks_run: "Lefuttatott ellenőrzések: {count}"
+      checks_reused: "A megszakadt futásból átvett sikeres ellenőrzések: {count}"
       take: "Más nem változott. Megnézés: git log --oneline {base}..{branch} · Átvétel: git merge {branch}"
 display:
   verb:

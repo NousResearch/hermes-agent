@@ -3661,6 +3661,7 @@ cli:
       base_step: "Checking the base ({base}) first…"
       alone_step: "  red together; checking {branch} on its own…"
       base_red: "✗ The check `{check}` already fails on the base ({base}, {commit}), before any branch was added. No branch is to blame, and nothing was landed:"
+      folders_left_out: "These folders from .worktreeinclude are not in the clean checkout the check runs in: {folders}. If the check needs them, put the install step into it, as CI does: --check \"npm ci && npm test\""
       landed: "On {branch}: {count} of {total} branches. `{check}` passed after each one:"
       none: "No branch was landed:"
       up_to_date: "Nothing to land: the base already has every branch."
@@ -3668,6 +3669,7 @@ cli:
       conflict: "conflicts with {others} in {files}"
       conflict_git: "git could not merge it: {detail}"
       together: "passes alone, but not together with {others} ({detail})"
+      together_all: "passes alone, but not together with these branches landed before it: {others} ({detail})"
       red: "fails the check on its own ({detail})"
       stale_conflict: "started from an older base and conflicts with the current one in {files}"
       stale_base: "passes on the older base it started from, fails on the current one ({detail})"
@@ -3675,6 +3677,8 @@ cli:
       uncommitted: "nothing was committed; the edits are here: {where}"
       gone: "the branch no longer exists"
       uncommitted_note: "has uncommitted edits that were not landed: {where}"
+      checks_run: "Checks run: {count}"
+      checks_reused: "Passed checks taken over from the run that was cut off: {count}"
       take: "Nothing else was changed. Look: git log --oneline {base}..{branch} · Take it: git merge {branch}"
 
 display:

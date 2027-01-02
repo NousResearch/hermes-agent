@@ -1,24 +1,25 @@
 """Land finished branches one at a time on a tested integration branch (``hermes worktree land``).
 
 Merges are computed in the object store (``git merge-tree`` + ``commit-tree``), so no checkout is ever
-half merged. Only the check command needs files: it runs in one throw-away worktree
-(``.worktrees/hermes-land``), put back to a clean checkout of the exact commit before every run. The
-integration branch is created once, at the end, from a commit whose every step passed the check; the
-user's checkout, its branch and every remote are only read.
+half merged. Only the check command needs files: it runs in one throw-away worktree under the Hermes cache
+folder, put back to a clean checkout of the exact commit before every run. It is outside the repository and
+holds no link into it, so a check can neither change the user's files nor find a dependency there that the
+branch does not bring. The integration branch is created once, at the end, from a commit whose every step
+passed the check; the user's checkout, its branch and every remote are only read.
 
-Nothing has to be resumed: the merge commits are a pure function of the inputs, and trees that passed
-are remembered for a day in ``<git dir>/hermes-land/green.json``, so running an interrupted command
-again skips the checks that already passed and ends on the same commit.
+While a run is going, ``<git dir>/hermes-land/run.json`` names its worktree and the trees that passed. Only a
+run that was cut off leaves that file behind: the next one removes the worktree named there and, for the same
+command, takes over those passes. The merge commits are a pure function of the inputs, so it ends on the same commit.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -27,8 +28,6 @@ from typing import Any, Optional
 
 _GIT_TIMEOUT = 120
 _TAIL_CHARS = 3000
-_GREEN_HOURS = 24
-TREE_NAME = "hermes-land"
 BRANCH_PREFIX = "hermes-land/"
 
 
@@ -52,12 +51,13 @@ class CheckRun:
     timed_out: bool = False
     seconds: float = 0.0
     output: str = ""
-    reused: bool = False
+    reused: bool = False  # taken over from the run that was cut off
 
 
 @dataclass
 class LeftOut:
-    """``kind``: conflict, red, together, stale_base; for a subagent's branch also unfinished, uncommitted, gone."""
+    """``kind``: conflict, red, together, stale_base; for a subagent's branch also unfinished, uncommitted, gone.
+    ``clashes_with`` of together: one branch when that pair fails by itself, several when only all of them do."""
     branch: str
     kind: str
     tip: str = ""
@@ -82,11 +82,14 @@ class Report:
     already_in: list[str] = field(default_factory=list)
     not_tried: list[str] = field(default_factory=list)
     base_output: str = ""
+    folders_left_out: list[str] = field(default_factory=list)  # listed in .worktreeinclude, not in the check's checkout
+    checks_run: int = 0
+    checks_reused: int = 0
 
 
 class Lane:
     """One landing run's git access and its throw-away checkout. *here* is the checkout whose repository is
-    used (read only); the throw-away checkout goes under the main checkout's ``.worktrees/``, like every other."""
+    used (read only)."""
 
     def __init__(self, here: str, check: str, timeout: float, say: Callable[[str, dict], None]):
         from hermes_cli._subprocess_compat import workspace_git, workspace_git_requirement
@@ -99,11 +102,19 @@ class Lane:
         self._git_path, self._env = guarded
         self.here = self.out("rev-parse", "--show-toplevel")
         common = Path(self.out("rev-parse", "--path-format=absolute", "--git-common-dir"))
-        self.state_dir = common / TREE_NAME
+        self.state_dir = common / "hermes-land"
         self.main_root = str(common.parent) if common.name == ".git" else self.here  # a submodule or bare repo: here
-        self.tree = Path(self.main_root) / ".worktrees" / TREE_NAME
+        from hermes_cli.worktree_ops import _path_is_within_root, _worktreeinclude_entries
+        from hermes_constants import get_hermes_home
+        self.cache = (get_hermes_home() / "cache" / "worktree-land").resolve()
+        if _path_is_within_root(self.cache, Path(self.main_root).resolve()):
+            raise LandError(f"the check needs a folder outside the repository, and {self.cache} is inside it")
+        self.tree = self.cache / f"land-{uuid.uuid4().hex[:12]}"
+        self.includes = _worktreeinclude_entries(self.here)
+        self.checks_run = self.checks_reused = 0
         self._seen: dict[str, CheckRun] = {}
-        self._command_key = hashlib.sha256(check.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+        self._passed: list[str] = []  # trees, with those taken over
+        self._taken_over: set[str] = set()
 
     # ── git ──
     def git(self, *args: str, cwd: Optional[str] = None, ok: Optional[Sequence[int]] = (0,)):
@@ -171,55 +182,75 @@ class Lane:
     # ── the throw-away checkout ──
     def _checkout(self, commit: str) -> None:
         """A clean checkout of *commit*: nothing an earlier check built or left behind can turn this one green."""
-        from hermes_cli.worktree_ops import _copy_worktree_includes
         tree = str(self.tree)
         if not (self.tree / ".git").is_file() \
                 or self.git("checkout", "--quiet", "--force", "--detach", commit, cwd=tree, ok=None).returncode \
                 or self.git("clean", "-ffdxq", cwd=tree, ok=None).returncode:
-            self.remove_tree()
-            self._ignore_tree()
+            self._remove_tree(self.tree)
+            self.cache.mkdir(parents=True, exist_ok=True)
             self.git("worktree", "add", "--quiet", "--force", "--detach", tree, commit)
-        _copy_worktree_includes(self.here, self.tree, self.main_root)
+        self._copy_listed_files()
 
-    def _ignore_tree(self) -> None:
-        """Keep the tree out of the user's ``git status`` without editing a file they track."""
-        if self.git("check-ignore", "-q", f".worktrees/{TREE_NAME}/x", cwd=self.main_root, ok=None).returncode == 0:
-            return
-        exclude = self.state_dir.parent / "info" / "exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        before = exclude.read_bytes() if exclude.exists() else b""
-        with open(exclude, "ab") as f:
-            f.write((b"\n" if before and not before.endswith(b"\n") else b"") + f"/.worktrees/{TREE_NAME}/\n".encode())
+    def _copy_listed_files(self) -> None:
+        """Copy the single files ``.worktreeinclude`` lists. In a clean checkout whatever is there is tracked, and
+        the branch's own version is the one to test."""
+        from hermes_cli.worktree_ops import _path_is_within_root
+        roots = [Path(root).resolve() for root in (self.here, self.main_root)]
+        for entry in self.includes:
+            source, target = Path(self.here) / entry, self.tree / entry
+            if not source.is_file() or os.path.lexists(target) \
+                    or not any(_path_is_within_root(source.resolve(), root) for root in roots) \
+                    or not _path_is_within_root(target.resolve(), self.tree):
+                continue
+            with suppress(FileExistsError, NotADirectoryError):  # the branch tracks a file where the folder would go
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
 
-    def remove_tree(self) -> None:
-        self.git("worktree", "remove", "--force", "--force", str(self.tree), ok=None)
-        shutil.rmtree(self.tree, ignore_errors=True)
-        with suppress(OSError):
-            self.tree.parent.rmdir()  # only when no other worktree is there
+    def _remove_tree(self, tree: Path) -> None:
+        self.git("worktree", "remove", "--force", "--force", str(tree), ok=None)
+        shutil.rmtree(tree, ignore_errors=True)
+
+    # ── this run's record ──
+    def begin(self) -> None:
+        """Clear up after a run that was cut off, take over what it passed, and record this one."""
+        from utils import read_json_or_empty
+        before = read_json_or_empty(self.state_dir / "run.json")
+        name = str(before.get("tree") or "")
+        if name.startswith("land-") and name == Path(name).name:
+            self._remove_tree(self.cache / name)
+        if before.get("check") == self.command and isinstance(before.get("passed"), list):
+            self._passed = before["passed"]
+            self._taken_over = set(self._passed)
+        self._record()
+
+    def _record(self) -> None:
+        from utils import atomic_json_write
+        atomic_json_write(self.state_dir / "run.json",
+                          {"tree": self.tree.name, "check": self.command, "passed": self._passed})
+
+    def end(self) -> None:
+        self._remove_tree(self.tree)
+        (self.state_dir / "run.json").unlink(missing_ok=True)
 
     # ── the check ──
-    def check(self, commit: str) -> CheckRun:
-        """Run the check on *commit*, or answer from a run on the same files (this run's, or a recent pass)."""
+    def check(self, commit: str, *, afresh: bool = False) -> CheckRun:
+        """Run the check on *commit*. The same files are checked once per run; *afresh* also ignores a pass taken
+        over from a run that was cut off."""
         tree = self.out("rev-parse", f"{commit}^{{tree}}")
-        if tree not in self._seen:
-            if tree in self._green():
-                self._seen[tree] = CheckRun(passed=True, reused=True)
-            else:
-                self._checkout(commit)
-                self._seen[tree] = self._run()
-                if self._seen[tree].passed:
-                    self._remember(tree)
-        return self._seen[tree]
-
-    def _green(self) -> dict[str, float]:
-        from utils import read_json_or_empty
-        trees = read_json_or_empty(self.state_dir / "green.json").get(self._command_key)
-        oldest = time.time() - _GREEN_HOURS * 3600
-        return {t: at for t, at in trees.items() if at > oldest} if isinstance(trees, dict) else {}
-
-    def _remember(self, tree: str) -> None:
-        from utils import atomic_json_write
-        atomic_json_write(self.state_dir / "green.json", {self._command_key: {**self._green(), tree: time.time()}})
+        if tree in self._seen:
+            return self._seen[tree]
+        if tree in self._taken_over and not afresh:
+            self.checks_reused += 1
+            run = CheckRun(passed=True, reused=True)
+        else:
+            self._checkout(commit)
+            self.checks_run += 1
+            run = self._run()
+            if run.passed:
+                self._passed.append(tree)
+                self._record()
+        self._seen[tree] = run
+        return run
 
     def _run(self) -> CheckRun:
         """The command in its own owned process group; output goes to a file, so a process it leaves behind
@@ -273,23 +304,29 @@ def _why_red(lane: Lane, heads: list[str], landed: list[Candidate], branch: Cand
     lane.say("alone", {"branch": branch.branch})
     alone = lane.check(lane.merge(base, branch)[0] or branch.tip)
     if alone.passed:
-        return _left(branch, "together", clashes_with=_partner(lane, heads, landed, branch), output=combined.output,
+        return _left(branch, "together", clashes_with=_partners(lane, heads, landed, branch), output=combined.output,
                      detail=_outcome(lane, combined))
     stale = lane.out("merge-base", base, branch.tip) != base and lane.check(branch.tip).passed
     return _left(branch, "stale_base" if stale else "red", output=alone.output, detail=_outcome(lane, alone))
 
 
-def _partner(lane: Lane, heads: list[str], landed: list[Candidate], branch: Candidate) -> list[str]:
-    """The landed branch whose arrival turns this one red, by halving: it passes on ``heads[0]`` and fails on
-    the last, so one step between them flips it (log2 of the landed branches extra checks, none for one)."""
-    low, high = 0, len(heads) - 1
+def _partners(lane: Lane, heads: list[str], landed: list[Candidate], branch: Candidate) -> list[str]:
+    """Who *branch* fails with. Halving finds the landed branch whose arrival turns it red (it passes on
+    ``heads[0]`` and fails on the last), and that one is named alone only if the check also fails on the base with
+    just those two. Otherwise: the landed branches up to there, with which the check did fail."""
+    low, high = 0, len(landed)
     while high - low > 1:
         middle = (low + high) // 2
         commit = lane.merge(heads[middle], branch)[0]
         if not commit:
-            return []
+            break
         low, high = (middle, high) if lane.check(commit).passed else (low, middle)
-    return [landed[high - 1].branch]
+    partner = landed[high - 1]
+    with_partner = lane.merge(heads[0], partner)[0] if high - low == 1 else ""
+    pair = lane.merge(with_partner, branch)[0] if with_partner else ""
+    if pair and not lane.check(pair).passed:
+        return [partner.branch]
+    return [other.branch for other in landed[:high]]
 
 
 def _outcome(lane: Lane, run: CheckRun) -> str:
@@ -316,7 +353,8 @@ def land(lane: Lane, base: str, branches: Sequence[Candidate], left_out: Sequenc
         branch.tip = lane.commit_of(branch.branch)
         if not branch.tip:
             raise LandError(f"{branch.branch} does not name a branch or commit")
-    report = Report(base=base, base_commit=base_commit, check=lane.command, left_out=list(left_out))
+    report = Report(base=base, base_commit=base_commit, check=lane.command, left_out=list(left_out),
+                    folders_left_out=[entry for entry in lane.includes if (Path(lane.here) / entry).is_dir()])
     from hermes_cli.active_sessions import _FileLock
     lock = _FileLock(lane.state_dir / "lock", timeout=1)
     try:
@@ -324,12 +362,13 @@ def land(lane: Lane, base: str, branches: Sequence[Candidate], left_out: Sequenc
     except RuntimeError as exc:
         raise LandError("another `hermes worktree land` is running in this repository") from exc
     try:
-        lane.remove_tree()  # an interrupted run's leftover: nothing else works there
+        lane.begin()
         lane.note_uncommitted(branches)
         _land_in_order(lane, report, branches)
     finally:
-        lane.remove_tree()
+        lane.end()
         lock.__exit__(None, None, None)
+    report.checks_run, report.checks_reused = lane.checks_run, lane.checks_reused
     return report
 
 
@@ -337,7 +376,7 @@ def _land_in_order(lane: Lane, report: Report, branches: Sequence[Candidate]) ->
     if not branches:
         return
     lane.say("base", {"base": report.base})
-    base_run = lane.check(report.base_commit)
+    base_run = lane.check(report.base_commit, afresh=True)
     if not base_run.passed:
         report.status, report.base_output = "base_red", base_run.output or _outcome(lane, base_run)
         report.not_tried = [b.branch for b in branches]

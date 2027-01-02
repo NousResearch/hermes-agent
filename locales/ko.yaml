@@ -3565,6 +3565,7 @@ cli:
       base_step: "먼저 베이스({base})를 확인하는 중…"
       alone_step: "  함께하면 실패, {branch}만 따로 확인하는 중…"
       base_red: "✗ 브랜치를 추가하기 전인 베이스({base}, {commit})에서 이미 `{check}` 검사가 실패해요. 어느 브랜치의 잘못도 아니며, 아무것도 합치지 않았어요:"
+      folders_left_out: ".worktreeinclude의 다음 폴더는 검사를 실행하는 깨끗한 체크아웃에 없어요: {folders}. 검사에 필요하면 CI처럼 설치 단계를 검사에 넣으세요: --check \"npm ci && npm test\""
       landed: "브랜치 {total}개 중 {count}개가 {branch}에 있어요. 하나씩 합칠 때마다 `{check}` 검사를 통과했어요:"
       none: "합친 브랜치가 없어요:"
       up_to_date: "합칠 것이 없어요. 베이스에 이미 모든 브랜치가 있어요."
@@ -3572,6 +3573,7 @@ cli:
       conflict: "{others}와(과) 충돌: {files}"
       conflict_git: "git이 병합하지 못했어요: {detail}"
       together: "혼자서는 통과하지만 {others}와(과) 함께하면 실패해요 ({detail})"
+      together_all: "혼자서는 통과하지만 먼저 합친 다음 브랜치들과 함께하면 실패해요: {others} ({detail})"
       red: "혼자서도 검사에 실패해요 ({detail})"
       stale_conflict: "오래된 베이스에서 시작해 현재 베이스와 충돌해요: {files}"
       stale_base: "시작한 오래된 베이스에서는 통과하지만 현재 베이스에서는 실패해요 ({detail})"
@@ -3579,6 +3581,8 @@ cli:
       uncommitted: "커밋이 없어요. 변경 사항은 여기 있어요: {where}"
       gone: "브랜치가 더 이상 없어요"
       uncommitted_note: "커밋하지 않은 변경 사항은 합치지 않았어요: {where}"
+      checks_run: "실행한 검사: {count}"
+      checks_reused: "중단된 실행에서 이어받은 통과한 검사: {count}"
       take: "다른 것은 바꾸지 않았어요. 보기: git log --oneline {base}..{branch} · 가져오기: git merge {branch}"
 display:
   verb:
